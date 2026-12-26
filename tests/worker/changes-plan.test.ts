@@ -394,6 +394,45 @@ describe("Regeln wieder verbinden", () => {
     expect(impossible).toMatchObject({ needs_choice: true, applicable: false });
   });
 
+  it("Einfügen geht nicht und die Regel ist selbst gelöscht: Ersetzen holt den Stand mit dem Alert", async () => {
+    const channel = await addChannel();
+    const alert = await newAlert(channel, "A");
+    let rule = await newRule(channel, [play(alert)]);
+    rule = await save(channel, rule, [IGNORE]);
+    const replacedBy = rule.seq as number;
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", alert)];
+    const mode = (value: string): Json => ({ seqs, rules: [{ record_id: rule.record_id, mode: value }] });
+    expect(await check(channel, seqs)).toMatchObject({ needs_choice: true, related: [{ state: "unchanged", mode: null, modes: ["replace", "skip"] }] });
+    const choices = async (value: string): Promise<unknown> =>
+      JSON.parse(step(await planned(channel, mode(value)), rule.record_id as string).columns.choices as string);
+    expect(await choices("replace")).toEqual([play(alert)]);
+    expect(await choices("skip")).toEqual([IGNORE]);
+    expect((await planned(channel, mode("replace"))).plan.elements.find((item) => item.key === rule.record_id)!.source_seqs)
+      .toEqual([replacedBy, seqs[0]]);
+  });
+
+  it("Ersetzen statt Einfügen nennt andere Arbeit, die dabei verloren geht", async () => {
+    const channel = await addChannel();
+    const manager = await addManager(channel);
+    const alert = await newAlert(channel, "A");
+    let rule = await newRule(channel, [play(alert)]);
+    rule = await save(channel, rule, [IGNORE]);
+    rule = await save(channel, rule, [IGNORE], { cooldown_s: 7 }, manager);
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", alert)];
+    expect((await check(channel, seqs)).related).toMatchObject([{ state: "changed", last_change: { actor: { login: manager.login } } }]);
+  });
+
+  it("eine gewählte Änderung zählt nicht zugleich als weitere Entfernung", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    const texts = (from: number): Json[] => Array.from({ length: 8 + from }, (_unused, index) =>
+      ({ weight_pct: 10, actions: [chat(`Text ${String(index)}`)] }));
+    const rule = await save(channel, await newRule(channel, [play(a, 10), play(b, 10), ...texts(0)]), texts(2));
+    const seqs = [rule.seq as number, await remove(channel, "/alerts", a), await remove(channel, "/alerts", b)];
+    const plan = await check(channel, seqs, { exclude: [{ seq: seqs[2], kind: "alert", key: b.record_id }] });
+    expect(plan.related).toMatchObject([{ state: "unchanged", modes: ["replace", "skip"] }]);
+  });
+
   it("mehrere Fassungen: Auswahl nötig, nicht anwendbar, bis gewählt ist", async () => {
     const channel = await addChannel();
     const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
@@ -986,6 +1025,25 @@ describe("Grenzfälle", () => {
     const deleted = await lastSeq(channel);
     expect(step(await planned(channel, { seqs: [deleted] }), "tore")).toMatchObject({ op: "insert", value: { set: 4 } });
     expect(step(await planned(channel, { seqs: [seq, deleted] }), "tore")).toMatchObject({ op: "insert", value: { set: 44 } });
+  });
+
+  it("Zähler: Eine schon zurückgenommene Rücksetzung zählt neben der Löschung nicht mehr mit", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await sql(channel, "UPDATE counter SET value = 40 WHERE name = 'tore'");
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const { after_print: print } = (await sql(channel, "SELECT after_print FROM change_element WHERE seq = ?", reset))[0]!;
+    await insertElement(channel, await insertEntry(channel, { action: "restore" }), { kind: "counter", key: "tore", source_seq: reset,
+      before: { name: "tore", label: "Tore", goal: null, value: 0 }, after_print: print, summary: { source_seqs: [reset], value: 40 } });
+    await sql(channel, "UPDATE counter SET value = 41 WHERE name = 'tore'");
+    expect((await check(channel, [reset])).elements).toMatchObject([{ status: "impossible", issues: [{ code: "not_restorable" }] }]);
+    await call(channel, "DELETE", "/counters/tore");
+    const deleted = await lastSeq(channel);
+    const both = await planned(channel, { seqs: [reset, deleted] });
+    expect(both.plan).toMatchObject({ applicable: true, elements: [{ status: "full", source_seqs: [reset, deleted] }] });
+    expect(step(both, "tore")).toMatchObject({ op: "insert", value: { set: 41 } });
+    expect((await check(channel, [reset])).elements).toMatchObject([{ status: "impossible" }]);
   });
 
   it("Einstellungen: Hintergrund holt sein Bild mit, Topfi ohne Zugangsdaten bleibt aus", async () => {

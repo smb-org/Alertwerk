@@ -140,16 +140,18 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
 
   // The newest version of a variant is the one that was removed, the older ones only got other actions.
   const removals = new Set([...groups.map((group) => group[0]!.seq), ...lost.fallbacks.map((fallback) => fallback.seq)]);
-  const found = losses.filter((change) => removals.has(change.seq) && !own.includes(change));
-  const isUntouched = isSelected ? isOwnUntouched : isUntouchedSince(ctx, found, basePrint);
+  const found = losses.filter((change) => removals.has(change.seq) && !own.some((item) => item.id === change.id));
   const bringsOthers = found.some((change) => removedAlerts(change).some((alert) => !returning.has(alert) && !hasAlertToday(ctx, alert)));
   const isPlain = isSelected ? isExact && !hasLost
-    : !isGone && isUntouched && !bringsOthers && groups.every((group) => group.length === 1);
+    : !isGone && isUntouchedSince(ctx, found, basePrint) && !bringsOthers && groups.every((group) => group.length === 1);
   // With the alert the rule goes back to what it was right before that deletion; more is only an offer.
   const deletedHere = deletedWith(ctx, returning, own.map((change) => change.seq));
   const isOffer = isSelected && isExact && [...groups.map((group) => group[0]!.alert),
     ...lost.fallbacks.map((fallback) => namedRecord(fallback.named)!)].every((alert) => deletedHere.has(alert));
   const canInsert = hasLost && inserted !== null && !isPlain;
+  // If the variants do not fit in, only a state from before they were removed has them.
+  const taken = !isSelected ? found : hasLost && inserted === null && !isOffer ? [...own, ...found].sort((a, b) => a.seq - b.seq) : own;
+  const isUntouched = taken === own ? isOwnUntouched : isUntouchedSince(ctx, taken, basePrint);
 
   const modes: RestoreRuleMode[] = [...(canInsert ? ["insert" as const] : []), "replace", "skip"];
   const preselected: RestoreRuleMode | null = isGone ? "skip" : isPlain || isOffer ? "replace" : canInsert ? "insert"
@@ -161,7 +163,7 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
 
   const related: RelatedRule | null = !isRelated ? null : {
     record_id: key, name: String(base.row.name), state: isGone ? "deleted" : isUntouched ? "unchanged" : "changed",
-    ...lastChange(planning, isGone ? deletion! : null, isUntouched, isSelected ? own : found),
+    ...lastChange(planning, isGone ? deletion! : null, isUntouched, [...taken, ...stateful]),
     selected: mode !== "skip", modes, mode,
     variants: groups.flatMap((group, variant) => group.map((version) => ({ seq: version.seq, index: version.index, variant,
       weight_pct: version.weight_pct, actions: version.actions, alert_name: target.alertName(version.alert) ?? "",
@@ -178,12 +180,12 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
 
   const chosen = new Set(versions.map((version) => version?.seq));
   const undone = mode === "insert" ? losses.filter((change) => found.includes(change) || chosen.has(change.seq))
-    : mode === "replace" && !isSelected && !isGone ? found : [];
+    : mode === "replace" && !isGone ? taken : [];
   const sources = [...stateful, ...undone, ...(deletion ? [deletion] : [])]
     .filter((change, index, all) => all.findIndex((other) => other.id === change.id) === index).sort((a, b) => a.seq - b.seq);
   let goal = base;
   if (mode === "insert") goal = { ...start, refs: withNames(start.refs, versions as LostVersion[]) };
-  const oldest = isSelected ? own[0] : isGone ? undefined : found[0];
+  const oldest = isGone ? undefined : taken[0];
   if (mode === "replace" && oldest) {
     const old = stateBefore(ctx, oldest);
     if (!old.ok) return target.refuse(sources, old.issue);

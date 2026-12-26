@@ -455,7 +455,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
     const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
-    if (changes.some((change) => addsUp(change) && isTakenBack(change.seq, later))) {
+    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later)));
+    if (done.size > 0 && !changes.some((change) => change.stateVersion !== null && !done.has(change))) {
       return this.refuse(changes, "not_restorable", required);
     }
     const label = String(row.label).trim();
@@ -464,7 +465,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         (limitValue !== null && !(Number.isSafeInteger(limitValue) && numberInRange(limitValue, 1, 1_000_000_000)))) {
       return this.refuse(changes, "old_format", required);
     }
-    const value = this.counterValue(key, changes, current !== null);
+    const value = this.counterValue(key, changes, done, current !== null);
     if (value === null) return this.refuse(changes, "state_lost", required);
     const isSame = goal.same && "add" in value && value.add === 0;
     const other = isSame || current === null || ("add" in value && value.add === 0) ? undefined
@@ -477,9 +478,10 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   /**
    * Takes the changes back from the newest on. A reset and an import had a value to go on from, so what was counted since
    * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. Every other
-   * change left the value alone. A missing counter starts with the value of its deletion. Null if a state is lost.
+   * change left the value alone, and so do those in `done`, which were taken back already. A missing counter starts with
+   * the value of its deletion. Null if a state is lost.
    */
-  private counterValue(key: string, changes: readonly HistoryElement[], exists: boolean): CounterValue | null {
+  private counterValue(key: string, changes: readonly HistoryElement[], done: ReadonlySet<HistoryElement>, exists: boolean): CounterValue | null {
     let value: CounterValue | null = exists ? { add: 0 } : null;
     const valueOf = (change: HistoryElement | null): number | null => {
       const stored = change ? storedState(this.ctx, change) : null;
@@ -493,7 +495,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     }
     for (const change of [...taken].reverse()) {
       const isReset = change.action === "reset";
-      if (change.action !== "set_value" && !addsUp(change)) continue;
+      if (done.has(change) || (change.action !== "set_value" && !addsUp(change))) continue;
       const before = valueOf(change);
       if (before === null) return null;
       if (change.action === "set_value") {
