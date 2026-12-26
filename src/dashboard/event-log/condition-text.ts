@@ -1,7 +1,8 @@
 import { fieldForCondition, isPersonalField, type FieldDescriptor } from "../../shared/catalog";
 import { ruleEventTypeFor, type EventType, type RuleCondition } from "../../shared/types";
 import { operatorLabels } from "../labels";
-import { conditionSummary } from "../rules/rule-summary";
+import { conditionSummary, conditionText } from "../rules/rule-summary";
+import type { RuleListItem } from "../rules/rule-types";
 
 /** Das Feld, wie es die Regel kannte, auch die nur vom Server einstellbaren. */
 export function conditionField(eventType: EventType | undefined, field: string): FieldDescriptor | undefined {
@@ -17,7 +18,8 @@ export function conditionField(eventType: EventType | undefined, field: string):
  * `lists`: heutige Namen, `undefined` solange sie laden.
  */
 export function expectedText(condition: Record<string, unknown>, descriptor: FieldDescriptor | undefined,
-  { known, truncated, lists }: { known: boolean; truncated: boolean; lists?: Array<{ id: number; name: string }> }): string {
+  { known, truncated, lists, eventType }: { known: boolean; truncated: boolean; eventType?: EventType | undefined;
+    lists?: Array<{ id: number; name: string }> }): string {
   const field = String(condition.field);
   const op = String(condition.op);
   const label = descriptor?.label ?? "Bedingung";
@@ -30,10 +32,14 @@ export function expectedText(condition: Record<string, unknown>, descriptor: Fie
   }
   if (op === "in_list" || op === "not_in_list") {
     const listId = (value as { list_id?: unknown } | null)?.list_id;
-    const name = lists?.find((list) => list.id === listId)?.name;
-    return name === undefined ? `${head} (${lists ? "Liste gelöscht" : "Liste wird geladen"})` : `${head} „${name}“`;
+    if (!lists?.some((list) => list.id === listId)) return `${head} (${lists ? "Liste gelöscht" : "Liste wird geladen"})`;
   }
-  const text = conditionSummary(condition as unknown as RuleCondition, descriptor ? [descriptor] : [], []);
+  // Derselbe Satz wie im Editor; verschenkte Subs laufen auch durch Sub-Regeln.
+  const line = eventType ? ruleEventTypeFor(eventType) : null;
+  const rule = condition as unknown as RuleCondition;
+  const items = (lists ?? []) as RuleListItem[];
+  const text = line ? conditionText(fieldForCondition(line, field) ? line : "alertwerk.sub", rule, items)
+    : conditionSummary(rule, descriptor ? [descriptor] : [], items);
   return isCut(value) ? `${text} (gekürzt)` : text;
 }
 

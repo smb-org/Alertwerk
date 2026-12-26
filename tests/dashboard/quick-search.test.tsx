@@ -61,7 +61,7 @@ describe("Schnellsuche", () => {
       { name: "Name der Regel" })).toHaveValue("Stammraider"));
   }, 20_000);
 
-  it("fragt vor dem Verwerfen eines Regelentwurfs wie beim Klick in der Liste", async () => {
+  it("behält beim Sprung den Regelentwurf wie beim Klick in der Liste", async () => {
     stubApi();
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
@@ -74,8 +74,11 @@ describe("Schnellsuche", () => {
     const input = await search("Große Welle");
     await screen.findByRole("option", { name: /Große Welle/u });
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?"));
-    expect(name).toHaveValue("Geändert");
+    // Seit #205 bleibt der Entwurf an seiner Regel; der Sprung fragt nicht mehr.
+    await waitFor(() => expect(name).toHaveValue("Große Welle"));
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.keyDown(await search("Stammraider"), { key: "Enter" });
+    await waitFor(() => expect(name).toHaveValue("Geändert"));
   }, 20_000);
 
   it("schließt mit Escape und gibt den Fokus zurück, neben anderen Dialogen bleibt sie zu", async () => {

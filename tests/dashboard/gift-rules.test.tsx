@@ -238,13 +238,15 @@ describe("testing a sub rule as a gift", () => {
     { field: "twitch.tier", op: "eq", value: "2000" }, { field: "ctx.sub_months", op: "gte", value: 4 },
     { field: "ctx.duration_months", op: "gte", value: 2 }] });
 
-  it("shows the choice only for a saved flag", async () => {
+  // Geprüft wird jetzt auch der Entwurf (#205), deshalb folgt die Wahl dem Haken im Editor; „Testen“ bleibt gesperrt.
+  it("shows the choice for the flag the editor shows", async () => {
     mountSub([makeRule({ id: 7 }), makeRule({ id: 8, include_gifts: true, name: "Mit Haken" })]);
     await openSubRule(7);
     await vi.waitFor(() => expect(giftBox()).not.toBeNull());
     expect(asChoice("gift")).toBeNull();
     fireEvent.click(giftBox()!);
-    expect(asChoice("gift")).toBeNull();
+    expect(asChoice("gift")).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>("[data-rule-test-send]")!.disabled).toBe(true);
     fireEvent.click(document.querySelector("[data-page-discard]") as HTMLButtonElement);
     fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-info") as HTMLButtonElement);
     await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
@@ -339,7 +341,7 @@ describe("testing a sub rule as a gift", () => {
     expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(0);
   });
 
-  it("does not offer a gift test while only the draft has the flag", async () => {
+  it("does not send a gift test while the flag is only changed in the draft", async () => {
     const requests = mountSub([makeRule({ id: 7, include_gifts: true })], (url) => {
       if (url.pathname.endsWith("/preview")) return Response.json({ matched: true, conditions: [], text: "x" });
       return undefined;
@@ -348,7 +350,9 @@ describe("testing a sub rule as a gift", () => {
     await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
     fireEvent.click(asChoice("gift")!);
     fireEvent.click(giftBox()!);
-    expect(document.querySelector<HTMLButtonElement>("[data-rule-check]")!.disabled).toBe(true);
+    // Ohne Haken im Entwurf gibt es nichts als Geschenk zu prüfen; die Prüfung selbst bleibt möglich.
+    expect(asChoice("gift")).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>("[data-rule-check]")!.disabled).toBe(false);
     expect(document.querySelector<HTMLButtonElement>("[data-rule-test-send]")!.disabled).toBe(true);
     expect(requests.some((item) => item.path.endsWith("/preview"))).toBe(false);
   });
@@ -551,7 +555,7 @@ describe("inherited rules on the gift tab", () => {
     expect(row(11).classList.contains("is-selected")).toBe(true);
   });
 
-  it("asks before leaving unsaved changes for Öffnen", async () => {
+  it("keeps unsaved changes when Öffnen leads to another rule", async () => {
     mountSub([gift({ id: 1, name: "Eins" }), makeRule({ id: 11, include_gifts: true })]);
     await openGiftTab();
     fireEvent.click(row(1).querySelector(".rule-info") as HTMLButtonElement);
@@ -560,9 +564,10 @@ describe("inherited rules on the gift tab", () => {
     const confirm = vi.fn(() => false);
     Object.defineProperty(window, "confirm", { value: confirm, configurable: true });
     fireEvent.click(row(11).querySelector("[data-open-sub-rule]") as HTMLButtonElement);
-    expect(confirm).toHaveBeenCalled();
-    expect(document.querySelector("[data-event='channel.subscription.gift']")?.getAttribute("aria-selected")).toBe("true");
-    expect((document.getElementById("name") as HTMLInputElement).value).toBe("Geändert");
+    expect(confirm).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(document.querySelector("[data-event='alertwerk.sub']")?.getAttribute("aria-selected")).toBe("true"));
+    fireEvent.click(document.querySelector("[data-rule-tabs] [data-event='channel.subscription.gift']") as HTMLButtonElement);
+    await vi.waitFor(() => expect((document.getElementById("name") as HTMLInputElement).value).toBe("Geändert"));
   });
 
   it("names the reason at a hidden gift Sonst", async () => {

@@ -445,7 +445,7 @@ function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: 
                   const result = condition.result === "true" ? "Erfüllt" : condition.result === "false" ? "Nicht erfüllt" :
                     condition.result === "pending" ? "Ausstehend" : condition.result === "failed" ? "Fehlgeschlagen" : "Nicht geprüft";
                   const expected = expectedText(condition, descriptor,
-                    { known: typeof rule.record_id === "string", truncated: trace.truncated === true, lists });
+                    { known: typeof rule.record_id === "string", truncated: trace.truncated === true, lists, eventType });
                   return <Pairs key={conditionIndex} pairs={[[expected,
                     `${result} · Ist: ${conditionValueText(condition.actual, descriptor)}`]]} />;
                 })}

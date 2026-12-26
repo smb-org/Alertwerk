@@ -4,7 +4,7 @@ import { Icon, type IconName } from "../shell/icons";
 import type { FieldDescriptor } from "../../shared/catalog";
 import { ConditionEditor } from "./ConditionEditor";
 import { GiftRuleOption } from "./GiftRuleOption";
-import { conditionText } from "./rule-line";
+import { conditionText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
 
 export function ConditionsSection({ draft, eventType, eventLabel, fallback, ruleId, fields, lists, listsLoading, listsEmpty,
@@ -43,7 +43,7 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
               event.currentTarget.querySelector("summary")?.focus();
             }}>
             <summary>{index > 0 && <span className="bench-and">und</span>}<Icon name={icon(condition.field)} size={16} />
-              <span>{conditionText(draft, condition, lists)}</span></summary>
+              <span>{conditionText(draft.event_type, condition, lists)}</span></summary>
             <div className="bench-cond-edit">{editor}</div>
           </details>;
         })}

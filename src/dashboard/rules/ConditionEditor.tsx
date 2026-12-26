@@ -5,6 +5,7 @@ import { enumValueLabels, operatorLabels } from "../labels";
 import { ControlSelect } from "./ControlSelect";
 import { conditionObject, conditionPlaceholder, conditionUnit, defaultConditionValue, displayConditionValue, isListCondition,
   isoToLocalDateTime, isRecordValue, normalizeRangeBound, parseConditionValue, rangeFromValues } from "./rule-conditions";
+import { conditionValueText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
 
 export function ConditionEditor({ condition, eventType, fields, lists, listsLoading, listsEmpty, onChange, onRemove }: {
@@ -162,7 +163,7 @@ export function ConditionEditor({ condition, eventType, fields, lists, listsLoad
   if (!descriptor || !operators.includes(condition.op)) return <div className="condition satz-condition-row satz-condition-server"
     data-server-condition>
     <div><strong title={condition.field}>{descriptor?.label ?? fieldForCondition(eventType, condition.field)?.label ?? "Bedingung"}</strong>{" "}
-      {operatorLabels[condition.op] ?? condition.op} <code>{displayConditionValue(condition.value)}</code>
+      {operatorLabels[condition.op] ?? condition.op} <code>{conditionValueText(condition.value, fieldForCondition(eventType, condition.field))}</code>
       <span>Nur über den Server einstellbar. Bleibt beim Speichern unverändert.</span></div>
     <button type="button" className="satz-remove" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
   </div>;
