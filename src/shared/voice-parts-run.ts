@@ -59,7 +59,7 @@ export interface VoicePartsEndInput {
   minVisibleMs: number;
   /** Länge ohne Stimme; zählt nur, wenn nichts zu hören war. */
   visualMs: number;
-  /** Längste Ausgangsanimation der Ebenen „Mit der Sprachausgabe“. */
+  /** Längste Ausgangsanimation der Ebenen „Mit der Sprachausgabe“; ohne hörbaren Teil bleiben sie bis zum Schluss. */
   leaveExitMs: number;
   /** Alle Ebenen außer der Sprechanzeige enden mit der Sprachausgabe. */
   allLeave: boolean;
@@ -70,7 +70,7 @@ export interface VoicePartsEndInput {
 export function voicePartsEnd(input: VoicePartsEndInput): { endMs: number; playLate: boolean } {
   const { spokenEndMs, anchorMs, limitMs } = input;
   const playLate = input.hasLate && limitMs - anchorMs >= 1_000;
-  const leftMs = anchorMs + input.leaveExitMs;
+  const leftMs = anchorMs + (spokenEndMs === null ? 0 : input.leaveExitMs);
   if (input.allLeave && spokenEndMs !== null) return { endMs: Math.min(limitMs, leftMs), playLate };
   const endMs = Math.max(input.videoEndMs, input.minVisibleMs, leftMs, anchorMs + (playLate ? input.lateMs : 0),
     spokenEndMs === null ? input.visualMs : spokenEndMs + 2_000);

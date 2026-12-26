@@ -7,7 +7,8 @@ import type {
   ResolvedScene,
   SceneAfterVoice,
   SceneEarlyEnd,
-  TextLayer
+  TextLayer,
+  VoicePosition
 } from "./types";
 import {
   certainLengths, EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId, resolveDuration,
@@ -57,6 +58,7 @@ export interface ResolveSceneOptions {
   availableMediaIds?: ReadonlySet<number>;
 }
 
+const VOICE_POSITIONS: VoicePosition[] = ["before", "with", "after"];
 const FONT_FAMILIES = new Set(["Schibsted Grotesk", "Commit Mono"]);
 const COLOR_PATTERN = /^#[\da-f]{6}(?:[\da-f]{2})?$/iu;
 const ID_PATTERN = /^[a-z0-9_]{1,12}$/u;
@@ -367,11 +369,12 @@ export function resolveScene(
   };
 }
 
-/** Die Teile mit Audio, oder `null`, wenn die Szene keine hat. */
+/** Die Teile mit Audio in Abspielreihenfolge, oder `null`, wenn die Szene keine hat. */
 function resolveVoiceParts(doc: AlertDocument, options: ResolveSceneOptions): SceneVoiceInput | null {
   if (!doc.tts.enabled || !options.voice) return null;
   const parts = options.voice.parts.filter((part) => part.url && part.ms > 0)
-    .map(({ url, ms, at }) => ({ url, ms, at }));
+    .map(({ url, ms, at }) => ({ url, ms, at }))
+    .sort((a, b) => VOICE_POSITIONS.indexOf(a.at) - VOICE_POSITIONS.indexOf(b.at));
   return parts.length > 0 ? { parts, last_at: options.voice.last_at } : null;
 }
 

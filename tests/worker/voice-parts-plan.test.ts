@@ -206,6 +206,31 @@ describe("scene with parts of speech", () => {
     expect(sceneOf({ voice: voiceOf("after", "before", false) }).start_wait_ms).toBe(2_000);
   });
 
+  it("ends at 58 s without a start reserve", () => {
+    const scene = sceneOf({ layers: [video("clip", UNKNOWN)], duration: fixed(56_000), voice: voiceOf("before", "with") });
+    expect(scene).toMatchObject({ visible_ms: 58_000, audio_end_ms: 58_000 });
+    expect(scene).not.toHaveProperty("start_wait_ms");
+  });
+
+  it("counts the late layers between the shortest and the longest duration", () => {
+    const layers = (mediaId: number) => [video("clip", mediaId), text("thanks", late)];
+    // Die späte Ebene steht die Mindestdauer von 4 s, das Video zählt höchstens 15 s.
+    expect(sceneOf({ layers: layers(V10), duration: inexact })).toMatchObject({ visible_ms: 17_000,
+      voice_order: { plan: { first_ms: 10_000, late_ms: 4_000 } } });
+    expect(sceneOf({ layers: layers(V20), duration: inexact })).toMatchObject({ visible_ms: 22_000,
+      voice_order: { plan: { first_ms: 15_000, late_ms: 4_000 } } });
+  });
+
+  it("puts the parts in the order they are played", () => {
+    const [before, after] = voiceOf("before", "after").parts as [SceneVoicePart, SceneVoicePart];
+    const wrong = compose({ voice: { parts: [after, before], last_at: "after" } });
+    expect(JSON.stringify(wrong)).toBe(JSON.stringify(compose({ voice: voiceOf("before", "after") })));
+    expect(wrong.scene.tts!.url).toBe(before.url);
+    const same = [part("with", 1_000, "x"), part("before", 1_000, "y"), part("with", 1_000, "z")];
+    expect(sceneOf({ voice: { parts: same, last_at: "with" } }).voice_order!.parts.map(({ url }) => url))
+      .toEqual(["/media/y.mp3", "/media/x.mp3", "/media/z.mp3"]);
+  });
+
   it("has the start reserve and the end of the audio without an exact duration too", () => {
     expect(sceneOf({ duration: inexact })).toMatchObject({ start_wait_ms: 2_000, visible_ms: 15_000, audio_end_ms: 15_000 });
   });
@@ -270,14 +295,14 @@ describe("the video of a scene", () => {
     expect(scene).not.toHaveProperty("start_wait_ms");
   });
 
-  it("ignores a wrong anchor at the video", () => {
+  it.each([["exact", exact], ["inexact", inexact]])("ignores a wrong anchor at the video: %s", (_name, duration) => {
     for (const [layers, chosen] of [
       [(anchor: Partial<VideoLayer>) => [text("title"), video("clip", V10, anchor)], undefined],
       [(anchor: Partial<VideoLayer>) => [text("title"), { ...list("list"), ...anchor }], PICTURE]
     ] as Array<[(anchor: Partial<VideoLayer>) => CompositionLayer[], number | undefined]>) {
-      const expected = JSON.stringify(compose({ layers: layers({}), chosen }));
-      expect(JSON.stringify(compose({ layers: layers(late), chosen }))).toBe(expected);
-      expect(JSON.stringify(compose({ layers: layers(withVoice), chosen }))).toBe(expected);
+      const expected = JSON.stringify(compose({ layers: layers({}), chosen, duration }));
+      expect(JSON.stringify(compose({ layers: layers(late), chosen, duration }))).toBe(expected);
+      expect(JSON.stringify(compose({ layers: layers(withVoice), chosen, duration }))).toBe(expected);
     }
   });
 
@@ -370,6 +395,10 @@ describe("voicePartsEnd", () => {
     expect(end(silent).endMs).toBe(10_000);
     expect(end({ ...silent, allLeave: true, leaveExitMs: 500 }).endMs).toBe(10_000);
     expect(end({ ...silent, hasLate: true, lateMs: 9_000 })).toEqual({ endMs: 13_000, playLate: true });
+  });
+
+  it("does not count the exit of layers that stay because nothing was heard", () => {
+    expect(end({ spokenEndMs: null, anchorMs: 10_000, leaveExitMs: 500 }).endMs).toBe(10_000);
   });
 
   it("ends with the longest exit when every layer leaves", () => {
