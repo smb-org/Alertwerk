@@ -3,8 +3,9 @@ import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
+import { createStandardAlertDocument } from "../../src/composition-presets";
 
-test.beforeEach(async ({ page }) => {
+async function openSettings(page: Page): Promise<void> {
   const response = await page.context().request.post("/__test/session", {
     headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
   });
@@ -19,6 +20,52 @@ test.beforeEach(async ({ page }) => {
   const session = JSON.parse(body) as E2ESession;
   await page.goto(settingsPath(session));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+}
+
+// Pult und Ereignisse sollen nicht leer sein: ein gespielter Alert (ohne Ton und Video), dazu Ereignisse ohne Alert.
+test.beforeAll(async ({ browser }) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await openSettings(page);
+  const setup = await page.evaluate(async (doc) => {
+    const post = async <T>(path: string, body: unknown): Promise<T> => {
+      const response = await fetch(`/api/c/4567${path}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
+      return await response.json() as T;
+    };
+    const alert = await post<{ id: number }>("/alerts", { name: "Pult-Vorgeschichte", doc, expected_revision: 0 });
+    for (let index = 0; index < 12; index++) await post("/test", { event_type: "channel.shoutout.create" });
+    const { links } = await (await fetch("/api/c/4567/links")).json() as { links: { overlay: string } };
+    return { alertId: alert.id, overlay: links.overlay };
+  }, createStandardAlertDocument());
+  const overlay = await context.newPage();
+  await overlay.goto(setup.overlay);
+  await page.evaluate(async (alertId) => {
+    const sent = await fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "alertwerk.test", force_alert_id: alertId, run_fx: false }) });
+    if (!sent.ok) throw new Error(`test alert: ${sent.status} ${await sent.text()}`);
+  }, setup.alertId);
+  await expect.poll(() => page.evaluate(async () => {
+    const list = await (await fetch("/api/c/4567/events?type=alertwerk.test&limit=1")).json() as
+      { events: Array<{ status: string }> };
+    return list.events[0]?.status;
+  }), { timeout: 30_000 }).toBe("done");
+  await overlay.close();
+  await page.evaluate(async (alertId) => {
+    const { alerts } = await (await fetch("/api/c/4567/alerts")).json() as
+      { alerts: Array<{ id: number; revision: number; record_id: string }> };
+    const alert = alerts.find((item) => item.id === alertId)!;
+    const removed = await fetch(`/api/c/4567/alerts/${String(alert.id)}`, { method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: alert.revision, expected_record_id: alert.record_id }) });
+    if (!removed.ok) throw new Error(`delete alert: ${removed.status} ${await removed.text()}`);
+  }, setup.alertId);
+  await context.close();
+});
+
+test.beforeEach(async ({ page }) => {
+  await openSettings(page);
   await openLine(page);
 });
 

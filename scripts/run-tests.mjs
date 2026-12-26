@@ -9,38 +9,25 @@ const env = {
   WRANGLER_REGISTRY_PATH: resolve(".wrangler/registry"),
   MINIFLARE_REGISTRY_PATH: resolve(".wrangler/registry")
 };
-const workerResult = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.worker.config.ts"], {
-  env,
-  stdio: "inherit"
-});
-if (workerResult.status !== 0) process.exit(workerResult.status ?? 1);
-const settingsResult = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.settings.config.ts"], {
-  env,
-  stdio: "inherit"
-});
-if (settingsResult.status !== 0) process.exit(settingsResult.status ?? 1);
-const dashboardResult = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.dashboard.config.ts", "--passWithNoTests"], {
-  env,
-  stdio: "inherit"
-});
-if (dashboardResult.status !== 0) process.exit(dashboardResult.status ?? 1);
-const overlayBundleResult = spawnSync(process.execPath, [resolve("scripts/test-overlay-bundle.mjs")], {
-  env,
-  stdio: "inherit"
-});
-if (overlayBundleResult.status !== 0) process.exit(overlayBundleResult.status ?? 1);
-const overlayOrderResult = spawnSync(process.execPath, [resolve("scripts/test-overlay-after-voice.mjs")], {
-  env,
-  stdio: "inherit"
-});
-if (overlayOrderResult.status !== 0) process.exit(overlayOrderResult.status ?? 1);
-const e2eStateResult = spawnSync(process.execPath, [resolve("scripts/test-e2e-state.mjs")], {
-  env,
-  stdio: "inherit"
-});
-if (e2eStateResult.status !== 0) process.exit(e2eStateResult.status ?? 1);
-const deployResult = spawnSync(process.execPath, [resolve("scripts/test-deploy.mjs")], {
-  env,
-  stdio: "inherit"
-});
-process.exit(deployResult.status ?? 1);
+
+const vitest = (config, ...args) => ["node_modules/vitest/vitest.mjs", "run", "--config", config, ...args];
+// Die CI führt jede Gruppe als eigenen Job aus; ohne Argument läuft alles in dieser Reihenfolge.
+const groups = {
+  worker: [vitest("vitest.worker.config.ts")],
+  ui: [vitest("vitest.settings.config.ts"), vitest("vitest.dashboard.config.ts", "--passWithNoTests")],
+  checks: [["scripts/test-overlay-bundle.mjs"], ["scripts/test-overlay-after-voice.mjs"], ["scripts/test-e2e-state.mjs"],
+    ["scripts/test-deploy.mjs"]]
+};
+
+const selected = process.argv.slice(2);
+const unknown = selected.filter((name) => !Object.hasOwn(groups, name));
+if (unknown.length > 0) {
+  console.error(`Unbekannte Auswahl: ${unknown.join(", ")}. Möglich: ${Object.keys(groups).join(", ")}`);
+  process.exit(1);
+}
+for (const name of selected.length > 0 ? selected : Object.keys(groups)) {
+  for (const [script, ...args] of groups[name]) {
+    const result = spawnSync(process.execPath, [resolve(script), ...args], { env, stdio: "inherit" });
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
+}
