@@ -125,9 +125,11 @@ interface TrackedVariant { print: string; index: number; seq: number; versions: 
  * never versions of each other. Otherwise a variant that turns up later continues the one that was gone last, the
  * nearest one if there are several, so that the user chooses instead of getting both.
  *
- * Nothing is said about the rule of today: pass the result through `missingVariants` before offering or inserting it.
+ * `today` is the rule the variants would be put into. What is in it is not gone, whatever its actions were before, so its
+ * versions are left out. Pass the result through `missingVariants` too: it knows variants that are equal by chance.
  */
-export function variantVersions(entries: readonly RuleChangeEntry[], alertRecordId: string): VariantVersion[] {
+export function variantVersions(entries: readonly RuleChangeEntry[], alertRecordId: string,
+  today?: Pick<RuleChangeEntry, "before" | "refs">): VariantVersion[] {
   const tracked: TrackedVariant[] = [];
   for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
     const print = actionsPrint(entry.refs);
@@ -145,7 +147,13 @@ export function variantVersions(entries: readonly RuleChangeEntry[], alertRecord
       versions.set(key, { seq: entry.seq, at: entry.at, actor: entry.actor, index, weight_pct, actions });
     }
   }
-  return tracked.filter(({ versions }) => versions.size > 0).flatMap(({ versions }, variant) =>
+  const left = new Set<TrackedVariant>();
+  if (today) {
+    const print = actionsPrint(today.refs);
+    const present = variantsWithAlert(today, alertRecordId).map(([index, actions]) => [index, print(actions)] as const);
+    for (const variant of assignVariants(tracked, present, Number.MAX_SAFE_INTEGER).values()) left.add(variant);
+  }
+  return tracked.filter((variant) => variant.versions.size > 0 && !left.has(variant)).flatMap(({ versions }, variant) =>
     [...versions.values()].reverse().map((version) => ({ variant, ...version })));
 }
 
@@ -190,7 +198,7 @@ function removedVariants(removed: unknown, alertRecordId: string): Array<{ index
 }
 
 /** Place and actions of the variants that played this alert before the change. */
-function variantsWithAlert(entry: RuleChangeEntry, alertRecordId: string): Array<[number, unknown[]]> {
+function variantsWithAlert(entry: Pick<RuleChangeEntry, "before" | "refs">, alertRecordId: string): Array<[number, unknown[]]> {
   const ids = alertRecordIds(entry.refs);
   const choices = typeof entry.before?.choices === "string" ? parseJson(entry.before.choices) : null;
   return (Array.isArray(choices) ? choices as unknown[] : []).flatMap((choice, index): Array<[number, unknown[]]> => {

@@ -24,7 +24,11 @@ export interface MediaStep extends Step {
  */
 export type CounterValue = { set: number } | { add: number };
 
-/** `insert` also takes the name out of `counter_name_tombstones`. */
+/**
+ * `insert` also takes the name out of `counter_name_tombstones`. The entry has to name what it takes back: in `summary`
+ * `source_seqs`, all of them as the plan gives them, and `value`, the value right after. Without that nobody can tell that a
+ * reset was taken back already, and it would be added twice.
+ */
 export interface CounterStep extends Step { kind: "counter"; op: "insert" | "update"; label: string; goal: number | null; value: CounterValue }
 
 /** Members: `upsert` are written with all their values, `remove` are taken off by user id. An `insert` has no `remove`. */

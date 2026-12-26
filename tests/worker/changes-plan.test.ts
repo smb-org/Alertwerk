@@ -166,11 +166,11 @@ async function insertEntry(channel: Channel, values: Json = {}): Promise<number>
 
 async function insertElement(channel: Channel, seq: number, values: Json): Promise<void> {
   await sql(channel, `INSERT INTO change_element (seq, element_kind, element_key, element_name, summary, refs, removed, state_version,
-    before, after_print) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, seq, values.kind, values.key, values.name ?? values.key,
+    before, after_print, source_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, seq, values.kind, values.key, values.name ?? values.key,
   JSON.stringify(values.summary ?? {}), values.refs ? JSON.stringify(values.refs) : null,
   values.removed ? JSON.stringify(values.removed) : null, values.state_version === undefined ? 17 : values.state_version,
   values.before === undefined ? null : typeof values.before === "string" ? values.before : JSON.stringify(values.before),
-  values.after_print ?? null);
+  values.after_print ?? null, values.source_seq ?? null);
 }
 
 /** Puts the elements of several entries into the first one, as one common deletion writes them. */
@@ -483,7 +483,280 @@ describe("Regeln wieder verbinden", () => {
   });
 });
 
+describe("Fassungen und ältere Entfernungen", () => {
+  const texts = (plan: { steps: unknown[] }, rule: Json): unknown[] =>
+    (JSON.parse(step(plan, rule.record_id as string).columns.choices as string) as Json[]).map((choice) => choice.actions[1]?.text ?? null);
+  const variantTexts = (plan: Json): unknown[] => (plan.related[0].variants as Json[]).map((variant) => variant.actions[1]?.text ?? null);
+
+  it("erst Text geändert, dann entfernt: auch bei unveränderter Regel wählt der Nutzer die Fassung", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    let rule = await newRule(channel, [play(a, 50), play(b, 50, chat("Alt"))]);
+    rule = await save(channel, rule, [play(a, 50), play(b, 50, chat("Neu"))]);
+    rule = await save(channel, rule, [play(a, 100)]);
+    const seq = await remove(channel, "/alerts", b);
+    const open = await check(channel, [seq]);
+    expect(open).toMatchObject({ needs_choice: true, applicable: false,
+      related: [{ state: "unchanged", mode: "insert", modes: ["insert", "replace", "skip"], choices: null }] });
+    expect(variantTexts(open)).toEqual(["Neu", "Alt"]);
+    const decide = (values: Json): ReturnType<typeof planned> =>
+      planned(channel, { seqs: [seq], rules: [{ record_id: rule.record_id, ...values }] });
+    const [, old] = open.related[0].variants as Json[];
+    expect(texts(await decide({ mode: "insert", versions: [{ seq: old!.seq, index: old!.index }] }), rule)).toEqual([null, "Alt"]);
+    // The state right before the removal, not that before the text was changed.
+    expect(texts(await decide({ mode: "replace" }), rule)).toEqual([null, "Neu"]);
+  });
+
+  it("erst Text geändert, dann Regel und Alert gelöscht: die Regel kommt mit dem Stand ihrer Löschung", async () => {
+    const channel = await addChannel();
+    const b = await newAlert(channel, "B");
+    const rule = await save(channel, await newRule(channel, [play(b, 100, chat("Alt"))]), [play(b, 100, chat("Neu"))]);
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", b)];
+    const internal = await planned(channel, { seqs });
+    expect(internal.plan).toMatchObject({ related: [], needs_choice: false, applicable: true, counts: { full: 2 } });
+    expect(texts(internal, rule)).toEqual(["Neu"]);
+  });
+
+  it("ebenso mit einer anderen Änderung dazwischen: die alte Fassung kommt nicht zusätzlich", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    let rule = await newRule(channel, [play(a, 50), play(b, 50, chat("Alt"))]);
+    rule = await save(channel, rule, [play(a, 50), play(b, 50, chat("Neu"))]);
+    rule = await save(channel, rule, [play(a, 50), play(b, 50, chat("Neu"))], { cooldown_s: 7 });
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", b)];
+    const internal = await planned(channel, { seqs });
+    expect(internal.plan).toMatchObject({ related: [], needs_choice: false, applicable: true, counts: { full: 2 } });
+    expect(texts(internal, rule)).toEqual([null, "Neu"]);
+    expect(step(internal, rule.record_id as string).columns).toMatchObject({ cooldown_s: 7 });
+  });
+
+  it("gemeinsam gelöscht nach einer Textänderung: genau der Stand direkt vor dem Löschen, später als „replace“ wählbar", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    let rule = await newRule(channel, [play(a, 50), play(b, 50, chat("Alt"))]);
+    rule = await save(channel, rule, [play(a, 50), play(b, 50, chat("Neu"))]);
+    rule = await save(channel, rule, [play(a, 100)]);
+    const seq = rule.seq as number;
+    await merge(channel, seq, await remove(channel, "/alerts", b));
+    const exact = await planned(channel, { seqs: [seq] });
+    expect(exact.plan).toMatchObject({ related: [], needs_choice: false, applicable: true, counts: { full: 2 } });
+    expect(texts(exact, rule)).toEqual([null, "Neu"]);
+
+    await save(channel, rule, [play(a, 100)], { cooldown_s: 7 });
+    const changed = await check(channel, [seq]);
+    expect(changed).toMatchObject({ needs_choice: true, related: [{ state: "changed", mode: "insert", modes: ["insert", "replace", "skip"] }] });
+    expect(variantTexts(changed)).toEqual(["Neu", "Alt"]);
+    const replaced = await planned(channel, { seqs: [seq], rules: [{ record_id: rule.record_id, mode: "replace" }] });
+    expect(texts(replaced, rule)).toEqual([null, "Neu"]);
+    expect(step(replaced, rule.record_id as string).columns).toMatchObject({ cooldown_s: 0 });
+  });
+
+  it("gemeinsam gelöscht: eine früher entfernte Variante wird getrennt angeboten", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    const original = [play(a, 40), play(b, 30, chat("X")), play(b, 30, chat("Y"))];
+    let rule = await newRule(channel, original);
+    rule = await save(channel, rule, [play(a, 50), play(b, 50, chat("X"))]);
+    rule = await save(channel, rule, [play(a, 100)]);
+    const seq = rule.seq as number;
+    await merge(channel, seq, await remove(channel, "/alerts", b));
+    const exact = await planned(channel, { seqs: [seq] });
+    expect(exact.plan).toMatchObject({ needs_choice: false, applicable: true, related: [{ state: "unchanged", mode: "replace",
+      modes: ["insert", "replace", "skip"], variants: [{ selected: false, weight_pct: 30 }] }] });
+    expect(variantTexts(exact.plan)).toEqual(["Y"]);
+    expect(texts(exact, rule)).toEqual([null, "X"]);
+    const more = await planned(channel, { seqs: [seq], rules: [{ record_id: rule.record_id, mode: "insert" }] });
+    expect(texts(more, rule)).toEqual([null, "X", "Y"]);
+  });
+
+  it("Variante entfernt, dann Regel und Alert einzeln gelöscht: Einfügen in den Stand der Löschung", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    let rule = await newRule(channel, [play(a, 50), play(b, 50, chat("X"))]);
+    rule = await save(channel, rule, [play(a, 100)]);
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", b)];
+    const internal = await planned(channel, { seqs });
+    expect(internal.plan).toMatchObject({ needs_choice: false, applicable: true, related: [{ mode: "insert" }] });
+    expect(texts(internal, rule)).toEqual([null, "X"]);
+    const replaced = await planned(channel, { seqs, rules: [{ record_id: rule.record_id, mode: "replace" }] });
+    expect(texts(replaced, rule)).toEqual([null]);
+  });
+
+  it("nur die Textänderung gewählt: die alte Fassung kommt nicht neben die neue", async () => {
+    const channel = await addChannel();
+    const b = await newAlert(channel, "B");
+    let rule = await newRule(channel, [play(b, 100, chat("Alt"))]);
+    rule = await save(channel, rule, [play(b, 100, chat("Neu"))]);
+    const seq = rule.seq as number;
+    expect(texts(await planned(channel, { seqs: [seq] }), rule)).toEqual(["Alt"]);
+    await save(channel, rule, [play(b, 100, chat("Neu"))], { cooldown_s: 7 });
+    expect(await check(channel, [seq])).toMatchObject({ needs_choice: true,
+      related: [{ state: "changed", mode: null, modes: ["replace", "skip"], variants: [] }] });
+  });
+
+  it("eine schon gleich vorhandene Regel braucht keine Entscheidung, auch wenn ihr Alert eine neue ID hat", async () => {
+    const channel = await addChannel();
+    const alert = await newAlert(channel, "Tanz");
+    const other = await newAlert(channel, "Anderer");
+    const rule = await newRule(channel, [play(alert)]);
+    const [ruleRow] = await sql(channel, "SELECT * FROM rule WHERE record_id = ?", rule.record_id as string);
+    const [alertRow] = await sql(channel, "SELECT * FROM alert WHERE record_id = ?", alert.record_id as string);
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", alert), await remove(channel, "/alerts", other)];
+    const insert = (table: string, row: Json): Promise<Json[]> => sql(channel, `INSERT INTO ${table} (${Object.keys(row).join(", ")})
+      VALUES (${Object.keys(row).map(() => "?").join(", ")})`, ...Object.values(row) as SqlStorageValue[]);
+    await insert("alert", { ...alertRow, id: 900 });
+    await insert("rule", { ...ruleRow, id: 901, choices: JSON.stringify([play({ id: 900 })]) });
+    const internal = await planned(channel, { seqs });
+    expect(internal.plan).toMatchObject({ related: [], needs_choice: false, applicable: true, counts: { full: 3 } });
+    expect(internal.steps.map((item) => item.key)).toEqual([other.record_id]);
+  });
+});
+
+describe("Zähler, auf die auch andere wirken", () => {
+  async function afterReset(): Promise<{ channel: Channel; seq: number; element: Json }> {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await sql(channel, "UPDATE counter SET value = 40 WHERE name = 'tore'");
+    await call(channel, "POST", "/counters/tore/reset");
+    const seq = await lastSeq(channel);
+    const [stored] = await sql(channel, "SELECT before, after_print FROM change_element WHERE seq = ?", seq);
+    const state = (value: number): Json => ({ ...JSON.parse(stored!.before as string) as Json, value });
+    return { channel, seq, element: { kind: "counter", key: "tore", after_print: stored!.after_print, state } };
+  }
+
+  it("dieselbe Rücksetzung lässt sich nur einmal zurücknehmen, außer die Rücknahme wird selbst zurückgenommen", async () => {
+    const { channel, seq, element: { state, ...common } } = await afterReset();
+    const first = await planned(channel, { seqs: [seq] });
+    expect(step(first, "tore")).toMatchObject({ value: { add: 40 } });
+    await sql(channel, "UPDATE counter SET value = 43 WHERE name = 'tore'");
+    const restore = await insertEntry(channel, { action: "restore" });
+    await insertElement(channel, restore, { ...common, before: state(3), summary: { value: 43, source_seqs: [seq] }, source_seq: seq });
+    const second = await planned(channel, { seqs: [seq] });
+    expect(second.plan.plan_id).not.toBe(first.plan.plan_id);
+    expect(second.plan).toMatchObject({ applicable: false, elements: [{ status: "impossible", issues: [{ code: "not_restorable" }] }] });
+    expect(step(await planned(channel, { seqs: [restore] }), "tore")).toMatchObject({ value: { add: -40 } });
+    expect((await planned(channel, { seqs: [seq, restore] })).steps).toEqual([]);
+
+    const undone = await insertEntry(channel, { action: "restore" });
+    await insertElement(channel, undone, { ...common, before: state(43), summary: { value: 3 }, source_seq: restore });
+    expect(step(await planned(channel, { seqs: [seq] }), "tore")).toMatchObject({ value: { add: 40 } });
+  });
+
+  it("eine von mehreren zusammen zurückgenommenen Rücksetzungen zählt auch über source_seqs", async () => {
+    const { channel, seq, element: { state, ...common } } = await afterReset();
+    const restore = await insertEntry(channel, { action: "restore" });
+    await insertElement(channel, restore, { ...common, before: state(0), summary: { value: 40, source_seqs: [seq - 1, seq] }, source_seq: seq - 1 });
+    expect((await check(channel, [seq])).elements).toMatchObject([{ status: "impossible", issues: [{ code: "not_restorable" }] }]);
+  });
+
+  it("ein später gesetzter Wert steht als überschrieben da und ändert die plan_id", async () => {
+    const { channel, seq, element: { state, ...common } } = await afterReset();
+    const before = await check(channel, [seq]);
+    expect(before.elements[0].overwrites).toBeUndefined();
+    const set = await insertEntry(channel, { action: "set_value", login: "zweite" });
+    await insertElement(channel, set, { ...common, before: state(0) });
+    const after = await check(channel, [seq]);
+    expect(after.elements).toMatchObject([{ status: "full", overwrites: { actor: { login: "zweite" }, at: expect.any(Number) } }]);
+    expect(after.plan_id).not.toBe(before.plan_id);
+    expect((await check(channel, [seq, set])).elements[0].overwrites).toBeUndefined();
+  });
+});
+
 describe("Grenzfälle", () => {
+  it("was nur etwas Unmögliches braucht, kommt nicht mit", async () => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const alert = await newAlert(channel, "Tanz", clip);
+    await remove(channel, "/alerts", alert);
+    await call(channel, "DELETE", `/media/${String(clip)}`);
+    await sql(channel, "DELETE FROM rule WHERE event_type = 'channel.chat.message'");
+    const state = schema17.states.find((item) => item.key === "regel-sonst")!;
+    const seq = await insertEntry(channel);
+    await insertElement(channel, seq, { ...state, before: { ...state.before, event_type: "channel.chat.message", cooldown_s: 5,
+      choices: JSON.stringify([play(alert, 100, chat("Hallo"))]) },
+    refs: { alerts: [{ id: alert.id, record_id: alert.record_id, name: "Tanz" }], lists: [], counters: [], webhooks: [] } });
+    const without = await planned(channel, { seqs: [seq] });
+    expect(without.plan).toMatchObject({ applicable: false, elements: [{ kind: "rule", status: "impossible", issues: [{ code: "chat_slot_full" }] }] });
+    expect(without.plan.elements).toHaveLength(1);
+    expect(without.steps).toEqual([]);
+    const withSlot = await planned(channel, { seqs: [seq] }, "committed");
+    expect(withSlot.plan.elements.map((item) => [item.kind, item.required ?? false])).toEqual([["alert", true], ["rule", false], ["media", true]]);
+  });
+
+  it("Medium umbenannt und gelöscht, der Stand des Umbenennens fehlt: eingeschränkt zurück", async () => {
+    const channel = await addChannel();
+    const id = await video(channel, "clip.mp4");
+    const renamed = await insertEntry(channel, { action: "update" });
+    await insertElement(channel, renamed, { kind: "media", key: String(id), name: "clip.mp4", after_print: "umbenannt" });
+    await call(channel, "DELETE", `/media/${String(id)}`);
+    const internal = await planned(channel, { seqs: [renamed, await lastSeq(channel)] });
+    expect(internal.plan.elements).toMatchObject([{ status: "limited", issues: [{ code: "state_lost" }] }]);
+    expect(step(internal, String(id))).toMatchObject({ untrash: true, values: null });
+    expect((await check(channel, [await lastSeq(channel)])).elements).toMatchObject([{ status: "full" }]);
+  });
+
+  it("ein abgelaufener Eintrag gibt den Namen eines Mediums nicht mehr her", async () => {
+    const channel = await addChannel();
+    const id = await video(channel, "clip.mp4");
+    const seq = await remove(channel, "/alerts", await newAlert(channel, "Tanz", id));
+    const named = await insertEntry(channel);
+    await insertElement(channel, named, { kind: "media", key: String(id), name: "geheim.mp4", state_version: null });
+    await sql(channel, "DELETE FROM media WHERE id = ?", id);
+    expect((await check(channel, [seq])).elements[0].issues).toEqual([{ code: "media_missing", name: "geheim.mp4" }]);
+    await sql(channel, "UPDATE change_entry SET expires_at = ? WHERE seq = ?", Date.now() - 1, named);
+    expect((await check(channel, [seq])).elements[0].issues).toEqual([{ code: "media_missing" }]);
+  });
+
+  it("das Vorschaubild von Topfi kommt mit; fehlt es endgültig, bleibt es leer", async () => {
+    const channel = await addChannel();
+    const id = await channel.rpc.insertMediaForTest!("image", "vorschau.png") as number;
+    await call(channel, "DELETE", `/media/${String(id)}`);
+    const seq = await insertEntry(channel, { action: "update" });
+    await insertElement(channel, seq, { kind: "settings", key: "topfi", after_print: "anders", before: { enabled: false,
+      preview_media_id: id, embed: { x: 100, foot: 800, size: 400, subtitles: true } } });
+    const found = await planned(channel, { seqs: [seq] });
+    expect(found.plan.elements).toMatchObject([{ kind: "media", key: String(id), required: true }, { kind: "settings", status: "full" }]);
+    expect(step(found, "topfi").values).toMatchObject({ preview_media_id: id });
+    await sql(channel, "UPDATE media SET trashed_at = NULL WHERE id = ?", id);
+    const missing = await planned(channel, { seqs: [seq] });
+    expect(missing.plan.elements).toMatchObject([{ status: "limited", issues: [{ code: "media_missing", name: "vorschau.png" }] }]);
+    expect(step(missing, "topfi").values).toMatchObject({ preview_media_id: null, embed: { x: 100 } });
+  });
+
+  it("eine Regel, deren alter Platz hinter „Sonst“ läge, kommt direkt davor", async () => {
+    const channel = await addChannel();
+    const rules: Json[] = [];
+    for (const name of ["R1", "R2", "R3"]) rules.push(await newRule(channel, [IGNORE], { name }));
+    const read = (): Promise<Json[]> =>
+      sql(channel, "SELECT id, record_id, revision, is_fallback FROM rule WHERE event_type = 'channel.cheer' ORDER BY position");
+    const seqs: number[] = [];
+    for (const rule of [...rules].reverse()) {
+      seqs.push(await remove(channel, "/rules", (await read()).find((row) => row.record_id === rule.record_id)!));
+    }
+    const left = await read();
+    const [position] = await sql(channel, "SELECT json_extract(before, '$.position') AS position FROM change_element WHERE seq = ? AND element_kind = 'rule'", seqs[0]!);
+    expect(left.at(-1)!.is_fallback).toBe(1);
+    expect(position!.position as number).toBeGreaterThan(left.length - 1);
+    expect(step(await planned(channel, { seqs: [seqs[0]!] }), "channel.cheer").record_ids)
+      .toEqual([...left.slice(0, -1).map((row) => row.record_id as string), rules[2]!.record_id, left.at(-1)!.record_id]);
+  });
+
+  it("ein Ersatz-Alert, dessen alte ID vergeben ist, bekommt in der Topfi-Aktion seine neue", async () => {
+    const channel = await addChannel();
+    const [b, a] = [await newAlert(channel, "B"), await newAlert(channel, "A")];
+    const topfi = (id: unknown): Json => ({ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: id, after_busy: "fallback" }] });
+    let rule = await newRule(channel, [topfi(a.id)]);
+    rule = await save(channel, rule, [topfi(b.id)]);
+    await save(channel, rule, [topfi(b.id)], { cooldown_s: 6 });
+    const seq = await remove(channel, "/alerts", a);
+    const stranger = await newAlert(channel, "Fremd");
+    expect(stranger.id).toBe(a.id);
+    const internal = await planned(channel, { seqs: [seq] });
+    const id: unknown = step(internal, a.record_id as string).id;
+    expect(id).not.toBe(stranger.id);
+    expect(step(internal, rule.record_id as string).columns).toMatchObject({ cooldown_s: 6, choices: JSON.stringify([topfi(id)]) });
+  });
+
   it("vergebene Namen bekommen einen Zusatz", async () => {
     const channel = await addChannel();
     const alert = await newAlert(channel, "Tanz");

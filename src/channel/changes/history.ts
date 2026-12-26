@@ -31,6 +31,8 @@ export interface HistoryElement {
   hasState: boolean;
   /** Null for a deletion, and if the element is only named. */
   afterPrint: string | null;
+  /** For a restore: the entry whose state came back. */
+  sourceSeq: number | null;
 }
 
 const EXCLUDE_LIMIT = 5_000;
@@ -110,18 +112,20 @@ export function ruleLosses(ctx: HistoryContext): HistoryElement[] {
 /** The last name of a medium that may be gone for good. */
 export function lastMediaName(ctx: HistoryContext, id: number): string | undefined {
   return ctx.sql.exec<{ name: string }>("SELECT name FROM media WHERE id = ?", id).toArray()[0]?.name ??
-    ctx.sql.exec<{ name: string }>(`SELECT element_name AS name FROM change_element
-      WHERE element_kind = 'media' AND element_key = ? ORDER BY seq DESC LIMIT 1`, String(id)).toArray()[0]?.name;
+    ctx.sql.exec<{ name: string }>(`SELECT element.element_name AS name FROM change_element AS element
+      JOIN change_entry AS entry ON entry.seq = element.seq WHERE entry.expires_at > ? AND element.element_kind = 'media'
+        AND element.element_key = ? ORDER BY element.seq DESC LIMIT 1`, ctx.now, String(id)).toArray()[0]?.name;
 }
 
 function readElements(ctx: HistoryContext, condition: string, ...bindings: SqlStorageValue[]): HistoryElement[] {
   return ctx.sql.exec<{ id: number; seq: number; at: number; actor_kind: string; actor_id: string | null;
     actor_login: string | null; actor_role: string | null; action: string; element_kind: string; element_key: string;
     element_name: string; summary: string; refs: string | null; removed: string | null; state_version: number | null;
-    has_state: number; after_print: string | null }>(
+    has_state: number; after_print: string | null; source_seq: number | null }>(
     `SELECT element.id, element.seq, entry.at, entry.actor_kind, entry.actor_id, entry.actor_login, entry.actor_role,
        entry.action, element.element_kind, element.element_key, element.element_name, element.summary, element.refs,
-       element.removed, element.state_version, element.before IS NOT NULL AS has_state, element.after_print
+       element.removed, element.state_version, element.before IS NOT NULL AS has_state, element.after_print,
+       element.source_seq
      FROM change_element AS element JOIN change_entry AS entry ON entry.seq = element.seq
      WHERE entry.expires_at > ? AND ${condition} ORDER BY element.seq, element.id`, ctx.now, ...bindings
   ).toArray().map((row) => {
@@ -131,7 +135,7 @@ function readElements(ctx: HistoryContext, condition: string, ...bindings: SqlSt
       actor: { kind: row.actor_kind, id: row.actor_id, login: row.actor_login, role: row.actor_role } as ChangeActor,
       name: row.element_name, summary: isRecord(summary) ? summary : {}, refs: parseJson(row.refs),
       removed: parseJson(row.removed), stateVersion: row.state_version, hasState: row.has_state === 1,
-      afterPrint: row.after_print
+      afterPrint: row.after_print, sourceSeq: row.source_seq
     };
   });
 }

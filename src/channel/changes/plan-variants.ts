@@ -10,8 +10,8 @@ import type { HistoryElement } from "./history";
 /** A version of a removed variant. `actions` are as stored, `named` as `namedActions` gives them. */
 export interface LostVersion extends VariantVersion { alert: string; named: unknown[]; refs: unknown }
 
-/** A Topfi action that is still in the rule and only lost its fallback alert: it gets it back in place. */
-export interface LostFallback { choice: number; action: number; named: string }
+/** A Topfi action that is still in the rule and only lost its fallback alert: it gets it back in place. `seq` is the entry that took it. */
+export interface LostFallback { choice: number; action: number; named: string; seq: number }
 
 export interface LostVariants {
   /** Each group is one variant with its versions, the newest first. */
@@ -25,15 +25,17 @@ export interface RuleChange { change: HistoryElement; before: Record<string, unk
 const MARK = "topfi_action";
 
 /**
- * What of these alerts is missing in `choices` (with `namedActions`). `history` has all changes of the rule that removed
- * something. A variant whose Topfi action used the alert only as its fallback counts like one that played it.
+ * What of these alerts is missing in the rule `base`, whose variants with `namedActions` are `choices`. `history` has all
+ * changes of the rule before it that removed something. A variant that only got other actions is not missing. A variant whose Topfi action used the alert only as its fallback counts like one that played it.
  */
-export function lostVariants(choices: readonly RuleVariant[], history: readonly RuleChange[], alerts: ReadonlySet<string>): LostVariants {
+export function lostVariants(base: { row: Record<string, unknown>; refs: unknown }, choices: readonly RuleVariant[],
+  history: readonly RuleChange[], alerts: ReadonlySet<string>): LostVariants {
+  const today = { before: withAlerts(base.row), refs: base.refs };
   const refs = new Map(history.map(({ change }) => [change.seq, change.refs]));
   const groups: LostVersion[][] = [];
   const fallbacks: LostFallback[] = [];
   for (const alert of alerts) {
-    const versions = variantVersions(history.map(asAlertChange), alert).map((version): LostVersion => {
+    const versions = variantVersions(history.map(asAlertChange), alert, today).map((version): LostVersion => {
       const actions = version.actions.map(unmarked);
       const entryRefs = refs.get(version.seq);
       return { ...version, alert, actions, refs: entryRefs, named: namedActions(actions, entryRefs) };
@@ -57,7 +59,8 @@ function findFallback(choices: readonly RuleVariant[], group: readonly LostVersi
     const print = withoutFallback(named);
     const choice = choices.findIndex((candidate, index) => withoutFallback(candidate.actions) === print &&
       !taken.some((fallback) => fallback.choice === index));
-    if (choice >= 0) return { choice, action, named: (named[action] as { fallback_alert_id: string }).fallback_alert_id };
+    if (choice >= 0) return { choice, action, seq: group[0]!.seq,
+      named: (named[action] as { fallback_alert_id: string }).fallback_alert_id };
   }
   return null;
 }
@@ -105,9 +108,7 @@ export function hadAlert(change: HistoryElement, alerts: ReadonlySet<string>): b
  * `unmarked` turns it back.
  */
 function asAlertChange({ change, before }: RuleChange): RuleChangeEntry {
-  const choices = before && typeof before.choices === "string" ? parseJson(before.choices) : null;
-  const marked = Array.isArray(choices) ? (choices as unknown[]).map((choice) => isRecord(choice) && Array.isArray(choice.actions)
-    ? { ...choice, actions: choice.actions.map(asAlert) } : choice) : null;
+  const marked = markedChoices(before);
   const removed = (Array.isArray(change.removed) ? change.removed as unknown[] : []).flatMap((item): unknown[] => {
     if (!isRecord(item)) return [];
     if (typeof item.fallback_alert_record_id !== "string") {
@@ -120,7 +121,18 @@ function asAlertChange({ change, before }: RuleChange): RuleChangeEntry {
       alert_record_ids: [item.fallback_alert_record_id] }] : [];
   });
   return { seq: change.seq, at: change.at, actor: change.actor, refs: change.refs, removed,
-    before: before && { ...before, choices: marked ? JSON.stringify(marked) : before.choices } };
+    before: withAlerts(before) };
+}
+
+function markedChoices(row: Record<string, unknown> | null): unknown[] | null {
+  const choices = row && typeof row.choices === "string" ? parseJson(row.choices) : null;
+  return Array.isArray(choices) ? (choices as unknown[]).map((choice) => isRecord(choice) && Array.isArray(choice.actions)
+    ? { ...choice, actions: choice.actions.map(asAlert) } : choice) : null;
+}
+
+function withAlerts(row: Record<string, unknown> | null): Record<string, unknown> | null {
+  const marked = markedChoices(row);
+  return row && marked ? { ...row, choices: JSON.stringify(marked) } : row;
 }
 
 function asAlert(action: unknown): unknown {

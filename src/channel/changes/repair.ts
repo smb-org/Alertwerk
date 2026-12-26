@@ -2,6 +2,7 @@ import type { RestoreIssue } from "../../shared/changes";
 import { primaryMediaId, type MediaKind } from "../../shared/media-list";
 import { mapRuleActions } from "../config-transfer";
 import { isRecord, parseJson } from "../helpers";
+import { statePrint } from "./state";
 import type { StateRow } from "./upgrade";
 
 // Takes out of a stored content what points to something that is gone for good.
@@ -70,6 +71,17 @@ export function namedChoices(row: StateRow, refs: unknown): Array<{ weight_pct: 
   return (Array.isArray(choices) ? choices as unknown[] : []).map((choice) => isRecord(choice)
     ? { weight_pct: choice.weight_pct as number, actions: namedActions(Array.isArray(choice.actions) ? choice.actions : [], refs) }
     : { weight_pct: 0, actions: [] });
+}
+
+/** Like `statePrint`, but alerts and lists count by their `record_id`, so it compares rules of different times. */
+export function rulePrint(row: StateRow, refs: unknown): string {
+  const lists = new Map(references(refs, "lists").map((list) => [list.id, list.record_id]));
+  const conditions = parseJson(String(row.conditions));
+  const all = isRecord(conditions) && Array.isArray(conditions.all) ? (conditions.all as unknown[]).map((condition) =>
+    isRecord(condition) && isRecord(condition.value) && lists.has(condition.value.list_id)
+      ? { ...condition, value: { ...condition.value, list_id: lists.get(condition.value.list_id) } } : condition) : null;
+  return statePrint("rule", { ...row, choices: JSON.stringify(namedChoices(row, refs)),
+    ...(all ? { conditions: JSON.stringify({ ...conditions as Record<string, unknown>, all }) } : {}) });
 }
 
 /**

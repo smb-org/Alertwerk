@@ -1,4 +1,4 @@
-import type { ChatSlotState, RelatedRule, RestoreElement, RestoreIssue, RestoreLastChange, RestoreRequest,
+import type { ChatSlotState, RelatedRule, RestoreElement, RestoreIssue, RestoreIssueCode, RestoreLastChange, RestoreRequest,
   RestoreRuleMode } from "../../shared/changes";
 import { RULE_EVENT_TYPES, type RuleConditions, type RuleEventType } from "../../shared/types";
 import { ruleNeedsRemote, validateRule } from "../../rules";
@@ -8,8 +8,8 @@ import { changesSince, isUntouchedSince, lastOtherChange, latestDeletion, printB
 import { validateRuleReferences } from "./lookup";
 import { canonicalJson } from "./print";
 import { chooseVersions, hadAlert, lostVariants, removedAlerts, withLostVariants, type LostVersion } from "./plan-variants";
-import { connectRule, namedChoices, references } from "./repair";
-import { readElementState, statePrint } from "./state";
+import { connectRule, namedChoices, namedRecord, references, rulePrint } from "./repair";
+import { readElementState } from "./state";
 import type { RestoreStep, RuleColumns, RuleStep } from "./steps";
 import { IdSpace, limit, selected, type RestoreContext, type RestoreSelection, type TargetState } from "./target";
 import type { StateRow } from "./upgrade";
@@ -88,8 +88,11 @@ interface RulePlanning {
 }
 
 /**
- * One rule. `changes` are its selected elements, `losses` all its changes that removed something. Its base is the rule of
- * today or, if it is missing, the state it was deleted with; taking the changes back starts from there.
+ * One rule. `changes` are its selected elements, `losses` all its changes that removed something.
+ *
+ * It starts from the rule of today or, if it is missing, from the state it was deleted with. If nothing happened since the
+ * selected changes, they are taken back first, exactly. What returning alerts lost in other entries is looked for in the
+ * result and offered on top of it; only an entry whose variant is really missing there counts as a removal.
  */
 function planRule(planning: RulePlanning, key: string, changes: readonly HistoryElement[], losses: readonly HistoryElement[],
   decision: Decision | undefined): PlannedRule | null {
@@ -102,54 +105,63 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
   target.prints[`rule:${key}`] = current?.print ?? null;
   if (!current && !deletion) return null;
 
-  const base = current ? { ok: true as const, row: current.row } : storedState(ctx, deletion!);
-  if (!base.ok) return changes.length > 0 ? target.refuse(changes, base.issue) : null;
-  const baseRefs: unknown = current ? current.refs : deletion!.refs;
+  const stored = current ? { ok: true as const, row: current.row } : storedState(ctx, deletion!);
+  if (!stored.ok) return changes.length > 0 ? target.refuse(changes, stored.issue) : null;
+  const base: RuleBase = { row: stored.row, refs: current ? current.refs : deletion!.refs, seq: deletion?.seq ?? null };
   const basePrint = current ? current.print : printBefore(ctx, deletion!);
-
-  // What the rule and its alert were deleted with together is its state then; older removals are no part of that.
-  const together = deletion ? deletedWith(ctx, returning, deletion.seq) : new Set<string>();
-  const concerned = new Set([...returning].filter((alert) => !together.has(alert)));
-  const selectedIds = new Set(stateful.map((change) => change.id));
-  const found = losses.filter((change) => change.afterPrint !== null && !selectedIds.has(change.id) &&
-    removedAlerts(change).some((alert) => concerned.has(alert)));
-  const taken = [...stateful, ...found].filter((change) => change.id !== deletion?.id).sort((a, b) => a.seq - b.seq);
   const isSelected = stateful.length > 0;
   const isGone = !current && !isSelected;
-  if (!isSelected && taken.length === 0 && !isGone) return null;
 
-  const isUntouched = isUntouchedSince(ctx, taken, basePrint);
+  const own = stateful.filter((change) => change.id !== deletion?.id);
+  const before = own[0] ? stateBefore(ctx, own[0]) : null;
+  const isBack = current !== null && before?.ok === true &&
+    rulePrint(before.base.row, before.base.refs) === rulePrint(current.row, current.refs);
+  const isOwnUntouched = isBack || isUntouchedSince(ctx, own, basePrint);
   // Taking a change back as a whole would also bring variants whose alerts nobody asked for.
-  const bringsOthers = taken.some((change) => removedAlerts(change).some((alert) => !returning.has(alert) &&
-    (selectedIds.has(change.id) ? target.isExcluded("alert", alert) : !hasAlertToday(ctx, alert))));
-  const isPlain = isUntouched && !bringsOthers;
+  const bringsExcluded = own.some((change) => removedAlerts(change).some((alert) => !returning.has(alert) && target.isExcluded("alert", alert)));
+  const isExact = isBack || (isOwnUntouched && !bringsExcluded);
+  if (isExact && before?.ok === false) return target.refuse(changes, before.issue);
+  const start = isExact && before?.ok ? before.base : base;
 
-  const choices = namedChoices(base.row, baseRefs);
-  const ownAlerts = stateful.filter((change) => change.id !== deletion?.id).flatMap(removedAlerts);
-  const wanted = new Set([...concerned, ...ownAlerts].filter((alert) => target.canProvideAlert(alert)));
-  const history = taken.length === 0 ? [] : losses.filter((change) => change.afterPrint !== null)
+  // What the rule and its alert were deleted with together is its state then; older removals are no part of that.
+  const together = deletion ? deletedWith(ctx, returning, [deletion.seq]) : new Set<string>();
+  const concerned = new Set([...returning].filter((alert) => !together.has(alert)));
+  const wanted = new Set([...concerned, ...(isExact ? [] : own.flatMap(removedAlerts))].filter((alert) => target.canProvideAlert(alert)));
+  const history = wanted.size === 0 ? [] : losses.filter((change) => change.afterPrint !== null && (!isExact || !own[0] || change.seq < own[0].seq))
     .map((change) => ({ change, before: rowBefore(planning, change) }));
-  const lost = lostVariants(choices, history, wanted);
+  const choices = namedChoices(start.row, start.refs);
+  const lost = lostVariants(start, choices, history, wanted);
   const groups = lost.groups.filter((group) => concerned.has(group[0]!.alert) ||
-    group.some((version) => stateful.some((change) => change.seq === version.seq)));
+    group.some((version) => own.some((change) => change.seq === version.seq)));
   const versions = chooseVersions(groups, decision?.versions ?? []);
   const inserted = withLostVariants(choices, versions.map((version, index) => version ?? groups[index]![0]!), lost.fallbacks);
   const hasLost = groups.length > 0 || lost.fallbacks.length > 0;
+  if (!isSelected && !isGone && !hasLost) return null;
+
+  // The newest version of a variant is the one that was removed, the older ones only got other actions.
+  const removals = new Set([...groups.map((group) => group[0]!.seq), ...lost.fallbacks.map((fallback) => fallback.seq)]);
+  const found = losses.filter((change) => removals.has(change.seq) && !own.includes(change));
+  const isUntouched = isSelected ? isOwnUntouched : isUntouchedSince(ctx, found, basePrint);
+  const bringsOthers = found.some((change) => removedAlerts(change).some((alert) => !returning.has(alert) && !hasAlertToday(ctx, alert)));
+  const isPlain = isSelected ? isExact && !hasLost
+    : !isGone && isUntouched && !bringsOthers && groups.every((group) => group.length === 1);
+  // With the alert the rule goes back to what it was right before that deletion; more is only an offer.
+  const deletedHere = deletedWith(ctx, returning, own.map((change) => change.seq));
+  const isOffer = isSelected && isExact && [...groups.map((group) => group[0]!.alert),
+    ...lost.fallbacks.map((fallback) => namedRecord(fallback.named)!)].every((alert) => deletedHere.has(alert));
   const canInsert = hasLost && inserted !== null && !isPlain;
-  // Everything is back already, and nobody asked for more.
-  if (!isSelected && !isGone && !hasLost && !isUntouched) return null;
 
   const modes: RestoreRuleMode[] = [...(canInsert ? ["insert" as const] : []), "replace", "skip"];
-  const preselected: RestoreRuleMode | null = isGone ? "skip" : isPlain ? "replace" : canInsert ? "insert"
+  const preselected: RestoreRuleMode | null = isGone ? "skip" : isPlain || isOffer ? "replace" : canInsert ? "insert"
     : isUntouched && !hasLost ? "skip" : null;
-  const isRelated = found.length > 0 || isGone || !isPlain;
+  const isRelated = !isSelected || !isPlain;
   // A choice that is no longer offered has to be made again.
   const mode = !isRelated || !decision ? preselected : modes.includes(decision.mode) ? decision.mode : null;
   const isOpen = mode === null || (mode === "insert" && versions.includes(undefined));
 
   const related: RelatedRule | null = !isRelated ? null : {
     record_id: key, name: String(base.row.name), state: isGone ? "deleted" : isUntouched ? "unchanged" : "changed",
-    ...lastChange(planning, isGone ? deletion! : null, isUntouched, taken),
+    ...lastChange(planning, isGone ? deletion! : null, isUntouched, isSelected ? own : found),
     selected: mode !== "skip", modes, mode,
     variants: groups.flatMap((group, variant) => group.map((version) => ({ seq: version.seq, index: version.index, variant,
       weight_pct: version.weight_pct, actions: version.actions, alert_name: target.alertName(version.alert) ?? "",
@@ -162,32 +174,32 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
     return null;
   }
   // „Skip“ still brings back a rule whose deletion is selected, only without the older changes.
-  if (mode === "skip" && (current || isGone)) return null;
+  if (mode === "skip" && (current || !stateful.some((change) => change.id === deletion!.id))) return null;
 
-  const sources = [...stateful, ...(mode === "skip" ? [] : found), ...(deletion ? [deletion] : [])]
+  const chosen = new Set(versions.map((version) => version?.seq));
+  const undone = mode === "insert" ? losses.filter((change) => found.includes(change) || chosen.has(change.seq))
+    : mode === "replace" && !isSelected && !isGone ? found : [];
+  const sources = [...stateful, ...undone, ...(deletion ? [deletion] : [])]
     .filter((change, index, all) => all.findIndex((other) => other.id === change.id) === index).sort((a, b) => a.seq - b.seq);
-  let row = base.row;
-  let refs = baseRefs;
-  let source = deletion?.seq ?? taken[0]!.seq;
-  let next = choices;
-  if (mode === "replace" && taken.length > 0) {
-    const stored = storedState(ctx, taken[0]!);
-    if (!stored.ok) return target.refuse(sources, stored.issue);
-    ({ row } = stored);
-    ({ refs } = taken[0]!);
-    source = taken[0]!.seq;
-    next = namedChoices(row, refs);
-  } else if (mode === "insert") {
-    next = inserted!.map((choice) => ({ weight_pct: choice.weight_pct, actions: [...choice.actions] }));
-    refs = withNames(refs, versions as LostVersion[]);
+  let goal = base;
+  if (mode === "insert") goal = { ...start, refs: withNames(start.refs, versions as LostVersion[]) };
+  const oldest = isSelected ? own[0] : isGone ? undefined : found[0];
+  if (mode === "replace" && oldest) {
+    const old = stateBefore(ctx, oldest);
+    if (!old.ok) return target.refuse(sources, old.issue);
+    goal = old.base;
   }
+  const { row, refs } = goal;
+  const source = goal.seq ?? sources[0]!.seq;
+  const next = mode === "insert" ? inserted!.map((choice) => ({ weight_pct: choice.weight_pct, actions: [...choice.actions] }))
+    : namedChoices(row, refs);
   const name = String(row.name);
-  if (current && mode === "replace" && statePrint("rule", row) === current.print) {
+  if (current && mode === "replace" && rulePrint(row, refs) === rulePrint(current.row, current.refs)) {
     target.report(sources, [], { name });
     return null;
   }
 
-  const connected = connectRule(row, refs, next, target, (recordId) => target.alertName(recordId));
+  const connected = target.askFor(`rule:${key}`, () => connectRule(row, refs, next, target, (recordId) => target.alertName(recordId)));
   const { issues } = connected;
   const columns = ruleColumns(connected.row);
   let needsSlot = false;
@@ -214,9 +226,17 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
   };
 }
 
-/** Alerts whose own deletion is in the same entry as that of the rule. */
-function deletedWith(ctx: RestoreContext, alerts: ReadonlySet<string>, seq: number): Set<string> {
-  return new Set([...alerts].filter((alert) => latestDeletion(ctx, "alert", alert)?.seq === seq));
+/** A state of a rule, and the entry it is from; null for the one of today. */
+interface RuleBase { row: StateRow; refs: unknown; seq: number | null }
+
+function stateBefore(ctx: RestoreContext, change: HistoryElement): { ok: true; base: RuleBase } | { ok: false; issue: RestoreIssueCode } {
+  const stored = storedState(ctx, change);
+  return stored.ok ? { ok: true, base: { row: stored.row, refs: change.refs, seq: change.seq } } : stored;
+}
+
+/** Alerts whose own deletion is in one of these entries. */
+function deletedWith(ctx: RestoreContext, alerts: ReadonlySet<string>, seqs: readonly number[]): Set<string> {
+  return new Set(seqs.length === 0 ? [] : [...alerts].filter((alert) => seqs.includes(latestDeletion(ctx, "alert", alert)?.seq ?? 0)));
 }
 
 function hasAlertToday(ctx: RestoreContext, recordId: string): boolean {
