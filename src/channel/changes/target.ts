@@ -6,7 +6,7 @@ import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { changesSince, isCreation, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
+import { addsUp, changesSince, isCreation, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
@@ -668,21 +668,6 @@ function alertStep({ op, key, source, id, name: text, isKept, doc }: PlannedAler
   const step: AlertStep = { kind: "alert", op: op!, key, source_seq: source, id, name: text, doc: "" };
   setContent(step, "doc", isKept, doc);
   return step;
-}
-
-/** Whether taking back this change of a counter adds to its value: a reset, or an import or a restore that names its value. */
-function addsUp(change: HistoryElement): boolean {
-  return change.afterPrint !== null && (change.action === "reset" ||
-    (change.action !== "set_value" && typeof change.summary.value === "number"));
-}
-
-/**
- * Whether one of the `later` changes took this one back and was not taken back itself. `source_seq` only says whose state
- * came back, so it counts only without `source_seqs`.
- */
-function isTakenBack(seq: number, later: readonly HistoryElement[]): boolean {
-  return later.some((change) => change.seq > seq && change.action === "restore" && (Array.isArray(change.summary.source_seqs)
-    ? (change.summary.source_seqs as unknown[]).includes(seq) : change.sourceSeq === seq) && !isTakenBack(change.seq, later));
 }
 
 interface Named extends Record<string, SqlStorageValue> { key: string; name: string }

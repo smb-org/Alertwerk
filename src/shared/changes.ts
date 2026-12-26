@@ -216,6 +216,11 @@ export interface RestoreElement {
   overwrites?: RestoreLastChange;
   /** Not selected, but something selected needs it. */
   required?: true;
+  /**
+   * It goes: a rule „Sonst“ that a selected restore had put back, and that is unchanged. The one which that restore removed
+   * comes back in its place. Everything else in a plan comes back.
+   */
+  removed?: true;
   source_seqs: number[];
 }
 

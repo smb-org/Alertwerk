@@ -3,10 +3,10 @@ import { RESTORE_PLAN_ELEMENTS, RESTORE_PLAN_KEPT, RESTORE_PLAN_RELATED_BYTES, t
 import { areImports, elementsOf, entriesExist, readRestoreRequest, type HistoryElement } from "./history";
 import { planRules, type PlannedRules } from "./plan-rules";
 import { contentPrint } from "./print";
-import { readRuleNeeds, replacedFallbacks, separateImported, type ImportedElement, type ImportedElements,
-  type KeptElement } from "./removal";
+import { putBack, readRuleNeeds, replacedFallbacks, separateImported, separateSwapped, type Groups, type ImportedElement,
+  type ImportedElements, type KeptElement } from "./removal";
 import { inOrder, type RemoveStep, type RestoreStep } from "./steps";
-import { buildTargetState, type RestoreContext, type RestoreSelection, type TargetState } from "./target";
+import { buildTargetState, type RestoreContext, type TargetState } from "./target";
 
 export type { RestoreContext } from "./target";
 
@@ -43,7 +43,8 @@ export function planRestore(ctx: Omit<RestoreContext, "now">, request: unknown, 
   if (!areImports(context, imports)) return { ok: false, status: 400, error: "invalid_restore_request" };
 
   const { groups, excluded, created } = select(elementsOf(context, input.seqs), input.exclude, imports);
-  const imported = separateImported(context, created, groups);
+  const imported = separateImported(context, created, groups, input.seqs);
+  separateSwapped(context, groups, imported);
   const { target, rules, removed, kept, reserved, steps: restored } = settle(context, { groups, excluded }, imported, imports, input.rules, chat);
   const steps = inOrder([...[...removed.values()].map(({ kind, key, seq, seqs }): RemoveStep =>
     ({ kind: "remove", element_kind: kind, key, source_seq: seq, source_seqs: seqs })), ...restored]);
@@ -82,12 +83,12 @@ interface Settled {
 
 /**
  * Plans with everything imported removed, looks what of it is still needed then, and starts again without removing that,
- * until nothing is missing. What stays takes a name, an id or a place, so all the rest depends on it. Each round keeps at
- * least one more element.
+ * until nothing is missing. What stays takes a name, an id or a place, so all the rest depends on it, and selected changes of
+ * it have to be taken back. Each round keeps at least one more element.
  */
-function settle(ctx: RestoreContext, selection: Omit<RestoreSelection, "removed">, imported: ImportedElements, imports: readonly number[],
-  decisions: NonNullable<RestoreRequest["rules"]>, chat: ChatSlotState): Settled {
-  const { gone } = imported;
+function settle(ctx: RestoreContext, selection: { groups: Groups; excluded: Set<string> }, imported: ImportedElements,
+  imports: readonly number[], decisions: NonNullable<RestoreRequest["rules"]>, chat: ChatSlotState): Settled {
+  const gone = new Map(imported.gone);
   const removed = new Map(imported.there);
   const kept = [...imported.changed];
   const present = removed.size + gone.size > 0 ? readRuleNeeds(ctx) : new Map<string, never>();
@@ -106,22 +107,26 @@ function settle(ctx: RestoreContext, selection: Omit<RestoreSelection, "removed"
     const written = new Set(rules.steps.filter((step) => step.kind === "rule").map((step) => step.key));
     const needed = new Set([...present].filter(([key]) => !written.has(key) && !removed.has(`rule:${key}`)).flatMap(([, rule]) => rule.needs));
     const isNeeded = (id: string): boolean => needed.has(id) || target.isAskedFor(id);
-    const staying = [...removed].filter(([id, { kind, key }]) => {
+    const staying = [...removed].filter(([id, { kind, key, swapped }]) => {
       if (kind !== "rule") return isNeeded(id);
       const rule = present.get(key);
-      // An event type that had a rule „Sonst“ before the import must not end up without one.
-      return rule?.isFallback === true && replaced.has(rule.type) && !rules.fallbacks.has(rule.type);
+      // An event type that had a rule „Sonst“ before must not end up without one.
+      return rule?.isFallback === true && (swapped !== undefined || replaced.has(rule.type)) && !rules.fallbacks.has(rule.type);
     });
-    for (const [id, { seq, kind, name }] of staying) {
-      removed.delete(id);
-      kept.push({ seq, kind, name, reason: "in_use" });
-    }
-    if (staying.length > 0) continue;
-
     // Missing already, but something that comes back brings it along.
     const back = [...gone].filter(([id]) => target.isAskedFor(id) &&
       target.elements.some((element) => `${element.kind}:${element.key}` === id && element.status !== "impossible"));
-    kept.push(...back.map(([, { seq, kind, name }]): KeptElement => ({ seq, kind, name, reason: "in_use" })));
+    for (const [id, element] of [...staying, ...back]) {
+      const { seq, kind, name, swapped } = element;
+      removed.delete(id);
+      gone.delete(id);
+      putBack(selection.groups, element);
+      if (!swapped) kept.push({ seq, kind, name, reason: "in_use" });
+    }
+    if (staying.length > 0 || back.some(([, element]) => element.changes.length > 0)) continue;
+
+    for (const { swapped, seqs, name } of removed.values()) if (swapped) target.elements.push({ kind: "rule", key: swapped.key, name,
+      status: "full", issues: [], removed: true, source_seqs: seqs });
     const reserved = [...removed, ...gone].filter(([id, element]) => element.wasReserved && !isNeeded(id)).map(([, element]) => element.key).sort();
     return { target, rules, steps, removed, kept, reserved };
   }

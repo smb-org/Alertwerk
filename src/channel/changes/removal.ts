@@ -2,7 +2,8 @@ import type { KeptImport } from "../../shared/changes";
 import { isCounterName } from "../../actions/counter";
 import { parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
-import { isCreation, isUntouchedSince, storedState, type HistoryContext, type HistoryElement } from "./history";
+import { hasOtherValue, importsInForce, isCreation, isUntouchedSince, storedState, type HistoryContext,
+  type HistoryElement } from "./history";
 import { references } from "./repair";
 import { readElementState, statePrint, type ElementState, type StoredListMember } from "./state";
 import type { ImportedKind } from "./steps";
@@ -24,6 +25,10 @@ export interface ImportedElement {
   seqs: number[];
   /** The name of the counter was reserved before the import. */
   wasReserved: boolean;
+  /** The selected changes after its creation. They go with it, but if it stays, they are taken back like any others. */
+  changes: HistoryElement[];
+  /** The creation, if it was a restore and not an import: then only „Sonst“ goes, for the one that comes back. */
+  swapped?: HistoryElement;
 }
 
 export type KeptElement = KeptImport & { seq: number };
@@ -38,15 +43,17 @@ export interface ImportedElements {
   prints: Record<string, string>;
 }
 
-type Groups = Map<string, Map<string, HistoryElement[]>>;
+/** Selected changes by kind and key, for each the oldest first. */
+export type Groups = Map<string, Map<string, HistoryElement[]>>;
 
 /**
  * Sorts what the imports `created`, for each element the oldest first. Selected later changes of something that goes are
- * taken out of `groups`, because nothing is left of them. A counter also changed before the import is no new one: its import
- * joins its group and is taken back like any other change.
+ * taken out of `groups`, because nothing is left of them; `putBack` undoes that. A counter also changed before the import is
+ * no new one: its import joins its group and is taken back like any other change. `seqs` are all selected entries.
  */
-export function separateImported(ctx: HistoryContext & Pick<ChangeContext, "readKv">, created: Groups, groups: Groups): ImportedElements {
+export function separateImported(ctx: HistoryContext, created: Groups, groups: Groups, seqs: readonly number[]): ImportedElements {
   const result: ImportedElements = { there: new Map(), gone: new Map(), changed: [], prints: {} };
+  const inForce = created.has("counter") ? importsInForce(ctx, seqs) : [];
   for (const [kind, elements] of created) for (const [key, creations] of elements) {
     if (!IMPORTED_KINDS.includes(kind)) continue;
     const kinds = kind === "list" ? ["list", "list_members"] : [kind];
@@ -59,7 +66,8 @@ export function separateImported(ctx: HistoryContext & Pick<ChangeContext, "read
     }
     const chain = all.filter((change) => change.stateVersion !== null || isCreation(change));
     const current = readElementState(ctx, kind as ImportedKind, key);
-    const element: ImportedElement = { kind: kind as ImportedKind, key, name: current?.name ?? last.name,
+    const element: ImportedElement = { kind: kind as ImportedKind, key, name: current?.name ?? all.at(-1)!.name,
+      changes: all.filter((change) => change !== first),
       id: current && kind !== "counter" ? Number(current.row.id) : null, seq: last.seq,
       seqs: [...new Set(chain.map((change) => change.seq))], wasReserved: first.summary.was_reserved === true };
     const id = `${kind}:${key}`;
@@ -67,7 +75,8 @@ export function separateImported(ctx: HistoryContext & Pick<ChangeContext, "read
       // What somebody did to the value of a counter is not in its print, but has an entry.
       result.prints[id] = kind !== "counter" ? current.print : `${current.print}@${String(ctx.sql.exec<{ seq: number | null }>(
         "SELECT MAX(seq) AS seq FROM change_element WHERE element_kind = 'counter' AND element_key = ?", key).one().seq)}`;
-      const isUnchanged = kind === "list" ? isListUntouchedSince(ctx, chain, current) : isUntouchedSince(ctx, chain, current.print);
+      const isUnchanged = kind === "list" ? isListUntouchedSince(ctx, chain, current)
+        : isUntouchedSince(ctx, chain, current.print) && !(kind === "counter" && hasOtherValue(ctx, first, chain, inForce));
       if (!isUnchanged) {
         result.changed.push({ seq: last.seq, kind: element.kind, name: element.name, reason: "changed" });
         continue;
@@ -77,6 +86,41 @@ export function separateImported(ctx: HistoryContext & Pick<ChangeContext, "read
     for (const name of kinds) groups.get(name)?.delete(key);
   }
   return result;
+}
+
+/** The element stays after all, so what was selected of it is taken back on its own. */
+export function putBack(groups: Groups, element: ImportedElement): void {
+  for (const change of [...element.swapped ? [element.swapped] : [], ...element.changes]) {
+    const group = groups.get(change.kind) ?? new Map<string, HistoryElement[]>();
+    groups.set(change.kind, group.set(change.key, [...group.get(change.key) ?? [], change]));
+  }
+}
+
+/**
+ * A selected restore can have put back a rule „Sonst“ for another one, which it removed. An event type has only one and
+ * nobody can delete it, so taking that restore back swaps them again: the one of today joins `imported.there`, unless
+ * somebody changed it since.
+ */
+export function separateSwapped(ctx: HistoryContext, groups: Groups, imported: ImportedElements): void {
+  const rules = groups.get("rule") ?? new Map<string, HistoryElement[]>();
+  const candidates = [...rules].filter(([, [first]]) => first!.action === "restore" && first!.stateVersion === null && first!.afterPrint !== null);
+  for (const [key, all] of candidates) {
+    const [first, ...changes] = all as [HistoryElement, ...HistoryElement[]];
+    const current = readElementState(ctx, "rule", key);
+    if (current?.row.is_fallback !== 1) continue;
+    const chain = [first, ...changes.filter((change) => change.stateVersion !== null)];
+    if (!isUntouchedSince(ctx, chain, current.print)) continue;
+    const isReplaced = [...rules.values()].flat().some((change) => {
+      if (change.seq !== first.seq || change.stateVersion === null || change.afterPrint !== null) return false;
+      const stored = storedState(ctx, change);
+      return stored.ok && stored.row.is_fallback === 1 && stored.row.event_type === current.row.event_type;
+    });
+    if (!isReplaced) continue;
+    imported.prints[`rule:${key}`] = current.print;
+    imported.there.set(`rule:${key}`, { kind: "rule", key, name: current.name, id: Number(current.row.id), seq: first.seq,
+      seqs: [...new Set(chain.map((change) => change.seq))], wasReserved: false, changes, swapped: first });
+    rules.delete(key);
+  }
 }
 
 /**

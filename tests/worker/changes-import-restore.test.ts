@@ -256,9 +256,7 @@ describe("Import zurückholen", () => {
     for (const kind of ["rules", "alerts", "lists", "counters"] as const) {
       const key = kind === "counters" ? "name" : "record_id";
       const present = new Set((now[kind] as Json[]).map((item) => item[key] as string));
-      const missing = (imported[kind] as Json[]).filter((item) => !present.has(item[key] as string));
-      // What came back stays until somebody deletes it, so both „Sonst“ cannot be there.
-      expect(missing.every((item) => item.is_fallback === 1), kind).toBe(true);
+      expect((imported[kind] as Json[]).filter((item) => !present.has(item[key] as string)), kind).toEqual([]);
     }
     expect((now.members as Json[]).filter((item) => ["71", "72"].includes(item.user_id as string)).map((item) => item.user_id)).toEqual(["72"]);
   });
@@ -355,9 +353,15 @@ describe("Verschachteltes", () => {
     await importInto(channel, body);
     const later = await configuration(channel);
     const plan = await check(channel, [first], without(first));
-    // Counters keep their name, so those of the first import are still there. A rule of the second one uses „Neu“.
-    expect(plan.imported).toEqual([{ seq: first, removable: 1, kept: [{ kind: "counter", name: "Neu", reason: "in_use" }] }]);
+    // Counters keep their name, so those of the first import are still there. They were in the second one too, which left no
+    // entry for them because nothing about them was different.
+    const { removable, kept } = importedOf(plan, first);
+    expect(removable).toBe(0);
+    expect(kept).toHaveLength(2);
+    expect(kept).toEqual(expect.arrayContaining([{ kind: "counter", name: "Neu", reason: "changed" },
+      { kind: "counter", name: "Wieder da", reason: "changed" }]));
     await restore(channel, [first]);
+    expect([await counterValue(channel, "neu"), await counterValue(channel, "gesperrt")]).toEqual([2, 1]);
     const now = await configuration(channel);
     const keys = new Set((now.alerts as Json[]).map((item) => item.record_id as string));
     expect((later.alerts as Json[]).every((item) => keys.has(item.record_id as string))).toBe(true);
@@ -458,6 +462,182 @@ describe("Verschachteltes", () => {
     const counter = { seq, kind: "counter", key: "neu" };
     await restore(channel, [seq], { ...without(seq), exclude: [counter] });
     expect(await counterValue(channel, "neu")).toBe(2);
+  });
+});
+
+describe("Gewählte Änderungen an Importiertem, das bleibt", () => {
+  const edit = async (channel: Channel, alert: Json, name: string): Promise<number> => {
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name, doc: JSON.parse(alert.doc as string), ...identity(alert) });
+    return lastSeq(channel);
+  };
+
+  it("ein Alert, den eine neue Regel spielt, bleibt ohne die Änderung", async () => {
+    const channel = await addChannel();
+    const { body } = await furnish(channel);
+    const seq = await importInto(channel, body);
+    const alert = await byName(channel, "alert", "Neu");
+    const changed = await edit(channel, alert, "Neuer");
+    await newRule(channel, [play(alert)], { name: "Danach" });
+    const plan = await check(channel, [seq, changed], without(seq));
+    expect(importedOf(plan, seq).kept).toEqual([{ kind: "alert", name: "Neuer", reason: "in_use" }]);
+    expect(element(plan, alert.record_id as string)).toMatchObject({ status: "full", source_seqs: [changed] });
+    await restore(channel, [seq, changed], without(seq));
+    expect(await sql(channel, "SELECT name FROM alert WHERE record_id = ?", alert.record_id as string)).toEqual([{ name: "Neu" }]);
+  });
+
+  it("ein zurückgesetzter Zähler, den eine neue Regel braucht, bekommt seinen Stand zurück", async () => {
+    const channel = await addChannel();
+    const { body } = await furnish(channel);
+    const seq = await importInto(channel, body);
+    await call(channel, "POST", "/counters/neu/reset");
+    const reset = await lastSeq(channel);
+    await sql(channel, "UPDATE counter SET value = value + 1 WHERE name = 'neu'");
+    await newRule(channel, [IGNORE], { name: "Danach", always_actions: [{ type: "counter", counter: "neu", delta: 1 }] });
+    const plan = await check(channel, [seq, reset], without(seq));
+    expect(importedOf(plan, seq).kept).toEqual([{ kind: "counter", name: "Neu", reason: "in_use" }]);
+    await restore(channel, [seq, reset], without(seq));
+    expect(await counterValue(channel, "neu")).toBe(3);
+  });
+
+  it("ein geändertes „Sonst“, dessen altes abgewählt ist, bleibt ohne die Änderung", async () => {
+    const channel = await addChannel();
+    const { body } = await furnish(channel);
+    const [old] = await sql(channel, "SELECT record_id FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1");
+    const seq = await importInto(channel, body);
+    const [fallback] = await sql(channel, "SELECT * FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1");
+    const changed = await save(channel, fallback!, [IGNORE], { name: "Umbenannt", is_fallback: true });
+    const more = { ...without(seq), exclude: [{ seq, kind: "rule", key: old!.record_id }] };
+    expect(importedOf(await check(channel, [seq, changed.seq as number], more), seq).kept).toEqual([{ kind: "rule", name: "Umbenannt", reason: "in_use" }]);
+    await restore(channel, [seq, changed.seq as number], more);
+    expect(await sql(channel, "SELECT name, record_id FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1"))
+      .toEqual([{ name: "Neues Sonst", record_id: fallback!.record_id }]);
+  });
+
+  it("ein geänderter und gelöschter Alert, den eine Regel mitbringt, kommt ohne die Änderung", async () => {
+    const channel = await addChannel();
+    const { body } = await furnish(channel);
+    const seq = await importInto(channel, body);
+    const alert = await byName(channel, "alert", "Neu");
+    const changed = await edit(channel, alert, "Neuer");
+    const deletions = [await remove(channel, "/rules", await newRule(channel, [play(alert)], { name: "Später" })),
+      await remove(channel, "/rules", await byName(channel, "rule", "Importiert")), await remove(channel, "/alerts", await byName(channel, "alert", "Neuer"))];
+    const seqs = [seq, changed, ...deletions];
+    const plan = await check(channel, seqs, without(seq));
+    expect(importedOf(plan, seq).kept).toEqual([{ kind: "alert", name: "Neuer", reason: "in_use" }]);
+    await restore(channel, seqs, without(seq));
+    expect(await names(channel, "alert")).not.toContain("Neuer");
+    const rule = await byName(channel, "rule", "Später");
+    expect((JSON.parse(rule.choices as string) as Json[])[0]!.actions[0].alert_id).toBe((await byName(channel, "alert", "Neu")).id);
+  });
+});
+
+describe("Zähler nach dem Import", () => {
+  const counter = (value: number): Json => ({ name: "neu", label: "Neu", value, goal: null });
+
+  /** An import with only the counter „neu“, whose name was reserved before. */
+  async function counterImport(): Promise<{ channel: Channel; body: Json; first: number }> {
+    const channel = await addChannel();
+    await call(channel, "PUT", "/counters/neu", { label: "Neu", goal: null });
+    await call(channel, "DELETE", "/counters/neu");
+    const body = { ...await exportOf(channel), counters: [counter(2)] };
+    return { channel, body, first: await importInto(channel, body) };
+  }
+  const kept = [{ kind: "counter", name: "Neu", reason: "changed" }];
+
+  it("gelöscht und von einem anderen Import gleich angelegt: bleibt, der Name wird nicht gesperrt", async () => {
+    const { channel, body, first } = await counterImport();
+    await call(channel, "DELETE", "/counters/neu");
+    const second = await importInto(channel, body);
+    expect(importedOf(await check(channel, [first], without(first)), first)).toMatchObject({ removable: 0, kept });
+    // With both of them nothing is left of it.
+    expect(importedOf(await check(channel, [first, second - 1, second], without(first, second)), second).kept).toEqual([]);
+  });
+
+  it("anderer Stand durch einen Import oder von Hand zurückgesetzt: bleibt", async () => {
+    const { channel, body, first } = await counterImport();
+    const second = await importInto(channel, { ...body, counters: [counter(9)] });
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+    // Taking back the later import leaves only what the first one made.
+    await restore(channel, [second]);
+    expect(await counterValue(channel, "neu")).toBe(2);
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual([]);
+    await call(channel, "POST", "/counters/neu/reset");
+    const reset = await lastSeq(channel);
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+    expect(importedOf(await check(channel, [first, reset], without(first)), first).kept).toEqual([]);
+  });
+
+  it("ein späterer Import mit demselben Stand: bleibt, solange dieser gilt", async () => {
+    const { channel, body, first } = await counterImport();
+    const second = await importInto(channel, body);
+    expect(await sql(channel, "SELECT 1 FROM change_element WHERE seq = ? AND element_kind = 'counter'", second)).toEqual([]);
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+    expect(importedOf(await check(channel, [first, second], without(first, second)), first).kept).toEqual([]);
+    const { seq: back } = await restore(channel, [second]);
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual([]);
+    // The later import is in force again.
+    await restore(channel, [back as number], {});
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+  });
+
+  it("ohne `remove_imported`: ein fehlender Zähler, den ein anderer Import zwischendurch neu anlegte, kommt mit seinem alten Stand", async () => {
+    const { channel, body, first } = await counterImport();
+    await sql(channel, "UPDATE counter SET value = 10");
+    const dropped = await importInto(channel, { ...body, counters: [] });
+    const again = await importInto(channel, { ...body, counters: [counter(5)] });
+    await restore(channel, [again]);
+    expect(await counterValue(channel, "neu")).toBeUndefined();
+    expect(first).toBeLessThan(dropped);
+    const others = (await elements(channel, dropped)).filter((item) => item.element_kind !== "counter")
+      .map((item) => ({ seq: dropped, kind: item.element_kind, key: item.element_key }));
+    await restore(channel, [dropped], { exclude: others });
+    expect(await counterValue(channel, "neu")).toBe(10);
+  });
+});
+
+describe("„Sonst“ beim Zurückholen des Zurückholens", () => {
+  const FALLBACK = "SELECT record_id, name, choices, position FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1";
+
+  it("tauscht zurück auf das importierte und nennt das heutige", async () => {
+    const channel = await addChannel();
+    const { body } = await furnish(channel);
+    const [old] = await sql(channel, FALLBACK);
+    const seq = await importInto(channel, body);
+    const [imported] = await sql(channel, FALLBACK);
+    const { seq: back } = await restore(channel, [seq]);
+    expect(await sql(channel, FALLBACK)).toEqual([old]);
+
+    const plan = await check(channel, [back as number]);
+    expect(plan.imported).toEqual([]);
+    expect(element(plan, old!.record_id as string)).toEqual({ kind: "rule", key: old!.record_id, name: old!.name, status: "full", issues: [],
+      removed: true, source_seqs: [back] });
+    expect(codes(element(plan, imported!.record_id as string))).toEqual([]);
+    const { seq: swapped } = await restore(channel, [back as number], {});
+    expect(await sql(channel, FALLBACK)).toEqual([imported]);
+    const [entry] = await sql(channel, "SELECT * FROM change_element WHERE seq = ? AND element_key = ?", swapped as number, old!.record_id as string);
+    expect(entry).toMatchObject({ guarded: 1, after_print: null, source_seq: back });
+    expect(entry!.before).not.toBeNull();
+
+    // And once more the other way round.
+    await restore(channel, [swapped as number], {});
+    expect(await sql(channel, FALLBACK)).toEqual([old]);
+  });
+
+  it("seither geändert oder abgewählt: bleibt bei fallback_exists", async () => {
+    const channel = await addChannel();
+    const { body } = await furnish(channel);
+    const seq = await importInto(channel, body);
+    const [imported] = await sql(channel, FALLBACK);
+    const { seq: back } = await restore(channel, [seq]);
+    const [old] = await sql(channel, "SELECT * FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1");
+    const exclude = [{ seq: back, kind: "rule", key: old!.record_id }];
+    expect(codes(element(await check(channel, [back as number], { exclude }), imported!.record_id as string))).toEqual(["fallback_exists"]);
+    await save(channel, old!, [IGNORE], { name: "Von Hand", is_fallback: true });
+    const plan = await check(channel, [back as number]);
+    expect(codes(element(plan, imported!.record_id as string))).toEqual(["fallback_exists"]);
+    expect(element(plan, old!.record_id as string).removed).toBeUndefined();
+    await restore(channel, [back as number], {});
+    expect((await sql(channel, FALLBACK))[0]!.name).toBe("Von Hand");
   });
 });
 

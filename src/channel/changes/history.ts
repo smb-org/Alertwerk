@@ -103,6 +103,58 @@ export function isCreation(change: HistoryElement): boolean {
   return change.action === "import" && change.stateVersion === null && change.afterPrint !== null;
 }
 
+/** Whether taking back this change of a counter adds to its value: a reset, or an import or a restore that names its value. */
+export function addsUp(change: HistoryElement): boolean {
+  return change.afterPrint !== null && (change.action === "reset" ||
+    (change.action !== "set_value" && typeof change.summary.value === "number"));
+}
+
+/** What an element of a restore took back. `source_seq` only says whose state came back, so it counts only without `source_seqs`. */
+function sourcesOf(change: HistoryElement): unknown[] {
+  return Array.isArray(change.summary.source_seqs) ? change.summary.source_seqs as unknown[] : [change.sourceSeq];
+}
+
+/** Whether one of the `later` changes took this one back and was not taken back itself. */
+export function isTakenBack(seq: number, later: readonly HistoryElement[]): boolean {
+  return later.some((change) => change.seq > seq && change.action === "restore" && sourcesOf(change).includes(seq) &&
+    !isTakenBack(change.seq, later));
+}
+
+/**
+ * Whether anybody else gave a counter its value after `creation`: created it again, set it or reset it. Its print does not
+ * tell, and its key is only its name. `known` are the changes that are taken back, `inForce` is from `importsInForce`. What a
+ * restore took back again does not count.
+ */
+export function hasOtherValue(ctx: HistoryContext, creation: HistoryElement, known: readonly HistoryElement[], inForce: readonly number[]): boolean {
+  const ids = new Set(known.map((change) => change.id));
+  const later = changesSince(ctx, "counter", creation.key, creation.seq).filter((change) => !ids.has(change.id));
+  const isUndoing = (change: HistoryElement): boolean => change.action === "restore" &&
+    sourcesOf(change).every((seq) => typeof seq === "number" && seq > creation.seq);
+  if (later.some((change) => (change.stateVersion === null || change.action === "set_value" || addsUp(change)) &&
+    !isUndoing(change) && !isTakenBack(change.seq, later))) return true;
+  // An import with the same counter leaves no entry for it.
+  const last = known.filter(isCreation).at(-1) ?? creation;
+  return inForce.some((seq) => seq > last.seq);
+}
+
+/**
+ * All imports but the selected ones (`seqs`) that no restore took back. A restore did if it removed something the import had
+ * created. If that restore is selected or was taken back in turn, the import counts again.
+ */
+export function importsInForce(ctx: HistoryContext, seqs: readonly number[]): number[] {
+  const chosen = new Set(seqs);
+  const taken = ctx.sql.exec<{ seq: number; source: number | null; is_removal: number }>(
+    `SELECT DISTINCT element.seq, COALESCE(listed.value, element.source_seq) AS source,
+       element.state_version IS NOT NULL AND element.after_print IS NULL AS is_removal
+     FROM change_entry AS entry JOIN change_element AS element ON element.seq = entry.seq
+     LEFT JOIN json_each(element.summary, '$.source_seqs') AS listed
+     WHERE entry.action = 'restore' AND entry.expires_at > ?`, ctx.now).toArray().filter((row) => !chosen.has(row.seq));
+  const touched = new Set(taken.map((row) => row.source));
+  const undone = new Set(taken.filter((row) => row.is_removal === 1 && !touched.has(row.seq)).map((row) => row.source));
+  return ctx.sql.exec<{ seq: number }>("SELECT seq FROM change_entry WHERE action = 'import' AND expires_at > ?", ctx.now).toArray()
+    .map((row) => row.seq).filter((seq) => !chosen.has(seq) && !undone.has(seq));
+}
+
 /** All elements of these entries, the oldest first. */
 export function elementsOf(ctx: HistoryContext, seqs: readonly number[]): HistoryElement[] {
   return readElements(ctx, "element.seq IN (SELECT value FROM json_each(?))", JSON.stringify(seqs));
