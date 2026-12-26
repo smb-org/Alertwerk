@@ -48,7 +48,10 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
     const menu = [...item.querySelectorAll<HTMLElement>(".rail-menu a")];
     const at = menu.indexOf(target);
     if (event.key === "Escape") {
+      // Nur ein offenes Untermenü verbraucht die Taste; dann schließt nicht auch noch, was darunter liegt.
+      if (open !== link.dataset.place) return;
       event.preventDefault();
+      event.stopPropagation();
       muted.current = link.dataset.place as Place["id"];
       setOpen(null);
       link.focus();
@@ -60,7 +63,8 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
       else if (event.key === "ArrowLeft") { event.preventDefault(); link.focus(); }
       return;
     }
-    if (event.key === "ArrowRight" && link.hasAttribute("aria-expanded")) {
+    // Schmal gibt es das Untermenü nicht (shell.css), dort führt Pfeil rechts zum nächsten Ort.
+    if (event.key === "ArrowRight" && link.hasAttribute("aria-expanded") && !window.matchMedia?.("(max-width: 899px)").matches) {
       event.preventDefault();
       // Ein noch laufendes Schließen (Maus hat eben einen Ort verlassen) würde das neue Menü sonst wegnehmen.
       window.clearTimeout(timer.current);

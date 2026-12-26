@@ -16,9 +16,9 @@ function Page({ first, second, test }: { first: () => Promise<void>; second: () 
   const one = useWrite({ channelId: "1234", resource: "alerts", fn: first });
   const two = useWrite({ channelId: "1234", resource: "config", fn: second });
   const send = useWrite({ channelId: "1234", resource: "test", ask: "test", fn: test });
-  const { draft, setDraft } = useDraft("alerts", saved, { save: async () => {
-    await one.run(undefined);
-    await two.run(undefined);
+  const { draft, setDraft } = useDraft("alerts", saved, { save: async (_draft, confirmed) => {
+    await one.run(undefined, confirmed);
+    await two.run(undefined, confirmed);
   } });
   return <>
     <input aria-label="Name" value={draft.value} onChange={(event) => setDraft({ value: event.currentTarget.value })} />

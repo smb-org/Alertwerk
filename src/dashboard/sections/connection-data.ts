@@ -40,7 +40,7 @@ interface QueryOptions {
   enabled?: boolean;
 }
 
-const STATUS_POLL_MS = 15_000;
+export const STATUS_POLL_MS = 15_000;
 const STATUS_ATTEMPT_TIMEOUT_MS = 10_000;
 const STATUS_RETRY_DELAY_MS = 1_000;
 

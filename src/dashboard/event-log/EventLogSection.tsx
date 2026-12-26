@@ -155,7 +155,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   useEffect(() => {
     if (!active || selectedSeq === null) return;
     const closeOnEscape = (keyboardEvent: KeyboardEvent) => {
-      if (keyboardEvent.key !== "Escape") return;
+      if (keyboardEvent.key !== "Escape" || keyboardEvent.defaultPrevented) return;
       setSelectedSeq(null);
       focusRow(selectedSeq);
     };

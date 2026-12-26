@@ -79,6 +79,7 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
   const configWrite = useWrite<Record<string, unknown>, ConfigResponse>({
     channelId,
     resource: "config",
+    draftSection: "connection",
     fn: (body) => request<ConfigResponse>(`${api}/config`, { method: "PUT", body })
   });
   const ok = (draft: LimitsDraft) => ({

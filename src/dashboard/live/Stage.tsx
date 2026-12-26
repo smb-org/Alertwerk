@@ -8,7 +8,7 @@ import { eventLine, Glyph } from "../event-log/icons";
 import { useStaticScene } from "../sections/AlertPreview";
 import { overlayState, useConnectionStatus } from "../sections/connection-data";
 import { toast } from "../shell/toast";
-import { useRecentEvents, type EventItem } from "./events";
+import { RECENT_LIMIT, useRecentEvents, type EventItem } from "./events";
 
 /** So viele Ereignisse werden höchstens nach einer gespeicherten Szene durchsucht. */
 const SCENE_CANDIDATES = 6;
@@ -28,14 +28,17 @@ export function Stage({ channelId, active, onOpenConnection }: {
 
   // Die Liste sagt nicht, welches Ereignis einen Alert hatte: erst die Einzelheiten haben die Szene.
   const shown = useQuery({
-    queryKey: keys.channel(channelId, "desk-stage", candidates.map((item) => item.seq).join()),
+    // Status und Phase gehören dazu: Die Szene wird erst beim Senden gespeichert, die Nummern ändern sich dabei nicht.
+    queryKey: keys.channel(channelId, "desk-stage",
+      candidates.map((item) => `${String(item.seq)}:${String(item.status)}:${String(item.phase)}`).join()),
     queryFn: async () => {
       for (const item of candidates) {
         const detail = await queryClient.fetchQuery({
           queryKey: keys.event(channelId, item.seq),
           queryFn: ({ signal }) => request<EventDetail>(
             `/api/c/${encodeURIComponent(channelId)}/events/${String(item.seq)}`, { signal }),
-          staleTime: 30_000
+          // Ohne Szene kann sie inzwischen da sein.
+          staleTime: (query) => query.state.data?.playback?.scene ? 30_000 : 0
         });
         if (detail.playback?.scene) return { item, scene: detail.playback.scene, speaks: Boolean(detail.playback.tts_text) };
       }
@@ -66,6 +69,10 @@ export function Stage({ channelId, active, onOpenConnection }: {
   const loading = events.isPending || (events.isSuccess && shown.isPending);
   const failed = events.isError && !events.data || shown.isError && !current;
   const isPlaying = Boolean(playing);
+  // Die Liste endet bei 50: Dann zählt der Server, und ob etwas spielt, ist ohne Fund darin offen.
+  const cut = list.length >= RECENT_LIMIT;
+  const waiting = cut ? Math.max(status.data?.queue_size ?? 0, queued.length) : queued.length;
+  const known = events.data && (isPlaying || !cut || waiting === 0);
   return <section className="lv-stage" aria-label="Bühne">
     <div className="lv-screen">
       {/* Immer 16:9 wie die Szene, sonst läge der Alert falsch. */}
@@ -93,11 +100,11 @@ export function Stage({ channelId, active, onOpenConnection }: {
     </div>
     <div className="lv-state">
       <p title={queued.map(who).join(", ")}>
-        <strong data-playing={isPlaying}>{events.data ? isPlaying ? "Spielt" : "Ruhe" : "Stand unbekannt"}</strong>
+        <strong data-playing={isPlaying}>{known ? isPlaying ? "Spielt" : "Ruhe" : "Stand unbekannt"}</strong>
         {/* „wartet“ statt „als Nächstes“: Den Vorrang liefert der Server nicht, die Reihenfolge ist nicht sicher. */}
-        {queued.length > 0 && <>
-          <span className="lv-queued">Warteschlange: {queued.length}</span>
-          <span className="lv-waiting">wartet: {queued.map(who).join(", ")}</span>
+        {waiting > 0 && <>
+          <span className="lv-queued">Warteschlange: {waiting}</span>
+          {queued.length > 0 && <span className="lv-waiting">wartet: {queued.map(who).join(", ")}</span>}
         </>}
       </p>
       <button type="button" className="lv-link" disabled={!current || replayWrite.isPending}
