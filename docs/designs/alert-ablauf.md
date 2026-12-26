@@ -219,7 +219,7 @@ Tastatur, Screenreader und Platz:
 
 ### Einstellungen „Start“ und „Ende“
 
-- Zwei Auswahlfelder nebeneinander in der Gruppe „Ablauf“ direkt über „Animation“. Die Sprechanzeige hat die Gruppe nicht.
+- Zwei Auswahlfelder nebeneinander in der Gruppe „Ablauf“ direkt über „Animation“, bei Bild- und Video-Ebenen schon vor der Medienliste, damit sie bei 1519 × 739 ohne Scrollen sichtbar sind. Die Sprechanzeige hat die Gruppe nicht.
 - Ist ein Feld auf die Stimme eingestellt, ist die passende Option im anderen gesperrt. So entsteht die unsinnige Kombination nicht, und nichts stellt sich von selbst um. Für die Marken der Zeitleiste gilt dieselbe Sperre.
 - Beide Felder bleiben bei ausgeschalteter Sprachausgabe bedienbar. In einer reservierten Zeile steht dann: „Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr.“ Die Zeile ist den Feldern als Beschreibung zugeordnet.
 - Bei „Feste Dauer“ und späten Ebenen steht an der Dauer: „Zählt ab dem Ende der Sprachausgabe.“

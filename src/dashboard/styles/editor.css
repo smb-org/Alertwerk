@@ -132,7 +132,7 @@
 .editor-workspace .layer-column{grid-area:layers;position:relative;display:grid;grid-template-rows:auto auto minmax(0,1fr);background:transparent}
 .canvas-column{grid-area:canvas;position:relative;display:grid;grid-template-rows:auto minmax(0,1fr) 24px;grid-template-columns:minmax(0,1fr)}
 .editor-properties{grid-area:properties;display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
-.timeline-panel{grid-area:timeline;display:grid;grid-template-rows:32px minmax(0,1fr);gap:4px;padding:8px 12px;overflow:hidden}
+.timeline-panel{grid-area:timeline;display:grid;grid-template-rows:32px minmax(0,1fr);gap:4px;padding:6px 12px;overflow:hidden}
 @media(min-width:1600px){.editor-workspace{--properties-width:384px}.editor-layout{grid-template-columns:256px minmax(0,1fr) var(--properties-width);grid-template-rows:minmax(0,1fr) 232px}}
 @media(max-width:1199px){.editor-workspace{--properties-width:280px}.editor-layout{grid-template-columns:184px minmax(0,1fr) var(--properties-width)}}
 
@@ -156,7 +156,8 @@
 .layer-drag-handle{display:flex;align-items:center;min-height:32px;color:var(--color-muted);cursor:grab}
 .layer-row .layer-select{display:block;min-width:0;padding:0;border:0;background:transparent;color:inherit;text-align:left;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .layer-row .layer-select[data-second]::after{content:attr(data-second);display:block;overflow:hidden;text-overflow:ellipsis;color:var(--color-muted);font-size:12px;font-weight:400}
-.layer-z{margin-left:8px;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+/* Nummer der gewählten Ebene: nur Anzeige, nicht Teil des Namens. */
+.layer-row .layer-select[data-z]::before{content:attr(data-z);float:right;margin-left:8px;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
 .layer-row>input{min-width:0;width:100%}
 .layer-row>[data-layer-action]:is([data-layer-action=visibility],[data-layer-action=lock]){display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;min-height:24px;padding:0;border:0;background:transparent;color:var(--color-muted)}
 /* Auge und Schloss erst an der berührten oder gewählten Ebene, außer sie sind eingeschaltet. */
@@ -356,7 +357,7 @@
 .editor-toolbar [data-editor-test-send]{margin-left:auto}
 .editor-toolbar button,.editor-toolbar select,.editor-toolbar input{min-height:40px}
 .segmented button{min-height:36px}
-.editor-layout{padding:0 6px 6px;grid-template-columns:minmax(0,1fr);grid-template-rows:max-content 320px 200px max(200px,100%);grid-template-areas:"canvas" "layers" "timeline" "properties";align-content:start;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+.editor-layout{padding:0 6px;grid-template-columns:minmax(0,1fr);grid-template-rows:max-content 320px 200px max(200px,100%);grid-template-areas:"canvas" "layers" "timeline" "properties";align-content:start;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
 .canvas-column{grid-template-rows:auto auto 24px;min-height:max-content}
 .canvas-stage-area{height:220px;padding:8px}
 .canvas-tools{padding:4px 8px}
@@ -372,7 +373,6 @@
 .editor-properties-tabs button,.layer-insert button{min-height:44px}
 .timeline-panel{padding:8px}
 .timeline-list{grid-template-columns:96px minmax(0,1fr)}
-.timeline-track-column{margin:0 12px}
 .timeline-head .icon-toggle{width:40px;height:40px;min-height:40px}
 .timeline-panel{grid-template-rows:40px minmax(0,1fr)}
 }
@@ -391,3 +391,4 @@
 /* Gelb oder ruhig: gleich groß, sonst springt der Editor beim Speichern. */
 button[data-editor-test-send]{height:36px;min-height:36px;padding:0 16px}
 @media(max-width:899px){button[data-editor-test-send]{height:44px;min-height:44px}}
+@media(max-width:899px){.canvas-hint{white-space:normal;line-height:14px;max-height:28px}}
