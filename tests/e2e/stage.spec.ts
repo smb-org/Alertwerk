@@ -1091,7 +1091,8 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
     await page.setViewportSize(viewport);
     await page.goto(`${origin}/settings/4567`);
-    await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+    await expect(page.locator("[data-current-section]")).toHaveText("Pult");
+    await openView(page, "rules");
     await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
     await page.locator("[data-rule-template]").click();
     await page.locator('[data-template-kind="Topfi teilweise"]').click();
