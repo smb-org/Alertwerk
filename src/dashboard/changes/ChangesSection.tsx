@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   RESTORE_ENTRY_LIMIT, type ChangeElementKind, type ChangeListEntry, type ChangeListResponse, type TrashedMedia
 } from "../../shared/changes";
@@ -33,6 +33,14 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
   const [kind, setKind] = useState("");
   const [person, setPerson] = useState("");
   const [period, setPeriod] = useState("");
+  const [typed, setTyped] = useState("");
+  // Gesucht wird erst, wenn kurz nichts mehr getippt wurde.
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(typed.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [typed]);
+  const span = periods.find((item) => item[0] === period)?.[2] ?? 0;
   const [selected, setSelected] = useState<ReadonlyMap<number, CheckEntry>>(new Map());
   const [openSeq, setOpenSeq] = useState<number | null>(null);
   const [ownCheck, setOwnCheck] = useState<CheckEntry[] | null>(null);
@@ -47,13 +55,18 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
   const write = useApplyRestore(channelId);
 
   const list = useInfiniteQuery({
-    queryKey: keys.changes(channelId, { kind, deleted: trash }),
+    queryKey: keys.changes(channelId, { kind, deleted: trash, person, period, search }),
+    // Beim Umstellen bleibt die alte Liste stehen, bis die neue da ist.
+    placeholderData: keepPreviousData,
     enabled: active,
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => {
       const query = new URLSearchParams();
       if (trash) query.set("deleted", "1");
       if (kind) query.set("kind", kind);
+      if (person) query.set("actor", person);
+      if (span) query.set("since", String(Date.now() - span));
+      if (search) query.set("q", search);
       if (pageParam) query.set("cursor", pageParam);
       return request<ChangeListResponse>(`${channelApi(channelId)}/changes?${query.toString()}`, { signal });
     },
@@ -73,10 +86,11 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
     if (deletedCount !== undefined) client.setQueryData(keys.deletedCount(channelId), deletedCount);
   }, [client, channelId, deletedCount]);
 
-  // Ein Wechsel zwischen „Alle“ und „Papierkorb“ beginnt ohne Auswahl und offene Ansicht.
-  const [shownTrash, setShownTrash] = useState(trash);
-  if (shownTrash !== trash) {
-    setShownTrash(trash);
+  // Ein Wechsel zwischen „Alle“ und „Papierkorb“ oder ein anderer Filter beginnt ohne Auswahl und offene Ansicht.
+  const filterKey = JSON.stringify([trash, kind, person, period, search]);
+  const [shownFilter, setShownFilter] = useState(filterKey);
+  if (shownFilter !== filterKey) {
+    setShownFilter(filterKey);
     setSelected(new Map());
     setOpenSeq(null);
     setOwnCheck(null);
@@ -90,22 +104,11 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
   }
 
   const loadedAt = list.dataUpdatedAt;
-  const span = periods.find((item) => item[0] === period)?.[2] ?? 0;
-  const all = list.data?.pages.flatMap((page) => page.entries) ?? [];
-  const people = [...new Set(all.map((entry) => actorName(entry.actor)))].sort((a, b) => a.localeCompare(b, "de"));
-  // ponytail: Person und Zeitraum filtern nur das Geladene, `GET /changes` kennt beides nicht.
-  const matches = (entry: ChangeListEntry): boolean =>
-    (!person || actorName(entry.actor) === person) && (!span || entry.at >= loadedAt - span);
-  const entries = all.filter(matches);
-  const filtered = Boolean(kind || person || period);
-  // Liegt das Älteste schon vor dem Zeitraum, kommt nichts Passendes mehr nach.
-  const hasMore = list.hasNextPage && !(span && all.length > 0 && all[all.length - 1]!.at < loadedAt - span);
-  // Der Zeitraum gilt für den ganzen Verlauf: nachladen, bis er abgedeckt ist.
-  // ponytail: höchstens 20 Seiten (1000 Einträge), danach bleibt „Ältere laden“; ein Server-Filter ersetzt das.
-  const pages = list.data?.pages.length ?? 0;
-  const { fetchNextPage, isFetching, isError } = list;
-  const loadMore = Boolean(active && span && hasMore && !isFetching && !isError && pages < 20);
-  useEffect(() => { if (loadMore) void fetchNextPage(); }, [loadMore, pages, fetchNextPage]);
+  const entries = list.data?.pages.flatMap((page) => page.entries) ?? [];
+  const people = list.data?.pages[0]?.people ?? [];
+  const total = list.data?.pages[0]?.total ?? 0;
+  const filtered = Boolean(kind || person || period || search);
+  const hasMore = list.hasNextPage;
   const pickable = entries.filter(canRestore);
   const wide = Math.min(pickable.length, RESTORE_ENTRY_LIMIT);
   const everySelected = wide > 0 && !(trash && hasMore && selected.size < RESTORE_ENTRY_LIMIT) &&
@@ -132,7 +135,7 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
       setWorking(true);
       for (;;) {
         const result = await list.fetchNextPage();
-        found = (result.data?.pages.flatMap((page) => page.entries) ?? []).filter(matches).filter(canRestore);
+        found = (result.data?.pages.flatMap((page) => page.entries) ?? []).filter(canRestore);
         if (result.isError || !result.hasNextPage || found.length >= RESTORE_ENTRY_LIMIT) break;
       }
       setWorking(false);
@@ -244,14 +247,14 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
     if (last?.[0] === label) last[1].push(entry); else days.push([label, [entry]]);
   }
 
-  const reset = () => { setKind(""); setPerson(""); setPeriod(""); };
+  const reset = () => { setKind(""); setPerson(""); setPeriod(""); setTyped(""); setSearch(""); };
   const binned = bin.data?.media.length;
 
   return <div ref={root} className={"cl" + (openSeq !== null || check ? " is-open" : "")}>
     <div className="cl-main" tabIndex={-1}>
       <div className="cl-head">
         <label className="cl-check cl-all">
-          <input type="checkbox" checked={everySelected} disabled={!wide || working}
+          <input type="checkbox" checked={everySelected} disabled={!wide || working || list.isPlaceholderData}
             ref={(box) => { if (box) box.indeterminate = !everySelected && selected.size > 0; }}
             onChange={() => { void selectAll(); }} />
           <span>{selected.size ? `${String(selected.size)} ausgewählt${selected.size >= RESTORE_ENTRY_LIMIT ? " (Höchstzahl)" : ""}`
@@ -275,16 +278,19 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
           </select>
           <select aria-label="Person" value={person} onChange={(event) => setPerson(event.target.value)}>
             <option value="">Alle Personen</option>
-            {(person && !people.includes(person) ? [person, ...people] : people).map((name) =>
-              <option key={name} value={name}>{name}</option>)}
+            {people.map((item) => ({ value: item.id ? `${item.kind}:${item.id}` : item.kind, name: actorName({ ...item, role: null }) }))
+              .sort((a, b) => a.name.localeCompare(b.name, "de"))
+              .map(({ value, name }) => <option key={value} value={value}>{name}</option>)}
           </select>
+          <input type="search" aria-label="Name suchen" placeholder="Name suchen" maxLength={100} value={typed}
+            onChange={(event) => setTyped(event.target.value)} />
         </div>}
       </div>
       <div className="cl-status">
         {list.isError && list.data ? <span role="alert">Neues konnte nicht geladen werden. <button type="button"
           className="cl-link" onClick={() => { void refetch(); }}>Erneut laden</button></span>
           : <span className="cl-muted">{!list.data ? "\u00a0"
-            : person || period ? `${String(entries.length)} Treffer${hasMore ? ` in ${String(all.length)} geladenen Einträgen` : ""}`
+            : filtered ? `${String(total)} Treffer`
               : `${String(entries.length)} ${entries.length === 1 ? "Eintrag" : "Einträge"}${hasMore ? " geladen" : ""}`}</span>}
         {trash && Boolean(binned) && <span className="cl-muted cl-bin">
           {binned} {binned === 1 ? "Datei" : "Dateien"} im Medien-Papierkorb, je 30 Tage.{" "}

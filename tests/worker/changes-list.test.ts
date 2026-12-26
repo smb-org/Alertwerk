@@ -160,7 +160,7 @@ describe("GET /changes", () => {
     await clearHistory(channel);
     const alert = await newAlert(channel);
     const answer = await list(channel);
-    expect(answer).toEqual({ next_cursor: null, deleted_count: 0, entries: [{ seq: expect.any(Number), at: expect.any(Number),
+    expect(answer).toEqual({ next_cursor: null, deleted_count: 0, total: 1, people: expect.any(Array), entries: [{ seq: expect.any(Number), at: expect.any(Number),
       expires_at: expect.any(Number), actor: { kind: "user", id: channel.id, login: channel.login, role: "owner" },
       action: "create", origin: null, reason: null, element_count: 1, restorable: false, state_lost: false,
       elements: [{ kind: "alert", key: alert.record_id, name: "Neu", summary: {} }] }] });
@@ -187,7 +187,8 @@ describe("GET /changes", () => {
     await clearHistory(channel);
     const seq = await insertEntry(channel, { action: "delete", expires_at: Date.now() - 1 });
     await insertElement(channel, seq, { element_key: "weg", state_version: 17, before: "{}" });
-    expect(await list(channel)).toEqual({ entries: [], next_cursor: null, deleted_count: 0 });
+    expect(await list(channel)).toEqual({ entries: [], next_cursor: null, deleted_count: 0, total: 0,
+      people: expect.any(Array) });
     expect((await list(channel, "?deleted=1")).entries).toEqual([]);
     const response = await send(channel, "GET", `/changes/${String(seq)}`);
     expect([response.status, await response.json()]).toEqual([404, { error: "change_not_found" }]);
@@ -257,6 +258,67 @@ describe("GET /changes", () => {
   });
 });
 
+describe("GET /changes: Filter nach Person, Zeitraum und Name", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const seqs = (page: Json): number[] => (page.entries as Json[]).map((entry) => entry.seq as number);
+
+  async function history(): Promise<{ channel: Channel; manager: Person; rows: number[] }> {
+    const channel = await addChannel();
+    const manager = await addManager(channel);
+    await clearHistory(channel);
+    const now = Date.now();
+    const rows: number[] = [];
+    for (const [age, kind, id, login, name] of [[5, "user", channel.id, channel.login, "Überfall"],
+      [4, "user", manager.id, manager.login, "Raid"], [3, "system", null, null, "überfall zwei"],
+      [2, "user", manager.id, manager.login, "Sub"], [1, "user", manager.id, "neuer_name", "Überfall drei"]] as const) {
+      const seq = await insertEntry(channel, { at: now - age * DAY });
+      await sql(channel, "UPDATE change_entry SET actor_kind = ?, actor_id = ?, actor_login = ? WHERE seq = ?", kind, id,
+        login, seq);
+      await insertElement(channel, seq, { element_name: name, element_key: String(seq) });
+      rows.push(seq);
+    }
+    return { channel, manager, rows };
+  }
+
+  it("filtert nach Person, Zeitraum und Name, einzeln und zusammen, mit Trefferzahl", async () => {
+    const { channel, manager, rows: [first, raid, system, sub, last] } = await history();
+    const by = `user:${manager.id}`;
+    expect(seqs(await list(channel, `?actor=${by}`))).toEqual([last, sub, raid]);
+    expect(seqs(await list(channel, "?actor=system"))).toEqual([system]);
+    expect(seqs(await list(channel, `?since=${String(Date.now() - 3 * DAY - 60_000)}`))).toEqual([last, sub, system]);
+    expect(seqs(await list(channel, `?q=${encodeURIComponent("ÜBERF")}`))).toEqual([last, system, first]);
+    expect(await list(channel, `?actor=${by}&q=${encodeURIComponent("über")}&kind=alert`)).toMatchObject({ total: 1 });
+    expect(await list(channel, "?q=gibtsnicht")).toMatchObject({ entries: [], total: 0, next_cursor: null });
+    // Die Auswahl bleibt vollständig, was auch gefiltert ist; je Person der jüngste Name.
+    expect((await list(channel, "?actor=system&limit=1")).people).toEqual(expect.arrayContaining([
+      { kind: "user", id: channel.id, login: channel.login }, { kind: "user", id: manager.id, login: "neuer_name" },
+      { kind: "system", id: null, login: null }
+    ]));
+  });
+
+  it("blättert gefiltert ohne Lücke und Doppel, total zählt alle Seiten", async () => {
+    const { channel, manager, rows: [, raid, , sub, last] } = await history();
+    const query = `?actor=user:${manager.id}&limit=1`;
+    const found: number[] = [];
+    let cursor = "";
+    do {
+      const page = await list(channel, query + cursor);
+      expect(page.total).toBe(3);
+      found.push(...seqs(page));
+      cursor = page.next_cursor ? `&cursor=${String(page.next_cursor)}` : "";
+    } while (cursor);
+    expect(found).toEqual([last, sub, raid]);
+  });
+
+  it("lehnt ungültige Filter ab", async () => {
+    const channel = await addChannel();
+    for (const query of ["actor=", "actor=somebody", "actor=user%3A1%272", "since=-1", "since=abc", "q=",
+      `q=${"a".repeat(101)}`]) {
+      expect((await send(channel, "GET", `/changes?${query}`)).status, query).toBe(400);
+    }
+  });
+});
+
 describe("deleted=1", () => {
   it("zeigt einen Löscheintrag, solange ein Element fehlt, je Element nur den jüngsten", async () => {
     const channel = await addChannel();
@@ -281,7 +343,8 @@ describe("deleted=1", () => {
 
     // Once it is there again, the deletion is gone from this view.
     await sql(channel, "INSERT INTO alert (record_id, name, doc, revision, updated_at) VALUES (?, 'Wieder', '{}', 9, 1)", alert.record_id);
-    expect(await list(channel, "?deleted=1")).toEqual({ entries: [], next_cursor: null, deleted_count: 0 });
+    expect(await list(channel, "?deleted=1")).toEqual({ entries: [], next_cursor: null, deleted_count: 0, total: 0,
+      people: expect.any(Array) });
   });
 
   it("kennt Regeln, Listen, Zähler, Mitglieder und Medien und blättert", async () => {
@@ -340,7 +403,8 @@ describe("deleted=1", () => {
     await clearHistory(channel);
     const rollback = await insertEntry(channel, { action: "delete", origin: "rollback" });
     await insertElement(channel, rollback, { element_kind: "rule", element_key: "zurueck" });
-    expect(await list(channel, "?deleted=1")).toEqual({ entries: [], next_cursor: null, deleted_count: 0 });
+    expect(await list(channel, "?deleted=1")).toEqual({ entries: [], next_cursor: null, deleted_count: 0, total: 0,
+      people: expect.any(Array) });
     expect((await list(channel)).entries[0]).toMatchObject({ origin: "rollback", restorable: false, state_lost: false });
     expect((await detail(channel, rollback)).elements[0]).toMatchObject({ available: false });
   });

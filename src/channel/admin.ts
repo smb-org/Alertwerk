@@ -48,6 +48,7 @@ import { tableLookup, validateAlertDocument, validateRuleReferences, type Refere
 import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
+import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
@@ -233,6 +234,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
+    const fileMatch = path.match(/^\/media\/([1-9][0-9]*)\/file$/u);
+    if (fileMatch && request.method === "POST") return this.replaceFile(request, Number(fileMatch[1]), actor!);
     if (path === "/media/trash" && request.method === "GET") return apiJson({ media: listTrash(this.changeContext(), Date.now()) });
     if (path === "/changes" && request.method === "GET") return listChanges(this.changeContext(), url.searchParams, Date.now());
     const changeMatch = path.match(/^\/changes\/([1-9][0-9]*)$/u);
@@ -1214,19 +1217,30 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson(config);
   }
 
-  private readMedia(): Response {
+  private async replaceFile(request: Request, id: number, actor: ChangeActor): Promise<Response> {
+    const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
+      channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
+      usedBy: () => this.mediaReferences().get(id) ?? [] });
+    if (response.ok) await this.nextWake();
+    return response;
+  }
+
+  private async readMedia(): Promise<Response> {
     const rows = this.ctx.storage.sql.exec<{
       id: number; r2_key: string; kind: "image" | "video" | "audio"; mime: string; bytes: number;
       duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
       trim_start_ms: number | null; trim_end_ms: number | null;
     }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
       .toArray();
+    const missing = await missingMediaKeys(this.env.MEDIA, this.readKv("channel_id"), rows.map((row) => row.r2_key));
     const references = this.mediaReferences();
     return apiJson({ media: rows.map((row) => ({
       id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
       trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms,
-      url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
+      url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? [],
+      // Left out if R2 could not be asked.
+      ...(missing ? { file_missing: missing.has(row.r2_key) } : {})
     })), usage: readMediaUsage(this.ctx.storage.sql, Date.now()) });
   }
 

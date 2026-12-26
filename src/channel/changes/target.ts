@@ -335,7 +335,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const trim = typeof goal === "string" ? null
       : { trim_start_ms: (goal.row.trim_start_ms ?? null) as number | null, trim_end_ms: (goal.row.trim_end_ms ?? null) as number | null };
     if (trim && validateMediaTrim(trim, row).length > 0) {
-      this.refuse(changes, "old_format");
+      // Valid without a length means: it only does not fit into the file as it is now, after a replacement.
+      this.refuse(changes, validateMediaTrim(trim, { kind: row.kind, duration_ms: null }).length === 0
+        ? "trim_exceeds_file" : "old_format");
       return;
     }
     const wanted = typeof goal === "string" || !trim ? null : { name: String(goal.row.name), ...trim };

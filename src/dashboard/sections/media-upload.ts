@@ -1,0 +1,47 @@
+// Eine Datei an den Server schicken: für neue Medien und für das Ersetzen einer fehlenden Datei.
+
+export const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
+
+/** `POST` mit Fortschritt; im Fehlerfall ist die Meldung der Fehlercode des Servers. */
+export async function sendUpload(url: string, file: File, duration: number, onProgress: (value: number) => void = () => {},
+  headers: Record<string, string> = {}): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", file.type);
+    xhr.setRequestHeader("x-aw-name", encodeURIComponent(file.name));
+    if (duration) xhr.setRequestHeader("x-aw-duration-ms", String(Math.min(60_000, duration)));
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded / event.total * 100);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+        return;
+      }
+      try { reject(new Error(JSON.parse(xhr.responseText).error ?? "upload_failed")); }
+      catch { reject(new Error("upload_failed")); }
+    };
+    xhr.onerror = () => reject(new Error("upload_failed"));
+    xhr.send(file);
+  });
+}
+
+export function readDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const media = document.createElement(file.type.startsWith("video/") ? "video" : "audio");
+    const url = URL.createObjectURL(file);
+    media.preload = "metadata";
+    media.onloadedmetadata = () => {
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : 0);
+    };
+    media.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(0);
+    };
+    media.src = url;
+  });
+}
