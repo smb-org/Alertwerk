@@ -2,6 +2,7 @@ import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePla
 import type { MediaTrim } from "./shared/media-trim";
 import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
 import { lateWaitUntil, overlayTiming, voiceTransition, type LayerWindow } from "./shared/voice-order";
+import { voicePartsEnd, voicePartsNext } from "./shared/voice-parts-run";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -96,6 +97,7 @@ export interface RenderSceneClock {
    * to their start all the same. Whoever sets it releases them: `visibility` of the element, `muted` by `layer.audio`.
    * This holds for new elements. A video taken over from the previous drawing (editor) keeps playing at its position;
    * whoever draws again pauses it and moves it to its start.
+   * Dasselbe gilt für die Ebenen „des Videos“, wenn ein Sprachteil davor steht (`voice_order`).
    */
   holdLate?: boolean;
 }
@@ -188,6 +190,8 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   const existingVideos = new Map([...canvasEl.querySelectorAll<HTMLVideoElement>(".aw-layer[data-layer-id] video")]
     .map((video) => [video.parentElement?.dataset.layerId ?? "", video]));
   canvasEl.replaceChildren();
+  const spoken = scene.voice_order;
+  const afterPart = spoken?.parts[0]?.at === "before" ? spoken.plan.video?.layers ?? [] : [];
   // Trim of a video layer. Everything up to `markTrim` is inline on purpose: this function is copied into the overlay
   // script with `toString()` and may not call other module functions.
   function validTrim(value: unknown): MediaTrim | null {
@@ -338,7 +342,8 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       left: `${String(layer.x)}%`, top: `${String(layer.y)}%`, width: `${String(layer.w)}%`,
       height: `${String(layer.h)}%`, zIndex: String(layer.z), opacity: String(layer.opacity)
     });
-    const held = clock.holdLate === true && Boolean(scene.after_voice) && layer.start === "after_voice";
+    const held = clock.holdLate === true && ((Boolean(scene.after_voice ?? spoken) && layer.start === "after_voice") ||
+      afterPart.includes(layer.id));
     if (held) element.style.visibility = "hidden";
     if (layer.type === "image" || layer.type === "avatar") {
       const source = layer.type === "avatar" ? layer.avatar_url : layer.media?.url;
@@ -521,7 +526,7 @@ export function createLayerEffectFactory(
   const end = layer.exit && layer.exit.type !== "none"
     ? Math.min(baseEnd, exitStartMs + layer.exit.delay_ms) : baseEnd;
   // With an order after the voice the real window is known only during playback, so an empty plan decides nothing.
-  if (!Number.isFinite(start) || !Number.isFinite(end) || (end <= start && !scene.after_voice)) return fallback("empty_window");
+  if (!Number.isFinite(start) || !Number.isFinite(end) || (end <= start && !scene.after_voice && !scene.voice_order)) return fallback("empty_window");
 
   const width = scene.canvas.w * layer.w / 100;
   const height = scene.canvas.h * layer.h / 100;
@@ -1444,6 +1449,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const overlayTiming=${overlayTiming.toString()};
     const lateWaitUntil=${lateWaitUntil.toString()};
     const voiceTransition=${voiceTransition.toString()};
+    const voicePartsNext=${voicePartsNext.toString()};
+    const voicePartsEnd=${voicePartsEnd.toString()};
     const overlayAnimationStyle=${overlayAnimationStyle.toString()};
     const overlayCanFinish=${overlayCanFinish.toString()};
     const videoStartReady=${videoStartReady.toString()};
@@ -1589,11 +1596,12 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       canvas.style.visibility='';return true;
     };
     const teardown=(playing)=>{
-      active=null;endWait(playing);if(playing.voice)playing.voice.release();if(playing.endLateWait)playing.endLateWait();for(const timer of playing.timers)clearTimeout(timer);
+      active=null;endWait(playing);if(playing.voice)playing.voice.release();if(playing.endLateWait)playing.endLateWait();if(playing.releaseVideo)playing.releaseVideo();for(const timer of playing.timers)clearTimeout(timer);
       if(playing.effectFrame){cancelAnimationFrame(playing.effectFrame);playing.effectFrame=0;}
       playing.rendered.disposeEffects();
       for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
       try{playing.sound&&playing.sound.pause();playing.tts&&playing.tts.pause();}catch{}
+      for(const voice of playing.voices)stopVoice(voice);
       canvas.replaceChildren();
     };
     const finish=(playing,reason)=>{
@@ -1626,19 +1634,30 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       playing.effectFrame=requestAnimationFrame(tick);
     };
     const startsLate=(layer)=>layer.geometry.start==='after_voice';
+    const elapsedIn=(playing)=>performance.now()-playing.playbackStartedAt;
+    const showSpeaking=(playing,visibility)=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility=visibility;};
+    const videoOf=(playing,layer)=>playing.media.find(video=>video.parentElement===layer.element);
+    const noExit={delay_ms:0,duration_ms:0};
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
       // Without a voice nothing waits for one: the scene then plays without an order.
       const receivedAt=performance.now(),order=scene.after_voice&&scene.tts&&scene.tts.url?scene.after_voice:null;
+      // Sprachteile nach tts.order; eine solche Szene hat kein after_voice.
+      const spoken=!order&&scene.voice_order&&scene.voice_order.parts.length>0&&scene.tts&&scene.tts.url?scene.voice_order:null;
+      const afterPart=spoken&&spoken.parts[0].at==='before'&&spoken.plan.video?spoken.plan.video.layers:[];
+      // Ebenen, die nicht mit der Uhr starten: nach der Sprachausgabe oder als Video nach einem Teil davor.
+      const isHeld=(layer)=>(order||spoken)&&startsLate(layer)||afterPart.includes(layer.geometry.id);
       const startWait=Number.isFinite(scene.start_wait_ms)?Math.max(0,Math.min(2000,scene.start_wait_ms)):null;
-      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,stopSound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,voice:null,lateVideos:[],windows:null,endLateWait:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
-      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h,autoplay:startWait===null,holdLate:order!==null},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));
-      if(order){
-        // Real window of each layer for the effects; the times that are still open follow in playVoiceOrder.
-        playing.windows=new Map(playing.layers.map(layer=>[layer.geometry.id,startsLate(layer)?null:{startMs:0,exitStartMs:null,endMs:null}]));
+      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,stopSound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,voice:null,voices:[],lateVideos:[],windows:null,endLateWait:null,releaseVideo:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h,autoplay:startWait===null,holdLate:order!==null||spoken!==null},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));
+      if(order||spoken){
+        // Real window of each layer for the effects; the times that are still open follow in playVoiceOrder or playVoiceParts.
+        playing.windows=new Map(playing.layers.map(layer=>[layer.geometry.id,isHeld(layer)?null:{startMs:0,exitStartMs:null,endMs:null}]));
         playing.rendered={...rendered,seekEffects:(ms)=>rendered.seekEffects(ms,(id)=>playing.windows.get(id)??null)};
-        playing.lateVideos=playing.media.filter(video=>playing.layers.some(layer=>startsLate(layer)&&layer.element===video.parentElement));
-        playing.voice=loadVoice(playing,scene);
+        playing.lateVideos=playing.media.filter(video=>playing.layers.some(layer=>isHeld(layer)&&layer.element===video.parentElement));
+        // Der erste Teil kommt immer aus tts.url: Nur diese Adresse erneuert auch ein älterer Worker beim Replay.
+        if(spoken)playing.voices=spoken.parts.map((part,index)=>loadVoice(playing,index===0?scene.tts.url:part.url));
+        else{playing.voice=loadVoice(playing,scene.tts.url);playing.tts=playing.voice.audio;}
       }
       const visible=Number.isSafeInteger(scene.visible_ms)?Math.max(0,Math.min(60000,scene.visible_ms)):Math.max(0,scene.visual_ms||0);
       const deadline=Number.isSafeInteger(message.deadline_ms)?Math.max(0,Math.min(60000,message.deadline_ms)):visible;
@@ -1648,12 +1667,12 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const soundEnd=soundMs===null?audioEnd:audioEnd===null?soundMs:Math.min(soundMs,audioEnd);
       const begin=()=>{
         playing.playbackStartedAt=performance.now();seekEffects(playing);
-        for(const layer of playing.layers)if(!order||!startsLate(layer))animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
+        for(const layer of playing.layers)if(!isHeld(layer))animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
         for(const video of playing.media){if(playing.lateVideos.includes(video))continue;if(video.getAttribute('data-trim-error')==='empty')continue;if(startWait!==null||!video.muted)video.play().catch(()=>{});}
         // With an order the sound ends with the picture; sound.ms and audio_end_ms hold only the planned end.
         if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);},
-          (stop)=>{playing.stopSound=stop;if(!order&&soundEnd!==null)later(playing,stop,soundEnd);});
-        if(!order&&scene.tts&&scene.tts.url){
+          (stop)=>{playing.stopSound=stop;if(!order&&!spoken&&soundEnd!==null)later(playing,stop,soundEnd);});
+        if(!order&&!spoken&&scene.tts&&scene.tts.url){
           const start=Math.max(0,scene.tts.start_ms||0),end=start+Math.max(0,scene.tts.ms||0);
           later(playing,()=>{
             if(audioEnd!==null&&start>=audioEnd){playing.pendingAudio--;maybeFinish(playing);return;}
@@ -1700,7 +1719,9 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         const acknowledged=send({t:'started',id:message.id,delivery_id:message.delivery_id});
         if(startWait!==null&&!acknowledged){discard(playing);return;}
         // The time the start reserve used comes out of the budget: the alert ends 2 s before its deadline at the latest.
-        if(order)playVoiceOrder(playing,order,Math.max(0,deadline-2000-(playing.playbackStartedAt-receivedAt)));
+        const limitMs=Math.max(0,deadline-2000-(playing.playbackStartedAt-receivedAt));
+        if(order)playVoiceOrder(playing,order,limitMs);
+        else if(spoken)playVoiceParts(playing,spoken,limitMs);
         else endVisibleAt(timing.visibleMs,false);
         if(settleEarly)settleEarly();
         if(startWait===null)later(playing,()=>finish(playing,'timeout'),deadline);
@@ -1720,8 +1741,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     };
     // The voice of a scene with an order loads from the receipt of the alert, so an error may come before the clock runs.
     // It reports its result once: 'spoken' or, when it was never heard, 'failed'.
-    const loadVoice=(playing,scene)=>{
-      const audio=new Audio(scene.tts.url);audio.volume=Math.max(0,Math.min(1,scene.volume));audio.preload='auto';playing.tts=audio;
+    const loadVoice=(playing,url)=>{
+      const audio=new Audio(url);audio.volume=Math.max(0,Math.min(1,playing.scene.volume));audio.preload='auto';
       const voice={audio,heard:false,result:null,onResult:null,play:null,release:null};
       const report=(result)=>{if(voice.result!==null||active!==playing)return;voice.result=result;if(voice.onResult)voice.onResult(result);};
       const listeners={playing:()=>{voice.heard=true;},ended:()=>report('spoken'),error:()=>report(voice.heard?'spoken':'failed')};
@@ -1730,27 +1751,41 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       voice.release=()=>{voice.onResult=null;for(const type of Object.keys(listeners))audio.removeEventListener(type,listeners[type]);};
       return voice;
     };
+    const stopVoice=(voice)=>{voice.release();try{voice.audio.pause();}catch{}};
+    // A layer leaves with the voice; returns the length of the exit it really plays.
+    const leaveWithVoice=(playing,layer,atMs)=>{
+      const exit=layer.exit||noExit,state=playing.animationStates.get(layer.element);
+      // Waiting for a fade in, the layer has not been seen yet; waiting for a slide in, it stands at the edge of the
+      // stage. Both go at once: an exit would first flash the layer up at its place.
+      const unseen=(state.pendingEntranceTimer!==null||state.pendingEntranceFrame!==null)&&layer.geometry.enter.type!=='scale';
+      const exitMs=unseen?0:exit.delay_ms+exit.duration_ms,endMs=atMs+exitMs;
+      state.exitStarted=true;dropEntrance(playing,state);
+      playing.windows.set(layer.geometry.id,{startMs:0,exitStartMs:atMs,endMs});
+      if(!unseen)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,atMs);
+      later(playing,()=>{layer.element.style.visibility='hidden';const video=videoOf(playing,layer);if(video)video.pause();},endMs);
+      return exitMs;
+    };
+    // Shows a layer that was held back, with its entrance; a video starts with its sound.
+    const releaseLayer=(playing,layer,atMs)=>{
+      layer.element.style.visibility='';
+      animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,atMs);
+      const video=videoOf(playing,layer);
+      if(video){video.muted=layer.geometry.audio!==true;if(video.getAttribute('data-trim-error')!=='empty')video.play().catch(()=>{});}
+    };
+    // Waits until every video can start, but no longer than untilMs; go gets the scene time.
+    const waitForVideos=(playing,videos,untilMs,go)=>{
+      const done=()=>{playing.endLateWait();go(Math.min(elapsedIn(playing),untilMs));};
+      const onReady=()=>{if(videos.every(video=>videoStartReady(video)))done();};
+      const timer=later(playing,done,untilMs);
+      playing.endLateWait=()=>{playing.endLateWait=null;clearTimeout(timer);for(const video of videos)for(const type of readyEvents)video.removeEventListener(type,onReady);};
+      for(const video of videos)for(const type of readyEvents)video.addEventListener(type,onReady);
+    };
     // Order after the voice: voice, layers that end with it, wait for the late videos, transition, end. All times are
     // scene times; limitMs is the latest regular end. Called when the clock starts, only for scenes with after_voice.
     const playVoiceOrder=(playing,order,limitMs)=>{
-      const {scene,voice,lateVideos}=playing,noExit={delay_ms:0,duration_ms:0};
-      const elapsed=()=>performance.now()-playing.playbackStartedAt;
-      const showSpeaking=(visibility)=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility=visibility;};
-      const videoOf=(layer)=>playing.media.find(video=>video.parentElement===layer.element);
+      const {scene,voice,lateVideos}=playing;
       // Longest exit the layers that end with the voice really played, set when it is completed.
       let playedExitMs=0;
-      const leaveWithVoice=(layer,atMs)=>{
-        const exit=layer.exit||noExit,state=playing.animationStates.get(layer.element);
-        // Waiting for a fade in, the layer has not been seen yet; waiting for a slide in, it stands at the edge of the
-        // stage. Both go at once: an exit would first flash the layer up at its place.
-        const unseen=(state.pendingEntranceTimer!==null||state.pendingEntranceFrame!==null)&&layer.geometry.enter.type!=='scale';
-        const exitMs=unseen?0:exit.delay_ms+exit.duration_ms,endMs=atMs+exitMs;
-        playedExitMs=Math.max(playedExitMs,exitMs);
-        state.exitStarted=true;dropEntrance(playing,state);
-        playing.windows.set(layer.geometry.id,{startMs:0,exitStartMs:atMs,endMs});
-        if(!unseen)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,atMs);
-        later(playing,()=>{layer.element.style.visibility='hidden';const video=videoOf(layer);if(video)video.pause();},endMs);
-      };
       const transit=(result,transitionMs)=>{
         // When every layer but the speaking one left with the voice, rest_ms is their longest exit as planned. A skipped
         // exit must not hold the empty stage, so the ones really played count.
@@ -1763,12 +1798,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         for(const layer of staying){
           const isLate=startsLate(layer);
           playing.windows.set(layer.geometry.id,{startMs:isLate?transitionMs:0,exitStartMs,endMs});
-          if(isLate){
-            layer.element.style.visibility='';
-            animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,transitionMs);
-            const video=videoOf(layer);
-            if(video){video.muted=layer.geometry.audio!==true;if(video.getAttribute('data-trim-error')!=='empty')video.play().catch(()=>{});}
-          }
+          if(isLate)releaseLayer(playing,layer,transitionMs);
           animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,exitStartMs);
         }
         later(playing,()=>{if(playing.stopSound)playing.stopSound();completeVisual(playing);},endMs);
@@ -1776,26 +1806,157 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const hangMs=Math.min(order.voice_end_ms+order.wait_ms,limitMs);
       // A timer passes its planned time: called a little late, it must not take the last second from the late layers.
       const complete=(result,plannedMs)=>{
-        const completedMs=Math.min(elapsed(),plannedMs);
-        voice.release();try{voice.audio.pause();}catch{}
-        showSpeaking('hidden');playing.pendingAudio--;
-        if(result==='spoken')for(const layer of playing.layers)if(layer.geometry.end==='with_voice')leaveWithVoice(layer,completedMs);
+        const completedMs=Math.min(elapsedIn(playing),plannedMs);
+        stopVoice(voice);
+        showSpeaking(playing,'hidden');playing.pendingAudio--;
+        if(result==='spoken')for(const layer of playing.layers)if(layer.geometry.end==='with_voice')playedExitMs=Math.max(playedExitMs,leaveWithVoice(playing,layer,completedMs));
         const ready=()=>lateVideos.every(video=>videoStartReady(video));
         const untilMs=lateWaitUntil({order,completedMs,limitMs});
         if(untilMs===null||untilMs<=completedMs||ready()){transit(result,completedMs);return;}
-        const onReady=()=>{if(ready())go();};
-        const go=()=>{playing.endLateWait();transit(result,Math.min(elapsed(),untilMs));};
-        const timer=later(playing,go,untilMs);
-        playing.endLateWait=()=>{playing.endLateWait=null;clearTimeout(timer);for(const video of lateVideos)for(const type of readyEvents)video.removeEventListener(type,onReady);};
-        for(const video of lateVideos)for(const type of readyEvents)video.addEventListener(type,onReady);
+        waitForVideos(playing,lateVideos,untilMs,(atMs)=>transit(result,atMs));
       };
       const settle=(result,plannedMs)=>{if(voice.result===null){voice.result=result;complete(result,plannedMs);}};
       if(voice.result!==null){complete(voice.result,0);return;}
       voice.onResult=(result)=>complete(result,hangMs);
       const startMs=Math.max(0,scene.tts.start_ms||0),heardMs=startMs+order.wait_ms;
-      later(playing,()=>{if(voice.result!==null)return;showSpeaking('visible');voice.play();},startMs);
+      later(playing,()=>{if(voice.result!==null)return;showSpeaking(playing,'visible');voice.play();},startMs);
       later(playing,()=>{if(!voice.heard)settle('failed',heardMs);},heardMs);
       later(playing,()=>settle('spoken',hangMs),hangMs);
+    };
+    // Ansage und Nachricht vor, zum oder nach dem Video (scene.voice_order). Was als Nächstes geschieht und wann die Szene
+    // endet, sagen voicePartsNext und voicePartsEnd. Hier melden Medien und Zeitgeber über settlePart, startVideo und
+    // endClip, was geschehen ist; danach rechnet advance den nächsten Schritt. Zeiten zählen ab Start der Uhr.
+    const playVoiceParts=(playing,{parts,plan},limitMs)=>{
+      const {scene,voices,layers}=playing,video=plan.video;
+      const state={plan,parts:parts.map(({at})=>({at,state:'waiting',endedMs:null,heard:false})),videoStartedMs:null,videoEndedMs:null};
+      const videoLayers=video?layers.filter(layer=>video.layers.includes(layer.geometry.id)):[];
+      const leaving=layers.filter(layer=>layer.geometry.end==='with_voice'),hasLate=layers.some(startsLate);
+      let closed=false,videoDue=false,partDue=-1,anchorMs=null,playLate=false,playedExitMs=0,endPlanned=false;
+      // Die Ebenen, die das Ende bestimmen und noch laufen. Eine, die nicht auf der Bühne steht, hält nichts auf.
+      const running=new Map();
+      const close=()=>{
+        if(closed)return;closed=true;
+        if(playing.endLateWait)playing.endLateWait();
+        if(playing.releaseVideo)playing.releaseVideo();
+        for(const voice of voices)stopVoice(voice);
+        showSpeaking(playing,'hidden');playing.pendingAudio--;
+        if(playing.stopSound)playing.stopSound();
+        completeVisual(playing);
+      };
+      const settlePart=(index,result,atMs)=>{
+        const part=state.parts[index];if(closed||part.state==='done')return;
+        stopVoice(voices[index]);showSpeaking(playing,'hidden');
+        Object.assign(part,{state:'done',endedMs:atMs,heard:result==='spoken'});
+        advance();
+      };
+      const speak=(index,atMs)=>{
+        const voice=voices[index];state.parts[index].state='speaking';
+        if(voice.result!==null){settlePart(index,voice.result,atMs);return;}
+        voice.onResult=(result)=>settlePart(index,result,elapsedIn(playing));
+        showSpeaking(playing,'visible');voice.play();
+      };
+      // Das letzte Bild bleibt stehen, eine Wiederholung läuft stumm weiter.
+      const quiet=(layer)=>{const element=videoOf(playing,layer);if(!element)return;element.muted=true;if(layer.geometry.loop!==true)element.pause();};
+      const endClip=(id,atMs)=>{
+        const clip=running.get(id);if(closed||!clip)return;
+        running.delete(id);if(clip.end.by==='clip')quiet(clip.layer);
+        if(running.size===0)endVideo(atMs);
+        advance();
+      };
+      const endVideo=(atMs)=>{state.videoEndedMs=atMs;playing.releaseVideo();for(const layer of videoLayers)quiet(layer);};
+      // An der Obergrenze zählt die gespielte Zeit: Liegt der Abspielkopf zurück, wird um den Rest neu gestellt.
+      const watchCap=(id,atMs)=>later(playing,()=>{
+        const clip=running.get(id);if(!clip)return;
+        const trim=readVideoTrim(clip.video),restMs=video.cap_ms-(clip.video.currentTime*1000-(trim?trim.start_ms:0));
+        if(restMs<1)endClip(id,atMs);else watchCap(id,elapsedIn(playing)+Math.max(50,restMs));
+      },atMs);
+      const watchVideo=(atMs)=>{
+        for(const end of video.ends){
+          const layer=layers.find(item=>item.geometry.id===end.id),element=layer&&videoOf(playing,layer);
+          if(layer&&(element||end.by==='time'))running.set(end.id,{end,layer,video:element});
+        }
+        const listened=[],listen=(element,type,listener)=>{element.addEventListener(type,listener);listened.push(()=>element.removeEventListener(type,listener));};
+        playing.releaseVideo=()=>{playing.releaseVideo=()=>{};for(const release of listened)release();};
+        for(const [id,{end,video:element}] of running){
+          if(end.by==='time'){later(playing,()=>endClip(id,atMs+end.ms),atMs+end.ms);continue;}
+          for(const type of ['ended','aw-clip-end'])listen(element,type,()=>endClip(id,elapsedIn(playing)));
+          for(const type of ['loadedmetadata','durationchange'])listen(element,type,()=>planEnd());
+          watchCap(id,atMs+video.cap_ms);
+        }
+        if(running.size===0)endVideo(atMs);
+      };
+      // Videos ohne einen Teil davor hat schon der Start der Uhr gestartet.
+      const startVideo=(atMs)=>{
+        state.videoStartedMs=atMs;
+        if(parts[0].at==='before')for(const layer of videoLayers){
+          playing.windows.set(layer.geometry.id,{startMs:atMs,exitStartMs:null,endMs:null});
+          releaseLayer(playing,layer,atMs);
+        }
+        watchVideo(atMs);
+      };
+      // Länge aus der geladenen Datei, sonst die gespeicherte; null, wenn beide fehlen.
+      const clipMs=({end,video:element})=>{
+        if(end.by==='time')return end.ms;
+        const fileMs=element.duration*1000;if(!Number.isFinite(fileMs)||fileMs<=0)return end.ms;
+        const trim=readVideoTrim(element);
+        return Math.min(video.cap_ms,trim?Math.max(0,Math.min(trim.end_ms??fileMs,fileMs)-trim.start_ms):fileMs);
+      };
+      // Ein früheres Ende verkürzt die Szene nicht unter die geplante Länge; null, solange das Ende offen ist.
+      const videoEndMs=()=>{
+        if(!video)return 0;
+        const startedMs=state.videoStartedMs??state.videoEndedMs;if(startedMs===null)return null;
+        const lengths=[...running.values()].map(clipMs);if(lengths.includes(null))return null;
+        return Math.max(startedMs+video.ms,state.videoEndedMs??0,...lengths.map(ms=>startedMs+ms));
+      };
+      const spokenEndMs=()=>{const heard=state.parts.filter(part=>part.heard);return heard.length>0?heard[heard.length-1].endedMs:null;};
+      const sceneEnd=(videoEnd,atMs)=>voicePartsEnd({spokenEndMs:spokenEndMs(),videoEndMs:videoEnd,anchorMs:atMs,lateMs:plan.late_ms,hasLate,
+        minVisibleMs:plan.min_visible_ms,visualMs:scene.visual_ms,leaveExitMs:playedExitMs,
+        allLeave:leaving.length>0&&layers.every(layer=>layer.geometry.end==='with_voice'||layer.type==='speaking'),limitMs});
+      const reachAnchor=(atMs)=>{
+        anchorMs=atMs;
+        if(spokenEndMs()!==null)for(const layer of leaving)playedExitMs=Math.max(playedExitMs,leaveWithVoice(playing,layer,atMs));
+        playLate=sceneEnd(0,atMs).playLate;
+        if(playLate)for(const layer of layers)if(startsLate(layer)){
+          playing.windows.set(layer.geometry.id,{startMs:atMs,exitStartMs:null,endMs:null});
+          releaseLayer(playing,layer,atMs);
+        }
+      };
+      // Plant das Ende und die Ausgänge, sobald beide feststehen: alle Teile erledigt, der Einsatz erreicht oder von keiner
+      // Ebene gebraucht, die Länge des Videos bekannt.
+      const planEnd=()=>{
+        if(closed||endPlanned||state.parts.some(part=>part.state!=='done'))return;
+        if(anchorMs===null&&(hasLate||(leaving.length>0&&spokenEndMs()!==null)))return;
+        const videoEnd=videoEndMs();if(videoEnd===null)return;
+        endPlanned=true;
+        const {endMs}=sceneEnd(videoEnd,anchorMs??Math.max(videoEnd,...state.parts.map(part=>part.endedMs)));
+        const staying=layers.filter(layer=>startsLate(layer)?playLate:spokenEndMs()===null||layer.geometry.end!=='with_voice');
+        const {exitStartMs}=overlayTiming(endMs,staying.map(layer=>layer.exit||noExit),elapsedIn(playing));
+        for(const layer of staying){
+          playing.windows.set(layer.geometry.id,{...playing.windows.get(layer.geometry.id),exitStartMs,endMs});
+          animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,exitStartMs);
+        }
+        later(playing,close,endMs);
+      };
+      const advance=()=>{
+        if(closed)return;
+        let next=voicePartsNext(state);
+        if(video&&!videoDue&&next.startVideoMs!==null){
+          videoDue=true;const dueMs=next.startVideoMs;
+          if(playing.lateVideos.every(element=>videoStartReady(element)))startVideo(dueMs);
+          else waitForVideos(playing,playing.lateVideos,dueMs+plan.wait_ms,(atMs)=>{startVideo(atMs);advance();});
+          next=voicePartsNext(state);
+        }
+        if(next.speak&&next.speak.index!==partDue){
+          const {index,atMs}=next.speak;partDue=index;
+          if(atMs<=elapsedIn(playing)){speak(index,atMs);return;}
+          later(playing,()=>speak(index,atMs),atMs);
+        }
+        if(next.anchorMs!==null&&anchorMs===null)reachAnchor(next.anchorMs);
+        planEnd();
+      };
+      // An der Grenze endet alles; was bis dahin nicht begonnen hat, entfällt.
+      later(playing,close,limitMs);
+      advance();
     };
     let heldPrefetch=[];
     const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};

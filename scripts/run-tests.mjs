@@ -34,6 +34,11 @@ const overlayOrderResult = spawnSync(process.execPath, [resolve("scripts/test-ov
   stdio: "inherit"
 });
 if (overlayOrderResult.status !== 0) process.exit(overlayOrderResult.status ?? 1);
+const overlayPartsResult = spawnSync(process.execPath, [resolve("scripts/test-overlay-voice-parts.mjs")], {
+  env,
+  stdio: "inherit"
+});
+if (overlayPartsResult.status !== 0) process.exit(overlayPartsResult.status ?? 1);
 const e2eStateResult = spawnSync(process.execPath, [resolve("scripts/test-e2e-state.mjs")], {
   env,
   stdio: "inherit"
