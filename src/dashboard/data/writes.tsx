@@ -4,7 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, displayError } from "./api";
 import { keys, resourceKey } from "./keys";
 import { discardDraft } from "../shell/drafts";
-import { confirmWrite } from "../shell/live-ask";
+import { confirmLive } from "../shell/live-ask";
 import type { LiveKind } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 
@@ -38,12 +38,14 @@ export interface UseWriteOptions<TVariables, TData> {
   parallel?: boolean;
   /** Rückfrage bei laufendem Stream; `false`, wenn die Aktion nichts am Kanal ändert oder der Aufrufer selbst fragt. */
   ask?: LiveKind | false | ((variables: TVariables) => LiveKind | false);
+  /** Der Entwurf, den „Neu laden“ nach einem Konflikt verwirft, falls ihn die Ressource nicht eindeutig bestimmt. */
+  draftSection?: string;
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
   onError?: (error: unknown, variables: TVariables) => void;
 }
 
-export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", draftSection, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
@@ -80,7 +82,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
       }
       if (error instanceof ApiError && error.status === 409 &&
           (error.code === "revision_conflict" || error.code === "record_identity_conflict")) {
-        const section = draftSections[resource];
+        const section = draftSection ?? draftSections[resource];
         toast.sticky(<span>
           Konflikt: {resourceLabel(resource)} wurde zwischenzeitlich geändert. {" "}
           <button type="button" className="toast-action" onClick={() => {
@@ -95,12 +97,12 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
     }
   });
 
-  const run = useCallback(async (variables: TVariables): Promise<TData | undefined> => {
+  const run = useCallback(async (variables: TVariables, confirmed?: true): Promise<TData | undefined> => {
     if (!queue && (inFlight.current || mutation.isPending)) return undefined;
     inFlight.current = true;
     try {
       const kind = typeof ask === "function" ? ask(variables) : ask;
-      const ok = kind === false || confirmWrite(kind);
+      const ok = kind === false || (confirmed === true && kind === "save") || confirmLive(kind);
       // Ohne Frage kein zusätzlicher Takt: der Schreibvorgang beginnt wie bisher sofort.
       if (ok !== true && !(await ok)) return undefined;
       return await mutation.mutateAsync(variables);

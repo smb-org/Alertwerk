@@ -5,9 +5,11 @@ import { keys } from "../data/keys";
 
 export type EventItem = Record<string, unknown> & { seq: number };
 
+export const RECENT_LIMIT = 50;
+
 /** `limit` kommt unter „Ereignisse“ nie vor, die Schlüssel stoßen also nicht zusammen. */
 export function useRecentEvents(channelId: string, active: boolean, filters: { type?: string; test?: "real" } = {}) {
-  const params = { limit: "50", ...filters };
+  const params = { limit: String(RECENT_LIMIT), ...filters };
   return useQuery({
     queryKey: keys.events(channelId, params),
     queryFn: ({ signal }) => request<{ events?: EventItem[] }>(
