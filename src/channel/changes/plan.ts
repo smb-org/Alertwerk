@@ -3,7 +3,7 @@ import { RESTORE_PLAN_ELEMENTS, RESTORE_PLAN_KEPT, RESTORE_PLAN_RELATED_BYTES, t
 import { areImports, elementsOf, entriesExist, readRestoreRequest, type HistoryElement } from "./history";
 import { planRules, type PlannedRules } from "./plan-rules";
 import { contentPrint } from "./print";
-import { putBack, readRuleNeeds, replacedFallbacks, separateImported, separateSwapped, type Groups, type ImportedElement,
+import { hasSelectedState, putBack, readRuleNeeds, replacedFallbacks, separateImported, separateSwapped, type Groups, type ImportedElement,
   type ImportedElements, type KeptElement } from "./removal";
 import { inOrder, type RemoveStep, type RestoreStep } from "./steps";
 import { buildTargetState, type RestoreContext, type TargetState } from "./target";
@@ -114,7 +114,8 @@ function settle(ctx: RestoreContext, selection: { groups: Groups; excluded: Set<
       return rule?.isFallback === true && (swapped !== undefined || replaced.has(rule.type)) && !rules.fallbacks.has(rule.type);
     });
     // Missing already, but something that comes back brings it along.
-    const back = [...gone].filter(([id]) => target.isAskedFor(id) &&
+    // Only counts once everything else is settled, because what asks for it may not come back in the end.
+    const back = staying.length > 0 ? [] : [...gone].filter(([id]) => target.isAskedFor(id) &&
       target.elements.some((element) => `${element.kind}:${element.key}` === id && element.status !== "impossible"));
     for (const [id, element] of [...staying, ...back]) {
       const { seq, kind, name, swapped } = element;
@@ -123,7 +124,7 @@ function settle(ctx: RestoreContext, selection: { groups: Groups; excluded: Set<
       putBack(selection.groups, element);
       if (!swapped) kept.push({ seq, kind, name, reason: "in_use" });
     }
-    if (staying.length > 0 || back.some(([, element]) => element.changes.length > 0)) continue;
+    if (staying.length > 0 || back.some(([, element]) => hasSelectedState(element))) continue;
 
     for (const { swapped, seqs, name } of removed.values()) if (swapped) target.elements.push({ kind: "rule", key: swapped.key, name,
       status: "full", issues: [], removed: true, source_seqs: seqs });
@@ -160,9 +161,9 @@ function select(elements: readonly HistoryElement[], exclude: ReadonlyArray<{ se
 }
 
 /** What did not go smoothly is named first, then what comes along unasked. The order stays. */
-function cutElements(elements: RestoreElement[]): Pick<RestorePlan, "elements" | "elements_omitted"> {
+export function cutElements(elements: RestoreElement[]): Pick<RestorePlan, "elements" | "elements_omitted"> {
   if (elements.length <= RESTORE_PLAN_ELEMENTS) return { elements };
-  const importance = (element: RestoreElement): number => element.status !== "full" || element.overwrites ? 0 : element.required ? 1 : 2;
+  const importance = (element: RestoreElement): number => element.status !== "full" || element.overwrites || element.removed ? 0 : element.required ? 1 : 2;
   const named = new Set([...elements].sort((a, b) => importance(a) - importance(b)).slice(0, RESTORE_PLAN_ELEMENTS));
   return { elements: elements.filter((element) => named.has(element)), elements_omitted: elements.length - named.size };
 }

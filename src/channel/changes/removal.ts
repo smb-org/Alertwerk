@@ -88,8 +88,14 @@ export function separateImported(ctx: HistoryContext, created: Groups, groups: G
   return result;
 }
 
+/** Whether there is anything to take back but its creation. Another import that created the same counter has no state. */
+export function hasSelectedState(element: ImportedElement): boolean {
+  return element.changes.some((change) => change.stateVersion !== null);
+}
+
 /** The element stays after all, so what was selected of it is taken back on its own. */
 export function putBack(groups: Groups, element: ImportedElement): void {
+  if (!element.swapped && !hasSelectedState(element)) return;
   for (const change of [...element.swapped ? [element.swapped] : [], ...element.changes]) {
     const group = groups.get(change.kind) ?? new Map<string, HistoryElement[]>();
     groups.set(change.kind, group.set(change.key, [...group.get(change.key) ?? [], change]));

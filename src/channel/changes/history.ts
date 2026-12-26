@@ -139,7 +139,7 @@ export function hasOtherValue(ctx: HistoryContext, creation: HistoryElement, kno
 
 /**
  * All imports but the selected ones (`seqs`) that no restore took back. A restore did if it removed something the import had
- * created. If that restore is selected or was taken back in turn, the import counts again.
+ * created and nothing else of that is left. If that restore is selected or was taken back in turn, the import counts again.
  */
 export function importsInForce(ctx: HistoryContext, seqs: readonly number[]): number[] {
   const chosen = new Set(seqs);
@@ -152,7 +152,17 @@ export function importsInForce(ctx: HistoryContext, seqs: readonly number[]): nu
   const touched = new Set(taken.map((row) => row.source));
   const undone = new Set(taken.filter((row) => row.is_removal === 1 && !touched.has(row.seq)).map((row) => row.source));
   return ctx.sql.exec<{ seq: number }>("SELECT seq FROM change_entry WHERE action = 'import' AND expires_at > ?", ctx.now).toArray()
-    .map((row) => row.seq).filter((seq) => !chosen.has(seq) && !undone.has(seq));
+    .map((row) => row.seq).filter((seq) => !chosen.has(seq) && (!undone.has(seq) || hasCreatedLeft(ctx, seq)));
+}
+
+/** Whether something an import created is still there, no matter who changed it since. A counter counts by its name. */
+function hasCreatedLeft(ctx: HistoryContext, seq: number): boolean {
+  return ctx.sql.exec(
+    `SELECT 1 FROM change_element WHERE seq = ? AND state_version IS NULL AND after_print IS NOT NULL AND CASE element_kind
+       WHEN 'rule' THEN EXISTS (SELECT 1 FROM rule WHERE record_id = element_key)
+       WHEN 'alert' THEN EXISTS (SELECT 1 FROM alert WHERE record_id = element_key)
+       WHEN 'list' THEN EXISTS (SELECT 1 FROM user_list WHERE record_id = element_key)
+       WHEN 'counter' THEN EXISTS (SELECT 1 FROM counter WHERE name = element_key) ELSE 0 END LIMIT 1`, seq).toArray().length > 0;
 }
 
 /** All elements of these entries, the oldest first. */

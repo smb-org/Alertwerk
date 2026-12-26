@@ -1,9 +1,9 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { handleRequest } from "../../src/index";
-import { cutRelated } from "../../src/channel/changes/plan";
+import { cutElements, cutRelated } from "../../src/channel/changes/plan";
 import { CHANGE_STATE_LIMIT_BYTES, RESTORE_PLAN_ELEMENTS, RESTORE_PLAN_KEPT, RESTORE_PLAN_RELATED_BYTES,
-  type RelatedRule } from "../../src/shared/changes";
+  type RelatedRule, type RestoreElement } from "../../src/shared/changes";
 import { GOOGLE_TTS_VOICES } from "../../src/shared/voice";
 import { addChannel, call, chat, check, codes, directory, element, identity, IGNORE, insertElement, insertEntry, lastSeq, manageChannels,
   newAlert, newRule, planned, play, remove, ruleBody, save, send, snapshot, sql, step, testEnv, type Channel, type Json } from "./restore-fixtures";
@@ -300,6 +300,14 @@ describe("Import zurückholen", () => {
   });
 });
 
+it("kürzt nicht weg, was entfernt wird", () => {
+  const item = (index: number): RestoreElement => ({ kind: "rule", key: String(index), name: "Regel", status: "full", issues: [], source_seqs: [1] });
+  const all = [...Array.from({ length: RESTORE_PLAN_ELEMENTS }, (_item, index) => item(index)), { ...item(RESTORE_PLAN_ELEMENTS), removed: true as const }];
+  const cut = cutElements(all);
+  expect(cut.elements_omitted).toBe(1);
+  expect(cut.elements.at(-1)).toMatchObject({ removed: true });
+});
+
 describe("Betroffene Regeln in der Antwort", () => {
   const rule = (id: number, mode: RelatedRule["mode"], bytes: number): RelatedRule => ({ record_id: String(id), name: "x".repeat(bytes),
     state: "changed", selected: true, modes: ["replace", "skip"], mode, variants: [], choices: null });
@@ -531,6 +539,25 @@ describe("Gewählte Änderungen an Importiertem, das bleibt", () => {
   });
 });
 
+it("nennt nichts als gebraucht, dessen Regel am Ende doch nicht zurückkommt", async () => {
+  const channel = await addChannel();
+  const { body } = await furnish(channel);
+  const [old] = await sql(channel, "SELECT record_id FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1");
+  const seq = await importInto(channel, body);
+  const alert = await byName(channel, "alert", "Neu");
+  const later = await newRule(channel, [play(alert)], { name: "Später", event_type: "channel.follow" });
+  const deletion = await remove(channel, "/rules", later);
+  await remove(channel, "/rules", await byName(channel, "rule", "Importiert"));
+  await remove(channel, "/alerts", alert);
+  // One place is left, and the imported „Sonst“ needs it.
+  await sql(channel, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 99)
+    INSERT INTO rule (event_type, position, name, enabled, priority, conditions, cooldown_s, cooldown_scope, is_fallback, always_actions, choices, updated_at, record_id)
+    SELECT 'channel.follow', 100 + i, 'Voll ' || i, 1, 0, '{"v":1,"all":[]}', 0, 'rule', 0, '[]', ?, 1, 'voll-' || i FROM n`, JSON.stringify([IGNORE]));
+  const plan = await check(channel, [seq, deletion], { ...without(seq), exclude: [{ seq, kind: "rule", key: old!.record_id }] });
+  expect(codes(element(plan, later.record_id as string))).toContain("limit_reached");
+  expect(importedOf(plan, seq).kept).toEqual([{ kind: "rule", name: "Neues Sonst", reason: "in_use" }]);
+});
+
 describe("Zähler nach dem Import", () => {
   const counter = (value: number): Json => ({ name: "neu", label: "Neu", value, goal: null });
 
@@ -578,6 +605,32 @@ describe("Zähler nach dem Import", () => {
     // The later import is in force again.
     await restore(channel, [back as number], {});
     expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+  });
+
+  it("ein späterer Import, der nur teilweise zurückgeholt ist, gilt noch", async () => {
+    const { channel, body, first } = await counterImport();
+    const second = await importInto(channel, body);
+    const [alert] = (await elements(channel, second)).filter((item) => item.element_kind === "alert" && item.state_version === null);
+    await restore(channel, [second], { ...without(second), exclude: [{ seq: second, kind: "alert", key: alert!.element_key }] });
+    // The alert that stayed has the name and the id of the old one, so more than the counter is different.
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toContainEqual(kept[0]);
+  });
+
+  it("zweimal importiert und von Hand gelöscht: kommt mit der Regel zurück, die ihn braucht", async () => {
+    const { channel, body, first } = await counterImport();
+    await call(channel, "DELETE", "/counters/neu");
+    const second = await importInto(channel, body);
+    const always_actions = [{ type: "counter", counter: "neu", delta: 1 }];
+    const rule = await newRule(channel, [IGNORE], { name: "Zählt", always_actions });
+    const deletion = await remove(channel, "/rules", rule);
+    await call(channel, "DELETE", "/counters/neu");
+    const [seqs, more] = [[first, second, deletion], without(first, second)];
+    const plan = await check(channel, seqs, more);
+    expect(element(plan, "neu")).toMatchObject({ status: "full", required: true });
+    expect(codes(element(plan, rule.record_id as string))).toEqual([]);
+    await restore(channel, seqs, more);
+    expect(JSON.parse((await byName(channel, "rule", "Zählt")).always_actions as string)).toEqual(always_actions);
+    expect(await counterValue(channel, "neu")).toBe(2);
   });
 
   it("ohne `remove_imported`: ein fehlender Zähler, den ein anderer Import zwischendurch neu anlegte, kommt mit seinem alten Stand", async () => {
