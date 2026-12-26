@@ -127,7 +127,9 @@
   .lv-counters li{min-height:72px}
   .lv-stream header select{order:1;flex-basis:100%;max-width:none}
   .lv-send select,.lv-send .btn-primary{height:44px;min-height:44px}
-  .lv-last{position:static;align-self:stretch;max-width:none;border-width:0;border-radius:0;background:none}
+  .lv-last{position:static;align-self:stretch;height:54px;max-width:none;border-width:0;border-radius:0;background:none}
+  /* Hält den Platz der Karte frei, bis sie geladen ist. */
+  .lv-screen:not(:has(.lv-last))::after{content:"";height:54px}
   /* Im schmalen, niedrigen Fenster bleibt unter der Bühne Platz für das Pult. */
   .lv-frame{width:min(100%,71dvh)}
 }
