@@ -159,7 +159,7 @@ async function open(sent, { videos = {}, audios = {}, rejected = [] } = {}) {
         actor.controller.emit("playing");
         if (actor.length !== null) actor.endAt = page.now() + actor.length;
         changed = true;
-      } else if (actor.endAt === page.now()) {
+      } else if (actor.endAt !== null && actor.endAt <= page.now()) {
         actor.endAt = null;
         if (actor.controller.element.paused) continue;
         actor.controller.element.pause();
@@ -209,6 +209,12 @@ async function assertReleased(page, name, { voices, clips } = page) {
 /** Spielt die Szene zu Ende und prüft die Sprechzeiten der Teile, den Start des Videos und das Ende. */
 async function play(name, sent, expected, options = {}) {
   const page = await open(sent, options);
+  if (options.stall) {
+    // Die Seite steht still: Die Uhr läuft weiter, Zeitgeber und Ereignisse kommen erst danach.
+    await page.run(options.stall[0]);
+    page.runFrame(options.stall[1] - options.stall[0]);
+    assert.equal(page.now(), options.stall[1], `${name}: the page stood still`);
+  }
   await page.run(61_000, options.events);
   if (expected.parts) assert.deepEqual(page.voices.map(heard), expected.parts.map((times) => times ? [times] : []), `${name}: parts`);
   if (expected.video !== undefined) assert.deepEqual(plays(page.clips.clip), [expected.video], `${name}: video`);
@@ -572,6 +578,38 @@ await check("unknown layer never holds", async () => {
     await play(`unknown layer, ${order.join(" and ")}`, sent, { video: 3_000, end });
   }
 });
+
+// Rückstand hinter dem Plan: Fristen zählen ab dem tatsächlichen Start, die Grenze von 58 s bleibt.
+await check("length known only after the end", () => play("length known only after the end", compose({ layers: [text("title"), video("clip", 11)] }),
+  { end: 20_000, parts: [s(10, 13), s(13, 18)] }, { videos: { clip: { duration: Infinity, length: 11_000 } },
+    events: { 10_000: ({ clips }) => { clips.clip.set({ duration: 6 }); clips.clip.emit("durationchange"); } } }));
+await check("length known only after the end, late layer", async () => {
+  const sent = compose({ order: ["with", "after"], withMessage: false, layers: [text("thanks", late), video("clip", 11)] });
+  await play("late layer in full", sent, { end: 10_000 + sent.scene.voice_order.plan.late_ms }, { videos: { clip: { duration: Infinity, length: 11_000 } },
+    events: { 10_000: ({ clips }) => { clips.clip.set({ duration: 6 }); clips.clip.emit("durationchange"); } } });
+});
+{
+  // Der Effekt hält ein Bild der Animation bereit, daran hängt der Stillstand.
+  const glow = aurora("glow");
+  const picture = { choice: { layer_id: "entry", media_id: 21, kind: "image" }, layers: [glow, image("entry", 21)] };
+  const layers = [glow, video("clip", 10)];
+  const hangs = { audios: { [URLS.announcement]: null }, stall: [4_900, 7_500] };
+  for (const [name, sent, expected, options] of [
+    ["picture ends", compose(picture), { end: 18_500, parts: [s(8.5, 11.5), s(11.5, 16.5)] }, { stall: [5_900, 8_500] }],
+    ["wait for the sound", compose({ order: ["with", "after"], soundId: 36, layers }), { end: 17_000, parts: [s(6.5, 9.5), s(10, 15)] }, { stall: [3_900, 6_500] }],
+    ["video never begins", compose({ layers }), { end: 14_500, parts: [s(4.5, 7.5), s(7.5, 12.5)] },
+      { stall: [1_900, 4_500], videos: { clip: { length: "never" } } }],
+    ["the late part hangs", compose({ layers }), { end: 16_500, parts: [s(4.5, 9.5), s(9.5, 14.5)] },
+      { stall: [1_900, 4_500], videos: { clip: { length: "never" } }, audios: { [URLS.announcement]: null } }],
+    ["video after a part", compose({ order: ["before", "after"], layers }), { video: 7_500, end: 24_500, parts: [s(0, 7.5), s(17.5, 22.5)] }, hangs],
+    ["video after a part, not ready", compose({ order: ["before", "after"], layers }),
+      { video: 8_500, end: 25_500, parts: [s(0, 7.5), s(18.5, 23.5)] }, { ...hangs, videos: { clip: { readyAt: 8_500 } } }],
+    ["video after the last part", compose({ order: ["before", "with"], withMessage: false, layers }), { video: 7_500, end: 17_500, parts: [s(0, 7.5)] }, hangs],
+    ["picture after a part", compose({ ...picture, order: ["before", "after"] }), { end: 20_500, parts: [s(0, 7.5), s(13.5, 18.5)] }, hangs],
+    ["limit of 58 s", compose({ duration: fixed(52_000), layers: [glow, video("clip", 11)] }), { end: 58_000, parts: [s(56.5, 58), null] },
+      { stall: [53_900, 56_500], videos: hanging }]
+  ]) await check(`late: ${name}`, () => play(`late: ${name}`, sent, expected, options));
+}
 
 // Ausfall der Audios
 await check("both voices are missing", async () => {

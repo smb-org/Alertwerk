@@ -1844,6 +1844,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         if(playing.stopSound)playing.stopSound();
         completeVisual(playing);
       };
+      // Fristen zählen ab dem tatsächlichen Beginn: Liegt der Ablauf hinter dem Plan, wären sie sonst sofort vorbei.
+      const notBefore=(atMs)=>Math.max(atMs,elapsedIn(playing));
       const settlePart=(index,result,atMs)=>{
         const part=state.parts[index];if(closed||part.state==='done')return;
         stopVoice(voices[index]);showSpeaking(playing,'hidden');
@@ -1856,7 +1858,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         voice.onResult=(result)=>settlePart(index,result,elapsedIn(playing));
         showSpeaking(playing,'visible');voice.play();
         // Ein Teil, der nicht zu hören ist oder über seine Länge hängt, hält den nächsten nicht auf.
-        const heardMs=atMs+plan.wait_ms,hangMs=heardMs+parts[index].ms;
+        const heardMs=notBefore(atMs)+plan.wait_ms,hangMs=heardMs+parts[index].ms;
         later(playing,()=>{if(!voice.heard)settlePart(index,'failed',heardMs);},heardMs);
         later(playing,()=>settlePart(index,'spoken',hangMs),hangMs);
       };
@@ -1891,7 +1893,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const watchHang=(id)=>{
         const clip=running.get(id);if(!clip||clip.end.by==='time'||clip.beganMs===null)return;
         clearTimeout(clip.hangTimer);
-        const hangMs=clip.beganMs+Math.min(video.cap_ms,clipMs(clip)??video.cap_ms)+plan.wait_ms;
+        const hangMs=notBefore(clip.beganMs+Math.min(video.cap_ms,clipMs(clip)??video.cap_ms)+plan.wait_ms);
         clip.hangTimer=later(playing,()=>failClip(id,hangMs),hangMs);
       };
       const watchVideo=(atMs)=>{
@@ -1923,8 +1925,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       };
       // Videos ohne einen Teil davor hat schon der Start der Uhr gestartet. Eines, das nach dem Warten nicht bereit ist, ist
       // ausgefallen; folgt noch ein Teil, bleibt es zurückgehalten.
-      const startVideo=(atMs)=>{
-        state.videoStartedMs=atMs;
+      const startVideo=(dueMs)=>{
+        const atMs=notBefore(dueMs);state.videoStartedMs=atMs;
         if(parts[0].at==='before')for(const layer of videoLayers){
           const element=videoOf(playing,layer);
           if(element&&(isFaulty(element)||!videoStartReady(element))){broken.add(element);if(partFollows())continue;}
@@ -1982,7 +1984,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         if(video&&!videoDue&&next.startVideoMs!==null){
           videoDue=true;const dueMs=next.startVideoMs;
           if(playing.lateVideos.every(element=>videoStartReady(element)))startVideo(dueMs);
-          else waitForVideos(playing,playing.lateVideos,dueMs+plan.wait_ms,(atMs)=>{startVideo(atMs);advance();});
+          else waitForVideos(playing,playing.lateVideos,notBefore(dueMs)+plan.wait_ms,(atMs)=>{startVideo(atMs);advance();});
           next=voicePartsNext(state);
         }
         if(next.speak&&next.speak.index!==partDue){
