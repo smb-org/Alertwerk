@@ -178,6 +178,8 @@ Maßgeblich sind die tatsächlichen Enden, geplante Zeiten sind die Sicherung. D
 | Video endet früher | der nächste Teil beginnt sofort |
 | Ein Audio lädt nicht, beginnt nicht binnen 2 s oder hängt 2 s über seine Länge | gilt als erledigt, der nächste Schritt folgt |
 
+Ein Audio, das schon vorab ausgefallen ist, zählt erst an seiner Stelle im Ablauf als erledigt. Stockt das Video davor, läuft es deshalb zu Ende.
+
 Folgt auf ein ausgefallenes Video noch ein Teil „nach“, erscheint es auch später nicht mehr, sonst liefe sein Ton unter der Stimme. Sonst darf es wie in #185 nachkommen. Ein Ausfall verkürzt den Alert nicht unter die geplante Videolänge, der Text bleibt also lesbar.
 
 **Zwei Darstellungen bleiben bewusst nebeneinander:** `after_voice` für Bestand und Nr. 1, die neue Schrittfolge für `tts.order`. Zusammenlegen würde Bestandsalerts und gespeicherte Szenen anfassen und lohnt erst, wenn sich die Schrittfolge bewährt hat.

@@ -43,9 +43,12 @@ export function alertSpeechParts(input: AlertSpeechInput, order: VoiceOrder): Sp
     SPEECH_MAX_CHARACTERS - Array.from(used).length, SPEECH_MAX_BYTES - encoder.encode(used).byteLength) : "";
   const joined = () => (messageFirst ? [message, announcement] : [announcement, message]).filter(Boolean).join(" ");
   // Die Verkettung zählt mit, damit kein Sperrbegriff über die Naht rutscht.
-  if (!isSpeakable(message, blockTerms) || !isSpeakable(joined(), blockTerms)) message = "";
+  const rejected = message !== "" && (!isSpeakable(message, blockTerms) || !isSpeakable(joined(), blockTerms));
+  if (rejected) message = "";
 
   const text = joined();
+  // War die durchgefallene Nachricht alles, meldet der Alert den Verstoß wie ohne `tts.order`.
+  if (rejected && !text) return { ok: false, reason: "policy" };
   const parts: SpeechPart[] = order.announcement === order.message ? [{ at: order.announcement, text }]
     : [{ at: order.announcement, text: announcement }, { at: order.message, text: message }];
   if (messageFirst) parts.reverse();

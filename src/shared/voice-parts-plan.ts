@@ -98,7 +98,9 @@ function sceneVideo(input: VoicePartsTimingInput, layers: CompositionLayer[]): S
     if (layer.type !== "video") return { id: layer.id, ms: Math.min(capMs, minMs), by: "time" };
     const length = input.lengths.get(layer.media_id);
     const ms = length && length.state !== "unknown" && length.ms > 0 ? length.ms : null;
-    if (layer.loop) return { id: layer.id, ms: Math.min(capMs, Math.max(minMs, ms ?? 0)), by: "time" };
+    // Wie `exactVisual`: Bei genauer Dauer hebt die Mindestdauer eine bloße Obergrenze nicht an.
+    const floorMs = input.exact && ms !== null && length?.state === "at_most" ? 0 : minMs;
+    if (layer.loop) return { id: layer.id, ms: Math.min(capMs, Math.max(floorMs, ms ?? 0)), by: "time" };
     return { id: layer.id, ms: ms === null ? null : Math.min(capMs, ms), by: "clip" };
   });
   return {

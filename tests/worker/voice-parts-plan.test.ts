@@ -284,6 +284,20 @@ describe("the video of a scene", () => {
     expect(planned({ layers: [video("clip", V20)], duration: inexact })[0]).toBe(15_000);
   });
 
+  it("does not raise a repeated video whose length is only an upper bound in an exact duration", () => {
+    const layer = video("clip", V3, { loop: true });
+    const lengths = new Map([[V3, { state: "at_most" as const, ms: 2_000 }]]);
+    const timing = (isExact: boolean) => voicePartsTiming({
+      doc: { v: 2, volume: 1, sound_media_id: null, ai: { enabled: false, prompt: "" },
+        tts: { enabled: true, provider: "google", voice: "v", read_user_text: true },
+        duration: isExact ? exact : { mode: "media", min_ms: 6_000, max_ms: 30_000 }, layers: [layer] },
+      choice: null, state: "normal", lengths, layerIds: new Set(["clip"]), visualMs: 6_000, exact: isExact,
+      soundMs: 0, voice: AFTER
+    }).plan;
+    expect(timing(true)).toMatchObject({ first_ms: 2_000, video: { ms: 2_000 } });
+    expect(timing(false)).toMatchObject({ first_ms: 6_000, video: { ms: 6_000 } });
+  });
+
   it.each([
     ["a picture without a list", [text("title"), image("picture")], false],
     ["no medium", [text("title")], false],

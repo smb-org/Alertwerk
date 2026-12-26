@@ -121,7 +121,13 @@ describe("alertSpeechParts", () => {
       expect(speech("Ansage", "ganz böse", { blockTerms: ["böse"] })).toEqual({ ok: true,
         parts: [{ at: "after", text: "Ansage" }], text: "Ansage", last_at: "after" });
       expect(spoken("Ansage", "schau auf example.com").text).toBe("Ansage");
-      expect(speech("{message}", "böse", { blockTerms: ["böse"] })).toEqual({ ok: true, parts: [], text: "", last_at: "after" });
+    });
+
+    it("meldet den Verstoß, wenn nach der durchgefallenen Nachricht nichts zu sagen bleibt", () => {
+      for (const at of [afterAfter, ...messageFirst]) {
+        expect(speech("{message}", "böse", { blockTerms: ["böse"] }, at)).toEqual({ ok: false, reason: "policy" });
+      }
+      expect(speech("{message}", "schau auf example.com")).toEqual({ ok: false, reason: "policy" });
     });
 
     it("streicht die Nachricht bei einem Sperrbegriff über der Naht", () => {

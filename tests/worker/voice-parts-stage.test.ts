@@ -267,6 +267,14 @@ describe("speech after the video on the stage", () => {
     expect(ttsIssues((await test.detail("policy")).actions)).toEqual(["policy"]);
   });
 
+  it("reports a blocked message that was all there was to say", async () => {
+    const test = await setup({ tts: { text: "{message}" } });
+    await test.instance.setBlockTermsForTest(["message"]);
+    expectSilent(await test.play("policy"));
+    expect(await test.spoken()).toEqual([]);
+    expect(ttsIssues((await test.detail("policy")).actions)).toEqual(["policy"]);
+  });
+
   it("reports a missing speech service", async () => {
     const test = await setup();
     await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: null, GOOGLE_SA_KEY_B64: null });
