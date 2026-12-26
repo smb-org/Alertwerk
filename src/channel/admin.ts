@@ -37,7 +37,7 @@ import {
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
 } from "./helpers";
-import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
+import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
@@ -116,7 +116,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return apiJson({ config: parseJson(this.readKv("config")), block_terms: parseJson(this.readKv("block_terms")) ?? [],
         revision: Number(this.readKv("settings_revision") ?? 1) });
     }
-    if (path === "/config" && request.method === "PUT") return this.updateSettingsConfig(await readApiJson(request, 16 * 1024), actor!);
+    if (path === "/config" && request.method === "PUT") return this.updateSettingsConfig(await readApiJson(request, CONFIG_MAX_BYTES), actor!);
     if (path === "/voices" && request.method === "GET") {
       const voice = parseJson(this.readKv("voice_default"));
       return apiJson({ provider: "google", voice: isRecord(voice) && isGoogleTtsVoice(voice.voice)
@@ -1099,9 +1099,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     let terms: string[] | null = null;
     if (value.block_terms !== undefined) {
-      if (!Array.isArray(value.block_terms) || value.block_terms.length > 100 ||
+      if (!Array.isArray(value.block_terms) || value.block_terms.length > BLOCK_TERM_LIMIT ||
           !value.block_terms.every((term) => typeof term === "string" && term.trim().length > 0 &&
-            term.trim().length <= 100 && !hasControlCharacters(term))) {
+            term.trim().length <= BLOCK_TERM_LENGTH && !hasControlCharacters(term))) {
         return apiValidation([{ field: "block_terms", code: "terms" }]);
       }
       terms = [...new Set(value.block_terms.map((term) => term.trim()))];
@@ -1488,7 +1488,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  async updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
+  /** A caller that names the generation it saw changes nothing on a counter an import has replaced since. */
+  private counterWasReplaced(generation: number | undefined): boolean {
+    return generation !== undefined && generation !== this.counterGeneration();
+  }
+
+  async updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor,
+    generation?: number): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
     if (!isChangeActor(actor)) return ACTOR_MISSING;
@@ -1498,6 +1504,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           (!Number.isSafeInteger(input.goal) || input.goal < 1 || input.goal > 1_000_000_000))) {
       return { ok: false, error: "invalid_counter" };
     }
+    if (this.counterWasReplaced(generation)) return { ok: false, error: "counter_replaced" };
     const label = input.label?.trim();
     let labelTaken = false;
     let nameReserved = false;
@@ -1530,19 +1537,21 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  async patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
+  async patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor,
+    generation?: number): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
     if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
-    return this.updateCounter(name, input, actor);
+    return this.updateCounter(name, input, actor, generation);
   }
 
-  resetCounter(name: string, actor: ChangeActor): { ok: boolean;
+  resetCounter(name: string, actor: ChangeActor, generation?: number): { ok: boolean;
     counter?: { name: string; label: string; value: number; goal: number | null }; error?: string } {
     if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
+    if (this.counterWasReplaced(generation)) return { ok: false, error: "counter_replaced" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
     const changes = this.changeContext();
     const change = { kind: "counter", key: name, action: "reset", actor, now: Date.now() } as const;
@@ -1577,11 +1586,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
       record: (apply) => this.tryRecordedChange(changes, () => changeElement(changes, entry, apply)) }, name, change);
   }
 
-  deleteCounter(name: string, actor: ChangeActor): { ok: boolean; error?: string; rules?: string[] } {
+  deleteCounter(name: string, actor: ChangeActor, generation?: number):
+    { ok: boolean; error?: string; rules?: string[] } {
     if (!isChangeActor(actor)) return ACTOR_MISSING;
     const changes = this.changeContext();
     if (runsOnNewerSchema(changes)) return { ok: false, error: "delete_locked" };
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
+    if (this.counterWasReplaced(generation)) return { ok: false, error: "counter_replaced" };
     let error: string | undefined;
     let rules: string[] = [];
     const refused = this.tryRecordedChange(changes, () => {

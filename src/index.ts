@@ -135,17 +135,19 @@ interface ChannelRpc {
   createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
+  patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor,
+    generation?: number): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
+  updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor,
+    generation?: number): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
+  deleteCounter(name: string, actor: ChangeActor, generation?: number): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
   counterGeneration(): Promise<number>;
   setCounterValue(name: string, change: CounterChange, actor: ChangeActor, epoch: number | null):
     Promise<CounterValueResult>;
-  resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean;
+  resetCounter(name: string, actor: ChangeActor, generation?: number): Promise<{ ok: boolean;
     counter?: { name: string; label: string; value: number; goal: number | null }; error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
     Promise<{ ok: boolean; error?: string }>;
@@ -943,12 +945,15 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       rpcErrorResponse(result.error ?? "webhook_target_not_found", result.error === "webhook_target_in_use" ? 409 : 404);
   }
 
+  // Optional on delete, rename and reset. Passed on only when named, so the other callers stay as they were.
+  const expected = url.searchParams.get("generation");
+  const generation: [number?] = expected === null ? [] : [Number(expected)];
   const counterMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})$/u);
   if (channelPath === "/counters" && request.method === "GET") {
     const channel = env.CHANNEL.getByName(channelId);
     // Read first: if an import comes in between, a value entered for this answer is refused rather than applied.
-    const generation = await channel.counterGeneration();
-    return Response.json({ generation, counters: await channel.listCounters() }, { headers: noStoreHeaders() });
+    const current = await channel.counterGeneration();
+    return Response.json({ generation: current, counters: await channel.listCounters() }, { headers: noStoreHeaders() });
   }
   if (channelPath === "/counters" && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
@@ -978,23 +983,23 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (request.method === "PATCH" && Object.keys(parsed.value).length === 0) return errorResponse("invalid_counter", 400);
     const channel = env.CHANNEL.getByName(channelId);
     const result = request.method === "PATCH"
-      ? await channel.patchCounter(counterMatch[1]!, input, actor)
-      : await channel.updateCounter(counterMatch[1]!, input, actor);
+      ? await channel.patchCounter(counterMatch[1]!, input, actor, ...generation)
+      : await channel.updateCounter(counterMatch[1]!, input, actor, ...generation);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
       rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
-        result.error === "counter_label_taken" ? 409 : 400);
+        result.error === "counter_label_taken" || result.error === "counter_replaced" ? 409 : 400);
   }
 
   if (counterMatch && request.method === "DELETE") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!, actor);
+    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!, actor, ...generation);
     if (result.ok) return new Response(null, { status: 204, headers: noStoreHeaders() });
     if (result.error === "counter_in_use") return Response.json({ error: "counter_in_use", rules: result.rules ?? [] }, {
       status: 409, headers: noStoreHeaders()
     });
     return rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
-      result.error === "delete_locked" ? 503 : 400);
+      result.error === "delete_locked" ? 503 : result.error === "counter_replaced" ? 409 : 400);
   }
   const counterValueMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/value$/u);
   if (counterValueMatch && request.method === "POST") {
@@ -1015,9 +1020,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (counterResetMatch && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!, actor);
+    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!, actor, ...generation);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
+      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : result.error === "counter_replaced" ? 409 : 400);
   }
 
   if (channelPath === "/links" && request.method === "GET") {

@@ -16,7 +16,7 @@ export function counterApi(channelId: string, path: string): string {
   return `/api/c/${encodeURIComponent(channelId)}${path}`;
 }
 
-export function postCounterValue(channelId: string, name: string, body: { value: number; generation?: number } | { delta: number }): Promise<Counter> {
+export function postCounterValue(channelId: string, name: string, body: { value: number; generation: number } | { delta: number }): Promise<Counter> {
   return request<Counter>(counterApi(channelId, `/counters/${encodeURIComponent(name)}/value`), { method: "POST", body });
 }
 

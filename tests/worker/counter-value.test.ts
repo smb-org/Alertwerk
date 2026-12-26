@@ -45,7 +45,7 @@ describe("POST /counters/:name/value", () => {
     const broadcast = await runInDurableObject(stub, (instance) =>
       vi.spyOn(instance as unknown as { broadcastCounter(counter: unknown): void }, "broadcastCounter"));
 
-    const set = await send("/counters/subs/value", { value: 7 });
+    const set = await send("/counters/subs/value", { value: 7, generation: 0 });
     expect(set.status).toBe(200);
     expect(await set.json()).toEqual({ name: "subs", label: "Subs", value: 7, goal: null });
     expect(await (await send("/counters/subs/value", { delta: 3 })).json()).toMatchObject({ value: 10 });
@@ -61,7 +61,7 @@ describe("POST /counters/:name/value", () => {
   });
 
   it.each([
-    {}, { value: 1, delta: 1 }, { value: "1" }, { value: 1.5 }, { value: null }, { delta: 0 },
+    {}, { value: 1 }, { value: 1, generation: "0" }, { delta: 1, generation: 0 }, { value: 1, delta: 1 }, { value: "1" }, { value: 1.5 }, { value: null }, { delta: 0 },
     { delta: 1_000_001 }, { delta: "{amount}" }, { value: 1, extra: true }, [], "{\"value\":1e300}"
   ])("rejects %j", async (body) => {
     const { send } = await setup();
@@ -75,7 +75,7 @@ describe("POST /counters/:name/value", () => {
     const missing = await send("/counters/nothing/value", { delta: 1 });
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: "counter_not_found" });
-    await send("/counters/subs/value", { value: Number.MAX_SAFE_INTEGER });
+    await send("/counters/subs/value", { value: Number.MAX_SAFE_INTEGER, generation: 0 });
     const overflow = await send("/counters/subs/value", { delta: 1 });
     expect(overflow.status).toBe(409);
     expect(await overflow.json()).toEqual({ error: "counter_overflow" });
@@ -127,7 +127,7 @@ describe("POST /counters/:name/value", () => {
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
         await directory().removeMember(channelId, manager);
-        controller.enqueue(new TextEncoder().encode('{"value":99}'));
+        controller.enqueue(new TextEncoder().encode('{"value":99,"generation":0}'));
         controller.close();
       }
     }, { highWaterMark: 0 });
@@ -138,5 +138,27 @@ describe("POST /counters/:name/value", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: "forbidden" });
     expect((await counters()).counters).toContainEqual(expect.objectContaining({ name: "subs", value: 0 }));
+  });
+
+  it("checks the generation of delete, rename and reset only when it is named", async () => {
+    const { channelId, send, counters } = await setup();
+    const now = Math.floor(Date.now() / 1_000);
+    const cookie = (await createSessionCookie(testEnv.SESSION_KEY!,
+      { uid: channelId, login: "counter_owner", epoch: 0, exp: now + 86_400 }, now)).split(";")[0]!;
+    const call = (method: string, path: string, body: unknown = {}) => handleRequest(
+      new Request(`https://alertwerk.test/api/c/${channelId}/counters/subs${path}`, { method,
+        headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
+        body: JSON.stringify(body) }), testEnv);
+    await send("/counters/subs/value", { value: 4, generation: 0 });
+    for (const [method, path, body] of [["DELETE", "?generation=1", {}], ["PATCH", "?generation=1", { goal: 9 }],
+      ["POST", "/reset?generation=1", {}]] as const) {
+      const stale = await call(method, path, body);
+      expect(stale.status, method).toBe(409);
+      expect(await stale.json()).toEqual({ error: "counter_replaced" });
+    }
+    expect((await counters()).counters).toEqual([{ name: "subs", label: "Subs", value: 4, goal: null }]);
+    expect((await call("PATCH", "?generation=0", { goal: 9 })).status).toBe(200);
+    expect((await call("POST", "/reset")).status).toBe(200);
+    expect((await call("DELETE", "?generation=0")).status).toBe(204);
   });
 });

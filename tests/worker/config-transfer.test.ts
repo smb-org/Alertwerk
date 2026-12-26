@@ -329,6 +329,16 @@ describe("channel export and import", () => {
     expect(confirmed.status).toBe(200);
   });
 
+  it("saves as many block terms of full length as it allows", async () => {
+    const channel = await addChannel();
+    // Three bytes per character is the most a term can take; umlauts take two.
+    const terms = Array.from({ length: 100 }, (_, index) => `${"€".repeat(97)}${String(index).padStart(3, "0")}`);
+    const config = await apiJson(channel, "/config");
+    const saved = await apiJson(channel, "/config", "PUT", { expected_revision: config.revision, block_terms: terms,
+      platform_gift_user_id: "1234", suppress_anonymous_gifts: true });
+    expect(saved.block_terms).toHaveLength(100);
+  });
+
   it("serves the routes to super admins only and rejects unknown channels and formats", async () => {
     const source = await addChannel();
     const stranger = await addChannel();

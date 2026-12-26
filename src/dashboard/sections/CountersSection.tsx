@@ -1,6 +1,6 @@
 import { useJump, type Jump } from "../shell/jump";
-import { useRef, useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { linksQueryOptions } from "./connection-data";
@@ -30,21 +30,22 @@ const emptyCounters: Counter[] = [];
 const numberFormat = new Intl.NumberFormat("de-DE");
 
 export function CountersSection({ channelId, active, jump }: { channelId: string; active: boolean; jump?: Jump }) {
+  const queryClient = useQueryClient();
   const [newLabel, setNewLabel] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
-  /**
-   * `null`: Das Feld zeigt den gespeicherten Stand, der sich darunter ändern darf. `generation` ist die vom Beginn
-   * der Eingabe: Ersetzt ein Import die Zähler, lehnt der Server den alten Entwurf ab.
-   */
-  const [valueDraft, setValueDraft] = useState<{ text: string; generation?: number } | null>(null);
+  /** `null`: Das Feld zeigt den gespeicherten Stand, der sich darunter ändern darf. */
+  const [valueDraft, setValueDraft] = useState<string | null>(null);
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const { shownValue, step: sendStep } = useCounterSteps(channelId, (error, name) => reportError(error, name));
   const goalInput = useRef<HTMLInputElement>(null);
-  /** Der Zähler, zu dem Entwürfe und Bestätigung gehören. */
-  const [draftsFor, setDraftsFor] = useState<string | null>(null);
+  /** Der Zähler und Stand der Zähler, zu dem Entwürfe und Bestätigung gehören. */
+  const [draftsFor, setDraftsFor] = useState<{ name: string; generation?: number } | null>(null);
+  /** Zählt mit jeder neuen Eingabe: Eine späte Antwort räumt nur den Entwurf weg, den sie abgeschickt hat. */
+  const entry = useRef(0);
+  useEffect(() => { entry.current += 1; }, [draftsFor]);
 
   function dropDrafts(): void {
     setRenameDraft(null); setValueDraft(null); setGoalDraft(null); setConfirm(null);
@@ -53,11 +54,16 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
   /** Jeder Wechsel läuft hier durch: Klick, Suche und der Ersatz für einen verschwundenen Zähler. */
   function select(name: string): void {
     setSelectedName(name);
-    setDraftsFor(name);
     dropDrafts(); setFeedback(null);
   }
 
   function reportError(error: unknown, name: string | null): void {
+    if (error instanceof ApiError && error.code === "counter_replaced") {
+      setFeedback({ name, text: "Der Zähler wurde inzwischen ersetzt. Prüfe ihn und versuche es noch einmal.", error: true });
+      toast("Die Zähleränderung wurde nicht gespeichert.", "error");
+      void queryClient.invalidateQueries({ queryKey: keys.counters(channelId) });
+      return;
+    }
     const apiError = error instanceof ApiError ? error : null;
     const referencedRules = Array.isArray(apiError?.data?.rules)
       ? apiError.data.rules.filter((rule): rule is string => typeof rule === "string") : [];
@@ -85,6 +91,13 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     staleTime: 0
   });
   const counters = countersQuery.data?.counters ?? emptyCounters;
+  /** Steigt, wenn ein Import die Zähler ersetzt: Offene Fragen und Entwürfe galten dann anderen Zählern. */
+  const generation = countersQuery.data?.generation;
+
+  function counterPath(name: string, action: "" | "/reset", seen: number | undefined): string {
+    const query = seen === undefined ? "" : `?generation=${String(seen)}`;
+    return channelApi(channelId, `/counters/${encodeURIComponent(name)}${action}${query}`);
+  }
 
   const createWrite = useWrite<{ label: string }, Counter>({
     channelId,
@@ -93,58 +106,47 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     onSaved: () => toast("Zähler angelegt."),
     onError: (error) => reportError(error, null)
   });
-  const updateWrite = useWrite<{ name: string; label?: string; goal?: number | null }, Counter>({
+  const updateWrite = useWrite<{ name: string; generation?: number; label?: string; goal?: number | null }, Counter>({
     channelId,
     resource: "counters",
-    fn: ({ name, ...body }) => request<Counter>(channelApi(channelId, `/counters/${encodeURIComponent(name)}`), {
-      method: "PATCH", body
-    }),
+    fn: ({ name, generation, ...body }) => request<Counter>(counterPath(name, "", generation), { method: "PATCH", body }),
     onSaved: (_counter, variables) => toast(variables.label !== undefined
       ? "Anzeigename gespeichert." : variables.goal === null ? "Ziel entfernt." : "Ziel gespeichert."),
     onError: (error, variables) => reportError(error, variables.name)
   });
-  const resetWrite = useWrite<{ name: string }, Counter>({
+  const resetWrite = useWrite<{ name: string; generation?: number }, Counter>({
     ask: "reset",
     channelId,
     resource: "counters",
-    fn: ({ name }) => request<Counter>(channelApi(channelId, `/counters/${encodeURIComponent(name)}/reset`), {
-      method: "POST", body: {}
-    }),
+    fn: ({ name, generation }) => request<Counter>(counterPath(name, "/reset", generation), { method: "POST", body: {} }),
     onSaved: () => toast("Zähler zurückgesetzt."),
     onError: (error, variables) => reportError(error, variables.name)
   });
-  const deleteWrite = useWrite<{ name: string }, void>({
+  const deleteWrite = useWrite<{ name: string; generation?: number }, void>({
     channelId,
     resource: "counters",
-    fn: ({ name }) => request<void>(channelApi(channelId, `/counters/${encodeURIComponent(name)}`), {
-      method: "DELETE", body: {}
-    }),
+    fn: ({ name, generation }) => request<void>(counterPath(name, "", generation), { method: "DELETE", body: {} }),
     onSaved: () => toast("Zähler gelöscht."),
     onError: (error, variables) => reportError(error, variables.name)
   });
 
   // Anders als Plus und Minus überschreibt das den Stand: Bei laufendem Stream wird gefragt.
-  const valueWrite = useWrite<{ name: string; value: number; generation?: number }, Counter>({
+  const valueWrite = useWrite<{ name: string; value: number; generation: number }, Counter>({
     channelId,
     resource: "counters",
     fn: ({ name, value, generation }) => postCounterValue(channelId, name, { value, generation }),
     onSaved: () => toast("Stand gespeichert."),
-    onError: (error, variables) => {
-      if (!(error instanceof ApiError && error.code === "counter_replaced")) return reportError(error, variables.name);
-      setValueDraft(null);
-      setFeedback({ name: variables.name, text: "Der Zähler wurde inzwischen ersetzt. Gib den Stand neu ein.", error: true });
-      toast("Der Stand wurde nicht gesetzt.", "error");
-      void countersQuery.refetch();
-    }
+    onError: (error, variables) => reportError(error, variables.name)
   });
 
   const mutationPending = createWrite.isPending || updateWrite.isPending || resetWrite.isPending || deleteWrite.isPending ||
     valueWrite.isPending;
   const rules = useRules(channelId, active);
   const selected = counters.find((counter) => counter.name === selectedName) ?? counters[0];
-  if (selected && selected.name !== draftsFor) {
-    if (selectedName === null) setSelectedName(selected.name);
-    setDraftsFor(selected.name);
+  if (selected && (selected.name !== draftsFor?.name || generation !== draftsFor.generation)) {
+    // Der gezeigte Zähler wird festgehalten, auch als Ersatz für einen gelöschten. Ein Sprungziel, das noch lädt, bleibt.
+    if (selectedName === null || selectedName === draftsFor?.name) setSelectedName(selected.name);
+    setDraftsFor({ name: selected.name, generation });
     dropDrafts();
   }
   useJump(jump, active, (target) => {
@@ -179,38 +181,49 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     const label = (renameDraft ?? "").trim();
     if (!label) return invalid(name, "Gib einen Anzeigenamen ein.");
     setFeedback(null);
-    try { if (await updateWrite.run({ name, label })) setRenameDraft(null); }
-    catch { /* The write hook reports the error. */ }
+    const sent = entry.current;
+    try {
+      if (await updateWrite.run({ name, generation, label }) && entry.current === sent) setRenameDraft(null);
+    } catch { /* The write hook reports the error. */ }
   }
 
   async function saveValue(name: string): Promise<void> {
-    if (valueDraft === null) return;
-    const value = Number(valueDraft.text);
-    if (!valueDraft.text.trim() || !Number.isSafeInteger(value)) return invalid(name, "Gib den Stand als ganze Zahl ein.");
+    if (valueDraft === null || generation === undefined) return;
+    const value = Number(valueDraft);
+    if (!valueDraft.trim() || !Number.isSafeInteger(value)) return invalid(name, "Gib den Stand als ganze Zahl ein.");
     setFeedback(null);
-    try { if (await valueWrite.run({ name, value, generation: valueDraft.generation })) setValueDraft(null); }
-    catch { /* The write hook reports the error. */ }
+    const sent = entry.current;
+    try {
+      if (await valueWrite.run({ name, value, generation }) && entry.current === sent) setValueDraft(null);
+    } catch { /* The write hook reports the error. */ }
   }
 
   async function saveGoal(counter: Counter): Promise<void> {
     const goal = Number(goalDraft ?? counter.goal);
     if (!Number.isSafeInteger(goal) || goal < 1) return invalid(counter.name, "Gib ein Ziel als positive ganze Zahl ein.");
     setFeedback(null);
-    try { if (await updateWrite.run({ name: counter.name, goal })) setGoalDraft(null); }
-    catch { /* The write hook reports the error. */ }
+    const sent = entry.current;
+    try {
+      if (await updateWrite.run({ name: counter.name, generation, goal }) && entry.current === sent) setGoalDraft(null);
+    } catch { /* The write hook reports the error. */ }
   }
 
   async function clearGoal(name: string): Promise<void> {
     setFeedback(null);
-    try { if (await updateWrite.run({ name, goal: null })) setGoalDraft(null); }
-    catch { /* The write hook reports the error. */ }
+    const sent = entry.current;
+    try {
+      if (await updateWrite.run({ name, generation, goal: null }) && entry.current === sent) setGoalDraft(null);
+    } catch { /* The write hook reports the error. */ }
   }
 
   async function resetCounter(name: string, message?: string): Promise<void> {
     const ok = confirmLive("reset", message);
     if (ok !== true && !(await ok)) return;
     setFeedback(null);
-    try { if (await resetWrite.run({ name }, true)) { setConfirm(null); setValueDraft(null); } }
+    const sent = entry.current;
+    try {
+      if (await resetWrite.run({ name, generation }, true) && entry.current === sent) { setConfirm(null); setValueDraft(null); }
+    }
     catch { /* The write hook reports the error. */ }
   }
 
@@ -219,8 +232,9 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     if (ok !== true && !(await ok)) return;
     setFeedback(null);
     try {
-      await deleteWrite.run({ name }, true);
-      setConfirm(null);
+      const sent = entry.current;
+      await deleteWrite.run({ name, generation }, true);
+      if (entry.current === sent) setConfirm(null);
     } catch { /* The write hook reports the error. */ }
   }
 
@@ -295,7 +309,7 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
         </div> : <form className="mt-title" onSubmit={(event) => { event.preventDefault(); void saveLabel(selected.name); }}
           onKeyDown={(event) => { if (event.key === "Escape") setRenameDraft(null); }}>
           <input type="text" autoFocus maxLength={50} value={renameDraft} aria-label={`Neuer Anzeigename für ${selected.label}`}
-            disabled={updateWrite.isPending} onChange={(event) => setRenameDraft(event.currentTarget.value)} />
+            disabled={updateWrite.isPending} onChange={(event) => { entry.current += 1; setRenameDraft(event.currentTarget.value); }} />
           <button type="submit" className="btn-small" disabled={mutationPending}>Anzeigename speichern</button>
           <button type="button" className="mt-link" onClick={() => setRenameDraft(null)}>Abbrechen</button>
         </form>}
@@ -307,17 +321,15 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
         </div>
 
         <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveValue(selected.name); }}>
-          <label>Stand<input type="number" step={1} value={valueDraft?.text ?? String(shownValue(selected))}
-            aria-label={`Stand für ${selected.label}`} onChange={(event) => {
-              const text = event.currentTarget.value;
-              setValueDraft((draft) => ({ text, generation: draft ? draft.generation : countersQuery.data?.generation }));
-            }} /></label>
+          <label>Stand<input type="number" step={1} value={valueDraft ?? String(shownValue(selected))}
+            aria-label={`Stand für ${selected.label}`} disabled={generation === undefined}
+            onChange={(event) => { entry.current += 1; setValueDraft(event.currentTarget.value); }} /></label>
           <button type="submit" className="btn-small" disabled={mutationPending || valueDraft === null}>Stand setzen</button>
         </form>
         <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveGoal(selected); }}>
           <label>Ziel<input ref={goalInput} type="number" min={1} step={1} placeholder="Kein Ziel"
             value={goalDraft ?? String(selected.goal ?? "")} aria-label={`Ziel für ${selected.label}`}
-            disabled={updateWrite.isPending} onChange={(event) => setGoalDraft(event.currentTarget.value)} /></label>
+            disabled={updateWrite.isPending} onChange={(event) => { entry.current += 1; setGoalDraft(event.currentTarget.value); }} /></label>
           <button type="submit" className="btn-small" disabled={mutationPending}>Ziel speichern</button>
           {selected.goal !== null && <button type="button" className="mt-link" disabled={mutationPending}
             aria-label={`Ziel entfernen: ${selected.label}`} onClick={() => { void clearGoal(selected.name); }}>Ziel entfernen</button>}

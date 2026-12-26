@@ -46,7 +46,7 @@ function installSettingsApi(initialCounters: CounterFixture[] = seedCounters,
     if (path === "/api/c/1234/counters") {
       if (method === "GET") return failCounters
         ? new Response("{}", { status: 500 })
-        : Response.json({ counters });
+        : Response.json({ generation: 0, counters });
       if (method === "POST") {
         const label = String(body?.label ?? "");
         if (counters.some((counter) => counter.label.trim().toLowerCase() === label.trim().toLowerCase())) {
@@ -354,7 +354,7 @@ describe("Zähler section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stand setzen" }));
 
     await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/counters/subs/value"))?.body)
-      .toEqual({ value: 40 }));
+      .toEqual({ value: 40, generation: 0 }));
     await waitFor(async () => expect((await detail()).getByText("40")).toBeInTheDocument());
   });
 
