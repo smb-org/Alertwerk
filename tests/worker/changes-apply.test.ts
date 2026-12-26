@@ -1,6 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { signLink } from "../../src/crypto";
 import { nextChangeDueAt } from "../../src/channel/changes/cleanup";
 import type { ChangeContext } from "../../src/channel/changes/context";
 import { DirectoryObject } from "../../src/directory";
@@ -9,7 +8,7 @@ import { handleRequest } from "../../src/index";
 import { CHANGE_STATE_LIMIT_BYTES, MEDIA_TRASH_RETENTION_MS } from "../../src/shared/changes";
 import { GOOGLE_TTS_VOICES } from "../../src/shared/voice";
 import { addChannel, addManager, call, chat, check, directory, identity, IGNORE, insertElement, insertEntry, lastSeq,
-  manageChannels, merge, newAlert, newRule, person, planned, play, remove, ruleBody, save, send, snapshot, sockets, sql,
+  manageChannels, merge, newAlert, newRule, openOverlay, person, planned, play, remove, ruleBody, save, send, snapshot, sql,
   testEnv, video, type Channel, type Json, type Person } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 
@@ -767,23 +766,6 @@ describe("Nacharbeiten", () => {
     expect(await channel.rpc.eventSubRetryForTest!()).toBeNull();
   });
 });
-
-async function openOverlay(channel: Channel): Promise<{ socket: WebSocket; messages: Json[]; isClosed: () => boolean }> {
-  const { overlay: generation } = await channel.rpc.getLinkGenerations!() as { overlay: number };
-  const token = await signLink(testEnv.LINK_KEY!, channel.id, "o", generation);
-  const response = await env.CHANNEL.getByName(channel.id).fetch(new Request("https://alertwerk.test/ws?r=overlay",
-    { headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` } }));
-  const socket = response.webSocket!;
-  const messages: Json[] = [];
-  let isClosed = false;
-  socket.accept();
-  sockets.add(socket);
-  socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Json); });
-  socket.addEventListener("close", () => { isClosed = true; });
-  socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
-  await vi.waitFor(async () => expect(await channel.rpc.ownerHelloAtForTest!("overlay")).toBeGreaterThan(0));
-  return { socket, messages, isClosed: () => isClosed };
-}
 
 it("ein laufender Alert spielt weiter, das Overlay bleibt verbunden", async () => {
   const channel = await addChannel();
