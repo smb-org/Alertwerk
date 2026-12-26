@@ -201,6 +201,41 @@ describe("speech audio under one deadline", () => {
       expect(fetcher).not.toHaveBeenCalled();
     });
 
+  it("clears the timer when everything is finished early", async () => {
+    vi.useFakeTimers();
+    const state = watch(speakParts({ ...base, texts: ["eins", "zwei"], timeoutMs: 4_000, env: apiKey,
+      bucket: emptyBucket(), fetcher: async () => audio() }));
+    await settle();
+    expect(state.value).toEqual([done, done]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the other audio when the speech service fails for one text", async () => {
+    const fetcher = async (_input: RequestInfo | URL, init?: RequestInit) =>
+      textOf(init) === "eins" ? Response.json({}, { status: 500 }) : audio();
+    await expect(speakParts({ ...base, texts: ["eins", "zwei"], timeoutMs: 4_000, env: apiKey,
+      bucket: emptyBucket(), fetcher })).resolves.toEqual([null, done]);
+  });
+
+  it("keeps the other audio when head throws for one text", async () => {
+    const bucket = emptyBucket();
+    bucket.head.mockRejectedValueOnce(new Error("fixture head failure"));
+    const result = await speakParts({ ...base, texts: ["eins", "zwei"], timeoutMs: 4_000, env: apiKey,
+      bucket, fetcher: async () => audio() });
+    // Welcher Text zuerst bei `head` ankommt, hängt am Digest.
+    expect(result.filter((spoken) => spoken === null)).toHaveLength(1);
+    expect(result).toContainEqual(done);
+  });
+
+  it("keeps the other audio when speaking one text throws", async () => {
+    // Der Digest liegt in `speak` außerhalb des eigenen Fangblocks.
+    const digest = vi.spyOn(crypto.subtle, "digest").mockRejectedValueOnce(new Error("fixture digest failure"));
+    try {
+      await expect(speakParts({ ...base, texts: ["eins", "zwei"], timeoutMs: 4_000, env: apiKey,
+        bucket: emptyBucket(), fetcher: async () => audio() })).resolves.toEqual([null, done]);
+    } finally { digest.mockRestore(); }
+  });
+
   it("returns an empty list at once", async () => {
     vi.useFakeTimers();
     const bucket = emptyBucket();

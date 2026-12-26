@@ -16,7 +16,8 @@ export async function speakParts(options: Omit<VoiceOptions, "text" | "timeoutMs
     timer = setTimeout(() => { deadline.abort(); resolve(); }, timeoutMs);
   });
   const finished = Promise.all(texts.map(async (text, index) => {
-    const spoken = await speak({ ...shared, text, timeoutMs, signal: deadline.signal });
+    // Wirft ein Teil, bleiben die anderen.
+    const spoken = await speak({ ...shared, text, timeoutMs, signal: deadline.signal }).catch(() => null);
     if (!deadline.signal.aborted) results[index] = spoken;
   }));
   try {
