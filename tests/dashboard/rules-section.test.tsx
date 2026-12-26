@@ -1203,7 +1203,8 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("false");
   });
 
-  it("discards the edited draft and prevents duplicate toggle requests while pending", async () => {
+  // Schalten verwirft seit #205 nichts mehr: Der Entwurf bleibt neben dem neuen Schaltstand stehen.
+  it("keeps the edited draft and prevents duplicate toggle requests while pending", async () => {
     let releaseToggle!: (response: Response) => void;
     const pendingToggle = new Promise<Response>((resolve) => { releaseToggle = resolve; });
     let toggleRequests = 0;
@@ -1224,8 +1225,8 @@ describe("rules page editor", () => {
     const toggle = window.document.querySelector("#rules [role='switch']") as unknown as HTMLButtonElement;
     fireEvent.click(toggle);
     await vi.waitFor(() => expect(toggleRequests).toBe(1));
-    expect(name.value).toBe("Round trip");
-    expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("false");
+    expect(name.value).toBe("Unsaved name");
+    expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("true");
     fireEvent.click(toggle);
     expect(toggleRequests).toBe(1);
     releaseToggle(Response.json({ ok: true }));
@@ -1622,11 +1623,12 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("[data-rule-results]")?.children).toHaveLength(0);
     finishPreview(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Old rule result" }));
     await act(async () => { await Promise.resolve(); });
-    expect(window.document.querySelector("[data-rule-results]")?.textContent).not.toContain("wahr");
+    expect(window.document.querySelector("[data-rule-results]")?.textContent).not.toContain("passt");
     expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old rule result");
   });
 
-  it("disables rule checking and reserves save-first guidance while the draft is dirty", async () => {
+  // Seit #205 prüft „Nur prüfen“ den Entwurf, statt erst Speichern zu verlangen.
+  it("checks the draft and names it while the draft is dirty", async () => {
     let previews = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -1643,10 +1645,10 @@ describe("rules page editor", () => {
     expect(hint!.textContent).toBe("");
     const name = window.document.getElementById("name") as unknown as HTMLInputElement;
     fireEvent.change(name, { target: { value: "Unsaved draft" } });
-    expect(check.disabled).toBe(true);
-    expect(hint!.textContent).toContain("zuerst");
+    expect(check.disabled).toBe(false);
+    expect(hint!.textContent).toContain("ungespeicherten Entwurf");
     fireEvent.click(check);
-    expect(previews).toBe(0);
+    await vi.waitFor(() => expect(previews).toBe(1));
     expect(window.document.querySelector("[data-rule-check-hint]")).not.toBeNull();
   });
 
@@ -2002,7 +2004,7 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(button.disabled).toBe(false));
   });
 
-  it("asks before replacing a dirty rule with a template", async () => {
+  it("keeps a dirty rule aside for a template and asks before replacing the new draft", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2018,12 +2020,19 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector('[data-template-kind="Bot-Schutz"]') as HTMLButtonElement);
 
-    expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?");
-    expect((window.document.getElementById("name") as HTMLInputElement).value).toBe("Unsaved draft");
-    expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("true");
+    const name = () => (window.document.getElementById("name") as HTMLInputElement).value;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(name()).toBe("Bot-Schutz");
+    expect(window.document.querySelector("#rules [data-rule-id='77'] .draft-mark")).not.toBeNull();
+    fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector('[data-template-kind="Stammraider"]') as HTMLButtonElement);
+    expect(confirm).toHaveBeenCalledWith("Den offenen Entwurf der neuen Regel ersetzen?");
+    expect(name()).toBe("Bot-Schutz");
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    expect(name()).toBe("Unsaved draft");
   });
 
-  it("asks only once when a toggle would also discard the unsaved draft", async () => {
+  it("toggles without asking about the unsaved draft", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
@@ -2035,9 +2044,9 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.change(window.document.querySelector("#name") as HTMLInputElement, { target: { value: "Ungesichert" } });
     fireEvent.click(window.document.querySelector("#rules [role='switch']") as HTMLButtonElement);
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?");
-    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
+    expect(confirm).not.toHaveBeenCalled();
+    expect((window.document.querySelector("#name") as HTMLInputElement).value).toBe("Ungesichert");
   });
 
   describe("switching away from a new rule", () => {
@@ -2053,43 +2062,21 @@ describe("rules page editor", () => {
     const nameInput = (window: Window) => window.document.getElementById("name") as HTMLInputElement;
     const ruleInfo = (window: Window) => window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement;
 
-    it("asks once and keeps the draft when the user declines", async () => {
+    it("keeps the new draft without asking and brings it back", async () => {
       const confirm = vi.fn(() => false);
       const window = mountWithRule(confirm);
       await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
       fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
       fireEvent.change(nameInput(window), { target: { value: "Neuer Entwurf" } });
       fireEvent.click(ruleInfo(window));
+      expect(nameInput(window).value).toBe("Round trip");
+      expect(window.document.querySelector("#rules [data-draft]")?.textContent).toContain("Neuer Entwurf");
 
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?");
+      fireEvent.click(window.document.querySelector("#rules [data-draft] .rule-info") as HTMLButtonElement);
       expect(nameInput(window).value).toBe("Neuer Entwurf");
       expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("true");
       expect((window.document.querySelector("#rule-id") as HTMLInputElement).value).toBe("");
-    });
-
-    it("switches after the user confirms", async () => {
-      const confirm = vi.fn(() => true);
-      const window = mountWithRule(confirm);
-      await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
-      fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
-      fireEvent.change(nameInput(window), { target: { value: "Neuer Entwurf" } });
-      fireEvent.click(ruleInfo(window));
-
-      expect(confirm).toHaveBeenCalledTimes(1);
-      await vi.waitFor(() => expect(nameInput(window).value).toBe(roundTripRule.name));
-      expect((window.document.querySelector("#rule-id") as HTMLInputElement).value).toBe("77");
-    });
-
-    it("does not ask when the new rule has no input", async () => {
-      const confirm = vi.fn(() => false);
-      const window = mountWithRule(confirm);
-      await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
-      fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
-      fireEvent.click(ruleInfo(window));
-
       expect(confirm).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect((window.document.querySelector("#rule-id") as HTMLInputElement).value).toBe("77"));
     });
   });
 
@@ -2253,7 +2240,7 @@ describe("rules page editor", () => {
     fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Changed while checking" } });
     finishPreview(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Old check" }));
     await act(async () => { await Promise.resolve(); });
-    expect(window.document.querySelector("[data-rule-results]")?.textContent).not.toContain("wahr");
+    expect(window.document.querySelector("[data-rule-results]")?.textContent).not.toContain("passt");
     expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old check");
   });
 

@@ -66,6 +66,7 @@ import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
 import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
+import { countRuleHistory, ruleFromDraft } from "./rule-check";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 function slugCounterLabel(label: string): string {
@@ -170,11 +171,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.reorderRules(parsed.value, actor!);
     }
     const ruleMatch = path.match(/^\/rules\/([1-9][0-9]*)$/u);
-    const previewMatch = path.match(/^\/rules\/([1-9][0-9]*)\/preview$/u);
+    // Ohne Nummer: eine neue, noch nie gespeicherte Regel, die nur als Entwurf existiert.
+    const previewMatch = path.match(/^\/rules\/(?:([1-9][0-9]*)\/)?preview$/u);
     if (previewMatch && request.method === "POST") {
-      const parsed = await readApiJson(request, 16 * 1024);
+      // Ein Entwurf darf so groß sein wie beim Speichern.
+      const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.previewRule(Number(previewMatch[1]), parsed.value);
+      return this.previewRule(previewMatch[1] ? Number(previewMatch[1]) : null, parsed.value);
     }
     if (ruleMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 64 * 1024);
@@ -712,13 +715,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ruleFromRow(row) as unknown as Record<string, unknown>;
   }
 
-  private previewRule(id: number, value: Record<string, unknown>): Response {
-    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice", "as"].includes(key));
+  private previewRule(id: number | null, value: Record<string, unknown>): Response {
+    const unknown = Object.keys(value).find((key) => !["draft", "event", "fields", "force_choice", "as"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
-    const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
-    if (!row) return apiError("rule_not_found", 404);
-    const type = row.event_type as RuleEventType;
-    const previewAs = resolvePreviewAs(value.as, row);
+    const row = id === null ? undefined
+      : this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
+    if (id !== null && !row) return apiError("rule_not_found", 404);
+    const saved = row ? this.ruleFromRow(row) : null;
+    const rule = value.draft === undefined && saved ? saved : ruleFromDraft(this.references(), value.draft, saved);
+    if (Array.isArray(rule)) return apiValidation(rule);
+    const type = rule.event_type;
+    const previewAs = resolvePreviewAs(value.as, { event_type: type, include_gifts: rule.include_gifts ? 1 : 0 });
     if (typeof previewAs === "object") return apiValidation([previewAs]);
     if (value.event !== undefined && value.fields !== undefined) {
       return apiValidation([{ field: "event", code: "mutually_exclusive" }]);
@@ -726,15 +733,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.event !== undefined && !isRecord(value.event)) return apiValidation([{ field: "event", code: "object_required" }]);
     if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
     const channelId = this.readKv("channel_id") ?? "1";
-    const storedConditions = parseJson(row.conditions);
     const givenFields = isRecord(value.fields)
       ? (previewAs === "gift" ? giftPreviewFields(value.fields) : value.fields) : undefined;
     const incomingType: EventType = previewAs === "gift" ? "channel.subscription.gift" : type === "alertwerk.sub"
       ? concreteSubType(value.event !== undefined
         ? { payload: value.event as Record<string, unknown> }
         : { fields: isRecord(value.fields) ? value.fields : {},
-          conditions: isRecord(storedConditions) && Array.isArray(storedConditions.all)
-            ? storedConditions as unknown as RuleConditions : { v: 1, all: [] } })
+          conditions: Array.isArray(rule.conditions?.all) ? rule.conditions : { v: 1, all: [] } })
       : type as EventType;
     const previewFields = givenFields ? { ...givenFields } : {};
     if (type === "alertwerk.sub") {
@@ -768,7 +773,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
     const forceChoice = value.force_choice;
     try {
-      const rule = this.ruleFromRow(row);
       if (forceChoice !== undefined && (!Number.isInteger(forceChoice) || (forceChoice as number) < 0 ||
           (forceChoice as number) >= rule.choices.length)) {
         return apiValidation([{ field: "force_choice", code: "range" }]);
@@ -777,6 +781,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const now = Date.now();
       const blocked = actor !== null && (this.isBlockedActor(actor));
       const snapshot = this.captureContext(parsed.event, actor, blocked, now, true, [rule], true);
+      const listContains = (listId: number, userId: string): boolean => this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+      ).toArray().length > 0;
       const env: EvalEnv = {
         now,
         rulesFor: () => [rule],
@@ -784,9 +791,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         snapshot: () => snapshot,
         inBlocklist: (userId) => this.isBlocklistedId(userId),
         nameHitsTerms: (candidate) => this.nameHitsBlockTerms(candidate),
-        listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
-          "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
-        ).toArray().length > 0,
+        listContains,
         cooldownUntil: () => 0,
         comboWindow: (minutes) => {
           if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1_440) return undefined;
@@ -814,7 +819,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const conditionResults = rule.conditions.all.map((condition) => ({ field: condition.field,
         op: condition.op, matched: matchesCondition(condition, parsed.event, snapshot, env,
           remoteValues.state === "ok" ? remoteValues.values : {}) }));
-      const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: id,
+      const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: rule.id,
         skipConditions: false, ...(typeof forceChoice === "number" ? { forceChoice } : {}) });
       const previewAction = decision.kind === "match"
         ? decision.plan.actions.find((action) => action.type === "alert" || action.type === "topfi")
@@ -839,7 +844,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
         text = main?.text ?? null;
       }
       return apiJson({ matched: decision.kind === "match", conditions: conditionResults, decision,
-        ...(decision.kind === "match" ? { plan: decision.plan, delegated_to_topfi: delegatedToTopfi } : {}), text });
+        ...(decision.kind === "match" ? { plan: decision.plan, delegated_to_topfi: delegatedToTopfi } : {}), text,
+        history: countRuleHistory(this.ctx.storage.sql, rule, listContains) });
     } catch (error) {
       if (error instanceof RangeError && error.message === "force_choice_range") {
         return apiValidation([{ field: "force_choice", code: "range" }]);

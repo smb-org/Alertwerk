@@ -4,7 +4,8 @@ import { LinePlan } from "../../src/dashboard/rules/LinePlan";
 import { ConditionEditor } from "../../src/dashboard/rules/ConditionEditor";
 import { SideEffectRow } from "../../src/dashboard/rules/SideEffectRow";
 import { rulePayload } from "../../src/dashboard/rules/rule-draft";
-import { branches, conditionsText, destination, lineRules, shortCondition } from "../../src/dashboard/rules/rule-line";
+import { branches, conditionsText, destination, lineRules } from "../../src/dashboard/rules/rule-line";
+import { shortCondition } from "../../src/dashboard/rules/rule-summary";
 import type { Rule, RuleCondition } from "../../src/shared/types";
 
 afterEach(cleanup);
@@ -53,7 +54,7 @@ describe("Linienplan", () => {
   it("zeigt höchstens drei Weichen und eine Sammelweiche und führt in die Regel", () => {
     const onOpen = vi.fn();
     const rules = Array.from({ length: 10 }, (_item, at) => rule({ id: at + 1, position: at, name: "Regel " + String(at + 1) }));
-    render(<LinePlan rules={rules} visibleEventTypes={["channel.raid"]} alerts={[]} lists={[]} counters={[]} failed={false}
+    render(<LinePlan rules={rules} visibleEventTypes={["channel.raid"]} alerts={[]} lists={[]} counters={[]} failed={false} openDrafts={new Set()}
       onRetry={() => undefined} onOpen={onOpen} />);
     expect(screen.getByText("+7 Regeln")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Regel 2"));
@@ -117,7 +118,7 @@ describe("Review-Funde Linien", () => {
   it("10: die Plansuche klappt treffende Arten auf und nennt die Regel", () => {
     const cheer = rule({ id: 9, event_type: "channel.cheer", name: "Seltener Fund" });
     render(<LinePlan rules={[cheer]} visibleEventTypes={["channel.bits.use", "channel.cheer"]} alerts={[]} lists={[]}
-      counters={[]} failed={false} onRetry={() => undefined} onOpen={() => undefined} />);
+      counters={[]} failed={false} openDrafts={new Set()} onRetry={() => undefined} onOpen={() => undefined} />);
     expect(document.querySelector('[data-line="channel.cheer"]')).toBeNull();
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "seltener" } });
     expect(document.querySelector('[data-line="channel.cheer"] [data-rule-stop="9"]')).not.toBeNull();
@@ -132,7 +133,7 @@ describe("Review-Funde Linien", () => {
     const gift = rule({ id: 3, event_type: "channel.subscription.gift", is_fallback: true, name: "Sonst" });
     const onOpen = vi.fn();
     render(<LinePlan rules={[sub, gift]} visibleEventTypes={["channel.subscription.gift"]} alerts={[{ id: 3, name: "Konfetti" }]}
-      lists={[]} counters={[]} failed={false} onRetry={() => undefined} onOpen={onOpen} />);
+      lists={[]} counters={[]} failed={false} openDrafts={new Set()} onRetry={() => undefined} onOpen={onOpen} />);
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "konfetti" } });
     const rests = [...document.querySelectorAll<HTMLButtonElement>(".plan-rest button")];
     expect(rests).toHaveLength(2);

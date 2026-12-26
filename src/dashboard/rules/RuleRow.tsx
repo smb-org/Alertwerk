@@ -4,7 +4,12 @@ import { BranchMark } from "./BranchMark";
 import { RuleMenu } from "./RuleMenu";
 import { branchText, type Branch } from "./rule-line";
 
-export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, onSelect, onEdit, onToggle, onDelete, onMove }: {
+/** Zeichen an einer Regel, deren Entwurf noch nicht gespeichert ist. */
+export function DraftMark() {
+  return <span className="draft-mark" title="Ungespeicherter Entwurf">Entwurf</span>;
+}
+
+export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, unsaved, onSelect, onEdit, onToggle, onDelete, onMove }: {
   rule: Rule;
   selected: boolean;
   rules: Rule[];
@@ -16,6 +21,7 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
   personal: boolean;
   includesGifts: boolean;
   warning: string | null;
+  unsaved: boolean;
   onSelect: () => void;
   onEdit: () => void;
   onToggle: () => void;
@@ -96,7 +102,8 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
     {!rule.is_fallback && <button type="button" className="rule-toggle" role="switch"
       aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + (rule.enabled ? " deaktivieren" : " aktivieren")} disabled={busy}
       onClick={onToggle} />}
-    <div className="rule-body">{info}{meta.length > 0 && <div className="rule-tags">
+    <div className="rule-body">{info}{(meta.length > 0 || unsaved) && <div className="rule-tags">
+      {unsaved && <DraftMark />}
       {meta.map((text) => <span className="rule-meta" key={text}>{text}</span>)}
     </div>}</div>
     {menu}

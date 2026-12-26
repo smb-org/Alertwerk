@@ -95,7 +95,7 @@ const CHANNEL_ROUTES: Record<string, Coverage> = {
   "DELETE /alerts/*": logged("Alert löschen", "Alert ersetzen und löschen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
   "POST /rules/reorder": logged("Regeln sortieren"),
-  "POST /rules/*/preview": { not: "prüft eine Regel, speichert nichts" },
+  "POST /rules/(*/)?preview": { not: "prüft eine Regel oder einen Entwurf, speichert nichts" },
   "POST /lists": logged("Liste anlegen"), "PUT /lists/*": logged("Liste umbenennen"), "DELETE /lists/*": logged("Liste löschen"),
   "POST /lists/*/members": logged("Mitglied hinzufügen", "Mitglieder hinzufügen"), "DELETE /lists/*/members/*": logged("Mitglied entfernen"),
   "PUT /config": logged("Einstellungen"), "PUT /voices": logged("Stimme"), "PUT /topfi": logged("Topfi-Einstellungen"),

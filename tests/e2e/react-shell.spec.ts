@@ -1039,11 +1039,6 @@ test.describe("full-width sections", () => {
   });
 });
 
-/** Steckt der Knopf im Menü einer Zeile, geht es vorher auf. */
-async function openMenuFor(control: import("@playwright/test").Locator): Promise<void> {
-  await control.evaluate((element) => { const menu = element.closest<HTMLDetailsElement>("details.rule-menu"); if (menu) menu.open = true; });
-}
-
 /** Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt. */
 async function mockManyEntries(page: Page, count: number): Promise<void> {
   const many = <Item,>(item: (index: number) => Item) => Array.from({ length: count }, (_, index) => item(index));
@@ -1272,27 +1267,27 @@ test.describe("long lists", () => {
       await page.locator("[data-new-rule]").click();
       await editorInView("Neue Regel");
 
-      // Ungespeicherte Änderungen: Wer den Wechsel abbricht, bleibt an seiner Stelle.
+      // Ungespeicherte Änderungen bleiben an ihrer Regel: Kein Wechsel fragt nach (#205).
       await toList();
       await row.locator(".rule-menu>summary").click();
       await row.locator(".rule-menu button", { hasText: "Bearbeiten" }).click();
       await page.locator("#name").fill("Entwurf");
-      const answers: ("accept" | "dismiss")[] = ["dismiss", "dismiss", "accept"];
-      page.on("dialog", (dialog) => { void dialog[answers.shift()!](); });
-      for (const control of [page.locator('#rules [data-rule-id="9003"]').locator(".rule-menu button", { hasText: "Bearbeiten" }),
-        page.locator("[data-new-rule]")]) {
-        await toList();
-        await openMenuFor(control);
-        await control.scrollIntoViewIfNeeded();
-        const before = await scrollY();
-        await control.click();
-        expect(await scrollY(), "Abbruch scrollt nicht").toBe(before);
-        await expect(page.locator("#name")).toHaveValue("Entwurf");
-      }
+      const dialogs: string[] = [];
+      page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+      const other = page.locator('#rules [data-rule-id="9003"]');
+      await toList();
+      await other.locator(".rule-menu>summary").click();
+      await other.locator(".rule-menu button", { hasText: "Bearbeiten" }).click();
+      await expect(page.locator("#name")).toHaveValue("Kopie 3");
+      await expect(row.locator(".draft-mark")).toHaveCount(1);
+      await toList();
+      await row.locator(".rule-info").click();
+      await expect(page.locator("#name")).toHaveValue("Entwurf");
 
+      await toList();
       await page.locator("[data-rule-template]").click();
       await page.locator("[data-template-kind='Bot-Schutz']").click();
-      expect(answers, "jeder Wechsel hat nachgefragt").toEqual([]);
+      expect(dialogs).toEqual([]);
       await editorInView("Neue Regel");
       await expect(page.locator("#name")).toHaveValue("Bot-Schutz");
     });

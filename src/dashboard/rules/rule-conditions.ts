@@ -44,7 +44,7 @@ export function conditionUnit(descriptor: FieldDescriptor): string {
   if (field.endsWith("bits")) return "Bits";
   if (field.endsWith("tier")) return "Stufe";
   if (field.includes("viewer")) return "Zuschauer";
-  if (field.includes("cost")) return "Punkte";
+  if (field.includes("cost")) return "Kanalpunkte";
   if (field.endsWith("level")) return "Level";
   if (field.endsWith("begin") || field.endsWith("end")) return "Zeichen";
   if (field === "ctx.raid_count") return "Raids";

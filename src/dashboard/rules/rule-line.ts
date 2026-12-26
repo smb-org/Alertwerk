@@ -1,11 +1,9 @@
 // Linien, Zusammenfassungen und Ziele für Linienplan und Regelliste. Ohne React, damit es sich einzeln prüfen lässt.
 import { mergeGiftRules } from "../../shared/gift-rules";
-import { fieldForCondition } from "../../shared/catalog";
-import type { Rule, RuleAction, RuleCondition, RuleEventType } from "../../shared/types";
+import type { Rule, RuleAction, RuleEventType } from "../../shared/types";
 import { eventLine, type GlyphName } from "../event-log/icons";
-import { catalog, eventLabels, operatorLabels } from "../labels";
-import { conditionSummary } from "./rule-summary";
-import { displayConditionValue, isRecordValue } from "./rule-conditions";
+import { eventLabels } from "../labels";
+import { conditionText } from "./rule-summary";
 import { choicePlayback } from "./rule-draft";
 import { isPlaybackAction } from "./rule-preview";
 import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
@@ -49,76 +47,11 @@ export function lineRules(all: readonly Rule[], type: RuleEventType): Rule[] {
   return [...rules.filter((rule) => !rule.is_fallback), ...rules.filter((rule) => rule.is_fallback)];
 }
 
-// Einheit in Einzahl, nach „ab“ und sonst in der Mehrzahl.
-const viewers = ["Zuschauer", "Zuschauern", "Zuschauer"] as const;
-const bits = ["Bit", "Bits", "Bits"] as const;
-const together = ["Monat am Stück", "Monaten am Stück", "Monate am Stück"] as const;
-const shortUnits: Record<string, readonly [string, string, string]> = {
-  "twitch.viewers": viewers, "twitch.viewer_count": viewers, "twitch.bits": bits, "twitch.cheer.bits": bits,
-  "twitch.reward.cost": ["Kanalpunkt", "Kanalpunkten", "Kanalpunkte"],
-  "twitch.cumulative_months": ["Monat dabei", "Monaten dabei", "Monate dabei"],
-  "ctx.sub_months": ["Monat dabei", "Monaten dabei", "Monate dabei"],
-  "twitch.streak_months": together, "ctx.sub_streak_months": together,
-  "ctx.raid_count": ["früheren Raid", "früheren Raids", "frühere Raids"]
-};
-
-/** Die Bedingung so, wie man sie sagt; null, wo nur der ausführliche Text eindeutig ist. */
-export function shortCondition(eventType: RuleEventType, { field, op, value }: RuleCondition): string | null {
-  if (field === "ctx.local_time" && isRecordValue(value)) {
-    return typeof value.from === "string" && typeof value.to === "string" ? `von ${value.from} bis ${value.to}` : null;
-  }
-  if (field === "ctx.is_live" && typeof value === "boolean" && (op === "eq" || op === "neq")) {
-    return value === (op === "eq") ? "nur wenn live" : "nur wenn nicht live";
-  }
-  if (op === "contains" && typeof value === "string") {
-    if (/^twitch\.(from_broadcaster_|chatter_)?user_(name|login)$/.test(field)) return `mit ‚${value}‘ im Namen`;
-    return field === "ctx.message" || field === "twitch.message.text" || field === "twitch.message"
-      ? `mit ‚${value}‘ in der Nachricht` : null;
-  }
-  const units = field === "twitch.total" && eventType === "channel.subscription.gift"
-    ? ["verschenkten Sub", "verschenkten Subs", "verschenkte Subs"] as const : shortUnits[field];
-  if (!units) return null;
-  const amount = (count: number, form: 1 | 2) => `${count} ${units[count === 1 ? 0 : form]}`;
-  if (op === "between" && Array.isArray(value) && value.length === 2) {
-    const [from, to] = value;
-    return typeof from === "number" && typeof to === "number" ? `${from} bis ${amount(to, 2)}` : null;
-  }
-  if (typeof value !== "number") return null;
-  if (op === "gte") return "ab " + amount(value, 1);
-  if (op === "lte") return "bis " + amount(value, 2);
-  return op === "eq" ? "genau " + amount(value, 2) : null;
-}
-
-export function conditionText(rule: Rule, condition: RuleCondition, lists: RuleListItem[]): string {
-  const fields = catalog[rule.event_type];
-  const descriptor = fields.find((field) => field.field === condition.field);
-  // Felder, die nur der Server einstellt, tragen trotzdem ihren Namen aus dem Katalog.
-  if (!descriptor) {
-    const short = shortCondition(rule.event_type, condition);
-    if (short !== null) return short;
-    const known = fieldForCondition(rule.event_type, condition.field);
-    return known ? `${known.label} ${operatorLabels[condition.op] ?? condition.op} ${displayConditionValue(condition.value)}`
-      : "Bedingung aus der Servereinrichtung";
-  }
-  // „ab 20“ zählt nur die weiteren Follows der Welle.
-  if (rule.event_type === "alertwerk.follow_wave" && condition.field === "twitch.count" && condition.op === "gte") {
-    return "ab " + String(condition.value) + " weiteren Follows in der Welle";
-  }
-  const short = shortCondition(rule.event_type, condition);
-  if (short !== null) return short;
-  if (condition.op === "in_list" || condition.op === "not_in_list") {
-    const listId = isRecordValue(condition.value) ? condition.value.list_id : null;
-    return descriptor.label.replace(/ \(.*\)$/u, "") + (condition.op === "in_list" ? " in " : " nicht in ") +
-      (lists.find((list) => list.id === listId)?.name ?? "Liste");
-  }
-  return descriptor.type === "id" ? descriptor.label + " ausgewählt" : conditionSummary(condition, fields, lists);
-}
-
 export function conditionsText(rule: Rule, lists: RuleListItem[] = []): string {
   if (rule.is_fallback) return "Alles, was vorher nicht passt";
   if (rule.is_legacy_fallback === true) return "Aus der Umstellung: alle Verlängerungen";
   if (rule.conditions.all.length === 0) return "Ohne Bedingung: passt immer";
-  return rule.conditions.all.map((condition) => conditionText(rule, condition, lists)).join(" und ");
+  return rule.conditions.all.map((condition) => conditionText(rule.event_type, condition, lists)).join(" und ");
 }
 
 export type BranchKind = "alert" | "topfi" | "counter" | "none" | "other";

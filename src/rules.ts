@@ -259,7 +259,7 @@ export function matchesLocal(conditions: RuleCondition[], event: ParsedEvent, sn
     .every((condition) => matchesCondition(condition, event, snapshot, env));
 }
 
-function subUpgradeConditionsApply(event: ParsedEvent, conditions: RuleCondition[]): boolean {
+export function subUpgradeConditionsApply(event: ParsedEvent, conditions: RuleCondition[]): boolean {
   if (ruleEventTypeFor(event.type) !== "alertwerk.sub" || event.derived["ctx.sub_kind"] === "new") return true;
   return !conditions.some((condition) => SUB_UPGRADE_CONTEXT_FIELDS.includes(
     condition.field as typeof SUB_UPGRADE_CONTEXT_FIELDS[number]

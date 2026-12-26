@@ -58,6 +58,10 @@ describe("Soll und Ist in Worten", () => {
     const user = conditionField("channel.raid", listed.field)!;
     expect(expectedText(listed, user, { known: true, truncated: false, lists: [{ id: 4, name: "Stammgäste" }] }))
       .toBe("Raider (Nutzer) ist in Liste „Stammgäste“");
+    // Mit Ereignisart derselbe Satz wie im Editor und im Linienplan (#205).
+    const shared = { known: true, truncated: false, eventType: "channel.raid" as const, lists: [{ id: 4, name: "Stammgäste" }] };
+    expect(expectedText(listed, user, shared)).toBe("Raider in Stammgäste");
+    expect(expectedText({ field: viewers.field, op: "gte", value: 5 }, viewers, shared)).toBe("ab 5 Zuschauern");
     expect(expectedText(listed, user, { known: true, truncated: false, lists: [] }))
       .toBe("Raider (Nutzer) ist in Liste (Liste gelöscht)");
   });

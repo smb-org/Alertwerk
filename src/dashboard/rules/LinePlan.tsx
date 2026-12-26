@@ -6,9 +6,12 @@ import { branches, conditionsText, destination, families, familyIcon, lineColor,
 import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
 
 /** Übersicht aller Ereignisse: jede Linie mit ihren Regeln als Weichen und „Sonst“ als Endstation. */
-export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, failed, onRetry, onOpen }: {
+import { draftKey } from "./kept-drafts";
+import { DraftMark } from "./RuleRow";
+
+export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, failed, openDrafts, onRetry, onOpen }: {
   rules: Rule[] | undefined; visibleEventTypes: readonly RuleEventType[]; alerts: AlertChoice[]; lists: RuleListItem[];
-  counters: CounterItem[]; failed: boolean; onRetry: () => void; onOpen: (type: RuleEventType, rule?: Rule) => void;
+  counters: CounterItem[]; failed: boolean; openDrafts: ReadonlySet<string>; onRetry: () => void; onOpen: (type: RuleEventType, rule?: Rule) => void;
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
@@ -25,6 +28,7 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
     const out = branches(rule, alerts, counters)[0]!;
     return <button type="button" data-rule-stop={rule.id} className={matches(rule) ? "" : "is-unfound"} onClick={() => onOpen(rule.event_type, rule)}>
       <span className="plan-title"><strong>{rule.name}</strong>
+        {openDrafts.has(draftKey(rule)) && <DraftMark />}
         <span>{rule.event_type !== type ? "aus Subs · " : ""}{conditionsText(rule, lists)}</span></span>
       <span className="plan-spur" aria-hidden="true" />
       <span className="plan-dest"><BranchMark kind={out.kind} />
@@ -50,7 +54,11 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
           const kinds = family.kinds.filter((kind) => visibleEventTypes.includes(kind));
           // Treffer auf einem Nebengleis klappen die Familie von selbst auf.
           const hit = needle !== "" && rules !== undefined && kinds.slice(1).some((kind) => lineRules(rules, kind).some(matches));
-          const expanded = hit || open.has(family.label);
+          // Ebenso ein offener Entwurf: Er soll im Plan zu sehen sein.
+          const drafted = kinds.slice(1).some((kind) => openDrafts.has("new:" + kind) ||
+            (rules !== undefined && lineRules(rules, kind).some((rule) => openDrafts.has(draftKey(rule)))));
+          const forced = hit || drafted;
+          const expanded = forced || open.has(family.label);
           return (expanded ? kinds : kinds.slice(0, 1)).map((type, index) => {
             const line = rules ? lineRules(rules, type) : [];
             const stops = line.filter((rule) => !rule.is_fallback);
@@ -65,9 +73,12 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
               <div className="plan-name">
                 <button type="button" className="plan-depart" data-open-line={type} onClick={() => onOpen(type)}
                   aria-label={name + ": Linie öffnen, " + String(stops.length) + (stops.length === 1 ? " Regel" : " Regeln")}>
-                  <span className="plan-disc"><Glyph name={familyIcon(family)} size={20} /></span><span>{name}</span>
+                  <span className="plan-disc"><Glyph name={familyIcon(family)} size={20} /></span><span className="plan-label">{name}</span>
+                  {openDrafts.has("new:" + type) ? <DraftMark />
+                    // Am Handy zeigt die Linie keine Halte: Dort steht die Marke am Namen.
+                    : line.some((rule) => openDrafts.has(draftKey(rule))) && <span className="plan-phone-mark"><DraftMark /></span>}
                 </button>
-                {index === 0 && kinds.length > 1 && <button type="button" className="plan-toggle" aria-expanded={expanded} disabled={hit}
+                {index === 0 && kinds.length > 1 && <button type="button" className="plan-toggle" aria-expanded={expanded} disabled={forced}
                   aria-label={family.label + ": weitere Arten " + (expanded ? "einklappen" : "zeigen")}
                   onClick={() => setOpen((current) => {
                     const next = new Set(current);
@@ -78,17 +89,19 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
               <ol className="plan-stops">
                 {shown.map((rule) => <li key={rule.id} className={rule.enabled ? "" : "is-off"}>{stop(rule, type)}</li>)}
                 {stops.length > shown.length && <li><button type="button" data-more-stops onClick={() => onOpen(type)}>
-                  <span className="plan-title"><strong>+{stops.length - shown.length} Regeln</strong></span>
+                  <span className="plan-title"><strong>+{stops.length - shown.length} Regeln</strong>
+                    {ordered.slice(shown.length).some((rule) => openDrafts.has(draftKey(rule))) && <DraftMark />}</span>
                 </button></li>}
                 {rests.map((rule) => <li key={rule.id} className="plan-rest">
                   <button type="button" data-rule-stop={rule.id} onClick={() => onOpen(rule.event_type, rule)}>
                     <span className="plan-title"><strong>Sonst</strong>
+                      {openDrafts.has(draftKey(rule)) && <DraftMark />}
                       <span>{rule.event_type !== type ? "aus Subs · " : ""}{destination(rule, alerts, counters)}</span></span>
                   </button></li>)}
               </ol>
               {rest ? <button type="button" className={"plan-end" + (matches(rest) ? "" : " is-unfound")}
                 onClick={() => onOpen(rest.event_type, rest)}>
-                <span className="plan-title"><strong>Sonst</strong></span>
+                <span className="plan-title"><strong>Sonst</strong>{openDrafts.has(draftKey(rest)) && <DraftMark />}</span>
                 <span className="plan-spur" aria-hidden="true" />
                 <span className="plan-dest"><BranchMark kind={branches(rest, alerts, counters)[0]!.kind} />
                   <span>{destination(rest, alerts, counters)}</span></span>

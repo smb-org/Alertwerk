@@ -1,6 +1,6 @@
-import type { RuleAction, RuleCondition } from "../../shared/types";
-import type { FieldDescriptor } from "../../shared/catalog";
-import { enumValueLabels, operatorLabels } from "../labels";
+import type { RuleAction, RuleCondition, RuleEventType } from "../../shared/types";
+import { fieldForCondition, type FieldDescriptor } from "../../shared/catalog";
+import { catalog, enumValueLabels, operatorLabels } from "../labels";
 import { conditionObject, conditionUnit, displayConditionValue, isRecordValue } from "./rule-conditions";
 import type { RuleListItem } from "./rule-types";
 
@@ -60,6 +60,71 @@ function withUnit(text: string, descriptor: FieldDescriptor): string {
 }
 
 const weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+
+// Einheit in Einzahl, nach „ab“ und sonst in der Mehrzahl.
+const viewers = ["Zuschauer", "Zuschauern", "Zuschauer"] as const;
+const bits = ["Bit", "Bits", "Bits"] as const;
+const together = ["Monat am Stück", "Monaten am Stück", "Monate am Stück"] as const;
+const shortUnits: Record<string, readonly [string, string, string]> = {
+  "twitch.viewers": viewers, "twitch.viewer_count": viewers, "twitch.bits": bits, "twitch.cheer.bits": bits,
+  "twitch.reward.cost": ["Kanalpunkt", "Kanalpunkten", "Kanalpunkte"],
+  "twitch.cumulative_months": ["Monat dabei", "Monaten dabei", "Monate dabei"],
+  "ctx.sub_months": ["Monat dabei", "Monaten dabei", "Monate dabei"],
+  "twitch.streak_months": together, "ctx.sub_streak_months": together,
+  "ctx.raid_count": ["früheren Raid", "früheren Raids", "frühere Raids"]
+};
+
+/** Die Bedingung so, wie man sie sagt; null, wo nur der ausführliche Text eindeutig ist. */
+export function shortCondition(eventType: RuleEventType, { field, op, value }: RuleCondition): string | null {
+  if (field === "ctx.local_time" && isRecordValue(value)) {
+    return typeof value.from === "string" && typeof value.to === "string" ? `von ${value.from} bis ${value.to}` : null;
+  }
+  if (field === "ctx.is_live" && typeof value === "boolean" && (op === "eq" || op === "neq")) {
+    return value === (op === "eq") ? "nur wenn live" : "nur wenn nicht live";
+  }
+  if (op === "contains" && typeof value === "string") {
+    if (/^twitch\.(from_broadcaster_|chatter_)?user_(name|login)$/.test(field)) return `mit ‚${value}‘ im Namen`;
+    return field === "ctx.message" || field === "twitch.message.text" || field === "twitch.message"
+      ? `mit ‚${value}‘ in der Nachricht` : null;
+  }
+  const units = field === "twitch.total" && eventType === "channel.subscription.gift"
+    ? ["verschenkten Sub", "verschenkten Subs", "verschenkte Subs"] as const : shortUnits[field];
+  if (!units) return null;
+  const amount = (count: number, form: 1 | 2) => `${count} ${units[count === 1 ? 0 : form]}`;
+  if (op === "between" && Array.isArray(value) && value.length === 2) {
+    const [from, to] = value;
+    return typeof from === "number" && typeof to === "number" ? `${from} bis ${amount(to, 2)}` : null;
+  }
+  if (typeof value !== "number") return null;
+  if (op === "gte") return "ab " + amount(value, 1);
+  if (op === "lte") return "bis " + amount(value, 2);
+  return op === "eq" ? "genau " + amount(value, 2) : null;
+}
+
+/** Der eine Bedingungssatz für Editor, Liste, Linienplan, Prüfergebnis und Ereignisdetails. */
+export function conditionText(eventType: RuleEventType, condition: RuleCondition, lists: RuleListItem[]): string {
+  const fields = catalog[eventType];
+  const descriptor = fields.find((field) => field.field === condition.field);
+  // Felder, die nur der Server einstellt, tragen trotzdem ihren Namen aus dem Katalog.
+  if (!descriptor) {
+    const short = shortCondition(eventType, condition);
+    if (short !== null) return short;
+    const known = fieldForCondition(eventType, condition.field);
+    return known ? conditionSummary(condition, [known], lists) : "Bedingung aus der Servereinrichtung";
+  }
+  // „ab 20“ zählt nur die weiteren Follows der Welle.
+  if (eventType === "alertwerk.follow_wave" && condition.field === "twitch.count" && condition.op === "gte") {
+    return "ab " + String(condition.value) + " weiteren Follows in der Welle";
+  }
+  const short = shortCondition(eventType, condition);
+  if (short !== null) return short;
+  if (condition.op === "in_list" || condition.op === "not_in_list") {
+    const listId = isRecordValue(condition.value) ? condition.value.list_id : null;
+    return descriptor.label.replace(/ \(.*\)$/u, "") + (condition.op === "in_list" ? " in " : " nicht in ") +
+      (lists.find((list) => list.id === listId)?.name ?? "Liste");
+  }
+  return descriptor.type === "id" ? descriptor.label + " ausgewählt" : conditionSummary(condition, fields, lists);
+}
 
 // Acht Farben im Kreis, Nachbarn bleiben bei zehn Ausgängen verschieden. Kein Gelb: Das heißt „wichtig“.
 const shareColors = ["var(--color-ev-raid)", "var(--color-share-2)", "var(--color-share-3)", "var(--color-share-4)",

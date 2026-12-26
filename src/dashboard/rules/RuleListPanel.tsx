@@ -2,6 +2,7 @@ import { useMemo, useRef } from "react";
 import type { Rule, RuleEventType } from "../../shared/types";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
+import { draftKey } from "./kept-drafts";
 import { RuleRow } from "./RuleRow";
 import { hiddenRuleWarning, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
 import { branches, conditionsText, outcomes } from "./rule-line";
@@ -13,7 +14,7 @@ function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
 export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
   loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onToggle, onDelete,
-  onMove, newDraft }: {
+  onMove, newDraft, openDrafts }: {
   query: string; onQuery: (query: string) => void;
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
   alerts: AlertChoice[]; lists: RuleListItem[]; counters: CounterItem[]; selectedId: number | undefined; busy: boolean;
@@ -25,7 +26,9 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
   onToggle: (rule: Rule) => Promise<void>; onDelete: (rule: Rule) => Promise<void>;
   onMove: (rule: Rule, offset: number) => Promise<void>;
   /** Die noch nie gespeicherte Regel im Editor. */
-  newDraft?: { name: string; onOpen: () => void };
+  newDraft?: { name: string; selected: boolean; onOpen: () => void };
+  /** Regeln mit ungespeichertem Entwurf (`draftKey`). */
+  openDrafts: ReadonlySet<string>;
 }) {
   const onGiftTab = eventType === "channel.subscription.gift";
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
@@ -110,7 +113,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
           : "Die Sub-Regeln für verschenkte Subs konnten nicht geladen werden. Die Liste zeigt nur die eigenen Regeln; die wirkliche Prüfreihenfolge kann davon abweichen."}</p>}
       {showList && onGiftTab && subLoading.isPending &&
         <p className="muted rules-message" data-inherited-status>Sub-Regeln für verschenkte Subs werden geladen …</p>}
-      {newDraft && <article className="rule-row draft-row is-selected" data-draft>
+      {newDraft && <article className={"rule-row draft-row" + (newDraft.selected ? " is-selected" : "")} data-draft>
         <span className="rule-gutter" aria-hidden="true" />
         <div className="rule-body"><button type="button" className="rule-info" onClick={newDraft.onOpen}>
           <span className="rule-title"><strong>{newDraft.name.trim() || "Neue Regel"}</strong></span>
@@ -126,6 +129,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
             onOpen={() => onOpenSubRule(rule)} />;
         }
         return <RuleRow
+          unsaved={openDrafts.has(draftKey(own))}
           key={eventType + ":" + rule.id}
           rule={own}
           selected={selectedId === rule.id}
