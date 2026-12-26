@@ -271,7 +271,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     onError: () => undefined
   });
   const configWrite = useWrite<ConfigSaveVariables, ConfigResponse>({
-    channelId, resource: "config", queue: true,
+    channelId, resource: "config", queue: true, draftSection: "scene",
     fn: (variables) => {
       const current = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
       const expectedRevision = variables.kind === "box"
@@ -886,7 +886,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     backgroundInFlight.current = true;
     setBackgroundPending(true);
     try {
-      await configWrite.run({ kind: "background", value, baseline: seen?.config?.scene_bg, revision: seen?.revision ?? 0 });
+      await configWrite.run({ kind: "background", value, baseline: seen?.config?.scene_bg, revision: seen?.revision ?? 0 }, true);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
         try {
