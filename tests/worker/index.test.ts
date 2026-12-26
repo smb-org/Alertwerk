@@ -1480,7 +1480,7 @@ describe("multichannel Worker routes", () => {
       { path: "/test", method: "POST", bytes: 5 * 1024 },
       { path: "/alerts", method: "POST", bytes: 73 * 1024 },
       { path: `/alerts/${alert.id}`, method: "PUT", bytes: 73 * 1024 },
-      { path: `/alerts/${alert.id}`, method: "DELETE", bytes: 65 * 1024 },
+      { path: `/alerts/${alert.id}`, method: "DELETE", bytes: 376 * 1024 },
       { path: "/lists", method: "POST", bytes: 5 * 1024 },
       { path: `/lists/${list.id}`, method: "PUT", bytes: 5 * 1024 },
       { path: `/lists/${list.id}`, method: "DELETE", bytes: 5 * 1024 },

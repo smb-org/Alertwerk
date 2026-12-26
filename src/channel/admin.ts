@@ -210,8 +210,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.updateAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (alertMatch && request.method === "DELETE") {
-      // Room for one entry per rule that is switched over along with the deletion.
-      const parsed = await readApiJson(request, 64 * 1024);
+      // Room for one entry per rule that is switched over along with the deletion: 100 rules per event type.
+      const parsed = await readApiJson(request, RULE_EVENT_TYPES.length * 100 * 256);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return this.deleteAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
@@ -931,7 +931,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let replaced: Rule[] = [];
     if (value.rules !== undefined) {
       const plan = planAlertReplacement(this.allRules(), id, value.rules, (other) =>
-        this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE id = ?", other).toArray().length > 0);
+        this.ctx.storage.sql.exec<{ record_id: string }>("SELECT record_id FROM alert WHERE id = ?", other)
+          .toArray()[0]?.record_id);
       if ("error" in plan) return apiError(plan.error, plan.status, plan.extra);
       replaced = plan.rules;
     }

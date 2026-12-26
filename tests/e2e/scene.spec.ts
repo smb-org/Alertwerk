@@ -1174,6 +1174,7 @@ test("an arrow key sequence is one write and one question; cancelling snaps back
   await openView(page, "scene");
   const row = page.locator("[data-scene-values], .scene-list-row[data-target-id]:not([data-target-id=topfi])").last();
   await row.focus();
+  await row.press("Enter");
   const x = page.locator('[data-scene-values] [data-scene-field="x"]');
   await expect(x).toBeEnabled();
   const before = await x.inputValue();
@@ -1187,6 +1188,7 @@ test("an arrow key sequence is one write and one question; cancelling snaps back
   expect(writes).toBe(0);
 
   await row.focus();
+  await row.press("Enter");
   for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowRight");
   await dialog.getByRole("button", { name: "Trotzdem speichern" }).click();
   await expect(x).toHaveValue(String(Number(before) + 2));
