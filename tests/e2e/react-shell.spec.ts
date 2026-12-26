@@ -1039,6 +1039,52 @@ test.describe("full-width sections", () => {
   });
 });
 
+test("a medium without its file can get a new one", async ({ page }) => {
+  // Nur in den Antworten: eine fehlende Datei lässt sich im Browser nicht herstellen, die Route prüft der Worker-Test.
+  await page.route("**/api/c/4567/media", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const data = await response.json() as { media: unknown[] };
+    await route.fulfill({ response, json: { ...data, media: [{ id: 90_001, kind: "image", mime: "image/png", bytes: 8,
+      duration_ms: null, name: "Verlorenes Bild", created_at: Date.now(), trim_start_ms: null, trim_end_ms: null,
+      url: "/media/verloren", used_by: [], file_missing: true }, ...data.media] } });
+  });
+  const uploads: string[] = [];
+  await page.route("**/api/c/4567/media/90001/file", async (route) => {
+    uploads.push(route.request().headers()["content-type"] ?? "");
+    await route.fulfill({ json: {} });
+  });
+  await openSettings(page);
+  await openView(page, "media");
+  await page.locator(".mt-pick", { hasText: "Verlorenes Bild" }).click();
+  const detail = page.getByRole("complementary", { name: "Ausgewählte Datei" });
+  await expect(detail.locator("[data-media-nofile]")).toBeVisible();
+  const chooser = page.waitForEvent("filechooser");
+  await detail.getByRole("button", { name: "Datei von Verlorenes Bild ersetzen" }).click();
+  await (await chooser).setFiles({ name: "neu.png", mimeType: "image/png",
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]) });
+  await expect(page.getByText("Datei von „Verlorenes Bild“ ersetzt.")).toBeVisible();
+  expect(uploads).toEqual(["image/png"]);
+
+  // Passt der Zuschnitt nicht, wird mit der Tastatur entschieden, ohne die Datei erneut zu wählen.
+  await page.unroute("**/api/c/4567/media/90001/file");
+  const headers: Array<string | undefined> = [];
+  await page.route("**/api/c/4567/media/90001/file", async (route) => {
+    headers.push(route.request().headers()["x-aw-drop-trim"]);
+    await route.fulfill(headers.length === 1 ? { status: 409, json: { error: "trim_exceeds_file" } } : { json: {} });
+  });
+  const again = page.waitForEvent("filechooser");
+  await detail.getByRole("button", { name: "Datei von Verlorenes Bild ersetzen" }).click();
+  await (await again).setFiles({ name: "kurz.png", mimeType: "image/png",
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]) });
+  const dialog = page.getByRole("dialog", { name: "Der Zuschnitt passt nicht" });
+  await expect(dialog.getByRole("button", { name: "Andere Datei wählen" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => headers).toEqual([undefined, "1"]);
+});
+
 /** Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt. */
 async function mockManyEntries(page: Page, count: number): Promise<void> {
   const many = <Item,>(item: (index: number) => Item) => Array.from({ length: count }, (_, index) => item(index));

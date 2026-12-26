@@ -21,6 +21,8 @@
 .cl-all{flex:none;font-weight:700;white-space:nowrap}
 .cl-filters,.cl-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
 .cl-filters select{width:auto;min-width:0;max-width:170px;height:36px}
+.cl-filters input{flex:0 3 140px;width:140px;min-width:0;height:36px}
+.cl-filters select{flex:0 0 auto}
 .cl-actions .btn-small,.cl-actions .btn-primary{height:36px;min-height:36px}
 /* Feste Zeile: Zahl, Fehler und „Ältere laden“ tauschen darin, die Liste steht ruhig. */
 .cl-status{display:flex;align-items:center;gap:16px;min-height:36px;padding:0 14px;overflow:hidden;white-space:nowrap}
@@ -151,7 +153,7 @@ details.cl-item[open]>:not(summary){margin-bottom:10px}
   .rail li:has(>[data-place=changes]){display:none}
   .channel-header .header-changes[aria-current=page]{background:var(--color-picked);color:var(--color-picked-ink)}
   .cl-check{min-width:44px;min-height:44px}
-  .cl-link,.media-trash .cl-link,.cl-filters select,.cl-actions .btn-small,.cl-actions .btn-primary{min-height:44px;height:44px}
+  .cl-link,.media-trash .cl-link,.cl-filters select,.cl-filters input,.cl-actions .btn-small,.cl-actions .btn-primary{min-height:44px;height:44px}
   .cl-status .cl-link,.cl-bin .cl-link,.cl-about .cl-link{min-height:44px}
   .cl-about .cl-link{margin:-10px 0}
   .cl-item summary,.cl-elements summary{line-height:44px}
@@ -160,6 +162,7 @@ details.cl-item[open]>:not(summary){margin-bottom:10px}
   .cl-head{position:static;flex-wrap:wrap;padding:4px 0}
   .cl-filters{display:grid;grid-template-columns:1fr 1fr;width:100%}
   .cl-filters select{max-width:none;width:100%}
+  .cl-filters input{grid-column:1/-1;width:100%}
   .cl-filters select:first-child{grid-column:1/-1}
   .cl-actions{margin-left:auto}
   .cl-status{flex-wrap:wrap;gap:0 12px;padding:0 4px;white-space:normal}

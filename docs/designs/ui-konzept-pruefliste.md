@@ -18,8 +18,8 @@ Absichtlich anders als heute: A-66 (Löschen ist ein Entwurf bis „Speichern“
 
 Die Spalte „Stand“ bewertet den Prototyp. Die Spalte „Code“ unter „Alle Einträge“ bewertet das Dashboard in `src/`:
 
-- **✓** mit Datei (181): Selektor, Katalogfeld oder Oberflächentext aus der Zeile steht im Code. Das belegt das Vorhandensein, nicht das Verhalten.
-- **✗** mit Grund (8): am Code geprüft, nicht so umgesetzt.
+- **✓** mit Datei (182): Selektor, Katalogfeld oder Oberflächentext aus der Zeile steht im Code. Das belegt das Vorhandensein, nicht das Verhalten.
+- **✗** mit Grund (7): am Code geprüft, nicht so umgesetzt.
 - leer (686): nicht einzeln belegt. Das heißt nicht, dass etwas fehlt.
 
 ## Zahlen je Bereich
@@ -583,7 +583,7 @@ Keine.
 | A-91 | Pflicht | Schere (Zuschneiden), Längenhinweise, Grenzen, Pflichtmeldung | vorhanden |  |
 | A-92 | Andere Liste vorhanden | Meldung im Dialog „Medien wählen“ | vorhanden |  |
 | A-93 | Hinweis Auswahl | Hinweis im Medienbereich | vorhanden |  |
-| A-94 | Medium fehlt / kein Bild oder Video | „Medium fehlt“ / „Ersetzen“ | vorhanden | ✗ Der Eintrag nennt das fehlende Medium und lässt sich abwählen; „Ersetzen“ fehlt (`MediaChecklist.tsx`). |
+| A-94 | Medium fehlt / kein Bild oder Video | „Medium fehlt“ / „Ersetzen“ | vorhanden | ✓ `ReplaceMediaFile.tsx`. Fehlt nur die Datei: „Datei fehlt“ und „Ersetzen“ in der Medienliste und im Mediendetail. Ist das Medium gelöscht oder unpassend: nennen und abwählen. |
 | A-95 | Upload-Link | „Hochladen“-Link; Textebene mit Textfeld | vorhanden |  |
 | A-96 | Typ: Text | „Hochladen“-Link; Textebene mit Textfeld | vorhanden |  |
 | A-97 | Text (Feld) | „Hochladen“-Link; Textebene mit Textfeld | vorhanden |  |

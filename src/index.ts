@@ -905,11 +905,14 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   const actor = userActor(session, role);
   if (channelStatus === "invited") await env.CHANNEL.getByName(channelId).prepare(channelId);
 
-  if (channelPath === "/media" && request.method === "POST") {
+  // A new medium, or a new file for one whose file is gone.
+  const mediaFile = channelPath.match(/^\/media\/[1-9][0-9]*\/file$/u);
+  if ((channelPath === "/media" || mediaFile) && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env)) return errorResponse("invalid_request", 403);
     const channel = env.CHANNEL.getByName(channelId);
-    return channel.fetch(channelRequest(channelPath, request, { actor }));
+    // Only replacing asks the directory again after the body; the epoch is for that.
+    return channel.fetch(channelRequest(channelPath, request, { actor, ...(mediaFile ? { sessionEpoch: session.epoch } : {}) }));
   }
 
   if (channelPath === "/status" && request.method === "GET") {

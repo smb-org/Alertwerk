@@ -73,7 +73,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "PUT /counters/*": logged("Zähler setzen", "Zähler setzen, neu"), "DELETE /counters/*": logged("Zähler löschen"),
   "POST /counters/*/reset": logged("Zähler auf 0"), "POST /counters/*/value": logged("Zähler auf Wert"),
   "PUT /topfi/secrets": logged("Topfi-Zugang setzen"), "DELETE /topfi/secrets": logged("Topfi-Zugang entfernen"),
-  "POST /media": logged("Medium hochladen"),
+  "POST /media": logged("Medium hochladen"), "POST /media/*/file": logged("Fehlende Datei ersetzen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
   "POST /test": EVENT, "POST /topfi/check": TOPFI_CHECK, "POST /topfi/test": EVENT, "POST /subscriptions/reconcile": EVENTSUB
 };
@@ -102,6 +102,7 @@ const CHANNEL_ROUTES: Record<string, Coverage> = {
   "POST /voices/preview": { not: "spielt eine Stimme vor, speichert nur die Zahl der Abrufe" },
   "POST /events/*/replay": EVENT,
   "POST /media": logged("Medium hochladen"), "PATCH /media/*": logged("Medium umbenennen"),
+  "POST /media/*/file": logged("Fehlende Datei ersetzen"),
   "DELETE /media/*": logged("Medium löschen"),
   "POST /media/*/(restore|purge)": logged("Medium zurückholen", "Medium endgültig löschen")
 };
@@ -421,6 +422,12 @@ const CALLS: Record<string, Call> = {
     return { method: "DELETE", path: "/topfi/secrets" };
   } },
   "Medium hochladen": { action: "create", kinds: ["media"], write: async () => ({ method: "POST", path: "/media", upload: true }) },
+  "Fehlende Datei ersetzen": { action: "update", kinds: ["media"], reason: "media_file", write: async (channel) => {
+    const path = await newMedium(channel);
+    const [row] = await sql(channel, "SELECT r2_key FROM media WHERE id = ?", Number(path.split("/").at(-1)));
+    await env.MEDIA.delete(String(row!.r2_key));
+    return { method: "POST", path: `${path}/file`, upload: true };
+  } },
   "Medium umbenennen": { action: "update", kinds: ["media"], write: async (channel) =>
     ({ method: "PATCH", path: await newMedium(channel), body: { name: "neu.png" } }) },
   "Medium löschen": { action: "delete", kinds: ["media"], write: async (channel) =>

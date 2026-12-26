@@ -1,6 +1,6 @@
 // Änderungen: löschen, im Verlauf finden, prüfen, zurückholen. Ohne Ton und Video.
 import type { Locator, Page } from "@playwright/test";
-import { openLine } from "./navigation";
+import { openLine, openView } from "./navigation";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
 
@@ -97,6 +97,28 @@ test("a deleted rule is found under changes, checked and brought back", async ({
   expect(await ruleNames(page)).toContain(name);
   await expect(page.locator(".cl-row", { hasText: `Regel „${name}“ zurückgeholt` }).first()).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("changes are filtered on the server by name, person and period", async ({ page }) => {
+  await signIn(page);
+  expect(await createRule(page, 1)).toBe(201);
+  await deleteRule(page);
+  await openView(page, "changes");
+  const rows = page.locator(".cl-row");
+  const status = page.locator(".cl-status > :first-child");
+  await page.getByRole("searchbox", { name: "Name suchen" }).fill(name.toLocaleUpperCase("de"));
+  await expect(status).toHaveText(/^\d+ Treffer$/u);
+  await expect(rows.first()).toContainText(name);
+  // Die Personen kommen vom Server, auch wenn gerade nichts passt.
+  await page.getByRole("searchbox", { name: "Name suchen" }).fill("gibt-es-nicht");
+  await expect(page.getByText("Keine passenden Änderungen.")).toBeVisible();
+  await expect(status).toHaveText("0 Treffer");
+  expect(await page.getByRole("combobox", { name: "Person" }).locator("option").count()).toBeGreaterThan(1);
+  await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
+  await expect(rows.first()).toBeVisible();
+  await page.getByRole("combobox", { name: "Person" }).selectOption({ index: 1 });
+  await page.getByRole("combobox", { name: "Zeitraum" }).selectOption("day");
+  await expect(status).toHaveText(/^\d+ Treffer$/u);
 });
 
 test("changes fit a phone without sideways scrolling", async ({ page }) => {
