@@ -365,6 +365,93 @@ describe("subscription upgrade derivation", () => {
     })).toMatchObject({ previous_tier: "", upgrade_kind: "", duration_months: "" });
   });
 
+  it("fills months and bought months for new subscriptions and resubs", () => {
+    const base = { broadcaster_user_id: "fixture-channel", user_id: "fixture-viewer", tier: "1000", is_gift: false };
+    const stamp = { v: 1, upgrade: false, kind: "none", previous_tier: null, duration_months: 1, known: true,
+      notice: "none" };
+    const months = (event: Record<string, unknown>) => eventPlaceholders("channel.subscribe", event).months;
+
+    expect(months(base)).toBe(1);
+    expect(eventPlaceholders("channel.subscribe", { ...base, alertwerk_sub: { ...stamp, duration_months: 3 } }))
+      .toMatchObject({ months: 1, duration_months: 3 });
+    for (const kind of ["tier", "prime", "gift"]) {
+      expect(months({ ...base, alertwerk_sub: { ...stamp, upgrade: true, kind } }), kind).toBe("");
+    }
+    expect(months({ ...base, alertwerk_sub: { ...stamp, prior_sub: true } })).toBe("");
+    expect(months({ ...base, is_gift: true })).toBe("");
+
+    const resub = fixtureFor("channel.subscription.message");
+    expect(eventPlaceholders("channel.subscription.message", { ...resub, cumulative_months: 6, duration_months: 3 }))
+      .toMatchObject({ months: 6, duration_months: 3 });
+    expect(eventPlaceholders("channel.subscription.message", { ...resub, duration_months: undefined }).duration_months)
+      .toBe("");
+    expect(eventPlaceholders("channel.subscription.message", { ...resub, duration_months: 0 }).duration_months).toBe("");
+  });
+
+  it("leaves months empty when Alertwerk has already seen a subscription of the viewer", async () => {
+    const instance = channel("sub-months-prior-subscription");
+    await configureSignals(instance, "71");
+    const now = Date.now();
+    await instance.setSubStateForTest([
+      { user_id: "73", tier: "1000", source: "paid", ended_at: now - 2 * SUB_SWITCH_GRACE_MS, updated_at: now - 60_000 },
+      { user_id: "74", tier: "1000", source: "paid", ended_at: null, updated_at: now - 60_000 }
+    ]);
+    const months = async (messageId: string, userId: string, at: number,
+      tier: "1000" | "3000" = "1000"): Promise<unknown> => {
+      await instance.ingest("channel.subscribe", "1", messageId, at, subscribe("71", userId, tier));
+      const row = await instance.eventByMessageIdForTest(messageId);
+      return eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months;
+    };
+
+    expect(await months("fixture-months-first", "72", now)).toBe(1);
+    expect(await months("fixture-months-returning", "73", now)).toBe("");
+    expect(await months("fixture-months-upgrade", "74", now, "3000")).toBe("");
+    // The state row is long gone, the viewer is still remembered as a former subscriber.
+    await instance.setSubStateForTest([]);
+    expect(await months("fixture-months-again", "72", Date.now() + 60_000)).toBe("");
+  });
+
+  it("keeps the first month of a held subscription and drops it when a resub notice contradicts it", async () => {
+    for (const noticeType of ["sub", "resub"] as const) {
+      const instance = channel(`sub-months-held-${noticeType}`);
+      await configureSignals(instance, "71");
+      await addUpgradeRule(instance);
+      const now = Date.now();
+      await instance.ingest("channel.subscribe", "1", "fixture-months-held", now, subscribe("71", "72"));
+      expect(await instance.eventByMessageIdForTest("fixture-months-held")).toMatchObject({ status: "pending_eval" });
+      await instance.ingest("channel.chat.notification", "1", "fixture-months-notice", now,
+        chatSignal("71", "72", noticeType, { is_prime: false, duration_months: 1, sub_tier: "1000",
+          ...(noticeType === "resub" ? { cumulative_months: 7 } : {}) }), signalOptions("71", "chat"));
+      await instance.processPendingEvaluationsForTest(Date.now() + SUB_NOTICE_HOLD_MS + 1);
+
+      const row = await instance.eventByMessageIdForTest("fixture-months-held");
+      expect(row?.status).not.toBe("pending_eval");
+      expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months, noticeType)
+        .toBe(noticeType === "sub" ? 1 : "");
+    }
+  });
+
+  it("renders the same months text for a new subscription and a resub in the rule preview", async () => {
+    const instance = channel("sub-months-rule-preview");
+    await instance.activate("71");
+    const response = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Months preview", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: "im {months}. Monat, {duration_months} gekauft", cooldown_s: 0,
+        cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], expected_revision: 0 })
+    }));
+    expect(response.status).toBe(201);
+    const rule = await response.json() as { id: number };
+    const preview = async (fields: Record<string, unknown>): Promise<unknown> => (await (await instance.fetch(
+      new Request(`https://channel.internal/rules/${rule.id}/preview`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ fields }) }))).json() as
+      { text: unknown }).text;
+
+    expect(await preview({ "ctx.sub_kind": "new" })).toBe("im 1. Monat, 1 gekauft");
+    expect(await preview({ "ctx.sub_kind": "renewal" })).toBe("im 6. Monat, 1 gekauft");
+  });
+
   it("stamps synthetic subscription values before evaluating and rendering a rule preview", async () => {
     const instance = channel("sub-preview-upgrade-stamp");
     await instance.activate("71");
@@ -2510,6 +2597,22 @@ describe("subscription upgrade ingest", () => {
     expect(await instance.subStateForTest()).toEqual([]);
   });
 
+  it("tests a plain new subscription as a first month unless upgrade fields are given", async () => {
+    const instance = channel("sub-months-plain-test");
+    await instance.activate("71");
+    for (const [messageId, fields] of [["fixture-months-plain", undefined],
+      ["fixture-months-kind", { "ctx.upgrade_kind": "prime" }],
+      ["fixture-months-tier", { "ctx.previous_tier": "1000" }]] as const) {
+      await instance.ingest("channel.subscribe", "1", messageId, Date.now(), subscribe("71", "72"),
+        { isTest: true, ...(fields ? { fields } : {}) });
+    }
+    const placeholders = async (messageId: string) => eventPlaceholders("channel.subscribe",
+      JSON.parse(String((await instance.eventByMessageIdForTest(messageId))?.payload)));
+    expect(await placeholders("fixture-months-plain")).toMatchObject({ months: 1, duration_months: 1, upgrade_kind: "" });
+    expect(await placeholders("fixture-months-kind")).toMatchObject({ months: "", upgrade_kind: "Prime zu bezahlt" });
+    expect(await placeholders("fixture-months-tier")).toMatchObject({ months: "", upgrade_kind: "Höhere Stufe" });
+  });
+
   it("uses one synthetic upgrade state for generic and partially overridden subscription tests", async () => {
     const instance = channel("sub-upgrade-test-synthetic-state");
     const upgradeRuleId = await addUpgradeRule(instance);
@@ -2519,7 +2622,7 @@ describe("subscription upgrade ingest", () => {
     ], [{ type: "alert", alert_id: 1 }]);
 
     await instance.ingest("channel.subscribe", "1", "fixture-generic-subscription-test", Date.now(),
-      subscribe("71", "72", "1000"), { isTest: true });
+      subscribe("71", "72", "1000"), { isTest: true, fields: { "ctx.upgrade": true } });
     await instance.ingest("channel.subscribe", "1", "fixture-partial-subscription-test", Date.now(),
       subscribe("71", "73", "1000"), { isTest: true, fields: { "ctx.upgrade": false } });
 

@@ -54,9 +54,11 @@ describe("Alert-Text und Sprechtext", () => {
     const chips = [...document.querySelectorAll<HTMLButtonElement>("[data-alert-text-chips] button")]
       .map((button) => `{${button.dataset.placeholder!}}`);
     expect(chips).toEqual(expect.arrayContaining(["{previous_tier}", "{upgrade_kind}", "{duration_months}"]));
+    expect(document.querySelector('[data-alert-text-chips] [data-placeholder="duration_months"]'))
+      .toHaveTextContent("Gekaufte Monate");
     const text = document.querySelector<HTMLTextAreaElement>("[data-alert-text]")!;
     fireEvent.change(text, { target: { value: "{previous_tier} · {upgrade_kind} · {duration_months}" } });
-    expect(document.querySelector("[data-alert-text-preview]")).toHaveTextContent("Stufe 1 · Höhere Stufe · 3");
+    expect(document.querySelector("[data-alert-text-preview]")).toHaveTextContent("Stufe 1 · Höhere Stufe · 1");
 
     fireEvent.click(document.querySelector<HTMLInputElement>('[data-property="tts.enabled"]')!);
     expect([...document.querySelectorAll<HTMLButtonElement>("[data-tts-text-chips] button")]

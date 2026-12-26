@@ -32,6 +32,8 @@ export interface SubUpgradeInfo {
   notice: "none" | "matched" | "timeout";
   partial_conversion?: boolean;
   conversion_kind_pending?: boolean;
+  /** Set when the viewer is known to have subscribed before, so this is not the first month. */
+  prior_sub?: boolean;
 }
 
 type SubscriptionTier = "1000" | "2000" | "3000";
@@ -338,7 +340,7 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
     cost: numeric(reward.cost) ?? "",
     message: messageText(type, event) ?? text(event.user_input) ?? text(message.text) ?? "",
     tier: Number.isFinite(tier) ? `Stufe ${tier}` : "",
-    months: numeric(event.cumulative_months) ?? "",
+    months: type === "channel.subscribe" ? newSubMonths(event, sub) : numeric(event.cumulative_months) ?? "",
     streak: numeric(event.streak_months) ?? "",
     total: numeric(event.total) ?? "",
     goal: numeric(event.goal) ?? "",
@@ -349,8 +351,18 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
     level: numeric(event.level) ?? "",
     previous_tier: previousTier,
     upgrade_kind: typeof sub?.kind === "string" ? upgradeKinds[sub.kind] ?? "" : "",
-    duration_months: numeric(sub?.duration_months) ?? ""
+    duration_months: type === "channel.subscription.message" ? positive(event.duration_months)
+      : numeric(sub?.duration_months) ?? ""
   };
+}
+
+/**
+ * Twitch sends no month count with `channel.subscribe`, but also sends it for upgrades and for viewers who come back.
+ * A first sub is month 1; where that is known to be wrong, the placeholder stays empty instead of naming a wrong month.
+ */
+function newSubMonths(event: Record<string, unknown>, stamp: Record<string, unknown> | null): 1 | "" {
+  const upgrade = stamp?.upgrade === true || stamp?.kind === "tier" || stamp?.kind === "prime" || stamp?.kind === "gift";
+  return event.is_gift === true || upgrade || stamp?.prior_sub === true ? "" : 1;
 }
 
 /** Die Platzhalter für Aktionen (Chat, Discord, Webhook): ohne die, die nur Alerts füllen. */
@@ -387,6 +399,7 @@ export function messageText(type: EventType, event: Record<string, unknown>): st
 }
 
 function numeric(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function positive(value: unknown): number | "" { return typeof value === "number" && value > 0 ? value : ""; }
 function text(value: unknown): string | null { return typeof value === "string" ? value : null; }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

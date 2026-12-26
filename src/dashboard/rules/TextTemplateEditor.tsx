@@ -62,7 +62,7 @@ function samplePlaceholders(type: EventType): Record<string, string | number | n
   const event: Record<string, unknown> = { ...fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Danke" }) };
   switch (type) {
     case "channel.raid": event.viewers = 42; break;
-    case "channel.subscribe": event.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 }; break;
+    case "channel.subscribe": event.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 1 }; break;
     case "channel.subscription.gift": event.total = 12; event.cumulative_total = 24; break;
     case "channel.channel_points_custom_reward_redemption.add":
       event.reward = { id: "reward", title: "Belohnung", prompt: "", cost: 50 }; break;
@@ -74,5 +74,7 @@ function samplePlaceholders(type: EventType): Record<string, string | number | n
   if (!parsed.ok) return {};
   const values = { ...parsed.event.placeholders };
   if (values.name) values.name = "Mara";
+  // Das Beispiel ist ein Upgrade, damit dessen Platzhalter Werte haben. `{months}` füllt nur ein erster Sub.
+  if (type === "channel.subscribe") values.months = 1;
   return values;
 }

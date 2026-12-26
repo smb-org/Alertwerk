@@ -25,6 +25,14 @@ describe("example placeholders", () => {
     expect(raid.message).toBe("");
   });
 
+  it("shows the months a test of the same event sends", () => {
+    for (const onlyLive of [true, false]) {
+      expect(examplePlaceholdersForType("channel.subscribe", onlyLive)).toMatchObject({ months: "1", duration_months: "1" });
+      expect(examplePlaceholdersForType("channel.subscription.message", onlyLive))
+        .toMatchObject({ months: "6", duration_months: "1" });
+    }
+  });
+
   it("never fills a name the catalog does not list for the event", () => {
     for (const type of EVENT_TYPES) {
       const filled = Object.entries(examplePlaceholdersForType(type, true))

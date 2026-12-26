@@ -10,9 +10,12 @@ export function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<st
     ? concreteSubType({ conditions: rule.conditions ?? { v: 1, all: [] } }) : null;
   const fixtureKind = fixtureType === "channel.subscription.message" ? "renewal" : "new";
   if (rule.event_type === "alertwerk.sub") {
+    // A plain first sub, unless a condition asks about an upgrade.
+    const upgrade = conditions.some(({ field }) =>
+      field === "ctx.upgrade" || field === "ctx.upgrade_kind" || field === "ctx.previous_tier");
     Object.assign(values, { "ctx.sub_kind": fixtureKind, "ctx.sub_months": 1,
-      "ctx.upgrade": true, "ctx.upgrade_kind": "tier",
-      "ctx.previous_tier": "1000", "ctx.duration_months": 1 });
+      "ctx.upgrade": upgrade, "ctx.upgrade_kind": upgrade ? "tier" : "none",
+      "ctx.previous_tier": upgrade ? "1000" : null, "ctx.duration_months": 1 });
   }
   for (const condition of conditions) {
     if (condition.op === "in_list" || condition.op === "not_in_list") continue;

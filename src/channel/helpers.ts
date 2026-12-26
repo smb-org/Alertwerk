@@ -67,8 +67,10 @@ export function asRecords(value: unknown): Array<Record<string, unknown>> {
 
 export function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
   const kindValue = fields["ctx.upgrade_kind"];
+  // Without upgrade fields the test is a plain first sub, like most new subs on stream.
+  const defaultKind = fields["ctx.upgrade"] === true || isSubscriptionTier(fields["ctx.previous_tier"]) ? "tier" : "none";
   let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
-      kindValue === "none" ? kindValue : "tier";
+      kindValue === "none" ? kindValue : defaultKind;
   const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
   const upgrade = explicitUpgrade ?? kind !== "none";
   if (!upgrade) kind = "none";

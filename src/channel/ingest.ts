@@ -149,6 +149,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         const prev = this.subscriptionComparisonBaseline(actor.id, firstDeliveryTs as number, now,
           subscriptionBaselineGeneration!);
         let subStamp = detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at));
+        if (this.hasSubscribedBefore(actor.id, firstDeliveryTs as number)) subStamp.prior_sub = true;
       const storedNotice = this.ctx.storage.sql.exec<{ kind: "sub" | "prime" | "gift"; is_prime: number;
           duration_months: number | null; tier: SubscriptionTier | null; tier_key: string; received_at: number }>(
           `SELECT kind, is_prime, duration_months, tier, tier_key, received_at FROM sub_notice

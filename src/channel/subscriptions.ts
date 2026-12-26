@@ -54,6 +54,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
     let noticeKind: "sub" | "prime" | "gift" | null = null;
     let isPrime = false;
     let isGiftedResub = false;
+    let isLaterMonth = false;
     let durationMonths: number | null = null;
     let noticeTier: SubscriptionTier | null = null;
     if (type === "channel.subscription.end") {
@@ -74,6 +75,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
       const details = isRecord(event[noticeKey]) ? event[noticeKey] as Record<string, unknown> : null;
       isPrime = details?.is_prime === true;
       isGiftedResub = noticeType === "resub" && details?.is_gift === true;
+      isLaterMonth = noticeType === "resub" && details?.cumulative_months !== 1;
       durationMonths = (noticeType === "sub" || noticeType === "resub") &&
         Number.isSafeInteger(details?.duration_months) && (details?.duration_months as number) > 0
         ? details?.duration_months as number : null;
@@ -225,6 +227,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
               ? priorStamp.duration_months : null };
           }
           const updatedStamp = applySubNotice(priorStamp, matchedNotice);
+          if (isLaterMonth) updatedStamp.prior_sub = true;
           const partialConversionNotice = updatedStamp.partial_conversion === true;
           const parsedPending = parsePersistedEvent(row.event_type as EventType, row.event_version, payload);
           const pendingSnapshot = isRecord(plan.ctx) ? plan.ctx as CtxSnapshot : { blocked: false };
@@ -324,7 +327,27 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
     }
   }
 
+  /** Whether Alertwerk saw a subscription of this viewer before `eventAt`; the event's own rows do not count. */
+  protected hasSubscribedBefore(userId: string, eventAt: number): boolean {
+    return this.ctx.storage.sql.exec<{ found: number }>(
+      `SELECT 1 AS found FROM sub_seen WHERE user_id = ? AND first_at < ?
+       UNION ALL
+       SELECT 1 AS found FROM sub_state WHERE user_id = ? AND source_event_at < ?
+         AND (source_event_at > 0 OR updated_at < ?)
+       LIMIT 1`, userId, eventAt, userId, eventAt, eventAt
+    ).toArray().length > 0;
+  }
+
   protected detectSubscribeStampAtRelease(userId: string, event: Record<string, unknown>, eventAt: number,
+    now: number, notice: SubscriptionNotice | null, baselineGeneration: number,
+    preserveFifoBaseline: boolean): SubUpgradeInfo {
+    const stamp = this.subscribeStampAtRelease(userId, event, eventAt, now, notice, baselineGeneration,
+      preserveFifoBaseline);
+    const known = isRecord(event.alertwerk_sub) && event.alertwerk_sub.prior_sub === true;
+    return known || this.hasSubscribedBefore(userId, eventAt) ? { ...stamp, prior_sub: true } : stamp;
+  }
+
+  private subscribeStampAtRelease(userId: string, event: Record<string, unknown>, eventAt: number,
     now: number, notice: SubscriptionNotice | null, baselineGeneration: number,
     preserveFifoBaseline: boolean): SubUpgradeInfo {
     const snapshot = this.readSubSnapshot();

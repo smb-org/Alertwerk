@@ -45,7 +45,7 @@ export const eventLabels: Record<string, string> = {
 
 const examples: Record<string, string> = {
   name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
-  tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "3",
+  tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "1",
   amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
   type: "Power-up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
   progress: "75", command: "!hallo", args: "an alle", count: "12",
@@ -94,6 +94,8 @@ export function examplePlaceholdersForType(type: string, onlyLive = false): Reco
   const placeholders = Object.fromEntries([...allPlaceholderNames]
     .map((key) => [key, onlyLive && !live.has(key) ? "" : examples[key] ?? ""]));
   if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; placeholders.amount = "24"; }
+  // Like a test of a new sub (`fixtureFor`): the first month.
+  if (type === "channel.subscribe") placeholders.months = "1";
   return placeholders;
 }
 
