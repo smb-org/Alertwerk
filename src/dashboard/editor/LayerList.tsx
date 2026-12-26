@@ -180,7 +180,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
         event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false;
         event.currentTarget.querySelector("summary")?.focus();
       }}>
-        <summary><EditorIcon name="blocks" /><span>Bausteine</span></summary><div className="layer-menu-popover">
+        <summary className="float-trigger"><EditorIcon name="blocks" /><span>Bausteine</span></summary><div className="layer-menu-popover float float-menu">
           <h4>Bausteine</h4><select data-editor-preset defaultValue=""><option value="">Baustein wählen</option>
             {[...new Set(COMPOSITION_PRESETS.map((preset) => preset.group))].map((group) => <optgroup label={group} key={group}>
               {COMPOSITION_PRESETS.filter((preset) => preset.group === group).map((preset) => <option value={preset.id} key={preset.id}

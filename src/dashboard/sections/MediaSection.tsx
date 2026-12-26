@@ -322,7 +322,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
       </aside>
     </div>
 
-    <div className="mt-upload-status" data-idle={!isUploading && (!feedback || feedback.hidden) || undefined}>
+    <div className="mt-upload-status float" data-idle={!isUploading && (!feedback || feedback.hidden) || undefined}>
       <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
       <div data-media-status role="status" aria-live="polite" data-kind={feedback?.kind} hidden={feedback?.hidden ?? false}>
         {feedback?.retry

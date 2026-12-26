@@ -1425,11 +1425,11 @@ test("event timeline and list show the same events of the server", async ({ page
   await page.setViewportSize({ width: 1519, height: 739 });
   const send = () => page.evaluate(async () => {
     const response = await fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event_type: "channel.shoutout.create" }) });
+      body: JSON.stringify({ event_type: "channel.hype_train.progress" }) });
     if (!response.ok) throw new Error(`test event: ${String(response.status)}`);
   });
   const newest = () => page.evaluate(async () => (await (await fetch(
-    "/api/c/4567/events?type=channel.shoutout.create&limit=1")).json() as
+    "/api/c/4567/events?type=channel.hype_train.progress&limit=1")).json() as
     { events: Array<{ seq: number; received_at: number }> }).events[0]!);
   await send();
   const first = await newest();
@@ -1441,7 +1441,7 @@ test("event timeline and list show the same events of the server", async ({ page
   await openView(page, "event-log");
   const [from, to] = await page.evaluate((at) => [at, at + 60_000].map((ms) =>
     new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)), first.received_at);
-  await page.locator("[data-log-type]").selectOption("channel.shoutout.create");
+  await page.locator("[data-log-type]").selectOption("channel.hype_train.progress");
   await page.locator("[data-log-period]").selectOption("custom");
   await page.locator("[data-log-from]").fill(from!);
   await page.locator("[data-log-to]").fill(to!);

@@ -190,9 +190,9 @@ function AdminMenu({ channel, onImport }: { channel: Channel; onImport: () => vo
   }
 
   return <div ref={root}>
-    <button type="button" ref={trigger} className="ch-icon" aria-haspopup="true" aria-expanded={open} disabled={busy}
+    <button type="button" ref={trigger} className="ch-icon float-trigger" aria-haspopup="true" aria-expanded={open} disabled={busy}
       aria-label={`Verwaltung für ${name}`} onClick={() => setOpen(!open)}>•••</button>
-    {open && <div className="ch-menu">
+    {open && <div className="ch-menu float float-menu">
       <button type="button" onClick={() => { void run(() => exportConfig(channel.channelId, channel.login), "Nicht exportiert"); }}>
         Konfiguration exportieren</button>
       <button type="button" onClick={() => { setOpen(false); trigger.current?.focus(); onImport(); }}>Konfiguration importieren</button>

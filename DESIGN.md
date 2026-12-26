@@ -35,9 +35,13 @@ colors:
   mask: "#000"
   scrim: "#10201fd9"
   scrim-soft: "#10201f52"
-  shadow-toast: "#0008"
-  shadow-popover: "#0009"
-  shadow-dialog: "#000b"
+  shadow: "#0009"
+  float: "#31504c"
+  float-line: "#7fa79f"
+  float-rule: "#4f706b"
+  float-hover: "#385853"
+  float-muted: "#c2d3ce"
+  float-danger: "#ffb8a8"
   track-exit: "#4a3d22"
   share-2: "#8fa3ff"
   share-3: "#d98fd0"
@@ -246,6 +250,11 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 | ink / muted / foreign auf foreign-bg | 11,34 / 5,99 / 5,27 |
 | ground auf ink (Meldung) | 15,25 |
 | line-ctl auf ground / deck / raised | 4,84 / 4,22 / 3,50 |
+| float-line gegen ground / deck / raised / float | 6,35 / 5,53 / 4,58 / 3,33 |
+| ink / float-muted / float-danger auf float | 7,99 / 5,67 / 5,32 |
+| signal / ev-points auf float | 5,74 / 5,22 |
+| ink / float-muted / float-danger auf float-hover | 7,08 / 5,02 / 4,71 |
+| ink auf ground (gewählt im Fenster) / ground gegen float | 15,25 / 1,91 |
 | signal als Fokusring auf ground / deck / raised / picked | 10,95 / 9,53 / 7,90 / 3,29 |
 | picked gegen ground | 3,33 |
 
@@ -328,11 +337,19 @@ Ab etwa vier Regeln wird der Plan dicht, groß bleibt nur die gewählte. Suche a
 
 ## Elevation & Depth
 
-Flach. Tiefe entsteht durch `ground` → `deck` → `raised`.
+Flach. Tiefe entsteht durch `ground` → `deck` → `raised`. Nur Schwebendes hat eine eigene Fläche, damit ein Fenster nie wie ein Auswahlfeld aussieht.
+
+### Schwebende Fenster (`styles/float.css`)
+
+- **`.float`:** Fläche `float` `#31504c`, Rand 1px `float-line` `#7fa79f` (mindestens 3 : 1 gegen die Seite), Schatten `--shadow`, 12px Radius, 16px Innenabstand, Titel oder erster Satz in Größe `title`.
+- **`.float.float-menu`:** reine Auswahlliste (Zeilenmenü, Vorlagen, Kanalmenü, Leistenmenü, Teamliste, Bausteine, Ausrichten): 6px, 8px Radius, ohne Titel.
+- **Töne im Fenster:** `muted`, `danger`, `line`, `line-ctl`, `deck`, `raised`, `hover` und `picked` zeigen dort auf die `float-…`-Stufen. Gewählt ist eine Fläche in `ground` mit Schrift `ink` und Haken, ohne Rand; Felder sind `ground` mit Rand `float-line`.
+- **Auslöser:** 8px Abstand. `.float-trigger` steht in `picked`, solange sein Fenster offen ist (`aria-expanded` oder offenes `<details>`); in der gewählten Regelzeile in `ground`. Ohne Unterstrich, mit 8px Radius und normalem Innenabstand, an derselben Stelle wie geschlossen. Die Kante des Fensters steht an der Kante des Auslösers, solange es ins Bild passt. Kein Zipfel, Streifen, gelber Rahmen oder Abdunkeln. Escape schließt und führt zum Auslöser zurück.
+- **Dialoge** (abgedunkelter Hintergrund) behalten `deck` und bekommen Rand und Schatten aus derselben Regel. Die Speicherleiste schwebt nur am Handy und sieht dann wie ein Fenster aus.
 
 ### Shadow Vocabulary
 
-- **overlay** `0 18px 40px -12px rgb(0 0 0 / .6), 0 2px 8px rgb(0 0 0 / .35)` (`--shadow`): nur Dialog, Menü, Popover, Meldung.
+- **overlay** `0 18px 40px -12px, 0 2px 8px` in `shadow` `#0009` (`--shadow`): nur Dialog, Fenster, Menü, Meldung. Keine eigenen Schattenwerte.
 - **Innenrahmen** `inset 0 0 0 1.5px`: Umriss ohne Maßänderung (Schalter aus, Warnstand).
 
 ### Named Rules
@@ -433,7 +450,7 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 
 ### Dialoge, Rückfragen, Meldungen
 
-- **Dialog:** natives `<dialog>`, bis 520px, 12px, `deck`; Escape ist „Abbrechen", Fehler in reservierter Zeile. Einfache Fragen (Regeländerungen verwerfen, Liste ohne Regel löschen, Manager entfernen) nutzen `window.confirm`.
+- **Dialog:** natives `<dialog>`, bis 520px, 12px, `deck`, Rand `float-line`, Schatten `--shadow`; Escape ist „Abbrechen", Fehler in reservierter Zeile. Einfache Fragen (Regeländerungen verwerfen, Liste ohne Regel löschen, Manager entfernen) nutzen `window.confirm`.
 - **Live-Rückfrage** (`shell/live-ask.tsx`): kommt vor allem, was sofort in den laufenden Stream wirken kann, also bei laufendem Stream oder unbekanntem Status. Titel „Stream läuft gerade" oder „Live-Status unbekannt", ein Satz mit dem Kanalnamen, „Abbrechen" und „Trotzdem …".
   - Ist der Status noch nicht da, sperrt der Dialog sofort, wird aber erst nach 400ms sichtbar („Live-Status wird geprüft …"). Nach 8s gilt der Status als unbekannt.
   - Eine Frage je Aktion: Ein zweiter Auslöser, während sie steht, zählt nicht.

@@ -19,6 +19,7 @@ import { eventLabels, resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import { editorSnapshotOf, type EditorStore } from "./store";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
+import { closeDetailsOnEscape } from "../shell/close-details";
 
 interface AlertEditorProps {
   store: EditorStore;
@@ -158,11 +159,12 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             <button type="button" data-zoom-step="1" aria-label="Vergrößern" title="Vergrößern" disabled={zoom === ZOOMS.at(-1)}
               onClick={() => store.actions.setZoom(ZOOMS[ZOOMS.indexOf(zoom) + 1]!)}><EditorIcon name="plus" /></button>
           </span>
-          {editorOpen && <details className="box-settings-editor" onToggle={(event) => {
+          {editorOpen && <details className="box-settings-editor" onKeyDown={closeDetailsOnEscape} onToggle={(event) => {
             const details = event.currentTarget;
             const summary = details.querySelector("summary");
             if (details.open && summary) details.style.setProperty("--box-settings-top", `${summary.getBoundingClientRect().bottom + 6}px`);
-          }}><summary>Alert-Box</summary><div className="editor-box-summary" data-box-settings-slot>
+          }}><summary className="float-trigger">Alert-Box</summary><div className="editor-box-summary float" data-box-settings-slot>
+            <h3 className="float-title">Alert-Box der Szene</h3>
             <span data-editor-box-summary>Szene · {sceneWidth} × {sceneHeight}</span>
             <button type="button" className="btn-small" data-open-scene-box onClick={onOpenScene}>In Szene ändern</button>
             {configConflict && <div className="box-config-conflict" data-box-conflict-editor role="status" aria-live="polite">

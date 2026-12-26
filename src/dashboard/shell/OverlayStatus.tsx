@@ -99,11 +99,12 @@ function OverlayWarning({ channelId, invited, onOpenConnection, outdatedHints = 
   }, [open]);
 
   return <>
-    <button ref={chipRef} type="button" className="status-chip" data-state={outdated ? "warning" : "error"} data-shell-status
+    <button ref={chipRef} type="button" className="status-chip float-trigger" data-state={outdated ? "warning" : "error"} data-shell-status
       data-overlay-warning aria-expanded={open} aria-controls={popoverId} onClick={() => setOpen(!open)}>
       <Icon name="warning" size={18} /><span className="status-text">{outdated ? "Overlay veraltet" : "Overlay getrennt"}</span></button>
-    {open && <div ref={popoverRef} id={popoverId} className="overlay-popover" role="group"
+    {open && <div ref={popoverRef} id={popoverId} className="overlay-popover float" role="group"
       aria-label={outdated ? "Overlay veraltet" : "Overlay verbinden"} data-overlay-popover tabIndex={-1}>
+      <h3 className="float-title">{outdated ? "Overlay veraltet" : "Overlay verbinden"}</h3>
       {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : <>
         {invited ? <p>Die Overlay-URL gibt es erst nach der Twitch-Autorisierung.</p>
           : <OverlayUrlAction channelId={channelId} onActionReplaced={() => {

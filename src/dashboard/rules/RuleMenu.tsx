@@ -11,7 +11,7 @@ export function RuleMenu({ label, children }: { label: string; children: ReactNo
   }} onClick={(event) => {
     if ((event.target as HTMLElement).closest("button")) event.currentTarget.open = false;
   }}>
-    <summary aria-label={label}>…</summary>
-    <div>{children}</div>
+    <summary className="float-trigger" aria-label={label}>…</summary>
+    <div className="float float-menu">{children}</div>
   </details>;
 }

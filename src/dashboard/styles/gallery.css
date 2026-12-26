@@ -61,14 +61,14 @@ body[data-editor-open=true] .alert-overview{display:none}
 [data-event-kind=shoutout]{color:var(--color-ev-shoutout)}
 [data-event-kind=stream]{color:var(--color-ev-stream)}
 
-.alert-delete{box-sizing:border-box;width:min(520px,calc(100vw - 24px));max-height:min(640px,calc(100dvh - 32px));margin:auto;padding:0;overflow:hidden;border:0;border-radius:12px;background:var(--color-deck);color:var(--color-ink);box-shadow:0 18px 40px -12px var(--color-shadow-dialog)}
+.alert-delete{box-sizing:border-box;width:min(520px,calc(100vw - 24px));max-height:min(640px,calc(100dvh - 32px));margin:auto;padding:0;overflow:hidden;border-radius:12px;background:var(--color-deck);color:var(--color-ink)}
 .alert-delete[open]{display:flex;flex-direction:column}
 .alert-delete::backdrop{background:var(--color-scrim)}
 .alert-delete header{padding:16px 20px 8px}
 .alert-delete h2{margin:0;overflow:hidden;font-size:18px;text-overflow:ellipsis;white-space:nowrap}
 .alert-delete header p{margin:6px 0 0;color:var(--color-muted);font-size:13px;line-height:18px}
 /* Schatten am Rand zeigen, dass die Liste weitergeht; am Ende decken die mitscrollenden Flächen sie ab. */
-.alert-delete-body{display:grid;flex:1 1 auto;align-content:start;gap:12px;min-height:88px;padding:4px 20px;overflow-y:auto;background:linear-gradient(var(--color-deck) 30%,transparent) top/100% 36px no-repeat local,linear-gradient(transparent,var(--color-deck) 70%) bottom/100% 36px no-repeat local,linear-gradient(color-mix(in srgb,var(--color-shadow-dialog) 40%,transparent),transparent) top/calc(100% - 40px) 10px no-repeat scroll,linear-gradient(transparent,color-mix(in srgb,var(--color-shadow-dialog) 40%,transparent)) bottom/calc(100% - 40px) 10px no-repeat scroll}
+.alert-delete-body{display:grid;flex:1 1 auto;align-content:start;gap:12px;min-height:88px;padding:4px 20px;overflow-y:auto;background:linear-gradient(var(--color-deck) 30%,transparent) top/100% 36px no-repeat local,linear-gradient(transparent,var(--color-deck) 70%) bottom/100% 36px no-repeat local,linear-gradient(color-mix(in srgb,var(--color-shadow) 40%,transparent),transparent) top/calc(100% - 40px) 10px no-repeat scroll,linear-gradient(transparent,color-mix(in srgb,var(--color-shadow) 40%,transparent)) bottom/calc(100% - 40px) 10px no-repeat scroll}
 .alert-delete-body p{margin:0;font-size:13px}
 .alert-delete-all{display:grid;gap:4px;color:var(--color-muted);font-size:12px}
 .alert-delete select{box-sizing:border-box;width:100%;min-width:0;height:36px;padding:0 8px}

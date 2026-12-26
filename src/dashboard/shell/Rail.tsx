@@ -95,7 +95,7 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
           if (muted.current === place.id) muted.current = null;
           setOpen((value) => value === place.id ? null : value);
         }}>
-        <a href={place.views[0].hash} className="rail-link" data-place={place.id}
+        <a href={place.views[0].hash} className="rail-link float-trigger" data-place={place.id}
           id={place.views.length === 1 ? `tab-${place.views[0].id}` : undefined}
           data-section={place.views.length === 1 ? place.views[0].id : undefined}
           aria-current={current === place.id ? "page" : undefined}
@@ -105,7 +105,7 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
             current === place.id ? view : place.views[0].id))}>
           <Icon name={place.id} size={26} /><span>{place.label}</span>
         </a>
-        {open === place.id && <div className="rail-menu" role="group" aria-label={place.label}>
+        {open === place.id && <div className="rail-menu float float-menu" role="group" aria-label={place.label}>
           {place.views.map((entry) => <a key={entry.id} href={hashOf(entry.id)}
             aria-current={view === entry.id ? "page" : undefined}
             onClick={(event) => followView(event, () => choose(place, entry.id))}>{entry.label}</a>)}

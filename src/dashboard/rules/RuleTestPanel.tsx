@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
 import { Icon } from "../shell/icons";
 import { isListCondition } from "./rule-conditions";
@@ -67,6 +67,25 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   const check = useRef<HTMLButtonElement>(null);
   const verdict = useRef<HTMLElement>(null);
   const fromCheck = useRef(false);
+  // Markiert „Nur prüfen“ statt der Testwerte als Auslöser, solange das Ergebnis offen ist.
+  const [byCheck, setByCheck] = useState(false);
+  const [open, setOpen] = useState(false);
+  const pop = useRef<HTMLDivElement>(null);
+  // Eine Kante des Fensters steht an der Kante seines Auslösers, solange es ins Bild passt.
+  useLayoutEffect(() => {
+    if (!open || !pop.current) return;
+    const place = () => {
+      const box = pop.current!, bar = box.closest(".test-bar")!.getBoundingClientRect();
+      const trigger = (byCheck ? check.current! : values.current!.querySelector("summary")!).getBoundingClientRect();
+      const width = box.offsetWidth, edge = document.documentElement.clientWidth - 16;
+      const left = trigger.left + width <= edge ? trigger.left : Math.min(trigger.right, edge) - width;
+      box.style.left = `${String(Math.max(Math.min(16, trigger.left), left) - bar.left)}px`;
+      box.style.right = "auto";
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, byCheck]);
   // Das Ergebnis steht unter den Testwerten: Nach dem Prüfen klappt es von selbst auf.
   useEffect(() => {
     if (!preview || !values.current) return;
@@ -74,22 +93,27 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
     // Wer per Knopf geprüft hat, steht danach auf dem Ergebnis; Escape bringt ihn zurück.
     fromCheck.current = document.activeElement === check.current;
     if (fromCheck.current) verdict.current?.focus();
+    setByCheck(fromCheck.current);
   }, [preview]);
   return <div className="test-bar" data-rule-test-bar data-pane={pane} onKeyDown={(event) => {
     if (event.key !== "Escape" || !values.current?.open) return;
     values.current.open = false;
     if (fromCheck.current) check.current?.focus(); else values.current.querySelector("summary")?.focus();
   }}>
-    <details className="test-values" ref={values}>
+    <details className="test-values" ref={values} onToggle={(event) => {
+      setOpen(event.currentTarget.open);
+      if (!event.currentTarget.open) setByCheck(false);
+    }}>
       {/* Nur der Name kürzt, die Testwerte bleiben lesbar. */}
-      <summary title={"Test " + target + ": " + summary}><span className="test-title">
+      <summary className={byCheck ? undefined : "float-trigger"} title={"Test " + target + ": " + summary}><span className="test-title">
         <span className="test-name">Test {target}</span><span className="test-facts">: {summary}</span>
       </span></summary>
-      <div className="test-pop">
+      <div className="test-pop float" ref={pop}>
+        {!preview && <h3 className="float-title">Testwerte</h3>}
         {/* Das Ergebnis steht oben in der Klappe, damit es ohne Rollen zu sehen ist. */}
         <div data-rule-results>
           {preview && <p className="check-summary">
-            <b ref={verdict} tabIndex={-1} data-rule-verdict>{verdictText(preview).verdict}</b>
+            <b ref={verdict} className="float-title" tabIndex={-1} data-rule-verdict>{verdictText(preview).verdict}</b>
             {verdictText(preview).open && <span>{verdictText(preview).open}</span>}
             <span>{preview.draft ? "Geprüft: ungespeicherter Entwurf" : "Geprüft: gespeicherte Regel"}</span>
             {preview.history && <span data-rule-history title={"Die letzten " + String(preview.history.limit) +
@@ -129,7 +153,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
         : preview?.history ? (preview.draft ? "Entwurf: " : "") + historyText(preview.history)
           : dirty ? "Prüft den ungespeicherten Entwurf." : ""}
     </div>
-    <button type="button" ref={check} className="link-plain" data-rule-check disabled={!checkable || !confirmed || busy}
+    <button type="button" ref={check} className="link-plain float-trigger" aria-expanded={byCheck} data-rule-check disabled={!checkable || !confirmed || busy}
       onClick={() => { void onCheck(); }}>Nur prüfen</button>
     <button type="button" className="btn-primary" data-rule-test-send data-quiet={dirty || undefined}
       disabled={!testReady || busy || Boolean(testing)}

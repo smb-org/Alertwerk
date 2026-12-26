@@ -3,7 +3,7 @@
 .frame-settings{position:relative;z-index:30;flex:none}
 .frame-settings>summary{min-height:28px;padding:4px 9px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-raised);color:var(--color-ink);cursor:pointer;font-size:12px;list-style:none}
 .frame-settings>summary::-webkit-details-marker{display:none}
-.frame-settings-popover{position:absolute;top:calc(100% + 6px);right:0;z-index:40;display:none;width:min(330px,calc(100vw - 24px));max-height:calc(100dvh - 180px);overflow:auto;padding:12px;background:var(--color-deck);border:1px solid var(--color-line);border-radius:8px;box-shadow:0 12px 28px var(--color-shadow-popover)}
+.frame-settings-popover{position:absolute;top:calc(100% + 8px);right:0;z-index:40;display:none;width:min(330px,calc(100vw - 24px));max-height:calc(100dvh - 180px);overflow:auto}
 .frame-settings[open] .frame-settings-popover{display:grid;gap:8px}
 .frame-settings-popover>label{display:grid;gap:4px;color:var(--color-muted);font-size:12px}
 .frame-settings-popover select,.frame-size-fields input{width:100%;min-width:0}
@@ -15,7 +15,7 @@
 .box-settings-editor{position:relative;z-index:20;flex:none}
 .box-settings-editor>summary{min-height:28px;padding:4px 9px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-raised);color:var(--color-ink);cursor:pointer;font-size:12px;list-style:none}
 .box-settings-editor>summary::-webkit-details-marker{display:none}
-.box-settings-editor>[data-box-settings-slot]{box-sizing:border-box;position:absolute;top:calc(100% + 6px);right:0;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 160px);overflow:auto;padding:8px;background:var(--color-deck);border:1px solid var(--color-line);border-radius:8px;box-shadow:0 12px 28px var(--color-shadow-popover)}
+.box-settings-editor>[data-box-settings-slot]{box-sizing:border-box;position:absolute;top:calc(100% + 8px);right:0;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 160px);overflow:auto}
 .box-settings-editor>.editor-box-summary{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;width:min(280px,calc(100vw - 24px))}
 .editor-box-summary>[data-editor-box-summary]{min-width:0;overflow-wrap:anywhere;font:12px "Commit Mono",monospace}
 .editor-box-summary>[data-open-scene-box]{justify-self:start;white-space:nowrap}
@@ -66,7 +66,7 @@
 .media-checklist-pick:focus-within{outline-offset:-2px;border-radius:8px}
 .media-checklist .property-field{margin:0}
 .layer-add-menu details[open] .layer-menu-popover{display:grid}
-.layer-menu-popover{display:none;position:absolute;top:32px;right:0;z-index:8;width:220px;max-height:min(70vh,440px);overflow:auto;padding:8px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:8px;box-shadow:0 12px 28px var(--color-shadow-popover)}
+.layer-menu-popover{display:none;position:absolute;top:calc(100% + 8px);right:0;z-index:8;width:220px;max-height:min(70vh,440px);overflow:auto}
 .layer-menu-popover h4{margin:8px 4px 4px;color:var(--color-muted);font-size:12px}
 .layer-menu-popover button,.layer-menu-popover select{width:100%;min-height:32px;text-align:left}
 .layer-menu-popover select{margin-top:4px}
@@ -143,7 +143,6 @@
 .layer-add-menu details{position:static}
 .layer-add-menu summary{cursor:pointer;list-style:none}
 .layer-add-menu summary::-webkit-details-marker{display:none}
-.layer-add-menu details[open]>summary{background:var(--color-hover)}
 .layer-column .layer-menu-popover{top:172px}
 .layer-title{display:flex;align-items:center;gap:4px;margin-top:10px;padding:8px 8px 0;border-radius:12px 12px 0 0;background:var(--color-deck)}
 .editor-workspace .layer-title h3{flex:1;margin:0;color:var(--color-ink);font-size:14px;font-weight:700;letter-spacing:0;text-transform:none}
@@ -182,7 +181,7 @@
 .toolbar-align{position:relative;flex:none}
 .toolbar-align>summary{list-style:none;cursor:pointer}
 .toolbar-align>summary::-webkit-details-marker{display:none}
-.toolbar-align>div{display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:40;width:200px;padding:4px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:8px;box-shadow:0 12px 28px var(--color-shadow-popover)}
+.toolbar-align>div{display:none;position:absolute;top:calc(100% + 8px);left:0;z-index:40;width:200px}
 .toolbar-align[open]>div{display:grid}
 .canvas-tools .toolbar-align>div button{justify-content:flex-start;border:0;background:transparent}
 .canvas-zoom select{width:112px;height:32px;min-height:32px;border-color:transparent;background-color:transparent;font-size:13px}

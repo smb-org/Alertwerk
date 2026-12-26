@@ -123,13 +123,15 @@ function readSource(file: string, text: string): Declaration[] {
 
 const splitTop = (value: string) => value.match(/(?:[^\s/()]|\((?:[^()]|\([^()]*\))*\))+/gu) ?? [];
 
-function problems(d: Declaration, defined: ReadonlySet<string>): string[] {
+function problems(d: Declaration, defined: ReadonlySet<string>, path: string): string[] {
   const out: string[] = [];
   const value = d.value.toLowerCase().replace(/url\([^)]*\)/gu, "");
   if (`${d.prop} ${d.value}`.includes("--ui-")) out.push("--ui-* ist abgeschafft");
   for (const [name] of d.value.matchAll(/--color-[\w-]*/gu)) if (!defined.has(name)) out.push(`${name} ist im @theme-Block nicht definiert`);
   if (isTheme(d)) return /^--(?:color|font)-/u.test(d.prop) ? out : [...out, "im @theme-Block stehen nur --color-* und --font-*"];
-  if (d.prop.startsWith("--color-")) out.push("--color-* nur im @theme-Block definieren");
+  // Schwebende Fenster stimmen vorhandene Töne um; neue Farben bringt das nicht ins Spiel.
+  const retune = path === "styles/float.css" && /^var\(--color-[a-z-]+\)$/u.test(d.value);
+  if (d.prop.startsWith("--color-") && !retune) out.push("--color-* nur im @theme-Block definieren");
 
   const colors = /^(?:href|hash)$/u.test(d.prop) ? [] : [...value.match(COLOR_RE) ?? [], ...(COLOR_PROP_RE.test(d.prop) && value.match(NAMED_RE)) || []];
   if (colors.length > 0) out.push(`direkte Farbe ${colors.join(", ")}, stattdessen ein --color-*-Token`);
@@ -158,7 +160,7 @@ function evaluate(files: SourceFile[], exceptions = EXCEPTIONS): string[] {
   const open = new Map(exceptions.map(([file, selector, prop, value, count]) => [[file, selector, prop, value].join(" | "), count]));
   for (const { path, declarations } of parsed) {
     for (const d of declarations) {
-      const found = problems(d, defined);
+      const found = problems(d, defined, path);
       if (found.length === 0) continue;
       const key = [path, d.selector, d.prop, d.value].join(" | ");
       if (open.has(key)) open.set(key, open.get(key)! - 1);

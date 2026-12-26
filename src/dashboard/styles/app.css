@@ -3,6 +3,7 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./shell.css";
 @import "./channel.css";
+@import "./float.css";
 /* Beispielklassen aus Tests gehören nicht in die Auslieferung. */
 @source not "../../../tests";
 
@@ -40,9 +41,13 @@
   --color-mask: #000;
   --color-scrim: #10201fd9;
   --color-scrim-soft: #10201f52;
-  --color-shadow-toast: #0008;
-  --color-shadow-popover: #0009;
-  --color-shadow-dialog: #000b;
+  --color-shadow: #0009;
+  --color-float: #31504c;
+  --color-float-line: #7fa79f;
+  --color-float-rule: #4f706b;
+  --color-float-hover: #385853;
+  --color-float-muted: #c2d3ce;
+  --color-float-danger: #ffb8a8;
   --color-track-exit: #4a3d22;
   --color-share-2: #8fa3ff;
   --color-share-3: #d98fd0;
@@ -359,7 +364,7 @@ body {
 .media-card .media-trim-label{margin:6px 0 0;color:var(--color-muted);font-size:12px;overflow-wrap:anywhere}
 
 /* Dialog „Video zuschneiden“. Bei 1519 × 739 passt er ohne eigenen Scroll; nur bei sehr niedrigen Fenstern scrollt er in sich. */
-.trim-dialog{width:min(640px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);margin:auto;padding:16px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--color-line);border-radius:8px;background:var(--color-deck);box-shadow:0 12px 28px var(--color-shadow-dialog);color:var(--color-ink);font-size:13px;line-height:1.45}
+.trim-dialog{width:min(640px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);margin:auto;padding:16px;overflow:auto;overscroll-behavior:contain;border-radius:8px;background:var(--color-deck);color:var(--color-ink);font-size:13px;line-height:1.45}
 .trim-dialog::backdrop{background:var(--color-scrim)}
 .trim-dialog:focus{outline:none}
 .trim-dialog p{margin:0}

@@ -9,12 +9,14 @@
 .event-log-user{flex:0 1 220px;display:grid}
 .event-log-count{margin-left:auto;min-width:13ch;text-align:right;color:var(--color-muted);font-size:13px;font-variant-numeric:tabular-nums}
 .event-log-period{position:relative}
-.event-log-custom-range{position:absolute;top:100%;left:0;z-index:6;min-width:260px}
+.event-log-custom-range{position:absolute;top:calc(100% + 8px);left:0;z-index:6;min-width:260px}
 .event-log-custom-range summary{display:none}
-.event-log-custom-range[open]{padding:12px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:var(--r-panel);box-shadow:0 8px 20px var(--color-shadow-popover)}
 /* Am Handy steht der Zeitraum rechts, das Feld öffnet nach links. */
 @media (max-width:899px){.event-log-custom-range{left:auto;right:0}}
-.event-log-custom-fields{display:grid;gap:8px}
+/* Von und Bis nebeneinander: Höher verdeckt das Fenster die Zeitleiste darunter. */
+.event-log-custom-fields{display:grid;grid-template-columns:repeat(2,max-content);gap:8px 12px}
+.event-log-custom-fields>.float-title{grid-column:1/-1}
+@media (max-width:899px){.event-log-custom-fields{grid-template-columns:minmax(0,1fr)}}
 .event-log-custom-fields label{display:grid;gap:4px;font-size:13px;font-weight:600}
 
 /* Zeitleiste: feste Höhe in jedem Zustand. */

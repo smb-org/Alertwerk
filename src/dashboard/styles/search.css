@@ -1,5 +1,5 @@
 /* Schnellsuche und die Wege vom Ereignis zur Regel. */
-.qs{box-sizing:border-box;padding:0;border:1px solid var(--color-line);border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink);box-shadow:0 18px 40px -12px var(--color-shadow-popover),0 2px 8px var(--color-shadow-toast)}
+.qs{box-sizing:border-box;padding:0;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink)}
 .qs{width:min(640px,calc(100vw - 24px));margin:min(12vh,110px) auto auto;overflow:hidden}
 .qs[open]{display:flex;flex-direction:column;height:min(560px,76dvh)}
 .qs::backdrop{background:var(--color-scrim)}
