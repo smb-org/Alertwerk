@@ -245,6 +245,33 @@ export interface RestorePlan {
   needs_chat_slot: boolean;
 }
 
+/** Body of `POST /changes/restore`: the request that was checked, and the plan the user has seen. */
+export type RestoreApplyRequest = RestoreRequest & { plan_id: string };
+
+/** A rule for chat that came back. `pending`: it goes on by itself once the channel has its slot. */
+export interface RestoreChatRule {
+  record_id: string;
+  name: string;
+  state: "active" | "pending" | "off";
+  /**
+   * Why it is `off`: all slots are taken or the channel is not active, the channel has none yet, or a list is gone that it
+   * needs. None if it was off before.
+   */
+  reason?: "chat_slot_full" | "chat_slot_missing" | "list_missing";
+}
+
+/** Answer of `POST /changes/restore`. */
+export interface RestoreResponse {
+  /** The new entry, which can be restored itself. */
+  seq: number;
+  /** How many elements were changed. What already was as selected is not among them. */
+  restored: number;
+  chat_rules: RestoreChatRule[];
+}
+
+/** 409 of `POST /changes/restore`; nothing was changed. `plan` is the one of now, null if an entry has expired since. */
+export interface RestorePlanChanged { error: "plan_changed"; plan: RestorePlan | null }
+
 /**
  * Whether the channel can have active rules for chat: `committed` it has its slot, `available` it could get one, `full`
  * all are taken, `inactive` the channel itself is not active.

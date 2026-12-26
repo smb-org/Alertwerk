@@ -44,14 +44,15 @@ import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
 import { listChanges, readChange } from "./changes/list";
 import { tableLookup, validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
-import { planRestore } from "./changes/plan";
+import { applyRestore, type ApplyRestoreInput } from "./changes/apply";
+import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
 } from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
-import { runsOnNewerSchema } from "./changes/context";
+import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
@@ -1668,12 +1669,38 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   /** `POST /changes/restore/plan`: only reads. `chat` is what the Worker asked the `DirectoryObject` right before. */
   async planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string }> {
-    const planned = planRestore({ ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
-      validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
-        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response)
-    }, request, chat, Date.now());
+    const planned = planRestore(this.restoreContext(), request, chat, Date.now());
     return planned.ok ? { status: 200, json: JSON.stringify(planned.plan) }
       : { status: planned.status, json: JSON.stringify({ error: planned.error }) };
+  }
+
+  /** `POST /changes/restore`. */
+  async applyRestore(input: ApplyRestoreInput): Promise<{ status: number; json: string }> {
+    const answer = await applyRestore({
+      ...this.restoreContext(),
+      confirm: (actor, session) => confirmActor(this.env, this.readKv("channel_id") ?? "", actor,
+        actor.id === session.uid ? session.epoch : null, ["owner", "manager", "admin"]),
+      sceneSize: () => this.sceneSize(),
+      bumpTopfiOverlayVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
+      notifyTopfiOverlay: () => this.notifyTopfiOverlayConfigChanged(),
+      applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
+      eventSubTypes: () => this.eventSubTypes(),
+      reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),
+      invalidateRuleCache: () => this.invalidateRuleCache(),
+      bumpChatRuleRevision: () => this.bumpChatRuleRevision(),
+      broadcastCounter: (name) => {
+        const counter = this.readCounter(name);
+        if (counter) this.broadcastCounter(counter);
+      }
+    }, input);
+    if (answer.status === 200) await this.nextWake();
+    return { status: answer.status, json: JSON.stringify(answer.body) };
+  }
+
+  private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {
+    return { ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
+      validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
+        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response) };
   }
 
   private configTransferContext(): ConfigTransferContext {

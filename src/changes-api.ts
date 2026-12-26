@@ -1,4 +1,5 @@
 import { channelRequest } from "./channel-request";
+import type { ApplyRestoreInput } from "./channel/changes/apply";
 import { readApiJson } from "./channel/helpers";
 import { serveMedia } from "./media";
 import { RESTORE_REQUEST_BYTES, type ChangeActor, type ChangeActorRole, type ChatSlotState } from "./shared/changes";
@@ -8,6 +9,7 @@ export interface ChangesChannel {
   fetch(request: Request): Promise<Response>;
   trashedMediaKey(mediaId: number): Promise<string | null>;
   planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string }>;
+  applyRestore(input: ApplyRestoreInput): Promise<{ status: number; json: string }>;
 }
 
 /** Who asks, as the Worker checked it at the start of the request. */
@@ -34,9 +36,19 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
     const parsed = await readApiJson(request, RESTORE_REQUEST_BYTES);
     if (!parsed.ok) return failure(parsed.error, parsed.status);
     const chat = await env.DIRECTORY.getByName("directory").chatSlotState(channelId);
-    const planned = await channel.planRestore(parsed.value, chat);
-    return new Response(planned.json, { status: planned.status,
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    return answered(await channel.planRestore(parsed.value, chat));
+  }
+
+  if (path === "/changes/restore" && request.method === "POST") {
+    const parsed = await readApiJson(request, RESTORE_REQUEST_BYTES);
+    if (!parsed.ok) return failure(parsed.error, parsed.status);
+    const { plan_id: planId, ...restore } = parsed.value;
+    if (typeof planId !== "string") return failure("invalid_restore_request", 400);
+    let chat: ChatSlotState;
+    try { chat = await env.DIRECTORY.getByName("directory").chatSlotState(channelId); }
+    catch { return failure("authorization_unavailable", 503); }
+    return answered(await channel.applyRestore({ request: restore, planId, chat, operationId: crypto.randomUUID(),
+      session: { uid: caller.actor.id ?? "", epoch: caller.epoch }, actor: caller.actor }));
   }
 
   const preview = path.match(/^\/changes\/media\/([1-9][0-9]*)$/u);
@@ -59,6 +71,10 @@ async function previewTrashed(request: Request, env: Env, channel: ChangesChanne
   const headers = new Headers(served.headers);
   headers.set("Cache-Control", "no-store");
   return new Response(served.body, { status: served.status, headers });
+}
+
+function answered({ status, json }: { status: number; json: string }): Response {
+  return new Response(json, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
 
 function failure(error: string, status: number): Response {
