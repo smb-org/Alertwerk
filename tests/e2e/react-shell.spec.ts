@@ -1445,7 +1445,9 @@ test("event timeline and list show the same events of the server", async ({ page
   await page.locator("[data-log-period]").selectOption("custom");
   await page.locator("[data-log-from]").fill(from!);
   await page.locator("[data-log-to]").fill(to!);
-  await page.locator("[data-log-to]").press("Tab");
+  // Sonst liegt das Fenster je nach Uhrzeit über dem Balken, der gleich angeklickt wird.
+  await page.locator("[data-log-to]").press("Escape");
+  await expect(page.locator("[data-log-custom-range]")).toBeHidden();
 
   const rows = page.locator("[data-event-log-list] button[data-event-seq]");
   const bars = page.getByRole("group", { name: "Ereignisse je Zeitabschnitt" }).getByRole("button");
