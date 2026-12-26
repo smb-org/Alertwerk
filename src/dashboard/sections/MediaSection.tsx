@@ -1,3 +1,4 @@
+import { useJump, type Jump } from "../shell/jump";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { validateUpload } from "../../editor";
@@ -65,8 +66,8 @@ interface MediaFeedback {
 
 const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
 
-export function MediaSection({ channelId, active = false, canPurge = false }:
-  { channelId: string; active?: boolean; canPurge?: boolean }) {
+export function MediaSection({ channelId, active = false, canPurge = false, jump }:
+  { channelId: string; active?: boolean; canPurge?: boolean; jump?: Jump }) {
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -236,6 +237,12 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
     setSelected(id);
     revealStacked(() => detailRef.current);
   }
+
+  useJump(jump, active, (target) => {
+    if (target.kind !== "media" || (!mediaQuery.data && !mediaQuery.isError)) return false;
+    select(target.mediaId);
+    return true;
+  });
 
   const tile = (item: MediaItem) => <button type="button" className="mt-pick" aria-pressed={selected === item.id}
     onClick={() => select(item.id)}>

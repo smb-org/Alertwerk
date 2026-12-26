@@ -2,15 +2,20 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { EVENT_TYPES } from "../../shared/types";
 import { eventClockTime, eventStatusLabel, eventTypeLabel, summaryExtra } from "../event-log/codes";
 import { eventLine, Glyph } from "../event-log/icons";
+import { ruleLineOf, ruleOfEvent } from "../search/rule-of";
+import { useRules } from "../sections/rule-usage";
+import type { JumpTarget } from "../shell/jump";
 import { useRecentEvents } from "./events";
+import "../styles/search.css";
 
-export function EventStream({ channelId, active, onOpenEvent }: {
-  channelId: string; active: boolean; onOpenEvent: (seq: number) => void;
+export function EventStream({ channelId, active, onOpenEvent, admin, onJump }: {
+  channelId: string; active: boolean; onOpenEvent: (seq: number) => void; admin: boolean; onJump: (target: JumpTarget) => void;
 }) {
   const [type, setType] = useState("");
   const [hideTests, setHideTests] = useState(false);
   const query = useRecentEvents(channelId, active, { ...(type ? { type } : {}), ...(hideTests ? { test: "real" as const } : {}) });
   const events = query.data?.events ?? [];
+  const rules = useRules(channelId, active);
   const list = useRef<HTMLDivElement>(null);
   /** Oberste sichtbare Zeile samt Abstand zur Listenkante; `null`: Die Liste steht oben und zeigt Neues. */
   const anchor = useRef<{ seq: string; top: number } | null>(null);
@@ -51,7 +56,9 @@ export function EventStream({ channelId, active, onOpenEvent }: {
           const extra = summaryExtra(item.type, item.summary);
           const result = item.status === "done" && item.rule_name ? String(item.rule_name) : eventStatusLabel(item.status);
           const marks = `${item.is_test ? " · Test" : ""}${item.replay_of ? " · Wiederholung" : ""}`;
-          return <li key={item.seq}>
+          const rule = item.status === "done" && item.rule_name
+            ? ruleOfEvent(rules, ruleLineOf(item.type, admin), item.rule_id) : undefined;
+          return <li key={item.seq} className="lv-item">
             <button type="button" className="lv-row" data-stream-seq={item.seq} onClick={() => onOpenEvent(item.seq)}>
               <span data-ev={line}><Glyph name={line} /></span>
               <span className="lv-row-who">
@@ -59,10 +66,13 @@ export function EventStream({ channelId, active, onOpenEvent }: {
                 <span>{extra ? `${label} · ${extra}` : label}</span>
               </span>
               <span className="lv-row-end">
-                <span>{eventClockTime(item.received_at)}</span>
-                <span title={result + marks}>{result}{marks}</span>
+                <span>{eventClockTime(item.received_at)}{marks}</span>
+                {/* Unter dem Link hält derselbe Text unsichtbar seinen Platz. */}
+                <span title={result} data-linked={rule ? "" : undefined}>{result}</span>
               </span>
             </button>
+            {rule && <button type="button" className="lv-link lv-rule" aria-label={`Zur Regel ${result}`} title={result}
+              onClick={() => onJump({ kind: "rule", ruleId: rule.id })}><span>{result}</span></button>}
           </li>;
         })}
       </ul> : query.isPending ? <div className="lv-skeleton" aria-hidden="true">

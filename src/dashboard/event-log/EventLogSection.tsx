@@ -9,7 +9,10 @@ import { eventClockTime, eventStatusLabel, eventTypeLabel, loadError, phaseTexts
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { eventLine, Glyph, type GlyphName } from "./icons";
+import { RuleLinks } from "../search/RuleLinks";
+import type { JumpTarget } from "../shell/jump";
 import "../styles/events.css";
+import "../styles/search.css";
 
 type JsonRecord = Record<string, unknown>;
 type EventRow = JsonRecord & { seq: number };
@@ -26,8 +29,8 @@ const statusOptions = [
 /** Ein Klick, der das Event-Log mit einem Ereignis öffnet. Jede Kennung gilt einmal. */
 export interface EventRequest { id: number; seq: number }
 
-export function EventLogSection({ channelId, active = false, request: eventRequest }: {
-  channelId: string; active?: boolean; request?: EventRequest;
+export function EventLogSection({ channelId, active = false, request: eventRequest, admin = false, onJump }: {
+  channelId: string; active?: boolean; request?: EventRequest; admin?: boolean; onJump?: (target: JumpTarget) => void;
 }) {
   const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement>(null);
@@ -318,7 +321,9 @@ export function EventLogSection({ channelId, active = false, request: eventReque
               : detailQuery.error ? <div className="event-log-state">
                 <p>Ereignisdetails konnten nicht geladen werden. {loadError(detailQuery.error)}</p>
                 <button type="button" className="btn-small" onClick={() => { void detailQuery.refetch(); }}>Neu laden</button>
-              </div> : <EventDetail key={selectedSeq} data={detail} />}
+              </div> : <EventDetail key={selectedSeq} data={detail}
+                links={onJump && <RuleLinks channelId={channelId} type={asRecord(detail.event).type}
+                  ruleId={asRecord(detail.event).rule_id} admin={admin} className="btn-small" onJump={onJump} />} />}
         </div>
       </aside>
     </div>
@@ -353,7 +358,7 @@ function EventRowView({ entry, selected, buttonRef, onSelect }: {
   </tr>;
 }
 
-function EventDetail({ data }: { data: JsonRecord }) {
+function EventDetail({ data, links }: { data: JsonRecord; links?: ReactNode }) {
   const event = asRecord(data.event);
   const trace = asRecord(data.trace);
   const playback = asRecord(data.playback);
@@ -382,6 +387,7 @@ function EventDetail({ data }: { data: JsonRecord }) {
       <span>{eventTime(event.received_at)}, {event.is_test ? "Test" : "Echt"}</span>
     </p>
     <p className="replay-note">Nur Overlay: Chat, Webhook, OBS und Zähler laufen nicht erneut.</p>
+    {links && <div className="event-log-rule-links">{links}</div>}
     <DetailSection title="So wurde entschieden">
       <Pairs pairs={[["Weil", decisionText(trace, rules)], ...(trace.reason === "alert_test" ? [] : [["Ausgewählte Regel", ruleName] as [string, unknown]]),
         ["Variante", variantNumber(event.choice_index)]]} />

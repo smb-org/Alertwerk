@@ -1,3 +1,4 @@
+import type { JumpTarget } from "../shell/jump";
 import { useLiveSince } from "../shell/LiveBlock";
 import { followView } from "../shell/Rail";
 import { hashOf, type ViewId } from "../shell/views";
@@ -7,8 +8,9 @@ import { Stage } from "./Stage";
 import { TestDesk } from "./TestDesk";
 import "../styles/live.css";
 
-export function LiveDesk({ channelId, active, onOpenEvent, onOpenView }: {
+export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, admin = false, onJump = () => undefined }: {
   channelId: string; active: boolean; onOpenEvent: (seq: number) => void; onOpenView: (view: ViewId) => void;
+  admin?: boolean; onJump?: (target: JumpTarget) => void;
 }) {
   // Liest nur mit: abgefragt wird der Status vom Kopf.
   const { since, failed, status } = useLiveSince(channelId, false);
@@ -28,7 +30,7 @@ export function LiveDesk({ channelId, active, onOpenEvent, onOpenView }: {
       </div>
       <div className="lv-side">
         <LiveCounters channelId={channelId} active={active} onOpenCounters={() => onOpenView("counters")} />
-        <EventStream channelId={channelId} active={active} onOpenEvent={onOpenEvent} />
+        <EventStream channelId={channelId} active={active} onOpenEvent={onOpenEvent} admin={admin} onJump={onJump} />
       </div>
     </div>
   </div>;
