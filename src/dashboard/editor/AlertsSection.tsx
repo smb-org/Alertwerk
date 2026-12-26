@@ -617,8 +617,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       pending: alertSaveWrite.isPending || deleteWrite.isPending || (snapshot.editorOpen && manualSavePending),
       valid: !alertSaveWrite.isPending && !manualSavePending,
       save,
-      discard,
-      version: () => JSON.stringify([store.getSnapshot().doc, store.getSnapshot().name])
+      discard
     });
     const unregisterScene = registerDraft("scene", {
       dirty: snapshot.boxDirty,
@@ -629,7 +628,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     return () => { unregisterAlerts(); unregisterScene(); };
   }, [alertDraftDirty, alertSaveWrite.isPending, backgroundPending, configWrite.isPending, deleteWrite.isPending, discard,
-    discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty, store,
+    discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
     snapshot.editorOpen, topfiPlacementBusy]);
 
   function setPending(id: number, value: boolean): void {

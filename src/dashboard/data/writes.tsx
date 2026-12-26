@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, displayError } from "./api";
 import { keys, resourceKey } from "./keys";
-import { discardDraft, draftVersion } from "../shell/drafts";
+import { discardDraft } from "../shell/drafts";
 import { confirmLive } from "../shell/live-ask";
 import type { LiveKind } from "../shell/live-ask";
 import { toast } from "../shell/toast";
@@ -86,7 +86,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
         toast.sticky(<span>
           Konflikt: {resourceLabel(resource)} wurde zwischenzeitlich geändert. {" "}
           <button type="button" className="toast-action" onClick={() => {
-            void reloadAndDiscardDraft(queryClient, key, section).catch(() => {
+            void whileLocked(section, () => reloadAndDiscardDraft(queryClient, key, section)).catch(() => {
               toast("Die aktuellen Daten konnten nicht geladen werden. Bitte erneut versuchen.", "error");
             });
           }}>Neu laden</button>
@@ -139,12 +139,30 @@ async function invalidateResource<TVariables>(
   await queryClient.invalidateQueries({ queryKey: resourceKey(channelId, resource) });
 }
 
+/**
+ * Während des Konfliktabrufs ist der betroffene Bereich gesperrt: Eine Eingabe in dieser Zeit ginge verloren oder hielte
+ * den Entwurf auf der alten Revision, und das nächste Speichern liefe wieder in den Konflikt. Alerts und Szene haben
+ * keine eigene Tafel, dort gilt die Sperre für alle Bereiche.
+ */
+async function whileLocked(section: string | null | undefined, reload: () => Promise<void>): Promise<void> {
+  const area = section ? document.querySelector(`[data-panel="${section}"]`) ?? document.querySelector(".sections") : null;
+  // Ein zweiter Klick während des Abrufs gäbe die Sperre zu früh frei.
+  if (area?.hasAttribute("inert")) return;
+  const focused = document.activeElement;
+  area?.setAttribute("inert", "");
+  try { await reload(); }
+  finally {
+    area?.removeAttribute("inert");
+    // `inert` nimmt den Fokus weg.
+    if (focused instanceof HTMLElement && area?.contains(focused)) focused.focus({ preventScroll: true });
+  }
+}
+
 async function reloadAndDiscardDraft(
   queryClient: ReturnType<typeof useQueryClient>,
   queryKey: readonly unknown[],
   section: string | null | undefined
 ): Promise<void> {
-  const before = section ? draftVersion(section) : undefined;
   const queries = queryClient.getQueryCache().findAll({ queryKey })
     .filter((query) => !query.isDisabled() && !query.isStatic());
   if (queries.length === 0) throw new Error("No current query to reload");
@@ -153,8 +171,7 @@ async function reloadAndDiscardDraft(
   if (queries.some((query) => query.state.status !== "success" || query.state.fetchStatus === "paused")) {
     throw new Error("The current query did not finish loading");
   }
-  // Was erst während des Abrufs eingegeben wurde, bleibt.
-  if (section && draftVersion(section) === before) discardDraft(section);
+  if (section) discardDraft(section);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

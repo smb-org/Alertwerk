@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ResolvedScene } from "../../shared/types";
 import { request } from "../data/api";
@@ -74,11 +74,15 @@ export function Stage({ channelId, active, onOpenConnection }: {
   // Die Liste endet bei 50: Dann zählt der Server, und ob etwas spielt, ist ohne Fund darin offen.
   const cut = list.length >= RECENT_LIMIT;
   // Der Status wird seltener geholt als die Liste. Ist er älter als ihre letzte Änderung, gilt nur das sicher Gesehene.
-  const listed = [playing?.seq, ...queued.map((item) => item.seq)].join();
+  const listed = events.data ? [playing?.seq, ...queued.map((item) => item.seq)].join() : null;
   const [change, setChange] = useState({ listed, at: events.dataUpdatedAt });
   if (change.listed !== listed) setChange({ listed, at: events.dataUpdatedAt });
-  const waiting = cut && status.dataUpdatedAt >= change.at ? Math.max(status.data?.queue_size ?? 0, queued.length) : queued.length;
-  const known = events.data && (isPlaying || !cut || waiting === 0);
+  const stale = cut && status.dataUpdatedAt < change.at;
+  const { refetch } = status;
+  // Ein Nachladen je Änderung; scheitert es, bleibt der Stand unbekannt.
+  useEffect(() => { if (active && stale) void refetch(); }, [active, stale, change.at, refetch]);
+  const waiting = cut && !stale ? Math.max(status.data?.queue_size ?? 0, queued.length) : queued.length;
+  const known = events.data && (isPlaying || !cut || (!stale && waiting === 0));
   return <section className="lv-stage" aria-label="Bühne">
     <div className="lv-screen">
       {/* Immer 16:9 wie die Szene, sonst läge der Alert falsch. */}
