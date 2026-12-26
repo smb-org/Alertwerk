@@ -26,10 +26,18 @@ export type CounterValue = { set: number } | { add: number };
 
 /**
  * `insert` also takes the name out of `counter_name_tombstones`. The entry has to name what it takes back: in `summary`
- * `source_seqs`, all of them as the plan gives them, and `value`, the value right after. Without that nobody can tell that a
- * reset was taken back already, and it would be added twice.
+ * `source_seqs` and `value`, the value right after. Without that nobody can tell that a reset was taken back already, and it
+ * would be added twice. `source_seqs` are only the entries that this step takes back, unlike those of the plan: a selected
+ * reset that an earlier restore took back is not among them, or it would still count as taken back without that restore.
  */
-export interface CounterStep extends Step { kind: "counter"; op: "insert" | "update"; label: string; goal: number | null; value: CounterValue }
+export interface CounterStep extends Step {
+  kind: "counter";
+  op: "insert" | "update";
+  label: string;
+  goal: number | null;
+  value: CounterValue;
+  source_seqs: number[];
+}
 
 /** Members: `upsert` are written with all their values, `remove` are taken off by user id. An `insert` has no `remove`. */
 interface MemberChanges { upsert: StoredListMember[]; remove: string[] }
@@ -78,6 +86,8 @@ export interface SettingsStep extends Step { kind: "settings"; values: Record<st
 const ORDER: ReadonlyArray<RestoreStep["kind"]> =
   ["media", "list", "list_members", "counter", "alert", "rule", "rule_order", "settings"];
 
+/** Topfi is the last of the settings, because its place is stored for the size of the scene. */
 export function inOrder(steps: readonly RestoreStep[]): RestoreStep[] {
-  return [...steps].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+  const isTopfi = (step: RestoreStep): number => Number(step.kind === "settings" && step.key === "topfi");
+  return [...steps].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || isTopfi(a) - isTopfi(b));
 }

@@ -144,7 +144,8 @@ function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: num
   let isOverlayChanged = false;
   for (const step of steps) {
     let before = states.get(step) ?? null;
-    let details: Record<string, unknown> = {};
+    const sources = sourcesOf(step, plan);
+    let details: Record<string, unknown> = sources.length > 1 ? { source_seqs: sources } : {};
     switch (step.kind) {
       case "media": before = writeMedia(ctx, step, now); break;
       case "list": writeList(ctx, step); break;
@@ -152,7 +153,7 @@ function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: num
       case "counter":
         writeCounter(ctx, step, now);
         // Nobody could tell otherwise that a reset was taken back already.
-        details = { source_seqs: plan.elements.find((element) => element.kind === "counter" && element.key === step.key)!.source_seqs,
+        details = { source_seqs: step.source_seqs,
           value: ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one().value };
         break;
       case "alert": writeAlert(ctx, step, now); break;
@@ -160,7 +161,7 @@ function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: num
         const activation = activationOf(step, plan);
         writeRule(ctx, step, activation?.state === "off" ? 0 : step.columns.enabled, now);
         revised.add(step.key);
-        if (activation) details = { chat_rule: activation };
+        if (activation) details = { ...details, chat_rule: activation };
         break;
       }
       case "rule_order": writeOrder(ctx, step, revised, now); break;
@@ -175,6 +176,14 @@ function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: num
   }
   if (isConfigChanged) ctx.writeKv("settings_revision", String(Number(ctx.readKv("settings_revision") ?? 1) + 1));
   if (isOverlayChanged) ctx.bumpTopfiOverlayVersion();
+}
+
+/** All entries this step takes something back from. A whole list and changes of its members are one step. */
+function sourcesOf(step: RestoreStep, plan: RestorePlan): number[] {
+  if (step.kind === "counter") return step.source_seqs;
+  const kinds: readonly string[] = step.kind === "list" ? ["list", "list_members"] : [step.kind];
+  return [...new Set(plan.elements.filter((element) => element.key === step.key && kinds.includes(element.kind) &&
+    element.status !== "impossible").flatMap((element) => element.source_seqs))].sort((a, b) => a - b);
 }
 
 function readState(ctx: ChangeContext, step: RestoreStep): ElementState | null {

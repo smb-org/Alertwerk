@@ -64,7 +64,7 @@ export class IdSpace {
 interface PlannedRecord { key: string; element: RestoreElement; op: "insert" | "update" | null; id: number; name: string; source: number }
 interface PlannedAlert extends PlannedRecord { doc: string }
 interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; upsert: StoredListMember[]; remove: string[] }
-interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue }
+interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue; taken: number[] }
 
 /** A state to go back to, compared with today. */
 interface Goal { row: StateRow; source: number; current: ElementState | null; same: boolean; overwrites?: RestoreLastChange }
@@ -252,7 +252,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
           : { kind: "list_members", user_ids: list.userIds, ...common };
       }),
       ...counters.filter(isWritten).map((counter): RestoreStep => ({ kind: "counter", op: counter.op!, key: counter.key,
-        source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value })),
+        source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value, source_seqs: counter.taken })),
       ...alerts.filter(isWritten).map((alert): RestoreStep => ({ kind: "alert", op: alert.op!, key: alert.key,
         source_seq: alert.source, id: alert.id, name: alert.name, doc: alert.doc }))];
   }
@@ -472,7 +472,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       : later.filter((change) => addsUp(change) || change.action === "set_value").at(-1);
     const overwrites = goal.overwrites ?? (other && { actor: other.actor, at: other.at });
     return { key, element: this.report(changes, [], { name: label, required, overwrites }), name: label,
-      op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value };
+      op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value,
+      taken: [...new Set(changes.filter((change) => change.stateVersion !== null && !done.has(change)).map((change) => change.seq))] };
   }
 
   /**
@@ -576,11 +577,13 @@ function addsUp(change: HistoryElement): boolean {
     (change.action !== "set_value" && typeof change.summary.value === "number"));
 }
 
-/** Whether one of the `later` changes took this one back and was not taken back itself. */
+/**
+ * Whether one of the `later` changes took this one back and was not taken back itself. `source_seq` only says whose state
+ * came back, so it counts only without `source_seqs`.
+ */
 function isTakenBack(seq: number, later: readonly HistoryElement[]): boolean {
-  return later.some((change) => change.seq > seq && change.action === "restore" && (change.sourceSeq === seq ||
-    (Array.isArray(change.summary.source_seqs) && (change.summary.source_seqs as unknown[]).includes(seq))) &&
-    !isTakenBack(change.seq, later));
+  return later.some((change) => change.seq > seq && change.action === "restore" && (Array.isArray(change.summary.source_seqs)
+    ? (change.summary.source_seqs as unknown[]).includes(seq) : change.sourceSeq === seq) && !isTakenBack(change.seq, later));
 }
 
 interface Named extends Record<string, SqlStorageValue> { key: string; name: string }

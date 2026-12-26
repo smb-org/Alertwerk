@@ -1,9 +1,12 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { signLink } from "../../src/crypto";
+import { nextChangeDueAt } from "../../src/channel/changes/cleanup";
+import type { ChangeContext } from "../../src/channel/changes/context";
 import { DirectoryObject } from "../../src/directory";
+import { fixtureFor } from "../../src/fixtures";
 import { handleRequest } from "../../src/index";
-import { CHANGE_STATE_LIMIT_BYTES } from "../../src/shared/changes";
+import { CHANGE_STATE_LIMIT_BYTES, MEDIA_TRASH_RETENTION_MS } from "../../src/shared/changes";
 import { GOOGLE_TTS_VOICES } from "../../src/shared/voice";
 import { addChannel, addManager, call, chat, check, directory, identity, IGNORE, insertElement, insertEntry, lastSeq,
   manageChannels, merge, newAlert, newRule, person, planned, play, remove, ruleBody, save, send, snapshot, sockets, sql,
@@ -473,6 +476,42 @@ describe("Einzelne Arten", () => {
     expect((await call(channel, "GET", "/config")).revision).toBe((revision as number) + 2);
   });
 
+  it("Topfi bekommt die Größe der Szene, die mit zurückkommt, auch wenn diese zuerst geändert wurde", async () => {
+    const channel = await addChannel();
+    await call(channel, "PUT", "/topfi", { embed: { x: 100 } });
+    const { revision } = await call(channel, "GET", "/config");
+    await call(channel, "PUT", "/config", { alert_box: { preset: "custom", w: 800, h: 600 }, expected_revision: revision });
+    const seqs = [await lastSeq(channel)];
+    await call(channel, "PUT", "/topfi", { embed: { x: 900 } });
+    seqs.push(await lastSeq(channel));
+    expect((await restore(channel, seqs)).restored).toBe(2);
+    expect(JSON.parse((await kv(channel, "topfi"))!)).toMatchObject({ embed: { x: 100 }, scene_place: { scene: { w: 1920, h: 1080 } } });
+  });
+
+  it("mehrere Quellen eines Elements stehen am Eintrag, eine einzelne nur als source_seq", async () => {
+    const channel = await addChannel();
+    const [twice, once] = [await newAlert(channel, "A"), await newAlert(channel, "B")];
+    const seqs: number[] = [];
+    for (const name of ["A2", "A3"]) {
+      await call(channel, "PUT", `/alerts/${String(twice.id)}`, { name, doc: twice.doc, ...identity(await row(channel, "alert", twice)) });
+      seqs.push(await lastSeq(channel));
+    }
+    await call(channel, "PUT", `/alerts/${String(once.id)}`, { name: "B2", doc: once.doc, ...identity(once) });
+    const single = await lastSeq(channel);
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    const member = await lastSeq(channel);
+    const deletion = await remove(channel, "/lists", await row(channel, "user_list", list));
+    const { seq } = await restore(channel, [...seqs, single, member, deletion]);
+    const written = new Map((await elements(channel, seq as number)).map((item) => [item.element_key as string, item]));
+    const sources = (record: Json): unknown =>
+      (JSON.parse(written.get(record.record_id as string)!.summary as string) as Json).source_seqs;
+    expect(written.get(twice.record_id as string)!.source_seq).toBe(seqs[0]);
+    expect(sources(twice)).toEqual(seqs);
+    expect(sources(once)).toBeUndefined();
+    expect(sources(list)).toEqual([member, deletion]);
+  });
+
   it("Topfi ohne Zugangsdaten bleibt ausgeschaltet", async () => {
     const channel = await addChannel();
     await call(channel, "PUT", "/topfi/secrets", TOPFI);
@@ -546,6 +585,24 @@ describe("Einzelne Arten", () => {
     expect(await counterValue(channel)).toBe(6);
     await restore(channel, seqs);
     expect(await counterValue(channel)).toBe(46);
+  });
+
+  it("eine schon zurückgenommene Rücksetzung zählt nicht als noch einmal zurückgenommen", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 40);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const first = (await restore(channel, [reset])).seq as number;
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const renamed = await lastSeq(channel);
+    const { seq } = await restore(channel, [reset, renamed]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 40 });
+    expect(JSON.parse((await elements(channel, seq as number))[0]!.summary as string)).toMatchObject({ source_seqs: [renamed], value: 40 });
+    await restore(channel, [first]);
+    expect(await counterValue(channel)).toBe(0);
+    await restore(channel, [reset]);
+    expect(await counterValue(channel)).toBe(40);
   });
 
   it("ein gesetzter Wert wird ersetzt, nicht addiert", async () => {
@@ -640,8 +697,78 @@ describe("Chat-Regeln", () => {
   });
 });
 
-it("ein laufender Alert spielt weiter, das Overlay bleibt verbunden", async () => {
-  const channel = await addChannel();
+describe("Nacharbeiten", () => {
+  it("Chat-Regel, Zähler und Medium zusammen: jede Folge genau einmal, die Regel löst sofort aus", async () => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 42);
+    const rule = await newRule(channel, [{ weight_pct: 100, actions: [chat("Hallo")] }], { event_type: "channel.chat.message", cooldown_s: 5 });
+    const seqs = [await remove(channel, "/rules", rule)];
+    for (const path of ["/counters/tore", `/media/${String(clip)}`]) {
+      await call(channel, "DELETE", path);
+      seqs.push(await lastSeq(channel));
+    }
+    const say = async (id: string): Promise<Json | null> => {
+      await channel.rpc.ingest!("channel.chat.message", "1", id, Date.now(),
+        fixtureFor("channel.chat.message", { broadcasterId: channel.id, actorId: "71" }));
+      return await channel.rpc.eventByMessageIdForTest!(id) as Json | null;
+    };
+    /** Reads through the cache of the object, as the scheduler does. */
+    const dueAt = (): Promise<number | null> => runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown) =>
+      nextChangeDueAt((instance as { changeContext(): ChangeContext }).changeContext(), Date.now()));
+    const { trashed_at: trashedAt } = await one(channel, "SELECT trashed_at FROM media WHERE id = ?", clip);
+    expect(await say("vorher")).toBeNull();
+    expect(await dueAt()).toBe((trashedAt as number) + MEDIA_TRASH_RETENTION_MS);
+    const revision = Number(await kv(channel, "chat_rule_revision"));
+    const spies = await runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown) => {
+      const object = instance as { broadcastCounter(counter: unknown): void; queueEventSubReconcile(): Promise<void> };
+      return { counter: vi.spyOn(object, "broadcastCounter"), eventSub: vi.spyOn(object, "queueEventSubReconcile") };
+    });
+
+    expect(await restore(channel, seqs)).toMatchObject({ restored: 3, chat_rules: [{ record_id: rule.record_id, state: "active" }] });
+    expect(spies.counter.mock.calls).toEqual([[expect.objectContaining({ name: "tore", value: 42 })]]);
+    expect(spies.eventSub).toHaveBeenCalledTimes(1);
+    expect(Number(await kv(channel, "chat_rule_revision"))).toBe(revision + 1);
+    expect(await say("nachher")).toMatchObject({ rule_id: (await row(channel, "rule", rule)).id });
+    expect(await dueAt()).toBe((await one(channel, "SELECT MIN(expires_at) AS at FROM change_entry")).at);
+  });
+
+  it("ein wartender Alert spielt den zurückgeholten Stand", async () => {
+    const channel = await addChannel();
+    const { messages } = await openOverlay(channel);
+    const alert = await newAlert(channel, "Wartet");
+    const rule = await newRule(channel, [play(alert)]);
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Wartet", doc: { ...alert.doc as Json, volume: 0.3 }, ...identity(alert) });
+    const seq = await lastSeq(channel);
+    expect((await send(channel, "POST", "/test", { type: "channel.cheer", force_rule_id: rule.id })).status).toBe(202);
+    await restore(channel, [seq]);
+    expect(messages.filter((message) => message.t === "alert")).toEqual([]);
+    await channel.rpc.processQueuedAlertForTest!();
+    await vi.waitFor(() => expect(messages.filter((message) => message.t === "alert")).toHaveLength(1));
+    const sent = JSON.stringify(messages.find((message) => message.t === "alert"));
+    expect(sent).toContain('"volume":0.8');
+    expect(sent).not.toContain('"volume":0.3');
+  });
+
+  it("eingeladener, noch nicht autorisierter Kanal: alles kommt zurück, eine Chat-Regel bleibt aus", async () => {
+    const channel = await addChannel("invited");
+    const alert = await newAlert(channel, "Tanz");
+    const rule = await newRule(channel, [{ weight_pct: 100, actions: [chat("Hallo")] }],
+      { event_type: "channel.chat.message", cooldown_s: 5, enabled: false });
+    // On from a time when the channel was active.
+    await sql(channel, "UPDATE rule SET enabled = 1 WHERE record_id = ?", rule.record_id as string);
+    const seqs = [await remove(channel, "/rules", rule), await remove(channel, "/alerts", alert)];
+    expect(await restore(channel, seqs)).toMatchObject({ restored: 2,
+      chat_rules: [{ record_id: rule.record_id, state: "off", reason: "chat_slot_full" }] });
+    expect((await row(channel, "alert", alert)).name).toBe("Tanz");
+    expect((await row(channel, "rule", rule)).enabled).toBe(0);
+    expect((await directory().allChannels()).find((item) => item.channelId === channel.id)!.status).toBe("invited");
+    expect(await channel.rpc.eventSubRetryForTest!()).toBeNull();
+  });
+});
+
+async function openOverlay(channel: Channel): Promise<{ socket: WebSocket; messages: Json[]; isClosed: () => boolean }> {
   const { overlay: generation } = await channel.rpc.getLinkGenerations!() as { overlay: number };
   const token = await signLink(testEnv.LINK_KEY!, channel.id, "o", generation);
   const response = await env.CHANNEL.getByName(channel.id).fetch(new Request("https://alertwerk.test/ws?r=overlay",
@@ -655,7 +782,12 @@ it("ein laufender Alert spielt weiter, das Overlay bleibt verbunden", async () =
   socket.addEventListener("close", () => { isClosed = true; });
   socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
   await vi.waitFor(async () => expect(await channel.rpc.ownerHelloAtForTest!("overlay")).toBeGreaterThan(0));
+  return { socket, messages, isClosed: () => isClosed };
+}
 
+it("ein laufender Alert spielt weiter, das Overlay bleibt verbunden", async () => {
+  const channel = await addChannel();
+  const { socket, messages, isClosed } = await openOverlay(channel);
   const alert = await newAlert(channel, "Läuft");
   const rule = await newRule(channel, [play(alert)]);
   await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Läuft neu", doc: alert.doc, ...identity(alert) });
@@ -675,7 +807,7 @@ it("ein laufender Alert spielt weiter, das Overlay bleibt verbunden", async () =
   expect((await row(channel, "alert", alert)).name).toBe("Läuft");
   expect(await holder()).toEqual(before);
   expect(messages.slice(sent)).toEqual([]);
-  expect([isClosed, socket.readyState]).toEqual([false, WebSocket.OPEN]);
+  expect([isClosed(), socket.readyState]).toEqual([false, WebSocket.OPEN]);
   socket.send(JSON.stringify({ t: "done", id: playing.id, delivery_id: playing.delivery_id, reason: "ok" }));
   await vi.waitFor(async () => expect(await holder()).toEqual([]));
 });
