@@ -451,7 +451,7 @@ Keine.
 | E-01 | Ereignistyp (type filter) | Live → Ereignisse → Filter „Alle Ereignistypen“ | vorhanden |  |
 | E-02 | Status (status filter) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
 | E-03 | Quelle (origin filter, param test) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
-| E-04 | Zeitraum (period) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
+| E-04 | Zeitraum (period) | Live → Ereignisse: Filterzeile und Zeitleiste; Klick auf einen Abschnitt engt die Liste ein, „Ganzer Zeitraum“ hebt es auf | vorhanden |  |
 | E-05 | Von / Bis (custom range) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
 | E-06 | Nutzer (user filter) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
 | E-07 | Zurücksetzen | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
@@ -469,8 +469,8 @@ Keine.
 | E-19 | Payload anzeigen | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-20 | Routing: Grund | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-21 | Routing: Variante | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
-| E-22 | Routing per rule step | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
-| E-23 | Routing per condition | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
+| E-22 | Routing per rule step | Detail → „So wurde entschieden“: Schritte je Regel; „Zur Regel“ folgt der Kennung der Regel („Seitdem geändert“, „Regel gelöscht“, „Regel nicht eindeutig“) | vorhanden |  |
+| E-23 | Routing per condition | Detail → „So wurde entschieden“: je Bedingung Soll, Ergebnis und Ist in den Worten des Katalogs | vorhanden |  |
 | E-24 | Abspielen: Status | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-25 | Abspielen: Medium | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-26 | Abspielen: Abgespielt um, Abspiel-ID | Detail → Abspielen | vorhanden |  |

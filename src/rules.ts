@@ -1,4 +1,4 @@
-import { fieldForCondition, SUB_UPGRADE_CONTEXT_FIELDS } from "./shared/catalog";
+import { fieldForCondition, isPersonalField, SUB_UPGRADE_CONTEXT_FIELDS } from "./shared/catalog";
 import type {
   ConditionOperator, CtxSnapshot, Rule, RuleAction, RuleCondition, RuleConditions, RuleEventType
 } from "./shared/types";
@@ -16,12 +16,18 @@ export interface DecisionTrace {
     id: number;
     name: string;
     position: number;
-    conditions: Array<{ field: string; op: string; result: TraceConditionResult; actual: unknown }>;
+    /** Kennung und Stand der Regel zum Zeitpunkt der Entscheidung; ältere Spuren haben beides nicht. */
+    record_id?: string;
+    revision?: number;
+    /** `value` ist das Soll der Bedingung. Es fehlt bei Personenbezug, nach dem Kürzen und in alten Spuren. */
+    conditions: Array<{ field: string; op: string; result: TraceConditionResult; actual: unknown; value?: unknown }>;
     outcome: "miss" | "matched" | "cooldown" | "pending" | "not_checked";
     cooldown?: { state: "clear" | "active" | "skipped"; until: number | null };
     choice?: { index: number; weight_pct: number; draw: number };
   }>;
   reason?: string;
+  /** Regel einer Wiederholung, die selbst nichts auswertet. */
+  rule_ref?: { record_id: string; revision: number };
   truncated?: boolean;
   omitted?: number;
 }
@@ -94,7 +100,12 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
   const actor = event.actor;
   const blocked = actor !== null && (env.inBlocklist(actor.id) || env.nameHitsTerms(actor));
   const trace: DecisionTrace = { v: 1, checked_at: env.now, blocked, rules: [] };
-  const finishTrace = (): DecisionTrace => opts.boundTrace === false ? trace : boundDecisionTrace(trace);
+  // Gleiche Reihenfolge wie `trace.rules`.
+  const traced: Rule[] = [];
+  const finishTrace = (): DecisionTrace => {
+    addConditionValues(trace, traced);
+    return opts.boundTrace === false ? trace : boundDecisionTrace(trace);
+  };
   if (event.type === "channel.chat.message" && blocked) {
     trace.reason = "blocked";
     return { kind: "silent", trace: finishTrace() };
@@ -109,8 +120,9 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
     if (opts.forceRuleId != null && rule.id !== opts.forceRuleId) continue;
     const conditions = rule.conditions.all;
     const ruleTrace: DecisionTrace["rules"][number] = { id: rule.id, name: rule.name, position: rule.position,
-      conditions: [], outcome: "miss" };
+      ...(rule.record_id ? { record_id: rule.record_id, revision: rule.revision } : {}), conditions: [], outcome: "miss" };
     trace.rules.push(ruleTrace);
+    traced.push(rule);
     const evaluateConditions = opts.forceRuleId == null || opts.skipConditions === false;
     if (evaluateConditions && !subUpgradeConditionsApply(event, conditions)) {
       ruleTrace.outcome = "miss";
@@ -330,12 +342,33 @@ function conditionEvaluation(condition: RuleCondition, event: ParsedEvent, snaps
   return { actual, matches: compare(actual, condition.op, condition.value, descriptor.type) };
 }
 
+/**
+ * Setzt das Soll an die Spur. Reine Anzeige: Passt ein Eintrag nicht zur Bedingung der Regel, bleibt er ohne Soll,
+ * die Auswertung läuft weiter. Twitch-Nutzer (ID, Login, Name) stehen nicht ein zweites Mal am Ereignis;
+ * bei Listen ist das Soll nur die Listennummer.
+ */
+export function addConditionValues(trace: DecisionTrace, rules: Array<Rule | undefined>): void {
+  trace.rules.forEach((entry, ruleIndex) => entry.conditions.forEach((condition, index) => {
+    const source = rules[ruleIndex]?.conditions?.all?.[index];
+    if (!source || source.field !== condition.field || source.op !== condition.op) return;
+    if (condition.op === "in_list" || condition.op === "not_in_list" || !isPersonalField(condition.field)) {
+      condition.value = source.value;
+    }
+  }));
+}
+
+function boundConditionValue(value: unknown): unknown {
+  const bounded = boundTraceValue(value);
+  return Array.isArray(value) && value.length > 8 ? [...bounded as unknown[], "…"] : bounded;
+}
+
 export function boundDecisionTrace(trace: DecisionTrace): DecisionTrace {
   const encoder = new TextEncoder();
   const bytes = (value: string): number => encoder.encode(value).byteLength;
   for (const rule of trace.rules) {
     rule.name = rule.name.slice(0, 80);
-    rule.conditions = rule.conditions.map((condition) => ({ ...condition, actual: boundTraceValue(condition.actual) }));
+    rule.conditions = rule.conditions.map((condition) => ({ ...condition, actual: boundTraceValue(condition.actual),
+      ...(condition.value === undefined ? {} : { value: boundConditionValue(condition.value) }) }));
   }
   let encodedBytes = bytes(JSON.stringify(trace));
   if (encodedBytes <= 8_192) return trace;
@@ -346,11 +379,25 @@ export function boundDecisionTrace(trace: DecisionTrace): DecisionTrace {
     if (outcome === "matched" || outcome === "cooldown" || outcome === "pending") selectedIndex = index;
   }
   const maximumOmitted = trace.rules.length + trace.rules.reduce((total, rule) =>
-    total + rule.conditions.length * 2, 0);
+    total + rule.conditions.length * 3, 0);
   trace.truncated = true;
   trace.omitted = maximumOmitted;
   encodedBytes = bytes(JSON.stringify(trace));
   let omitted = 0;
+
+  // Vergleichswerte der Fehltreffer gehen zuerst: Sie stehen auch in der Regel.
+  const dropValues = (rule: DecisionTrace["rules"][number]): void => {
+    for (const condition of rule.conditions) {
+      if (encodedBytes <= 8_192) break;
+      if (condition.value === undefined) continue;
+      encodedBytes -= bytes(`,"value":${JSON.stringify(condition.value)}`);
+      delete condition.value;
+      omitted += 1;
+    }
+  };
+  for (const [ruleIndex, rule] of trace.rules.entries()) {
+    if (ruleIndex !== selectedIndex) dropValues(rule);
+  }
 
   // Replace detail values from the oldest misses before dropping routing data.
   for (const [ruleIndex, rule] of trace.rules.entries()) {
@@ -398,6 +445,7 @@ export function boundDecisionTrace(trace: DecisionTrace): DecisionTrace {
   // conditions can still be elided if that summary alone approaches the cap.
   if (encodedBytes > 8_192 && selectedIndex >= 0) {
     const selected = trace.rules[selectedIndex]!;
+    dropValues(selected);
     let remaining = selected.conditions.length;
     let dropCount = 0;
     for (const condition of selected.conditions) {

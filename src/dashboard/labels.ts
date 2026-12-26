@@ -57,7 +57,17 @@ export const operatorLabels: Record<string, string> = {
 export const enumValueLabels: Record<string, string> = {
   tier: "Höhere Stufe", prime: "Prime zu bezahlt", gift: "Geschenk zu bezahlt",
   new: "neu", renewal: "verlängert",
-  "1000": "Stufe 1", "2000": "Stufe 2", "3000": "Stufe 3"
+  "1000": "Stufe 1", "2000": "Stufe 2", "3000": "Stufe 3",
+  vip: "VIP", mod: "Moderator", sub: "Abonnent", follower: "Follower",
+  live: "Live", cheer: "Cheer", power_up: "Power-up", custom_power_up: "Eigenes Power-up",
+  message_effect: "Nachrichteneffekt", celebration: "Feier", gigantify_an_emote: "Riesen-Emote",
+  text: "Text", cheermote: "Cheermote", emote: "Emote",
+  unfulfilled: "Offen", fulfilled: "Erfüllt", canceled: "Abgebrochen", unknown: "Unbekannt",
+  treasure: "Schatz", golden_kappa: "Golden Kappa", mythic: "Mythisch", regular: "Normal",
+  bits: "Bits", subscription: "Abo", other: "Sonstiges",
+  static: "Standbild", animated: "Animiert", channel_points_highlighted: "Hervorgehoben (Kanalpunkte)",
+  channel_points_sub_only: "Sub-Modus (Kanalpunkte)", power_ups_message_effect: "Nachrichteneffekt (Power-up)",
+  power_ups_gigantified_emote: "Riesen-Emote (Power-up)"
 };
 
 export const catalog: Record<EventType | RuleEventType, FieldDescriptor[]> = Object.fromEntries([

@@ -1,5 +1,9 @@
 /* Ereignisse: Liste und Einzelheiten nebeneinander, beide scrollen für sich (DESIGN.md, Entwurf 02-ereignisse). */
-.event-log-panel:not([hidden]){gap:12px;height:calc(100dvh - var(--shell-top) - 44px);min-height:460px}
+/* Die Höhe kommt aus dem Platz zwischen Kopf und unterer Leiste, die Seite füllt genau ihn. Ist er zu klein
+   (kleines oder quer gehaltenes Handy), scrollt die Seite bis über die Leiste. */
+.app-shell .workspace-main:has([data-active-panel=event-log]){box-sizing:border-box;display:flex;flex-direction:column;height:max(560px,100dvh - var(--shell-top) - var(--bottom) - var(--savebar-space));margin-bottom:calc(var(--bottom) + var(--savebar-space));padding-bottom:8px}
+.section-layout[data-active-panel=event-log],[data-active-panel=event-log]>.sections{display:flex;flex-direction:column;align-items:stretch;flex:1;min-height:0}
+.event-log-panel:not([hidden]){flex:1;gap:12px;min-height:0}
 .event-log-filters{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .event-log-filters :is(select,input){height:36px}
 .event-log-user{flex:0 1 220px;display:grid}
@@ -8,8 +12,25 @@
 .event-log-custom-range{position:absolute;top:100%;left:0;z-index:6;min-width:260px}
 .event-log-custom-range summary{display:none}
 .event-log-custom-range[open]{padding:12px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:var(--r-panel);box-shadow:0 8px 20px var(--color-shadow-popover)}
+/* Am Handy steht der Zeitraum rechts, das Feld öffnet nach links. */
+@media (max-width:899px){.event-log-custom-range{left:auto;right:0}}
 .event-log-custom-fields{display:grid;gap:8px}
 .event-log-custom-fields label{display:grid;gap:4px;font-size:13px;font-weight:600}
+
+/* Zeitleiste: feste Höhe in jedem Zustand. */
+.event-timeline{flex:none;display:grid;gap:4px}
+.event-timeline-bars{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;height:40px;border-bottom:1px solid var(--color-line)}
+.event-timeline-bars button{display:flex;align-items:flex-end;min-width:0;min-height:0;height:100%;padding:6px 0 0;border:0;border-radius:0;background:transparent;cursor:pointer}
+.event-timeline-bars button[aria-disabled=true]{cursor:default}
+.event-timeline-bars button:not([aria-disabled=true]):hover{background:var(--color-raised)}
+.event-timeline-bars button[aria-pressed=true],.event-timeline-bars button[aria-pressed=true]:hover{background:var(--color-picked)}
+.event-timeline-bars button:focus-visible{outline-offset:-2px}
+.event-timeline-bars i{display:block;width:100%;background:var(--color-muted);border-radius:4px 4px 0 0}
+.event-timeline-bars button[aria-pressed=true] i{background:var(--color-picked-ink)}
+.event-timeline-text{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;height:28px;color:var(--color-muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.event-timeline-text p{display:flex;justify-content:center;align-items:center;gap:8px;min-width:0;margin:0}
+.event-timeline-text p>span{overflow:hidden;text-overflow:ellipsis}
+.event-timeline-text button{flex:none;min-height:26px;height:26px;padding:0 8px;font-size:12px}
 
 .event-log-layout{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,44%);grid-template-rows:minmax(0,1fr);gap:20px;min-height:0;border-top:1px solid var(--color-line)}
 .event-log-column{display:flex;flex-direction:column;min-width:0;min-height:0}
@@ -105,11 +126,17 @@ aside.event-log-column{border-left:1px solid var(--color-line);padding-left:20px
 
 /* Handy: erst die Liste, die Einzelheiten als eigene Ebene darüber. */
 @media(max-width:899px){
-  .event-log-panel:not([hidden]){height:calc(100dvh - var(--shell-top) - var(--bottom) - 44px);min-height:560px}
+  /* Am Ende der Liste scrollt die Seite weiter. */
+  .event-log-scroll{overscroll-behavior:auto}
   .event-log-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .event-log-filters :is(select,input){width:100%;min-width:0;height:44px}
   .event-log-count{margin:0;grid-column:1/-1}
   .event-log-layout{grid-template-columns:minmax(0,1fr)}
+  /* Die Enden oben, die Ansage darunter in voller Breite. */
+  .event-timeline-text{grid-template-columns:auto auto;justify-content:space-between;grid-template-rows:16px 28px;gap:0 6px;height:44px}
+  .event-timeline-text p{grid-column:1/-1;grid-row:2;gap:6px}
+  .event-timeline-text>span:last-child{grid-row:1;grid-column:2;justify-self:end}
+  .event-timeline-text button{height:28px}
   .event-log-table,.event-log-table tbody{display:block}
   .event-log-table thead{display:none}
   .event-log-table tbody tr{display:grid;grid-template-columns:36px minmax(0,1fr) auto;grid-template-areas:"icon who time" "icon who status";align-items:center;margin-top:2px}
@@ -124,7 +151,7 @@ aside.event-log-column{border-left:1px solid var(--color-line);padding-left:20px
   .event-log-more button{height:44px;min-height:44px}
   aside.event-log-column{position:fixed;inset:var(--shell-top) 0 var(--bottom);z-index:25;display:none;padding:8px 12px 0;border:0;background:var(--color-ground)}
   aside.event-log-column[data-open=true]{display:flex}
-  .event-log-panel:has([data-detail-open=true]) :is(.event-log-filters,.event-log-column:first-child){visibility:hidden}
+  .event-log-panel:has([data-detail-open=true]) :is(.event-log-filters,.event-timeline,.event-log-column:first-child){visibility:hidden}
   .event-log-detail-head{flex-wrap:wrap}
   .event-log-detail-head h2{font-size:16px}
   .event-log-detail-head button{height:44px;min-height:44px}

@@ -35,16 +35,23 @@ export function rangeFromValues(values: unknown[], descriptor?: FieldDescriptor)
   return [normalized[first], normalized[last]];
 }
 
+/** Die Einheit hinter einer Zahl. Leer nur bei der Session-Summe: Sie zählt je Ereignisart etwas anderes. */
 export function conditionUnit(descriptor: FieldDescriptor): string {
   const field = descriptor.field.toLowerCase();
+  if (field === "ctx.session_amount") return "";
   if (field.includes("month")) return "Monate";
-  if (field.includes("day") || field.includes("age")) return "Tage";
-  if (field.includes("minute")) return "Minuten";
-  if (field.includes("second")) return "Sekunden";
-  if (field.includes("bit")) return "Bits";
-  if (field.includes("viewer") || field.includes("contribution")) return "Zuschauer";
-  if (field.includes("cost") || field.includes("point")) return "Punkte";
-  if (field.includes("level")) return "Level";
+  if (field.includes("age")) return "Tage";
+  if (field.endsWith("bits")) return "Bits";
+  if (field.endsWith("tier")) return "Stufe";
+  if (field.includes("viewer")) return "Zuschauer";
+  if (field.includes("cost")) return "Punkte";
+  if (field.endsWith("level")) return "Level";
+  if (field.endsWith("begin") || field.endsWith("end")) return "Zeichen";
+  if (field === "ctx.raid_count") return "Raids";
+  if (field === "twitch.count") return "Follows";
+  // `total` zählt bei Geschenken Abos, beim Hype Train Punkte.
+  if (field.endsWith("total")) return /gift|verschenkt/iu.test(descriptor.label) ? "Subs" : "Punkte";
+  if (field.endsWith("progress") || field.endsWith("goal")) return "Punkte";
   return "Events";
 }
 

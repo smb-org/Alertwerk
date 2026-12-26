@@ -2,7 +2,6 @@ import {
   EVENT_TYPES,
   RULE_EVENT_TYPES,
   type AlertDocument,
-  type EventStatus,
   type EventType,
   type Rule,
   type RuleConditions,
@@ -33,7 +32,7 @@ import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
-  isRecord, parseJson, isTwitchId, isEventType, numberInRange,
+  isRecord, parseJson, isTwitchId, numberInRange,
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
@@ -61,6 +60,7 @@ import { alertReferences, losesReferences, ruleReferences } from "./changes/refe
 import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
+import { eventFilter, eventRuleRef, eventTimeline, parseEventFilterNumber } from "./event-log";
 import { changeElement, changeElements, changeSettings, recordNamed, type SingleChange } from "./changes/element";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
@@ -96,6 +96,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const actor = actorFromHeaders(request.headers);
     if (!actor && requestNeedsActor(request.method, path)) return apiError(ACTOR_MISSING.error, 500);
     if (path === "/events" && request.method === "GET") return this.listEventLog(url);
+    if (path === "/events/timeline" && request.method === "GET") return eventTimeline(this.ctx.storage.sql, url);
     const eventDetailMatch = path.match(/^\/events\/([1-9][0-9]*)$/u);
     if (eventDetailMatch && request.method === "GET") return this.readEventDetail(Number(eventDetailMatch[1]));
     const replayMatch = path.match(/^\/events\/([1-9][0-9]*)\/replay$/u);
@@ -344,43 +345,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private listEventLog(url: URL): Response {
-    const allowed = new Set(["type", "status", "test", "from", "to", "user", "before", "limit"]);
-    if ([...url.searchParams.keys()].some((key) => !allowed.has(key))) return apiError("invalid_event_filter", 400);
-    const type = url.searchParams.get("type");
-    const status = url.searchParams.get("status");
-    const origin = url.searchParams.get("test") ?? "all";
-    const from = parseEventFilterNumber(url.searchParams.get("from"));
-    const to = parseEventFilterNumber(url.searchParams.get("to"));
+    const filter = eventFilter(url.searchParams, ["before", "limit"]);
     const before = parseEventFilterNumber(url.searchParams.get("before"));
     const limitValue = parseEventFilterNumber(url.searchParams.get("limit"));
     const limit = limitValue ?? 50;
-    const user = url.searchParams.get("user")?.trim() ?? "";
-    if ((type !== null && !isEventType(type)) || (status !== null && !isEventStatus(status)) ||
-        !["all", "test", "real"].includes(origin) || from === null && url.searchParams.has("from") ||
-        to === null && url.searchParams.has("to") || before === null && url.searchParams.has("before") ||
-        limitValue === null && url.searchParams.has("limit") || limit < 1 || limit > 100 ||
-        from !== null && to !== null && from > to || user.length > 80) return apiError("invalid_event_filter", 400);
-    const completed = "status NOT IN ('queued','playing','pending_eval','delegating') " +
-      "AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0";
-    const replayOf = "(CASE WHEN json_valid(plan) THEN json_extract(plan, '$.replay_of') END)";
-    const where = [`(seq IN (SELECT seq FROM event WHERE ${completed} AND ${replayOf} IS NULL
-      ORDER BY seq DESC LIMIT 500) OR seq IN (SELECT seq FROM event WHERE ${completed} AND
-      ${replayOf} IS NOT NULL ORDER BY seq DESC LIMIT 50) OR
-      status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL OR next_try_at IS NOT NULL OR fx_pending = 1)`];
-    const values: Array<string | number> = [];
-    if (type) { where.push("event_type = ?"); values.push(type); }
-    if (status) { where.push("status = ?"); values.push(status); }
-    if (origin === "test") where.push("is_test = 1");
-    if (origin === "real") where.push("is_test = 0");
-    if (from !== null) { where.push("received_at >= ?"); values.push(from); }
-    if (to !== null) { where.push("received_at <= ?"); values.push(to); }
-    if (before !== null) { where.push("seq < ?"); values.push(before); }
-    if (user) {
-      const like = `%${user.replace(/[\\%_]/gu, "\\$&")}%`;
-      where.push(`(user_id = ? OR lower(COALESCE(user_login, '')) LIKE lower(?) ESCAPE '\\' ` +
-        `OR lower(COALESCE(user_name, '')) LIKE lower(?) ESCAPE '\\')`);
-      values.push(user, like, like);
+    if (!filter || before === null && url.searchParams.has("before") ||
+        limitValue === null && url.searchParams.has("limit") || limit < 1 || limit > 100) {
+      return apiError("invalid_event_filter", 400);
     }
+    const { where, values } = filter;
+    if (before !== null) { where.push("seq < ?"); values.push(before); }
     // Only the fields of the list: a stored scene can be large, and broken JSON in plan or render yields NULL.
     const rows = this.ctx.storage.sql.exec<EventListRow>(
       `SELECT seq, message_id, event_type, event_version, user_id, user_login, user_name, received_at, occurred_at,
@@ -406,7 +380,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       summary: summaryWithMedia(eventLogSummary(row.event_type, row.event_version, row.payload),
         { media_choice: parseJson(row.media_choice) }),
       received_at: row.received_at, occurred_at: row.occurred_at,
-      status: row.status, phase: row.phase, rule_id: row.rule_id,
+      status: row.status, phase: row.phase, rule_id: row.rule_id, ...eventRuleRef(trace, row.rule_id),
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
       delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null
@@ -473,7 +447,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       received_at: row.received_at, occurred_at: row.occurred_at,
       user_id: row.user_id, user_login: row.user_login, user_name: row.user_name,
       status: row.status, phase: row.phase, blocked, is_test: row.is_test === 1,
-      rule_id: row.rule_id, choice_index: row.choice_index, delivery_id: row.delivery_id,
+      rule_id: row.rule_id, ...eventRuleRef(traceValue, row.rule_id), choice_index: row.choice_index,
+      delivery_id: row.delivery_id,
       replay_of: Number.isSafeInteger(plan.replay_of) ? plan.replay_of : null,
       replayed_by: isTwitchId(plan.replayed_by) ? plan.replayed_by : null,
       payload: maskEventPayload(payload, row.event_type, blocked)
@@ -505,7 +480,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const plan = { replay_of: source.seq, rule_id: source.rule_id, choice_index: source.choice_index,
       replayed_by: replayedBy && isTwitchId(replayedBy) ? replayedBy : null,
       ctx: {}, actions: [], text_override: null };
-    const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay" };
+    const ref = eventRuleRef(parseJson(source.trace), source.rule_id);
+    const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay",
+      ...(ref.rule_record_id ? { rule_ref: { record_id: ref.rule_record_id, revision: ref.rule_revision! } } : {}) };
     const result = this.ctx.storage.transactionSync(() => {
       const currentRate = rateTimestamps.filter((at) => at > now - 60_000);
       if (currentRate.length >= 5) return { error: "replay_rate_limited" as const };
@@ -1811,17 +1788,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return true;
     });
   }
-}
-
-function parseEventFilterNumber(value: string | null): number | null {
-  if (value === null || !/^(?:0|[1-9][0-9]*)$/u.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
-
-function isEventStatus(value: string): value is EventStatus {
-  return ["pending_eval", "queued", "playing", "done", "failed", "expired", "ignored", "cooldown",
-    "delegating", "delegated"].includes(value);
 }
 
 function eventLogSummary(type: EventType, version: string, payload: string): string {

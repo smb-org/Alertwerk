@@ -115,6 +115,7 @@ describe("Event-Log", () => {
     expect(applied.get("test")).toBe("test");
     expect(applied.get("to")).toBe(String(Date.parse(to.value) + 59_999));
     expect(screen.getByRole("button", { name: "Ältere laden" })).toBeVisible();
+    expect(document.querySelector("[data-log-count]")!.textContent).toMatch(/^\d+\+ Ereignisse$/);
 
     (screen.getByLabelText("Ereignistyp") as unknown as HTMLSelectElement).value = "channel.raid";
     (screen.getByLabelText("Quelle") as unknown as HTMLSelectElement).value = "real";
@@ -442,7 +443,7 @@ describe("Event-Log", () => {
     expect(detail.querySelector("pre")?.textContent).toContain('"type": "live"');
     expect(detail.querySelector("pre")?.textContent).toContain('"message": "done"');
     expect(detail.querySelector("pre")?.textContent).toContain('"status": "done"');
-    expect(detail.textContent).toContain("Ausstehend · done");
+    expect(detail.textContent).toContain("Ausstehend · Ist: done");
     expect(detail.textContent).not.toContain("Abgeschlossen · Abgeschlossen");
   });
 
@@ -484,7 +485,7 @@ describe("Event-Log", () => {
     await screen.findByText("1 · Anteil 40 % · Zug 12,3");
     expect([...document.querySelectorAll(".event-path h4")].map((step) => step.textContent)).toEqual(["Schritt 1 · Groß", "Schritt 2 · Alle"]);
     expect(document.querySelector(".event-path")).toHaveAttribute("data-ev", "raid");
-    expect(document.querySelector(".event-path")?.textContent).toContain("Nicht erfüllt · 5");
+    expect(document.querySelector(".event-path")?.textContent).toContain("Nicht erfüllt · Ist: 5 Zuschauer");
     expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("Die Regel passte");
 
     trace = { v: 9, steps: ["alt"] };
@@ -551,4 +552,48 @@ describe("Event-Log", () => {
     await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
   });
 
+  it("filtert die Liste mit der Zeitleiste und hebt die Auswahl wieder auf", async () => {
+    const buckets = Array.from({ length: 48 }, (_, index) => ({ from: index * 1_000, to: index * 1_000 + 999,
+      count: index === 3 ? 2 : index === 40 ? 1 : 0 }));
+    const { calls } = eventLog((call) => call.url.pathname.endsWith("/timeline")
+      ? Response.json({ from: 0, to: 48 * 1_000 - 1, stored_from: null, buckets }) : Response.json({ events: [event], next_before: null }));
+    const filled = await screen.findByRole("button", { name: /: 2 Ereignisse$/u });
+    const bars = screen.getByRole("group", { name: "Ereignisse je Zeitabschnitt" }).querySelectorAll("button");
+    expect(bars).toHaveLength(48);
+    // Ein Tab-Halt, die Pfeiltasten wandern.
+    expect([...bars].filter((bar) => bar.tabIndex === 0)).toEqual([bars[40]]);
+    fireEvent.keyDown(bars[40]!, { key: "Home" });
+    expect(document.activeElement).toBe(bars[0]);
+    fireEvent.click(filled);
+    await waitFor(() => expect(eventCalls(calls).at(-1)!.url.searchParams.get("from")).toBe("3000"));
+    expect(eventCalls(calls).at(-1)!.url.searchParams.get("to")).toBe("3999");
+    expect(filled).toHaveAttribute("aria-pressed", "true");
+    // Die Leiste selbst zeigt weiter den ganzen Zeitraum.
+    const timelineCalls = calls.filter((call) => call.url.pathname.endsWith("/timeline"));
+    // Beim Wählen bleibt ihr Zeitraum stehen.
+    expect(timelineCalls.every((call) => [null, "47999"].includes(call.url.searchParams.get("to")))).toBe(true);
+    fireEvent.change(document.querySelector("[data-log-origin]")!, { target: { value: "real" } });
+    await waitFor(() => expect(calls.at(-1)!.url.searchParams.get("test")).toBe("real"));
+    expect(screen.queryByRole("button", { name: "Ganzer Zeitraum" })).toBeNull();
+    await waitFor(() => expect(calls.some((call) => call.url.pathname.endsWith("/timeline") &&
+      call.url.searchParams.get("test") === "real")).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: /: 2 Ereignisse$/u }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ganzer Zeitraum" }));
+    expect(screen.queryByRole("button", { name: "Ganzer Zeitraum" })).toBeNull();
+  });
+
+  it("zeigt Soll und Ist in den Worten des Katalogs", async () => {
+    openDetail({ rules: [{ id: 1, name: "Stufe", outcome: "matched", conditions: [
+      { field: "twitch.tier", op: "eq", result: "true", actual: "2000", value: "2000" },
+      { field: "twitch.is_gift", op: "eq", result: "false", actual: true, value: false },
+      { field: "twitch.user_id", op: "eq", result: "true", actual: "u1" }
+    ] }] }, { scene: {} }, { rule_id: 1, type: "channel.subscribe" });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByText("Bedingungen: Soll, Ergebnis und Ist");
+    const path = document.querySelector(".event-path")!.textContent;
+    expect(path).toContain("ist Stufe 2Erfüllt · Ist: Stufe 2");
+    expect(path).toContain("ist NeinNicht erfüllt · Ist: Ja");
+    expect(path).toContain("Erfüllt · Ist: u1");
+  });
 });

@@ -3673,6 +3673,19 @@ describe("preparing an invited channel", () => {
     always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0
   });
 
+  it("gives the event timeline to the same roles as the event list", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("9001", "admin");
+    await directory().touchUser("7777", "stranger");
+    const owner = apiCall(channelId, await sessionCookie(channelId, "owner"));
+    const stranger = apiCall(channelId, await sessionCookie("7777", "stranger"));
+    const callers = [owner, await addManager(channelId), apiCall(channelId, await sessionCookie("9001", "admin")), stranger];
+    for (const path of ["/events", "/events/timeline"]) {
+      expect(await Promise.all(callers.map(async (call) => (await call(path)).status)), path).toEqual([200, 200, 200, 404]);
+      expect((await handleRequest(request(`/api/c/${channelId}${path}`), env)).status, path).toBe(401);
+    }
+  });
+
   it("lets a super-admin read and write the configuration of an invited channel", async () => {
     const { channelId } = await addInvited();
     await directory().touchUser("9001", "admin");
