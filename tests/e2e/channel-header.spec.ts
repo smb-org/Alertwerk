@@ -389,3 +389,48 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     expect(sent).toBe(1);
   });
 }
+
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`the connection line runs from the first to the last station without a gap at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page);
+    for (const view of ["connection", "topfi"] as const) {
+      await openView(page, view);
+      const stations = page.locator(".ch-track:visible li");
+      await expect(stations).toHaveCount(4);
+      // Alle offen, gemischt, und nur der Weg hakt: die Zustände setzen, wie `Station` sie schreibt.
+      for (const [states, link] of [["broken broken broken broken", "broken"], ["ok broken unknown ok", "broken"],
+        ["ok ok ok ok", "broken"], ["ok ok ok ok", "unknown"], ["ok ok ok ok", "ok"]] as const) {
+        const line = await page.locator(".ch-track:visible").evaluate((track, [states, link]) => {
+          const list = [...track.querySelectorAll<HTMLElement>("li")];
+          const values = states.split(" ");
+          list.forEach((li, index) => {
+            li.dataset.station = values[index]!;
+            if (index === list.length - 1) return;
+            li.dataset.next = values[index + 1]!;
+            li.dataset.link = link;
+          });
+          const narrow = list[1]!.offsetTop > list[0]!.offsetTop;
+          const center = (li: HTMLElement) => {
+            const node = li.querySelector(".ch-node")!.getBoundingClientRect();
+            return narrow ? node.top + node.height / 2 : node.left + node.width / 2;
+          };
+          return list.slice(0, -1).map((li, index) => {
+            const style = getComputedStyle(li, "::before");
+            const box = li.getBoundingClientRect();
+            const start = narrow ? box.top + Number.parseFloat(style.top) : box.left + Number.parseFloat(style.left);
+            const end = start + Number.parseFloat(narrow ? style.height : style.width);
+            return { startGap: start - center(li), endGap: center(list[index + 1]!) - end,
+              paint: style.backgroundImage === "none" ? style.backgroundColor : style.backgroundImage };
+          });
+        }, [states, link] as const);
+        expect(line).toHaveLength(3);
+        for (const part of line) {
+          expect(part.startGap, `${view} ${states} ${link}`).toBeLessThanOrEqual(0.5);
+          expect(part.endGap, `${view} ${states} ${link}`).toBeLessThanOrEqual(0.5);
+          expect(part.paint).not.toMatch(/transparent|rgba\(0, 0, 0, 0\)/);
+        }
+      }
+    }
+  });
+}
