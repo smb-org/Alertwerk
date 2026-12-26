@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openLine, openView } from "./navigation";
 import { pickFormat } from "./scene-controls";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -25,6 +25,7 @@ async function open(page: Page, options: { foreign?: boolean; name?: string; sta
   } }));
   await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+  await openLine(page);
 }
 
 const channelName = (page: Page) => page.locator("[data-channel-identity] strong");
@@ -43,13 +44,17 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       await page.setViewportSize({ width, height });
       await open(page, { foreign });
       await expect(channelName(page)).toBeInViewport();
-      // In einem Schritt messen: Lädt dazwischen Inhalt nach, verschiebt sich die Seitenspalte auch ohne Scrollen.
-      const asideMoved = await page.locator("[data-settings-aside]").evaluate((element) => {
+      // Der Linienplan passt ins Fenster und hat keine Spalte mehr; gescrollt wird auf „Verbindung“.
+      await openView(page, "connection");
+      await expect(page.locator("[data-panel=connection]")).toBeVisible();
+      await page.evaluate(() => { document.body.style.minHeight = "3000px"; });
+      // In einem Schritt messen: Lädt dazwischen Inhalt nach, verschiebt sich der Inhalt auch ohne Scrollen.
+      const contentMoved = await page.locator("[data-panel=connection]").evaluate((element) => {
         const before = element.getBoundingClientRect().top;
-        scrollTo({ top: 300, behavior: "instant" });
+        scrollTo({ top: 200, behavior: "instant" });
         return before - element.getBoundingClientRect().top;
       });
-      await expect.poll(() => page.evaluate(() => scrollY)).toBe(300);
+      await expect.poll(() => page.evaluate(() => scrollY)).toBe(200);
       expect(await onTop(page)).toBe(true);
 
       const edges = await page.evaluate(() => {
@@ -60,8 +65,8 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       // Die Leiste klebt links neben dem Kopf, auf dem Telefon unten.
       if (width >= 900) expect([edges.nav.top, edges.nav.right <= edges.header.left]).toEqual([0, true]);
       else expect(edges.nav.bottom).toBe(edges.height);
-      // Nur Kopf und Navigation kleben, die Seitenspalte scrollt mit dem Inhalt.
-      expect(asideMoved).toBeCloseTo(300, 0);
+      // Nur Kopf und Navigation kleben, der Inhalt scrollt mit der Seite.
+      expect(contentMoved).toBeCloseTo(200, 0);
     });
   }
 }
@@ -341,8 +346,6 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
 
     const send = page.locator("[data-test-send]");
     const dialog = page.locator("[data-live-ask]");
-    // Auf dem Handy ist die Seitenspalte zugeklappt.
-    if (!await send.isVisible()) await page.locator("[data-settings-aside] summary").first().click();
     await send.focus();
     await page.keyboard.press("Enter");
     await expect(dialog).toBeVisible();

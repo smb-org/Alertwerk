@@ -1,16 +1,15 @@
 import { openView, openViewWhenReady, viewLink, channelMenuLink } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { LoginScreen } from "../../src/dashboard/shell/LoginScreen";
 import { NotFound } from "../../src/dashboard/shell/NotFound";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
-import { Aside } from "../../src/dashboard/sections/Aside";
 import { registerDraft, useDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { toast } from "../../src/dashboard/shell/toast";
-import { renderDashboard, resizeTo, stubMatchMedia } from "./test-utils";
+import { renderDashboard } from "./test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -275,179 +274,6 @@ describe("settings shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled();
     expect(screen.getByRole("textbox", { name: "alerts" })).toHaveValue("alert draft");
-  });
-});
-
-describe("settings column", () => {
-  const column = () => document.querySelector<HTMLElement>("[data-settings-aside]")!;
-  const details = () => column().querySelector("details")!;
-  const summary = () => column().querySelector("summary")!;
-  // Ein bedienbares Element in der Regelspalte, wie es die Regelseite per Portal setzt.
-  const testSlot = (element: HTMLDivElement | null) => {
-    if (element && !element.firstChild) element.appendChild(Object.assign(document.createElement("select"), { className: "test-control" }));
-  };
-
-  beforeEach(() => stubMatchMedia());
-
-  function stubApi(): void {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(String(input), "https://alertwerk.test").pathname;
-      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
-        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
-      ] });
-      if (path.endsWith("/rules")) return Response.json({ rules: [] });
-      if (path.endsWith("/alerts")) return Response.json({ alerts: [] });
-      if (path.endsWith("/media")) return Response.json({ media: [] });
-      return Response.json({});
-    }));
-  }
-
-  // Alle Plätze haben einen Abnehmer, also hat jeder Bereich aus der Tabelle seine Spalte.
-  const aside = (section: string) => <Aside activeSection={section}
-    onRuleTestMount={testSlot} />;
-
-  afterEach(() => resizeTo(1440));
-
-  it("shows no column for lists, counters and media", async () => {
-    stubApi();
-    renderDashboard(<SettingsPage channelId="1234" />);
-    for (const [section, shown] of [["rules", true], ["lists", false], ["counters", false], ["media", false],
-      ["connection", false], ["topfi", false], ["team", false], ["alerts", false], ["scene", false], ["event-log", false]] as const) {
-      await openViewWhenReady({ rules: "Regeln", lists: "Listen", counters: "Zähler",
-        media: "Medien", connection: "Verbindung und Status", topfi: "Topfi", team: "Team", alerts: "Alerts", scene: "Szene", "event-log": "Ereignisse" }[section]);
-      expect(column().hidden, section).toBe(!shown);
-    }
-  });
-
-  it("shows no column for a section that does not fill its place", async () => {
-    stubApi();
-    renderDashboard(<Aside activeSection="topfi" />);
-    expect(column().hidden).toBe(true);
-  });
-
-  it("shows only the cards of the open section", () => {
-    stubApi();
-    const view = renderDashboard(aside("rules"));
-    const cards = () => [...column().querySelectorAll("h2")].filter((heading) => !heading.closest("[hidden]"))
-      .map((heading) => heading.textContent);
-    expect(cards()).toEqual(["Vorschau", "Testen"]);
-    view.rerender(aside("voice"));
-    expect(column().hidden).toBe(true);
-  });
-
-  it("names the collapsed column per section", () => {
-    stubApi();
-    resizeTo(1024);
-    const view = renderDashboard(aside("rules"));
-    for (const [section, label, open] of [
-      ["rules", "Vorschau und Test", false]
-    ] as const) {
-      view.rerender(aside(section));
-      expect(column().hidden).toBe(false);
-      expect(summary().textContent).toBe(label);
-      expect(details().open, section).toBe(open);
-    }
-  });
-
-  it("keeps the column open while the window height changes", () => {
-    stubApi();
-    resizeTo(360, 740);
-    renderDashboard(aside("rules"));
-    fireEvent.click(summary());
-    expect(details().open).toBe(true);
-    resizeTo(360, 420);
-    expect(details().open).toBe(true);
-    resizeTo(800, 420);
-    expect(details().open).toBe(true);
-  });
-
-  it("keeps the column open between 1279 and 1280 px", () => {
-    stubApi();
-    resizeTo(1279.5);
-    renderDashboard(aside("rules"));
-    expect(details().open).toBe(true);
-  });
-
-  it("restores the chosen state after crossing 1280 px", () => {
-    stubApi();
-    resizeTo(1279);
-    const view = renderDashboard(aside("rules"));
-    fireEvent.click(summary());
-    expect(details().open).toBe(true);
-
-    resizeTo(1280);
-    for (const section of ["rules"]) {
-      view.rerender(aside(section));
-      expect(details().open, section).toBe(true);
-    }
-
-    resizeTo(1279);
-    for (const [section, open] of [["rules", true]] as const) {
-      view.rerender(aside(section));
-      expect(details().open, section).toBe(open);
-    }
-  });
-
-  it("hands over focus between 1279 and 1280 px", () => {
-    stubApi();
-    resizeTo(1280);
-    const view = renderDashboard(aside("rules"));
-    const select = column().querySelector<HTMLElement>(".test-control")!;
-    select.focus();
-    resizeTo(1279);
-    expect(details().open).toBe(false);
-    expect(summary()).toHaveFocus();
-
-    resizeTo(1280);
-    expect(select).toHaveFocus();
-
-    resizeTo(1279);
-    fireEvent.click(summary());
-    select.focus();
-    resizeTo(1280);
-    expect(select).toHaveFocus();
-    resizeTo(1279);
-    expect(details().open).toBe(true);
-    expect(select).toHaveFocus();
-
-    // Ohne bedienbares Element nimmt die Spalte selbst den Fokus.
-    view.rerender(aside("voice"));
-    summary().focus();
-    resizeTo(1280);
-    expect(column().contains(document.activeElement)).toBe(true);
-    expect(summary()).not.toHaveFocus();
-  });
-
-  it("finds the focus again when the browser drops it before the change event", () => {
-    stubApi();
-    resizeTo(1279);
-    renderDashboard(aside("rules"));
-    act(() => summary().focus());
-    // Die Aufklappzeile ist ab 1280 px nicht mehr dargestellt, Chromium nimmt ihr den Fokus teils sofort.
-    window.innerWidth = 1280;
-    act(() => summary().blur());
-    resizeTo(1280);
-    expect(column().querySelector(".test-control")).toHaveFocus();
-  });
-
-  it("does not take the focus back after the user left the summary", () => {
-    stubApi();
-    resizeTo(1279);
-    renderDashboard(aside("rules"));
-    act(() => summary().focus());
-    act(() => summary().blur());
-    resizeTo(1280);
-    expect(column().contains(document.activeElement)).toBe(false);
-  });
-
-  it("leaves focus outside the column alone", () => {
-    stubApi();
-    resizeTo(1280);
-    renderDashboard(<><button type="button">Außen</button>{aside("rules")}</>);
-    screen.getByRole("button", { name: "Außen" }).focus();
-    resizeTo(1279);
-    resizeTo(1280);
-    expect(screen.getByRole("button", { name: "Außen" })).toHaveFocus();
   });
 });
 

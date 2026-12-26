@@ -1,5 +1,5 @@
 import type { ViewId } from "../../src/dashboard/shell/views";
-import { openView } from "./navigation";
+import { openLine, openView } from "./navigation";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
@@ -522,6 +522,7 @@ test("captures rules loading without moving the new-rule editor", async ({ page 
     try {
       await capturePage.goto(settingsUrl);
       await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
+      await openLine(capturePage);
       await intercepted;
       await expect(capturePage.locator(".rules-skeleton-row")).toHaveCount(3);
       const editorTopWhileLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
@@ -599,6 +600,7 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
   expect(seeded.rule.id).toBeTruthy();
 
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+  await openLine(page);
   await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
   const rule = page.locator(`#rules [data-rule-id="${String(seeded.rule.id)}"]`);
   await expect(rule).toBeVisible();
@@ -984,6 +986,7 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.goto(settingsUrl);
   await seedEventLogDemoEvent(phonePage);
   await expect(phonePage.locator("[data-current-section]")).toHaveText("Regeln");
+  await openLine(phonePage);
   await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
   const phoneTabs = phonePage.locator("[data-rule-tabs]");
   const lastRuleTab = phoneTabs.locator('[role="tab"]').last();

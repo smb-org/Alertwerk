@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openLine, openView } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -19,6 +19,7 @@ test.beforeEach(async ({ page }) => {
   const session = JSON.parse(body) as E2ESession;
   await page.goto(settingsPath(session));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+  await openLine(page);
 });
 
 test("SPA shell keeps its frame and head in place while views change", async ({ page }) => {
@@ -192,7 +193,7 @@ test.describe("rule card header on phones", () => {
       for (let index = 0; index < count; index++) {
         await tabs.nth(index).click();
         const card = await box(page.locator(".rules-list"));
-        const title = await box(page.locator("[data-rule-event-label]"));
+        const title = await box(page.locator(".rules-count"));
         const template = await box(page.locator("[data-rule-template]"));
         const add = await box(page.locator("[data-new-rule]"));
         const name = await tabs.nth(index).evaluate((element) => element.firstChild?.textContent);
@@ -282,6 +283,8 @@ test.describe("rule card header on phones", () => {
     await page.locator("[data-rule-template]").click();
     const menu = page.locator("[data-rule-template-menu]");
     await expect(menu).toBeVisible();
+    // Ohne Seitenspalte ist die Seite kurz; zum Unterschieben unter den Kopf braucht sie Länge.
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; });
     const menuTop = await menu.evaluate((element) => element.getBoundingClientRect().top + scrollY);
     await page.evaluate((top) => scrollTo(0, top - 10), menuTop);
     const result = await page.evaluate(() => {
@@ -491,6 +494,9 @@ test.describe("save bar on phones", () => {
     const loaded = {
       rules: async () => {
         await expect(page.locator("[data-rule-revision]")).toHaveText(/Revision/);
+        const row = page.locator("#rules .rule-info").first();
+        if (await page.locator(".rules-line[data-pane=list]").isVisible() && await row.isVisible() &&
+            await page.evaluate(() => innerWidth < 900)) await row.click();
         // Die Vorschau steckt bei 360 px im zugeklappten Bereich und ändert die Seitenhöhe nicht. Gewartet wird auf den
         // Regel-Editor mit geladener Alert-Auswahl, nicht auf die Szenenkonfiguration.
         const alert = page.locator("[data-action-alert]").first();
@@ -671,7 +677,8 @@ test.describe("tab strips on narrow windows", () => {
 
   for (const width of [360, 700]) {
     test(`arrow keys wrap around both tab strips without moving the page at ${width} px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 740 });
+      // Niedrig genug, dass die kurze Regelliste die Seite scrollbar macht.
+      await page.setViewportSize({ width, height: 600 });
       const events = tabsOf(page, "events");
       const count = await events.count();
       // Start with the strip cut off at the top of the window: focusing a tab must not scroll the page.
@@ -738,6 +745,7 @@ test.describe("tab strips on narrow windows", () => {
       await page.setViewportSize({ width: 360, height: 740 });
       await scrollStrip(page, strip, "start");
       const cut = await page.locator(strips[strip]).evaluate((element) => {
+        element.scrollLeft += 24;
         const box = element.getBoundingClientRect();
         const tabs = [...element.querySelectorAll<HTMLElement>("[role=tab]")];
         const index = tabs.findIndex((tab) => tab.getBoundingClientRect().right > box.right + 1);
@@ -891,7 +899,7 @@ for (const width of [900, 1024, 1280, 1440]) {
   });
 }
 
-test.describe("side column and full-width sections", () => {
+test.describe("full-width sections", () => {
   const overflow = (page: Page) => page.evaluate(() => ["html", ".workspace-main"].map((selector) => {
     const element = document.querySelector(selector)!;
     return element.scrollWidth - element.clientWidth;
@@ -902,34 +910,11 @@ test.describe("side column and full-width sections", () => {
     await expect(page.locator(`[data-panel=${id}]`)).toBeVisible();
   }
 
-  for (const [id, hasColumn] of [
-    ["topfi", false], ["voice", false], ["connection", false], ["team", false], ["lists", false], ["counters", false], ["media", false]
-  ] as const) {
+  for (const id of ["topfi", "voice", "connection", "team", "lists", "counters", "media"]) {
     test(`changed sections fit a 360 px wide window: ${id}`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 740 });
       await openSection(page, id);
-      const aside = page.locator("[data-settings-aside]");
-      if (!hasColumn) {
-        await expect(aside).toBeHidden();
-        expect(await overflow(page), "closed").toEqual([0, 0]);
-        return;
-      }
-      await expect(aside).toBeVisible();
-      const details = aside.locator("details");
-      if (await details.getAttribute("open") === null) await aside.locator("summary").click();
-      await expect(details).toHaveAttribute("open", "");
-      // Layout und Bilder brauchen einen Moment, vor allem die Vorschau der Szene.
-      await expect.poll(() => overflow(page), { message: "open column" }).toEqual([0, 0]);
-      const cards = await aside.locator(".aside-card:visible").evaluateAll((elements) => elements.map((element) => {
-        const { left, right, top } = element.getBoundingClientRect();
-        return { left, right, top };
-      }));
-      expect(cards.length).toBeGreaterThan(0);
-      for (const [index, card] of cards.entries()) {
-        expect(card.left).toBeGreaterThanOrEqual(0);
-        expect(card.right).toBeLessThanOrEqual(360);
-        if (index) expect(card.top, "Karten stehen untereinander").toBeGreaterThan(cards[index - 1]!.top);
-      }
+      await expect.poll(() => overflow(page)).toEqual([0, 0]);
     });
   }
 
@@ -992,7 +977,6 @@ test.describe("side column and full-width sections", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const id of ["lists", "counters"]) {
       await openSection(page, id);
-      await expect(page.locator("[data-settings-aside]")).toBeHidden();
       const panel = await page.locator(`[data-panel=${id}]`).boundingBox();
       const main = await page.locator(".workspace-main").boundingBox();
       // Die Karten füllen die Breite, es bleibt keine leere Spalte rechts davon.
@@ -1005,116 +989,12 @@ test.describe("side column and full-width sections", () => {
       for (const input of wide) expect(input.width, `${id} ${input.type}`).toBeLessThanOrEqual(520.5);
     }
   });
-
-  const columnSections = ["rules"];
-
-  /** Lage der ersten Karten in Inhalt und Spalte, des letzten Bedienelements der Spalte und der Speichern-Leiste. */
-  const columnLayout = (page: Page) => page.evaluate(() => {
-    const visible = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
-      .filter((element) => element.getClientRects().length > 0);
-    const aside = document.querySelector<HTMLElement>("[data-settings-aside]")!;
-    return {
-      content: visible(document.querySelector("[data-panel]:not([hidden])")!, ".card")[0]?.getBoundingClientRect().top ?? null,
-      column: visible(aside, ".aside-card")[0]!.getBoundingClientRect().top,
-      lastBottom: visible(aside, "button,a[href]").at(-1)!.getBoundingClientRect().bottom,
-      // Unterer Rand des freien Bereichs: das Fenster, denn der Speicherblock steht am Rechner im Kopf.
-      savebar: innerHeight,
-      overflowY: getComputedStyle(aside).overflowY, inner: aside.scrollHeight - aside.clientHeight
-    };
-  });
-  const scrollPage = (page: Page, to: number) => page.evaluate((top) => { window.scrollTo(0, top); }, to);
-  const pageEnd = 100_000;
-  const setStyle = (page: Page, selector: string, property: string, value: string) => page.locator(selector)
-    .evaluate((element, [name, next]) => { (element as HTMLElement).style.setProperty(name!, next!); }, [property, value]);
-
-  for (const { width, height } of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
-    for (const id of columnSections) test(`content and column scroll together: ${id} at ${String(width)} x ${String(height)}`, async ({ page }) => {
-      await page.setViewportSize({ width, height });
-      await openSection(page, id);
-      await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
-      const start = await columnLayout(page);
-      expect(start.overflowY).toBe("visible");
-      expect(start.inner, "kein eigener Scrollbereich").toBe(0);
-      expect(Math.abs(start.column - start.content!), "Oberkanten bündig").toBeLessThanOrEqual(1);
-
-      const card = `:nth-match([data-panel=${id}] .card, 1)`;
-      // Genug Höhe zum Scrollen, unabhängig vom Inhalt des gemeinsamen Testkanals.
-      await setStyle(page, card, "min-height", "3000px");
-      const before = await columnLayout(page);
-      await scrollPage(page, 200);
-      const after = await columnLayout(page);
-      expect(before.content! - after.content!).toBeCloseTo(200, 0);
-      expect(before.column - after.column, "die Spalte klebt nicht").toBeCloseTo(200, 0);
-
-      await setStyle(page, card, "min-height", "0");
-      await scrollPage(page, pageEnd);
-      const end = await columnLayout(page);
-      expect(end.lastBottom, "letzter Knopf über der Leiste").toBeLessThan(end.savebar);
-    });
-  }
-
-  test("first cards stay level when the page header wraps or grows", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    for (const id of columnSections) {
-      await openSection(page, id);
-      const before = await columnLayout(page);
-      const intro = page.locator(`[data-panel=${id}] .panel-intro`);
-      const text = await intro.textContent();
-      await intro.evaluate((element) => { element.textContent = `${element.textContent ?? ""} `.repeat(8); });
-      await setStyle(page, `[data-panel=${id}] .panel-title`, "font-size", "48px");
-      const after = await columnLayout(page);
-      expect(after.content! - before.content!, `${id}: Kopf ist gewachsen`).toBeGreaterThan(20);
-      expect(Math.abs(after.column - after.content!), id).toBeLessThanOrEqual(1);
-      await intro.evaluate((element, original) => { element.textContent = original; }, text);
-    }
-  });
-
-  test("the column layout stays clickable after visiting alerts", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    // Nach dem Besuch bleibt die leere Hülle des Alert-Editors neben den Bereichen stehen.
-    await openSection(page, "alerts");
-    await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
-    for (const [id, control] of [["rules", "[data-new-rule]"]] as const) {
-      await openSection(page, id);
-      await page.locator(control).click({ trial: true, timeout: 5_000 });
-      const { content, column } = await columnLayout(page);
-      expect(Math.abs(column - content!), id).toBeLessThanOrEqual(1);
-    }
-  });
-
-  test("the page reaches the end of a column taller than the content", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 560 });
-    await openSection(page, "rules");
-    await expect(page.locator("[data-rule-test-send]")).toBeVisible();
-    await setStyle(page, "[data-panel=rules] .rule-layout", "display", "none");
-    expect((await columnLayout(page)).lastBottom, "ohne Scrollen verdeckt").toBeGreaterThan((await columnLayout(page)).savebar);
-    await scrollPage(page, pageEnd);
-    const end = await columnLayout(page);
-    expect(end.lastBottom).toBeLessThan(end.savebar);
-  });
-
-  test("keyboard focus shows the controls of a tall column in full", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 560 });
-    await openSection(page, "rules");
-    await expect(page.locator("[data-rule-test-send]")).toBeEnabled();
-    // So niedrig, dass der letzte Knopf ohne Scrollen noch im Fenster, aber hinter der Leiste liegt.
-    await page.setViewportSize({ width: 1280, height: Math.ceil((await columnLayout(page)).lastBottom) + 10 });
-    expect((await columnLayout(page)).lastBottom).toBeGreaterThan((await columnLayout(page)).savebar);
-    const controls = page.locator("[data-settings-aside]").locator("button:visible:enabled, a:visible, select:visible:enabled, input:visible:enabled");
-    const count = await controls.count();
-    expect(count).toBeGreaterThan(1);
-    await controls.first().evaluate((element) => { (element as HTMLElement).focus({ preventScroll: true }); });
-    for (const key of ["Tab", "Shift+Tab"]) for (let step = 1; step < count; step += 1) {
-      await page.keyboard.press(key);
-      await expect.poll(() => page.evaluate(() => {
-        const element = document.activeElement as HTMLElement;
-        const { top, bottom } = element.getBoundingClientRect();
-        return element.closest("[data-settings-aside]") !== null && top >= document.querySelector(".global-header")!.getBoundingClientRect().bottom &&
-          bottom <= innerHeight;
-      }), `${key} ${String(step)}`).toBe(true);
-    }
-  });
 });
+
+/** Steckt der Knopf im Menü einer Zeile, geht es vorher auf. */
+async function openMenuFor(control: import("@playwright/test").Locator): Promise<void> {
+  await control.evaluate((element) => { const menu = element.closest<HTMLDetailsElement>("details.rule-menu"); if (menu) menu.open = true; });
+}
 
 /** Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt. */
 async function mockManyEntries(page: Page, count: number): Promise<void> {
@@ -1155,6 +1035,7 @@ test.describe("long lists", () => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 30);
       await page.reload();
+      await openLine(page);
 
       for (const { section, list, last } of [
         { section: "rules", list: "#rules", last: "[data-rule-id]" },
@@ -1186,10 +1067,13 @@ test.describe("long lists", () => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 8);
       await page.reload();
+      await openLine(page);
       for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
         { section: "scene", root: ".scene-list" }, { section: "lists", root: ".mt-member-list" },
         { section: "team", root: "[data-manager-list]" }]) {
         await openView(page, section as ViewId);
+        // Schmal steht die Werkbank erst nach der Wahl einer Regel da.
+        if (root === "#rule-form" && !await page.locator(root).isVisible()) await page.locator("#rules .rule-info").first().click();
         const controls = page.locator(root).locator(
           "button:visible:enabled, a[href]:visible, input:visible:enabled, select:visible:enabled, summary:visible");
         await expect.poll(() => controls.count(), root).toBeGreaterThan(7);
@@ -1238,6 +1122,7 @@ test.describe("long lists", () => {
           always_actions: [{ type: "ignore", count_as: null }] })) } });
       });
       await page.reload();
+      await openLine(page);
       await expect(page.locator(".rules-skeleton-row")).toHaveCount(3);
       const editorTop = () => page.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
       const before = await editorTop();
@@ -1252,6 +1137,8 @@ test.describe("long lists", () => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 12);
       await page.reload();
+      // Ohne Mausklick in die Linie: Nach einem Klick rollt Chromium beim Fokussieren im klebenden Kopf.
+      await page.locator('[data-open-line="channel.raid"]').evaluate((element) => { (element as HTMLElement).click(); });
       await expect.poll(() => page.locator("#rules [data-rule-id]").count()).toBeGreaterThan(12);
       const scrollY = () => page.evaluate(() => window.scrollY);
       await page.evaluate(() => { window.scrollTo(0, 400); });
@@ -1289,11 +1176,17 @@ test.describe("long lists", () => {
         await route.fulfill({ response, json: { ...await response.json() as object, user_id: "42" } });
       });
       await page.reload();
+      await openLine(page);
       const row = page.locator('#rules [data-rule-id="9002"]');
       await expect(row).toBeVisible();
       await expect(page.locator(".app-shell[data-foreign]")).toHaveCount(foreign ? 1 : 0);
       const scrollY = () => page.evaluate(() => window.scrollY);
-      const toList = () => page.evaluate(() => { window.scrollTo(0, 120); });
+      const toList = async () => {
+        // Auf dem Handy steht eine Ebene zur Zeit: erst zurück zur Liste.
+        const back = page.locator("[data-pane-back]");
+        if (await back.isVisible()) await back.click();
+        await page.evaluate(() => { window.scrollTo(0, 120); });
+      };
       const editorInView = async (title: string) => {
         // Ohne Animation: gleich nach dem Klick an Ort und Stelle.
         const area = await freeArea(page);
@@ -1314,7 +1207,9 @@ test.describe("long lists", () => {
       await expect(page.locator("[data-rule-editor-title]")).toHaveText("Regel „Kopie 2“");
       expect(await scrollY(), "Auswählen einer Zeile scrollt nicht").toBe(120);
 
-      await page.locator('#rules [data-rule-id="9003"]').getByRole("button", { name: "Bearbeiten", exact: true }).click();
+      await toList();
+      await page.locator('#rules [data-rule-id="9003"] .rule-menu>summary').click();
+      await page.locator('#rules [data-rule-id="9003"]').locator(".rule-menu button", { hasText: "Bearbeiten" }).click();
       await editorInView("Regel „Kopie 3“");
       await page.keyboard.press("Tab");
       await expect(page.locator("#name"), "weiter geht es beim Namen").toBeFocused();
@@ -1330,13 +1225,16 @@ test.describe("long lists", () => {
       await editorInView("Neue Regel");
 
       // Ungespeicherte Änderungen: Wer den Wechsel abbricht, bleibt an seiner Stelle.
-      await row.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+      await toList();
+      await row.locator(".rule-menu>summary").click();
+      await row.locator(".rule-menu button", { hasText: "Bearbeiten" }).click();
       await page.locator("#name").fill("Entwurf");
       const answers: ("accept" | "dismiss")[] = ["dismiss", "dismiss", "accept"];
       page.on("dialog", (dialog) => { void dialog[answers.shift()!](); });
-      for (const control of [page.locator('#rules [data-rule-id="9003"]').getByRole("button", { name: "Bearbeiten", exact: true }),
+      for (const control of [page.locator('#rules [data-rule-id="9003"]').locator(".rule-menu button", { hasText: "Bearbeiten" }),
         page.locator("[data-new-rule]")]) {
         await toList();
+        await openMenuFor(control);
         await control.scrollIntoViewIfNeeded();
         const before = await scrollY();
         await control.click();
@@ -1383,27 +1281,5 @@ test.describe("long lists", () => {
       }
       expect(order).toEqual(["memberAdd", "memberSearch"]);
     });
-  }
-});
-
-test("without subgrid the column stands beside the content and covers nothing", async ({ page }) => {
-  // Ein Browser ohne Subgrid verwirft den Wert; hier ersetzt ihn ein unbekanntes Wort.
-  await page.route("**/*.css", async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replaceAll("subgrid", "unbekannt") });
-  });
-  await page.setViewportSize({ width: 1519, height: 739 });
-  await page.reload();
-  for (const id of ["rules"]) {
-    await openView(page, id as ViewId);
-    await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
-    const { panel, aside } = await page.evaluate((section) => {
-      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-      return { panel: box(`[data-panel=${section}]`), aside: box("[data-settings-aside]") };
-    }, id);
-    expect(panel.right, id).toBeLessThanOrEqual(aside.left);
-    expect(panel.width, id).toBeGreaterThan(800);
-    expect(aside.width, id).toBeGreaterThanOrEqual(300);
-    expect(aside.top, `${id}: neben dem Inhalt`).toBeLessThan(panel.bottom);
   }
 });

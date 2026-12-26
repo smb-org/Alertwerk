@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
-import { Aside } from "../sections/Aside";
 import { HeaderOverlayStatus } from "./OverlayStatus";
 import { ConnectionSection } from "../sections/ConnectionSection";
 import { TopfiSection } from "../sections/TopfiSection";
@@ -41,8 +40,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const [mediaDetour, setMediaDetour] = useState(false);
   const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
-  const [rulePreviewMount, setRulePreviewMount] = useState<HTMLDivElement | null>(null);
-  const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [activeSection, select, show] = useViewHistory(canLeaveView);
   const channelsQuery = useQuery({
     queryKey: keys.channels,
@@ -108,8 +105,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     lists: <ListsSection channelId={channelId} active={activeSection === "lists"} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} canPurge={channel.role !== "manager"} />,
-    rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
-      previewMount={rulePreviewMount} showInternalEvents={channel.role === "admin"} />,
+    rules: <RulesSection channelId={channelId} active={activeSection === "rules"} showInternalEvents={channel.role === "admin"} />,
   };
 
   const views = places.flatMap((place) => [...place.views]);
@@ -151,8 +147,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 id={`panel-${item.id}`} aria-label={item.label} data-panel={item.id} hidden={activeSection !== item.id}
               >{panelContent[item.id as keyof typeof panelContent]}</section>)}
             </div>
-            <Aside activeSection={activeSection} onRulePreviewMount={setRulePreviewMount}
-              onRuleTestMount={setRuleTestMount} />
           </div>
         </main>
       </div>

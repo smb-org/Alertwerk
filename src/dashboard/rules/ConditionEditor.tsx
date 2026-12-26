@@ -1,18 +1,18 @@
 import type { ReactNode } from "react";
-import type { ConditionOperator, RuleCondition } from "../../shared/types";
-import type { FieldDescriptor } from "../../shared/catalog";
+import type { ConditionOperator, RuleCondition, RuleEventType } from "../../shared/types";
+import { fieldForCondition, type FieldDescriptor } from "../../shared/catalog";
 import { enumValueLabels, operatorLabels } from "../labels";
 import { ControlSelect } from "./ControlSelect";
 import { conditionObject, conditionPlaceholder, conditionUnit, defaultConditionValue, displayConditionValue, isListCondition,
   isoToLocalDateTime, isRecordValue, normalizeRangeBound, parseConditionValue, rangeFromValues } from "./rule-conditions";
 import type { RuleListItem } from "./rule-types";
 
-export function ConditionEditor({ condition, fields, lists, listsLoading, listsEmpty, onChange, onRemove }: {
-  condition: RuleCondition; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean; listsEmpty: boolean;
+export function ConditionEditor({ condition, eventType, fields, lists, listsLoading, listsEmpty, onChange, onRemove }: {
+  condition: RuleCondition; eventType: RuleEventType; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean; listsEmpty: boolean;
   onChange: (condition: RuleCondition) => void; onRemove: () => void;
 }) {
   const descriptor = fields.find((field) => field.field === condition.field);
-  const operators = descriptor?.operators ?? [condition.op];
+  const operators = descriptor?.operators ?? [];
   const value = conditionObject(condition.value);
   const isCombo = condition.field === "ctx.combo";
   const isLocalTime = condition.field === "ctx.local_time";
@@ -158,9 +158,17 @@ export function ConditionEditor({ condition, fields, lists, listsLoading, listsE
     {descriptor?.type === "int" && <span className="satz-unit">{conditionUnit(descriptor)}</span>}
   </div>;
 
+  // Feld oder Operator kennt nur der Server: anzeigen und entfernen, aber nie umschreiben.
+  if (!descriptor || !operators.includes(condition.op)) return <div className="condition satz-condition-row satz-condition-server"
+    data-server-condition>
+    <div><strong title={condition.field}>{descriptor?.label ?? fieldForCondition(eventType, condition.field)?.label ?? "Bedingung"}</strong>{" "}
+      {operatorLabels[condition.op] ?? condition.op} <code>{displayConditionValue(condition.value)}</code>
+      <span>Nur über den Server einstellbar. Bleibt beim Speichern unverändert.</span></div>
+    <button type="button" className="satz-remove" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
+  </div>;
+
   return <div className="condition satz-condition-row" data-dirty="true">
     <ControlSelect aria-label="Feld" value={condition.field} onChange={updateField}>
-      {!descriptor && <option value={condition.field}>Bedingung</option>}
       {options.map((group) => {
         const items = fields.filter((field) => field.group === group);
         if (!items.length) return null;

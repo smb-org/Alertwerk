@@ -11,7 +11,7 @@ export function PauseSection({ draft, selectionKey, customCooldown, setCustomCoo
     ? customCooldown.unit : customCooldownValue(draft.cooldown_s).unit;
   const cooldownInputValue = cooldownValueInUnit(draft.cooldown_s, customCooldownUnit);
   return <section className="satz-section" id="pause" tabIndex={-1} aria-labelledby="pause-heading">
-    <h2 id="pause-heading">Pause danach</h2>
+    <h2 id="pause-heading" className="bench-word"><span aria-hidden="true">danach</span><span className="sr-only">Pause danach</span></h2>
     <div className="satz-pause-row">
       <div className="satz-segmented" role="group" aria-label="Pause danach">
         {[["0", "Keine"], ["60", "1 Min"], ["3600", "1 Std"], ["86400", "1× pro Tag"]].map(([value, label]) =>

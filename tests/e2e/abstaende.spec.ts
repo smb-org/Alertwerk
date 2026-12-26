@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openLine, openView } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -134,24 +134,28 @@ for (const selected of [false, true]) {
         conditions: index === 0 ? { v: 1, all: [] } : { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 30 - index }] } })) } });
     });
     await page.reload();
+    await openLine(page);
     const rows = page.locator("#rules [data-rule-id]:not(.fallback-row)");
     await expect(rows).toHaveCount(3);
     await expect(page.locator("[data-rule-warning]").first()).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
-    if (selected) await rows.nth(1).locator(".rule-info").click();
+    if (selected) {
+      // Eine Ebene zur Zeit: Die Wahl öffnet die Werkbank, gemessen wird zurück in der Liste.
+      await rows.nth(1).locator(".rule-info").click();
+      await page.locator("[data-pane-back]").click();
+    }
     const geometry = await rows.evaluateAll((elements) => elements.map((row) => {
       const rect = (selector: string) => row.querySelector(selector)!.getBoundingClientRect();
       return { row: row.getBoundingClientRect(), handle: rect(".rule-edit"), toggle: rect(".rule-toggle"),
-        info: rect(".rule-info"), tags: rect(".rule-tags") };
+        info: rect(".rule-info") };
     }));
-    for (const { row, handle, toggle, info, tags } of geometry) {
-      expect(handle.right, "Griff links vom Schalter").toBeLessThanOrEqual(toggle.left);
-      expect(toggle.right, "Schalter links vom Text").toBeLessThanOrEqual(info.left);
+    for (const { row, handle, toggle, info } of geometry) {
+      expect(handle.right, "Griff links vom Text").toBeLessThanOrEqual(info.left);
+      expect(info.right, "Text links vom Schalter").toBeLessThanOrEqual(toggle.left);
       expect(Math.max(handle.top, toggle.top, info.top), "Griff, Schalter und Text teilen sich eine Zeile")
         .toBeLessThan(Math.min(handle.bottom, toggle.bottom, info.bottom));
       expect(toggle.top - row.top, "kein Leerraum über dem Schalter").toBeLessThanOrEqual(40);
-      expect(tags.top, "Knöpfe unter dem Text").toBeGreaterThanOrEqual(info.bottom - 1);
-      expect(row.bottom - tags.bottom, "unten kein Leerraum").toBeLessThanOrEqual(20);
+      expect(row.bottom - info.bottom, "unten kein Leerraum").toBeLessThanOrEqual(20);
       expect(handle.width, "Griff bedienbar").toBeGreaterThanOrEqual(24);
     }
   });
@@ -177,6 +181,7 @@ for (const { width, height } of viewports) {
       await page.setViewportSize({ width, height });
       await mockRules(page, withHint);
       await page.reload();
+      await openLine(page);
       const rows = page.locator("#rules [data-rule-id]:not(.fallback-row)");
       await expect(rows).toHaveCount(3);
       if (withHint) await expect(page.locator("[data-rule-warning]").first()).toBeVisible();
@@ -206,6 +211,7 @@ test("the rule list placeholders are as tall as the rows and reserve exactly the
   const gate = new Promise<void>((resolve) => { release = resolve; });
   await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => { await gate; await route.fallback(); });
   await page.reload();
+  await openLine(page);
   await expect(page.locator(".rules-skeleton-row")).toHaveCount(3);
   await page.evaluate(() => document.fonts.ready);
   const heights = (selector: string) => page.locator(selector).evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
@@ -247,6 +253,7 @@ for (const width of [360, 390, 601, 700, 1024, 1280, 1519]) {
     await page.setViewportSize({ width, height: 739 });
     await mockNarrowList(page);
     await page.reload();
+    await openLine(page);
     for (const [tab, rowCount] of [["channel.raid", 4], ["channel.subscription.gift", 3]] as const) {
       await page.locator(`[data-rule-tabs] [data-event="${tab}"]`).click();
       const rows = page.locator("#rules [data-rule-id]");
@@ -266,7 +273,7 @@ for (const width of [360, 390, 601, 700, 1024, 1280, 1519]) {
         expect(row.width >= 200 || row.missing <= 1, `${tab} ${row.id!}: ${String(Math.round(row.width))} px`).toBe(true);
         expect(row.outside, `${tab} ${row.id!}: außerhalb der Zeile`).toBe(0);
       }
-      for (const button of await rows.locator(".rule-tags button:enabled").all()) await button.click({ trial: true });
+      for (const menu of await rows.locator(".rule-menu>summary").all()) await menu.click({ trial: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "kein waagerechtes Scrollen").toBeLessThanOrEqual(0);
     }

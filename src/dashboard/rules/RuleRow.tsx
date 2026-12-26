@@ -1,13 +1,16 @@
 import type { Rule } from "../../shared/types";
-import { ruleSentence } from "./rule-summary";
-import type { AlertChoice } from "./rule-types";
+import { BranchMark } from "./BranchMark";
+import { RuleMenu } from "./RuleMenu";
+import { branchText, type Branch } from "./rule-line";
 
-export function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts, warning, onSelect, onEdit, onToggle, onDelete, onMove }: {
+export function RuleRow({ rule, selected, rules, busy, conditions, outs, onDrop, personal, includesGifts, warning, onSelect, onEdit, onToggle, onDelete, onMove }: {
   rule: Rule;
   selected: boolean;
   rules: Rule[];
   busy: boolean;
-  alerts: AlertChoice[];
+  conditions: string;
+  outs: Branch[];
+  onDrop: (fromId: number) => void;
   personal: boolean;
   includesGifts: boolean;
   warning: string | null;
@@ -34,30 +37,41 @@ export function RuleRow({ rule, selected, rules, busy, alerts, personal, include
         {personal && <span className="chip" id={"rule-personal-" + String(rule.id)} data-chip="personal">Persönlich</span>}
         {includesGifts && <span className="chip" id={"rule-gifts-" + String(rule.id)} data-chip="gifts">auch Geschenke</span>}
       </span>
-      <span className="rule-sentence">{ruleSentence(rule, alerts)}</span>
+      <span className="rule-sentence">
+        <span className="rule-conditions">{conditions}</span>
+        {/* Mehrere Ausgänge zeigt nur die gewählte Regel einzeln; ein einzelnes Ziel bleibt rechts, ohne Höhensprung. */}
+        {selected && outs.length > 1 && <span className="rule-branches">
+          {outs.slice(0, 3).map((out, at) => <span key={at}>{branchText(out)}</span>)}
+          {outs.length > 3 && <span>+{outs.length - 3} weitere</span>}
+        </span>}
+      </span>
+      {(!selected || outs.length === 1) && <span className="rule-dest"><BranchMark kind={outs[0]!.kind} /><span>{outs[0]!.name}</span>
+        {outs.length > 1 && <b>+{outs.length - 1}</b>}</span>}
       {warning && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>{warning}</span>}
     </button>
   );
-  const tags = (
-    <div className="rule-tags">
-      {rule.is_fallback ? <span className="chip fallback-lock">fest</span> : <>
-        {isLegacyFallback && <span className="chip">Umstellung</span>}
-        {rule.priority === 1 && <span className="chip">Vorrang</span>}
-        {rule.cooldown_s > 0 && <span className="chip">Cooldown {rule.cooldown_s} s</span>}
-        {topfi && <span className="chip">Topfi</span>}
-        <button type="button" className="rule-edit" onClick={onEdit}>Bearbeiten</button>
-        {!isLegacyFallback && <>
-          <button type="button" className="rule-edit" aria-label="Nach oben verschieben" disabled={index === 0 || busy}
-            onClick={() => onMove(-1)}>↑</button>
-          <button type="button" className="rule-edit" aria-label="Nach unten verschieben"
-            disabled={index === movable.length - 1 || busy} onClick={() => onMove(1)}>↓</button>
-        </>}
-        <button type="button" className="rule-edit" aria-label="Regel löschen" disabled={busy} onClick={onDelete}>Löschen</button>
+  const meta = [isLegacyFallback && "Umstellung", rule.priority === 1 && "Vorrang",
+    rule.cooldown_s > 0 && "Cooldown " + String(rule.cooldown_s) + " s", topfi && "Topfi"].filter(Boolean) as string[];
+  const menu = rule.is_fallback ? <span className="rule-fixed fallback-lock">fest</span>
+    : <RuleMenu label={"Aktionen für „" + (isLegacyFallback ? "Alle Verlängerungen" : rule.name) + "“"}>
+      <button type="button" className="rule-edit" onClick={onEdit}>Bearbeiten</button>
+      {!isLegacyFallback && <>
+        <button type="button" className="rule-edit" aria-label="Nach oben verschieben" disabled={index === 0 || busy}
+          onClick={() => onMove(-1)}>↑ Nach oben</button>
+        <button type="button" className="rule-edit" aria-label="Nach unten verschieben"
+          disabled={index === movable.length - 1 || busy} onClick={() => onMove(1)}>↓ Nach unten</button>
       </>}
-    </div>
-  );
+      <button type="button" className="rule-edit rule-delete" aria-label="Regel löschen" disabled={busy} onClick={onDelete}>Löschen</button>
+    </RuleMenu>;
 
-  return <article className={"rule-row" + (selected ? " is-selected" : "") +
+  const draggable = !isPinned && !busy;
+  return <article draggable={draggable} onDragStart={(event) => {
+    event.dataTransfer.setData("text/plain", String(rule.id));
+    event.dataTransfer.effectAllowed = "move";
+  }} onDragOver={(event) => { if (!isPinned) event.preventDefault(); }} onDrop={(event) => {
+    event.preventDefault();
+    if (!busy) onDrop(Number(event.dataTransfer.getData("text/plain")));
+  }} className={"rule-row" + (selected ? " is-selected" : "") + (rule.enabled ? "" : " is-off") +
     (rule.is_fallback ? " fallback-row" : isLegacyFallback ? " legacy-fallback-row" : "")} data-rule-id={rule.id}>
     <button type="button" className="rule-edit" aria-label="Verschieben" disabled={isPinned || busy}
       onKeyDown={(event) => {
@@ -68,6 +82,9 @@ export function RuleRow({ rule, selected, rules, busy, alerts, personal, include
     {!rule.is_fallback && <button type="button" className="rule-toggle" role="switch"
       aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + (rule.enabled ? " deaktivieren" : " aktivieren")} disabled={busy}
       onClick={onToggle} />}
-    {rule.is_fallback ? <>{info}{tags}</> : <div className="rule-body">{info}{tags}</div>}
+    <div className="rule-body">{info}{meta.length > 0 && <div className="rule-tags">
+      {meta.map((text) => <span className="rule-meta" key={text}>{text}</span>)}
+    </div>}</div>
+    {menu}
   </article>;
 }

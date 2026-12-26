@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openLine, openView } from "./navigation";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Locator, Page, Route, WebSocketRoute } from "@playwright/test";
@@ -1093,6 +1093,7 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     await page.goto(`${origin}/settings/4567`);
     await expect(page.locator("[data-current-section]")).toHaveText("Pult");
     await openView(page, "rules");
+    await openLine(page);
     await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
     await page.locator("[data-rule-template]").click();
     await page.locator('[data-template-kind="Topfi teilweise"]').click();

@@ -1,4 +1,4 @@
-import { createPortal } from "react-dom";
+import type { CSSProperties } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RULE_EVENT_TYPES, type Rule, type RuleAction, type RuleCondition, type RuleEventType } from "../../shared/types";
@@ -9,17 +9,18 @@ import { keys } from "../data/keys";
 import { catalog, eventLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
-import { Icon } from "../editor/AlertOverview";
 import { AdvancedSection } from "./AdvancedSection";
 import { ConditionsSection } from "./ConditionsSection";
-import { EventTabs } from "./EventTabs";
 import { ExtrasSection } from "./ExtrasSection";
 import { OutcomesSection } from "./OutcomesSection";
+import { LinePlan } from "./LinePlan";
+import { lineColor } from "./rule-line";
+import "../styles/rules.css";
 import { PauseSection } from "./PauseSection";
 import { RuleListPanel } from "./RuleListPanel";
 import { RulePreview, type PreviewSource } from "./RulePreview";
-import { RuleSummary } from "./RuleSummary";
-import { RuleTestPanel, type RuleCheckResult } from "./RuleTestPanel";
+import { RuleLineHead } from "./RuleLineHead";
+import { RuleTestPanel, testSummary, type RuleCheckResult } from "./RuleTestPanel";
 import { previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { giftTestFields } from "./gift-rules-ui";
 import { revealRuleEditor } from "./reveal-editor";
@@ -41,12 +42,14 @@ const noLists: RuleListItem[] = [];
 const noCounters: CounterItem[] = [];
 const noTargets: WebhookTarget[] = [];
 
-export function RulesSection({ channelId, active = true, asideMount = null, previewMount = null, showInternalEvents = false }: {
-  channelId: string; active?: boolean; asideMount?: HTMLElement | null; previewMount?: HTMLElement | null;
-  showInternalEvents?: boolean;
+export function RulesSection({ channelId, active = true, showInternalEvents = false }: {
+  channelId: string; active?: boolean; showInternalEvents?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [eventType, setEventType] = useState<RuleEventType>("channel.raid");
+  const [view, setView] = useState<"plan" | "line">("plan");
+  // Auf dem Handy steht nur eine Ebene: die Liste oder die Werkbank.
+  const [pane, setPane] = useState<"list" | "edit">("list");
   const [selectedRuleState, setSelectedRuleState] = useState<Rule | null>(null);
   const [creating, setCreating] = useState(false);
   const [rulesLoadingAnnounced, setRulesLoadingAnnounced] = useState(false);
@@ -359,6 +362,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   function switchType(next: RuleEventType): void {
     if (next === eventType) return;
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
+    setView("line");
     if (dirty) discard();
     selectionGeneration.current += 1;
     setEventType(next);
@@ -370,15 +374,17 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
     setForceChoice("");
+    setPane("list");
     clearPreview();
   }
 
   /** Returns false if the user keeps the unsaved draft. */
   function selectRule(rule: Rule): boolean {
-    if (dirty && selectedRule?.id === rule.id) return true;
+    if (dirty && selectedRule?.id === rule.id) { setPane("edit"); return true; }
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return false;
     if (dirty) discard();
     selectionGeneration.current += 1;
+    setPane("edit");
     setSelectedRuleState(rule);
     setDraft(normalizeRuleForSentenceEditor(rule));
     setCreating(false);
@@ -395,6 +401,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     if (dirty) discard();
     selectionGeneration.current += 1;
+    setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
     setCreatingCounterAt(null);
@@ -531,6 +538,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     const next = makeTemplateRule(kind, eventType, alerts);
     if (dirty) discard();
     selectionGeneration.current += 1;
+    setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
     setCreatingCounterAt(null);
@@ -544,15 +552,18 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     return true;
   }
 
-  async function moveRule(rule: Rule, offset: -1 | 1): Promise<void> {
+  async function moveRule(rule: Rule, offset: number): Promise<void> {
     if (write.isPending) return;
     const currentRules = queryClient.getQueryData<RuleList>(keys.rules(channelId, eventType))?.rules ?? rules;
     const movable = currentRules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
     const index = movable.findIndex((item) => item.id === rule.id);
     const target = index + offset;
     if (index < 0 || target < 0 || target >= movable.length) return;
+    // Die Reihenfolge wirkt sofort im Stream.
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     const reordered = [...movable];
-    [reordered[index], reordered[target]] = [reordered[target]!, reordered[index]!];
+    reordered.splice(target, 0, ...reordered.splice(index, 1));
     const expectedRevisions = Object.fromEntries(currentRules.map((item) => [String(item.id), item.revision]));
     const expectedRecordIds = Object.fromEntries(currentRules.map((item) => [String(item.id), item.record_id]));
     const selectedId = selectedSaved?.id;
@@ -678,18 +689,25 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   const [revealRequest, requestReveal] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => { if (revealRequest > 0) revealRuleEditor(); }, [revealRequest]);
   useEffect(() => {
-    if (focusRuleId.current === null || eventType !== "alertwerk.sub") return;
+    if (focusRuleId.current === null || view !== "line") return;
     const target = document.querySelector<HTMLElement>(`#rules [data-rule-id='${String(focusRuleId.current)}'] .rule-info`);
     if (!target) return;
     focusRuleId.current = null;
     target.focus();
-  }, [eventType, rules]);
+  }, [view, eventType, rules]);
   function openSubRule(listed: Rule): void {
-    const rule = subRules.find((item) => item.id === listed.id) ?? listed;
+    openRule(subRules.find((item) => item.id === listed.id) ?? listed);
+  }
+  /** Öffnet eine Regel auf ihrer Linie, auch wenn das eine andere als die gezeigte ist. */
+  function openRule(rule: Rule): void {
+    setPane("edit");
+    if (dirty && rule.id === selectedRule?.id && rule.event_type === eventType) { setView("line"); return; }
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     if (dirty) discard();
     selectionGeneration.current += 1;
-    setEventType("alertwerk.sub");
+    setView("line");
+    setEventType(rule.event_type);
+    clearPreview();
     setSelectedRuleState(rule);
     setCreating(false);
     setCreatingCounterAt(null);
@@ -701,6 +719,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     setDraft(normalizeRuleForSentenceEditor(rule));
     focusRuleId.current = rule.id;
   }
+  function openLine(type: RuleEventType, rule?: Rule): void {
+    if (rule) { openRule(rule); return; }
+    if (type !== eventType) switchType(type);
+    setView("line");
+  }
   const editorTitle = selectedSaved ? "Regel „" + selectedSaved.name + "“" : "Neue Regel";
   const choiceSum = draft.choices.reduce((sum, choice) => sum + Number(choice.weight_pct || 0), 0);
   const weightsValid = draft.choices.length === 0 || choiceSum === 100;
@@ -708,18 +731,27 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   const supportsTopfi = eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]);
   const fallback = Boolean(selectedSaved?.is_fallback);
   const advancedChanged = draft.priority !== 0 || draft.tts_user_text !== null || draft.text_override !== null;
-  const form = <>
-    <div className="panel-head">
-      <h1 className="panel-title" data-panel-heading="rules">Regeln</h1>
-      <p className="panel-intro">Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“.</p>
-      <EventTabs eventType={eventType} visibleEventTypes={visibleEventTypes} counts={countsQuery.data?.counts} onSwitch={switchType} />
-    </div>
-    <div className="rule-layout panel-body">
-      <select id="event-type" defaultValue={eventType} hidden aria-hidden="true">
-        {visibleEventTypes.map((type) => <option key={type} value={type}>{eventLabels[type]}</option>)}
-      </select>
+  // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
+  const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
+  const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
+  const test = <RuleTestPanel summary={testSummary(selectedSaved ? ruleTestFields(selectedSaved, fields) : {}, fields)}
+    preview={preview} fields={fields} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
+    onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
+    includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
+    runActions={runActions} onRunActions={setRunActions} dirty={dirty} confirmed={confirmed}
+    loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
+    testing={selectedSaved ? testingRules.has(selectedSaved.id) : undefined} onCheck={checkRule} onSend={sendRuleTest} />;
+
+  if (view === "plan") return <LinePlan rules={allRulesQuery.data?.rules} visibleEventTypes={visibleEventTypes}
+    alerts={alerts} lists={lists} counters={counters} failed={allRulesQuery.isError && !allRulesQuery.data}
+    onRetry={() => { void allRulesQuery.refetch(); }} onOpen={openLine} />;
+
+  return <>
+    <RuleLineHead channelId={channelId} active={active} eventType={eventType} visibleEventTypes={visibleEventTypes}
+      counts={countsQuery.data?.counts} onSwitch={switchType} onShowPlan={() => setView("plan")} test={test} />
+    <div className="rule-layout panel-body rules-line" data-pane={pane} style={{ "--line": lineColor(eventType) } as CSSProperties}>
       <RuleListPanel eventType={eventType} eventLabel={eventLabel} rules={rules} subRules={subRules}
-        allRules={allRulesQuery.data?.rules} alerts={alerts} selectedId={selectedSaved?.id} busy={write.isPending}
+        allRules={allRulesQuery.data?.rules} alerts={alerts} lists={lists} counters={counters} selectedId={selectedSaved?.id} busy={write.isPending}
         loading={rulesQuery} subLoading={subRulesQuery} loadingAnnounced={rulesLoadingAnnounced} templateOpen={templateOpen}
         onToggleTemplates={() => setTemplateOpen((open) => !open)}
         onTemplate={(kind) => {
@@ -732,19 +764,27 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
         onEdit={(rule) => { if (selectRule(rule)) requestReveal(); }}
         onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule} />
       <section className="rule-editor satz-editor">
+        <button type="button" className="bench-back link-plain" data-pane-back onClick={() => setPane("list")}>← Zur Liste</button>
+        <div className="bench-preview" data-rule-preview-mount>
+          <RulePreview channelId={channelId} rule={draft} ruleSource={ruleSource}
+            forcedIndex={forceChoiceIsValid ? forcedChoiceIndex : null} alerts={alerts} alertSource={alertSource}
+            checkedText={preview?.text ?? null} />
+        </div>
         <form id="rule-form" noValidate data-dirty={String(dirty)} onSubmit={(event) => event.preventDefault()}>
           <input id="rule-id" type="hidden" value={selectedSaved?.id ?? ""} readOnly />
           <input id="revision" type="hidden" value={draft.revision} readOnly />
           <div className="satz-head" role="group" aria-label={editorTitle} tabIndex={-1}>
             <label className="satz-rule-name"><span className="sr-only">Name der Regel</span>
-              <input id="name" maxLength={80} required value={draft.name} disabled={fallback}
+              {/* Umbrechen statt abschneiden: ein Feld, das mitwächst, ohne Zeilenumbrüche anzunehmen. */}
+              <textarea id="name" rows={1} maxLength={80} required value={draft.name} disabled={fallback}
                 aria-label="Name der Regel" placeholder="Name der Regel"
-                onChange={(event) => updateField("name", event.currentTarget.value)} />
+                onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
+                onChange={(event) => updateField("name", event.currentTarget.value.replace(/\n/gu, " "))} />
             </label>
             <span className="satz-event-label" data-rule-editor-event>{eventLabel}</span>
             <button type="button" className="satz-advanced-toggle" data-advanced-toggle aria-expanded={advancedOpen}
               aria-controls="erweitert" onClick={() => setAdvancedOpen((open) => !open)}>
-              Erweitert<Icon name="chevron" />
+              Erweitert
               {!advancedOpen && advancedChanged && <>
                 <span className="satz-advanced-dot" data-advanced-changed aria-hidden="true" />
                 <span className="sr-only"> (Einstellungen angepasst)</span>
@@ -753,8 +793,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
             <h2 className="sr-only" data-rule-editor-title>{editorTitle}</h2>
             <span className="sr-only" data-rule-revision>{selectedSaved ? "Revision " + String(draft.revision) : ""}</span>
           </div>
-          <RuleSummary draft={draft} fields={fields} lists={lists} alerts={alerts} counters={counters} fallback={fallback}
-            eventLabel={eventLabel} />
+          <p className="bench-when" data-summary-sentence><span className="bench-word">Wenn</span>
+            <span className="bench-event">{fallback ? "keine Regel darüber passt" : eventLabel}</span>
+            {!fallback && <span>kommt</span>}</p>
           <ConditionsSection draft={draft} eventType={eventType} eventLabel={eventLabel} fallback={fallback}
             ruleId={selectedSaved?.id} fields={fields} lists={lists} listsLoading={listsQuery.isFetching}
             listsEmpty={listsQuery.data !== undefined && lists.length === 0} onConditionChange={changeCondition}
@@ -776,40 +817,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
             setCustomCooldown={setCustomCooldown} updateDraft={updateDraft} updateField={updateField} />
           <AdvancedSection draft={draft} eventType={eventType} open={advancedOpen} updateField={updateField} />
           <div className="satz-save-row">
-            <span className="satz-save-status" data-editor-save-status>{dirty ? "Ungespeicherte Änderungen" : ""}</span>
-            <div className="satz-save-actions">
-              <button type="button" className="satz-small-button" data-editor-discard disabled={!dirty} onClick={discard}>Verwerfen</button>
-              <button type="button" className="satz-small-button" data-editor-test disabled={!testReady || write.isPending}
-                onClick={() => { void sendRuleTest(); }}>Test senden</button>
-              <button type="button" className="satz-small-button satz-primary" data-editor-save
-                disabled={!dirty || !weightsValid || !draftController.valid || write.isPending}
-                onClick={() => document.querySelector<HTMLButtonElement>("[data-page-save]")?.click()}>Speichern</button>
-            </div>
+            <button type="button" className="satz-small-button" data-editor-test disabled={!testReady || write.isPending}
+              onClick={() => { void sendRuleTest(); }}>Diese Regel testen</button>
           </div>
           <div className="editor-error" id="status" role="status" aria-live="polite">{status}</div>
         </form>
       </section>
     </div>
-  </>;
-
-  const ruleAside = <RuleTestPanel preview={preview} fields={fields} forceValue={forceChoiceIsValid ? forceChoice : ""}
-    forceChoices={forceChoices}
-    onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
-    includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
-    runActions={runActions} onRunActions={setRunActions} dirty={dirty} confirmed={confirmed}
-    loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
-    testing={selectedSaved ? testingRules.has(selectedSaved.id) : undefined} onCheck={checkRule} onSend={sendRuleTest} />;
-
-  // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
-  const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
-  const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
-  const rulePreview = <RulePreview channelId={channelId} rule={draft} ruleSource={ruleSource}
-    forcedIndex={forceChoiceIsValid ? forcedChoiceIndex : null} alerts={alerts} alertSource={alertSource}
-    checkedText={preview?.text ?? null} />;
-
-  return <>
-    {form}
-    {active && previewMount ? createPortal(rulePreview, previewMount) : null}
-    {active && asideMount ? createPortal(ruleAside, asideMount) : null}
   </>;
 }

@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
-import { useState } from "react";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
 import { validateRule } from "../../src/rules";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { keys } from "../../src/dashboard/data/keys";
-import { Aside } from "../../src/dashboard/sections/Aside";
 import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
 import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
@@ -48,8 +47,6 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   };
   vi.stubGlobal("fetch", queryFetch);
   function RulesFixture() {
-    const [asideMount, setAsideMount] = useState<HTMLDivElement | null>(null);
-    const [previewMount, setPreviewMount] = useState<HTMLDivElement | null>(null);
     return <>
       <header className="global-status">
         <HeaderOverlayStatus channelId="1234" invited={false} onOpenConnection={() => true} />
@@ -58,11 +55,9 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
       <div className="section-layout" data-active-panel="rules">
         <div className="sections">
           <section className="panel" id="panel-rules" role="tabpanel" data-panel="rules">
-          <RulesSection channelId="1234" active asideMount={asideMount} previewMount={previewMount} />
+          <RulesSection channelId="1234" active />
           </section>
         </div>
-        <Aside activeSection="rules" onRulePreviewMount={setPreviewMount}
-          onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />
       <Toasts />
@@ -70,6 +65,8 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   }
   const rendered = renderDashboard(<RulesFixture />, client);
   queryClient = rendered.client;
+  // Die Seite beginnt auf dem Linienplan; diese Fälle prüfen die Linie „Raid“.
+  fireEvent.click(document.querySelector<HTMLButtonElement>('[data-open-line="channel.raid"]')!);
   return window;
 }
 
@@ -79,6 +76,12 @@ function saveRules(target: Document = document) {
 
 function discardRules(target: Document = document) {
   fireEvent.click(target.querySelector("[data-page-discard]") as HTMLButtonElement);
+}
+
+/** Cheer ist ein Gleis der Bits-Linie: erst die Linie, dann die Art. */
+function openCheer(window: { document: Document }): void {
+  fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.bits.use"]') as HTMLButtonElement);
+  fireEvent.click(window.document.querySelector('[data-kind="channel.cheer"]') as HTMLButtonElement);
 }
 
 describe("rules page editor", () => {
@@ -172,7 +175,7 @@ describe("rules page editor", () => {
     const window = mountRules(fetchMock);
 
     await vi.waitFor(() => expect(window.document.querySelector("[data-shell-status]")?.textContent).toBe("Overlay getrennt"));
-    expect(window.document.querySelector("[data-rule-test-mount]")).toBeInTheDocument();
+    expect(window.document.querySelector("[data-rule-test-bar]")).toBeInTheDocument();
     for (const value of ["eventsub", "queue", "last-alert"]) {
       expect(window.document.querySelector(`[data-aside-${value}]`)).toBeNull();
     }
@@ -675,14 +678,14 @@ describe("rules page editor", () => {
         choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] }] });
     });
     const window = await mountRules(fetchMock);
-    await vi.waitFor(() => expect(window.document.querySelector("#rules .rule-sentence")?.textContent).toContain("Alert 3"));
+    await vi.waitFor(() => expect(window.document.querySelector("#rules .rule-info")?.textContent).toContain("Alert 3"));
     const initialAlertReads = alertReads;
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: keys.alerts("1234") });
     });
     await vi.waitFor(() => expect(alertReads).toBeGreaterThan(initialAlertReads));
-    await vi.waitFor(() => expect(window.document.querySelector("#rules .rule-sentence")?.textContent).toContain("Fresh alert"));
-    expect(window.document.querySelector("#rules .rule-sentence")?.textContent).toContain("Fresh alert");
+    await vi.waitFor(() => expect(window.document.querySelector("#rules .rule-info")?.textContent).toContain("Fresh alert"));
+    expect(window.document.querySelector("#rules .rule-info")?.textContent).toContain("Fresh alert");
     expect((window.document.querySelector("[data-choice-actions] [data-action-alert]") as unknown as HTMLSelectElement)?.selectedOptions[0]?.textContent)
       .toBe("Fresh alert");
   });
@@ -710,6 +713,30 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(reordered).toBe(true));
     await vi.waitFor(() => expect((window.document.getElementById("revision") as unknown as HTMLInputElement).value).toBe("5"));
     expect((window.document.getElementById("name") as unknown as HTMLInputElement).value).toBe("Unsaved while moving");
+  });
+
+  it("moves a rule during a running stream only after the live question", async () => {
+    const second = { ...roundTripRule, id: 78, name: "Second rule", revision: 1 };
+    let reorders = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }, { id: 4, name: "Alert 4" }] });
+      if (path.endsWith("/status")) return Response.json({ live_since: Date.now() - 60_000 });
+      if (path.endsWith("/rules/reorder")) reorders += 1;
+      return Response.json({ rules: [roundTripRule, second] });
+    });
+    const window = await mountRules(fetchMock);
+    renderDashboard(<LiveAsk channelId="1234" channelName="Beispielkanal" />, queryClient);
+    await vi.waitFor(() => expect(window.document.querySelectorAll("#rules [data-rule-id]")).toHaveLength(2));
+    await vi.waitFor(() => expect(queryClient.getQueryData(keys.status("1234"))).toBeDefined());
+    const up = () => fireEvent.click(window.document.querySelector("#rules [data-rule-id='78'] [aria-label='Nach oben verschieben']") as HTMLButtonElement);
+    const answer = (name: string) => act(async () => { fireEvent.click(within(window.document.body).getByRole("button", { name })); });
+    up();
+    await answer("Abbrechen");
+    expect(reorders).toBe(0);
+    up();
+    await answer("Trotzdem speichern");
+    await vi.waitFor(() => expect(reorders).toBe(1));
   });
 
   it("lets a variant add a supported second action and saves both actions", async () => {
@@ -2273,10 +2300,7 @@ describe("rules page editor", () => {
 
     expect(window.document.querySelector(".panel-intro")).toHaveTextContent("Die Regeln werden von oben nach unten geprüft.");
     expect(window.document.querySelector(".panel-intro")).not.toHaveTextContent("Bedingungen von oben nach unten");
-    expect(window.document.querySelector("[data-summary-sentence]")).toHaveTextContent("Bei Raid");
-    expect(window.document.querySelector("[data-summary-target='when']")).toBeVisible();
-    fireEvent.click(window.document.querySelector("[data-summary-target='when']") as HTMLButtonElement);
-    expect(window.document.activeElement).toBe(window.document.getElementById("wann"));
+    expect(window.document.querySelector("[data-summary-sentence]")).toHaveTextContent("WennRaidkommt");
 
     const eventTabs = [...window.document.querySelectorAll("[data-rule-tabs] [role='tab']")];
     expect(eventTabs.every((tab) => tab.hasAttribute("aria-selected") && !tab.hasAttribute("aria-pressed"))).toBe(true);
@@ -2359,7 +2383,7 @@ describe("rules page editor", () => {
       { target: { value: "10" } });
     expect(window.document.querySelector("[data-weight-status]")?.textContent).toBe("");
     expect(window.document.querySelector("[data-weight-status]")).toHaveAttribute("data-valid", "true");
-    expect(window.document.querySelector("[data-summary-sentence] .satz-swatch")).toBeInTheDocument();
+    expect(window.document.querySelector("[data-choice-split] em")).toBeInTheDocument();
   });
 
   it("loads counters and Discord targets, creates counters when supported, and previews placeholder text", async () => {
@@ -2702,7 +2726,7 @@ describe("rules page editor", () => {
       return Response.json({ rules: [rule] });
     });
     const window = await mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
+    openCheer(window);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
@@ -2745,7 +2769,7 @@ describe("rules page editor", () => {
       return Response.json({ rules: [sideEffects] });
     });
     const window = await mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
+    openCheer(window);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     const details = window.document.querySelector("[data-variant-actions-details]") as HTMLDetailsElement;
@@ -3044,7 +3068,7 @@ describe("rules page editor", () => {
     expect(updatedList).toHaveValue("2");
     fireEvent.change(window.document.getElementById("name") as HTMLInputElement,
       { target: { value: "Entwurf mit fehlender Liste" } });
-    await vi.waitFor(() => expect(window.document.querySelector("[data-editor-save]")).toBeDisabled());
+    await vi.waitFor(() => expect(window.document.querySelector("[data-page-save]")).toBeDisabled());
     expect(window.document.querySelector("[data-page-save]")).toBeDisabled();
 
     await act(async () => { void queryClient.invalidateQueries({ queryKey: keys.lists("1234") }); });
@@ -3312,7 +3336,7 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector("[data-pause='60']") as HTMLButtonElement);
 
     expect(window.document.querySelector("[data-page-save]")).toBeDisabled();
-    expect(window.document.querySelector("[data-editor-save]")).toBeDisabled();
+    expect(window.document.querySelector("[data-page-save]")).toBeDisabled();
   });
 
   it("preserves raw membership values when switching from in to nin", async () => {
@@ -3572,8 +3596,8 @@ describe("rules page editor", () => {
       return Response.json({ rules: [] });
     });
     const window = await mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-event="channel.cheer"]')).toHaveAttribute("aria-selected", "true"));
+    openCheer(window);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-kind="channel.cheer"]')).toHaveAttribute("aria-pressed", "true"));
     fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
     fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
       { target: { value: "chat_reply" } });
@@ -3595,8 +3619,11 @@ describe("rules page editor", () => {
     });
     const window = await mountRules(fetchMock);
     const preview = async (event: string, text: string): Promise<string> => {
-      fireEvent.click(window.document.querySelector(`[data-rule-tabs] [data-event="${event}"]`) as HTMLButtonElement);
-      await vi.waitFor(() => expect(window.document.querySelector(`[data-event="${event}"]`)).toHaveAttribute("aria-selected", "true"));
+      // „progress“ ist ein Gleis der Hype-Train-Linie.
+      const line = event === "channel.hype_train.progress" ? "channel.hype_train.begin" : event;
+      fireEvent.click(window.document.querySelector(`[data-rule-tabs] [data-event="${line}"]`) as HTMLButtonElement);
+      if (line !== event) fireEvent.click(window.document.querySelector(`[data-kind="${event}"]`) as HTMLButtonElement);
+      await vi.waitFor(() => expect(window.document.querySelector(`[data-rule-list-event="${event}"]`)).not.toBeNull());
       fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
       fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
         { target: { value: "chat_reply" } });
@@ -3680,7 +3707,10 @@ describe("rule preview in the side column", () => {
   const variant = () => card().querySelector("[data-rule-preview-variant]")?.textContent ?? null;
   const force = (value: string) => fireEvent.change(find("[data-force-choice]")!, { target: { value } });
   const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`)!);
-  const openType = (type: string) => fireEvent.click(find(`[data-rule-tabs] [data-event="${type}"]`)!);
+  const openType = (type: string) => {
+    if (type === "channel.cheer") openCheer(window);
+    else fireEvent.click(find(`[data-rule-tabs] [data-event="${type}"]`)!);
+  };
   const rename = (name: string) => fireEvent.change(document.getElementById("name")!, { target: { value: name } });
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
   const checkButton = () => find<HTMLButtonElement>("[data-rule-check]")!;
