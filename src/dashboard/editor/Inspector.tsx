@@ -201,6 +201,23 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const panelId = (tab: PanelTab): string => `${ids}-panel-${tab}`;
   const orderHintId = `${ids}-order-help`;
 
+  const mediaLayer = selected?.type === "image" || selected?.type === "video";
+  const order = selected && selected.type !== "speaking" && <div data-layer-order>
+    <h4 className="property-group-title">Ablauf</h4>
+    <div className="property-order-grid">
+      <PropertyInput label="Start" name="start" value={selected.start ?? ""} describedBy={orderHintId}
+        options={[["", "Sofort"], ["after_voice", "Nach der Sprachausgabe"]]}
+        disabledOptions={anchorLocked(selected, "start") ? ["after_voice"] : undefined}
+        onCommit={(value) => updateAnchor("start", String(value))} />
+      <PropertyInput label="Ende" name="end" value={selected.end ?? ""} describedBy={orderHintId}
+        options={[["", "Am Schluss"], ["with_voice", "Mit der Sprachausgabe"]]}
+        disabledOptions={anchorLocked(selected, "end") ? ["with_voice"] : undefined}
+        onCommit={(value) => updateAnchor("end", String(value))} />
+    </div>
+    <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>
+      {doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."}</p>
+  </div>;
+
   return <section ref={rootRef} className="editor-column editor-properties"
     {...(selected && (selected.type === "image" || selected.type === "video") ? { "data-has-checklist": "" } : {})}>
     <div className="editor-properties-tabs" role="tablist" aria-label="Eigenschaften" ref={tabStrip}>
@@ -247,6 +264,8 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <PropertyInput label="Haupttext" name="role-main" type="checkbox" value={selected.role === "main"}
             onCommit={(value) => update("role-main", value)} />
         </>}
+        {/* Bei Bild und Video steht der Ablauf vor der Medienliste, sonst läge er unter dem sichtbaren Bereich. */}
+        {mediaLayer && order}
         {selected.type === "avatar" && <h4 className="property-group-title">Medium</h4>}
         {(selected.type === "image" || selected.type === "video") && <MediaChecklist store={store} media={media} layer={selected}
           channelId={channelId} onOpenMedia={onOpenMedia} status={mediaStatus} />}
@@ -286,21 +305,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             options={[["bars", "Balken"], ["pulse", "Punkt · Puls"], ["ring", "Ring"]]} onCommit={(value) => update("style", value)} />
           <PropertyInput label="Farbe" name="color" value={selected.color} onCommit={(value) => update("color", value)} />
         </>}
-        {selected.type !== "speaking" && <div data-layer-order>
-          <h4 className="property-group-title">Ablauf</h4>
-          <div className="property-order-grid">
-            <PropertyInput label="Start" name="start" value={selected.start ?? ""} describedBy={orderHintId}
-              options={[["", "Sofort"], ["after_voice", "Nach der Sprachausgabe"]]}
-              disabledOptions={anchorLocked(selected, "start") ? ["after_voice"] : undefined}
-              onCommit={(value) => updateAnchor("start", String(value))} />
-            <PropertyInput label="Ende" name="end" value={selected.end ?? ""} describedBy={orderHintId}
-              options={[["", "Am Schluss"], ["with_voice", "Mit der Sprachausgabe"]]}
-              disabledOptions={anchorLocked(selected, "end") ? ["with_voice"] : undefined}
-              onCommit={(value) => updateAnchor("end", String(value))} />
-          </div>
-          <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>
-            {doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."}</p>
-        </div>}
+        {!mediaLayer && order}
         <h4 className="property-group-title">Animation</h4>
         <div className="property-animation-grid">
           {([["Eingang", "enter", selected.enter], ["Ausgang", "exit", selected.exit]] as const).map(([label, path, animation]) => <div className="property-animation-group" key={path}>

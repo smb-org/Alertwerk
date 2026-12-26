@@ -229,6 +229,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
               <button type="button" className="layer-select" data-layer-action="select" data-layer-action-id={layer.id}
                 data-kind={`${kindLabels[layer.type]}${detail}`} data-second={second || undefined} title={`${layer.name} · ${kindLabels[layer.type]}${detail}`}
                 aria-label={`${layer.name}, ${kindLabels[layer.type]}${detail}`} aria-pressed={selectedLayerId === layer.id}
+                data-z={selectedLayerId === layer.id ? String(layer.z).padStart(2, "0") : undefined}
                 onClick={() => store.actions.setSelectedLayer(layer.id)} onDoubleClick={() => { setRenameValue(layer.name); setEditingLayer(layer.id); }}
                 onKeyDown={(event) => {
                   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -244,7 +245,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
                     Object.assign(target, clampGeometry(target));
                   });
                   event.preventDefault();
-                }}>{layer.name}{selectedLayerId === layer.id && <span className="layer-z" aria-hidden="true">{String(layer.z).padStart(2, "0")}</span>}</button>}
+                }}>{layer.name}</button>}
             <button type="button" data-layer-action="visibility" data-layer-action-id={layer.id}
               aria-label={`${layer.name} ${hidden ? "anzeigen" : "ausblenden"}`} title={`${layer.name} ${hidden ? "anzeigen" : "ausblenden"}`}
               aria-pressed={!hidden} onClick={() => store.actions.toggleHiddenLayer(layer.id)}><Icon name={hidden ? "eyeOff" : "eye"} /></button>
