@@ -67,7 +67,7 @@ Text      ███████████████████████�
 | Länge nicht gespeichert | Das Overlay nimmt die Länge der geladenen Datei. Kennt auch der Browser keine, zählt das gemeldete Ende. Geplant wird wie heute mit der Anzeigezeit |
 | Bild oder GIF aus der Medienliste | nach seiner Anzeigezeit: „Bilder und GIFs zeigen“, ohne genaue Dauer die Mindestdauer oder die feste Dauer |
 | Wiederholtes Video | nach der Länge, mit der es heute zählt |
-| Immer spätestens | an der Obergrenze der Dauer-Einstellung: 30 s, Höchstdauer oder feste Dauer |
+| Immer spätestens | sobald es so lange gespielt hat wie die Obergrenze der Dauer-Einstellung: 30 s, Höchstdauer oder feste Dauer. Nur ein hängendes Video gilt erst 2 s später als zu Ende (4.5) |
 
 - **Danach** bleibt das letzte Bild stehen, solange die Stimme spricht und bis zum Ende des Alerts **(N)**, ohne Ton. Ein wiederholtes Video läuft stumm weiter **(F)**. Endet eine Datei schwarz oder transparent, ist eben das zu sehen.
 - **Kein Video** (weder Video-Ebene noch Medienliste, Medium fehlt, im Zustand unsichtbar): Die Teile folgen direkt aufeinander, in der Reihenfolge vor, zum, nach.
@@ -137,6 +137,7 @@ Für alle Ebenen außer „dem Video“ meint „die Sprachausgabe“ die **letz
 |---|---|
 | nach | nach dem letzten gesprochenen Teil, **frühestens am Ende des Videos** |
 | zum | nach dem letzten gesprochenen Teil, frühestens am Start des Videos |
+| vor | nach dem letzten gesprochenen Teil |
 
 So erscheint ein „Danke!“ im Startfall immer nach dem Video, mit und ohne Nachricht. Gibt es gar kein Audio (aus, neutral, blockiert, beides nicht erzeugt), gilt wie in #185: späte Ebenen starten sofort, nichts endet vorzeitig. Die Sprechanzeige ist sichtbar, solange ein Teil spricht.
 
@@ -149,6 +150,7 @@ Der Alert endet am spätesten dieser Punkte:
 - Ende des letzten Teils plus 2 s
 - Start des Videos plus seine Länge
 - Einsatz der späten Ebenen (4.3) plus deren Länge, wie in #185
+- Einsatz der Ebenen „Mit der Sprachausgabe“ (4.3) plus deren längste Ausgangsanimation
 - Mindestlänge der übrigen Ebenen, wie in #185
 
 Enden alle Ebenen mit der Sprachausgabe, zählt wie in #185 nur ihre längste Ausgangsanimation.
@@ -207,7 +209,7 @@ Folgt auf ein ausgefallenes Video noch ein Teil „nach“, erscheint es auch sp
 
 Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe:
 
-- Zwei Auswahlfelder nebeneinander: **„Ansage“** und **„Nachricht des Zuschauers“**, je „Vor dem Video“, „Zum Video“, „Nach dem Video“. PR #214 hält neben „Stimme“ nur **eine** Zelle frei, gebraucht wird eine eigene Zeile.
+- Zwei Auswahlfelder nebeneinander: **„Ansage“** und **„Nachricht des Zuschauers“**, je „Vor dem Video“, „Zum Video“, „Nach dem Video“. Der Editor hält neben „Stimme“ nur **eine** Zelle frei, gebraucht wird eine eigene Zeile.
 - Ein Satz darunter fasst zusammen: „Erst das Video, dann die Ansage, dann die Nachricht.“
 - Ist das Vorlesen der Nachricht aus, bleibt ihr Feld bedienbar: „Wirkt nur, wenn die Nachricht vorgelesen wird.“ Eine Regel kann das einschalten.
 - Ohne „Video“ sind beide Felder gesperrt: „Dieser Alert hat kein Video. Die Teile werden nacheinander gesprochen.“ Gespeichertes bleibt erhalten.
@@ -254,9 +256,9 @@ Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe
 |---|---|---|
 | 1 | Format, Ableitung und Prüfung, Trennung des Sprechtexts, Zustellfrist, Szenenblock als Liste, Schrittfolge im Overlay, `voice_parts`, **Token-Erneuerung und Replay**, Hinweis für alte Seiten. Der Server nimmt nur Nr. 9 an | keine, kein Alert trägt das Feld. Kriterium 3 gilt ab hier |
 | 2 | zwei Audios, übrige Kombinationen | keine |
-| 3 | Editor, Zeitleiste und Vorschau, nach dem Merge von PR #214 | macht die Einstellung zugänglich |
+| 3 | Editor, Zeitleiste und Vorschau | macht die Einstellung zugänglich |
 
 - Das Overlay aus PR 1 spielt schon jede Liste und jede Stelle, geprüft mit nachgebauten Szenen. Sonst bräuchte PR 2 eine weitere Fähigkeit und ein erneutes Neuladen in OBS.
-- **Nach PR 1 folgt ein echter Test des Startfalls in OBS**, bevor PR 2 beginnt: Konfiguration exportieren, das Feld bei einem Alert eintragen, importieren, OBS-Quelle neu laden, Test-Alert senden. Der Import ersetzt Regeln, Alerts, Listen und Zähler des Kanals, deshalb auf einem Testkanal oder außerhalb des Streams, das unveränderte Original aufheben.
-- PR 1 und 2 überschneiden sich mit PR #214 nur in den Speicherwegen (`admin.ts`, `config-import.ts`). `src/stage.ts`, `src/voice.ts` und die Zeitrechnung in `src/shared` ändert er nicht.
+- **Nach PR 1 folgt ein echter Test des Startfalls in OBS**, bevor PR 2 beginnt: das Feld bei einem einzelnen Test-Alert über den vorhandenen Endpunkt in der Browser-Konsole des angemeldeten Dashboards setzen, OBS-Quelle neu laden, Test-Alert senden und das Feld ebenso wieder entfernen.
+- PR 1 und 2 ändern nichts unter `src/dashboard`, dort wird parallel weitergearbeitet. PR 3 stimmt sich damit ab.
 - Jeder PR zieht 7.1 bis 7.6 der Hauptspec nach.

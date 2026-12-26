@@ -10,15 +10,15 @@
 
 **Spec:** [docs/designs/sprachausgabe-ablauf.md](../../designs/sprachausgabe-ablauf.md), freigegeben. „Spec 4.4“ meint ihre Abschnitte, „K5“ ihr Abnahmekriterium 5, „Nr. 9“ die Zeile der Tabelle in 2.2.
 
-Der Plan enthält bewusst keinen Code. Er legt Namen, Verträge, Grenzfälle und Reihenfolge fest. Maßgeblich ist der Name, nicht die Zeile. Ausgangsstand ist `b1671ef`, das ist zugleich `v0.4.0`.
+Der Plan enthält bewusst keinen Code. Er legt Namen, Verträge, Grenzfälle und Reihenfolge fest. Maßgeblich ist der Name, nicht die Zeile. Ausgangsstand ist `0cb10f3` (`main` nach PR #214). Vergleichsstand für den Rückweg ist `v0.4.0`; Overlay, Zustellung, Stimme und Szenenrechnung sind in beiden gleich. „Vorversion“ meint die letzte Version vor PR 1, also `v0.4.0` oder das als Entwurf vorliegende `v0.5.0`.
 
 ## Global Constraints
 
 - Ein PR zu Issue #208, Branch `feat/sprachausgabe-startfall`. Der PR schreibt „Teil von #208“; `Closes #208` steht erst in PR 3. **Agenten mergen nie und veröffentlichen kein Release.**
-- Nicht anfassen: `src/dashboard/`, `README.md`, `scripts/run-e2e.mjs` (PR #214 baut dort um). In `admin.ts` und `config-import.ts` nur die in Task 3 genannten Stellen ändern, #214 ändert beide Dateien ebenfalls.
+- Nicht anfassen: `src/dashboard/`, dort wird parallel weitergearbeitet (PR #218 ist offen). `README.md` und `scripts/run-e2e.mjs` braucht PR 1 nicht. In `admin.ts` und `config-import.ts` nur die in Task 3 genannten Stellen ändern.
 - Kein Schemawechsel, keine Migration, das Dokument bleibt `v: 2`.
 - Auswertung im Webhook-Pfad bleibt ohne Netzwerk. Alles Neue mit Netzwerk läuft in `prepareAlertScene`, also im Alarm-Tick.
-- Neue Logik als freie Funktionen in eigenen Modulen. Keine Datei unter `src/channel*` über 2.000 Zeilen (`admin.ts` steht bei 1.825). Der Verlaufseintrag bleibt in derselben Transaktion wie die Änderung.
+- Neue Logik als freie Funktionen in eigenen Modulen. Keine Datei unter `src/channel*` über 2.000 Zeilen (`admin.ts` steht bei 1.916, also dort nur die Aufrufe). Der Verlaufseintrag bleibt in derselben Transaktion wie die Änderung.
 - Was ins Overlay-Skript kopiert wird (`toString()`), ist in sich geschlossen: keine Modulkonstanten, keine Aufrufe anderer Modulfunktionen. `scripts/test-overlay-after-voice.mjs` prüft das für jede eingebettete Funktion.
 - Grenzen wörtlich: 200 Zeichen und 400 Bytes, Sound höchstens 4 s abwarten, 2 s Nachlauf, 2 s Wartezeit bei Störungen, 58 s Ende nach dem Empfang, im Plan 56 s mit Startreserve, harte Frist 60 s.
 - Keine Ziffernfolgen ab sechs Stellen, keine Secrets, keine echten IDs.
@@ -29,21 +29,21 @@ Fälle, die die Spec nur andeutet. Jeder hat einen Test in der genannten Task.
 
 1. Die Ansage endet mit einem Punkt („Danke.“), die Nachricht ist „Hallo“: Die Nahtprüfung darf darin keine Domain sehen und die Nachricht nicht streichen. (4)
 2. Das Video stockt 1,5 s und läuft weiter: Die Stimme wartet auf das echte Ende und spricht nicht hinein. (9)
-3. Ein Alert wird gestoppt oder vom nächsten abgelöst, während ein Teil noch aussteht: Vom alten Alert ist danach nichts mehr zu hören. (9)
+3. Ein Alert wird gestoppt oder vom nächsten abgelöst, während ein Teil spricht oder aussteht: Alle Audioelemente des alten Alerts sind angehalten, keines startet später noch. (9)
 4. Nach einem Rückfall von PR 2 auf PR 1 steht eine noch nicht freigegebene Kombination im Dokument: Der Alert spielt wie ohne das Feld, statt zu scheitern. (2, 10)
 5. Eine Datei ohne Längenangabe (`duration` ist `Infinity`): Das gemeldete Ende zählt, nicht die geplante Anzeigezeit. (9)
 
 ## Widersprüche und Lücken zwischen Spec und Code
 
-Die Spec bleibt unverändert. Der Plan setzt jeweils den Vorschlag um; W1 bis W3 sollte der Nutzer kennen, bevor PR 2 beginnt.
+Der Plan setzt jeweils den Vorschlag um. W1 bis W3 sind in der Spec nachgetragen (4.4, 4.3, 2.3) und stehen hier nur als Begründung.
 
 | Nr. | Befund | Vorschlag, so geplant |
 |---|---|---|
-| W1 | Spec 4.4 gibt der Ausgangsanimation einer Ebene „Mit der Sprachausgabe“ keinen Platz, wenn der Einsatz am Videoende liegt: Nr. 6 ohne Nachricht hat Einsatz und Ende bei 10 s, die Animation fiele weg. In PR 1 vom Server aus nicht erreichbar, das Overlay soll danach aber fertig sein | Das Ende liegt zusätzlich frühestens am Einsatz plus der längsten Ausgangsanimation dieser Ebenen. Die Zeiten aus 2.2 (ohne Animation) ändern sich nicht |
-| W2 | Die Tabelle in 4.3 nennt keine Zeile für „vor“. Bei Nr. 2 und 3 ohne Vorlesen der Nachricht ist „vor“ die letzte mögliche Stelle | „Vor“: nach dem letzten gesprochenen Teil, ohne Untergrenze durch das Video |
-| W3 | 2.3 sagt „immer spätestens an der Obergrenze“, K11 lässt ein hängendes Video 2 s darüber hinaus gelten (52 s feste Dauer, Ansage bei 54 s der Uhr) | Ein laufendes Video endet, sobald es so lange gespielt hat wie die Obergrenze. Nur ein hängendes bekommt die 2 s |
+| W1 | Spec 4.4 gab der Ausgangsanimation einer Ebene „Mit der Sprachausgabe“ keinen Platz, wenn der Einsatz am Videoende liegt: Nr. 6 ohne Nachricht hat Einsatz und Ende bei 10 s, die Animation wäre entfallen. In PR 1 vom Server aus nicht erreichbar, das Overlay soll danach aber fertig sein | Das Ende liegt zusätzlich frühestens am Einsatz plus der längsten Ausgangsanimation dieser Ebenen. Die Zeiten aus 2.2 (ohne Animation) ändern sich nicht |
+| W2 | Die Tabelle in 4.3 nannte keine Zeile für „vor“. Bei Nr. 2 und 3 ohne Vorlesen der Nachricht ist „vor“ die letzte mögliche Stelle | „Vor“: nach dem letzten gesprochenen Teil, ohne Untergrenze durch das Video |
+| W3 | 2.3 sagte „immer spätestens an der Obergrenze“, K11 lässt ein hängendes Video 2 s darüber hinaus gelten (52 s feste Dauer, Ansage bei 54 s der Uhr) | Ein laufendes Video endet, sobald es so lange gespielt hat wie die Obergrenze. Nur ein hängendes bekommt die 2 s |
 | W4 | Die Spec nennt keinen Fehlercode für Kombinationen, die PR 1 noch ablehnt | `voice_order_unsupported`, entfällt mit PR 2 |
-| W5 | `applySceneTrim` lässt die Zeiten der Sprache heute unverändert. Mit „nach dem Video“ hängt der erste Start von der Länge des Ausschnitts ab | Der Plan im Trim-Eintrag trägt den ersten Start (`first_ms`), `scene.tts.start_ms` folgt daraus |
+| W5 | `applySceneTrim` lässt die Zeiten der Sprache heute unverändert. Mit „nach dem Video“ hängt der erste Start von der Länge des Ausschnitts ab | Der Plan im Trim-Eintrag trägt den ersten Start (`first_ms`). Die gespeicherte Szene trägt in `scene.tts.start_ms` den früheren der beiden Starts, siehe „Rückweg“ |
 | W6 | Der vorhandene Dashboard-Hinweis erscheint ohne Änderung (`order_outdated`), sein Text passt nur grob: „bis dahin starten alle Ebenen mit dem Alert“ sagt nichts über die Stimme | In PR 1 so lassen, **Aufgabe für PR 3:** Text ergänzen |
 | W7 | Bei „{message}, sagt {name}“ beginnt die Ansage mit einem Komma („, sagt Testperson“) | So lassen, die Spec verlangt kein Säubern. Beim OBS-Test hinhören |
 
@@ -61,7 +61,16 @@ Die Spec bleibt unverändert. Der Plan setzt jeweils den Vorschlag um; W1 bis W3
 | `ResolvedScene.voice_order?` | `{ parts: SceneVoicePart[]; plan: SceneVoicePlan }`, `parts` in Abspielreihenfolge |
 | `SceneTrim.voice_plan?` | `SceneVoicePlan` der zugeschnittenen Fassung, keine Adressen |
 
-Regeln für Szenen mit `voice_order`: Es gibt kein `after_voice`, kein `end_uncertain`, kein `early_end`. Ebenen „des Videos“ tragen weder `start` noch `end`, andere behalten beides. `scene.tts` trägt den ersten Teil mit `start_ms = plan.first_ms`. Fehlt jedes Audio, fehlt der Block, und die Szene ist die eines Alerts ohne `tts.order` und ohne Stimme.
+Regeln für Szenen mit `voice_order`: Es gibt kein `after_voice`, kein `end_uncertain`, kein `early_end`. Ebenen „des Videos“ tragen weder `start` noch `end`, andere behalten beides. `scene.tts` trägt den ersten Teil. Fehlt jedes Audio, fehlt der Block, und die Szene ist die eines Alerts ohne `tts.order` und ohne Stimme.
+
+### Rückweg auf die Vorversion
+
+Zusage: Beim Replay eines neuen Ereignisses ist der erste Teil vollständig zu hören, soweit er vor der Grenze Platz hat. Der alte Worker verwirft `voice_plan`, reicht `voice_order` und `tts.start_ms` der ungeschnittenen Szene weiter, setzt aber die kürzeren Zeiten des Zuschnitts. Er erneuert nur `scene.tts.url`. Zwei Regeln genügen, ein Signal des sendenden Workers braucht es nicht:
+
+- **Gespeicherter Start:** `scene.tts.start_ms` ist ohne Zuschnitt `plan.first_ms`, mit Zuschnitt das Kleinere aus `plan.first_ms` und `voice_plan.first_ms`. So endet der Teil in beiden Fassungen vor `audio_end_ms`. Beispiel Video 12 s, Ausschnitt 6 s, Ansage 8 s: Mit Start 12 s bräche die alte Seite bei 16 s ab, mit Start 6 s endet der Teil bei 14 s.
+- **Adresse des ersten Teils:** Das neue Overlay spielt ihn aus `scene.tts.url`, nur weitere Teile aus `parts[].url`. `scene.tts.start_ms`, `audio_end_ms` und `visible_ms` sind im neuen Ablauf keine Grenze, maßgeblich sind Plan und tatsächliche Enden.
+
+Eine offene neue Seite lädt nach dem Versionswechsel **nicht** von selbst neu: Sie verbindet sich neu und lädt erst nach fünf Fehlversuchen in Folge. Ein neuer Overlay-Link trennt sie endgültig, die Quelle muss dann ohnehin neu geöffnet werden. **Bekannte Grenze ab PR 2:** Wird nach dem Ereignis der Link erneuert, die neue Seite damit geöffnet und erst dann zurückgegangen, bleibt beim Replay ein zweiter Teil stumm.
 
 ### Die Schrittregeln (Spec 2.1, 4.3, 4.4)
 
@@ -111,9 +120,10 @@ Jede Task folgt demselben Ablauf: Test schreiben, aus dem erwarteten Grund rot s
 
 - [ ] Szenen aufzeichnen, `JSON.stringify(composeAlertScene(input, media))` als Text, Bauart wie im vorhandenen Fixture. Fälle: spätes Video 12 s bei 5 s Stimme (genau, ungenau, fest 7 s); dasselbe mit Sound 1,5 s und 6 s; Titel mit `end: "with_voice"` neben sofortigem Video; alle Ebenen enden mit der Stimme; spätes zugeschnittenes Video 2–7 s; spätes Video neben sofortigem (Startreserve); Stimme 57,5 s; Anker ohne Stimme.
 - [ ] Sprechtext aufzeichnen, Ergebnis von `alertSpeech`: Haupttext, „Gesprochener Text“, eigener Text der Regel, KI-Text; je mit und ohne Vorlesen; `{message}` in der Vorlage; 200 Zeichen Nachricht; Kürzung über 400 Bytes; Sperrbegriff in der Nachricht und in der Ansage; leerer Text; neutral.
-- [ ] Zustellung aufzeichnen, im Kanal wie in `tests/worker/after-voice-stage.test.ts`: die Schlüsselnamen von Nachricht, Szene und `render` für einen Alert ohne `tts.order`, damit ein zusätzliches Feld auffällt.
-- [ ] Die Werte einmal mit einem Wegwerf-Skript gegen `b1671ef` erzeugen und als Literale einfügen. Der Kopfkommentar sagt wie im Vorbild, dass kein Testlauf sie schreibt und niemand sie neu erzeugt.
-- [ ] Gegenprobe: Ein testweise geänderter Wert in `VOICE_ORDER_WAIT_MS` macht den Test rot; Änderung zurücknehmen. `git diff b1671ef -- src` ist leer.
+- [ ] Zustellung aufzeichnen, im echten Kanalpfad wie in `tests/worker/after-voice-stage.test.ts`: das **vollständige** gesendete Paket und das gespeicherte `render`, als Text in ursprünglicher Schlüsselreihenfolge. Fälle ohne `tts.order`: Stimme am Anfang mit Nachricht; Anker aus #185; Zuschnitt an einer Seite mit und einer ohne `trim`; Treffer im Audio-Cache; Google antwortet mit Fehler (`unavailable`); Sperrbegriff in der Vorlage (`policy`); Replay des Falls mit Zuschnitt.
+- [ ] Nur flüchtige Werte durch feste Platzhalter ersetzen: `id`, `delivery_id`, `at`, das Medien-Token in `t=` und der zufällige Teil von Medienschlüsseln. Der Hash der Sprachdatei bleibt, er hängt nur an Stimme und Text. Zeiten, Fristen, Texte und `fx` werden nie ersetzt. Zwei Läufe hintereinander ergeben denselben Text.
+- [ ] Die Werte einmal mit einem Wegwerf-Skript gegen `0cb10f3` erzeugen und als Literale einfügen. Der Kopfkommentar sagt wie im Vorbild, dass kein Testlauf sie schreibt und niemand sie neu erzeugt.
+- [ ] Gegenprobe: Ein testweise geänderter Wert in `VOICE_ORDER_WAIT_MS` macht den Test der Szenen rot, ein um 1 ms geändertes `ttsMs` in `prepareAlertScene` den der Zustellung; Änderungen zurücknehmen. `git diff 0cb10f3 -- src` ist leer. `git diff v0.4.0 0cb10f3` zeigt in `src/stage.ts`, `src/channel/stage.ts`, `src/channel/scene-media.ts`, `src/voice.ts` nichts und in `src/shared` nur `changes.ts`; die Werte gelten also auch für v0.4.0 (K3).
 - [ ] Commit: `🧪 test(alerts): Szenen und Sprechtext vor dem neuen Ablauf festhalten`
 
 ### Task 2: Format, Prüfung und Ableitung
@@ -172,18 +182,18 @@ Jede Task folgt demselben Ablauf: Test schreiben, aus dem erwarteten Grund rot s
 **Produces:** `alertSpeechParts(input: AlertSpeechInput, order: VoiceOrder): SpeechPartsResult`
 - `null`: wie bei `alertSpeech` (aus, neutral, weder Haupttext noch „Gesprochener Text“)
 - `{ ok: false, reason: "policy" }`: Ansage fällt durch
-- `{ ok: true, parts: Array<{ at: VoicePosition; text: string }>, text: string, last_at: VoicePosition }`: `parts` darf leer sein, `text` ist alles hintereinander für `render.tts_text`
+- `{ ok: true, parts: Array<{ at: VoicePosition; text: string }>, text: string, last_at: VoicePosition }`: `parts` darf leer sein, `text` ist alles in Abspielreihenfolge, mit Leerzeichen verbunden, für `render.tts_text`
 
 **Regeln:**
 - Ansage: Vorlage nach heutiger Rangfolge, `message` und `args` leer; KI-Text wörtlich. Nachricht: nur der Platzhalter `message`, wenn `readUserText ?? doc.tts.read_user_text` gilt.
 - Reihenfolge: säubern, Ansage auf 200 Zeichen und 400 Bytes kürzen, Nachricht auf den Rest abzüglich eines Leerzeichens, wie heute an Wortgrenze bei der Bytegrenze. Bleibt nichts übrig, entfällt sie.
-- Prüfung: jeder Teil einzeln, dann `Ansage + Leerzeichen + Nachricht`, also genau so, wie es gesprochen wird. Ohne Leerzeichen sähe die Domainprüfung in „Danke.Hallo“ eine Adresse.
+- Prüfung: jeder Teil einzeln, dann beide mit Leerzeichen **in Abspielreihenfolge**: Bei Nr. 4, 7 und 8 steht die Nachricht vorn, sonst die Ansage. Das Budget bekommt trotzdem immer zuerst die Ansage. Ohne Leerzeichen sähe die Domainprüfung in „Danke.Hallo“ eine Adresse.
 - Eine gestrichene Nachricht erzeugt keinen Eintrag, wie heute beim zweiten Versuch ohne Zuschauertext.
 - Gleiche Stelle ergibt einen Teil, verschiedene ergeben zwei, sortiert vor, zum, nach. `last_at`: die spätere der beiden Stellen, ohne Vorlesen nur die der Ansage.
 
 - [ ] Rote Tests: „{name} schreibt: {message}“ wird „Testperson schreibt: Hallo“; Vorlage „{message}“ spricht nur „Hallo“; „{message}, sagt {name}“ mit 200 × „a“ ergibt „, sagt Testperson “ und 182 × „a“, zusammen 200 Zeichen (K8); KI-Text mit `{message}` bleibt wörtlich; Ansage mit 200 Zeichen verdrängt die Nachricht; Emoji-Text über 400 Bytes zerschneidet kein Zeichen.
-- [ ] K10: Sperrbegriff in der Nachricht; Sperrbegriff „foo bar“ mit Ansage „… foo“ und Nachricht „bar …“; Sperrbegriff in der Ansage; leere Ansage und leere Nachricht (`parts` leer, kein Fehler); Review Focus 1.
-- [ ] Trennung für alle sieben Kombinationen: Zahl, Reihenfolge und `at` der Teile, `last_at` mit und ohne Vorlesen und bei leerer Nachricht.
+- [ ] K10: Sperrbegriff in der Nachricht; Sperrbegriff „foo bar“ mit Ansage „… foo“ und Nachricht „bar …“ bei Nr. 9; derselbe bei Nr. 4, 7 und 8 mit Nachricht „foo“ und Ansage „bar“: Nachricht entfällt, mit vertauschten Texten bleibt sie; Sperrbegriff in der Ansage; leere Ansage und leere Nachricht (`parts` leer, kein Fehler); Review Focus 1.
+- [ ] Trennung für alle sieben Kombinationen: Zahl, Reihenfolge und `at` der Teile, `last_at` mit und ohne Vorlesen und bei leerer Nachricht. `text` beginnt bei Nr. 4, 7 und 8 mit der Nachricht, auch wenn sie gekürzt wurde.
 - [ ] Commit: `✨ feat(voice): Ansage und Nachricht getrennt vorbereiten`
 
 ### Task 5: Audios unter einer Frist
@@ -196,10 +206,15 @@ Jede Task folgt demselben Ablauf: Test schreiben, aus dem erwarteten Grund rot s
 
 **Produces:** `speakParts(options: Omit<VoiceOptions, "text" | "timeoutMs" | "signal"> & { texts: string[]; timeoutMs: number }): Promise<Array<{ url: string; ms: number; cache_hit: boolean } | null>>`, gleiche Länge und Reihenfolge wie `texts`.
 
-**Regeln:** Alle starten gleichzeitig. Die Frist ist `min(4.000, timeoutMs)` und umfasst Anmeldung, Google sowie Lesen und Schreiben in R2. Beim Ablauf kommt zurück, was fertig ist, der Rest ist `null`. Der Zeitgeber wird immer aufgeräumt. `signal` verhindert nach Ablauf nur, dass nach einem späten Lesen in R2 noch eine Anfrage an Google beginnt; ohne `signal` verhält sich `speak` wie heute.
+**Regeln:** Alle starten gleichzeitig. Die Frist ist `min(4.000, timeoutMs)` und umfasst Anmeldung, Google sowie Lesen und Schreiben in R2. Beim Ablauf kommt zurück, was fertig ist, der Rest ist `null`. Der Zeitgeber wird immer aufgeräumt.
 
-- [ ] Rote Tests mit falscher Uhr: `head` hängt bei Text 1, Text 2 ist nach 200 ms fertig: Ergebnis nach genau 4.000 ms `[null, Audio 2]`; `put` hängt ebenso; `timeoutMs: 1.500` endet nach 1.500 ms; `head` antwortet nach 5 s: keine Anfrage an Google; ein Text ergibt eine Anfrage, zwei ergeben zwei gleichzeitige, warmer Cache keine (K9); leere Liste ergibt sofort `[]`.
-- [ ] `tests/worker/voice.test.ts` bleibt unverändert grün. Commit: `✨ feat(voice): gemeinsame Frist für alle Audios eines Alerts`
+- `signal` trägt die gemeinsame Frist in `speak`. Geprüft wird es nach `head` (vor der Anmeldung) und nach der Anmeldung (vor der Synthese). Zusätzlich zum heutigen Zeitlimit bricht es die Synthese samt Lesen der Antwort ab.
+- Eine laufende Anmeldung bricht es nicht ab: Gleichzeitige Aufrufe teilen sie, sie hat ihr eigenes Limit von 2 s, und das Token wird weiterverwendet.
+- **Ausnahme beim Schreiben:** Ein vollständig empfangenes Audio wird auch nach Ablauf noch in R2 abgelegt. Es ist schon bezahlt, ein Alert mit demselben Text trifft dann den Cache, und `speakParts` wartet nicht darauf. Endet die Instanz vorher, fehlt nur der Cache-Eintrag. Für diesen Alert zählt das Audio nicht mehr.
+- Ohne `signal` verhält sich `speak` in jedem Schritt wie heute.
+
+- [ ] Rote Tests mit falscher Uhr: `head` hängt bei Text 1, Text 2 ist nach 200 ms fertig: Ergebnis nach genau 4.000 ms `[null, Audio 2]`; `put` hängt ebenso; `timeoutMs: 1.500` endet nach 1.500 ms; `head` antwortet nach 5 s: weder Anmeldung noch Synthese; **Anmeldung kehrt erst nach Ablauf zurück** (Frist 1.000 ms, gemeinsame Anmeldung schon früher von einem anderen Aufruf begonnen, Antwort nach 1.500 ms): keine Synthese, kein `put`; Synthese beim Ablauf noch offen: Abruf abgebrochen, kein `put`; Audio kurz vor Ablauf empfangen, `put` hängt: Ergebnis pünktlich `null`, genau ein `put`; ein Text ergibt eine Anfrage, zwei ergeben zwei gleichzeitige, warmer Cache keine (K9); leere Liste ergibt sofort `[]`.
+- [ ] `tests/worker/voice.test.ts` bleibt unverändert grün, dazu ein Test: ohne `signal` dieselben Aufrufe in derselben Reihenfolge wie heute. Commit: `✨ feat(voice): gemeinsame Frist für alle Audios eines Alerts`
 
 ### Task 6: Schrittfunktionen, Plan und Szene
 
@@ -235,12 +250,12 @@ Jede Task folgt demselben Ablauf: Test schreiben, aus dem erwarteten Grund rot s
 **Modell:** sonnet · **Abhängig von:** 6
 
 **Files:**
-- Modify: `src/shared/scene-trim.ts`
+- Modify: `src/shared/scene-trim.ts`, `src/channel/scene-media.ts` (gespeicherter Start)
 - Test: `tests/worker/voice-parts-trim.test.ts` (neu)
 
-**Regeln:** `sceneTrimFromScene` schreibt `voice_plan` nur bei Szenen mit Block. `applySceneTrim` nimmt `parts` aus der Szene, `plan` aus dem Eintrag und setzt `tts.start_ms = voice_plan.first_ms` (W5). Hat die Szene einen Block, der Eintrag aber keinen Plan, entfallen Block, `start` und `end`; nie mischen. `parseSceneTrim` prüft den Plan streng und verwirft einen defekten Eintrag ganz, wie heute.
+**Regeln:** `sceneTrimFromScene` schreibt `voice_plan` nur bei Szenen mit Block. `applySceneTrim` nimmt `parts` aus der Szene, `plan` aus dem Eintrag und setzt `tts.start_ms = voice_plan.first_ms`. `composeAlertScene` legt in der ungeschnittenen Szene den früheren Start ab (W5, „Rückweg“). Hat die Szene einen Block, der Eintrag aber keinen Plan, entfallen Block, `start` und `end`; nie mischen. `parseSceneTrim` prüft den Plan streng und verwirft einen defekten Eintrag ganz, wie heute.
 
-- [ ] Rote Tests: Video 12 s, Ausschnitt 2–8 s, Startfall: ungeschnitten beginnt der Teil bei 12 s, zugeschnitten bei 6 s, auch in `tts.start_ms`. `applySceneTrim(scene, trim)` gleicht der direkt aufgelösten Szene, auch nach `JSON.parse(JSON.stringify())`. Der Eintrag enthält kein „/media/“. Je ein defekter Plan: fehlendes Feld, negative Zeit, unbekannte Stelle.
+- [ ] Rote Tests: Video 12 s, Ausschnitt 2–8 s, Startfall: `first_ms` ist ungeschnitten 12 s, im Trim-Eintrag 6 s, `tts.start_ms` in beiden Fassungen 6 s. Rückweg als Rechnung, mit genauer und ohne genaue Dauer: gespeicherter Start + 8 s Ansage liegt nicht nach `visible_ms` und `audio_end_ms` beider Fassungen. `applySceneTrim(scene, trim)` gleicht der direkt aufgelösten Szene, auch nach `JSON.parse(JSON.stringify())`. Der Eintrag enthält kein „/media/“. Je ein defekter Plan: fehlendes Feld, negative Zeit, unbekannte Stelle.
 - [ ] Commit: `✨ feat(alerts): Ablauf der Sprachausgabe mit Zuschnitt`
 
 ### Task 8: Overlay, regulärer Ablauf
@@ -253,7 +268,9 @@ Jede Task folgt demselben Ablauf: Test schreiben, aus dem erwarteten Grund rot s
 
 **Vertrag:**
 - `playAlert` nimmt bei `voice_order` mit mindestens einem Teil den neuen Weg `playVoiceParts`, sonst unverändert den alten. Fehlt `voice_order`, ändert sich kein Aufruf und kein Zeitgeber.
-- Alle Audios laden beim Empfang, je Teil ein Element, wiederverwendet wird `loadVoice` mit Adresse als Parameter. Die Sprechanzeige ist sichtbar, solange ein Teil spricht.
+- Alle Audios laden beim Empfang, je Teil ein Element, der erste aus `scene.tts.url`. Wiederverwendet wird `loadVoice` mit Adresse als Parameter.
+- **Eigentum:** Heute überschreibt `loadVoice` `playing.tts`, und `teardown` hält nur dieses Element an. Im neuen Weg führt der aktive Alert eine Liste **aller** Sprachelemente. Ist ein Teil erledigt, wird sein Element angehalten. `teardown` hält alle an, ob Ende, Stopp, Ablösung oder Frist. Danach startet keines mehr, auch nicht aus einem offenen `play()` oder späten `canplay`.
+- Die Sprechanzeige ist sichtbar, solange ein Teil spricht.
 - Wartet das Video auf einen Teil „vor“, sind seine Ebenen unsichtbar, die Videos stumm, angehalten und ohne `autoplay`. Dann startet alles gemeinsam von vorn mit seinem Ton. Solche Videos halten die Startreserve nicht auf.
 - Ende eines `clip`: `ended`, bei Zuschnitt `aw-clip-end`, oder gespielte Zeit im Ausschnitt gleich `cap_ms` (W3; an der Obergrenze Abspielkopf prüfen, bei Rückstand um den Rest neu stellen). Ende von `time`: `ms` nach dem Start.
 - Nach dem Ende bleibt das letzte Bild bis zum Schluss stehen, stumm und angehalten. Eine Wiederholung läuft stumm weiter, ein Bild bleibt.
@@ -268,6 +285,7 @@ Der Prüfstand baut Szenen mit `composeAlertScene` und `voice`, schickt sie durc
 - [ ] K4: Ende bei 9 s ergibt Teile 9–12 und 12–17, Ende 19. Ohne gespeicherte Länge und Ende bei 10 s: wie 2.2.
 - [ ] K6 und K7 im Overlay, dazu eine Ebene „Mit der Sprachausgabe“, die am Einsatz ihren Ausgang beginnt.
 - [ ] K16: letztes Bild bis zum Schluss sichtbar, kein `play` und kein Ton nach dem Ende; Wiederholung bleibt an und wird stumm; Liste mit Bild; Zuschnitt über `aw-clip-end`; zwei Videos; Obergrenze bei fester Dauer 8 s mit Abspielkopf bei 8,0 und bei 7,5 s (Teil bei 8,0 und 8,5 s).
+- [ ] Rückweg: Szene mit ungeschnittenem Block, aber Ausschnitt an der Video-Ebene, und veraltetem Token nur in `parts[0].url`: Der erste Teil beginnt am Ende des Ausschnitts und ist ganz zu hören.
 - [ ] `node scripts/test-overlay-after-voice.mjs` und `test-overlay-bundle.mjs` bleiben ohne Anpassung grün. Commit: `✨ feat(overlay): Ansage und Nachricht vor, zum oder nach dem Video spielen`
 
 ### Task 9: Overlay, Störungen und Grenze
@@ -279,17 +297,18 @@ Der Prüfstand baut Szenen mit `composeAlertScene` und `voice`, schickt sie durc
 **Vertrag (Spec 4.5):**
 - Sofort zu Ende: `error`, abgelehntes `play()`, leerer Ausschnitt. Bestimmen mehrere Videos das Ende, zählt nur das gestörte als zu Ende.
 - 2 s nach Start der Uhr noch kein `playing`: zu Ende. Nach einem Teil „vor“ höchstens 2 s auf Bereitschaft warten, dann zu Ende, „zum“ spricht ab da.
-- Hängen: 2 s nach dem erwarteten Ende, gezählt ab dem ersten `playing`. Die Länge kommt aus der Datei, sonst aus `ms`, sonst aus `cap_ms`.
+- Hängen: 2 s nach dem erwarteten Ende, gezählt ab dem ersten `playing`. Gerechnet wird mit der **wirksamen** Länge: dem Ausschnitt innerhalb der geladenen Datei, ohne Ausschnitt der ganzen Datei, sonst `ms`, sonst `cap_ms`, immer höchstens `cap_ms`.
 - Ein Teil gilt als erledigt, wenn er einen Fehler meldet, nicht binnen 2 s nach seinem Start zu hören ist oder 2 s über seine Länge hängt. Ein Fehler vor seinem Einsatz zählt, sobald er an der Reihe ist.
 - Folgt noch ein Teil „nach“, bleibt ein Video, das nie lief, verborgen, stumm und angehalten, auch wenn es später lädt. Eines, das mittendrin hängt, bleibt als Standbild stehen, stumm. Folgt nichts, darf es nachkommen.
-- `teardown` löst Zeitgeber und Zuhörer aller Teile und Videos.
+- `teardown` löst Zeitgeber und Zuhörer aller Teile und Videos und hält alle Sprachelemente an (Task 8).
 - Erst am Ende dieser Task meldet `hello.caps` zusätzlich `voice_parts`.
 
 - [ ] Rote Tests K5: Fehler bei 1 s: Teile 1–4, 4–9, Ende 11; nie begonnen: 2–5, 5–10, Ende 12; hängt bei 5 s: erster Teil bei 12 s, Ende 22.
+- [ ] Hängen mit wirksamer Länge: Datei 60 s, Ausschnitt 6 s, hängt nach dem Start: Ansage bei 8 s. Datei 20 s mit bekannter Länge, feste Dauer 8 s, hängt nach dem Start: Ansage bei 10 s.
 - [ ] K11: feste Dauer 52 s, Video ohne bekannte Länge, Startreserve ganz verbraucht, `playing` bei 2 s nach dem Empfang, dann nichts: Ansage 56 s nach dem Empfang, abgeschnitten bei 58 s, `done` mit `ok`, kein `timeout`.
 - [ ] Beide Audios fehlen im Startfall: Titel bis 10 s, Ende 10, Ebenen „Mit der Sprachausgabe“ bleiben (K2). Nur der erste Teil fehlt: der zweite beginnt sofort. Ein Teil beginnt nie und einer hängt: je 2 s Verzögerung.
 - [ ] Video lädt nach dem Ausfall doch noch: im Startfall bleibt es verborgen und stumm, in einer Szene ohne Teil „nach“ (Nr. 2) erscheint es.
-- [ ] Review Focus 2 (1,5 s Stocken: Teil am echten Ende bei 11,5 s), 5 (`duration: Infinity`) und 3 (Stopp und nächster Alert je vor, zwischen und während der Teile; Prüfung wie im Bestand: kein Zeitgeber, kein Zuhörer übrig).
+- [ ] Review Focus 2 (1,5 s Stocken: Teil am echten Ende bei 11,5 s), 5 (`duration: Infinity`) und 3: Stopp und nächster Alert, je vor dem ersten Teil, während des ersten bei geladenem zweiten, dazwischen und während des zweiten. Danach sind **alle** Sprachelemente des alten Alerts angehalten (`paused`), keines meldet später noch `play`, auch wenn es erst dann fertig lädt. Dazu wie im Bestand kein Zeitgeber und kein Zuhörer übrig. Dieselbe Prüfung nach regulärem Ende und an der Grenze von 58 s.
 - [ ] Commit: `✨ feat(overlay): Störungen im Ablauf der Sprachausgabe abfangen`
 
 ### Task 10: Zustellung, Fähigkeit und Replay
@@ -301,7 +320,7 @@ Der Prüfstand baut Szenen mit `composeAlertScene` und `voice`, schickt sie durc
 - Modify: `src/channel/stage.ts` (`prepareAlertScene`, `buildAndSendReservedAlert`, `refreshSceneMediaCredentials`), `src/channel/overlay-caps.ts`
 
 **Produces:**
-- `prepareAlertSpeech(input): Promise<{ ttsUrl; ttsMs; voice; issue; text; voiceName; cacheHit }>`. Der alte Weg zieht unverändert aus `prepareAlertScene` um, samt Bedingungen für Token und Zeitbudget.
+- `prepareAlertSpeech(input): Promise<{ ttsUrl; ttsMs; voice; issue; text; voiceName; cacheHit }>`. Der alte Weg zieht unverändert aus `prepareAlertScene` um, samt Bedingungen für Token und Zeitbudget; die vollständigen Pakete aus Task 1 sichern das ab.
 - `supportsVoiceParts(socket)`; `KNOWN_OVERLAY_CAPS` um `voice_parts` ergänzt.
 
 **Regeln:**
@@ -328,46 +347,48 @@ Der Prüfstand baut Szenen mit `composeAlertScene` und `voice`, schickt sie durc
 - Modify: `docs/designs/alertwerk-spec.md` (7.1 Feld und Ableitung, 7.3 Teile, Budget, Prüfung und Frist, 7.4 Ablauf, Ende und Frist, 7.5 Wiedergabe und Störungen, 7.6 Block, `voice_plan`, `voice_parts`, `order_outdated`; Abschnitt 9: Der Import leitet den Anker ab), `AGENTS.md` (Landkarte: neue Module)
 
 - [ ] E2E nach dem Vorbild von `alert-ablauf.spec.ts`, mit aufgenommenem WebM und Ton: Startfall. Die Stimme beginnt erst, wenn das Video steht; das letzte Bild und der Text sind bis zum Schluss sichtbar; `done` meldet `ok`; `hello` nennt `voice_parts`. Zweiter Test: Videodatei fehlt (404), die Stimme kommt trotzdem.
-- [ ] Rückweg einmal von Hand prüfen (K15), nicht in der CI: `git worktree add <scratch>/v040 v0.4.0`. Dort nimmt `validateComposition` das Dokument an, und der Prüfstand spielt mit `entry` auf das alte `stage.ts` eine neue Szene ohne Fehler, der erste Teil ist zu hören. Export und Import tragen das Feld, weil v0.4.0 Dokumente nicht umschreibt; das mit einem Aufruf von `remapDocMedia` aus v0.4.0 bestätigen. Ergebnis in die PR-Beschreibung, Worktree entfernen.
+- [ ] Rückweg einmal von Hand prüfen (K15), nicht in der CI, in einer Wegwerfkopie der Vorversion: `git worktree add <scratch>/vorher v0.4.0`. Ist inzwischen eine neuere Version veröffentlicht, zuerst `git diff v0.4.0 <Vorversion>` für `src/stage.ts`, `src/channel/stage.ts`, `src/voice.ts` und `src/shared` ansehen; gibt es dort Unterschiede am Ablauf, auch mit ihr prüfen.
+  - Dokument: Speichern, Export und Import über die Wege der Vorversion nehmen es an und erhalten das Feld.
+  - **Replay durch den alten Worker:** `render` (Szene, Frist, Trim) eines in Task 10 zugestellten Ereignisses in den Kanal der Kopie schreiben und dort wiederholen. Einmal ohne und einmal mit Zuschnitt (Video 12 s, Ausschnitt 6 s, Ansage 8 s), je mit genauer und ohne genaue Dauer, dazu einmal nach einem neuen Overlay-Link. Das tatsächlich gesendete Paket festhalten.
+  - Jedes Paket im Prüfstand spielen, mit `entry` auf das alte `stage.ts` und mit dem neuen: Der erste Teil ist von Anfang bis Ende zu hören, `done` meldet `ok`.
+  - Ergebnis und bekannte Grenze in die PR-Beschreibung, Worktree entfernen.
 - [ ] Gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm e2e`, `grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example`.
-- [ ] `git diff --stat main` zeigt nichts unter `src/dashboard`, `README.md`, `scripts/run-e2e.mjs` und keine Änderung an den Fixtures aus Task 1.
+- [ ] `git diff --stat main` zeigt nichts unter `src/dashboard` und keine Änderung an den Fixtures aus Task 1.
 - [ ] Commit: `📝 docs(alerts): Ablauf der Sprachausgabe beschreiben`. Danach Zweitmeinung nach den Projektregeln, PR öffnen, nicht mergen.
 
 ---
 
 ## OBS-Test nach PR 1 (Nutzer)
 
-Voraussetzung: PR 1 ist gemergt und als Release auf der Produktion. Beides macht der Nutzer, außerhalb eines Streams. Der Import ersetzt Regeln, Alerts, Listen, Zähler und Einstellungen des Kanals, deshalb einen Testkanal nehmen oder den eigenen, wenn gerade nichts läuft.
+Voraussetzung: PR 1 ist gemergt und als Release auf der Produktion. Beides macht der Nutzer, außerhalb eines Streams. Geändert wird nur ein einzelner Alert, der eigene Kanal reicht also.
 
-1. Im Dashboard einen Alert vorbereiten: Video-Ebene, Haupttext, „Text vorlesen“ und „Nachricht des Zuschauers vorlesen“ an. Speichern. Ist der Text der Ansage im Haupttext, braucht es keinen eigenen gesprochenen Text.
-2. Exportieren. Das Token wird unsichtbar abgefragt und steht nicht im Verlauf der Shell:
+Am Code geprüft (`0cb10f3`): `GET /api/c/<Kanal>/alerts` liefert je Alert `id`, `record_id`, `name`, `doc`, `revision`. `PUT /api/c/<Kanal>/alerts/<id>` verlangt `name`, `doc`, `expected_revision` und `expected_record_id`. Es genügt die Anmeldung im Dashboard: Der Browser schickt Session-Cookie und passenden `Origin` selbst mit. `Content-Type: application/json` ist Pflicht, ein CSRF-Token gibt es nicht.
 
-   ```sh
-   read -rs ADMIN_TOKEN
-   BASIS=https://alertwerk.esembe.app
-   KANAL=<Kanal-ID>
-   curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" "$BASIS/admin/c/$KANAL/export" -o original.json
+1. Im Dashboard einen eigenen Test-Alert anlegen: Video-Ebene mit sofortigem Start, Haupttext, „Text vorlesen (Google)“ und „Nachricht des Zuschauers vorlesen“ an. Speichern, den Editor schließen.
+2. Im selben Tab die Browser-Konsole öffnen (F12), im Block den Namen eintragen und ihn einfügen:
+
+   ```js
+   const alertsUrl = `/api/c/${location.pathname.split("/")[2]}/alerts`;
+   async function setOrder(order) {
+     const { alerts } = await (await fetch(alertsUrl)).json();
+     const found = alerts.find((entry) => entry.name === "<Alert-Name>");
+     if (!found) return "Alert nicht gefunden";
+     if (order) found.doc.tts.order = order; else delete found.doc.tts.order;
+     const response = await fetch(`${alertsUrl}/${found.id}`, {
+       method: "PUT", headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ name: found.name, doc: found.doc,
+         expected_revision: found.revision, expected_record_id: found.record_id })
+     });
+     const result = await response.json();
+     return [response.status, result.error ?? result.doc.tts.order, result.fields];
+   }
    ```
 
-3. `original.json` unverändert aufheben. Die Datei enthält Listenmitglieder, also nicht ins Repo legen und nicht weitergeben.
-4. Das Feld bei genau einem Alert eintragen und nachsehen, dass eine Zeile erscheint:
-
-   ```sh
-   jq '(.alerts[] | select(.name == "<Alert-Name>") | .doc.tts.order) = {announcement: "after", message: "after"}' original.json > startfall.json
-   jq -c '.alerts[] | select(.doc.tts.order) | [.name, .doc.tts.order]' startfall.json
-   ```
-
-5. Importieren. Bei `channel_busy` warten, bis Warteschlange und Aktionen leer sind. Bei `validation_failed` ist nichts geändert.
-
-   ```sh
-   curl -sS -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Origin: $BASIS" \
-     -H "Content-Type: application/json" --data-binary @startfall.json "$BASIS/admin/c/$KANAL/import"
-   ```
-
-6. Dashboard neu laden, die Alerts haben neue IDs. Vor dem Neuladen in OBS sollte „Verbindung und Status“ den Hinweis auf die alte Overlay-Seite zeigen. Dann die Browserquelle in OBS neu laden, der Hinweis verschwindet.
-7. Alert öffnen, als Vorschauereignis die Sub-Nachricht wählen (sie hat einen Zuschauertext) und „Test senden“. **Die Vorschau im Editor zeigt bis PR 3 noch die Stimme am Anfang**, maßgeblich ist OBS.
-8. Prüfen: Text steht ab dem ersten Bild; das Video läuft mit Ton ganz durch; erst danach Ansage, dann Nachricht; letztes Bild und Text bleiben, bis die Stimme fertig ist; rund 2 s später ist alles weg. Dann mit einem Ereignis ohne Nachricht (Follow) und einmal aus dem Event-Log wiederholen.
-9. Zurück: Schritt 5 mit `original.json`. Zähler und Listen stehen danach auf dem Stand des Exports.
+3. `await setOrder({ announcement: "after", message: "after" })` muss `200` und das Feld zeigen. Sonst ist nichts geändert: `400` nennt das Feld, bei `401` neu anmelden, bei `403` Adresse und Rolle prüfen, bei `409` wurde der Alert zwischenzeitlich geändert, dann den Aufruf wiederholen.
+4. Dashboard neu laden, damit der Editor nicht mit der alten Revision arbeitet. Die Ansicht „Verbindung“ zeigt den Hinweis auf die alte Overlay-Seite, falls OBS seit dem Release nicht neu geladen hat. Browserquelle in OBS neu laden, der Hinweis verschwindet.
+5. Alert öffnen, als Vorschauereignis die Sub-Nachricht wählen (sie hat einen Zuschauertext) und „Testen“. **Die Vorschau im Editor zeigt bis PR 3 noch die Stimme am Anfang**, maßgeblich ist OBS.
+6. Prüfen: Text steht ab dem ersten Bild; das Video läuft mit Ton ganz durch; erst danach Ansage, dann Nachricht; letztes Bild und Text bleiben, bis die Stimme fertig ist; rund 2 s später ist alles weg. Dann mit einem Ereignis ohne Nachricht (Follow) und einmal aus dem Event-Log wiederholen.
+7. Zurück: Block aus Schritt 2 erneut einfügen (das Neuladen hat ihn verworfen), `await setOrder(null)` muss `200` und `undefined` zeigen. Dashboard neu laden. Der Änderungsverlauf enthält danach zwei Einträge.
 
 Beginnt PR 2 erst nach diesem Test, lassen sich Abweichungen im Overlay noch vor dem nächsten Neuladen beheben.
 
@@ -377,7 +398,7 @@ Beginnt PR 2 erst nach diesem Test, lassen sich Abweichungen im Overlay noch vor
 |---|---|---|
 | 1 | 6 (Rechnung), 8 (Overlay) | Zustellung der übrigen sechs Kombinationen: PR 2 |
 | 2 | 8, 9, 11 | |
-| 3 | 1, geprüft in jeder Task; 3 (Speichern) | |
+| 3 | 1 (Szene, Sprechtext, vollständige Zustellung), geprüft in jeder Task; 3 (Speichern) | |
 | 4, 5 | 8, 9 | |
 | 6, 7 | 6, 8 | über den Server mit Nr. 2, 4, 6: PR 2 |
 | 8 | 4 | |
@@ -387,7 +408,7 @@ Beginnt PR 2 erst nach diesem Test, lassen sich Abweichungen im Overlay noch vor
 | 12 | 3 | übrige Kombinationen: PR 2, die Ableitung kann sie schon |
 | 13 | 10, Hinweis über das vorhandene Dashboard | Text des Hinweises: PR 3 |
 | 14 | 10 | |
-| 15 | 11, von Hand gegen v0.4.0 | |
+| 15 | 7, 8 (Rückweg als Test); 11, von Hand durch Worker und Overlay der Vorversion | zweiter Teil nach neuem Link: bekannte Grenze |
 | 16 | 6, 8, 11 | |
 | 17 | 10 | |
 | 18 | | PR 3. Vorbereitet: Plan und Overlay nutzen dieselben Schrittfunktionen |
@@ -395,4 +416,4 @@ Beginnt PR 2 erst nach diesem Test, lassen sich Abweichungen im Overlay noch vor
 ## Ausblick
 
 - **PR 2:** `voice_order_unsupported` entfernen, zwei Audios zustellen, im Event-Log den fehlenden Teil nennen. Overlay und Szenenformat bleiben, OBS muss nicht erneut geladen werden.
-- **PR 3:** Editor, Zeitleiste und Vorschau nach dem Merge von #214, dazu der Text des Hinweises (W6). Der Editor übergibt heute nur `sampleVoiceMs` und ignoriert `tts.order`; `resolveScene` nimmt mit `voice` schon Beispielteile an.
+- **PR 3:** Editor, Zeitleiste und Vorschau, nicht mehr blockiert, aber mit der laufenden Arbeit am Dashboard abzustimmen, dazu der Text des Hinweises (W6). Der Editor übergibt heute nur `sampleVoiceMs` und ignoriert `tts.order`; `resolveScene` nimmt mit `voice` schon Beispielteile an.
