@@ -26,9 +26,15 @@ function usingRules(rules: Rule[], alertId: number): Array<{ rule: Rule; topfiFa
 }
 
 export function alertRuleUsage(rules: Rule[], alertId: number): Array<Record<string, unknown>> {
+  // Rank within its event type, as the rules page lists it; `rules` comes ordered by event type and position.
+  const counted = new Map<string, number>();
+  const ranks = new Map(rules.map((rule) => {
+    const rank = (counted.get(rule.event_type) ?? 0) + 1;
+    counted.set(rule.event_type, rank);
+    return [rule.id, rank];
+  }));
   return usingRules(rules, alertId).map(({ rule, topfiFallback }) => ({ id: rule.id, record_id: rule.record_id,
-    // Rank within its event type, as the rules page lists it.
-    position: rules.filter((other) => other.event_type === rule.event_type && other.position <= rule.position).length,
+    position: ranks.get(rule.id),
     revision: rule.revision, event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
     is_fallback: rule.is_fallback, is_legacy_fallback: rule.is_legacy_fallback === true,
     topfi_fallback: topfiFallback }));
@@ -84,14 +90,14 @@ export function planAlertReplacement(rules: Rule[], alertId: number, requested: 
     }
   }
   const using = usingRules(rules, alertId);
-  const changed: AlertReplacement = { error: "usage_changed", status: 409,
-    extra: { rules: alertRuleUsage(rules, alertId) } };
-  if (using.length !== requested.length) return changed;
+  const changed = (): AlertReplacement =>
+    ({ error: "usage_changed", status: 409, extra: { rules: alertRuleUsage(rules, alertId) } });
+  if (using.length !== requested.length) return changed();
   const next: Rule[] = [];
   for (const { rule, topfiFallback } of using) {
     const choice = choices.get(rule.id);
     if (!choice || choice.expected_revision !== rule.revision || choice.expected_record_id !== rule.record_id) {
-      return changed;
+      return changed();
     }
     const replacement = choice.replacement_alert_id;
     const field = `rules[${requested.indexOf(choice)}]`;

@@ -59,6 +59,7 @@ interface AlertOverviewProps {
   onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
   /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
   onNudgeChange: (flush: (() => unknown) | null) => void;
+  onSceneSelect: () => void;
   onOpenTopfiSettings: () => void;
 }
 
@@ -67,7 +68,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   onDelete, onReloadAlert, alertReloading, onReloadConfig, onRetryAlerts, alertsLoadError, alertsLoading, configReloading, pendingSceneFrames,
   topfiFrame, topfiSubtitles, sceneBackground, backgroundPending,
   topfiPreviewUrl, topfiWidgetStatus, deletePending, scenePlacementReady, topfiPlacementReady, scenePlacementMessage, scenePlacementError, scenePlacementRetrying, scenePlacementBusyIds, topfiPlacementPending,
-  onBackgroundChange, onRetryPlacements, onAlertPlacementCommit, onTopfiPlacementCommit, onNudgeChange, onOpenTopfiSettings }: AlertOverviewProps) {
+  onBackgroundChange, onRetryPlacements, onAlertPlacementCommit, onTopfiPlacementCommit, onNudgeChange, onSceneSelect, onOpenTopfiSettings }: AlertOverviewProps) {
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const [query, setQuery] = useState("");
   const [eventFilter, setEventFilter] = useState("");
@@ -244,6 +245,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
           active={activeSection === "scene"} topfiFrame={topfiFrame} topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
           background={sceneBackground}
           onSelect={(target) => {
+            onSceneSelect();
             if (!hiddenTargets.has(target)) setSelectedSceneId(target);
           }} onToggleVisibility={toggleSceneVisibility} onShowAll={() => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set() }))}
           onShowOnly={(only) => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set([

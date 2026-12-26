@@ -93,14 +93,18 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
 
   const rules = usage?.rules ?? [];
   const busy = (usage?.events.length ?? 0) > 0;
-  // Gewählt wird nach record_id: eine Wahl, die es nicht mehr gibt, zählt als „nichts abspielen“.
+  // Gewählt wird nach record_id. Eine verschwundene Wahl sperrt das Löschen, bis neu gewählt ist.
   const known = (value: string): string => others.some((item) => item.record_id === value) ? value : "";
+  const gone = (value = ""): boolean => value !== "" && value !== "none" && !known(value);
+  const goneOption = (value = ""): React.ReactNode => gone(value) &&
+    <option value={value} disabled>nicht mehr vorhanden</option>;
   const replacementFor = (rule: UsingRule): EditorAlert | null => {
     const own = perRule[rule.id];
     const value = own === "none" && !rule.topfi_fallback ? "" : known(own ?? "") || known(forAll);
     return others.find((item) => item.record_id === value) ?? null;
   };
-  const missing = rules.some((rule) => rule.topfi_fallback && replacementFor(rule) === null);
+  const missing = rules.length > 0 && (gone(forAll) ||
+    rules.some((rule) => gone(perRule[rule.id]) || (rule.topfi_fallback && replacementFor(rule) === null)));
 
   async function confirmDelete(): Promise<void> {
     if (!usage || deleting) return;
@@ -132,9 +136,8 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
       reload(keys.alerts(channelId));
       load("Der Alert wurde inzwischen geändert. Bestätige erneut, wenn er trotzdem weg soll.");
     } else if (code === "replacement_not_found") {
+      // Die Wahl bleibt stehen; die neue Galerie zeigt sie als „nicht mehr vorhanden“.
       reload(keys.alerts(channelId));
-      setForAll("");
-      setPerRule({});
       load("Der gewählte Ersatz-Alert existiert nicht mehr. Wähle neu.");
     } else if (code === "alert_not_found") {
       reload(keys.alerts(channelId));
@@ -161,14 +164,14 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
         : rules.length === 0 ? <p>Keine Regel nutzt diesen Alert.</p>
           : <>
             <label className="alert-delete-all">{rules.length === 1 ? "In der Regel stattdessen" : `In allen ${String(rules.length)} Regeln stattdessen`}
-              <select value={known(forAll)} onChange={(event) => { setForAll(event.currentTarget.value); setPerRule({}); }}>
-                <option value="">Nichts abspielen</option>{options}
+              <select value={forAll} onChange={(event) => { setForAll(event.currentTarget.value); setPerRule({}); }}>
+                <option value="">Nichts abspielen</option>{goneOption(forAll)}{options}
               </select></label>
             <ul>{rules.map((rule) => {
               const rank = rule.is_fallback || !rule.position ? "" : `, Regel ${String(rule.position)}`;
               const label = `${eventLabels[rule.event_type] ?? "Weiteres Ereignis"}${rank}: ${
                 rule.is_fallback ? "Sonst" : rule.name || "Sonst"}`;
-              const own = perRule[rule.id] === "none" && !rule.topfi_fallback ? "none" : known(perRule[rule.id] ?? "");
+              const own = perRule[rule.id] === "none" && rule.topfi_fallback ? "" : perRule[rule.id] ?? "";
               return <li key={rule.id} data-alert-delete-rule={rule.id}>
                 <span className="alert-delete-rule">{label}{!rule.enabled && <em> ausgeschaltet</em>}</span>
                 <select aria-label={label} value={own} onChange={(event) => {
@@ -177,7 +180,7 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
                 }}>
                   <option value="">{rule.topfi_fallback && !known(forAll) ? "Alert wählen …" : "Wie oben"}</option>
                   {!rule.topfi_fallback && <option value="none">Nichts abspielen</option>}
-                  {options}
+                  {goneOption(own)}{options}
                 </select>
                 {rule.topfi_fallback && <span className="alert-delete-reason">{others.length > 0
                   ? "Topfi spricht hier und braucht einen Ersatz-Alert."

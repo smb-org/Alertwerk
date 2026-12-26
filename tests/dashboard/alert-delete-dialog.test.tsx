@@ -66,6 +66,25 @@ describe("Löschdialog für Alerts", () => {
     expect(screen.getByText("Neuer Follower, Regel 2: Groß")).toBeInTheDocument();
   });
 
+  it.each([["für alle Regeln", /In der Regel stattdessen/u], ["für eine Regel", /^Neuer Follower: Sonst$/u]])(
+    "keeps a vanished replacement %s visible and blocks until a new choice", async (_, name) => {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ alert: { id: 1, revision: 2, record_id: "a" },
+        rules: [rule(5)], events: [] })));
+      const onDelete = vi.fn(async () => undefined);
+      const client = new QueryClient();
+      const view = (alerts: EditorAlert[]) => <QueryClientProvider client={client}>
+        <AlertDeleteDialog channelId="kanal" alert={alert} alerts={alerts} onDelete={onDelete} onClose={() => undefined} />
+      </QueryClientProvider>;
+      const { rerender } = render(view([alert, other]));
+      const select = await screen.findByRole("combobox", { name });
+      fireEvent.change(select, { target: { value: "b" } });
+      rerender(view([alert]));
+      expect(select).toHaveDisplayValue("nicht mehr vorhanden");
+      expect(confirmButton()).toBeDisabled();
+      fireEvent.change(select, { target: { value: "" } });
+      expect(confirmButton()).toBeEnabled();
+    });
+
   it("says in the same dialog that a running stream is affected", async () => {
     const client = new QueryClient();
     client.setQueryData(keys.status("kanal"), { live_since: Date.now() - 60_000 });

@@ -5,6 +5,7 @@ import { afterEach, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
+import type { Jump } from "../../src/dashboard/shell/jump";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { SceneRequest, SceneTarget } from "../../src/dashboard/editor/SceneView";
@@ -89,7 +90,13 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
   const [activeSection, setActiveSection] = useState<"alerts" | "scene">(selectedTarget ? "scene" : "alerts");
   const [request, setRequest] = useState<SceneRequest | undefined>(
     selectedTarget === undefined ? undefined : { id: 1, target: selectedTarget });
+  const [jump, setJump] = useState<Jump>();
   return <>
+    {/* Wie die Schnellsuche: erst der Bereichswechsel, dann der Sprung. */}
+    <button type="button" data-test-jump onClick={() => {
+      setActiveSection("alerts");
+      setJump((current) => ({ kind: "alert", alertId: 41, id: (current?.id ?? 0) + 1 }));
+    }}>Sprung</button>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
         onClick={() => setActiveSection("alerts")}>Alerts</button>
@@ -97,7 +104,7 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
         onClick={() => setActiveSection("scene")}>Szene</button>
     </nav>
     <AlertsSection channelId="scene-channel" active={active} editorActive={active && activeSection === "alerts"}
-      activeSection={active ? activeSection : "inactive"} sceneRequest={request}
+      activeSection={active ? activeSection : "inactive"} sceneRequest={request} jump={jump}
       onOpenScene={(target) => {
         if (target !== undefined) setRequest((current) => ({ id: (current?.id ?? 0) + 1, target }));
         setActiveSection("scene");
