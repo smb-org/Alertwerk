@@ -48,7 +48,7 @@ Weitere Beispiele über `git log`.
 
 Gemergt wird von smb oder sensitron, nie von einem KI-Agenten. KI-Agenten veröffentlichen auch keine Releases und starten keinen Deploy.
 
-Ein Merge auf `main` lässt nur die CI laufen. Auf die Produktion (`alertwerk.esembe.app`) deployt erst ein veröffentlichtes GitHub-Release: Der Workflow [Release](.github/workflows/release.yml) prüft, dass der Commit des Tags auf `main` liegt und seine CI auf `main` grün war, deployt ihn und prüft danach `/health` und `/channels`. Die Tests laufen dabei nicht erneut. Entwürfe und Pre-Releases deployen nicht.
+Ein Merge auf `main` lässt nur die CI laufen. Auf die Produktion (`alertwerk.esembe.app`) deployt erst ein veröffentlichtes GitHub-Release: Der Workflow [Release](.github/workflows/release.yml) prüft zuerst, dass der Commit des Tags auf `main` liegt und seine CI auf `main` grün war. Erst dann reiht er sich für den Deploy ein, deployt genau diesen Commit und prüft danach `/health` und `/channels`. Die Tests laufen dabei nicht erneut. Entwürfe und Pre-Releases deployen nicht.
 
 Ein Deploy trennt offene Overlay-Verbindungen ([Spec](docs/designs/alertwerk-spec.md), Abschnitt 2.3, Regel 7). Deshalb kein Release veröffentlichen und keinen Deploy starten, während ein Stream das Overlay nutzt.
 
@@ -59,7 +59,7 @@ Versionen haben die Form `v0.x.y`: Die mittlere Zahl steigt bei neuen Funktionen
 1. Warten, bis die CI für den gewünschten Stand von `main` grün ist.
 2. Auf GitHub unter „Releases“ ein neues Release entwerfen, den neuen Tag mit Ziel `main` anlegen und veröffentlichen. Auf der Kommandozeile: `gh release create v0.x.y --target main --generate-notes`. `main` meint dabei den neuesten Commit beim Anlegen; für einen bestimmten Stand bei `--target` den vollen Commit-SHA angeben.
 
-War die CI noch nicht grün, bricht der Lauf ab. Dann den CI-Lauf abwarten und den Release-Lauf neu starten. Wird aus einem Pre-Release nachträglich ein Release, startet nichts von selbst; dann den Workflow von Hand starten.
+War die CI noch nicht grün, bricht der Lauf ab. Dann den CI-Lauf abwarten und den Release-Lauf neu starten. Ein neu gestarteter Release-Lauf bleibt beim Commit der Veröffentlichung, auch wenn der Tag inzwischen woanders steht. Wer einen Tag bewusst verschoben hat, startet den Workflow [von Hand](#ältere-version-erneut-deployen). Wird aus einem Pre-Release nachträglich ein Release, startet nichts von selbst; dann den Workflow von Hand starten.
 
 ### Ältere Version erneut deployen
 
