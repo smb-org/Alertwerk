@@ -235,6 +235,47 @@ describe("Zähler", () => {
     expect(screen.getByRole("spinbutton", { name: "Stand für Zulu" })).toHaveValue(8);
   });
 
+  it("breaks off typing when an import replaces the counter", async () => {
+    const state = { generation: 0, counters: [counterA] };
+    counterStub(state);
+    const { client } = renderDashboard(<CountersSection channelId="1" active />);
+    const before = await stand("Alpha");
+    before.focus();
+    fireEvent.change(before, { target: { value: "4" } });
+    state.generation = 1;
+    await client.refetchQueries({ queryKey: keys.counters("1") });
+    await screen.findByText(replaced, { selector: ".counter-row-feedback" });
+    // The next key must not reach a field of the new counter.
+    expect(await stand("Alpha")).not.toBe(before);
+    expect(document.activeElement).not.toBe(await stand("Alpha"));
+  });
+
+  it("locks rename, goal, reset and delete while the generation is unknown", async () => {
+    counterStub({ counters: [{ ...counterA, goal: 5 }] } as { generation: number; counters: object[] });
+    renderDashboard(<CountersSection channelId="1" active />);
+    expect(await screen.findByRole("spinbutton", { name: "Ziel für Alpha" })).toBeDisabled();
+    for (const name of ["Anzeigename umbenennen: Alpha", "Ziel speichern", "Ziel entfernen: Alpha", "Zurücksetzen: Alpha",
+      "Zähler löschen: Alpha"]) expect(screen.getByRole("button", { name })).toBeDisabled();
+  });
+
+  it("finishes a saved value although the goal was typed meanwhile", async () => {
+    let answer!: (response: Response) => void;
+    const state = { generation: 0, counters: [counterA] };
+    stub((call) => call.path === "/counters" ? Response.json(state) : undefined);
+    const fallback = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST"
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : fallback(input, init));
+    renderDashboard(<CountersSection channelId="1" active />);
+    fireEvent.change(await stand("Alpha"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stand setzen" }));
+    await waitFor(() => expect(answer).toBeDefined());
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Ziel für Alpha" }), { target: { value: "90" } });
+    state.counters = [{ ...counterA, value: 41 }];
+    answer(Response.json(state.counters[0]));
+    await waitFor(async () => expect(await stand("Alpha")).toHaveValue(41));
+    expect(screen.getByRole("spinbutton", { name: "Ziel für Alpha" })).toHaveValue(90);
+  });
+
   it("asks before setting a value while the stream runs, but not for one step", async () => {
     const calls = counterStub({ generation: 0, counters: [counterA] }, (call) => call.path === "/status" ? live()
       : call.method === "POST" ? Response.json(counterA) : undefined);

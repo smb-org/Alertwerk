@@ -85,7 +85,7 @@ describe("Eine Frage je Aktion", () => {
     const writes: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       if ((init.method ?? "GET") !== "GET") writes.push(String(input));
-      return Response.json({ counters: [{ name: "subs", label: "Subs", value: 1, goal: null }] });
+      return Response.json({ generation: 0, counters: [{ name: "subs", label: "Subs", value: 1, goal: null }] });
     }));
     renderDashboard(<><CountersSection channelId="1234" active />{ask}</>, liveClient());
     fireEvent.click(await screen.findByRole("button", { name }));
