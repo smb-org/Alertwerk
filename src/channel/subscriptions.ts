@@ -1134,6 +1134,8 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
             row.user_id, typeof active.user_login === "string" ? active.user_login : null, active.tier, source, now,
             row.baseline_generation, row.received_at, row.source_event_at
           );
+          // The viewer has bought again. The end is the only proof of the earlier subscription and is deleted below.
+          rememberResubHint(this.ctx.storage.sql, row.user_id, now);
         } else {
           this.ctx.storage.sql.exec(
             `INSERT INTO sub_state

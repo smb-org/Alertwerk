@@ -3,7 +3,7 @@ import { PENDING_EVAL_TTL_MS, SUB_NOTICE_TTL_MS, SUB_SNAPSHOT_RETRY_MS } from ".
 import { isRecord, parseJson } from "./helpers";
 import type { EventSqlRow } from "./types";
 
-/** `kv` key: viewer id to receipt time of a chat notice or resub message that proves an earlier subscription. */
+/** `kv` key: viewer id to the time of a proof of an earlier subscription: chat notice, resub message or reconciled end. */
 const RESUB_HINTS_KEY = "sub_resub_hints";
 /** The longest a subscribe event can wait after its notice: the notice window plus the pending time. */
 export const RESUB_HINT_TTL_MS = SUB_NOTICE_TTL_MS + PENDING_EVAL_TTL_MS;
@@ -105,7 +105,7 @@ function provesPriorSub(payload: Record<string, unknown>): boolean {
     isRecord(payload.alertwerk_sub) && payload.alertwerk_sub.prior_sub === true;
 }
 
-/** Keeps the proof of a resub, from chat or its own event, for a subscribe event that waits or arrives later. Rule conditions never read it. */
+/** Keeps the proof of an earlier subscription for a subscribe event that waits or arrives later. Rule conditions never read it. */
 export function rememberResubHint(sql: SqlStorage, userId: string, now: number): void {
   const others = Object.entries(freshHints(sql, now)).filter(([id]) => id !== userId)
     .sort(([, left], [, right]) => left - right).slice(1 - RESUB_HINT_LIMIT);

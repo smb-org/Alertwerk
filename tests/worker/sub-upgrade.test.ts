@@ -8,7 +8,7 @@ import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, holdFetchRequest } from "./test-lifecycle";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
-import { runDurableObjectAlarm } from "cloudflare:test-internal";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test-internal";
 
 interface SubStateFixture {
   user_id: string;
@@ -587,6 +587,35 @@ describe("subscription upgrade derivation", () => {
     const payload = JSON.parse(String(row?.payload)) as Record<string, unknown>;
     expect(payload.alertwerk_sub).toMatchObject({ upgrade: false, kind: "none", known: false });
     expect(eventPlaceholders("channel.subscribe", payload).months).toBe("");
+  });
+
+  it("remembers a reconciled end while the viewer has already bought again", async () => {
+    for (const [name, active, known] of [["unknown", true, false], ["snapshot", true, true],
+      ["inactive", false, false]] as const) {
+      const instance = channel(`sub-months-reconciled-end-${name}`);
+      await configureSignals(instance, "71");
+      await storeSnapshotToken(instance, "71");
+      const now = Date.now();
+      if (known) await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+        updated_at: now - 2 * SUB_SWITCH_GRACE_MS, source_event_at: 0 }]);
+      await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions",
+        body: { data: active ? [helixSubscription("72")] : [] } }]);
+      await instance.ingest("channel.subscription.end", "1", "fixture-months-reconciled-end", now - 60_000,
+        endSignal("71", "72"), signalOptions("71", "end"));
+      await instance.processSubscriptionEndReconciliationsForTest(Date.now() + 1);
+      expect((await instance.subStateForTest()).find((row) => row.user_id === "72"), name)
+        .toMatchObject({ ended_at: active ? null : expect.any(Number) });
+      const [openEnds, hints] = await runInDurableObject(instance, (_instance: unknown, { storage }: DurableObjectState) =>
+        ["SELECT seq FROM sub_end_reconcile", "SELECT value FROM kv WHERE key = 'sub_resub_hints'"]
+          .map((query) => storage.sql.exec(query).toArray().length)) as number[];
+      expect(openEnds, name).toBe(0);
+
+      await instance.ingest("channel.subscribe", "1", "fixture-months-bought-again", now - 1_000, subscribe("71", "72"));
+      const row = await instance.eventByMessageIdForTest("fixture-months-bought-again");
+      // An inactive viewer needs no hint: the end itself is in `sub_state`.
+      expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months, name).toBe("");
+      expect(hints, name).toBe(active ? 1 : 0);
+    }
   });
 
   it("does not count a held subscription as its own predecessor, only earlier ones of the viewer", async () => {
