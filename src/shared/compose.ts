@@ -337,7 +337,7 @@ export function resolveScene(
   });
   const immediate = resolvedLayers.filter((layer) => layer.start === undefined);
   const timing: SceneTiming = voiceParts && partsTiming ? {
-    visual_ms: visualMs, voice_start_ms: partsTiming.plan.first_ms, ...partsTiming
+    voice_start_ms: partsTiming.plan.first_ms, ...partsTiming
   } : sceneTiming({
     exact, visualMs, order,
     voiceMs: voice?.ms ?? null,
