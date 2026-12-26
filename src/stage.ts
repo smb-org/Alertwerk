@@ -1637,6 +1637,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const elapsedIn=(playing)=>performance.now()-playing.playbackStartedAt;
     const showSpeaking=(playing,visibility)=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility=visibility;};
     const videoOf=(playing,layer)=>playing.media.find(video=>video.parentElement===layer.element);
+    // Nur Szenen mit Sprachteilen fragen, ob play() abgelehnt wurde.
+    const playVideo=(playing,video)=>{video.play().catch(()=>{if(playing.onPlayRejected)playing.onPlayRejected(video);});};
     const noExit={delay_ms:0,duration_ms:0};
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
@@ -1648,7 +1650,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       // Ebenen, die nicht mit der Uhr starten: nach der Sprachausgabe oder als Video nach einem Teil davor.
       const isHeld=(layer)=>(order||spoken)&&startsLate(layer)||afterPart.includes(layer.geometry.id);
       const startWait=Number.isFinite(scene.start_wait_ms)?Math.max(0,Math.min(2000,scene.start_wait_ms)):null;
-      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,stopSound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,voice:null,voices:[],lateVideos:[],windows:null,endLateWait:null,releaseVideo:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,stopSound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,voice:null,voices:[],lateVideos:[],windows:null,endLateWait:null,releaseVideo:null,onPlayRejected:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
       const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h,autoplay:startWait===null,holdLate:order!==null||spoken!==null},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));
       if(order||spoken){
         // Real window of each layer for the effects; the times that are still open follow in playVoiceOrder or playVoiceParts.
@@ -1668,7 +1670,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const begin=()=>{
         playing.playbackStartedAt=performance.now();seekEffects(playing);
         for(const layer of playing.layers)if(!isHeld(layer))animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
-        for(const video of playing.media){if(playing.lateVideos.includes(video))continue;if(video.getAttribute('data-trim-error')==='empty')continue;if(startWait!==null||!video.muted)video.play().catch(()=>{});}
+        for(const video of playing.media){if(playing.lateVideos.includes(video))continue;if(video.getAttribute('data-trim-error')==='empty')continue;if(startWait!==null||!video.muted)playVideo(playing,video);}
         // With an order the sound ends with the picture; sound.ms and audio_end_ms hold only the planned end.
         if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);},
           (stop)=>{playing.stopSound=stop;if(!order&&!spoken&&soundEnd!==null)later(playing,stop,soundEnd);});
@@ -1770,7 +1772,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       layer.element.style.visibility='';
       animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,atMs);
       const video=videoOf(playing,layer);
-      if(video){video.muted=layer.geometry.audio!==true;if(video.getAttribute('data-trim-error')!=='empty')video.play().catch(()=>{});}
+      if(video){video.muted=layer.geometry.audio!==true;if(video.getAttribute('data-trim-error')!=='empty')playVideo(playing,video);}
     };
     // Waits until every video can start, but no longer than untilMs; go gets the scene time.
     const waitForVideos=(playing,videos,untilMs,go)=>{
@@ -1837,7 +1839,6 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const close=()=>{
         if(closed)return;closed=true;
         if(playing.endLateWait)playing.endLateWait();
-        if(playing.releaseVideo)playing.releaseVideo();
         for(const voice of voices)stopVoice(voice);
         showSpeaking(playing,'hidden');playing.pendingAudio--;
         if(playing.stopSound)playing.stopSound();
@@ -1854,15 +1855,31 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         if(voice.result!==null){settlePart(index,voice.result,atMs);return;}
         voice.onResult=(result)=>settlePart(index,result,elapsedIn(playing));
         showSpeaking(playing,'visible');voice.play();
+        // Ein Teil, der nicht zu hören ist oder über seine Länge hängt, hält den nächsten nicht auf.
+        const heardMs=atMs+plan.wait_ms,hangMs=heardMs+parts[index].ms;
+        later(playing,()=>{if(!voice.heard)settlePart(index,'failed',heardMs);},heardMs);
+        later(playing,()=>settlePart(index,'spoken',hangMs),hangMs);
       };
-      // Das letzte Bild bleibt stehen, eine Wiederholung läuft stumm weiter.
-      const quiet=(layer)=>{const element=videoOf(playing,layer);if(!element)return;element.muted=true;if(layer.geometry.loop!==true)element.pause();};
-      const endClip=(id,atMs)=>{
-        const clip=running.get(id);if(closed||!clip)return;
-        running.delete(id);if(clip.end.by==='clip')quiet(clip.layer);
+      // Videos, die schon liefen, und solche, die ausgefallen sind.
+      const began=new Set(),broken=new Set();
+      const isFaulty=(element)=>Boolean(element.error)||element.getAttribute('data-trim-error')==='empty';
+      const partFollows=()=>state.parts.some((part,index)=>part.at==='after'&&part.state!=='done'&&voices[index].result===null);
+      // Das letzte Bild bleibt stehen, eine Wiederholung läuft stumm weiter. Was nie lief, bleibt verborgen, sonst liefe
+      // sein Ton später unter der Stimme. Folgt kein Teil mehr, darf ein ausgefallenes Video nachkommen.
+      const quiet=(layer)=>{
+        const element=videoOf(playing,layer);if(!element)return;
+        const ran=began.has(element);
+        if((broken.has(element)||!ran)&&!partFollows())return;
+        if(!ran)layer.element.style.visibility='hidden';
+        element.muted=true;if(!ran||layer.geometry.loop!==true)element.pause();
+      };
+      const dropClip=(id,atMs)=>{
+        const clip=running.get(id);running.delete(id);
+        if(clip.end.by==='clip'||broken.has(clip.video))quiet(clip.layer);
         if(running.size===0)endVideo(atMs);
-        advance();
       };
+      const endClip=(id,atMs)=>{if(closed||active!==playing||!running.has(id))return;dropClip(id,atMs);advance();};
+      const failClip=(id,atMs)=>{const clip=running.get(id);if(!clip)return;broken.add(clip.video);endClip(id,atMs);};
       const endVideo=(atMs)=>{state.videoEndedMs=atMs;playing.releaseVideo();for(const layer of videoLayers)quiet(layer);};
       // An der Obergrenze zählt die gespielte Zeit: Liegt der Abspielkopf zurück, wird um den Rest neu gestellt.
       const watchCap=(id,atMs)=>later(playing,()=>{
@@ -1870,25 +1887,47 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         const trim=readVideoTrim(clip.video),restMs=video.cap_ms-(clip.video.currentTime*1000-(trim?trim.start_ms:0));
         if(restMs<1)endClip(id,atMs);else watchCap(id,elapsedIn(playing)+Math.max(50,restMs));
       },atMs);
+      // Hängt das Video, zählt es wait_ms nach dem erwarteten Ende als zu Ende, gerechnet ab seinem ersten Bild.
+      const watchHang=(id)=>{
+        const clip=running.get(id);if(!clip||clip.end.by==='time'||clip.beganMs===null)return;
+        clearTimeout(clip.hangTimer);
+        const hangMs=clip.beganMs+Math.min(video.cap_ms,clipMs(clip)??video.cap_ms)+plan.wait_ms;
+        clip.hangTimer=later(playing,()=>failClip(id,hangMs),hangMs);
+      };
       const watchVideo=(atMs)=>{
         for(const end of video.ends){
           const layer=layers.find(item=>item.geometry.id===end.id),element=layer&&videoOf(playing,layer);
-          if(layer&&(element||end.by==='time'))running.set(end.id,{end,layer,video:element});
+          if(layer&&(element||end.by==='time'))running.set(end.id,{end,layer,video:element,beganMs:null,hangTimer:null});
         }
         const listened=[],listen=(element,type,listener)=>{element.addEventListener(type,listener);listened.push(()=>element.removeEventListener(type,listener));};
         playing.releaseVideo=()=>{playing.releaseVideo=()=>{};for(const release of listened)release();};
-        for(const [id,{end,video:element}] of running){
-          if(end.by==='time'){later(playing,()=>endClip(id,atMs+end.ms),atMs+end.ms);continue;}
-          for(const type of ['ended','aw-clip-end'])listen(element,type,()=>endClip(id,elapsedIn(playing)));
-          for(const type of ['loadedmetadata','durationchange'])listen(element,type,()=>planEnd());
+        playing.onPlayRejected=(element)=>{for(const [id,clip] of running)if(clip.video===element)failClip(id,elapsedIn(playing));};
+        for(const layer of videoLayers){const element=videoOf(playing,layer);if(element)listen(element,'playing',()=>began.add(element));}
+        for(const [id,clip] of running){
+          const {end,video:element}=clip;
+          if(end.by==='time')later(playing,()=>endClip(id,atMs+end.ms),atMs+end.ms);
+          if(!element)continue;
+          const startedByMs=atMs+plan.wait_ms;
+          later(playing,()=>{if(clip.beganMs===null)failClip(id,startedByMs);},startedByMs);
+          listen(element,'playing',()=>{if(clip.beganMs===null){clip.beganMs=elapsedIn(playing);watchHang(id);}});
+          listen(element,'error',()=>failClip(id,elapsedIn(playing)));
+          // Der Wächter meldet auch einen Ausschnitt, der sich beim Laden als leer erweist.
+          listen(element,'aw-clip-end',()=>{if(isFaulty(element))failClip(id,elapsedIn(playing));else if(end.by==='clip')endClip(id,elapsedIn(playing));});
+          if(end.by==='time')continue;
+          listen(element,'ended',()=>endClip(id,elapsedIn(playing)));
+          for(const type of ['loadedmetadata','durationchange'])listen(element,type,()=>{watchHang(id);planEnd();});
           watchCap(id,atMs+video.cap_ms);
         }
-        if(running.size===0)endVideo(atMs);
+        for(const [id,{video:element}] of [...running])if(element&&(broken.has(element)||isFaulty(element))){broken.add(element);dropClip(id,atMs);}
+        if(state.videoEndedMs===null&&running.size===0)endVideo(atMs);
       };
-      // Videos ohne einen Teil davor hat schon der Start der Uhr gestartet.
+      // Videos ohne einen Teil davor hat schon der Start der Uhr gestartet. Eines, das nach dem Warten nicht bereit ist, ist
+      // ausgefallen; folgt noch ein Teil, bleibt es zurückgehalten.
       const startVideo=(atMs)=>{
         state.videoStartedMs=atMs;
         if(parts[0].at==='before')for(const layer of videoLayers){
+          const element=videoOf(playing,layer);
+          if(element&&(isFaulty(element)||!videoStartReady(element))){broken.add(element);if(partFollows())continue;}
           playing.windows.set(layer.geometry.id,{startMs:atMs,exitStartMs:null,endMs:null});
           releaseLayer(playing,layer,atMs);
         }
@@ -1962,7 +2001,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
       onOpen:(socket,sendSocket)=>{
-        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice']});
+        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts']});
         if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
         if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
       },

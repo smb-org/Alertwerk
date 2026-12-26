@@ -54,9 +54,9 @@ const late = { start: "after_voice" };
 const withVoice = { end: "with_voice" };
 
 /** Teile einer Zustellung: Ansage 3 s, Nachricht 5 s (`null`: keine), an derselben Stelle auch getrennt. */
-function partsOf(announcement, message, { withMessage = true, joined = false } = {}) {
+function partsOf(announcement, message, { withMessage = true, joined = false, announcementMs = 3_000 } = {}) {
   if (joined) return [{ url: URLS.announcement, ms: 8_000, at: announcement }];
-  return [{ url: URLS.announcement, ms: 3_000, at: announcement },
+  return [{ url: URLS.announcement, ms: announcementMs, at: announcement },
     ...(withMessage ? [{ url: URLS.message, ms: 5_000, at: message }] : [])];
 }
 const lastOf = (...positions) => POSITIONS[Math.max(...positions.map((at) => POSITIONS.indexOf(at)))];
@@ -85,29 +85,66 @@ const alertOf = ({ scene, deadline }, id = "a") =>
   ({ t: "alert", id, delivery_id: `${id}-delivery`, deadline_ms: deadline, scene });
 
 /**
- * Öffnet eine Seite und spielt den Alert. Die Audios enden nach ihrer Länge. `videos` nennt je Ebene, was die Datei tut:
- * `readyAt` (Standard 0, `null` nie), `length` ab dem Start (Standard 10 s, `null` endet nicht von selbst), `duration`.
+ * Zählt An- und Abmelden an jedem Medienelement der Seite. Zwei Arten bleiben mit Absicht am Element: der Wächter des
+ * Ausschnitts (angemeldet, bevor das Video auf der Bühne steht) und die einmaligen Zuhörer des Sounds.
  */
-async function open(sent, { videos = {}, audios = {} } = {}) {
+function countListeners(page) {
+  const document = page.window.document;
+  const createElement = document.createElement;
+  const kept = [];
+  document.createElement = (tag, options) => {
+    const element = createElement(tag, options);
+    if (tag !== "video" && tag !== "audio") return element;
+    const { addEventListener, removeEventListener } = element;
+    element.addEventListener = (type, listener, settings) => {
+      addEventListener.call(element, type, listener, settings);
+      if (settings?.once || (tag === "video" && !element.parentElement)) return;
+      page.listened += 1;
+      kept.push({ element, tag, type, listener });
+    };
+    element.removeEventListener = (type, listener, settings) => {
+      removeEventListener.call(element, type, listener, settings);
+      const index = kept.findIndex((entry) => entry.element === element && entry.type === type && entry.listener === listener);
+      if (index >= 0) kept.splice(index, 1);
+    };
+    return element;
+  };
+  page.listened = 0;
+  page.listenersOf = (controllers) => kept.filter(({ element }) => controllers.some((controller) => controller.element === element))
+    .map(({ tag, type }) => `${tag} ${type}`);
+}
+
+/**
+ * Öffnet eine Seite und spielt den Alert. Die Audios enden nach ihrer Länge (`null`: nie, `"never"`: kein Ton). `videos`
+ * nennt je Ebene, was die Datei tut: `readyAt` (Standard 0, `null` nie), `length` ab dem Start (Standard 10 s, `null`
+ * endet nicht von selbst, `"never"` beginnt trotz `play()` nicht), `duration`.
+ */
+async function open(sent, { videos = {}, audios = {}, rejected = [] } = {}) {
   const page = await createOverlayHarness();
+  countListeners(page);
+  for (const url of rejected) page.rejectPlay(url);
   page.link.dispatch("open");
+  const idle = new Set(page.timers);
+  page.timersLeft = () => page.timers.filter((timer) => !timer.cancelled && !idle.has(timer));
   page.send(alertOf(sent));
   const lengths = { [URLS.announcement]: 3_000, [URLS.message]: 5_000, ...audios };
   const actors = [];
   const urls = [sent.scene.tts.url, ...sent.scene.voice_order.parts.slice(1).map((part) => part.url)];
   page.voices = urls.map((url) => page.audio(url));
-  page.voices.forEach((controller, index) => actors.push({ controller, length: lengths[urls[index]], seen: 0, endAt: null }));
+  page.voices.forEach((controller, index) => actors.push({ controller, length: lengths[urls[index]], ready: true, seen: 0, endAt: null }));
   page.clips = {};
   const ready = [];
   for (const layer of sent.scene.layers.filter(({ type }) => type === "video")) {
     const { readyAt = 0, length = 10_000, duration } = videos[layer.id] ?? {};
     const controller = page.video(layer.id);
     page.clips[layer.id] = controller;
+    const actor = { controller, length: layer.loop && length !== "never" ? null : length, ready: false, seen: 0, endAt: null };
+    actors.push(actor);
     if (readyAt !== null) ready.push({ at: readyAt, go: () => {
+      actor.ready = true;
       controller.set({ readyState: 4, ...(duration === undefined ? {} : { duration }) });
       for (const type of ["loadedmetadata", "durationchange", "canplay"]) controller.emit(type);
     } });
-    actors.push({ controller, length: layer.loop ? null : length, seen: 0, endAt: null });
   }
   /** Was die Medien zur aktuellen Zeit tun; `true`, wenn sich etwas getan hat. */
   const act = () => {
@@ -116,8 +153,9 @@ async function open(sent, { videos = {}, audios = {} } = {}) {
     for (const actor of actors) {
       const played = plays(actor.controller).length;
       if (played > actor.seen) {
+        if (!actor.ready) continue;
         actor.seen = played;
-        if (actor.controller.element.paused) continue;
+        if (actor.controller.element.paused || actor.length === "never") continue;
         actor.controller.emit("playing");
         if (actor.length !== null) actor.endAt = page.now() + actor.length;
         changed = true;
@@ -152,6 +190,22 @@ const shownAt = (page, id) => layerLog(page, id).find(([, state]) => state.start
 /** Wann ein Audio zu hören war. */
 const heard = (controller) => plays(controller).map((at) => [at, calls(controller, "pause").find((entry) => entry.at > at)?.at]);
 
+/**
+ * Alle Sprachelemente stehen still und starten auch dann nicht mehr, wenn sie erst jetzt fertig laden. An den Medien
+ * hängt kein Zuhörer mehr.
+ */
+async function assertReleased(page, name, { voices, clips } = page) {
+  const before = voices.map((voice) => plays(voice).length);
+  assert.ok(page.listened > 0, `${name}: listeners are counted`);
+  assert.deepEqual(page.listenersOf([...voices, ...Object.values(clips)]), [], `${name}: no listener is left`);
+  for (const controller of [...voices, ...Object.values(clips)]) {
+    for (const type of ["loadedmetadata", "canplay", "playing", "ended", "error"]) controller.emit(type);
+  }
+  await page.advanceTo(page.now() + 30_000);
+  assert.deepEqual(voices.map((voice) => voice.element.paused), voices.map(() => true), `${name}: every voice stands still`);
+  assert.deepEqual(voices.map((voice) => plays(voice).length), before, `${name}: none starts later`);
+}
+
 /** Spielt die Szene zu Ende und prüft die Sprechzeiten der Teile, den Start des Videos und das Ende. */
 async function play(name, sent, expected, options = {}) {
   const page = await open(sent, options);
@@ -159,7 +213,8 @@ async function play(name, sent, expected, options = {}) {
   if (expected.parts) assert.deepEqual(page.voices.map(heard), expected.parts.map((times) => times ? [times] : []), `${name}: parts`);
   if (expected.video !== undefined) assert.deepEqual(plays(page.clips.clip), [expected.video], `${name}: video`);
   assert.deepEqual(dones(page), [{ id: "a", at: expected.end, reason: "ok" }], `${name}: end`);
-  assert.deepEqual(page.timers.filter((timer) => !timer.cancelled), [], `${name}: no timer is left`);
+  assert.deepEqual(page.timersLeft(), [], `${name}: no timer is left`);
+  await assertReleased(page, name);
   await page.close();
   return page;
 }
@@ -246,9 +301,10 @@ for (const [name, order, anchor, alone] of [["Nr. 9", ["after", "after"], 18_000
 }
 {
   // Bleiben weniger als 1 s bis zur Grenze, entfallen die späten Ebenen.
-  const sent = compose({ duration: fixed(52_000), withMessage: false, layers: [text("thanks", late), video("clip", 10)] });
-  const page = await play("no room for the late layer", sent, { end: 58_000, parts: [s(54.5, 57.5)] },
-    { videos: { clip: { length: 54_500 } }, events: { 52_000: ({ clips }) => { clips.clip.element.currentTime = 49.5; } } });
+  const sent = compose({ duration: fixed(52_000), withMessage: false, announcementMs: 3_900,
+    layers: [text("thanks", late), video("clip", 11)] });
+  const page = await play("no room for the late layer", sent, { end: 58_000, parts: [s(53.5, 57.4)] },
+    { videos: { clip: { length: 53_500 } }, audios: { [URLS.announcement]: 3_900 }, events: { 52_000: ({ clips }) => { clips.clip.element.currentTime = 49.5; } } });
   assert.equal(shownAt(page, "thanks"), null);
 }
 for (const [soundId, first] of [[31, 1.5], [36, 4]]) {
@@ -349,24 +405,225 @@ for (const [head, at] of [[8, 8_000], [7.5, 8_500]]) {
 }
 
 // --- Grenze und Eigentum an den Audios -------------------------------------------------------------------------------
-await play("limit of 58 s", compose({ duration: fixed(55_000), layers: [text("title"), video("clip", 20)] }),
+await play("limit of 58 s", compose({ duration: fixed(55_000), layers: [text("title"), video("clip", 11)] }),
   { end: 58_000, parts: [s(55, 58), null] }, { videos: { clip: { length: 55_000 } } });
-await play("used start reserve counts", compose({ duration: fixed(52_000), layers: [text("title"), video("clip", 20)] }),
+await play("used start reserve counts", compose({ duration: fixed(52_000), layers: [text("title"), video("clip", 11)] }),
   { end: 58_000, parts: [s(53.5, 56.5), s(56.5, 58)] }, { videos: { clip: { readyAt: 1_500, length: 52_000 } } });
-for (const next of [false, true]) {
-  const page = await open(compose());
-  await page.run(11_000);
-  const [first, second] = page.voices;
-  if (next) page.send(alertOf(compose({ order: ["with", "after"] }), "b"));
-  else page.send({ t: "stop", id: "a", delivery_id: "a-delivery" });
-  for (const voice of [first, second]) {
-    assert.equal(voice.element.paused, true, "every voice of the old alert stands still");
-    for (const type of ["canplay", "playing", "ended", "error"]) voice.emit(type);
-  }
-  await page.advanceTo(40_000);
-  assert.deepEqual([plays(first), plays(second)], [[10_000], []], "none starts later");
-  assert.deepEqual(dones(page)[0], { id: "a", at: 11_000, reason: "stopped" });
-  await page.close();
+
+// --- 4.5: Störungen --------------------------------------------------------------------------------------------------
+const failures = [];
+/** Sammelt die Fehler, damit ein Lauf alle Fälle zeigt. */
+async function check(name, run) {
+  try { await run(); } catch (error) { failures.push(`${name}\n${error instanceof Error ? error.message : String(error)}`); }
 }
+const failing = ({ clips }) => { clips.clip.set({ error: { code: 4 } }); clips.clip.emit("error"); };
+const hanging = { clip: { length: null } };
+const clipUrl = compose().scene.layers.find(({ id }) => id === "clip").media.url;
+const visibility = (page, id) => layerLog(page, id).map(([at, state]) => [at, state.split(" ")[0]]);
+/** Verborgen, stumm und angehalten ab `from`, auch wenn die Datei später lädt. */
+function assertHidden(page, id, from) {
+  const { entries } = page.clips[id];
+  assert.deepEqual(visibility(page, id).filter(([at, state]) => at > from && state === "visible"), [], `${id}: never shown again`);
+  assert.equal(visibility(page, id).findLast(([at]) => at <= from)?.[1], "hidden", `${id}: hidden`);
+  assert.equal(entries.findLast((entry) => entry.type === "muted")?.value, true, `${id}: silent`);
+  assert.notEqual(entries.findLast((entry) => ["play", "pause"].includes(entry.type) && entry.at <= from)?.type, "play", `${id}: stopped`);
+  assert.deepEqual(entries.filter((entry) => entry.type === "play" && entry.at > from), [], `${id}: no later play()`);
+}
+
+// K5
+await check("error at 1 s", async () => {
+  const page = await play("error at 1 s", compose(), { end: 11_000, parts: [s(1, 4), s(4, 9)] }, { events: { 1_000: failing } });
+  assertStill(page, "clip", 1_000, 11_000);
+});
+await check("error at 1 s keeps the planned length", () => play("error, no message", compose({ withMessage: false }),
+  { end: 10_000, parts: [s(1, 4)] }, { events: { 1_000: failing } }));
+await check("never begins", async () => {
+  const page = await play("never begins", compose(), { end: 12_000, parts: [s(2, 5), s(5, 10)] }, { videos: { clip: { length: "never" } } });
+  assertHidden(page, "clip", 2_000);
+  assert.deepEqual(layerLog(page, "title").slice(-2), [[0, "visible opacity=1"], [12_000, "gone"]]);
+});
+await check("hangs at 5 s", async () => {
+  const page = await play("hangs at 5 s", compose(), { end: 22_000, parts: [s(12, 15), s(15, 20)] },
+    { videos: hanging, events: { 5_000: ({ clips }) => { clips.clip.element.currentTime = 5; } } });
+  assertStill(page, "clip", 12_000, 22_000);
+});
+await check("error before the clock", async () => {
+  const page = await play("error before the clock", compose(), { end: 10_500, parts: [[500, 3_500], [3_500, 8_500]] },
+    { videos: { clip: { readyAt: null } }, events: { 500: failing } });
+  assertHidden(page, "clip", 500);
+});
+await check("play() rejected", async () => {
+  const page = await play("play() rejected", compose(), { end: 10_000, parts: [s(0, 3), s(3, 8)] }, { rejected: [clipUrl] });
+  assertHidden(page, "clip", 0);
+});
+await check("play() rejected after a part", () => play("play() rejected after a part", compose({ order: ["before", "after"] }),
+  { end: 13_000, parts: [s(0, 3), s(3, 8)] }, { rejected: [clipUrl] }));
+for (const [name, readyAt, from] of [["before", 0, 0], ["after", 1_000, 0]]) {
+  // Die Datei ist kürzer als der Anfang des Ausschnitts (2 s).
+  await check(`empty clip found ${name} the clock`, async () => {
+    const sent = compose({ layers: [text("title"), video("clip", 12)] });
+    if (name === "after") delete sent.scene.start_wait_ms;
+    const at = name === "after" ? readyAt : from;
+    const page = await play(`empty clip ${name}`, sent, { end: at + 10_000, parts: [[at, at + 3_000], [at + 3_000, at + 8_000]] },
+      { videos: { clip: { readyAt, duration: 1.5, length: "never" } } });
+    assertHidden(page, "clip", at);
+  });
+}
+for (const [name, options, end] of [["error", { events: { 1_000: failing } }, 11_000], ["never begins", { videos: { clip: { length: "never" } } }, 12_000]]) {
+  await check(`repeated video: ${name}`, () => play(`repeated video: ${name}`,
+    compose({ layers: [text("title"), video("clip", 10, { loop: true })] }), { end, parts: [s(end / 1_000 - 10, end / 1_000 - 7), s(end / 1_000 - 7, end / 1_000 - 2)] }, options));
+}
+await check("repeated clip found empty", () => play("repeated clip found empty", compose({ layers: [text("title"), video("clip", 12, { loop: true })] }),
+  { end: 11_000, parts: [s(1, 4), s(4, 9)] },
+  { events: { 1_000: ({ clips }) => { clips.clip.set({ duration: 1.5 }); clips.clip.emit("durationchange"); } } }));
+await check("repeated video beside a running one", async () => {
+  const page = await play("repeated video never begins", compose({ layers: [video("clip", 6, { loop: true }), video("other", 10)] }),
+    { end: 20_000, parts: [s(10, 13), s(13, 18)] }, { videos: { clip: { length: "never" } } });
+  assertHidden(page, "clip", 2_000);
+});
+await check("only the broken one of two videos is over", async () => {
+  const two = () => compose({ layers: [video("clip", 6), video("other", 10)] });
+  const page = await play("two videos, one never begins", two(), { end: 20_000, parts: [s(10, 13), s(13, 18)] },
+    { videos: { clip: { length: "never" } } });
+  assertHidden(page, "clip", 2_000);
+  assertStill(page, "other", 10_000, 20_000);
+  await play("two videos, one fails", two(), { end: 20_000, parts: [s(10, 13), s(13, 18)] },
+    { videos: { clip: { length: null } }, events: { 1_000: failing } });
+});
+await check("two videos after a part, one not ready", async () => {
+  const page = await play("one of two not ready", compose({ order: ["before", "after"], layers: [video("clip", 10), video("other", 10)] }),
+    { end: 22_000, parts: [s(0, 3), s(15, 20)] }, { videos: { clip: { readyAt: 7_000 } } });
+  assertHidden(page, "clip", 5_000);
+  assert.deepEqual([shownAt(page, "other"), plays(page.clips.other), plays(page.clips.clip)], [5_000, [5_000], []]);
+});
+await check("not ready after a part", async () => {
+  // Nr. 2: „zum“ spricht nach 2 s Warten; das Video darf nachkommen, mit Ton.
+  const page = await play("Nr. 2, late", compose({ order: ["before", "with"] }), { end: 15_000, parts: [s(0, 3), s(5, 10)] },
+    { videos: { clip: { readyAt: 7_000 } } });
+  assert.equal(visibility(page, "clip").at(-2)[1], "visible", "a late video appears");
+  assert.equal(calls(page.clips.clip, "pause")[0].at, 15_000, "a late video plays to the end");
+  assert.equal(calls(page.clips.clip, "muted").at(-1).value, false, "a late video has its sound");
+  const hidden = await play("Nr. 3, late", compose({ order: ["before", "after"] }), { end: 15_000, parts: [s(0, 3), s(5, 10)] },
+    { videos: { clip: { readyAt: 7_000 } } });
+  assertHidden(hidden, "clip", 0);
+  assert.deepEqual(plays(hidden.clips.clip), []);
+});
+await check("loads after its failure", async () => {
+  // Die Bühne wartet 2 s, dann zählen 2 s ab Start der Uhr.
+  const page = await play("late video, a part follows", compose(), { end: 14_000, parts: [s(4, 7), s(7, 12)] },
+    { videos: { clip: { readyAt: 6_000 } } });
+  assertHidden(page, "clip", 4_000);
+  const shown = await play("late video, nothing follows", compose({ order: ["with", "before"], withMessage: false }), { end: 12_000 },
+    { videos: { clip: { readyAt: 6_000 } } });
+  assert.deepEqual([visibility(shown, "clip").at(-2)[1], calls(shown.clips.clip, "pause")[0].at], ["visible", 12_000]);
+  // Ein Teil, dessen Audio schon ausgefallen ist, hält das Video nicht zurück.
+  const silent = await play("late video, the part is missing", compose({ withMessage: false }), { end: 12_000, parts: [null] },
+    { videos: { clip: { readyAt: 6_000 } }, events: { 1_000: ({ voices }) => voices[0].emit("error") } });
+  assert.deepEqual([visibility(silent, "clip").at(-2)[1], calls(silent.clips.clip, "pause")[0].at], ["visible", 12_000]);
+});
+
+// Hängen mit der wirksamen Länge
+await check("hanging clip of a long file", () => play("clip of 6 s in a file of 60 s", compose({ layers: [text("title"), video("clip", 12)] }),
+  { end: 18_000, parts: [s(8, 11), s(11, 16)] }, { videos: { clip: { length: null, duration: 60 } } }));
+await check("hanging file behind a fixed duration", async () => {
+  for (const duration of [20, undefined]) await play(`20 s at a fixed duration of 8 s, file says ${String(duration)}`,
+    compose({ duration: fixed(8_000), layers: [text("title"), video("clip", 20)] }), { end: 20_000, parts: [s(10, 13), s(13, 18)] },
+    { videos: { clip: { length: null, duration } } });
+});
+await check("stored length above the limit", () => {
+  const sent = compose({ duration: fixed(8_000), layers: [text("title"), video("clip", 20)] });
+  sent.scene.voice_order.plan.video.ends[0].ms = 20_000;
+  return play("stored length above the limit", sent, { end: 20_000, parts: [s(10, 13), s(13, 18)] }, { videos: hanging });
+});
+await check("file longer than stored", () => play("file longer than stored", compose({ duration: fixed(30_000), layers: [text("title"), video("clip", 10)] }),
+  { end: 32_000, parts: [s(22, 25), s(25, 30)] },
+  { videos: hanging, events: { 3_000: ({ clips }) => { clips.clip.set({ duration: 20 }); clips.clip.emit("durationchange"); } } }));
+await check("length known only while playing", () => play("durationchange moves the check", compose({ layers: [text("title"), video("clip", 11)] }),
+  { end: 18_000, parts: [s(8, 11), s(11, 16)] },
+  { videos: hanging, events: { 3_000: ({ clips }) => { clips.clip.set({ duration: 6 }); clips.clip.emit("durationchange"); } } }));
+await check("K11", () => play("K11", compose({ duration: fixed(52_000), withMessage: false, announcementMs: 4_000,
+  layers: [text("title"), video("clip", 11)] }), { video: 2_000, end: 58_000, parts: [s(56, 58)] },
+  { videos: { clip: { readyAt: 2_000, length: null } }, audios: { [URLS.announcement]: 4_000 } }));
+await check("stutter", async () => {
+  // Review Focus 2: Ein Teil wartet auf das echte Ende. Wartet nichts mehr, bleibt das geplante Ende.
+  await play("1.5 s of stutter", compose(), { end: 21_500, parts: [[11_500, 14_500], [14_500, 19_500]] }, { videos: { clip: { length: 11_500 } } });
+  await play("nothing waits behind the announcement", compose({ order: ["with", "after"], withMessage: false, layers: [text("title"), video("clip", 10)] }),
+    { end: 10_000, parts: [s(0, 3)] }, { videos: { clip: { length: 11_500 } } });
+  await play("nothing waits", compose({ order: ["before", "with"] }), { end: 13_000 }, { videos: { clip: { length: 11_500 } } });
+  const sent = compose({ withMessage: false, layers: [text("thanks", late), video("clip", 10)] });
+  const page = await play("a layer waits", sent, { end: 14_500 + sent.scene.voice_order.plan.late_ms }, { videos: { clip: { length: 11_500 } } });
+  assert.equal(shownAt(page, "thanks"), 14_500);
+});
+await check("duration Infinity", () => play("duration Infinity", compose({ layers: [text("title"), video("clip", 11)] }),
+  { end: 22_000, parts: [s(12, 15), s(15, 20)] }, { videos: { clip: { duration: Infinity, length: 12_000 } } }));
+for (const type of ["loadedmetadata", "durationchange"]) {
+  await check(`length after the last part: ${type}`, async () => {
+    const page = await play(type, unknown(["with", "after"], { withMessage: false }), { end: 10_000, parts: [s(0, 3)] },
+      { events: { 5_000: ({ clips }) => { clips.clip.set({ duration: 10 }); clips.clip.emit(type); } } });
+    assert.deepEqual(layerLog(page, "title").slice(-2), [[9_500, "visible opacity=0"], [10_000, "gone"]]);
+  });
+}
+await check("unknown layer never holds", async () => {
+  for (const order of [["before", "after"], ["before", "with"]]) {
+    const sent = compose({ order });
+    sent.scene.voice_order.plan.video.ends.unshift({ id: "missing", ms: 40_000, by: "clip" }, { id: "gone", ms: 40_000, by: "time" });
+    sent.scene.voice_order.plan.video.layers.push("missing");
+    const end = order[1] === "after" ? 20_000 : 13_000;
+    await play(`unknown layer, ${order.join(" and ")}`, sent, { video: 3_000, end });
+  }
+});
+
+// Ausfall der Audios
+await check("both voices are missing", async () => {
+  const layers = [text("title"), text("leaving", withVoice), video("clip", 10)];
+  const errors = ({ voices }) => { for (const voice of voices) voice.emit("error"); };
+  const page = await play("both voices fail", compose({ layers }), { end: 10_000, parts: [null, null] }, { events: { 1_000: errors } });
+  for (const id of ["title", "leaving"]) assert.deepEqual(visibility(page, id).slice(-2), [[0, "visible"], [10_000, "gone"]], id);
+});
+await check("only the first voice is missing", () => play("first voice fails", compose(), { end: 17_000, parts: [null, s(10, 15)] },
+  { events: { 1_000: ({ voices }) => voices[0].emit("error") } }));
+await check("play() of a voice rejected", () => play("first voice rejected", compose(), { end: 17_000 }, { rejected: [URLS.announcement] }));
+await check("one voice never begins, one hangs", () => play("never and hanging", compose(), { end: 21_000, parts: [s(10, 12), s(12, 19)] },
+  { audios: { [URLS.announcement]: "never", [URLS.message]: null } }));
+await check("one voice hangs, one never begins", () => play("hanging and never", compose(), { end: 17_000, parts: [s(10, 15), s(15, 17)] },
+  { audios: { [URLS.announcement]: null, [URLS.message]: "never" } }));
+
+// Review Focus 3: Stopp und nächster Alert
+const gap = compose({ order: ["with", "after"], soundId: 36 });
+for (const [phase, sent, at] of [["before the first part", compose(), 5_000], ["during the first part", compose(), 11_000],
+  ["during the second part", compose(), 14_000], ["before the first part, sound", gap, 1_000], ["between the parts", gap, 8_000],
+  ["waiting for the video", compose({ order: ["before", "after"] }), 4_000]]) {
+  for (const next of [false, true]) {
+    const name = `${next ? "next alert" : "stop"} ${phase}`;
+    await check(name, async () => {
+      const page = await open(sent, phase === "waiting for the video" ? { videos: { clip: { readyAt: null } } } : {});
+      await page.run(at);
+      const old = { voices: page.voices, clips: page.clips };
+      if (next) page.send(alertOf(compose({ order: ["with", "after"] }), "b"));
+      else page.send({ t: "stop", id: "a", delivery_id: "a-delivery" });
+      assert.deepEqual(old.voices.map((voice) => voice.element.paused), [true, true], `${name}: stopped at once`);
+      if (!next) assert.deepEqual(page.timersLeft(), [], `${name}: no timer is left`);
+      await assertReleased(page, name, old);
+      assert.deepEqual(dones(page)[0], { id: "a", at, reason: "stopped" });
+      await page.close();
+    });
+  }
+}
+await check("play() rejected after the stop", async () => {
+  // Das Anhalten bricht ein offenes `play()` ab. Die Absage kommt nach dem Stopp und darf keinen Teil mehr starten.
+  const page = await open(compose(), { videos: { clip: { readyAt: null } }, rejected: [clipUrl] });
+  page.clips.clip.set({ readyState: 4 });
+  page.clips.clip.emit("canplay");
+  assert.equal(calls(page.clips.clip, "play").length, 1);
+  page.send({ t: "stop", id: "a", delivery_id: "a-delivery" });
+  await assertReleased(page, "rejected after the stop");
+  await page.close();
+});
+await check("hello", async () => {
+  const page = await open(compose());
+  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts"]);
+  await page.close();
+});
+assert.equal(failures.length, 0, `${String(failures.length)} failed:\n\n${failures.join("\n\n")}`);
 
 process.stdout.write("Overlay parts of speech passed\n");
