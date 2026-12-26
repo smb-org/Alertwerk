@@ -1,6 +1,14 @@
 # UI-Konzept „Stellwerk“
 
-Stand 2026-12-25, Entwurf. Dieses Konzept ersetzt Look und Aufbau des Dashboards. Wird es angenommen, werden `DESIGN.md` und `PRODUCT.md` angepasst.
+Stand 2026-12-25. Das Konzept hat Look und Aufbau des Dashboards ersetzt; der Text unten beschreibt den Entwurf.
+
+**Umgesetzt** (Stand 2026-12-26): fünf Orte, Linienplan, Regeleditor, Pult und Ereignisse, Galerie, Editor und Szene, Material, Kanal, Schnellsuche, Rückfrage bei laufendem Stream. Wie es heute aussieht, steht in [DESIGN.md](../../DESIGN.md) und den Bildern in [screenshots/stellwerk/](screenshots/stellwerk/).
+
+**Offen:**
+
+- „Änderungen“ mit Verlauf, Rückgängig und Zurückholen (#204). `16-aenderungen.jpg` zeigt noch den Entwurf.
+- Gespeicherte Entwürfe (#205).
+- Einzelne Abweichungen stehen mit ✗ in der [Prüfliste](ui-konzept-pruefliste.md).
 
 ## Idee
 
@@ -326,7 +334,7 @@ Kritik vom 2026-12-25: Material und Kanal wirken wie von einer KI zusammengestec
 
 ## Braucht Erweiterungen am Server
 
-Am Code in `src/` geprüft, Stand 2026-12-25.
+Am Code in `src/` geprüft, Stand 2026-12-25, vor dem Umbau. Ein Teil davon ist inzwischen gebaut, etwa Zählerwert setzen, Medien-Papierkorb, Live-Stand in der Kanalliste und Alert-Löschen mit Regeln.
 
 | Was | Wo im Entwurf | Was fehlt |
 |---|---|---|
