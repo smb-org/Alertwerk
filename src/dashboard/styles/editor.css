@@ -109,7 +109,7 @@
 .editor-toolbar .spacer{flex:1 1 0}
 .editor-toolbar .back-button{flex:none}
 .editor-toolbar .alert-name-field{display:block;flex:0 1 240px;min-width:0}
-.editor-toolbar .alert-name-field input{width:100%;font-size:18px;font-weight:700;border-color:transparent;background:transparent}
+.editor-toolbar .alert-name-field input{width:100%;text-overflow:ellipsis;font-size:18px;font-weight:700;border-color:transparent;background:transparent}
 .editor-toolbar .alert-name-field input:is(:hover,:focus){border-color:var(--color-line-ctl);background:var(--color-ground)}
 .editor-toolbar .icon-button{display:inline-flex;align-items:center;justify-content:center;width:32px;min-width:32px;padding:0}
 .preview-type select{max-width:180px;border-color:transparent;background-color:transparent}
@@ -167,7 +167,7 @@
 .layer-row.is-selected .layer-select[data-second]::after{color:var(--color-picked-ink)}
 
 /* Leiste über der Leinwand */
-.canvas-tools{position:relative;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;padding:6px 8px}
+.canvas-tools{container-type:inline-size;position:relative;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;padding:6px 8px}
 .layer-toolbar{display:flex;flex:1 1 240px;align-items:center;gap:4px;min-width:0;height:32px}
 .layer-toolbar-empty{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--color-muted);font-size:13px}
 .canvas-tools :is(button,summary){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:32px;min-height:32px}
@@ -180,6 +180,13 @@
 .toolbar-tag{display:flex;flex:1 1 0;flex-direction:column;min-width:0;padding-left:8px;font-size:12px;line-height:15px;overflow:hidden;white-space:nowrap}
 .toolbar-tag>span{overflow:hidden;text-overflow:ellipsis}
 .toolbar-tag>span:last-child{color:var(--color-muted);font-variant-numeric:tabular-nums}
+/* Nach der Breite der Leiste, nicht nach der Ebene: So springt die Bühne beim Wechsel nicht. */
+@container (max-width:660px){.layer-toolbar{flex-basis:100%}}
+@container (max-width:420px){.canvas-tools .layer-toolbar{gap:2px}}
+@container (max-width:420px) or ((min-width:661px) and (max-width:760px)){
+  .toolbar-tag{display:none}
+  [data-toolbar-action=motion]>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
 .toolbar-align{position:relative;flex:none}
 .toolbar-align>summary{list-style:none;cursor:pointer}
 .toolbar-align>summary::-webkit-details-marker{display:none}
