@@ -3,9 +3,10 @@ import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
 import { ruleNeedsRemote, validateRule } from "../rules";
 import { isCounterName } from "../actions/counter";
 import {
-  isRecord, parseJson, isTwitchId, eventSubTypesChanged, isListName, isLogin, isDisplayName, validateAlertName
+  isRecord, parseJson, isTwitchId, isListName, isLogin, isDisplayName, validateAlertName
 } from "./helpers";
 import { ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
+import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { importElements, minimumImportBytes } from "./changes/import";
 import { validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
@@ -19,7 +20,7 @@ import {
 type CounterState = { name: string; label: string; value: number; goal: number | null };
 
 /** What export and import need of a channel. */
-export interface ConfigTransferContext extends ChangeContext {
+export interface ConfigTransferContext extends ChangeContext, RuleNeedsContext {
   readRules(): Rule[];
   readWebhookTargets(): Array<{ id: string; name: string }>;
   blockTerms(): string[];
@@ -28,10 +29,7 @@ export interface ConfigTransferContext extends ChangeContext {
   /** Checks settings like the settings route; null if it would refuse them. `save` writes, `announce` tells the overlays. */
   prepareSettings(value: Record<string, unknown>): { save(): void; announce(): void } | null;
   applySubscriptionCoverageChange(now: number, update: () => void): void;
-  eventSubTypes(): string[];
-  reconcileEventSub(): void;
   invalidateRuleCache(): void;
-  bumpChatRuleRevision(): void;
   broadcastCounter(counter: CounterState): void;
   broadcastCounterRemoved(name: string): void;
   wake(): void;
@@ -283,7 +281,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   }
 
   const now = Date.now();
-  const beforeTypes = ctx.eventSubTypes();
+  const needsBefore = ruleNeeds(ctx);
   const removedCounters = ctx.sql.exec<{ name: string }>("SELECT name FROM counter").toArray()
     .map((row) => row.name).filter((name) => !counterNames.has(name));
   let announceSettings = (): void => undefined;
@@ -395,11 +393,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   }
   announceSettings();
   ctx.invalidateRuleCache();
-  const afterTypes = ctx.eventSubTypes();
-  if (eventSubTypesChanged(beforeTypes, afterTypes)) ctx.reconcileEventSub();
-  if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-    ctx.bumpChatRuleRevision();
-  }
+  followRuleNeeds(ctx, needsBefore);
   for (const name of removedCounters) ctx.broadcastCounterRemoved(name);
   for (const counter of counters) ctx.broadcastCounter(counter);
   ctx.wake();

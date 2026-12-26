@@ -1,10 +1,12 @@
 import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElement, RestoreInUse, RestorePlanChanged,
   RestoreResponse } from "../../shared/changes";
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
-import { eventSubTypesChanged, isRecord, parseJson } from "../helpers";
+import { isRecord, parseJson } from "../helpers";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
 import { ACTOR_MISSING, isChangeActor } from "./actor";
 import { AuthorizationError, type CheckedSession } from "./authorize";
+import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, ruleNeeds, scheduleChatSlot,
+  type RuleNeeds, type RuleNeedsContext } from "./chat-activation";
 import { forgetMediaDue, runsOnNewerSchema, type ChangeContext } from "./context";
 import { elementChange, membersChange } from "./element";
 import { planRestore, type PlannedRestore, type RestoreContext } from "./plan";
@@ -30,15 +32,12 @@ export interface ApplyContext extends ChangeContext {
 }
 
 /** What the whole restore needs besides: the plan, and what follows once the change is kept. */
-export interface RestoreEntryContext extends ApplyContext, Omit<RestoreContext, "now" | "sql" | "readKv"> {
+export interface RestoreEntryContext extends ApplyContext, RuleNeedsContext, Omit<RestoreContext, "now" | "sql" | "readKv"> {
   /** Asks the directory who acts; throws an `AuthorizationError`. */
   confirm(actor: ChangeActor, session: CheckedSession): Promise<ChangeActor>;
   /** Opens the outermost transaction. */
   applySubscriptionCoverageChange<T>(now: number, update: () => T): T;
-  eventSubTypes(): string[];
-  reconcileEventSub(): void;
   invalidateRuleCache(): void;
-  bumpChatRuleRevision(): void;
   notifyTopfiOverlay(): void;
   broadcastCounter(name: string): void;
   broadcastCounterRemoved(name: string): void;
@@ -50,6 +49,8 @@ export interface ApplyRestoreInput {
   planId: string;
   /** What the Worker asked the `DirectoryObject` right before. */
   chat: ChatSlotState;
+  /** Whether the Worker holds a slot for this restore, reserved with `operationId`. Without it no rule can get one. */
+  slotReserved: boolean;
   /** One per restore. A repeated call with it gets the answer of the first one and changes nothing. */
   operationId: string;
   session: CheckedSession;
@@ -77,7 +78,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
   }
 
   const now = Date.now();
-  const typesBefore = ctx.eventSubTypes();
+  const needsBefore = ruleNeeds(ctx);
   const overlayVersion = ctx.readKv("topfi_overlay_config_version");
   let applied: Planned | null = null;
   let answer: RestoreAnswer;
@@ -94,7 +95,13 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
       if (!planned.plan.applicable) return fail("restore_not_applicable", 409);
       const usedBy = eventsUsing(ctx, planned.steps);
       if (usedBy.length > 0) return { status: 409, body: { error: "in_use", used_by: usedBy } };
-      applyPlan(ctx, planned, actor, now, input.operationId);
+      const needsSlot = usesChatSlot(planned.steps);
+      // Can only be if the plan has changed twice since the Worker asked for it. Checking again reserves one.
+      if (needsSlot && !input.slotReserved) return { status: 409, body: { error: "plan_changed", plan: planned.plan } };
+      // Even a committed slot may be on its way back to the directory, unless a rule needs it all the time.
+      const holdsSlot = input.chat === "committed" && needsBefore.types.includes(CHAT_EVENT_TYPE);
+      applyPlan(ctx, planned, actor, now, { operationId: input.operationId, holdsSlot });
+      if (needsSlot) scheduleChatSlot(ctx, input.operationId, now);
       applied = planned;
       return { status: 200, body: readRestoreResponse(ctx, input.operationId)! };
     });
@@ -102,7 +109,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
     if (error instanceof ChangeLogError) return fail(error.code, changeErrorStatus(error));
     throw error;
   }
-  if (applied) followUp(ctx, applied, typesBefore, overlayVersion);
+  if (applied) followUp(ctx, applied, needsBefore, overlayVersion);
   return answer;
 }
 
@@ -118,12 +125,10 @@ function eventsUsing(ctx: ChangeContext, steps: readonly RestoreStep[]): EventUs
 }
 
 /** What follows from any saved change, once for the whole restore and only after its transaction. */
-function followUp(ctx: RestoreEntryContext, { steps }: Planned, typesBefore: readonly string[], overlayVersion: string | null): void {
+function followUp(ctx: RestoreEntryContext, { steps }: Planned, needsBefore: RuleNeeds, overlayVersion: string | null): void {
   forgetMediaDue(ctx);
   ctx.invalidateRuleCache();
-  const types = ctx.eventSubTypes();
-  if (eventSubTypesChanged(typesBefore, types)) ctx.reconcileEventSub();
-  if (typesBefore.includes("channel.chat.message") !== types.includes("channel.chat.message")) ctx.bumpChatRuleRevision();
+  followRuleNeeds(ctx, needsBefore);
   if (ctx.readKv("topfi_overlay_config_version") !== overlayVersion) ctx.notifyTopfiOverlay();
   for (const step of steps) {
     if (step.kind === "counter") ctx.broadcastCounter(step.key);
@@ -131,8 +136,13 @@ function followUp(ctx: RestoreEntryContext, { steps }: Planned, typesBefore: rea
   }
 }
 
-/** The answer to a restore that has its entry already; null if there is none. */
-function readRestoreResponse(ctx: ChangeContext, operationId: string): RestoreResponse | null {
+/** Whether the plan brings back a rule for chat that is on, so that the channel needs its slot. */
+export function usesChatSlot(steps: readonly RestoreStep[]): boolean {
+  return steps.some((step) => step.kind === "rule" && needsChatSlot(step.columns));
+}
+
+/** The answer to a restore that has its entry already, with the rules for chat as they are now; null if there is none. */
+export function readRestoreResponse(ctx: ChangeContext, operationId: string): RestoreResponse | null {
   const entry = ctx.sql.exec<{ seq: number }>(
     "SELECT seq FROM change_entry WHERE operation_id = ? AND action = 'restore'", operationId).toArray()[0];
   if (!entry) return null;
@@ -150,13 +160,17 @@ function readRestoreResponse(ctx: ChangeContext, operationId: string): RestoreRe
  * Writes all steps of a plan and one entry with every element that was changed, each with the state it had before, and
  * returns the `seq` of the entry. Call it in the transaction that made the plan: if it throws, nothing may stay.
  */
-export function applyPlan(ctx: ApplyContext, planned: Planned, actor: ChangeActor, now: number, operationId?: string): number {
-  return recordChange(ctx, { actor, action: "restore", origin: "restore", now,
-    ...(operationId === undefined ? {} : { operationId }), elements: restoredElements(ctx, planned, now) });
+export function applyPlan(ctx: ApplyContext, planned: Planned, actor: ChangeActor, now: number, slot: ChatSlotClaim): number {
+  return recordChange(ctx, { actor, action: "restore", origin: "restore", now, operationId: slot.operationId,
+    elements: restoredElements(ctx, planned, now, slot) });
 }
 
+/** With `holdsSlot` rules for chat are on at once, else they wait for the slot in the name of `operationId`. */
+interface ChatSlotClaim { operationId: string; holdsSlot: boolean }
+
 /** Never holds more than one large state: `readBefore` reads each one right before it is overwritten. */
-function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Planned, now: number): Generator<ElementChange, void, undefined> {
+function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Planned, now: number,
+  slot: ChatSlotClaim): Generator<ElementChange, void, undefined> {
   const planned = new Map<string, RestoreElement[]>();
   for (const element of elements) {
     const id = `${element.kind}:${element.key}`;
@@ -200,8 +214,10 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
       case "alert": writeAlert(ctx, step, now); break;
       case "rule": {
         const { columns } = step;
-        const activation = activationOf(step, columns, planned);
-        writeRule(ctx, step, { ...columns, enabled: activation?.state === "off" ? 0 : columns.enabled }, now);
+        const activation = activationOf(step, columns, planned, slot);
+        writeRule(ctx, step, { ...columns, enabled: activation && activation.state !== "active" ? 0 : columns.enabled }, now);
+        if (activation) noteActivation(ctx, step.key, activation.state === "pending" ? "pending"
+          : activation.reason === "chat_slot_full" ? "failed" : null, slot.operationId);
         revised.add(step.key);
         if (activation) details = { ...details, chat_rule: activation };
         break;
@@ -284,13 +300,13 @@ function changeOf(step: WrittenStep, before: ElementState | null, after: Element
 }
 
 /**
- * Whether a rule for chat is on afterwards; null for any other rule. Without a confirmed slot it stays off. A later
- * version that reserves one marks the rule here as `pending` for its operation instead.
+ * Whether a rule for chat is on afterwards; null for any other rule. Without a slot that is certain to stay it waits. „Sonst“
+ * cannot be off: the plan lets it through only with a committed slot, which the reservation keeps until it is committed anew.
  */
-function activationOf(step: RuleStep, columns: RuleColumns, planned: PlannedElements): Pick<RestoreChatRule, "state" | "reason"> | null {
-  if (columns.event_type !== "channel.chat.message") return null;
-  if (step.needs_chat_slot) return { state: "off", reason: "chat_slot_missing" };
-  if (columns.enabled === 1) return { state: "active" };
+function activationOf(step: RuleStep, columns: RuleColumns, planned: PlannedElements, { holdsSlot }: ChatSlotClaim):
+Pick<RestoreChatRule, "state" | "reason"> | null {
+  if (columns.event_type !== CHAT_EVENT_TYPE) return null;
+  if (columns.enabled === 1) return { state: holdsSlot || columns.is_fallback === 1 || !needsChatSlot(columns) ? "active" : "pending" };
   const issues = planned.get(`rule:${step.key}`)?.[0]?.issues ?? [];
   const reason = (["chat_slot_full", "list_missing"] as const).find((code) => issues.some((issue) => issue.code === code));
   return { state: "off", ...(reason ? { reason } : {}) };
@@ -397,7 +413,8 @@ function writeOrder(ctx: ChangeContext, step: RuleOrderStep, revised: ReadonlySe
     if (places.get(recordId) === position) continue;
     if (step.source_seq === null || revised.has(recordId)) {
       ctx.sql.exec("UPDATE rule SET position = ? WHERE record_id = ?", position, recordId);
-    } else ctx.sql.exec("UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE record_id = ?", position, now, recordId);
+    } else ctx.sql.exec(`UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE record_id = ?`,
+      position, now, recordId);
   }
 }
 

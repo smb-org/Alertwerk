@@ -105,6 +105,9 @@ export interface RuleSqlRow extends Record<string, string | number | null> {
   tts_user_text: number | null;
   updated_at: number;
   revision: number;
+  activation_state: string | null;
+  activation_revision: number | null;
+  activation_operation: string | null;
 }
 
 export interface EventActor {

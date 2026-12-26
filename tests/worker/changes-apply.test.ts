@@ -673,15 +673,15 @@ describe("Chat-Regeln", () => {
     expect((await row(channel, "rule", rule)).enabled).toBe(1);
   });
 
-  it("ohne bestätigten Platz ausgeschaltet und mit Grund genannt", async () => {
+  it("mit freiem Platz in derselben Antwort aktiv, der Platz ist belegt", async () => {
     const channel = await addChannel();
     const rule = await chatRule(channel);
     const seq = await remove(channel, "/rules", rule);
     await directory().releaseChatSlot(channel.id); // As the alarm does, which is off here.
     expect((await check(channel, [seq])).needs_chat_slot).toBe(true);
-    expect((await restore(channel, [seq])).chat_rules).toEqual([{ record_id: rule.record_id, name: "Gruß", state: "off", reason: "chat_slot_missing" }]);
-    expect((await row(channel, "rule", rule)).enabled).toBe(0);
-    expect(await directory().chatSlotState(channel.id)).toBe("available");
+    expect((await restore(channel, [seq])).chat_rules).toEqual([{ record_id: rule.record_id, name: "Gruß", state: "active" }]);
+    expect((await row(channel, "rule", rule)).enabled).toBe(1);
+    expect(await directory().chatSlotState(channel.id)).toBe("committed");
   });
 
   it("alle Plätze belegt: ausgeschaltet mit Grund; war sie schon aus, ohne Grund", async () => {

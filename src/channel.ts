@@ -27,6 +27,7 @@ import {
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
+import { nextChatSlotAt, retryChatRules } from "./channel/changes/chat-activation";
 import { isMediaPurgeDue, nextChangeDueAt, purgeDueMedia, trimDueChanges } from "./channel/changes/cleanup";
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
@@ -176,7 +177,7 @@ export class ChannelObject extends ChannelTestHooks {
       catch { await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!); }
     }
     if (this.isSuspended()) {
-      try { this.cleanUpChanges(now); } finally { await this.nextWake(); }
+      try { await this.retryChatRules(now); this.cleanUpChanges(now); } finally { await this.nextWake(); }
       return;
     }
     const actionDeadlineAt = budget.deadlineAt;
@@ -206,6 +207,7 @@ export class ChannelObject extends ChannelTestHooks {
         Promise.resolve().then(() => this.processFx(Date.now(), actionDeadlineAt, fetcher, budget)),
         Promise.resolve().then(() => this.processQueuedAlert(Date.now(), actionDeadlineAt, fetcher)),
         Promise.resolve().then(() => this.processTopfi(Date.now(), fetcher)),
+        Promise.resolve().then(() => this.retryChatRules(Date.now())),
         Promise.resolve().then(maintenance)
       ]);
       this.scheduleSubSnapshotRefresh(Date.now(), fetcher, budget);
@@ -213,6 +215,11 @@ export class ChannelObject extends ChannelTestHooks {
       // After the alerts of this tick, and also if something above failed: what stays due would wake the channel at once.
       try { this.cleanUpChanges(Date.now()); } finally { await this.nextWake(Date.now()); }
     }
+  }
+
+  /** Restored rules for chat that wait for their slot. */
+  private retryChatRules(now: number): Promise<void> {
+    return retryChatRules(this.chatActivationContext(), this.env.DIRECTORY.getByName("directory"), this.readKv("channel_id"), now);
   }
 
   /**
@@ -709,9 +716,11 @@ export class ChannelObject extends ChannelTestHooks {
       return;
     }
     const changeDueAt = nextChangeDueAt(this.changeContext(), now, this.mediaPurgeTask !== null) ?? Number.POSITIVE_INFINITY;
+    const chatSlotAt = nextChatSlotAt(this.changeContext()) ?? Number.POSITIVE_INFINITY;
     if (this.isSuspended()) {
-      // Nothing but unfinished work of the suspension and what expires in the history and the trash.
-      const next = Math.min(changeDueAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
+      // Nothing but unfinished work of the suspension, what expires in the history and the trash, and rules that wait for a
+      // slot they cannot get any more.
+      const next = Math.min(changeDueAt, chatSlotAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
         : this.hasPendingEpochInvalidation() ? now + CLEANUP_INTERVAL_MS : Number.POSITIVE_INFINITY);
       if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(now, next));
       else await this.ctx.storage.deleteAlarm();
@@ -759,7 +768,8 @@ export class ChannelObject extends ChannelTestHooks {
       this.readEventSubLeaseRecord("eventsub_reconcile_lease")?.expiresAt ?? Number.POSITIVE_INFINITY,
       this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY,
       topfiRetryAt ?? Number.POSITIVE_INFINITY,
-      topfiCheckAt ?? Number.POSITIVE_INFINITY
+      topfiCheckAt ?? Number.POSITIVE_INFINITY,
+      chatSlotAt
     ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
     const fxAlarmSuppressed = this.env.TEST_MODE === "1" && this.readKv("test_fx_alarm_suppressed") === "true";
     const fxAt = fxAlarmSuppressed ? null : this.ctx.storage.sql.exec<{ at: number | null }>(

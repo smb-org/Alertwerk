@@ -323,8 +323,10 @@ function withNames(refs: unknown, versions: readonly LostVersion[]): unknown {
 
 function ruleColumns(row: StateRow): RuleColumns {
   const conditions = parseJson(String(row.conditions)) as RuleConditions;
+  // A rule that waits for its slot is only off until then.
+  const isWaiting = row.activation_state === "pending" && row.activation_revision === row.revision;
   return {
-    event_type: String(row.event_type), enabled: Number(row.enabled), name: String(row.name), conditions: String(row.conditions),
+    event_type: String(row.event_type), enabled: isWaiting ? 1 : Number(row.enabled), name: String(row.name), conditions: String(row.conditions),
     text_override: row.text_override as string | null, cooldown_s: Number(row.cooldown_s), cooldown_scope: String(row.cooldown_scope),
     priority: Number(row.priority), is_fallback: Number(row.is_fallback), is_legacy_fallback: Number(row.is_legacy_fallback),
     include_gifts: Number(row.include_gifts), always_actions: String(row.always_actions), choices: String(row.choices),

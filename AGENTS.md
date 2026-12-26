@@ -26,6 +26,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).
     - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
     - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge und Medien endgültig entfernen).
+    - Chat-Platz: `chat-activation.ts` (zurückgeholte Chat-Regeln vormerken, nach bestätigtem Platz einschalten, sonst aufgeben; Bedarf eines Kanals an EventSub-Typen und Chat-Platz).
     - Verweise und Revision: `references.ts` (Verweise von Regeln und Alerts), `revision.ts` (Höchststand der Revision).
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.

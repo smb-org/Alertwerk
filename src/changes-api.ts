@@ -8,8 +8,10 @@ import { RESTORE_REQUEST_BYTES, type ChangeActor, type ChangeActorRole, type Cha
 export interface ChangesChannel {
   fetch(request: Request): Promise<Response>;
   trashedMediaKey(mediaId: number): Promise<string | null>;
-  planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string }>;
+  planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string; usesChatSlot: boolean }>;
   applyRestore(input: ApplyRestoreInput): Promise<{ status: number; json: string }>;
+  chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
+  confirmRestoredChatRules(operationId: string): Promise<string | null>;
 }
 
 /** Who asks, as the Worker checked it at the start of the request. */
@@ -44,11 +46,8 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
     if (!parsed.ok) return failure(parsed.error, parsed.status);
     const { plan_id: planId, ...restore } = parsed.value;
     if (typeof planId !== "string") return failure("invalid_restore_request", 400);
-    let chat: ChatSlotState;
-    try { chat = await env.DIRECTORY.getByName("directory").chatSlotState(channelId); }
-    catch { return failure("authorization_unavailable", 503); }
-    return answered(await channel.applyRestore({ request: restore, planId, chat, operationId: crypto.randomUUID(),
-      session: { uid: caller.actor.id ?? "", epoch: caller.epoch }, actor: caller.actor }));
+    return applyWithChatSlot(env.DIRECTORY.getByName("directory"), channel, channelId, { request: restore, planId,
+      operationId: crypto.randomUUID(), session: { uid: caller.actor.id ?? "", epoch: caller.epoch }, actor: caller.actor });
   }
 
   const preview = path.match(/^\/changes\/media\/([1-9][0-9]*)$/u);
@@ -61,6 +60,54 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
     return channel.fetch(channelRequest(path, request, { actor: caller.actor, sessionEpoch: caller.epoch }));
   }
   return null;
+}
+
+/** What a restore needs of the `DirectoryObject`. */
+interface ChatSlots {
+  chatSlotState(channelId: string): Promise<ChatSlotState>;
+  reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
+  commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
+  cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
+}
+
+/**
+ * Applies a restore. If it brings back a rule for chat, a slot is reserved before, committed after, and only then are the
+ * rules switched on. A committed slot is reserved, too: the reconciliation may be giving it away right now. Wherever this
+ * stops, no rule that was not on with a slot before is on without one, and the alarm of the channel finishes the rest.
+ */
+async function applyWithChatSlot(slots: ChatSlots, channel: ChangesChannel, channelId: string,
+  input: Omit<ApplyRestoreInput, "chat" | "slotReserved">): Promise<Response> {
+  const { operationId } = input;
+  let mustRelease = false;
+  try {
+    let slotReserved = false;
+    let chat: ChatSlotState;
+    try { chat = await slots.chatSlotState(channelId); } catch { return failure("authorization_unavailable", 503); }
+    if ((chat === "committed" || chat === "available") && (await channel.planRestore(input.request, chat)).usesChatSlot) {
+      mustRelease = true;
+      try {
+        slotReserved = await slots.reserveChatSlot(channelId, operationId);
+        // Taken by another channel since. The plan is a different one then, and the user gets to see it.
+        if (!slotReserved) chat = await slots.chatSlotState(channelId) === "inactive" ? "inactive" : "full";
+      } catch { return failure("authorization_unavailable", 503); }
+    }
+    const answer = await channel.applyRestore({ ...input, chat, slotReserved });
+    if (answer.status !== 200 || !slotReserved) return answered(answer);
+    // From here on the restore is kept. If something fails, the reservation holds the slot until the alarm sees to it.
+    mustRelease = false;
+    try {
+      const { enabled, revision } = await channel.chatRuleState();
+      if (!enabled || !await slots.commitChatSlotReservation(channelId, operationId, revision)) {
+        mustRelease = true;
+        return answered(answer);
+      }
+      const confirmed = await channel.confirmRestoredChatRules(operationId);
+      return answered({ status: 200, json: confirmed ?? answer.json });
+    } catch { return answered(answer); }
+  } finally {
+    // If this fails, the reservation runs out by itself.
+    if (mustRelease) await slots.cancelChatSlotReservation(channelId, operationId).catch(() => false);
+  }
 }
 
 /** The file of a medium in the trash, for the session that asks; no overlay link reaches it, and nothing may keep it. */

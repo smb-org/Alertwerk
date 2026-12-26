@@ -635,8 +635,10 @@ async function reconcileChannelSubscriptions(input: {
   try {
     const desiredTypes = new Set(await input.channel.eventSubTypes());
     const chatState = await input.channel.chatRuleState();
+    // Restored rules that only wait for the slot have their own retries; here they just keep one that is there.
+    const subscribesToChat = desiredTypes.has("channel.chat.message");
     let chatSlotAvailable = true;
-    if (chatState.enabled) {
+    if (subscribesToChat) {
       chatSlotAvailable = await input.directory.chatSlotCommitted(input.channelId);
       if (!chatSlotAvailable && !await input.directory.chatSlotReserved(input.channelId)) {
         chatSlotAvailable = await input.directory.syncChatSlot(input.channelId, true, chatState.revision);
@@ -681,11 +683,12 @@ async function reconcileChannelSubscriptions(input: {
         if (!await input.channel.persistEventSubState(reconciliation.generation, result.state)) {
           throw new Error("eventsub_reconcile_superseded");
         }
-        const failedTypes = [...result.failedTypes, ...(!chatSlotAvailable && chatState.enabled
+        const failedTypes = [...result.failedTypes, ...(!chatSlotAvailable && subscribesToChat
           ? ["channel.chat.message"] : [])];
-        const chatSlotSynced = chatState.enabled && !chatSlotAvailable ? false
+        const chatSlotSynced = subscribesToChat && !chatSlotAvailable ? false
           : await syncReconciledChatSlot(input.channelId,
-            { chatState, generation: reconciliation.generation }, input.directory, input.channel);
+            { chatState, generation: reconciliation.generation }, input.directory, input.channel) ||
+            chatState.enabled && !subscribesToChat;
         if (!await input.channel.isEventSubReconcileCurrent(reconciliation.generation)) {
           throw new Error("eventsub_reconcile_superseded");
         }

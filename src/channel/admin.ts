@@ -31,7 +31,7 @@ import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
-  isRecord, parseJson, isTwitchId, isEventType, numberInRange, eventSubTypesChanged,
+  isRecord, parseJson, isTwitchId, isEventType, numberInRange,
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
@@ -44,7 +44,7 @@ import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
 import { listChanges, readChange } from "./changes/list";
 import { tableLookup, validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
-import { applyRestore, type ApplyRestoreInput } from "./changes/apply";
+import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
@@ -52,6 +52,7 @@ import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
 } from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
+import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, ruleNeeds } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { reserveCounterNames } from "./changes/removal";
@@ -539,6 +540,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     const eventType = value.event_type as RuleEventType;
     const draft: Record<string, unknown> = { ...value, is_fallback: false, is_legacy_fallback: false };
+    delete draft.activation;
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -547,7 +549,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rule WHERE event_type = ?", eventType).one().n;
     if (count >= 100) return apiError("rule_limit", 409);
     const now = Date.now();
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const fallbackPosition = this.ctx.storage.sql.exec<{ position: number | null }>(
       `SELECT MIN(position) AS position FROM rule WHERE event_type = ?
        AND (is_fallback = 1 OR is_legacy_fallback = 1)`, eventType
@@ -574,11 +576,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
     }));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
   }
 
@@ -595,6 +593,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.event_type !== row.event_type) return apiValidation([{ field: "event_type", code: "immutable" }]);
     const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1,
       is_legacy_fallback: row.is_legacy_fallback === 1 };
+    // The dashboard sends back the rule it got. The note is the server's, and saving ends it.
+    delete draft.activation;
     const errors = validateRule(draft, row.event_type as RuleEventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -602,7 +602,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (referenceError) return apiValidation([referenceError]);
     if (!rollback && runsOnNewerSchema(this.changeContext()) &&
         losesReferences(ruleReferences(this.ruleFromRow(row)), ruleReferences(draft))) return apiError("delete_locked", 503);
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const nextRevision = row.revision + 1;
     const now = Date.now();
     const changes = this.changeContext();
@@ -610,7 +610,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     this.applySubscriptionCoverageChange(now, () => changeElement(changes, change, () => this.ctx.storage.sql.exec(
         `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
            priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
-           revision = ?, include_gifts = ?
+           revision = ?, include_gifts = ?, activation_state = NULL, activation_revision = NULL, activation_operation = NULL
          WHERE id = ? AND revision = ? AND record_id = ?`,
         row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
         typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
@@ -621,11 +621,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         id, row.revision, row.record_id
       )));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     return apiJson(this.readRule(id));
   }
 
@@ -641,7 +637,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (conflict) return conflict;
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const now = Date.now();
     const changes = this.changeContext();
     const change = { kind: "rule", key: row.record_id, actor, now, rollback } as const;
@@ -654,11 +650,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         row.event_type, row.position);
     }));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
@@ -694,7 +686,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", id)
           .toArray()[0]?.position;
         if (row && current !== position) this.ctx.storage.sql.exec(
-          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          `UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE id = ?`,
           position, now, id
         );
       });
@@ -703,7 +695,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?",
           legacyFallback.id).toArray()[0]?.position;
         if (current !== ids.length) this.ctx.storage.sql.exec(
-          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          `UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE id = ?`,
           ids.length, now, legacyFallback.id);
       }
       const fallback = rows.find((row) => row.is_fallback === 1);
@@ -712,7 +704,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           .toArray()[0]?.position;
         const fallbackPosition = ids.length + (legacyFallback ? 1 : 0);
         if (current !== fallbackPosition) this.ctx.storage.sql.exec(
-          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          `UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE id = ?`,
           fallbackPosition, now, fallback.id);
       }
     }));
@@ -1649,26 +1641,22 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   /** `POST /changes/restore/plan`: only reads. `chat` is what the Worker asked the `DirectoryObject` right before. */
-  async planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string }> {
+  async planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string; usesChatSlot: boolean }> {
     const planned = planRestore(this.restoreContext(), request, chat, Date.now());
-    return planned.ok ? { status: 200, json: JSON.stringify(planned.plan) }
-      : { status: planned.status, json: JSON.stringify({ error: planned.error }) };
+    return planned.ok ? { status: 200, json: JSON.stringify(planned.plan), usesChatSlot: usesChatSlot(planned.steps) }
+      : { status: planned.status, json: JSON.stringify({ error: planned.error }), usesChatSlot: false };
   }
 
   /** `POST /changes/restore`. */
   async applyRestore(input: ApplyRestoreInput): Promise<{ status: number; json: string }> {
     const answer = await applyRestore({
-      ...this.restoreContext(),
+      ...this.restoreContext(), ...this.chatActivationContext(),
       confirm: (actor, session) => confirmActor(this.env, this.readKv("channel_id") ?? "", actor,
         actor.id === session.uid ? session.epoch : null, ["owner", "manager", "admin"]),
       sceneSize: () => this.sceneSize(),
       bumpTopfiOverlayVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
       notifyTopfiOverlay: () => this.notifyTopfiOverlayConfigChanged(),
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
-      eventSubTypes: () => this.eventSubTypes(),
-      reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),
-      invalidateRuleCache: () => this.invalidateRuleCache(),
-      bumpChatRuleRevision: () => this.bumpChatRuleRevision(),
       broadcastCounter: (name) => {
         const counter = this.readCounter(name);
         if (counter) this.broadcastCounter(counter);
@@ -1679,6 +1667,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: answer.status, json: JSON.stringify(answer.body) };
   }
 
+  /**
+   * The slot for the restore with this id is committed, says the Worker. Switches its rules on if the directory agrees, and
+   * returns the answer to the restore as it is now; null if there is no such restore.
+   */
+  async confirmRestoredChatRules(operationId: string): Promise<string | null> {
+    const ctx = this.chatActivationContext();
+    const channelId = this.readKv("channel_id");
+    if (channelId) await confirmChatRules(ctx, this.env.DIRECTORY.getByName("directory"), channelId, operationId);
+    await this.nextWake();
+    const answer = readRestoreResponse(ctx, operationId);
+    return answer && JSON.stringify(answer);
+  }
+
   private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {
     return { ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
       validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
@@ -1687,7 +1688,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   private configTransferContext(): ConfigTransferContext {
     return {
-      ...this.changeContext(),
+      ...this.chatActivationContext(),
       readRules: () => this.readRules(null),
       readWebhookTargets: () => this.readWebhookTargetRows(),
       blockTerms: () => this.blockTerms(),
@@ -1697,10 +1698,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
         return settings instanceof Response ? null : settings;
       },
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
-      eventSubTypes: () => this.eventSubTypes(),
-      reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),
-      invalidateRuleCache: () => this.invalidateRuleCache(),
-      bumpChatRuleRevision: () => this.bumpChatRuleRevision(),
       broadcastCounter: (counter) => this.broadcastCounter(counter),
       broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
       wake: () => this.trackBackgroundWork(this.nextWake())

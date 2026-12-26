@@ -21,6 +21,10 @@ export interface DirectoryRpc {
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<unknown>;
   reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
   cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
+  commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
+  syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+  chatSlotCommitted(channelId: string): Promise<boolean>;
+  chatSlotReserved(channelId: string): Promise<boolean>;
   chatSlotState(channelId: string): Promise<ChatSlotState>;
   releaseChatSlot(channelId: string): Promise<boolean>;
 }
