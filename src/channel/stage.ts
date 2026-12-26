@@ -585,7 +585,8 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   /**
    * The one way an alert reaches the overlay: queue, Topfi fallback and replay. Preparation may wait on the network
-   * and reads no media lengths and no trim. After the last check of holder and owner one synchronous section reads
+   * and reads no media lengths and no trim. If the owner changed meanwhile, or its page lost `voice_parts` while
+   * speech parts were prepared, the event returns to the queue. After that check one synchronous section reads
    * capability and media, builds the scene, stores it and sends it; a trim saved before that section counts here,
    * one saved after it counts for the next delivery.
    */
@@ -628,9 +629,11 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     const liveAttachment = readAttachment(owner);
+    // Der Text der Teile passt nur zu einer Seite mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
+    const voicePartsLost = Boolean(prepared?.speech.voice) && !supportsVoiceParts(owner);
     if (!current || current.status !== "playing" || current.phase !== "prep" ||
         current.owner_gen !== ownerGen || liveAttachment.ownerGen !== ownerGen ||
-        !this.isOwner(owner, "overlay")) {
+        !this.isOwner(owner, "overlay") || voicePartsLost) {
       if (current?.status === "playing" && current.phase === "prep" && current.started_seen === 0) {
         const currentRender = parseJson(current.render);
         const render: Record<string, unknown> = isRecord(currentRender) ? { ...currentRender } : {};
@@ -673,11 +676,11 @@ export abstract class ChannelStage extends ChannelTopfi {
       render.tts_text = prepared.speech.text;
       render.tts_voice = prepared.speech.voiceName;
       render.cache_hit = prepared.speech.cacheHit;
-      if (prepared.speech.issue) {
-        const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
-        fx.push({ type: "tts", reason: prepared.speech.issue });
-        render.fx = fx;
-      }
+      // Die Sprachdiagnose eines früheren Versuchs gehört zur ersetzten Szene; Einträge von Aktionen tragen `i`.
+      const fx = Array.isArray(render.fx)
+        ? render.fx.filter(isRecord).filter((entry) => entry.type !== "tts" || Number.isSafeInteger(entry.i)) : [];
+      if (prepared.speech.issue) fx.push({ type: "tts", reason: prepared.speech.issue });
+      if (Array.isArray(render.fx) || fx.length > 0) render.fx = fx;
     }
     this.ctx.storage.sql.exec(
       `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,
@@ -700,7 +703,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
     const savedDoc = JSON.parse(alertRow.doc) as AlertDocument;
-    // Kann die Seite `tts.order` nicht oder ist es nicht freigegeben, gilt der Alert wie ohne das Feld.
+    // Kann die Seite `tts.order` nicht oder ist es ungültig, gilt der Alert wie ohne das Feld.
     const storedDoc = voiceParts && playableVoiceOrder(savedDoc) ? savedDoc : withoutVoiceOrder(savedDoc);
     const doc = applyMediaChoice(storedDoc, choice);
     const event = parseJson(row.payload);

@@ -2,7 +2,6 @@ import {
   EVENT_TYPES,
   RULE_EVENT_TYPES,
   type AlertDocument,
-  type EventStatus,
   type EventType,
   type Rule,
   type RuleConditions,
@@ -33,7 +32,7 @@ import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
-  isRecord, parseJson, isTwitchId, isEventType, numberInRange,
+  isRecord, parseJson, isTwitchId, numberInRange,
   getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
@@ -49,6 +48,7 @@ import { tableLookup, validateAlertDocument, validateRuleReferences, type Refere
 import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
+import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
@@ -61,11 +61,13 @@ import { alertReferences, losesReferences, ruleReferences } from "./changes/refe
 import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
+import { eventFilter, eventRuleRef, eventTimeline, parseEventFilterNumber } from "./event-log";
 import { changeElement, changeElements, changeSettings, recordNamed, type SingleChange } from "./changes/element";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
 import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
+import { countRuleHistory, ruleFromDraft } from "./rule-check";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 function slugCounterLabel(label: string): string {
@@ -96,6 +98,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const actor = actorFromHeaders(request.headers);
     if (!actor && requestNeedsActor(request.method, path)) return apiError(ACTOR_MISSING.error, 500);
     if (path === "/events" && request.method === "GET") return this.listEventLog(url);
+    if (path === "/events/timeline" && request.method === "GET") return eventTimeline(this.ctx.storage.sql, url);
     const eventDetailMatch = path.match(/^\/events\/([1-9][0-9]*)$/u);
     if (eventDetailMatch && request.method === "GET") return this.readEventDetail(Number(eventDetailMatch[1]));
     const replayMatch = path.match(/^\/events\/([1-9][0-9]*)\/replay$/u);
@@ -169,11 +172,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.reorderRules(parsed.value, actor!);
     }
     const ruleMatch = path.match(/^\/rules\/([1-9][0-9]*)$/u);
-    const previewMatch = path.match(/^\/rules\/([1-9][0-9]*)\/preview$/u);
+    // Ohne Nummer: eine neue, noch nie gespeicherte Regel, die nur als Entwurf existiert.
+    const previewMatch = path.match(/^\/rules\/(?:([1-9][0-9]*)\/)?preview$/u);
     if (previewMatch && request.method === "POST") {
-      const parsed = await readApiJson(request, 16 * 1024);
+      // Ein Entwurf darf so groß sein wie beim Speichern.
+      const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.previewRule(Number(previewMatch[1]), parsed.value);
+      return this.previewRule(previewMatch[1] ? Number(previewMatch[1]) : null, parsed.value);
     }
     if (ruleMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 64 * 1024);
@@ -229,6 +234,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
+    const fileMatch = path.match(/^\/media\/([1-9][0-9]*)\/file$/u);
+    if (fileMatch && request.method === "POST") return this.replaceFile(request, Number(fileMatch[1]), actor!);
     if (path === "/media/trash" && request.method === "GET") return apiJson({ media: listTrash(this.changeContext(), Date.now()) });
     if (path === "/changes" && request.method === "GET") return listChanges(this.changeContext(), url.searchParams, Date.now());
     const changeMatch = path.match(/^\/changes\/([1-9][0-9]*)$/u);
@@ -344,43 +351,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private listEventLog(url: URL): Response {
-    const allowed = new Set(["type", "status", "test", "from", "to", "user", "before", "limit"]);
-    if ([...url.searchParams.keys()].some((key) => !allowed.has(key))) return apiError("invalid_event_filter", 400);
-    const type = url.searchParams.get("type");
-    const status = url.searchParams.get("status");
-    const origin = url.searchParams.get("test") ?? "all";
-    const from = parseEventFilterNumber(url.searchParams.get("from"));
-    const to = parseEventFilterNumber(url.searchParams.get("to"));
+    const filter = eventFilter(url.searchParams, ["before", "limit"]);
     const before = parseEventFilterNumber(url.searchParams.get("before"));
     const limitValue = parseEventFilterNumber(url.searchParams.get("limit"));
     const limit = limitValue ?? 50;
-    const user = url.searchParams.get("user")?.trim() ?? "";
-    if ((type !== null && !isEventType(type)) || (status !== null && !isEventStatus(status)) ||
-        !["all", "test", "real"].includes(origin) || from === null && url.searchParams.has("from") ||
-        to === null && url.searchParams.has("to") || before === null && url.searchParams.has("before") ||
-        limitValue === null && url.searchParams.has("limit") || limit < 1 || limit > 100 ||
-        from !== null && to !== null && from > to || user.length > 80) return apiError("invalid_event_filter", 400);
-    const completed = "status NOT IN ('queued','playing','pending_eval','delegating') " +
-      "AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0";
-    const replayOf = "(CASE WHEN json_valid(plan) THEN json_extract(plan, '$.replay_of') END)";
-    const where = [`(seq IN (SELECT seq FROM event WHERE ${completed} AND ${replayOf} IS NULL
-      ORDER BY seq DESC LIMIT 500) OR seq IN (SELECT seq FROM event WHERE ${completed} AND
-      ${replayOf} IS NOT NULL ORDER BY seq DESC LIMIT 50) OR
-      status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL OR next_try_at IS NOT NULL OR fx_pending = 1)`];
-    const values: Array<string | number> = [];
-    if (type) { where.push("event_type = ?"); values.push(type); }
-    if (status) { where.push("status = ?"); values.push(status); }
-    if (origin === "test") where.push("is_test = 1");
-    if (origin === "real") where.push("is_test = 0");
-    if (from !== null) { where.push("received_at >= ?"); values.push(from); }
-    if (to !== null) { where.push("received_at <= ?"); values.push(to); }
-    if (before !== null) { where.push("seq < ?"); values.push(before); }
-    if (user) {
-      const like = `%${user.replace(/[\\%_]/gu, "\\$&")}%`;
-      where.push(`(user_id = ? OR lower(COALESCE(user_login, '')) LIKE lower(?) ESCAPE '\\' ` +
-        `OR lower(COALESCE(user_name, '')) LIKE lower(?) ESCAPE '\\')`);
-      values.push(user, like, like);
+    if (!filter || before === null && url.searchParams.has("before") ||
+        limitValue === null && url.searchParams.has("limit") || limit < 1 || limit > 100) {
+      return apiError("invalid_event_filter", 400);
     }
+    const { where, values } = filter;
+    if (before !== null) { where.push("seq < ?"); values.push(before); }
     // Only the fields of the list: a stored scene can be large, and broken JSON in plan or render yields NULL.
     const rows = this.ctx.storage.sql.exec<EventListRow>(
       `SELECT seq, message_id, event_type, event_version, user_id, user_login, user_name, received_at, occurred_at,
@@ -406,7 +386,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       summary: summaryWithMedia(eventLogSummary(row.event_type, row.event_version, row.payload),
         { media_choice: parseJson(row.media_choice) }),
       received_at: row.received_at, occurred_at: row.occurred_at,
-      status: row.status, phase: row.phase, rule_id: row.rule_id,
+      status: row.status, phase: row.phase, rule_id: row.rule_id, ...eventRuleRef(trace, row.rule_id),
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
       delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null
@@ -473,7 +453,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       received_at: row.received_at, occurred_at: row.occurred_at,
       user_id: row.user_id, user_login: row.user_login, user_name: row.user_name,
       status: row.status, phase: row.phase, blocked, is_test: row.is_test === 1,
-      rule_id: row.rule_id, choice_index: row.choice_index, delivery_id: row.delivery_id,
+      rule_id: row.rule_id, ...eventRuleRef(traceValue, row.rule_id), choice_index: row.choice_index,
+      delivery_id: row.delivery_id,
       replay_of: Number.isSafeInteger(plan.replay_of) ? plan.replay_of : null,
       replayed_by: isTwitchId(plan.replayed_by) ? plan.replayed_by : null,
       payload: maskEventPayload(payload, row.event_type, blocked)
@@ -505,7 +486,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const plan = { replay_of: source.seq, rule_id: source.rule_id, choice_index: source.choice_index,
       replayed_by: replayedBy && isTwitchId(replayedBy) ? replayedBy : null,
       ctx: {}, actions: [], text_override: null };
-    const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay" };
+    const ref = eventRuleRef(parseJson(source.trace), source.rule_id);
+    const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay",
+      ...(ref.rule_record_id ? { rule_ref: { record_id: ref.rule_record_id, revision: ref.rule_revision! } } : {}) };
     const result = this.ctx.storage.transactionSync(() => {
       const currentRate = rateTimestamps.filter((at) => at > now - 60_000);
       if (currentRate.length >= 5) return { error: "replay_rate_limited" as const };
@@ -735,13 +718,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ruleFromRow(row) as unknown as Record<string, unknown>;
   }
 
-  private previewRule(id: number, value: Record<string, unknown>): Response {
-    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice", "as"].includes(key));
+  private previewRule(id: number | null, value: Record<string, unknown>): Response {
+    const unknown = Object.keys(value).find((key) => !["draft", "event", "fields", "force_choice", "as"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
-    const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
-    if (!row) return apiError("rule_not_found", 404);
-    const type = row.event_type as RuleEventType;
-    const previewAs = resolvePreviewAs(value.as, row);
+    const row = id === null ? undefined
+      : this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
+    if (id !== null && !row) return apiError("rule_not_found", 404);
+    const saved = row ? this.ruleFromRow(row) : null;
+    const rule = value.draft === undefined && saved ? saved : ruleFromDraft(this.references(), value.draft, saved);
+    if (Array.isArray(rule)) return apiValidation(rule);
+    const type = rule.event_type;
+    const previewAs = resolvePreviewAs(value.as, { event_type: type, include_gifts: rule.include_gifts ? 1 : 0 });
     if (typeof previewAs === "object") return apiValidation([previewAs]);
     if (value.event !== undefined && value.fields !== undefined) {
       return apiValidation([{ field: "event", code: "mutually_exclusive" }]);
@@ -749,15 +736,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.event !== undefined && !isRecord(value.event)) return apiValidation([{ field: "event", code: "object_required" }]);
     if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
     const channelId = this.readKv("channel_id") ?? "1";
-    const storedConditions = parseJson(row.conditions);
     const givenFields = isRecord(value.fields)
       ? (previewAs === "gift" ? giftPreviewFields(value.fields) : value.fields) : undefined;
     const incomingType: EventType = previewAs === "gift" ? "channel.subscription.gift" : type === "alertwerk.sub"
       ? concreteSubType(value.event !== undefined
         ? { payload: value.event as Record<string, unknown> }
         : { fields: isRecord(value.fields) ? value.fields : {},
-          conditions: isRecord(storedConditions) && Array.isArray(storedConditions.all)
-            ? storedConditions as unknown as RuleConditions : { v: 1, all: [] } })
+          conditions: Array.isArray(rule.conditions?.all) ? rule.conditions : { v: 1, all: [] } })
       : type as EventType;
     const previewFields = givenFields ? { ...givenFields } : {};
     if (type === "alertwerk.sub") {
@@ -791,7 +776,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
     const forceChoice = value.force_choice;
     try {
-      const rule = this.ruleFromRow(row);
       if (forceChoice !== undefined && (!Number.isInteger(forceChoice) || (forceChoice as number) < 0 ||
           (forceChoice as number) >= rule.choices.length)) {
         return apiValidation([{ field: "force_choice", code: "range" }]);
@@ -800,6 +784,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const now = Date.now();
       const blocked = actor !== null && (this.isBlockedActor(actor));
       const snapshot = this.captureContext(parsed.event, actor, blocked, now, true, [rule], true);
+      const listContains = (listId: number, userId: string): boolean => this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+      ).toArray().length > 0;
       const env: EvalEnv = {
         now,
         rulesFor: () => [rule],
@@ -807,9 +794,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         snapshot: () => snapshot,
         inBlocklist: (userId) => this.isBlocklistedId(userId),
         nameHitsTerms: (candidate) => this.nameHitsBlockTerms(candidate),
-        listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
-          "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
-        ).toArray().length > 0,
+        listContains,
         cooldownUntil: () => 0,
         comboWindow: (minutes) => {
           if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1_440) return undefined;
@@ -837,7 +822,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const conditionResults = rule.conditions.all.map((condition) => ({ field: condition.field,
         op: condition.op, matched: matchesCondition(condition, parsed.event, snapshot, env,
           remoteValues.state === "ok" ? remoteValues.values : {}) }));
-      const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: id,
+      const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: rule.id,
         skipConditions: false, ...(typeof forceChoice === "number" ? { forceChoice } : {}) });
       const previewAction = decision.kind === "match"
         ? decision.plan.actions.find((action) => action.type === "alert" || action.type === "topfi")
@@ -862,7 +847,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
         text = main?.text ?? null;
       }
       return apiJson({ matched: decision.kind === "match", conditions: conditionResults, decision,
-        ...(decision.kind === "match" ? { plan: decision.plan, delegated_to_topfi: delegatedToTopfi } : {}), text });
+        ...(decision.kind === "match" ? { plan: decision.plan, delegated_to_topfi: delegatedToTopfi } : {}), text,
+        history: countRuleHistory(this.ctx.storage.sql, rule, listContains) });
     } catch (error) {
       if (error instanceof RangeError && error.message === "force_choice_range") {
         return apiValidation([{ field: "force_choice", code: "range" }]);
@@ -1231,19 +1217,30 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson(config);
   }
 
-  private readMedia(): Response {
+  private async replaceFile(request: Request, id: number, actor: ChangeActor): Promise<Response> {
+    const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
+      channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
+      usedBy: () => this.mediaReferences().get(id) ?? [] });
+    if (response.ok) await this.nextWake();
+    return response;
+  }
+
+  private async readMedia(): Promise<Response> {
     const rows = this.ctx.storage.sql.exec<{
       id: number; r2_key: string; kind: "image" | "video" | "audio"; mime: string; bytes: number;
       duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
       trim_start_ms: number | null; trim_end_ms: number | null;
     }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
       .toArray();
+    const missing = await missingMediaKeys(this.env.MEDIA, this.readKv("channel_id"), rows.map((row) => row.r2_key));
     const references = this.mediaReferences();
     return apiJson({ media: rows.map((row) => ({
       id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
       trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms,
-      url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
+      url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? [],
+      // Left out if R2 could not be asked.
+      ...(missing ? { file_missing: missing.has(row.r2_key) } : {})
     })), usage: readMediaUsage(this.ctx.storage.sql, Date.now()) });
   }
 
@@ -1811,17 +1808,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return true;
     });
   }
-}
-
-function parseEventFilterNumber(value: string | null): number | null {
-  if (value === null || !/^(?:0|[1-9][0-9]*)$/u.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
-
-function isEventStatus(value: string): value is EventStatus {
-  return ["pending_eval", "queued", "playing", "done", "failed", "expired", "ignored", "cooldown",
-    "delegating", "delegated"].includes(value);
 }
 
 function eventLogSummary(type: EventType, version: string, payload: string): string {

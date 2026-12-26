@@ -5,6 +5,12 @@ export interface DraftEntry {
   dirty: boolean;
   pending?: boolean;
   valid: boolean;
+  /** Wovon der Entwurf handelt; die Kopfleiste nennt es bei „Speichern“ und „Verwerfen“. */
+  subject?: string;
+  /** Weitere beiseitegelegte Entwürfe, der Weg zum nächsten und ob der eigene gerade nicht zu sehen ist. */
+  others?: number;
+  next?: () => void;
+  unseen?: boolean;
   /** `confirmed` kommt von der Rückfrage bei laufendem Stream und gehört zu genau diesem Speichern. */
   save: (confirmed?: true) => Promise<void>;
   discard: () => void;
@@ -12,6 +18,7 @@ export interface DraftEntry {
 
 export interface DraftOptions<T> {
   validate?: (draft: T) => boolean;
+  subject?: (draft: T) => string;
   onDiscard?: () => void;
   save: (draft: T, confirmed?: true) => Promise<T | void>;
 }
@@ -62,6 +69,7 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   const dirty = !equal(draft, serverValue);
   const valid = options.validate?.(draft) ?? true;
   const onDiscard = options.onDiscard;
+  const subject = options.subject?.(draft);
 
   useLayoutEffect(() => {
     const nextServerValue = clone(serverValue);
@@ -97,7 +105,8 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
     }
   }, [dirty, options, updateDraft, valid]);
 
-  useEffect(() => registerDraft(sectionId, { dirty, valid, save, discard }), [sectionId, dirty, valid, save, discard]);
+  useEffect(() => registerDraft(sectionId, { dirty, valid, save, discard, ...(subject ? { subject } : {}) }),
+    [sectionId, dirty, valid, save, discard, subject]);
 
   return { draft, setDraft: updateDraft, dirty, valid, save, discard };
 }

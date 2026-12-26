@@ -37,13 +37,13 @@ const order = (announcement: VoicePosition, message: VoicePosition): VoiceOrder 
 
 const COMBINATIONS: [VoicePosition, VoicePosition, ReturnType<typeof voiceOrderIssue>][] = [
   ["before", "before", "voice_order_default"],
-  ["before", "with", "voice_order_unsupported"],
-  ["before", "after", "voice_order_unsupported"],
-  ["with", "before", "voice_order_unsupported"],
+  ["before", "with", null],
+  ["before", "after", null],
+  ["with", "before", null],
   ["with", "with", "voice_order_default"],
-  ["with", "after", "voice_order_unsupported"],
-  ["after", "before", "voice_order_unsupported"],
-  ["after", "with", "voice_order_unsupported"],
+  ["with", "after", null],
+  ["after", "before", null],
+  ["after", "with", null],
   ["after", "after", null]
 ];
 
@@ -75,9 +75,11 @@ describe("tts.order", () => {
   });
 
   it("plays only an order without an issue", () => {
-    expect(playableVoiceOrder(alert(order("after", "after")))).toEqual(order("after", "after"));
-    expect(playableVoiceOrder(alert(order("before", "after")))).toBeNull();
-    expect(playableVoiceOrder(alert(order("with", "with")))).toBeNull();
+    for (const [announcement, message, code] of COMBINATIONS) {
+      const value = order(announcement, message);
+      expect(playableVoiceOrder(alert(value))).toEqual(code ? null : value);
+    }
+    expect(playableVoiceOrder(alert({ announcement: "before", message: "later" } as unknown as VoiceOrder))).toBeNull();
     expect(playableVoiceOrder(alert())).toBeNull();
   });
 

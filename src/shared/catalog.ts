@@ -259,6 +259,11 @@ export function fieldsForRuleEvent(eventType: RuleEventType): FieldDescriptor[] 
   return [...unique.values()];
 }
 
+/** Felder, deren Wert einen Twitch-Nutzer benennt. */
+export function isPersonalField(fieldName: string): boolean {
+  return /user_(id|login|name)$/u.test(fieldName);
+}
+
 export function fieldForCondition(eventType: EventType | RuleEventType, fieldName: string): FieldDescriptor | undefined {
   if (eventType === "alertwerk.sub") return fieldsForRuleEvent(eventType).find((candidate) => candidate.field === fieldName);
   const ruleType = ruleEventTypeFor(eventType as EventType);

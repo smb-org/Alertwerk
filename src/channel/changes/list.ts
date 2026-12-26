@@ -5,6 +5,7 @@ import {
 } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
+import { listFilter, listPeople } from "./list-filter";
 import { readSettings } from "./settings";
 import { readElementState, readMembersState, statePrint, type StoredListMember } from "./state";
 
@@ -57,21 +58,18 @@ const ENTRY_COLUMNS = "seq, at, expires_at, actor_kind, actor_id, actor_login, a
 
 /** `GET /changes`. */
 export function listChanges(ctx: ReadContext, params: URLSearchParams, now: number): Response {
-  const query = readQuery(params, ["kind", "deleted", "cursor", "limit"]);
+  const query = readQuery(params, ["kind", "deleted", "cursor", "limit", "actor", "since", "q"]);
+  const filter = listFilter(ctx, params);
   const kind = params.get("kind");
   const deleted = params.get("deleted");
   const cursor = params.get("cursor");
   const position = cursor === null ? null : /^([0-9]{1,15}):([0-9]{1,15})$/u.exec(cursor);
-  if (!query || (kind !== null && !KINDS.includes(kind)) || (deleted !== null && deleted !== "0" && deleted !== "1") ||
+  if (!query || !filter || (kind !== null && !KINDS.includes(kind)) || (deleted !== null && deleted !== "0" && deleted !== "1") ||
       (cursor !== null && !position)) return invalidQuery();
 
   const missing = deletedEntries(ctx, now);
-  const conditions = ["expires_at > ?"];
-  const bindings: SqlStorageValue[] = [now];
-  if (position) {
-    conditions.push("(at, seq) < (?, ?)");
-    bindings.push(Number(position[1]), Number(position[2]));
-  }
+  const conditions = ["expires_at > ?", ...filter.conditions];
+  const bindings: SqlStorageValue[] = [now, ...filter.bindings];
   if (deleted === "1") {
     const seqs = [...missing].filter(([, kinds]) => kind === null || kinds.has(kind)).map(([seq]) => seq);
     // One parameter for all of them: a query takes at most 100.
@@ -81,6 +79,13 @@ export function listChanges(ctx: ReadContext, params: URLSearchParams, now: numb
     conditions.push("EXISTS (SELECT 1 FROM change_element WHERE change_element.seq = change_entry.seq AND element_kind = ?)");
     bindings.push(kind);
   }
+  // Without the cursor: how many entries match, whatever page this is.
+  const matching = ctx.sql.exec<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM change_entry WHERE ${conditions.join(" AND ")}`, ...bindings).one().count;
+  if (position) {
+    conditions.push("(at, seq) < (?, ?)");
+    bindings.push(Number(position[1]), Number(position[2]));
+  }
   const rows = ctx.sql.exec<EntryRow>(
     `SELECT ${ENTRY_COLUMNS} FROM change_entry WHERE ${conditions.join(" AND ")} ORDER BY at DESC, seq DESC LIMIT ?`,
     ...bindings, query.limit + 1).toArray();
@@ -89,7 +94,7 @@ export function listChanges(ctx: ReadContext, params: URLSearchParams, now: numb
   return answer({
     entries: page.map((entry) => listEntry(ctx, entry, now)),
     next_cursor: rows.length > page.length && last ? `${String(last.at)}:${String(last.seq)}` : null,
-    deleted_count: missing.size
+    deleted_count: missing.size, total: matching, people: listPeople(ctx, now)
   } satisfies ChangeListResponse);
 }
 
@@ -177,7 +182,8 @@ function trashedByEntry(ctx: ReadContext, entry: EntryRow): number | null {
 
 /** See `ChangeListEntry.restorable`. */
 function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
-  if (entry.origin === "rollback") return false;
+  // A replaced file: the old one was gone, so there is no way back.
+  if (entry.origin === "rollback" || entry.reason?.startsWith("media_file")) return false;
   const trashedSince = now - MEDIA_TRASH_RETENTION_MS;
   // Also without a state: media deleted during a rollback.
   if (MEDIA_OPERATION.test(entry.operation_id ?? "")) return (trashedByEntry(ctx, entry) ?? 0) > trashedSince;

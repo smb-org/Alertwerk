@@ -2,7 +2,7 @@ import type { ResolveSceneOptions } from "../shared/compose";
 import { alertSpeech, type AlertSpeechInput } from "../shared/speech";
 import { alertSpeechParts } from "../shared/speech-parts";
 import type { AlertDocument, VoiceOrder } from "../shared/types";
-import { speak, type VoiceOptions } from "../voice";
+import type { VoiceOptions } from "../voice";
 import { speakParts } from "../voice-parts";
 
 export interface AlertSpeechRequest extends AlertSpeechInput {
@@ -24,7 +24,8 @@ export interface AlertSpeech {
   ttsMs: number;
   /** Sprachteile nach `tts.order`, statt `ttsUrl` und `ttsMs`. */
   voice: ResolveSceneOptions["voice"];
-  issue: "policy" | "unavailable" | "unconfigured" | null;
+  /** `…_unavailable`: Von zwei Teilen fehlt dieser; `unavailable`: Nichts ist zu hören. */
+  issue: "policy" | "unavailable" | "announcement_unavailable" | "message_unavailable" | "unconfigured" | null;
   text: string | null;
   voiceName: string | null;
   cacheHit: boolean | null;
@@ -45,7 +46,8 @@ async function speakAtStart(input: AlertSpeechRequest, linkToken: string): Promi
   if (!speech.ok) return { ...SILENT, issue: "policy" };
   const named: AlertSpeech = { ...SILENT, text: speech.text, voiceName: input.doc.tts.voice };
   if (!hasSpeechService(input)) return { ...named, issue: "unconfigured" };
-  const audio = await speak({ ...speechOptions(input, linkToken), text: speech.text });
+  // Auch das einzelne Audio entsteht unter der gemeinsamen Frist: Ein hängender Speicher hält die Bühne nicht auf.
+  const [audio] = await speakParts({ ...speechOptions(input, linkToken), texts: [speech.text] });
   return audio ? { ...named, ttsUrl: audio.url, ttsMs: audio.ms, cacheHit: audio.cache_hit }
     : { ...named, issue: "unavailable" };
 }
@@ -64,8 +66,10 @@ async function speakOrdered(input: AlertSpeechRequest, linkToken: string, order:
     return audio ? [{ url: audio.url, ms: audio.ms, at }] : [];
   });
   if (parts.length === 0) return { ...named, issue: "unavailable" };
+  // Bleibt etwas zu hören und fehlt ein Teil, waren es zwei an verschiedenen Stellen.
+  const missing = speech.parts.find((_part, index) => !spoken[index]);
   return { ...named, voice: { parts, last_at: speech.last_at },
-    issue: parts.length < speech.parts.length ? "unavailable" : null,
+    issue: !missing ? null : missing.at === order.announcement ? "announcement_unavailable" : "message_unavailable",
     cacheHit: spoken.every((audio) => audio?.cache_hit === true) };
 }
 

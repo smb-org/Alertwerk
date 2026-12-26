@@ -1418,6 +1418,7 @@ describe("multichannel Worker routes", () => {
       { path: `/rules/${fallback.id}`, method: "DELETE" },
       { path: "/rules/reorder", method: "POST" },
       { path: `/rules/${fallback.id}/preview`, method: "POST" },
+      { path: "/rules/preview", method: "POST" },
       { path: "/test", method: "POST" },
       { path: "/alerts", method: "POST" },
       { path: `/alerts/${alert.id}`, method: "PUT" },
@@ -1454,6 +1455,7 @@ describe("multichannel Worker routes", () => {
       { path: `/rules/${fallback.id}`, method: "DELETE" },
       { path: "/rules/reorder", method: "POST" },
       { path: `/rules/${fallback.id}/preview`, method: "POST" },
+      { path: "/rules/preview", method: "POST" },
       { path: "/test", method: "POST" },
       { path: "/alerts", method: "POST" },
       { path: `/alerts/${alert.id}`, method: "PUT" },
@@ -1476,7 +1478,9 @@ describe("multichannel Worker routes", () => {
       { path: `/rules/${fallback.id}`, method: "PUT", bytes: 65 * 1024 },
       { path: `/rules/${fallback.id}`, method: "DELETE", bytes: 65 * 1024 },
       { path: "/rules/reorder", method: "POST", bytes: 17 * 1024 },
-      { path: `/rules/${fallback.id}/preview`, method: "POST", bytes: 17 * 1024 },
+      // Ein Entwurf darf so groß sein wie beim Speichern.
+      { path: `/rules/${fallback.id}/preview`, method: "POST", bytes: 65 * 1024 },
+      { path: "/rules/preview", method: "POST", bytes: 65 * 1024 },
       { path: "/test", method: "POST", bytes: 5 * 1024 },
       { path: "/alerts", method: "POST", bytes: 73 * 1024 },
       { path: `/alerts/${alert.id}`, method: "PUT", bytes: 73 * 1024 },
@@ -3671,6 +3675,19 @@ describe("preparing an invited channel", () => {
     event_type: "channel.follow", name, enabled: true, priority: 0,
     conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
     always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0
+  });
+
+  it("gives the event timeline to the same roles as the event list", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("9001", "admin");
+    await directory().touchUser("7777", "stranger");
+    const owner = apiCall(channelId, await sessionCookie(channelId, "owner"));
+    const stranger = apiCall(channelId, await sessionCookie("7777", "stranger"));
+    const callers = [owner, await addManager(channelId), apiCall(channelId, await sessionCookie("9001", "admin")), stranger];
+    for (const path of ["/events", "/events/timeline"]) {
+      expect(await Promise.all(callers.map(async (call) => (await call(path)).status)), path).toEqual([200, 200, 200, 404]);
+      expect((await handleRequest(request(`/api/c/${channelId}${path}`), env)).status, path).toBe(401);
+    }
   });
 
   it("lets a super-admin read and write the configuration of an invited channel", async () => {

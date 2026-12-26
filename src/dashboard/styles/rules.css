@@ -12,7 +12,7 @@
 .plan button:hover:not(:disabled){border-color:transparent;background:var(--color-raised);color:var(--color-ink)}
 .plan-name{position:relative;display:flex;align-items:center;gap:8px;min-width:0}
 .plan .plan-depart{display:flex;flex:1 1 auto;align-items:center;gap:10px;height:40px;padding:0 4px 0 0;font-size:15px;font-weight:700}
-.plan-depart>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px;border-radius:4px;background:var(--color-deck)}
+.plan-depart>.plan-label{line-height:18px;text-align:left;padding:0 4px;border-radius:4px;background:var(--color-deck)}
 .plan-disc{display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--line);color:var(--color-ground)}
 .plan .plan-toggle{flex:none;height:28px;min-height:28px;padding:0 8px;background:var(--color-raised);font-size:12px;font-weight:600}
 .plan-stops{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0;padding:0;list-style:none}
@@ -36,7 +36,7 @@
 .plan-line.is-loading .plan-stops{margin:auto 0;height:14px;border-radius:8px;background:var(--color-raised)}
 .plan-failed{display:grid;justify-items:start;align-content:center;gap:12px;min-height:420px}
 .plan .plan-toggle{background:var(--color-deck);text-decoration:underline;text-underline-offset:4px}
-.plan-count{display:none}
+.plan-count,.plan-phone-mark{display:none}
 .branch-mark{display:inline-grid;flex:none;place-items:center;width:20px;height:16px;border-radius:4px;background:var(--line);color:var(--color-ground)}
 .branch-buffer{display:inline-block;flex:none;width:5px;height:16px;margin:0 8px;border-radius:4px;background:var(--line)}
 
@@ -196,7 +196,7 @@
   .plan-line{grid-template-columns:minmax(0,1fr);height:auto;padding:4px 0}
   .plan-line::before,.plan-stops,.plan .plan-end{display:none}
   .plan .plan-depart{min-height:44px}
-  .plan-depart>span:last-child{white-space:normal}
+  .plan-phone-mark{display:inline}
   .plan-count{display:block;min-height:18px;padding-left:46px;overflow:hidden;color:var(--color-muted);font-size:13px;text-overflow:ellipsis;white-space:nowrap}
   .plan-search{flex:1 0 100%;margin-left:0!important}
   .plan-search input{width:100%}
@@ -313,7 +313,8 @@
 .condition button{width:32px;padding:0;font-size:16px;color:var(--color-muted)}
 .editor-error{min-height:20px;font-size:12px;color:var(--color-danger)}
 .condition-result{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--color-line);font-size:13px}
-.condition-result strong{font:12px "Commit Mono",monospace}
+.condition-result small{display:block;color:var(--color-muted);overflow-wrap:anywhere}
+.condition-result strong{display:flex;gap:4px;align-self:start;white-space:nowrap;font-weight:600}
 .condition-result strong[data-match=true]{color:var(--color-ev-points)}
 .condition-result strong[data-match=false]{color:var(--color-danger)}
 .rule-template-control{position:relative}
@@ -381,3 +382,11 @@
 .rules-line .satz-create-counter>button{flex:none;white-space:nowrap}
 .rules-line .satz-create-counter input{min-width:0}
 .rules-line .satz-create-counter>button:disabled{opacity:.45;cursor:default}
+
+/* Offener Entwurf: Wort mit Rahmen, ohne Farbe als einzigem Zeichen. */
+.draft-mark{flex:none;align-self:center;padding:0 5px;border:1px solid var(--color-line-ctl);border-radius:var(--r-ctl);color:var(--color-ink);font-size:11px;font-weight:600;line-height:15px}
+.plan-title .draft-mark{flex:none;overflow:visible;color:var(--color-ink);font-size:11px}
+.check-summary{display:grid;gap:2px;margin:0 0 6px}
+.check-summary span{color:var(--color-muted);font-size:13px}
+.savebar .savebar-next{flex:none;border-color:transparent;background:transparent;color:var(--color-ink);text-decoration:underline;text-underline-offset:4px;white-space:nowrap}
+.plan-name .draft-mark{background:var(--color-deck)}

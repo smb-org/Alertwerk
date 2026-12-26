@@ -125,7 +125,9 @@ Alerts ohne `tts.order` behalten Sprechtext, Kürzung und Einträge von heute.
 
 **Prüfung:** Jeder Teil durchläuft die Textregel, dazu beide aneinandergehängt, damit ein Sperrbegriff nicht über die Naht rutscht. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht. Bleibt danach nichts zu sagen, steht `policy` im Event-Log. Fällt die Ansage durch, bleibt der Alert stumm, wie heute.
 
-**Zustellfrist:** Alle Audios eines Alerts mit `tts.order` entstehen gleichzeitig unter **einer** Frist von 4 s, nie länger als der Tick. Sie umfasst Anmeldung, Google sowie Lesen und Schreiben in R2. Danach geht der Alert mit dem hinaus, was da ist. Fehlt ein Teil, spricht der andere, und das Event-Log nennt den fehlenden.
+**Zustellfrist:** Jedes Audio entsteht unter einer Frist von 4 s, nie länger als der Tick, auch das einzelne eines Alerts ohne `tts.order`. Sie umfasst Anmeldung, Google sowie Lesen und Schreiben in R2; zwei Audios entstehen gleichzeitig unter **einer** Frist. Danach geht der Alert mit dem hinaus, was da ist. Fehlt von zwei Audios eines, spricht das andere, und das Event-Log nennt den fehlenden Teil (`announcement_unavailable` oder `message_unavailable`). Ist nichts zu hören, steht dort `unavailable`.
+
+**Erneute Zustellung:** Baut der Server die Szene neu, ersetzt er auch die TTS-Diagnose des früheren Versuchs. Das gilt für alle Alerts.
 
 **Kosten bei zwei Audios:** eine Anfrage an Google und je ein Lese- und Schreibzugriff in R2 mehr, gleich viele Zeichen. Der Cache trifft je Teil. Ein Audio mit Sprungmarke scheidet aus, es bräuchte SSML, das 7.3 der Spec ausschließt.
 
@@ -203,7 +205,7 @@ Folgt auf ein ausgefallenes Video noch ein Teil „nach“, erscheint es auch sp
 | Szene | Ein eigener, optionaler Block trägt eine **Liste von Teilen** (Adresse, Länge, Stelle) und die Zeiten des Ablaufs. `after_voice` fehlt dann. `scene.tts` bleibt mit dem ersten Teil und seinem geplanten Start gefüllt |
 | Zuschnitt | `render.trim` trägt nur die Zeiten der zugeschnittenen Fassung, keine Adressen. Die Teile stehen einmal in `render.scene` |
 | Replay | Vor dem Senden bekommen **alle** Sprachadressen der Szene das aktuelle Medien-Token, mit und ohne Zuschnitt. Eine alte Seite spielt nur den ersten Teil |
-| Offene ältere Overlay-Seite | Neue Seiten melden `voice_parts` in `hello.caps`. Fehlt es, baut der Server den Alert ohne `tts.order`: ein Audio am Anfang, nichts geht verloren außer der Reihenfolge. Das Dashboard rät wie heute zum Neuladen der OBS-Quelle |
+| Offene ältere Overlay-Seite | Neue Seiten melden `voice_parts` in `hello.caps`. Fehlt es, baut der Server den Alert ohne `tts.order`: ein Audio am Anfang, nichts geht verloren außer der Reihenfolge. Das Dashboard rät wie heute zum Neuladen der OBS-Quelle. Entfällt die Fähigkeit erst während der Synthese, wird das Ereignis neu eingereiht (`owner_changed`) und neu gebaut |
 | Event-Log, Sperrbegriffe beim Replay | `render.tts_text` enthält beide Teile hintereinander. `cache_hit` gilt nur, wenn alle Teile aus dem Cache kamen |
 | Export, Import, Duplizieren, Änderungsverlauf | Das Dokument wandert als Ganzes, das Feld ist dabei. v0.4.0 nimmt den Export an |
 | Rückweg auf v0.4.0 | möglich. Das Feld bleibt gespeichert und wirkt nicht: ein Audio am Anfang, danach späte Videos. Ein Replay eines neuen Ereignisses spielt nur den ersten Teil. Nach dem erneuten Update gilt das Feld wieder |

@@ -574,3 +574,103 @@ test("the phone list offers no test buttons for the rule it does not show", asyn
   await expect(page.locator(".test-values>summary")).toContainText("Neue Regel");
   await expect(page.locator("[data-rule-test-send]")).toBeVisible();
 });
+
+test("an open draft survives switching rules and can be checked without saving", async ({ page }) => {
+  await seedPreviewRules(page);
+  await page.reload();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  const rows = page.locator("#rules [data-rule-id]:not(.fallback-row):not([data-draft])");
+  await rows.first().locator(".rule-info").click();
+  const name = page.locator("#name");
+  const saved = await name.inputValue();
+  await name.fill("Offener Entwurf");
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => { dialogs.push(dialog.type()); void dialog.accept(); });
+  await rows.nth(1).locator(".rule-info").click();
+  await expect(name).not.toHaveValue("Offener Entwurf");
+  await expect(rows.first().locator(".draft-mark")).toBeVisible();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("1 Regel ungespeichert");
+  await rows.first().locator(".rule-info").click();
+  await expect(name).toHaveValue("Offener Entwurf");
+
+  // Die Prüfung nimmt den Entwurf, speichert ihn aber nicht; die Seite bleibt dabei stehen.
+  const form = await page.locator("#rule-form").boundingBox();
+  await page.locator("[data-rule-check]").click();
+  await expect(page.locator("[data-rule-results]")).toContainText("Geprüft: ungespeicherter Entwurf");
+  await expect(page.locator("[data-rule-history]")).toHaveText(/hätten gepasst|Noch keine/);
+  expect(await page.locator("#rule-form").boundingBox()).toEqual(form);
+  expect(dialogs).toEqual([]);
+
+  await page.reload();
+  await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  await rows.first().locator(".rule-info").click();
+  await expect(name).toHaveValue(saved);
+});
+
+/** Fünf Bedingungen und 10 Ausgänge (mehr lässt der Server nicht zu); `rules-editor` räumt die Regel in `afterEach` mit den übrigen weg. */
+async function seedBigRule(page: import("@playwright/test").Page, name: string): Promise<number> {
+  return page.evaluate(async (name) => {
+    const { alerts } = await (await fetch("/api/c/4567/alerts")).json() as { alerts: Array<{ id: number }> };
+    const response = await fetch("/api/c/4567/rules", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.cheer", name, enabled: true, priority: 0, cooldown_s: 60,
+        cooldown_scope: "rule", text_override: null, always_actions: [], expected_revision: 0,
+        conditions: { v: 1, all: [{ field: "twitch.bits", op: "gte", value: 5 }, { field: "twitch.bits", op: "lte", value: 500 },
+          { field: "ctx.is_live", op: "eq", value: true }, { field: "ctx.message", op: "contains", value: "hallo" },
+          { field: "ctx.role", op: "in", value: ["vip", "sub"] }] },
+        choices: Array.from({ length: 10 }, (_, index) => ({ weight_pct: 10,
+          actions: [{ type: "alert", alert_id: alerts[index % alerts.length]!.id }] })) }) });
+    const rule = await response.json() as { id?: number; error?: string };
+    if (rule.id === undefined) throw new Error(JSON.stringify(rule));
+    return rule.id;
+  }, name);
+}
+
+test("a big draft is checked and its result read with the keyboard alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text() + " " + message.location().url); });
+  page.on("dialog", (dialog) => { void dialog.accept(); });
+  const id = await seedBigRule(page, `Groß ${crypto.randomUUID().slice(0, 6)}`);
+  await page.reload();
+  await openView(page, "rules");
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  await page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`).press("Enter");
+  await page.locator("#name").fill("Groß, umbenannt");
+  const check = page.locator("[data-rule-check]");
+  await check.press("Enter");
+  const verdict = page.locator("[data-rule-verdict]");
+  await expect(verdict).toBeFocused();
+  await expect(verdict).toContainText("würde nicht greifen");
+  const results = page.locator("[data-rule-results]");
+  await expect(results.locator(".condition-result")).toHaveCount(5);
+  await expect(results).toContainText("ab 5 Bits");
+  await expect(results).toContainText("Rolle ist einer von VIP, Abonnent");
+  // Vom Ergebnis mit Tab weiter in die Klappe, mit Escape zurück an den Ausgangspunkt.
+  await page.keyboard.press("Tab");
+  await expect(page.locator("[data-force-choice]")).toBeFocused();
+  await expect(page.locator("[data-force-choice] option")).toHaveCount(11);
+  await page.keyboard.press("Escape");
+  await expect(verdict).toBeHidden();
+  await expect(check).toBeFocused();
+  // Ohne Topfi-Gegenstelle antwortet der Testserver auf dessen Statusabfrage mit 503.
+  expect(errors.filter((error) => !error.endsWith("/topfi/status"))).toEqual([]);
+});
+
+test("line names stay cut out of their lines, also with a draft on an unfolded track", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openKind(page, "channel.cheer");
+  await page.locator("[data-new-rule]").click();
+  await page.locator("#name").fill("Offener Entwurf");
+  await page.locator("[data-show-plan]").click();
+  const closed = page.locator(".plan-toggle[aria-expanded=false]:not([disabled])");
+      while (await closed.count() > 0) await closed.first().click();
+  const bare = await page.locator(".plan-label, .plan-name .draft-mark").evaluateAll((names) => names
+    .filter((name) => getComputedStyle(name).backgroundColor === "rgba(0, 0, 0, 0)").map((name) => name.textContent));
+  expect(bare).toEqual([]);
+  await expect(page.locator(".plan-label")).toHaveCount(await page.locator("[data-line]").count());
+});

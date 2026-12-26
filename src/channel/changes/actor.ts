@@ -10,7 +10,7 @@ const KINDS: readonly unknown[] = ["user", "admin_token", "system", "unknown"] s
 const ROLES: readonly unknown[] = ["owner", "manager", "admin"] satisfies ChangeActorRole[];
 
 /** POST requests that change no configuration: replaying an event, testing a rule, listening to a voice. */
-const HARMLESS_POST = /^(?:\/events\/[1-9][0-9]*\/replay|\/rules\/[1-9][0-9]*\/preview|\/voices\/preview)$/u;
+const HARMLESS_POST = /^(?:\/events\/[1-9][0-9]*\/replay|\/rules\/(?:[1-9][0-9]*\/)?preview|\/voices\/preview)$/u;
 
 /** Alertwerk itself: alarm, migration, revocation by Twitch. */
 export const systemActor: ChangeActor = { kind: "system", id: null, login: null, role: null };

@@ -84,7 +84,7 @@ Höchstens eine Hauptbewegung je Ansicht: das fahrende Signal. Bei `prefers-redu
 
 - Pausieren und Überspringen fehlen, sie bekommen wie entschieden einen eigenen Entwurf.
 - Der Prototyp ist Wegwerf-Material mit erfundenen Daten.
-- „Wie viele der letzten Raids hätten gepasst“ (3) braucht eine Server-Abfrage, die es noch nicht gibt (siehe „Braucht Erweiterungen am Server“).
+- „Wie viele der letzten Raids hätten gepasst“ (3) steht im Ergebnis von „Nur prüfen“, nicht an der einzelnen Bedingung.
 
 ## Prototyp
 
@@ -339,15 +339,15 @@ Am Code in `src/` geprüft, Stand 2026-12-25, vor dem Umbau. Ein Teil davon ist 
 |---|---|---|
 | Zählerwert setzen, plus und minus | Live, Material „Zähler“ | Ändern lassen sich nur Name und Ziel, dazu Zurücksetzen. |
 | Zähler oben anheften | Live „Alle Zähler“ | Kein Feld; alternativ nur im Browser merken. |
-| Änderungsverlauf | „Änderungen“, Team „Letzte Änderung“, „Kurz davor geändert“, „Frühere Stände“ | „Änderungen“ ist gebaut. Für die übrigen drei Stellen und für Filter nach Name, Person und Zeitraum fehlen Routen. |
+| Änderungsverlauf | „Änderungen“, Team „Letzte Änderung“, „Kurz davor geändert“, „Frühere Stände“ | „Änderungen“ ist gebaut, mit Filtern nach Name, Person und Zeitraum am Server. Für die übrigen drei Stellen fehlen Routen. |
 | Rückgängig und Zurückholen | Toasts, „Änderungen“ | Gebaut. |
 | Papierkorb für Medien | Material „Medien“ | Gebaut. |
-| Datei eines fehlenden Mediums ersetzen | Material „Medien“ | Es gibt nur Ändern (Name, Zuschnitt) und Löschen. |
+| Datei eines fehlenden Mediums ersetzen | Material „Medien“, Medienliste eines Alerts | Gebaut (`POST /media/<id>/file`). |
 | „Stream läuft seit“ in der Kanalliste | Kanalübersicht | `src/directory.ts` liefert keinen Live-Stand; nur der Status des geöffneten Kanals hat ihn. |
-| Entscheidung je Ereignis vollständig | „Ereignisse“, Warum-Spur | Gespeichert sind Bedingungsergebnisse, Ist-Werte, Variante, Gewicht und Zug. Es fehlen Regelversion und Vergleichswerte. |
-| Entwurf prüfen | Werkbank „Nur prüfen“ | `POST /rules/{id}/preview` prüft nur die gespeicherte Regel. |
-| „Wie viele hätten gepasst“ | Werkbank, Bedingung | Keine Abfrage. |
-| Zeitleiste über den Ereignissen | „Ereignisse“ | Keine Zählung je Zeitfach, nur gefilterte, seitenweise Liste. |
+| Entscheidung je Ereignis vollständig | „Ereignisse“, Warum-Spur | Gebaut: Kennung und Stand der Regel sowie die Vergleichswerte stehen in der Spur, ohne Schemaänderung. Vergleichswerte zu Twitch-Nutzern (ID, Login, Name) werden nicht gespeichert, Listen nur mit ihrer Nummer. Ältere Ereignisse zeigen „Regel nicht eindeutig“. |
+| Entwurf prüfen | Werkbank „Nur prüfen“ | Gebaut: `POST /rules/{id}/preview` und `POST /rules/preview` nehmen einen Entwurf. |
+| „Wie viele hätten gepasst“ | Werkbank, Prüfergebnis | Gebaut über die letzten 200 echten Ereignisse, nur Bedingungen. Nicht Nachrechenbares zählt als „nicht prüfbar“. |
+| Zeitleiste über den Ereignissen | „Ereignisse“ | Gebaut: `GET /events/timeline` zählt in 48 Abschnitten mit den Filtern der Liste. Ein Klick wählt einen Abschnitt; mehrere am Stück ziehen wie im Entwurf geht nicht, dafür gibt es den eigenen Zeitraum. Vor dem ältesten gespeicherten Ereignis zählt sie nicht und sagt „gespeichert ab …“. |
 | Alerts löschen und Regeln in einem Schritt umstellen (#186) | Alerts, Warnansicht | Verwendete Alerts lehnt der Server ab (`in_use`); kein gemeinsamer Vorgang. |
 | Start und Ende einer Ebene zur Sprachausgabe (#185) | Alert-Editor | Kein Feld im Kompositions-Schema. |
 | Anmeldefehler als Seite (C-51) | Anmeldung bei Twitch | Fehler kommen als rohes JSON (`{"error": …}`). |

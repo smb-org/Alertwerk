@@ -61,7 +61,7 @@ describe("Schnellsuche", () => {
       { name: "Name der Regel" })).toHaveValue("Stammraider"));
   }, 20_000);
 
-  it("fragt vor dem Verwerfen eines Regelentwurfs wie beim Klick in der Liste", async () => {
+  it("behält beim Sprung den Regelentwurf wie beim Klick in der Liste", async () => {
     stubApi();
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
@@ -74,8 +74,11 @@ describe("Schnellsuche", () => {
     const input = await search("Große Welle");
     await screen.findByRole("option", { name: /Große Welle/u });
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?"));
-    expect(name).toHaveValue("Geändert");
+    // Seit #205 bleibt der Entwurf an seiner Regel; der Sprung fragt nicht mehr.
+    await waitFor(() => expect(name).toHaveValue("Große Welle"));
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.keyDown(await search("Stammraider"), { key: "Enter" });
+    await waitFor(() => expect(name).toHaveValue("Geändert"));
   }, 20_000);
 
   it("schließt mit Escape und gibt den Fokus zurück, neben anderen Dialogen bleibt sie zu", async () => {
@@ -141,13 +144,14 @@ describe("Stellen, die ein Sprung selbst drückt", () => {
 });
 
 describe("Wege vom Ereignis zur Regel", () => {
-  const links = (ruleId: number | null, type = "channel.raid", onJump = vi.fn()) => <RuleLinks channelId="1234"
-    type={type} ruleId={ruleId} admin={false} className="btn-small" onJump={onJump} />;
+  const links = (ruleId: number | null, type = "channel.raid", onJump = vi.fn(), ref: Record<string, unknown> = {}) =>
+    <RuleLinks channelId="1234" type={type} event={{ rule_id: ruleId, ...ref }} admin={false} className="btn-small"
+      onJump={onJump} />;
 
   it("öffnet die Regel oder legt eine neue auf der passenden Linie an", async () => {
-    stubApi([rule(1, "Große Welle", "alertwerk.sub")]);
+    stubApi([{ ...rule(1, "Große Welle", "alertwerk.sub"), record_id: "kennung", revision: 1 }]);
     const onJump = vi.fn();
-    renderDashboard(links(1, "channel.subscription.message", onJump));
+    renderDashboard(links(1, "channel.subscription.message", onJump, { rule_record_id: "kennung", rule_revision: 1 }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Zur Regel" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Zur Regel" }));
     fireEvent.click(screen.getByRole("button", { name: "Neue Regel für Sub" }));
@@ -158,8 +162,34 @@ describe("Wege vom Ereignis zur Regel", () => {
     stubApi([rule(1, "Anders", "channel.follow")]);
     const view = renderDashboard(<div data-testid="links">{links(1)}</div>);
     const box = within(view.getByTestId("links"));
-    expect(await box.findByText("Die Regel wurde gelöscht.")).toBeInTheDocument();
+    expect(await box.findByText("Regel gelöscht")).toBeInTheDocument();
     expect(box.queryByRole("button", { name: "Zur Regel" })).not.toBeInTheDocument();
+  });
+
+  it("rät bei alten Ereignissen nicht, welche Regel es war", async () => {
+    stubApi([rule(1, "Große Welle")]);
+    renderDashboard(links(1));
+    expect(await screen.findByText("Regel nicht eindeutig")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Zur Regel" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["unverändert", { rule_record_id: "kennung", rule_revision: 2 }, true, null],
+    ["geändert", { rule_record_id: "kennung", rule_revision: 1 }, true, "Seitdem geändert"],
+    ["gelöscht, Nummer neu vergeben", { rule_record_id: "weg", rule_revision: 2 }, false, "Regel gelöscht"]
+  ])("folgt der Kennung der Regel: %s", async (_name, ref, linked, note) => {
+    // Die Regel heißt nach der Kennung 7, das Ereignis nennt die Nummer 1.
+    stubApi([{ ...rule(7, "Große Welle"), record_id: "kennung", revision: 2 }, rule(1, "Neue Regel")]);
+    const onJump = vi.fn();
+    renderDashboard(links(1, "channel.raid", onJump, ref));
+    if (note) expect(await screen.findByText(note)).toBeInTheDocument();
+    if (!linked) {
+      expect(screen.queryByRole("button", { name: "Zur Regel" })).not.toBeInTheDocument();
+      return;
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: "Zur Regel" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Zur Regel" }));
+    expect(onJump).toHaveBeenCalledWith({ kind: "rule", ruleId: 7 });
   });
 
   it("bietet für Ereignisse ohne Linie nichts an", () => {
@@ -172,9 +202,10 @@ describe("Wege vom Ereignis zur Regel", () => {
 describe("Ereignisstrom", () => {
   it("öffnet mit der Zeile das Ereignis und mit dem Regelnamen die Regel", async () => {
     const event = (seq: number, ruleId: number, name: string) => ({ seq, type: "channel.raid", user_name: `Gast${String(seq)}`,
-      status: "done", rule_id: ruleId, rule_name: name, received_at: 1 });
+      status: "done", rule_id: ruleId, rule_name: name, received_at: 1,
+      rule_record_id: `kennung-${String(ruleId)}`, rule_revision: 1 });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => Response.json(String(input).includes("/rules")
-      ? { rules: [rule(1, "Große Welle")] } : { events: [event(7, 1, "Große Welle"), event(6, 9, "Alte Regel")] })));
+      ? { rules: [{ ...rule(1, "Große Welle"), record_id: "kennung-1", revision: 1 }] } : { events: [event(7, 1, "Große Welle"), event(6, 9, "Alte Regel")] })));
     const onOpenEvent = vi.fn();
     const onJump = vi.fn();
     renderDashboard(<EventStream channelId="1234" active admin={false} onOpenEvent={onOpenEvent} onJump={onJump} />);

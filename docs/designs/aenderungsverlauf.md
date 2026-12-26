@@ -109,6 +109,8 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 - **Cache:** Medien werden mit `private, max-age` von bis zu 7 Tagen ausgeliefert. Browser und OBS können einen schon geladenen Clip so lange weiter zeigen, wie heute nach dem Löschen auch. Neue Abrufe enden sofort. Die Frist bleibt, weil sonst jeder Alert sein Video neu laden müsste.
 - Die Vorschau aus dem Papierkorb läuft allein über `GET /changes/media/<id>` (Session und Rolle, `no-store`), nie über einen Overlay-Link.
 
+**Fehlende Datei ersetzen.** `GET /media` meldet `file_missing`, wenn zu einem eigenen Medium kein Objekt in R2 liegt; antwortet R2 nicht binnen 2 s oder mit Fehler, fehlt das Feld und die Liste kommt trotzdem. Nur dann nimmt `POST /media/<id>/file` eine neue Datei an: gleiche Art, Prüfungen wie beim Upload, der Zuschnitt muss hineinpassen oder wird mit `x-aw-drop-trim: 1` in derselben Transaktion aufgehoben (`reason = "media_file_untrimmed"`). Gespielte Ereignisse bekommen in ihrer gespeicherten Szene die neue Adresse. Id, Name, Zuschnitt und Verwendungen bleiben; die Datei bekommt einen neuen Schlüssel und damit eine neue Adresse, damit kein Zwischenspeicher einen anderen Inhalt liefert. Der Verlauf hält `update` mit `reason = "media_file"` fest, ohne Rückweg, denn die alte Datei gibt es nicht.
+
 ### 3.3 Module (F)
 
 Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem Kontext (`sql`, `transactionSync`, `readKv`, `writeKv`): Aufzeichnen, Lesen, Import sichern, gemeinsames Löschen, Zurückholen, Aufräumen. `admin.ts` ruft sie nur auf. Codes, Fristen und Antworttypen stehen in `src/shared/`, damit Server und Dashboard dasselbe Vokabular nutzen.
@@ -367,7 +369,8 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 
 | Route | Zweck |
 |---|---|
-| `GET /changes` | Liste, neueste zuerst; Filter Art, Person, Zeitraum, `deleted=1`; Blättern mit Cursor, 50 je Seite, höchstens 100 |
+| `GET /changes` | Liste, neueste zuerst; Filter `kind`, `actor` (`user:<id>`, `admin_token`, `system`, `unknown`), `since` (Millisekunden), `q` (Teil eines Elementnamens, höchstens 100 Zeichen), `deleted=1`; Blättern mit `cursor`, 50 je Seite, höchstens 100. Die Antwort nennt `total` (Treffer über alle Seiten) und `people` (alle Personen im Verlauf, ungefiltert); `deleted_count` bleibt ungefiltert |
+| `POST /media/<id>/file` | neue Datei für ein Medium, dessen Datei fehlt (Rechte wie beim Upload) |
 | `GET /changes/<seq>` | Elemente mit Stand davor und danach, Personenangabe, Restzeit |
 | `GET /changes/media/<id>` | Vorschau aus dem Papierkorb, `no-store` |
 | `GET /media/trash` | Papierkorb mit Name, Größe, Löschzeit, Person und Frist |

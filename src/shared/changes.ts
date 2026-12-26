@@ -90,6 +90,9 @@ export interface ChangeListEntry {
   state_lost: boolean;
 }
 
+/** Somebody who changed something, for the filter `actor=<kind>:<id>` (without an id only `<kind>`). */
+export type ChangePerson = Pick<ChangeActor, "kind" | "id" | "login">;
+
 export interface ChangeListResponse {
   /** Newest first: by `at`, then `seq`. */
   entries: ChangeListEntry[];
@@ -97,6 +100,10 @@ export interface ChangeListResponse {
   next_cursor: string | null;
   /** How many entries `deleted=1` lists over all pages, whatever `kind` is asked for. */
   deleted_count: number;
+  /** Entries that match the filters, on all pages. */
+  total: number;
+  /** Everyone in the history, whatever is filtered. */
+  people: ChangePerson[];
 }
 
 /** A member of a list in a state: user id, login, display name, time added. */
@@ -201,7 +208,7 @@ export type RestoreIssueCode =
   /** The placement comes back, the switch stays off. */
   | "topfi_not_configured"
   /** The history only tells that it happened, for example that something was created or a secret was set. */
-  | "not_restorable";
+  | "not_restorable" | "trim_exceeds_file";
 
 export interface RestoreIssue { code: RestoreIssueCode; name?: string; free?: number }
 

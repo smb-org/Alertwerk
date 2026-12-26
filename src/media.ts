@@ -132,7 +132,7 @@ export async function storeMediaUpload(request: Request, env: Env, channelId: st
   return { ok: true, media: { key, kind, mime, bytes, durationMs, name } };
 }
 
-function mediaKind(mime: string): StoredUpload["kind"] {
+export function mediaKind(mime: string): StoredUpload["kind"] {
   return mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : "audio";
 }
 

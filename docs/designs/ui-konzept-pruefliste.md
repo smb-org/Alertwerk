@@ -18,15 +18,15 @@ Absichtlich anders als heute: A-66 (Löschen ist ein Entwurf bis „Speichern“
 
 Die Spalte „Stand“ bewertet den Prototyp. Die Spalte „Code“ unter „Alle Einträge“ bewertet das Dashboard in `src/`:
 
-- **✓** mit Datei (179): Selektor, Katalogfeld oder Oberflächentext aus der Zeile steht im Code. Das belegt das Vorhandensein, nicht das Verhalten.
-- **✗** mit Grund (10): am Code geprüft, nicht so umgesetzt.
+- **✓** mit Datei (182): Selektor, Katalogfeld oder Oberflächentext aus der Zeile steht im Code. Das belegt das Vorhandensein, nicht das Verhalten.
+- **✗** mit Grund (7): am Code geprüft, nicht so umgesetzt.
 - leer (686): nicht einzeln belegt. Das heißt nicht, dass etwas fehlt.
 
 ## Zahlen je Bereich
 
 | Bereich | vorhanden | vereinfacht | fehlt | nur Anzeige | Grenze oder Recht | intern | zurückgestellt | gesamt |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Regeln | 279 | 5 | 0 | 4 | 1 | 1 | 0 | 290 |
+| Regeln | 280 | 4 | 0 | 4 | 1 | 1 | 0 | 290 |
 | Regeln: nur Server | 5 | 0 | 0 | 9 | 2 | 7 | 0 | 23 |
 | Ereignisse (Event-Log) | 36 | 0 | 0 | 0 | 1 | 1 | 0 | 38 |
 | Alert-Editor | 171 | 9 | 0 | 0 | 2 | 1 | 0 | 183 |
@@ -40,7 +40,7 @@ Die Spalte „Stand“ bewertet den Prototyp. Die Spalte „Code“ unter „All
 | Stimme | 12 | 1 | 0 | 0 | 1 | 0 | 0 | 14 |
 | Topfi | 28 | 3 | 0 | 0 | 3 | 1 | 0 | 35 |
 | Verbindung, Team, Status | 44 | 6 | 0 | 0 | 1 | 3 | 1 | 55 |
-| **Summe** | **790** | **44** | **0** | **13** | **30** | **20** | **1** | **898** |
+| **Summe** | **791** | **43** | **0** | **13** | **30** | **20** | **1** | **898** |
 
 ## Fehlt
 
@@ -52,7 +52,6 @@ Keine.
 
 - **R-246**: Eingabe als JSON-Liste
 - **R-249**: „wird geladen“ und Hinweis „Lege zuerst eine Liste unter „Listen“ an.“
-- **R-270**: Rückfrage beim Wechsel der Regel/des Ereignisses
 - **R-271**: Kein Bestätigungsdialog: sofort gelöscht, mit „Rückgängig“
 - **R-288**: Auf-/Zuklapp-Zustand der Seitenspalte
 
@@ -384,7 +383,7 @@ Keine.
 | R-257 | Discord template editor | Werkbank als Satz; „Mehr einstellen“; Discord-Editor | vorhanden |  |
 | R-258 | Platzhalter-Chips (TextTemplateEditor) | Platzhalter-Chips an Textfeldern | vorhanden |  |
 | R-259 | Template token syntax | Vorschau unter dem Textfeld | vorhanden |  |
-| R-260 | Regel prüfen (data-rule-check) | Werkbank → Prüfen „Nur diese Weiche“, auch aus oder verdeckt; prüft auch den Entwurf und sagt das | vorhanden | ✗ Nur die gespeicherte Regel lässt sich prüfen (`RuleTestPanel.tsx`: „Speichere die Regel zuerst“). |
+| R-260 | Regel prüfen (data-rule-check) | Werkbank → Prüfen „Nur diese Weiche“, auch aus oder verdeckt; prüft auch den Entwurf und sagt das | vorhanden | ✓ „Nur prüfen“ nimmt den ungespeicherten Entwurf, auch einer neuen Regel, und sagt das (`RuleTestPanel.tsx`, `src/channel/rule-check.ts`), dazu „12 von 40 hätten gepasst“. |
 | R-261 | Prüfergebnis je Bedingung | „Nur prüfen“: je Bedingung wahr/falsch | vorhanden |  |
 | R-262 | Test senden (Regel, Aside, data-rule-test-send) | Werkbank → „Diese Weiche testen“ → „Im Overlay testen“ (nur diese Weiche); ganze Linie: „Signal fahren lassen“ | vorhanden | ✓ `rules/RuleTestPanel.tsx` |
 | R-263 | Test senden (Regel, Editor, data-editor-test) | Werkbank → „Diese Weiche testen“ → „Im Overlay testen“ (nur diese Weiche); ganze Linie: „Signal fahren lassen“ | vorhanden | ✓ `rules/RulesSection.tsx` |
@@ -394,7 +393,7 @@ Keine.
 | R-267 | Generic test: Test senden (data-test-send) | Live → Testpult: Ereigniswahl + „Test senden“; Schnellsuche | vorhanden | ✓ `sections/ConnectionSection.tsx` |
 | R-268 | Editor: Verwerfen | Kopf → „Verwerfen“ | vorhanden |  |
 | R-269 | Editor: Speichern | Kopf → „Speichern“ | vorhanden |  |
-| R-270 | Dirty guard on switching | Entwürfe bleiben beim Regelwechsel erhalten; Rückfrage beim Ortswechsel | vereinfacht | ✗ Kein behaltener Entwurf: beim Wechsel fragt `RulesSection.tsx`, ob er verworfen wird. Gespeicherte Entwürfe sind #205. |
+| R-270 | Dirty guard on switching | Entwürfe bleiben beim Regelwechsel erhalten; Rückfrage beim Ortswechsel | vorhanden | ✓ Entwürfe bleiben je Regel im Speicher der Seite und sind im Linienplan markiert (`kept-drafts.ts`). Rückfrage nur beim Neuladen oder Verlassen der Seite; ein Wechsel des Orts in der App verwirft nichts. |
 | R-271 | Delete confirmation | Löschen sofort, Toast „Rückgängig“ | vereinfacht | ✗ Löschen fragt weiterhin nach; die Meldung danach trägt „Rückgängig“ (`changes/restore.tsx`, `toastDeleted`) |
 | R-272 | Toggle locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
 | R-273 | Move locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
@@ -451,7 +450,7 @@ Keine.
 | E-01 | Ereignistyp (type filter) | Live → Ereignisse → Filter „Alle Ereignistypen“ | vorhanden |  |
 | E-02 | Status (status filter) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
 | E-03 | Quelle (origin filter, param test) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
-| E-04 | Zeitraum (period) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
+| E-04 | Zeitraum (period) | Live → Ereignisse: Filterzeile und Zeitleiste; Klick auf einen Abschnitt engt die Liste ein, „Ganzer Zeitraum“ hebt es auf | vorhanden |  |
 | E-05 | Von / Bis (custom range) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
 | E-06 | Nutzer (user filter) | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
 | E-07 | Zurücksetzen | Live → Ereignisse: Filterzeile (Status, Quelle, Zeitraum, Von/Bis, Nutzer, Zurücksetzen, Anzahl), dazu Zeitleiste | vorhanden |  |
@@ -469,8 +468,8 @@ Keine.
 | E-19 | Payload anzeigen | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-20 | Routing: Grund | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-21 | Routing: Variante | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
-| E-22 | Routing per rule step | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
-| E-23 | Routing per condition | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
+| E-22 | Routing per rule step | Detail → „So wurde entschieden“: Schritte je Regel; „Zur Regel“ folgt der Kennung der Regel („Seitdem geändert“, „Regel gelöscht“, „Regel nicht eindeutig“) | vorhanden |  |
+| E-23 | Routing per condition | Detail → „So wurde entschieden“: je Bedingung Soll, Ergebnis und Ist in den Worten des Katalogs | vorhanden |  |
 | E-24 | Abspielen: Status | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-25 | Abspielen: Medium | Ereignisliste → „Ältere laden“; Detail rechts: Erneut abspielen, So wurde entschieden, Abspielen, Eingang, Payload, Abo-Wechsel | vorhanden |  |
 | E-26 | Abspielen: Abgespielt um, Abspiel-ID | Detail → Abspielen | vorhanden |  |
@@ -584,7 +583,7 @@ Keine.
 | A-91 | Pflicht | Schere (Zuschneiden), Längenhinweise, Grenzen, Pflichtmeldung | vorhanden |  |
 | A-92 | Andere Liste vorhanden | Meldung im Dialog „Medien wählen“ | vorhanden |  |
 | A-93 | Hinweis Auswahl | Hinweis im Medienbereich | vorhanden |  |
-| A-94 | Medium fehlt / kein Bild oder Video | „Medium fehlt“ / „Ersetzen“ | vorhanden | ✗ Der Eintrag nennt das fehlende Medium und lässt sich abwählen; „Ersetzen“ fehlt (`MediaChecklist.tsx`). |
+| A-94 | Medium fehlt / kein Bild oder Video | „Medium fehlt“ / „Ersetzen“ | vorhanden | ✓ `ReplaceMediaFile.tsx`. Fehlt nur die Datei: „Datei fehlt“ und „Ersetzen“ in der Medienliste und im Mediendetail. Ist das Medium gelöscht oder unpassend: nennen und abwählen. |
 | A-95 | Upload-Link | „Hochladen“-Link; Textebene mit Textfeld | vorhanden |  |
 | A-96 | Typ: Text | „Hochladen“-Link; Textebene mit Textfeld | vorhanden |  |
 | A-97 | Text (Feld) | „Hochladen“-Link; Textebene mit Textfeld | vorhanden |  |

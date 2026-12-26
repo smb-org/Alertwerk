@@ -61,9 +61,12 @@ function single(element: ChangeListElement, action: string): string {
 
 const count = (n: number, kind: string): string => `${String(n)} ${n === 1 ? kindOf(kind).one : kindOf(kind).many}`;
 
-export function entryTitle(entry: Pick<ChangeListEntry, "action" | "elements" | "element_count">): string {
+export function entryTitle(entry: Pick<ChangeListEntry, "action" | "elements" | "element_count" | "reason">): string {
   if (entry.action === "import") return "Konfiguration importiert";
   const [first] = entry.elements;
+  if (first && entry.reason?.startsWith("media_file")) {
+    return `Datei von „${elementName(first)}“ ersetzt${entry.reason === "media_file_untrimmed" ? ", Zuschnitt aufgehoben" : ""}`;
+  }
   if (!first) return `Änderung ${verbs[entry.action] ?? ""}`.trim();
   if (entry.element_count === 1) return single(first, entry.action);
   const verb = verbs[entry.action] ?? "geändert";
@@ -139,6 +142,7 @@ export function issueText(issue: RestoreIssue, element: Pick<RestoreElement, "ne
     case "alert_missing": return `${named("Der Alert")} ist nicht mehr da. Was ihn brauchte, entfällt.`;
     case "list_missing": return `${named("Die Liste")} ist nicht mehr da. Was sie brauchte, entfällt oder bleibt ausgeschaltet.`;
     case "webhook_missing": return `${named("Den Webhook")} gibt es nicht mehr. Die Aktion entfällt.`;
+    case "trim_exceeds_file": return "Der Zuschnitt passt nicht mehr in die neue Datei.";
     case "media_missing": return `${named("Das Medium")} ist endgültig gelöscht. Es fehlt danach.`;
     case "counter_missing": return `${named("Den Zähler")} gibt es nicht mehr. Die Aktion entfällt.`;
     case "limit_reached": return `Die Höchstzahl ist erreicht: Platz für ${String(issue.free ?? 0)}.`;

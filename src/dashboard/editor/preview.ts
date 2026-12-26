@@ -23,6 +23,8 @@ export interface EditorMedia {
   trim_end_ms?: number | null;
   url: string;
   used_by?: Array<{ name: string }>;
+  /** `GET /media`: die Datei ist nicht mehr gespeichert. */
+  file_missing?: boolean;
 }
 
 export interface EditorAlert {

@@ -16,6 +16,8 @@ import { revealStacked } from "./stacked";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
+import { acceptedTypes, readDuration, sendUpload } from "./media-upload";
+import { ReplaceMediaFile } from "./ReplaceMediaFile";
 
 interface MediaItem {
   id: number;
@@ -28,6 +30,7 @@ interface MediaItem {
   trim_end_ms?: number | null;
   url: string;
   used_by?: Array<{ name: string }>;
+  file_missing?: boolean;
 }
 
 interface MediaResponse {
@@ -65,7 +68,6 @@ interface MediaFeedback {
   retry?: () => void;
 }
 
-const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
 
 export function MediaSection({ channelId, active = false, canPurge = false, jump }:
   { channelId: string; active?: boolean; canPurge?: boolean; jump?: Jump }) {
@@ -142,7 +144,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
         const duration = file.type.startsWith("video/") || file.type.startsWith("audio/")
           ? await readDuration(file)
           : 0;
-        await sendUpload(channelId, file, duration, onProgress);
+        await sendUpload(`${channelApi(channelId, "/media")}`, file, duration, onProgress);
         return { ok: true };
       } catch (error) {
         return { ok: false, error };
@@ -249,7 +251,8 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
 
   const tile = (item: MediaItem) => <button type="button" className="mt-pick" aria-pressed={selected === item.id}
     onClick={() => select(item.id)}>
-    {item.kind === "video" ? <VideoPreview url={item.url} controls={false} />
+    {item.file_missing ? <span className="media-preview mt-nofile" data-media-nofile>Datei fehlt</span>
+      : item.kind === "video" ? <VideoPreview url={item.url} controls={false} />
       : item.kind === "image" ? <img loading="lazy" src={item.url} className="media-preview" alt="" /> : null}
     <span className="mt-pick-name" title={item.name}>{item.name}</span>
     {item.kind === "audio" && <span className="mt-muted mono">{itemLength(item) || mediaSize(item.bytes)}</span>}
@@ -292,7 +295,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
         </ul>}
         {sounds.length > 0 && <ul className="mt-sounds">
           {sounds.map((item) => <li key={item.id} className="media-tile" data-kind="audio">
-            <AudioPreview url={item.url} />{tile(item)}</li>)}
+            {!item.file_missing && <AudioPreview url={item.url} />}{tile(item)}</li>)}
         </ul>}
         {mediaQuery.isPending && <p className="media-empty">Medien werden geladen …</p>}
         {mediaQuery.isSuccess && media.length === 0 && <p className="media-empty">Noch keine Medien. Nutze „Dateien auswählen“ oder ziehe Dateien auf die Seite.</p>}
@@ -384,7 +387,9 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePend
   const trim = mediaTrim(item);
 
   return <article className="media-card" data-kind={item.kind} hidden={hidden}>
-    {item.kind === "video"
+    {item.file_missing
+      ? <div className="media-preview mt-nofile" data-media-nofile>Datei fehlt</div>
+      : item.kind === "video"
       ? <VideoPreview url={item.url} />
       : item.kind === "image"
         ? <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
@@ -399,7 +404,8 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePend
       : "Nicht verwendet"}</p>
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
     <div className="mt-actions">
-      {item.kind === "video" && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
+      {item.file_missing && <ReplaceMediaFile channelId={channelId} media={item} className="btn-small mt-replace" />}
+      {item.kind === "video" && !item.file_missing && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
         onClick={(event) => {
           // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
           event.currentTarget.focus();
@@ -506,47 +512,6 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
       </div>}
     </div>
   </form>;
-}
-
-async function sendUpload(channelId: string, file: File, duration: number, onProgress: (value: number) => void): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", channelApi(channelId, "/media"));
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("content-type", file.type);
-    xhr.setRequestHeader("x-aw-name", encodeURIComponent(file.name));
-    if (duration) xhr.setRequestHeader("x-aw-duration-ms", String(Math.min(60_000, duration)));
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(event.loaded / event.total * 100);
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
-        return;
-      }
-      try { reject(new Error(JSON.parse(xhr.responseText).error ?? "upload_failed")); }
-      catch { reject(new Error("upload_failed")); }
-    };
-    xhr.onerror = () => reject(new Error("upload_failed"));
-    xhr.send(file);
-  });
-}
-
-function readDuration(file: File): Promise<number> {
-  return new Promise((resolve) => {
-    const media = document.createElement(file.type.startsWith("video/") ? "video" : "audio");
-    const url = URL.createObjectURL(file);
-    media.preload = "metadata";
-    media.onloadedmetadata = () => {
-      URL.revokeObjectURL(url);
-      resolve(Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : 0);
-    };
-    media.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(0);
-    };
-    media.src = url;
-  });
 }
 
 function loadedUsage(queryClient: QueryClient, channelId: string): ReportedUsage | undefined {

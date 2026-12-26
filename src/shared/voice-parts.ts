@@ -4,7 +4,7 @@
  */
 import type { AlertDocument, VoiceOrder } from "./types";
 
-export type VoiceOrderIssue = "voice_order" | "voice_order_default" | "voice_order_unsupported";
+export type VoiceOrderIssue = "voice_order" | "voice_order_default";
 
 const POSITIONS = new Set<unknown>(["before", "with", "after"]);
 
@@ -12,9 +12,7 @@ export function voiceOrderIssue(value: unknown): VoiceOrderIssue | null {
   if (!isRecord(value) || Object.keys(value).length !== 2 ||
       !POSITIONS.has(value.announcement) || !POSITIONS.has(value.message)) return "voice_order";
   // „vor, vor“ ist „Start: Nach der Sprachausgabe“ am Video, „zum, zum“ das fehlende Feld.
-  if (value.announcement === value.message && value.message !== "after") return "voice_order_default";
-  // Bisher ist nur „nach, nach“ freigegeben.
-  return value.announcement === "after" && value.message === "after" ? null : "voice_order_unsupported";
+  return value.announcement === value.message && value.message !== "after" ? "voice_order_default" : null;
 }
 
 /** Die Einstellung, nach der gespielt wird; `null` heißt wie ohne das Feld. */
@@ -36,14 +34,13 @@ export function isVideoLayer(layer: { type?: unknown; media_list?: unknown }): b
 }
 
 /**
- * Setzt `start` und `end` an den Ebenen „des Videos“ passend zu `tts.order`, auch für noch nicht freigegebene
- * Kombinationen. Ändert sich nichts, kommt dasselbe Objekt zurück.
+ * Setzt `start` und `end` an den Ebenen „des Videos“ passend zu einem gültigen `tts.order`. Ändert sich nichts, kommt
+ * dasselbe Objekt zurück.
  */
 export function deriveVideoAnchors(doc: unknown): unknown {
   if (!isRecord(doc) || !isRecord(doc.tts) || !Array.isArray(doc.layers)) return doc;
   const order = doc.tts.order;
-  const issue = voiceOrderIssue(order);
-  if (issue === "voice_order" || issue === "voice_order_default") return doc;
+  if (voiceOrderIssue(order) !== null) return doc;
   const { announcement, message } = order as VoiceOrder;
   const start = announcement === "before" || message === "before" ? "after_voice" : undefined;
   let changed = false;

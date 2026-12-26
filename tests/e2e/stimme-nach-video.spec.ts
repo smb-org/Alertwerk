@@ -3,17 +3,19 @@ import { expect, test } from "./fixtures";
 import { composeAlertScene, type SceneMedia } from "../../src/channel/scene-media";
 import { applyMediaChoice } from "../../src/shared/media-list";
 import { applySceneTrim } from "../../src/shared/scene-trim";
+import { deriveVideoAnchors } from "../../src/shared/voice-parts";
 import type { AlertDocument, LayerAnimation, ResolvedScene, VideoLayer } from "../../src/shared/types";
 import { recordWebm, toneWav } from "./recorded-video";
 import { call, createAlert, registerZuschnittHooks, trimMedia, uploadMedia } from "./zuschnitt-helpers";
 
 /*
- * Startfall der Sprachausgabe mit echten Medien: erst das Video, dann Ansage und Nachricht. Die Overlay-Seite kommt vom
- * Worker. Nur die Zustellung ist nachgestellt, weil der Testserver nicht sprechen kann: Die Szene rechnet dieselbe
+ * Sprachausgabe mit echten Medien: der Startfall (erst das Video, dann Ansage und Nachricht) und zwei Audios um das Video
+ * herum. Die Overlay-Seite kommt vom Worker. Nur die Zustellung ist nachgestellt, weil der Testserver nicht sprechen kann: Die Szene rechnet dieselbe
  * Funktion wie der Server.
  */
 
 const VOICE_MS = 2_000;
+const ANNOUNCEMENT_MS = 1_200;
 const TAIL_MS = 2_000;
 /** So weit darf ein geplanter Zeitpunkt auf einem ausgelasteten Rechner danebenliegen (ms). */
 const SLACK_MS = 500;
@@ -21,7 +23,7 @@ const still: LayerAnimation = { type: "none", delay_ms: 0, duration_ms: 0 };
 
 registerZuschnittHooks();
 
-interface MediaEntry { at: number; kind: "video" | "audio"; type: string; time: number }
+interface MediaEntry { at: number; kind: "video" | "audio"; type: string; time: number; path: string }
 interface Frame { at: number; time: number; paused: boolean; ended: boolean; muted: boolean; visible: boolean; textVisible: boolean;
   pixel: number[] }
 interface Probe { sockets: WebSocket[]; sent: Array<{ at: number; value: { t?: string; reason?: string; caps?: string[] } }>;
@@ -48,7 +50,8 @@ async function openOverlay(page: Page): Promise<Page> {
     const note = (event: Event): void => {
       const media = event.target;
       if (media instanceof HTMLMediaElement) probe.media.push({ at: performance.now(), type: event.type,
-        kind: media instanceof HTMLVideoElement ? "video" : "audio", time: media.currentTime });
+        kind: media instanceof HTMLVideoElement ? "video" : "audio", time: media.currentTime,
+        path: new URL(media.currentSrc || media.src, location.href).pathname });
     };
     // Die Stimme steht nicht im Dokument, ihre Ereignisse kommen dort nicht vorbei.
     for (const type of types) document.addEventListener(type, note, true);
@@ -139,6 +142,64 @@ function expectNear(actual: number | undefined, expected: number): void {
   expect(actual).toBeGreaterThan(expected - 100);
   expect(actual).toBeLessThan(expected + SLACK_MS);
 }
+
+test("Ansage vor dem Video, Nachricht danach: zwei Audios nacheinander um das Video", async ({ page }) => {
+  const recorded = await recordWebm(page, 2_500);
+  const video = { ...await uploadMedia(page, "startfall.webm", "video/webm", recorded.body, recorded.durationMs),
+    ms: recorded.durationMs };
+  const announcement = await uploadMedia(page, "ansage.wav", "audio/wav", toneWav(ANNOUNCEMENT_MS), ANNOUNCEMENT_MS);
+  const message = await uploadMedia(page, "nachricht.wav", "audio/wav", toneWav(VOICE_MS), VOICE_MS);
+  const plain = startCase(video.id);
+  plain.tts.order = { announcement: "before", message: "after" };
+  // Gespeichert wird das Dokument mit dem abgeleiteten Anker am Video; daraus baut der Server die Szene.
+  const doc = deriveVideoAnchors(plain) as AlertDocument;
+  await createAlert(page, doc);
+  const overlay = await openOverlay(page);
+
+  const alert = composeAlertScene({ storedDoc: doc, doc, choice: null, lengthState: "normal",
+    event: { type: "channel.cheer", placeholders: { name: "Testname" } }, canvas: { w: 1920, h: 1080 }, ttsUrl: null, ttsMs: 0,
+    voice: { parts: [{ url: announcement.url, ms: ANNOUNCEMENT_MS, at: "before" }, { url: message.url, ms: VOICE_MS, at: "after" }],
+      last_at: "after" },
+    textOverride: null, aiText: null },
+  { urls: new Map([[video.id, { url: video.url, kind: "video" }]]), available: new Set([video.id]), soundUrl: null,
+    fileDurations: new Map([[video.id, video.ms]]), rows: new Map() });
+  expect(alert).toMatchObject({ deadlineMs: 60_000,
+    scene: { visible_ms: ANNOUNCEMENT_MS + video.ms + VOICE_MS + TAIL_MS } });
+  const { doneMs, media, frames } = await play(overlay, alert);
+
+  const events = (url: string, type: string) => media.filter((entry) => entry.kind === "audio" && entry.type === type &&
+    entry.path === new URL(url, overlay.url()).pathname);
+  for (const url of [announcement.url, message.url]) {
+    expect(events(url, "playing")).toHaveLength(1);
+    expect(events(url, "ended")).toHaveLength(1);
+  }
+  const announcedMs = events(announcement.url, "playing")[0]!.at;
+  const announcementEndMs = events(announcement.url, "ended")[0]!.at;
+  const videoStart = media.find((entry) => entry.kind === "video" && entry.type === "playing")!;
+  const videoEndMs = first(media, "video", "ended")!;
+  const messageMs = events(message.url, "playing")[0]!.at;
+  const messageEndMs = events(message.url, "ended")[0]!.at;
+
+  // Die Ansage spricht vor dem ersten Bild: Solange steht das Video verborgen am Anfang.
+  expectNear(announcedMs, 0);
+  expectNear(announcementEndMs, announcedMs + ANNOUNCEMENT_MS);
+  const held = frames.filter(({ at }) => at < announcementEndMs);
+  expect(held.length).toBeGreaterThan(20);
+  expect(held.filter((frame) => frame.visible || !frame.paused || frame.time !== 0)).toEqual([]);
+  // Danach läuft es von vorn und ganz, erst dann kommt die Nachricht. Nie sprechen beide zugleich.
+  expect(videoStart.at).toBeGreaterThanOrEqual(announcementEndMs);
+  expectNear(videoStart.at, announcementEndMs);
+  expect(videoStart.time).toBeLessThan(SLACK_MS / 1_000);
+  expect(frames.some((frame) => frame.visible && !frame.paused)).toBe(true);
+  expectNear(videoEndMs, videoStart.at + video.ms);
+  expect(messageMs).toBeGreaterThanOrEqual(videoEndMs);
+  expectNear(messageMs, videoEndMs);
+  expectNear(messageEndMs, messageMs + VOICE_MS);
+  expectNear(doneMs, messageEndMs + TAIL_MS);
+  expect(media.filter(({ type }) => type === "error")).toEqual([]);
+  // Der Text steht vom ersten bis zum letzten Bild.
+  expect(frames.filter((frame) => frame.at > 50 && frame.at < doneMs && !frame.textVisible)).toEqual([]);
+});
 
 for (const trimmed of [false, true]) {
   test(`Startfall: Die Stimme spricht über dem letzten Bild des Videos${trimmed ? ", mit Zuschnitt" : ""}`, async ({ page }) => {

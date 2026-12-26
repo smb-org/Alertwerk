@@ -8,6 +8,7 @@ import { useEditor } from "./hooks";
 import { otherListLayer, selectedMediaIds, setLayerMedia } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
+import { ReplaceMediaFile } from "../sections/ReplaceMediaFile";
 import { trimRangeLabel, VideoTrimDialog } from "../sections/VideoTrimDialog";
 
 type Filter = "all" | "video" | "image";
@@ -106,6 +107,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
   }
 
   function meta(item: EditorMedia): string {
+    if (item.file_missing) return `${kindLabel(item)} · Datei fehlt`;
     const trim = mediaTrim(item);
     if (trim) return `${kindLabel(item)} · ${trimRangeLabel(trim)}`;
     const length = item.kind === "video" ? effectiveDurationMs(item) : null;
@@ -146,7 +148,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
           const text = note(item);
           const previewing = previewMedia?.layerId === layer.id && previewMedia.mediaId === item.id;
           const describedBy = `${ids}-meta-${String(item.id)}${text ? ` ${ids}-note-${String(item.id)}` : ""}`;
-          return <li key={item.id} className={`media-checklist-row${mediaTrim(item) ? " is-trimmed" : ""}${previewing ? " is-shown" : ""}`}>
+          return <li key={item.id} className={`media-checklist-row${item.file_missing ? " is-nofile" : mediaTrim(item) ? " is-trimmed" : ""}${previewing ? " is-shown" : ""}`}>
             <label className="media-checklist-pick">
               <input type="checkbox" data-media-option={item.id} checked={selectedSet.has(item.id)}
                 disabled={full && !selectedSet.has(item.id)}
@@ -154,6 +156,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
               <span className="media-checklist-name" title={item.name}>{item.name}</span>
             </label>
             <span className="media-checklist-meta" id={`${ids}-meta-${String(item.id)}`}>{meta(item)}</span>
+            {item.file_missing ? <ReplaceMediaFile channelId={channelId} media={item} className="media-checklist-replace" /> : <>
             <button type="button" className="media-checklist-preview" data-media-preview={item.id} aria-pressed={previewing}
               aria-label={`${item.name} in der Vorschau zeigen`} title="In der Vorschau zeigen"
               onClick={() => togglePreview(item.id)}><EditorIcon name="shown" /></button>
@@ -166,6 +169,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
                   setTrimming(item.id);
                 }}><Icon name="scissors" /></button>
               : <span className="media-checklist-trim-gap" data-media-trim-gap aria-hidden="true" />}
+            </>}
             {text && <span className="media-checklist-note" data-media-note id={`${ids}-note-${String(item.id)}`}>{text}</span>}
           </li>;
         })}
