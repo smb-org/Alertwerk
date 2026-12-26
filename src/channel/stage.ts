@@ -703,7 +703,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
     const savedDoc = JSON.parse(alertRow.doc) as AlertDocument;
-    // Kann die Seite `tts.order` nicht oder ist es nicht freigegeben, gilt der Alert wie ohne das Feld.
+    // Kann die Seite `tts.order` nicht oder ist es ungültig, gilt der Alert wie ohne das Feld.
     const storedDoc = voiceParts && playableVoiceOrder(savedDoc) ? savedDoc : withoutVoiceOrder(savedDoc);
     const doc = applyMediaChoice(storedDoc, choice);
     const event = parseJson(row.payload);

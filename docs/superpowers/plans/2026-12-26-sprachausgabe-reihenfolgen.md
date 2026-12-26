@@ -131,11 +131,11 @@ Kommt vor der Freigabe, damit keine Zwischenfassung einen unbenannten Ausfall me
 
 **Modell:** sonnet · **Dateien:** `tests/e2e/stimme-nach-video.spec.ts`, `docs/designs/alertwerk-spec.md` (7.1, 7.3, 7.6), `docs/designs/sprachausgabe-ablauf.md` (4.2 und 6)
 
-- [ ] E2E in der vorhandenen Datei, zwei verschieden lange Audios und aufgenommenes Video: Nr. 3. Die Ansage spricht vor dem ersten Bild des Videos, das Video startet nach ihr von vorn, die Nachricht beginnt nach seinem Ende, nie sprechen beide zugleich, `done` meldet `ok`. Die Zustellung bleibt nachgestellt, weil der Testserver nicht sprechen kann.
-- [ ] Doku: Hinweise auf „bisher nur `after`/`after`“ und den alten Fehlercode entfernen, Gründe aus E1, Neubau aus E2, Frist für jedes Audio (E7) und ersetzte Diagnose (E8) ergänzen. `AGENTS.md` bleibt, es gibt keine neuen Module.
-- [ ] Nachweis „OBS nicht neu laden“: das ausgelieferte Overlay-Skript aus `v0.6.0` und aus dem Branch erzeugen und byteweise vergleichen. `git diff v0.6.0 --stat` zeigt keine der gesperrten Dateien.
-- [ ] Rückweg einmal von Hand in einer Wegwerfkopie von `v0.6.0`, mit einem in Task 4 gespeicherten Dokument (Nr. 3): spielen, auch mit der Vorlage „{message}, sagt {name}“ und 200 Zeichen Nachricht; erneut speichern; löschen und zurückholen; ganzen Kanal exportieren und importieren, einmal mit und einmal ohne `tts.order` in der Datei; ein Ereignis mit zwei Teilen wiederholen. Erwartung: Tabelle unten. Ergebnis in die PR-Beschreibung.
-- [ ] Gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm e2e`, `grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example` ohne neue Treffer.
+- [x] E2E in der vorhandenen Datei, zwei verschieden lange Audios und aufgenommenes Video: Nr. 3. Die Ansage spricht vor dem ersten Bild des Videos, das Video startet nach ihr von vorn, die Nachricht beginnt nach seinem Ende, nie sprechen beide zugleich, `done` meldet `ok`. Die Zustellung bleibt nachgestellt, weil der Testserver nicht sprechen kann.
+- [x] Doku: Hinweise auf „bisher nur `after`/`after`“ und den alten Fehlercode entfernen, Gründe aus E1, Neubau aus E2, Frist für jedes Audio (E7) und ersetzte Diagnose (E8) ergänzen. `AGENTS.md` bleibt, es gibt keine neuen Module.
+- [x] Nachweis „OBS nicht neu laden“: das ausgelieferte Overlay-Skript aus `v0.6.0` und aus dem Branch erzeugen und byteweise vergleichen. `git diff v0.6.0 --stat` zeigt keine der gesperrten Dateien.
+- [x] Rückweg einmal von Hand in einer Wegwerfkopie von `v0.6.0`, mit einem in Task 4 gespeicherten Dokument (Nr. 3): spielen, auch mit der Vorlage „{message}, sagt {name}“ und 200 Zeichen Nachricht; erneut speichern; löschen und zurückholen; ganzen Kanal exportieren und importieren, einmal mit und einmal ohne `tts.order` in der Datei; ein Ereignis mit zwei Teilen wiederholen. Erwartung: Tabelle unten. Ergebnis in die PR-Beschreibung.
+- [x] Gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm e2e`, `grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example` ohne neue Treffer.
 - [ ] Commit: `📝 docs(alerts): übrige Reihenfolgen der Sprachausgabe beschreiben`. Danach Zweitmeinung nach den Projektregeln und PR, nicht mergen.
 
 ## Rückweg
