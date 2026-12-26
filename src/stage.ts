@@ -1859,7 +1859,11 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         showSpeaking(playing,'visible');voice.play();
         // Ein Teil, der nicht zu hören ist oder über seine Länge hängt, hält den nächsten nicht auf.
         const heardMs=notBefore(atMs)+plan.wait_ms,hangMs=heardMs+parts[index].ms;
-        later(playing,()=>{if(!voice.heard)settlePart(index,'failed',heardMs);},heardMs);
+        // Nach einem Stillstand der Seite kann playing noch warten; dann zählt, ob das Audio vorgerückt ist.
+        later(playing,()=>{
+          if(voice.heard)return;
+          if(voice.audio.paused||!(voice.audio.currentTime>0))settlePart(index,'failed',heardMs);else voice.heard=true;
+        },heardMs);
         later(playing,()=>settlePart(index,'spoken',hangMs),hangMs);
       };
       // Videos, die schon liefen, und solche, die ausgefallen sind.
@@ -1910,7 +1914,13 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
           if(end.by==='time')later(playing,()=>endClip(id,atMs+end.ms),atMs+end.ms);
           if(!element)continue;
           const startedByMs=atMs+plan.wait_ms;
-          later(playing,()=>{if(clip.beganMs===null)failClip(id,startedByMs);},startedByMs);
+          // Wie bei den Teilen, gerechnet ab dem Anfang des Ausschnitts: Dort steht der Abspielkopf schon vor dem Start.
+          later(playing,()=>{
+            if(clip.beganMs!==null)return;
+            const trim=readVideoTrim(element);
+            if(element.paused||!(element.currentTime*1000>(trim?trim.start_ms:0)+1)){failClip(id,startedByMs);return;}
+            began.add(element);clip.beganMs=startedByMs;watchHang(id);
+          },startedByMs);
           listen(element,'playing',()=>{if(clip.beganMs===null){clip.beganMs=elapsedIn(playing);watchHang(id);}});
           listen(element,'error',()=>failClip(id,elapsedIn(playing)));
           // Der Wächter meldet auch einen Ausschnitt, der sich beim Laden als leer erweist.

@@ -611,6 +611,33 @@ await check("length known only after the end, late layer", async () => {
   ]) await check(`late: ${name}`, () => play(`late: ${name}`, sent, expected, options));
 }
 
+// Nach einem Stillstand läuft die Startfrist vor dem wartenden `playing` ab: Dann zählt, ob das Medium vorgerückt ist.
+{
+  const at = (id, seconds) => ({ clips, voices }) => { (id === "clip" ? clips.clip : voices[0]).element.currentTime = seconds; };
+  const silentVoice = { audios: { [URLS.announcement]: "never" } };
+  const silentClip = { videos: { clip: { length: "never" } } };
+  const trimmed = () => compose({ layers: [text("title"), video("clip", 12)] });
+  for (const [name, sent, expected, options] of [
+    ["running voice", compose(), { end: 20_000, parts: [s(10, 13), s(13, 18)] }, { ...silentVoice, events: { 11_900: at("voice", 1.9),
+      12_100: ({ voices }) => voices[0].emit("playing"), 13_000: ({ voices }) => voices[0].emit("ended") } }],
+    ["running voice that hangs later", compose(), { end: 22_000, parts: [s(10, 15), s(15, 20)] }, { ...silentVoice, events: { 11_900: at("voice", 1.9) } }],
+    ["running voice that fails later", compose({ withMessage: false }), { end: 14_500, parts: [s(10, 12.5)] }, { ...silentVoice,
+      events: { 11_900: at("voice", 1.9), 12_500: ({ voices }) => voices[0].emit("error") } }],
+    ["voice that stands", compose(), { end: 19_000, parts: [s(10, 12), s(12, 17)] }, silentVoice],
+    ["paused voice", compose(), { end: 19_000, parts: [s(10, 11.9), s(12, 17)] }, { ...silentVoice,
+      events: { 11_900: (page) => { at("voice", 1.9)(page); page.voices[0].element.pause(); } } }],
+    ["running clip", trimmed(), { end: 16_000, parts: [s(6, 9), s(9, 14)] }, { ...silentClip, events: { 1_900: at("clip", 3.9),
+      2_100: ({ clips }) => clips.clip.emit("playing"), 6_000: (page) => { at("clip", 8)(page); page.clips.clip.emit("timeupdate"); } } }],
+    ["running clip that hangs later", trimmed(), { end: 20_000, parts: [s(10, 13), s(13, 18)] }, { ...silentClip, events: { 1_900: at("clip", 3.9) } }],
+    ["clip that stands at its start", trimmed(), { end: 12_000, parts: [s(2, 5), s(5, 10)] }, silentClip],
+    ["paused clip", trimmed(), { end: 12_000, parts: [s(2, 5), s(5, 10)] }, { ...silentClip,
+      events: { 1_900: (page) => { at("clip", 3.9)(page); page.clips.clip.element.pause(); } } }]
+  ]) await check(`no playing yet: ${name}`, async () => {
+    const page = await play(`no playing yet: ${name}`, sent, expected, options);
+    if (name === "running clip that hangs later") assertStill(page, "clip", expected.parts[0][0], expected.end);
+  });
+}
+
 // Ausfall der Audios
 await check("both voices are missing", async () => {
   const layers = [text("title"), text("leaving", withVoice), video("clip", 10)];
