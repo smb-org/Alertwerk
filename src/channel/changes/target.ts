@@ -6,14 +6,16 @@ import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { changesSince, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
+import { changesSince, isCreation, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
+import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
 import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
-import type { CounterValue, RestoreStep } from "./steps";
+import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
+  type RestoreStep } from "./steps";
 import { trashOperationId } from "./trash";
 import type { StateRow } from "./upgrade";
 
@@ -28,6 +30,13 @@ export interface RestoreContext extends HistoryContext {
 export interface RestoreSelection {
   groups: ReadonlyMap<string, ReadonlyMap<string, readonly HistoryElement[]>>;
   excluded: ReadonlySet<string>;
+  /** What an import created and what goes with it, by `kind:key`: the plan treats it as if it were missing already. */
+  removed: ReadonlyMap<string, ImportedElement>;
+}
+
+/** The ids of what is removed of one kind. */
+export function removedIds(selection: RestoreSelection, kind: string): Set<number> {
+  return new Set([...selection.removed.values()].flatMap((element) => element.kind === kind && element.id !== null ? [element.id] : []));
 }
 
 /** The elements of one kind, those changed last first. */
@@ -39,9 +48,13 @@ export function selected(selection: RestoreSelection, kind: string): Array<[stri
 export class IdSpace {
   private readonly used: Set<number>;
 
-  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule") {
-    this.used = new Set(ctx.sql.exec<{ id: number }>(`SELECT id FROM ${table}`).toArray().map((row) => row.id));
+  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule", removed: ReadonlySet<number>) {
+    this.used = new Set(ctx.sql.exec<{ id: number }>(`SELECT id FROM ${table}`).toArray().map((row) => row.id)
+      .filter((id) => !removed.has(id)));
   }
+
+  /** Something that was to be removed stays after all. */
+  keep(id: number): void { this.used.add(id); }
 
   has(id: number): boolean { return this.used.has(id); }
 
@@ -62,12 +75,13 @@ export class IdSpace {
 
 /** A record that will be there with this id. It is only written if `op` is not null. */
 interface PlannedRecord { key: string; element: RestoreElement; op: "insert" | "update" | null; id: number; name: string; source: number }
-interface PlannedAlert extends PlannedRecord { doc: string }
-interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; upsert: StoredListMember[]; remove: string[] }
+/** `isKept`: the states it is made of cannot get lost, so they need not be held until they are written. */
+interface PlannedAlert extends PlannedRecord { isKept: boolean; doc: () => string }
+interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; isKept: boolean; members: () => MemberChanges }
 interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue; taken: number[] }
 
 /** A state to go back to, compared with today. */
-interface Goal { row: StateRow; source: number; current: ElementState | null; same: boolean; overwrites?: RestoreLastChange }
+interface Goal { row: StateRow; source: number; change: HistoryElement; current: ElementState | null; same: boolean; overwrites?: RestoreLastChange }
 
 /**
  * The state of the channel as it would be after the restore, which every reference is checked against. It only reads the
@@ -91,8 +105,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
 
   constructor(private readonly ctx: RestoreContext, private readonly selection: RestoreSelection) {
     this.tables = tableLookup(ctx, () => ctx.webhookTargets());
-    this.alertIds = new IdSpace(ctx, "alert");
-    this.listIds = new IdSpace(ctx, "user_list");
+    this.alertIds = new IdSpace(ctx, "alert", removedIds(selection, "alert"));
+    this.listIds = new IdSpace(ctx, "user_list", removedIds(selection, "list"));
     for (const [key, changes] of selected(selection, "media")) this.planMedia(key, changes);
     this.planLists();
     for (const [key, changes] of selected(selection, "counter")) this.counters.set(key, this.planCounter(key, changes));
@@ -126,6 +140,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   alertId(recordId: string): number | null {
     this.need(`alert:${recordId}`);
     const known = this.alerts.get(recordId)?.id ?? this.recordId("alert", recordId);
+    if (known !== null) this.alertIds.keep(known);
     if (known !== null || this.alerts.has(recordId)) return known;
     const deletion = this.deletionOf("alert", recordId);
     if (!deletion) return null;
@@ -138,6 +153,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   listId(recordId: string): number | null {
     this.need(`list:${recordId}`);
     const known = this.lists.get(recordId)?.id ?? this.recordId("user_list", recordId);
+    if (known !== null) this.listIds.keep(known);
     if (known !== null || this.lists.has(recordId)) return known;
     const deletion = this.deletionOf("list", recordId);
     if (!deletion) return null;
@@ -214,8 +230,13 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   }
 
   private isNeeded({ kind, key, required }: RestoreElement): boolean {
-    const requesters = this.needs.get(`${kind}:${key}`);
-    return !required || !requesters || this.elements.some((element) => requesters.has(`${element.kind}:${element.key}`) &&
+    return !required || !this.needs.has(`${kind}:${key}`) || this.isAskedFor(`${kind}:${key}`);
+  }
+
+  /** Whether something that comes back asked for this element (`kind:key`). Final only after `finish`. */
+  isAskedFor(needed: string): boolean {
+    const requesters = this.needs.get(needed);
+    return requesters !== undefined && this.elements.some((element) => requesters.has(`${element.kind}:${element.key}`) &&
       element.status !== "impossible" && this.isNeeded(element));
   }
 
@@ -235,26 +256,23 @@ export class TargetState implements ReferenceLookup, RuleTargets {
 
   /** Limits and names over the whole selection. Call it once, after everything that can still ask for something. */
   finish(): RestoreStep[] {
-    const { sql } = this.ctx;
     this.dropUnneeded();
+    const today = (kind: string, query: string): Named[] => this.ctx.sql.exec<Named>(query).toArray()
+      .filter((record) => !this.selection.removed.has(`${kind}:${record.key}`));
     const alerts = planned(this.alerts);
-    limit(alerts, ALERT_LIMIT - sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM alert").one().count);
-    name(alerts, sql.exec<Named>("SELECT record_id AS key, name FROM alert").toArray(), 80, (text) => text);
+    const alertsToday = today("alert", "SELECT record_id AS key, name FROM alert");
+    limit(alerts, ALERT_LIMIT - alertsToday.length);
+    name(alerts, alertsToday, 80, (text) => text);
     const lists = planned(this.lists);
-    limit(lists, USER_LIST_LIMIT - sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM user_list WHERE system = 0").one().count);
-    name(lists, sql.exec<Named>("SELECT record_id AS key, name FROM user_list").toArray(), 40, (text) => text);
+    const listsToday = today("list", "SELECT record_id AS key, name, system FROM user_list");
+    limit(lists, USER_LIST_LIMIT - listsToday.filter((list) => list.system === 0).length);
+    name(lists, listsToday, 40, (text) => text);
     const counters = planned(this.counters);
-    name(counters, sql.exec<Named>("SELECT name AS key, label AS name FROM counter").toArray(), 50, (text) => text.trim().toLowerCase());
-    return [...this.direct,
-      ...lists.filter(isWritten).map((list): RestoreStep => {
-        const common = { key: list.key, source_seq: list.source, id: list.id, upsert: list.upsert, remove: list.remove };
-        return list.kind === "list" ? { kind: "list", op: list.op!, name: list.name, ...common }
-          : { kind: "list_members", user_ids: list.userIds, ...common };
-      }),
+    name(counters, today("counter", "SELECT name AS key, label AS name FROM counter"), 50, (text) => text.trim().toLowerCase());
+    return [...this.direct, ...lists.filter(isWritten).map(listStep),
       ...counters.filter(isWritten).map((counter): RestoreStep => ({ kind: "counter", op: counter.op!, key: counter.key,
         source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value, source_seqs: counter.taken })),
-      ...alerts.filter(isWritten).map((alert): RestoreStep => ({ kind: "alert", op: alert.op!, key: alert.key,
-        source_seq: alert.source, id: alert.id, name: alert.name, doc: alert.doc }))];
+      ...alerts.filter(isWritten).map(alertStep)];
   }
 
   private recordId(table: "alert" | "user_list", recordId: string): number | null {
@@ -267,14 +285,14 @@ export class TargetState implements ReferenceLookup, RuleTargets {
 
   /** The state before the oldest change; the reason if there is none. */
   private goal(changes: readonly HistoryElement[], current: ElementState | null): Goal | RestoreIssueCode {
-    const taken = changes.filter((change) => change.stateVersion !== null);
+    const taken = changes.filter(isTaken);
     const oldest = taken[0];
     if (!oldest) return "not_restorable";
     this.prints[`${oldest.kind}:${oldest.key}`] = current?.print ?? null;
     const stored = storedState(this.ctx, oldest);
     if (!stored.ok) return stored.issue;
     const same = current !== null && statePrint(oldest.kind as ChangeElementKind, stored.row) === current.print;
-    return { row: stored.row, source: oldest.seq, current, same,
+    return { row: stored.row, source: oldest.seq, change: oldest, current, same,
       ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) ? {}
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
   }
@@ -336,8 +354,13 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const { row, current } = goal;
     const text = String(row.name);
     if (goal.same) return { key, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), name: text,
-      source: goal.source, doc: String(row.doc) };
-    const repaired = this.askFor(`alert:${key}`, () => repairDocument(parseJson(String(row.doc)), (id) => this.provideMedia(id)));
+      source: goal.source, isKept: true, doc: storedDocument(this.ctx, goal.change, null) };
+    const kinds = new Map<number, string | null>();
+    const repaired = this.askFor(`alert:${key}`, () => repairDocument(parseJson(String(row.doc)), (id) => {
+      const kind = this.provideMedia(id);
+      kinds.set(id, kind);
+      return kind;
+    }));
     const issues = repaired.missing.map((id): RestoreIssue => {
       const name = lastMediaName(this.ctx, id);
       return { code: "media_missing", ...(name === undefined ? {} : { name }) };
@@ -348,7 +371,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     }
     return { key, element: this.report(changes, issues, { name: text, required, overwrites: goal.overwrites }),
       op: current ? "update" : "insert", id: Number(current ? current.row.id : row.id), name: text, source: goal.source,
-      doc: repaired.missing.length > 0 ? JSON.stringify(repaired.doc) : String(row.doc) };
+      isKept: goal.change.guarded, doc: storedDocument(this.ctx, goal.change, repaired.missing.length > 0 ? kinds : null) };
   }
 
   /** A list and changes of its members belong together: both are taken back in the order of the entries. */
@@ -377,34 +400,22 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       const found = this.goal(whole, current);
       if (typeof found === "string") {
         this.refuse(whole, found, isFetched);
-        if (!current) return some.length > 0 ? this.refuse(some, "list_missing") : null;
+        if (some.length === 0) return null;
+        if (!current) return this.refuse(some, "list_missing");
       } else goal = found;
     }
-    const before = new Map((current?.row.members as StoredListMember[] | undefined ?? []).map((member) => [member[0], member]));
-    const members = goal ? new Map((goal.row.members as StoredListMember[]).map((member) => [member[0], member])) : new Map(before);
-    const userIds = new Set<string>();
     let membersIssue: RestoreIssueCode | null = null;
-    const states = some.filter((change) => change.stateVersion !== null).map((change) => ({ change, state: storedState(ctx, change) }));
-    if (some.length > 0 && states.length === 0) membersIssue = "not_restorable";
-    for (const { state } of states) if (!state.ok) membersIssue ??= state.issue;
-    if (!membersIssue) for (const { change, state } of states.reverse()) {
-      // An older state of the whole list already is without this change.
-      if (!state.ok || (goal && change.seq >= goal.source)) continue;
-      const kept = new Map((state.row.members as StoredListMember[]).map((member) => [member[0], member]));
-      for (const id of state.row.user_ids as string[]) {
-        userIds.add(id);
-        const member = kept.get(id);
-        if (member) members.set(id, member); else members.delete(id);
-      }
+    const stateful = some.filter((change) => change.stateVersion !== null);
+    if (some.length > 0 && stateful.length === 0) membersIssue = "not_restorable";
+    for (const change of stateful) {
+      const state = storedState(ctx, change);
+      if (!state.ok) membersIssue ??= state.issue;
     }
     if (membersIssue) this.refuse(some, membersIssue);
     if (membersIssue && !goal) return null;
 
-    const upsert = [...members.values()].filter((member) => {
-      const old = before.get(member[0]);
-      return !old || old[1] !== member[1] || old[2] !== member[2];
-    }).sort((a, b) => a[0] < b[0] ? -1 : 1);
-    const remove = [...before.keys()].filter((id) => !members.has(id)).sort();
+    const applied = membersIssue ? [] : stateful;
+    const { before, members, userIds, upsert, remove } = memberChanges(ctx, key, goal?.change ?? null, applied);
     const text = goal ? String(goal.row.name) : current!.name;
     const refuse = (issue: RestoreIssue): null => {
       if (goal) this.report(whole, [issue], { impossible: true, required: isFetched });
@@ -426,7 +437,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const memberElement = some.length > 0 && !membersIssue ? this.report(some, [], { overwrites: other }) : null;
     return { key, element: (element ?? memberElement)!, kind: goal ? "list" : "list_members", id: Number((current?.row ?? goal!.row).id),
       op: !isWritten ? null : inserted ? "insert" : "update", name: text, source: goal?.source ?? some[0]!.seq,
-      userIds: [...userIds].sort(), upsert, remove };
+      userIds: [...userIds].sort(), isKept: [...goal ? [goal.change] : [], ...applied].every((change) => change.guarded),
+      members: storedMembers(ctx, key, goal?.change ?? null, applied) };
   }
 
   /** The state of a list contains its members, so changes of them count too; null if all of them are selected. */
@@ -455,8 +467,10 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
     const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
-    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later)));
-    if (done.size > 0 && !changes.some((change) => change.stateVersion !== null && !done.has(change))) {
+    // The value of a missing counter is the one of its last deletion, which its creation still is a part of.
+    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later) &&
+      !(current === null && isCreation(change))));
+    if (done.size > 0 && !changes.some((change) => isTaken(change) && !done.has(change))) {
       return this.refuse(changes, "not_restorable", required);
     }
     const label = String(row.label).trim();
@@ -465,7 +479,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         (limitValue !== null && !(Number.isSafeInteger(limitValue) && numberInRange(limitValue, 1, 1_000_000_000)))) {
       return this.refuse(changes, "old_format", required);
     }
-    const value = this.counterValue(key, changes, done, current !== null);
+    const value = this.counterValue(key, changes, done, current !== null, later.some(isCreation));
     if (value === null) return this.refuse(changes, "state_lost", required);
     const isSame = goal.same && "add" in value && value.add === 0;
     const other = isSame || current === null || ("add" in value && value.add === 0) ? undefined
@@ -473,28 +487,39 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const overwrites = goal.overwrites ?? (other && { actor: other.actor, at: other.at });
     return { key, element: this.report(changes, [], { name: label, required, overwrites }), name: label,
       op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value,
-      taken: [...new Set(changes.filter((change) => change.stateVersion !== null && !done.has(change)).map((change) => change.seq))] };
+      taken: [...new Set(changes.filter((change) => isTaken(change) && !done.has(change)).map((change) => change.seq))] };
   }
 
   /**
    * Takes the changes back from the newest on. A reset and an import had a value to go on from, so what was counted since
    * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. Every other
    * change left the value alone, and so do those in `done`, which were taken back already. A missing counter starts with
-   * the value of its deletion. Null if a state is lost.
+   * the value of its deletion, unless an import that is not selected created it again in between (`isRecreated`). If a
+   * selected import created it after a deletion, what was counted since is added to the value of that. Null if a state is
+   * lost.
    */
-  private counterValue(key: string, changes: readonly HistoryElement[], done: ReadonlySet<HistoryElement>, exists: boolean): CounterValue | null {
+  private counterValue(key: string, changes: readonly HistoryElement[], done: ReadonlySet<HistoryElement>, exists: boolean,
+    isRecreated: boolean): CounterValue | null {
     let value: CounterValue | null = exists ? { add: 0 } : null;
     const valueOf = (change: HistoryElement | null): number | null => {
       const stored = change ? storedState(this.ctx, change) : null;
       return stored?.ok ? stored.row.value as number : null;
     };
-    const taken = changes.filter((change) => change.stateVersion !== null);
+    const taken = changes.filter(isTaken);
     if (!exists) {
-      const last = valueOf(latestDeletion(this.ctx, "counter", key)) ?? valueOf(taken.at(-1)!);
+      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.at(-1)!);
       if (last === null) return null;
       value = { set: last };
     }
-    for (const change of [...taken].reverse()) {
+    for (const [index, change] of [...taken.entries()].reverse()) {
+      if (isCreation(change)) {
+        const deletion = taken[index - 1];
+        if (done.has(change) || !deletion || deletion.afterPrint !== null || typeof change.summary.value !== "number") continue;
+        const old = valueOf(deletion);
+        if (old === null) return null;
+        value = plus(value!, old - change.summary.value);
+        continue;
+      }
       const isReset = change.action === "reset";
       if (done.has(change) || (change.action !== "set_value" && !addsUp(change))) continue;
       const before = valueOf(change);
@@ -504,7 +529,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         continue;
       }
       const more: number = before - (isReset ? 0 : change.summary.value as number);
-      value = "set" in value! ? { set: value.set + more } : { add: value!.add + more };
+      value = plus(value!, more);
     }
     return value;
   }
@@ -569,6 +594,80 @@ export class TargetState implements ReferenceLookup, RuleTargets {
 /** Rebuilds the state there would be after the restore from the selection; rules are planned on top of it. */
 export function buildTargetState(ctx: RestoreContext, selection: RestoreSelection): TargetState {
   return new TargetState(ctx, selection);
+}
+
+/** Whether a change can be taken back: it has a state before, or there was nothing before an import. */
+function isTaken(change: HistoryElement): boolean { return change.stateVersion !== null || isCreation(change); }
+
+function plus(value: CounterValue, more: number): CounterValue {
+  return "set" in value ? { set: value.set + more } : { add: value.add + more };
+}
+
+/** A state that was there while planning. */
+export function requireState(ctx: HistoryContext, change: HistoryElement): StateRow {
+  const stored = storedState(ctx, change);
+  if (!stored.ok) throw new Error("restore_state_missing");
+  return stored.row;
+}
+
+// `storedDocument` and `storedMembers` stand here so that what they return holds on to its arguments only, and to no state.
+
+/** The document of a stored alert, without its missing media if `kinds` are given. */
+function storedDocument(ctx: HistoryContext, change: HistoryElement, kinds: ReadonlyMap<number, string | null> | null): () => string {
+  return () => {
+    const doc = String(requireState(ctx, change).doc);
+    return kinds ? JSON.stringify(repairDocument(parseJson(doc), (id) => kinds.get(id) ?? null).doc) : doc;
+  };
+}
+
+function storedMembers(ctx: RestoreContext, key: string, goal: HistoryElement | null, changes: readonly HistoryElement[]): () => MemberChanges {
+  return () => {
+    const { upsert, remove } = memberChanges(ctx, key, goal, changes);
+    return { upsert, remove };
+  };
+}
+
+/**
+ * The members of a list today (`before`) and afterwards: those before `goal`, a change of the whole list, or those of today,
+ * without the `changes` of single members, the oldest first. `userIds` are all people the latter are about.
+ */
+function memberChanges(ctx: RestoreContext, key: string, goal: HistoryElement | null, changes: readonly HistoryElement[]):
+MemberChanges & { before: Map<string, StoredListMember>; members: Map<string, StoredListMember>; userIds: Set<string> } {
+  const byId = (members: unknown): Map<string, StoredListMember> =>
+    new Map((members as StoredListMember[] | undefined ?? []).map((member) => [member[0], member]));
+  const before = byId(readElementState(ctx, "list", key)?.row.members);
+  const members = goal ? byId(requireState(ctx, goal).members) : new Map(before);
+  const userIds = new Set<string>();
+  for (const change of [...changes].reverse()) {
+    // An older state of the whole list already is without this change.
+    if (goal && change.seq >= goal.seq) continue;
+    const row = requireState(ctx, change);
+    const kept = byId(row.members);
+    for (const id of row.user_ids as string[]) {
+      userIds.add(id);
+      const member = kept.get(id);
+      if (member) members.set(id, member); else members.delete(id);
+    }
+  }
+  const upsert = [...members.values()].filter((member) => {
+    const old = before.get(member[0]);
+    return !old || old[1] !== member[1] || old[2] !== member[2];
+  }).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  return { before, members, userIds, upsert, remove: [...before.keys()].filter((id) => !members.has(id)).sort() };
+}
+
+function listStep({ kind, op, key, source, id, name: text, userIds, isKept, members }: PlannedList): RestoreStep {
+  const common = { key, source_seq: source, id, upsert: [], remove: [] };
+  const step: ListStep | ListMembersStep = kind === "list" ? { kind, op: op!, name: text, ...common } : { kind, user_ids: userIds, ...common };
+  setContent(step, "upsert", isKept, () => members().upsert);
+  setContent(step, "remove", isKept, () => members().remove);
+  return step;
+}
+
+function alertStep({ op, key, source, id, name: text, isKept, doc }: PlannedAlert): RestoreStep {
+  const step: AlertStep = { kind: "alert", op: op!, key, source_seq: source, id, name: text, doc: "" };
+  setContent(step, "doc", isKept, doc);
+  return step;
 }
 
 /** Whether taking back this change of a counter adds to its value: a reset, or an import or a restore that names its value. */

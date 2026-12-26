@@ -8,10 +8,10 @@ import { changesSince, isUntouchedSince, lastOtherChange, latestDeletion, printB
 import { validateRuleReferences } from "./lookup";
 import { canonicalJson } from "./print";
 import { chooseVersions, hadAlert, lostVariants, removedAlerts, withLostVariants, type LostVersion } from "./plan-variants";
-import { connectRule, namedChoices, namedRecord, references, rulePrint } from "./repair";
+import { connectRule, namedChoices, namedRecord, references, rulePrint, type RuleTargets } from "./repair";
 import { readElementState } from "./state";
-import type { RestoreStep, RuleColumns, RuleStep } from "./steps";
-import { IdSpace, limit, selected, type RestoreContext, type RestoreSelection, type TargetState } from "./target";
+import { setContent, type RestoreStep, type RuleColumns, type RuleStep } from "./steps";
+import { IdSpace, limit, removedIds, requireState, selected, type RestoreContext, type RestoreSelection, type TargetState } from "./target";
 import type { StateRow } from "./upgrade";
 
 const RULE_LIMIT = 100;
@@ -24,24 +24,37 @@ interface PlannedRule {
   element: RestoreElement;
   op: "insert" | "update";
   id: number;
-  columns: RuleColumns;
+  type: string;
+  isFallback: boolean;
+  isLegacyFallback: boolean;
+  /** `columns` are made of a state that cannot get lost, so they need not be held until they are written. */
+  isKept: boolean;
+  columns: () => RuleColumns;
   needsSlot: boolean;
   source: number;
   position: number;
   deletedAt: number;
 }
 
-export interface PlannedRules { related: RelatedRule[]; steps: RestoreStep[]; needsChoice: boolean; usesChat: boolean }
+export interface PlannedRules {
+  related: RelatedRule[];
+  steps: RestoreStep[];
+  needsChoice: boolean;
+  usesChat: boolean;
+  /** The event types that get a rule „Sonst“ back. */
+  fallbacks: ReadonlySet<string>;
+}
 
 type Decision = NonNullable<RestoreRequest["rules"]>[number];
 
 /**
  * Plans the selected rules, those that lost variants with one of the returning alerts, and the order of the rules. It
- * asks `target` for everything a rule needs, so call it before the settings and before `finish`.
+ * asks `target` for everything a rule needs, so call it before the settings and before `finish`. `gone` are missing rules
+ * that no returning alert may bring back.
  */
 export function planRules(ctx: RestoreContext, target: TargetState, selection: RestoreSelection,
-  decisions: readonly Decision[], chat: ChatSlotState): PlannedRules {
-  const result: PlannedRules = { related: [], steps: [], needsChoice: false, usesChat: false };
+  gone: ReadonlyMap<string, unknown>, decisions: readonly Decision[], chat: ChatSlotState): PlannedRules {
+  const result: PlannedRules = { related: [], steps: [], needsChoice: false, usesChat: false, fallbacks: new Set() };
   const planned: PlannedRule[] = [];
   const returning = target.returningAlerts();
   const chosen = new Map(decisions.map((decision) => [decision.record_id, decision]));
@@ -49,7 +62,7 @@ export function planRules(ctx: RestoreContext, target: TargetState, selection: R
   const losses = groupBy(rules.size + returning.size > 0 ? ruleLosses(ctx) : [], (change) => change.key);
   if (returning.size > 0) {
     const concerned = [...losses].filter(([key, changes]) => !rules.has(key) && !target.isExcluded("rule", key) &&
-      changes.some((change) => hadAlert(change, returning)));
+      !selection.removed.has(`rule:${key}`) && !gone.has(`rule:${key}`) && changes.some((change) => hadAlert(change, returning)));
     for (const [key] of concerned.sort(([, a], [, b]) => b.at(-1)!.id - a.at(-1)!.id)) rules.set(key, []);
   }
   for (const [key, changes] of rules) {
@@ -57,18 +70,31 @@ export function planRules(ctx: RestoreContext, target: TargetState, selection: R
     if (rule) planned.push(rule);
   }
 
-  const present = ctx.sql.exec<{ event_type: string; count: number }>(
-    "SELECT event_type, COUNT(*) AS count FROM rule GROUP BY event_type").toArray();
-  for (const [type, all] of groupBy(planned, (rule) => rule.columns.event_type)) {
-    refuseSecondFallback(ctx, type, all);
-    limit(all.filter(isPossible), RULE_LIMIT - (present.find((row) => row.event_type === type)?.count ?? 0));
+  const present = groupBy(ctx.sql.exec<PresentRule>(
+    `SELECT record_id, event_type, CASE WHEN is_fallback = 1 THEN 2 WHEN is_legacy_fallback = 1 THEN 1 ELSE 0 END AS rank
+     FROM rule ORDER BY position, id`).toArray(), (rule) => rule.event_type);
+  const stays = (rule: PresentRule): boolean => !selection.removed.has(`rule:${rule.record_id}`);
+  const staying = new Map([...present].map(([type, all]) => [type, all.filter(stays)]));
+  for (const [type, all] of groupBy(planned, (rule) => rule.type)) {
+    refuseSecondFallback(staying.get(type)?.find((rule) => rule.rank === 2)?.record_id ?? null, all);
+    limit(all.filter(isPossible), RULE_LIMIT - (staying.get(type)?.length ?? 0));
   }
   const written = planned.filter(isPossible);
-  new IdSpace(ctx, "rule").assign(written.filter((rule) => rule.op === "insert"));
-  result.steps.push(...written.map((rule): RuleStep => ({ kind: "rule", op: rule.op, key: rule.key, id: rule.id,
-    source_seq: rule.source, columns: rule.columns, needs_chat_slot: rule.needsSlot })));
-  result.steps.push(...planOrders(ctx, target, selection, written.filter((rule) => rule.op === "insert")));
+  new IdSpace(ctx, "rule", removedIds(selection, "rule")).assign(written.filter((rule) => rule.op === "insert"));
+  result.fallbacks = new Set(written.filter((rule) => rule.isFallback).map((rule) => rule.type));
+  result.steps.push(...written.map(ruleStep));
+  const shrunk = [...present].filter(([, all]) => !all.every(stays)).map(([type]) => type);
+  result.steps.push(...planOrders(ctx, target, selection, written.filter((rule) => rule.op === "insert"), staying, shrunk));
   return result;
+}
+
+/** A rule of today; `rank` is higher for those at the end. */
+interface PresentRule extends Record<string, SqlStorageValue> { record_id: string; event_type: string; rank: number }
+
+function ruleStep({ op, key, id, source, needsSlot, isKept, columns }: PlannedRule): RuleStep {
+  const step = { kind: "rule", op, key, id, source_seq: source, needs_chat_slot: needsSlot } as RuleStep;
+  setContent(step, "columns", isKept, columns);
+  return step;
 }
 
 function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
@@ -107,7 +133,7 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
 
   const stored = current ? { ok: true as const, row: current.row } : storedState(ctx, deletion!);
   if (!stored.ok) return changes.length > 0 ? target.refuse(changes, stored.issue) : null;
-  const base: RuleBase = { row: stored.row, refs: current ? current.refs : deletion!.refs, seq: deletion?.seq ?? null };
+  const base: RuleBase = { row: stored.row, refs: current ? current.refs : deletion!.refs, change: deletion };
   const basePrint = current ? current.print : printBefore(ctx, deletion!);
   const isSelected = stateful.length > 0;
   const isGone = !current && !isSelected;
@@ -192,7 +218,7 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
     goal = old.base;
   }
   const { row, refs } = goal;
-  const source = goal.seq ?? sources[0]!.seq;
+  const source = goal.change?.seq ?? sources[0]!.seq;
   const next = mode === "insert" ? inserted!.map((choice) => ({ weight_pct: choice.weight_pct, actions: [...choice.actions] }))
     : namedChoices(row, refs);
   const name = String(row.name);
@@ -201,7 +227,8 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
     return null;
   }
 
-  const connected = target.askFor(`rule:${key}`, () => connectRule(row, refs, next, target, (recordId) => target.alertName(recordId)));
+  const { targets, answers } = recordAnswers(target);
+  const connected = target.askFor(`rule:${key}`, () => connectRule(row, refs, next, targets, (recordId) => target.alertName(recordId)));
   const { issues } = connected;
   const columns = ruleColumns(connected.row);
   let needsSlot = false;
@@ -222,18 +249,50 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
     return null;
   }
   if (related) related.choices = compareChoices(columns.choices, current ? String(current.row.choices) : null);
+  // Inserted variants come from several entries, and a rule of today is no stored state at all.
+  const change = mode !== "insert" && goal.change?.guarded ? goal.change : null;
   return {
-    key, op: current ? "update" : "insert", id: Number(current ? current.row.id : base.row.id), columns, needsSlot, source,
+    key, op: current ? "update" : "insert", id: Number(current ? current.row.id : base.row.id), needsSlot, source,
+    type: columns.event_type, isFallback: columns.is_fallback === 1, isLegacyFallback: columns.is_legacy_fallback === 1,
+    isKept: change !== null, columns: change ? storedColumns(ctx, change, answers, columns.enabled) : heldColumns(columns),
     element: target.report(sources, issues, { name }), position: Number(base.row.position), deletedAt: deletion?.seq ?? 0
   };
 }
 
-/** A state of a rule, and the entry it is from; null for the one of today. */
-interface RuleBase { row: StateRow; refs: unknown; seq: number | null }
+/** A state of a rule, and the change it is from; null for the one of today. */
+interface RuleBase { row: StateRow; refs: unknown; change: HistoryElement | null }
+
+/** `targets` pass on everything a rule asks for, and `answers` say the same again later. */
+function recordAnswers(target: RuleTargets): { targets: RuleTargets; answers: RuleTargets } {
+  const known = new Map<string, unknown>();
+  const record = <T>(name: string, ask: (key: string) => T) => (key: string): T => {
+    const answer = ask(key);
+    known.set(`${name}:${key}`, answer);
+    return answer;
+  };
+  const again = <T>(name: string) => (key: string): T => known.get(`${name}:${key}`) as T;
+  return {
+    targets: { alertId: record("alert", (key) => target.alertId(key)), listId: record("list", (key) => target.listId(key)),
+      provideCounter: record("counter", (key) => target.provideCounter(key)),
+      webhookExists: record("webhook", (key) => target.webhookExists(key)), counterName: (key) => target.counterName(key) },
+    answers: { alertId: again("alert"), listId: again("list"), provideCounter: again("counter"), webhookExists: again("webhook"),
+      counterName: () => undefined }
+  };
+}
+
+function heldColumns(columns: RuleColumns): () => RuleColumns { return () => columns; }
+
+/** The columns of a stored rule, connected by the `answers` of the plan. What it returns holds on to no state. */
+function storedColumns(ctx: RestoreContext, change: HistoryElement, answers: RuleTargets, enabled: number): () => RuleColumns {
+  return () => {
+    const row = requireState(ctx, change);
+    return { ...ruleColumns(connectRule(row, change.refs, namedChoices(row, change.refs), answers, () => undefined).row), enabled };
+  };
+}
 
 function stateBefore(ctx: RestoreContext, change: HistoryElement): { ok: true; base: RuleBase } | { ok: false; issue: RestoreIssueCode } {
   const stored = storedState(ctx, change);
-  return stored.ok ? { ok: true, base: { row: stored.row, refs: change.refs, seq: change.seq } } : stored;
+  return stored.ok ? { ok: true, base: { row: stored.row, refs: change.refs, change } } : stored;
 }
 
 /** Alerts whose own deletion is in one of these entries. */
@@ -305,11 +364,10 @@ function compareChoices(after: string, today: string | null): RelatedRule["choic
 }
 
 /** An event type has only one rule „Sonst“. Two exist only after an import. */
-function refuseSecondFallback(ctx: RestoreContext, type: string, rules: readonly PlannedRule[]): void {
-  let holder = ctx.sql.exec<{ record_id: string }>("SELECT record_id FROM rule WHERE event_type = ? AND is_fallback = 1", type)
-    .toArray()[0]?.record_id ?? null;
+function refuseSecondFallback(today: string | null, rules: readonly PlannedRule[]): void {
+  let holder = today;
   for (const rule of rules) {
-    if (rule.columns.is_fallback !== 1 || rule.key === holder) continue;
+    if (!rule.isFallback || rule.key === holder) continue;
     if (holder === null) {
       holder = rule.key;
       continue;
@@ -322,20 +380,20 @@ function refuseSecondFallback(ctx: RestoreContext, type: string, rules: readonly
 /**
  * The order of every event type that gets rules back or whose old order is selected. A rule goes back to its old place,
  * those deleted last first, because a place belongs to the state right before the deletion. „Sonst“ stays at the end,
- * behind the migrated rule for resubs.
+ * behind the migrated rule for resubs. `staying` are the rules of today that are not removed. In the `shrunk` types some are,
+ * so the others always move together.
  */
-function planOrders(ctx: RestoreContext, target: TargetState, selection: RestoreSelection, inserted: readonly PlannedRule[]): RestoreStep[] {
-  const byType = groupBy(inserted, (rule) => rule.columns.event_type);
+function planOrders(ctx: RestoreContext, target: TargetState, selection: RestoreSelection, inserted: readonly PlannedRule[],
+  staying: ReadonlyMap<string, readonly PresentRule[]>, shrunk: readonly string[]): RestoreStep[] {
+  const byType = groupBy(inserted, (rule) => rule.type);
   const orders = new Map(selected(selection, "rule_order"));
-  return [...new Set([...byType.keys(), ...orders.keys()])].flatMap((type): RestoreStep[] => {
-    const today = ctx.sql.exec<{ record_id: string; rank: number }>(
-      `SELECT record_id, CASE WHEN is_fallback = 1 THEN 2 WHEN is_legacy_fallback = 1 THEN 1 ELSE 0 END AS rank
-       FROM rule WHERE event_type = ? ORDER BY position, id`, type).toArray();
+  return [...new Set([...byType.keys(), ...orders.keys(), ...shrunk])].flatMap((type): RestoreStep[] => {
+    const today = staying.get(type) ?? [];
     target.prints[`rule_order:${type}`] = readElementState(ctx, "rule_order", type)?.print ?? null;
     let rules = today.map(({ record_id, rank }) => ({ key: record_id, rank }));
     const back = [...byType.get(type) ?? []].sort((a, b) => b.deletedAt - a.deletedAt || a.position - b.position);
     for (const rule of back) {
-      const rank = rule.columns.is_fallback === 1 ? 2 : rule.columns.is_legacy_fallback === 1 ? 1 : 0;
+      const rank = rule.isFallback ? 2 : rule.isLegacyFallback ? 1 : 0;
       const end = rules.findIndex((other) => other.rank > rank);
       const last = end < 0 ? rules.length : end;
       rules.splice(rank === 0 ? Math.min(rule.position, last) : last, 0, { key: rule.key, rank });
@@ -356,7 +414,7 @@ function planOrders(ctx: RestoreContext, target: TargetState, selection: Restore
         target.report(changes, [], { overwrites: other && { actor: other.actor, at: other.at } });
       } else target.refuse(changes, stored.issue);
     }
-    const isSame = rules.length === today.length && rules.every((rule, index) => rule.key === today[index]!.record_id);
+    const isSame = !shrunk.includes(type) && rules.length === today.length && rules.every((rule, index) => rule.key === today[index]!.record_id);
     return isSame ? [] : [{ kind: "rule_order", key: type, source_seq: source, record_ids: rules.map((rule) => rule.key) }];
   });
 }

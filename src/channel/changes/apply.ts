@@ -1,4 +1,4 @@
-import type { ChangeActor, ChatSlotState, RestoreChatRule, RestorePlan, RestorePlanChanged,
+import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElement, RestoreInUse, RestorePlanChanged,
   RestoreResponse } from "../../shared/changes";
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { eventSubTypesChanged, isRecord, parseJson } from "../helpers";
@@ -10,14 +10,17 @@ import { elementChange, membersChange } from "./element";
 import { planRestore, type PlannedRestore, type RestoreContext } from "./plan";
 import { canonicalJson } from "./print";
 import { ChangeLogError, changeErrorStatus, recordChange, recording, type ElementChange } from "./record";
-import { nextRestoredRevision } from "./revision";
+import { reserveCounterNames } from "./removal";
+import { nextRestoredRevision, raiseRevisionHighWater } from "./revision";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from "./settings";
-import { readElementState, readMembersState, type ElementState } from "./state";
-import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, RestoreStep, RuleOrderStep, RuleStep,
-  SettingsStep } from "./steps";
+import { readElementState, readMembersState, statePrint, type ElementState } from "./state";
+import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
+  RuleOrderStep, RuleStep, SettingsStep } from "./steps";
 import { restoreMedia } from "./trash";
+import { eventsUsingAlerts, eventsUsingCounters } from "./usage";
 
-type Planned = Pick<Extract<PlannedRestore, { ok: true }>, "plan" | "steps">;
+type Planned = Pick<Extract<PlannedRestore, { ok: true }>, "elements" | "steps" | "reserved">;
+type WrittenStep = Exclude<RestoreStep, RemoveStep>;
 
 /** What writing a plan needs of a channel. */
 export interface ApplyContext extends ChangeContext {
@@ -38,6 +41,7 @@ export interface RestoreEntryContext extends ApplyContext, Omit<RestoreContext, 
   bumpChatRuleRevision(): void;
   notifyTopfiOverlay(): void;
   broadcastCounter(name: string): void;
+  broadcastCounterRemoved(name: string): void;
 }
 
 export interface ApplyRestoreInput {
@@ -54,7 +58,7 @@ export interface ApplyRestoreInput {
 
 type RestoreAnswer =
   | { status: 200; body: RestoreResponse }
-  | { status: 409; body: RestorePlanChanged }
+  | { status: 409; body: RestorePlanChanged | RestoreInUse }
   | { status: number; body: { error: string } };
 
 /**
@@ -88,6 +92,8 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
       }
       if (planned.plan.plan_id !== input.planId) return { status: 409, body: { error: "plan_changed", plan: planned.plan } };
       if (!planned.plan.applicable) return fail("restore_not_applicable", 409);
+      const usedBy = eventsUsing(ctx, planned.steps);
+      if (usedBy.length > 0) return { status: 409, body: { error: "in_use", used_by: usedBy } };
       applyPlan(ctx, planned, actor, now, input.operationId);
       applied = planned;
       return { status: 200, body: readRestoreResponse(ctx, input.operationId)! };
@@ -100,6 +106,17 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
   return answer;
 }
 
+/** Events that wait or play with something that would be removed, as for a single deletion. */
+function eventsUsing(ctx: ChangeContext, steps: readonly RestoreStep[]): EventUse[] {
+  const keys = (kind: RemoveStep["element_kind"]): string[] =>
+    steps.flatMap((step) => step.kind === "remove" && step.element_kind === kind ? [step.key] : []);
+  const [alerts, counters] = [keys("alert"), new Set(keys("counter"))];
+  const ids = new Set(alerts.length === 0 ? [] : ctx.sql.exec<{ id: number }>(
+    "SELECT id FROM alert WHERE record_id IN (SELECT value FROM json_each(?))", JSON.stringify(alerts)).toArray().map((row) => row.id));
+  const found = [...ids.size > 0 ? eventsUsingAlerts(ctx, ids) : [], ...counters.size > 0 ? eventsUsingCounters(ctx, counters) : []];
+  return [...new Map(found.map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id);
+}
+
 /** What follows from any saved change, once for the whole restore and only after its transaction. */
 function followUp(ctx: RestoreEntryContext, { steps }: Planned, typesBefore: readonly string[], overlayVersion: string | null): void {
   forgetMediaDue(ctx);
@@ -108,7 +125,10 @@ function followUp(ctx: RestoreEntryContext, { steps }: Planned, typesBefore: rea
   if (eventSubTypesChanged(typesBefore, types)) ctx.reconcileEventSub();
   if (typesBefore.includes("channel.chat.message") !== types.includes("channel.chat.message")) ctx.bumpChatRuleRevision();
   if (ctx.readKv("topfi_overlay_config_version") !== overlayVersion) ctx.notifyTopfiOverlay();
-  for (const step of steps) if (step.kind === "counter") ctx.broadcastCounter(step.key);
+  for (const step of steps) {
+    if (step.kind === "counter") ctx.broadcastCounter(step.key);
+    if (step.kind === "remove" && step.element_kind === "counter") ctx.broadcastCounterRemoved(step.key);
+  }
 }
 
 /** The answer to a restore that has its entry already; null if there is none. */
@@ -135,21 +155,42 @@ export function applyPlan(ctx: ApplyContext, planned: Planned, actor: ChangeActo
     ...(operationId === undefined ? {} : { operationId }), elements: restoredElements(ctx, planned, now) });
 }
 
-function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: number): Generator<ElementChange, void, undefined> {
-  // All before the first write, because the references of a rule name its alerts as they are now.
-  const states = new Map(steps.map((step) => [step, step.kind === "media" ? null : recording(() => readState(ctx, step))]));
-  freeNames(ctx, steps, states);
+/** Never holds more than one large state: `readBefore` reads each one right before it is overwritten. */
+function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Planned, now: number): Generator<ElementChange, void, undefined> {
+  const planned = new Map<string, RestoreElement[]>();
+  for (const element of elements) {
+    const id = `${element.kind}:${element.key}`;
+    planned.set(id, [...planned.get(id) ?? [], element]);
+  }
+  const all = steps.filter((step) => step.kind !== "remove");
+  const early = readEarly(ctx, all);
+  for (const step of steps) if (step.kind === "remove") yield removeImported(ctx, step);
+  if (reserved.length > 0) reserveCounterNames(ctx, reserved);
+  const names = freeNames(ctx, all);
   const revised = new Set<string>();
   let isConfigChanged = false;
   let isOverlayChanged = false;
-  for (const step of steps) {
-    let before = states.get(step) ?? null;
-    const sources = sourcesOf(step, plan);
+  for (const step of all) {
+    let before = step.kind === "media" ? null : recording(() => readBefore(ctx, step, early, names));
+    const sources = sourcesOf(step, planned);
     let details: Record<string, unknown> = sources.length > 1 ? { source_seqs: sources } : {};
+    let isGuarded = false;
     switch (step.kind) {
       case "media": before = writeMedia(ctx, step, now); break;
-      case "list": writeList(ctx, step); break;
-      case "list_members": writeMembers(ctx, step); reviseList(ctx, step.id); break;
+      case "list": {
+        // Read before the list changes, because they are the difference to it.
+        const { upsert, remove } = step;
+        writeList(ctx, step, { upsert, remove });
+        // Whoever is taken off a list is as protected as with any other removal.
+        isGuarded = remove.length > 0;
+        break;
+      }
+      case "list_members": {
+        const { upsert, remove } = step;
+        writeMembers(ctx, step.id, { upsert, remove });
+        reviseList(ctx, step.id);
+        break;
+      }
       case "counter":
         writeCounter(ctx, step, now);
         // Nobody could tell otherwise that a reset was taken back already.
@@ -158,8 +199,9 @@ function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: num
         break;
       case "alert": writeAlert(ctx, step, now); break;
       case "rule": {
-        const activation = activationOf(step, plan);
-        writeRule(ctx, step, activation?.state === "off" ? 0 : step.columns.enabled, now);
+        const { columns } = step;
+        const activation = activationOf(step, columns, planned);
+        writeRule(ctx, step, { ...columns, enabled: activation?.state === "off" ? 0 : columns.enabled }, now);
         revised.add(step.key);
         if (activation) details = { ...details, chat_rule: activation };
         break;
@@ -172,50 +214,100 @@ function* restoredElements(ctx: ApplyContext, { plan, steps }: Planned, now: num
     }
     if (step.source_seq === null && step.kind === "rule_order") continue; // Only follows from the new rules.
     const element = recording(() => changeOf(step, before, readState(ctx, step)));
-    yield { ...element, summary: { ...element.summary, ...details }, ...(step.source_seq === null ? {} : { sourceSeq: step.source_seq }) };
+    yield { ...element, guarded: element.guarded || isGuarded, summary: { ...element.summary, ...details }, ...(step.source_seq === null ? {} : { sourceSeq: step.source_seq }) };
   }
   if (isConfigChanged) ctx.writeKv("settings_revision", String(Number(ctx.readKv("settings_revision") ?? 1) + 1));
   if (isOverlayChanged) ctx.bumpTopfiOverlayVersion();
 }
 
-/** All entries this step takes something back from. A whole list and changes of its members are one step. */
-function sourcesOf(step: RestoreStep, plan: RestorePlan): number[] {
-  if (step.kind === "counter") return step.source_seqs;
-  const kinds: readonly string[] = step.kind === "list" ? ["list", "list_members"] : [step.kind];
-  return [...new Set(plan.elements.filter((element) => element.key === step.key && kinds.includes(element.kind) &&
-    element.status !== "impossible").flatMap((element) => element.source_seqs))].sort((a, b) => a - b);
+const TABLES = { rule: "rule", alert: "alert", list: "user_list" } as const;
+
+/** Deletes something an import created, as its own route would do it. */
+function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep): ElementChange {
+  const before = recording(() => readElementState(ctx, kind, key));
+  if (!before) throw new Error("imported_element_missing");
+  if (kind === "counter") ctx.sql.exec("DELETE FROM counter WHERE name = ?", key);
+  else {
+    raiseRevisionHighWater(ctx, Number(before.row.revision));
+    ctx.sql.exec(`DELETE FROM ${TABLES[kind]} WHERE record_id = ?`, key);
+  }
+  const element = recording(() => elementChange(kind, key, before, null));
+  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}) } };
 }
 
-function readState(ctx: ChangeContext, step: RestoreStep): ElementState | null {
+/** The elements of a plan by `kind:key`. */
+type PlannedElements = ReadonlyMap<string, readonly RestoreElement[]>;
+
+/** All entries this step takes something back from. A whole list and changes of its members are one step. */
+function sourcesOf(step: WrittenStep, planned: PlannedElements): number[] {
+  if (step.kind === "counter") return step.source_seqs;
+  const kinds: readonly string[] = step.kind === "list" ? ["list", "list_members"] : [step.kind];
+  return [...new Set(kinds.flatMap((kind) => planned.get(`${kind}:${step.key}`) ?? []).filter((element) => element.status !== "impossible")
+    .flatMap((element) => element.source_seqs))].sort((a, b) => a - b);
+}
+
+function readState(ctx: ChangeContext, step: WrittenStep): ElementState | null {
   return step.kind === "list_members" ? readMembersState(ctx, step.key, step.user_ids) : readElementState(ctx, step.kind, step.key);
 }
 
-function changeOf(step: RestoreStep, before: ElementState | null, after: ElementState | null): ElementChange {
-  if (step.kind === "list_members") return membersChange(step.key, before, after);
-  // Whoever is taken off a list is as protected as with any other removal.
-  return { ...elementChange(step.kind, step.key, before, after), guarded: step.kind === "list" && step.remove.length > 0 };
+/**
+ * What a later write of the same restore would falsify, read before the first one: the references of a rule name its alerts
+ * as they are now, and an order has the rules of now. Both are small.
+ */
+interface EarlyStates { refs: Map<RestoreStep, ElementState["refs"]>; orders: Map<RestoreStep, ElementState | null> }
+
+function readEarly(ctx: ChangeContext, steps: readonly WrittenStep[]): EarlyStates {
+  const early: EarlyStates = { refs: new Map(), orders: new Map() };
+  recording(() => {
+    for (const step of steps) {
+      if (step.kind === "rule") early.refs.set(step, readState(ctx, step)?.refs ?? null);
+      if (step.kind === "rule_order") early.orders.set(step, readState(ctx, step));
+    }
+  });
+  return early;
+}
+
+/** The state right before a step is written, as it was before the whole restore. */
+function readBefore(ctx: ChangeContext, step: WrittenStep, early: EarlyStates, names: ReadonlyMap<RestoreStep, string>): ElementState | null {
+  if (step.kind === "rule_order") return early.orders.get(step) ?? null;
+  const state = readState(ctx, step);
+  if (!state) return null;
+  if (step.kind === "rule") return { ...state, refs: early.refs.get(step) ?? null };
+  const name = names.get(step);
+  if (name === undefined || (step.kind !== "alert" && step.kind !== "list")) return state;
+  const row = { ...state.row, name };
+  return { ...state, name, row, print: statePrint(step.kind, row) };
+}
+
+function changeOf(step: WrittenStep, before: ElementState | null, after: ElementState | null): ElementChange {
+  return step.kind === "list_members" ? membersChange(step.key, before, after) : elementChange(step.kind, step.key, before, after);
 }
 
 /**
  * Whether a rule for chat is on afterwards; null for any other rule. Without a confirmed slot it stays off. A later
  * version that reserves one marks the rule here as `pending` for its operation instead.
  */
-function activationOf(step: RuleStep, plan: RestorePlan): Pick<RestoreChatRule, "state" | "reason"> | null {
-  if (step.columns.event_type !== "channel.chat.message") return null;
+function activationOf(step: RuleStep, columns: RuleColumns, planned: PlannedElements): Pick<RestoreChatRule, "state" | "reason"> | null {
+  if (columns.event_type !== "channel.chat.message") return null;
   if (step.needs_chat_slot) return { state: "off", reason: "chat_slot_missing" };
-  if (step.columns.enabled === 1) return { state: "active" };
-  const issues = plan.elements.find((element) => element.kind === "rule" && element.key === step.key)?.issues ?? [];
+  if (columns.enabled === 1) return { state: "active" };
+  const issues = planned.get(`rule:${step.key}`)?.[0]?.issues ?? [];
   const reason = (["chat_slot_full", "list_missing"] as const).find((code) => issues.some((issue) => issue.code === code));
   return { state: "off", ...(reason ? { reason } : {}) };
 }
 
-/** Names are unique. Records that get another one give theirs up first, so that two of them can swap. */
-function freeNames(ctx: ChangeContext, steps: readonly RestoreStep[], states: ReadonlyMap<RestoreStep, ElementState | null>): void {
+/** Names are unique. Records that get another one give theirs up first, so that two of them can swap. Returns those names. */
+function freeNames(ctx: ChangeContext, steps: readonly RestoreStep[]): Map<RestoreStep, string> {
+  const names = new Map<RestoreStep, string>();
   for (const step of steps) {
-    if ((step.kind !== "alert" && step.kind !== "list") || step.op !== "update" || states.get(step)?.name === step.name) continue;
+    if ((step.kind !== "alert" && step.kind !== "list") || step.op !== "update") continue;
+    const { name } = ctx.sql.exec<{ name: string }>(`SELECT name FROM ${TABLES[step.kind]} WHERE id = ?`, step.id).one();
+    if (name === step.name) continue;
+    names.set(step, name);
     // No name can contain this character.
-    ctx.sql.exec(`UPDATE ${step.kind === "alert" ? "alert" : "user_list"} SET name = ? WHERE id = ?`, `\u0001${step.key}`, step.id);
+    ctx.sql.exec(`UPDATE ${TABLES[step.kind]} SET name = ? WHERE id = ?`, `\u0001${step.key}`, step.id);
   }
+  return names;
 }
 
 /** Returns the state that was overwritten; null if the medium only came out of the trash. */
@@ -228,14 +320,14 @@ function writeMedia(ctx: ChangeContext, step: MediaStep, now: number): ElementSt
   return before;
 }
 
-function writeList(ctx: ChangeContext, step: ListStep): void {
+function writeList(ctx: ChangeContext, step: ListStep, members: MemberChanges): void {
   if (step.op === "insert") ctx.sql.exec("INSERT INTO user_list (id, name, system, record_id, revision) VALUES (?, ?, 0, ?, ?)",
     step.id, step.name, step.key, nextRestoredRevision(ctx));
   else {
     ctx.sql.exec("UPDATE user_list SET name = ? WHERE id = ?", step.name, step.id);
     reviseList(ctx, step.id);
   }
-  writeMembers(ctx, step);
+  writeMembers(ctx, step.id, members);
 }
 
 function reviseList(ctx: ChangeContext, id: number): void {
@@ -243,15 +335,15 @@ function reviseList(ctx: ChangeContext, id: number): void {
 }
 
 /** One parameter for all members: a query takes at most 100. */
-function writeMembers(ctx: ChangeContext, step: ListStep | ListMembersStep): void {
-  if (step.remove.length > 0) ctx.sql.exec(
-    "DELETE FROM list_member WHERE list_id = ? AND user_id IN (SELECT value FROM json_each(?))", step.id, JSON.stringify(step.remove));
-  if (step.upsert.length > 0) ctx.sql.exec(
+function writeMembers(ctx: ChangeContext, listId: ListMembersStep["id"], { upsert, remove }: MemberChanges): void {
+  if (remove.length > 0) ctx.sql.exec(
+    "DELETE FROM list_member WHERE list_id = ? AND user_id IN (SELECT value FROM json_each(?))", listId, JSON.stringify(remove));
+  if (upsert.length > 0) ctx.sql.exec(
     `INSERT INTO list_member (user_id, list_id, login, display_name, added_at)
      SELECT json_extract(value, '$[0]'), ?, json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]')
      FROM json_each(?) WHERE true
      ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
-       added_at = excluded.added_at`, step.id, JSON.stringify(step.upsert));
+       added_at = excluded.added_at`, listId, JSON.stringify(upsert));
 }
 
 function writeCounter(ctx: ChangeContext, step: CounterStep, now: number): void {
@@ -282,8 +374,8 @@ function writeAlert(ctx: ChangeContext, step: AlertStep, now: number): void {
 }
 
 /** A new rule gets its place from the order of its event type, which follows. */
-function writeRule(ctx: ChangeContext, step: RuleStep, enabled: number, now: number): void {
-  const columns = { ...step.columns, enabled, updated_at: now };
+function writeRule(ctx: ChangeContext, step: RuleStep, content: RuleColumns, now: number): void {
+  const columns = { ...content, updated_at: now };
   const names = Object.keys(columns);
   if (step.op === "update") {
     ctx.sql.exec(`UPDATE rule SET ${names.map((name) => `${name} = ?`).join(", ")}, revision = revision + 1 WHERE id = ?`,

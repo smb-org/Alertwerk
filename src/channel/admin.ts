@@ -54,7 +54,9 @@ import {
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
+import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
+import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
@@ -932,16 +934,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         usedBy.push({ kind: "rule", id: rule.id, name: rule.name });
       }
     }
-    for (const event of this.ctx.storage.sql.exec<{ seq: number; plan: string | null; status: string }>(
-      `SELECT seq, plan, status FROM event
-       WHERE status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL`
-    ).toArray()) {
-      const plan = parseJson(event.plan);
-      if (isRecord(plan) && Array.isArray(plan.actions) && plan.actions.some((action) => isRecord(action) &&
-          (action.type === "alert" && action.alert_id === id || action.type === "topfi" && action.fallback_alert_id === id))) {
-        usedBy.push({ kind: "event", id: event.seq, name: event.status });
-      }
-    }
+    usedBy.push(...eventsUsingAlerts(this.ctx.storage, new Set([id])).map((event) => ({ ...event })));
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
     const changes = this.changeContext();
     const change = { kind: "alert", key: row.record_id, actor, now: Date.now() } as const;
@@ -1601,16 +1594,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private pendingEventReferencesCounter(name: string): boolean {
-    const mentions = (value: unknown): boolean => Array.isArray(value) && value.some((action) =>
-      isRecord(action) && (action.type === "counter" && action.counter === name ||
-        action.type === "ignore" && action.count_as === name));
-    const events = this.ctx.storage.sql.exec<{ plan: string | null }>(
-      "SELECT plan FROM event WHERE (fx_pending = 1 OR status = 'pending_eval') AND plan IS NOT NULL"
-    ).toArray();
-    return events.some((event) => {
-      const plan = parseJson(event.plan);
-      return isRecord(plan) && mentions(plan.actions);
-    });
+    return eventsUsingCounters(this.ctx.storage, new Set([name])).length > 0;
   }
 
   protected counterReferencesFromRules(rules: Rule[], forceRuleId?: number): string[] {
@@ -1633,10 +1617,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   protected reserveCounterName(name: string): void {
-    const stored = parseJson(this.readKv("counter_name_tombstones"));
-    const names = new Set(Array.isArray(stored) ? stored.filter(isCounterName) : []);
-    names.add(name);
-    this.writeKv("counter_name_tombstones", JSON.stringify([...names].sort()));
+    reserveCounterNames(this.changeContext(), [name]);
   }
 
   protected automaticCounterLabel(name: string): string {
@@ -1691,7 +1672,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       broadcastCounter: (name) => {
         const counter = this.readCounter(name);
         if (counter) this.broadcastCounter(counter);
-      }
+      },
+      broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name)
     }, input);
     if (answer.status === 200) await this.nextWake();
     return { status: answer.status, json: JSON.stringify(answer.body) };

@@ -98,7 +98,7 @@ export const codes = (item: Json): string[] => (item.issues as Json[]).map((issu
 
 /** The same plan with its internal steps, straight from the function. Counts what it writes. */
 export async function planned(channel: Channel, request: unknown, chat: ChatSlotState = "available", now = Date.now()):
-Promise<Extract<PlannedRestore, { ok: true }> & { written: number }> {
+Promise<Extract<PlannedRestore, { ok: true }> & { written: number; lazy: string[] }> {
   return runInDurableObject(env.CHANNEL.getByName(channel.id), (_instance: unknown, state: DurableObjectState) => {
     const cursors: Array<{ rowsWritten: number }> = [];
     const counted = { exec: (query: string, ...bindings: SqlStorageValue[]) => {
@@ -111,7 +111,11 @@ Promise<Extract<PlannedRestore, { ok: true }> & { written: number }> {
     const result = planRestore({ sql: counted, readKv, validateSettings: () => true,
       webhookTargets: () => JSON.parse(readKv("webhook_targets") ?? "[]") as Array<{ id: string; name: string }> }, request, chat, now);
     if (!result.ok) throw new Error(result.error);
-    return { ...result, written: cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0) };
+    // Contents that are read on demand can only be read in here. `lazy` names them as `key:property`.
+    const lazy = result.steps.flatMap((item) => Object.entries(Object.getOwnPropertyDescriptors(item))
+      .filter(([, property]) => property.get).map(([name]) => `${item.key}:${name}`));
+    return { ...result, steps: result.steps.map((item) => ({ ...item })), lazy,
+      written: cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0) };
   });
 }
 

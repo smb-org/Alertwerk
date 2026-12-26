@@ -131,6 +131,11 @@ export interface ChangeDetailResponse extends Omit<ChangeListEntry, "elements"> 
 
 /** Upper limit for the body of a restore, with thousands of excluded elements of an import. */
 export const RESTORE_REQUEST_BYTES = 512 * 1024;
+/** How many elements the plan of a restore names, and how many kept ones of each import. */
+export const RESTORE_PLAN_ELEMENTS = 500;
+export const RESTORE_PLAN_KEPT = 100;
+/** The list of related rules ends with the one that takes it over this size. */
+export const RESTORE_PLAN_RELATED_BYTES = 2 * 1024 * 1024;
 
 /**
  * What to do with a rule that is connected to the selection. `insert` puts removed variants back and keeps all other work,
@@ -149,6 +154,30 @@ export interface RestoreRequest {
   exclude?: Array<{ seq: number; kind: string; key: string }>;
   /** Decisions about the rules in `related`. Without one the preselection counts. */
   rules?: Array<{ record_id: string; mode: RestoreRuleMode; versions?: RestoreVersionKey[] }>;
+  /**
+   * Imports among `seqs` of which everything goes that they created, as long as nobody changed it since and nothing that
+   * stays needs it. Selected later changes of it are taken back with it. What is in `exclude` stays.
+   */
+  remove_imported?: Array<{ seq: number }>;
+}
+
+/** Something an import created that stays although the import is taken back. */
+export interface KeptImport {
+  kind: ChangeElementKind;
+  name: string;
+  /** `in_use`: a rule that stays or comes back needs it, or it is „Sonst“ and the old one does not come back. */
+  reason: "changed" | "in_use";
+}
+
+/** What `remove_imported` does with one import. */
+export interface ImportRemoval {
+  seq: number;
+  /** How many elements go. */
+  removable: number;
+  /** At most `RESTORE_PLAN_KEPT`. */
+  kept: KeptImport[];
+  /** Only if `kept` was cut: how many more there are. */
+  kept_omitted?: number;
 }
 
 export type RestoreStatus = "full" | "limited" | "impossible";
@@ -234,8 +263,17 @@ export interface RelatedRule {
 export interface RestorePlan {
   /** Changes with the selection, the result and the affected elements, but not with the running value of a counter. */
   plan_id: string;
+  /** At most `RESTORE_PLAN_ELEMENTS`. If it has to be cut, those with something to tell come before those that are just `full`. */
   elements: RestoreElement[];
+  /** Only if `elements` was cut: how many more there are. */
+  elements_omitted?: number;
+  /** Cut at `RESTORE_PLAN_RELATED_BYTES`. Rules without a decision come first then, so that every one can get its turn. */
   related: RelatedRule[];
+  /** Only if `related` was cut: how many more there are. */
+  related_omitted?: number;
+  /** One for each of `remove_imported`. */
+  imported: ImportRemoval[];
+  /** Of all elements, also those left out. */
   counts: { full: number; limited: number; impossible: number };
   /** A rule needs a `mode`, or a variant one of its versions. */
   needs_choice: boolean;
@@ -271,6 +309,12 @@ export interface RestoreResponse {
 
 /** 409 of `POST /changes/restore`; nothing was changed. `plan` is the one of now, null if an entry has expired since. */
 export interface RestorePlanChanged { error: "plan_changed"; plan: RestorePlan | null }
+
+/** 409 of `POST /changes/restore`; nothing was changed. These events still need something imported that would go. */
+export interface RestoreInUse { error: "in_use"; used_by: EventUse[] }
+
+/** An event that waits or plays. `id` is its `seq`, `name` its status. */
+export interface EventUse { kind: "event"; id: number; name: string }
 
 /**
  * Whether the channel can have active rules for chat: `committed` it has its slot, `available` it could get one, `full`

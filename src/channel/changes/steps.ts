@@ -5,10 +5,22 @@ import type { StoredListMember } from "./state";
  * `change_element.source_seq`. Everything is final: ids, names, references and weights are used as they are.
  *
  * Not in here, because it depends on the moment of writing: `revision`, `updated_at` and the activation of a chat rule.
+ *
+ * `doc`, `columns`, `upsert` and `remove` can be large, and together larger than the memory of the object. So they may be
+ * read from the history each time they are asked for: take each one once, right before it is written.
  */
-export type RestoreStep = MediaStep | CounterStep | ListStep | ListMembersStep | AlertStep | RuleStep | RuleOrderStep | SettingsStep;
+export type RestoreStep = RemoveStep | MediaStep | CounterStep | ListStep | ListMembersStep | AlertStep | RuleStep | RuleOrderStep | SettingsStep;
 
 interface Step { key: string; source_seq: number }
+
+/**
+ * Deletes something an import created. `source_seq` is that import, `source_seqs` are all entries that are taken back with
+ * it. All of these steps come first, so that names, ids and places are free, and rules before what they point to.
+ */
+export interface RemoveStep extends Step { kind: "remove"; element_kind: ImportedKind; source_seqs: number[] }
+
+/** Of these an import creates new ones. */
+export type ImportedKind = "rule" | "alert" | "list" | "counter";
 
 /** `untrash` takes it out of the trash, `values` are written if they are not null. */
 export interface MediaStep extends Step {
@@ -40,7 +52,7 @@ export interface CounterStep extends Step {
 }
 
 /** Members: `upsert` are written with all their values, `remove` are taken off by user id. An `insert` has no `remove`. */
-interface MemberChanges { upsert: StoredListMember[]; remove: string[] }
+export interface MemberChanges { upsert: StoredListMember[]; remove: string[] }
 
 export interface ListStep extends Step, MemberChanges { kind: "list"; op: "insert" | "update"; id: number; name: string }
 
@@ -84,10 +96,18 @@ export interface RuleOrderStep { kind: "rule_order"; key: string; source_seq: nu
 export interface SettingsStep extends Step { kind: "settings"; values: Record<string, unknown> }
 
 const ORDER: ReadonlyArray<RestoreStep["kind"]> =
-  ["media", "list", "list_members", "counter", "alert", "rule", "rule_order", "settings"];
+  ["remove", "media", "list", "list_members", "counter", "alert", "rule", "rule_order", "settings"];
+
+const REMOVAL_ORDER: readonly ImportedKind[] = ["rule", "alert", "list", "counter"];
+
+/** Sets a property that is read each time by `read`, or right now if its source can get lost until then. */
+export function setContent<T>(step: T, name: keyof T & string, isKept: boolean, read: () => unknown): void {
+  Object.defineProperty(step, name, { enumerable: true, configurable: true, ...(isKept ? { get: read } : { value: read() }) });
+}
 
 /** Topfi is the last of the settings, because its place is stored for the size of the scene. */
 export function inOrder(steps: readonly RestoreStep[]): RestoreStep[] {
   const isTopfi = (step: RestoreStep): number => Number(step.kind === "settings" && step.key === "topfi");
-  return [...steps].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || isTopfi(a) - isTopfi(b));
+  const removal = (step: RestoreStep): number => step.kind === "remove" ? REMOVAL_ORDER.indexOf(step.element_kind) : 0;
+  return [...steps].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || removal(a) - removal(b) || isTopfi(a) - isTopfi(b));
 }

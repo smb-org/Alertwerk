@@ -11,7 +11,10 @@ import { upgradeState, type StateRow } from "./upgrade";
 /** `now` decides what has expired. */
 export interface HistoryContext extends Pick<ChangeContext, "sql" | "readKv"> { now: number }
 
-/** One element of an entry without its state, which can be large and is read by `storedState` only when it is needed. */
+/**
+ * One element of an entry without its state, which can be large and is read by `storedState` only when it is needed.
+ * `removed` holds whole variants, so it is read anew every time, too.
+ */
 export interface HistoryElement {
   id: number;
   seq: number;
@@ -24,7 +27,9 @@ export interface HistoryElement {
   name: string;
   summary: Record<string, unknown>;
   refs: unknown;
-  removed: unknown;
+  readonly removed: unknown;
+  /** Its state stays as long as the entry. Any other one can make room for a new one, even while a restore is written. */
+  guarded: boolean;
   /** Null if the entry keeps no state: something new, or only named. */
   stateVersion: number | null;
   /** False with a `stateVersion`: the state is lost. */
@@ -42,10 +47,13 @@ const MODES: readonly unknown[] = ["insert", "replace", "skip"] satisfies Restor
 
 /** The checked request without doubles and in a fixed order; null if it is invalid. */
 export function readRestoreRequest(value: unknown): Required<RestoreRequest> | null {
-  if (!isRecord(value) || !hasOnly(value, ["seqs", "exclude", "rules"]) || !Array.isArray(value.seqs)) return null;
-  const { seqs, exclude = [], rules = [] } = value;
+  if (!isRecord(value) || !hasOnly(value, ["seqs", "exclude", "rules", "remove_imported"]) || !Array.isArray(value.seqs)) return null;
+  const { seqs, exclude = [], rules = [], remove_imported: imports = [] } = value;
   if (seqs.length < 1 || seqs.length > RESTORE_ENTRY_LIMIT || !seqs.every(isSeq)) return null;
   if (!Array.isArray(exclude) || exclude.length > EXCLUDE_LIMIT || !Array.isArray(rules) || rules.length > RULE_LIMIT) return null;
+  const isImport = (item: unknown): item is { seq: number } => isRecord(item) && hasOnly(item, ["seq"]) &&
+    (seqs as unknown[]).includes(item.seq);
+  if (!Array.isArray(imports) || imports.length > RESTORE_ENTRY_LIMIT || !imports.every(isImport)) return null;
   const isExclusion = (item: unknown): item is { seq: number; kind: string; key: string } => isRecord(item) &&
     hasOnly(item, ["seq", "kind", "key"]) && isSeq(item.seq) && isText(item.kind) && isText(item.key);
   const isDecision = (item: unknown): item is NonNullable<RestoreRequest["rules"]>[number] => isRecord(item) &&
@@ -59,7 +67,8 @@ export function readRestoreRequest(value: unknown): Required<RestoreRequest> | n
     seqs: [...new Set(seqs as number[])].sort((a, b) => a - b),
     exclude: exclude.map(({ seq, kind, key }) => ({ seq, kind, key })).sort(order),
     rules: rules.map(({ record_id, mode, versions = [] }) => ({ record_id, mode,
-      versions: versions.map(({ seq, index }) => ({ seq, index })).sort(order) })).sort(order)
+      versions: versions.map(({ seq, index }) => ({ seq, index })).sort(order) })).sort(order),
+    remove_imported: [...new Set(imports.map(({ seq }) => seq))].sort((a, b) => a - b).map((seq) => ({ seq }))
   };
 }
 
@@ -81,6 +90,17 @@ export function entriesExist(ctx: HistoryContext, seqs: readonly number[]): bool
   return ctx.sql.exec<{ count: number }>(
     "SELECT COUNT(*) AS count FROM change_entry WHERE expires_at > ? AND seq IN (SELECT value FROM json_each(?))",
     ctx.now, JSON.stringify(seqs)).one().count === seqs.length;
+}
+
+/** Whether all these entries, which exist, are imports. */
+export function areImports(ctx: HistoryContext, seqs: readonly number[]): boolean {
+  return ctx.sql.exec("SELECT 1 FROM change_entry WHERE action <> 'import' AND seq IN (SELECT value FROM json_each(?)) LIMIT 1",
+    JSON.stringify(seqs)).toArray().length === 0;
+}
+
+/** Whether an import created the element. It has no state before that. */
+export function isCreation(change: HistoryElement): boolean {
+  return change.action === "import" && change.stateVersion === null && change.afterPrint !== null;
 }
 
 /** All elements of these entries, the oldest first. */
@@ -117,27 +137,36 @@ export function lastMediaName(ctx: HistoryContext, id: number): string | undefin
         AND element.element_key = ? ORDER BY element.seq DESC LIMIT 1`, ctx.now, String(id)).toArray()[0]?.name;
 }
 
+type ElementRow = { id: number; seq: number; at: number; actor_kind: string; actor_id: string | null;
+  actor_login: string | null; actor_role: string | null; action: string; element_kind: string; element_key: string;
+  element_name: string; summary: string; refs: string | null; has_removed: number; state_version: number | null;
+  has_state: number; after_print: string | null; guarded: number; source_seq: number | null };
+
 function readElements(ctx: HistoryContext, condition: string, ...bindings: SqlStorageValue[]): HistoryElement[] {
-  return ctx.sql.exec<{ id: number; seq: number; at: number; actor_kind: string; actor_id: string | null;
-    actor_login: string | null; actor_role: string | null; action: string; element_kind: string; element_key: string;
-    element_name: string; summary: string; refs: string | null; removed: string | null; state_version: number | null;
-    has_state: number; after_print: string | null; source_seq: number | null }>(
+  return ctx.sql.exec<ElementRow>(
     `SELECT element.id, element.seq, entry.at, entry.actor_kind, entry.actor_id, entry.actor_login, entry.actor_role,
        entry.action, element.element_kind, element.element_key, element.element_name, element.summary, element.refs,
-       element.removed, element.state_version, element.before IS NOT NULL AS has_state, element.after_print,
-       element.source_seq
+       element.removed IS NOT NULL AS has_removed, element.state_version, element.before IS NOT NULL AS has_state,
+       element.after_print, element.guarded, element.source_seq
      FROM change_element AS element JOIN change_entry AS entry ON entry.seq = element.seq
      WHERE entry.expires_at > ? AND ${condition} ORDER BY element.seq, element.id`, ctx.now, ...bindings
-  ).toArray().map((row) => {
-    const summary = parseJson(row.summary);
-    return {
-      id: row.id, seq: row.seq, at: row.at, action: row.action, kind: row.element_kind, key: row.element_key,
-      actor: { kind: row.actor_kind, id: row.actor_id, login: row.actor_login, role: row.actor_role } as ChangeActor,
-      name: row.element_name, summary: isRecord(summary) ? summary : {}, refs: parseJson(row.refs),
-      removed: parseJson(row.removed), stateVersion: row.state_version, hasState: row.has_state === 1,
-      afterPrint: row.after_print, sourceSeq: row.source_seq
-    };
-  });
+  ).toArray().map((row) => historyElement(ctx, row));
+}
+
+function historyElement(ctx: HistoryContext, row: ElementRow): HistoryElement {
+  const { id, has_removed: hasRemoved } = row;
+  const summary = parseJson(row.summary);
+  return {
+    id, seq: row.seq, at: row.at, action: row.action, kind: row.element_kind, key: row.element_key,
+    actor: { kind: row.actor_kind, id: row.actor_id, login: row.actor_login, role: row.actor_role } as ChangeActor,
+    name: row.element_name, summary: isRecord(summary) ? summary : {}, refs: parseJson(row.refs),
+    get removed(): unknown {
+      return hasRemoved === 0 ? null : parseJson(ctx.sql.exec<{ removed: string | null }>(
+        "SELECT removed FROM change_element WHERE id = ?", id).one().removed);
+    },
+    guarded: row.guarded === 1, stateVersion: row.state_version, hasState: row.has_state === 1,
+    afterPrint: row.after_print, sourceSeq: row.source_seq
+  };
 }
 
 export type StoredState = { ok: true; row: StateRow } | { ok: false; issue: RestoreIssueCode };
@@ -170,7 +199,8 @@ export function isUntouchedSince(ctx: HistoryContext, changes: readonly HistoryE
   let expected = currentPrint;
   for (let index = changes.length - 1; index >= 0; index -= 1) {
     if (changes[index]!.afterPrint !== expected) return false;
-    if (index > 0) {
+    if (index > 0 && isCreation(changes[index]!)) expected = null;
+    else if (index > 0) {
       expected = printBefore(ctx, changes[index]!);
       if (expected === null) return false;
     }
