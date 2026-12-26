@@ -52,7 +52,7 @@ import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
 } from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
-import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, ruleNeeds } from "./changes/chat-activation";
+import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, reliableChatSlot, ruleNeeds } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { reserveCounterNames } from "./changes/removal";
@@ -1642,7 +1642,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   /** `POST /changes/restore/plan`: only reads. `chat` is what the Worker asked the `DirectoryObject` right before. */
   async planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string; usesChatSlot: boolean }> {
-    const planned = planRestore(this.restoreContext(), request, chat, Date.now());
+    const planned = planRestore(this.restoreContext(), request, reliableChatSlot(this.chatActivationContext(), chat), Date.now());
     return planned.ok ? { status: 200, json: JSON.stringify(planned.plan), usesChatSlot: usesChatSlot(planned.steps) }
       : { status: planned.status, json: JSON.stringify({ error: planned.error }), usesChatSlot: false };
   }

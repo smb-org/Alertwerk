@@ -1,4 +1,4 @@
-import type { RestoreChatRule } from "../../shared/changes";
+import type { ChatSlotState, RestoreChatRule } from "../../shared/changes";
 import { ruleCanHaveChatOutput } from "../../shared/chat-output";
 import { EVENTSUB_RECONCILE_DELAYS } from "../constants";
 import { eventSubTypesChanged, isRecord, parseJson } from "../helpers";
@@ -52,6 +52,15 @@ export function pendingChatRules(ctx: Pick<ChangeContext, "sql">, operationId?: 
 export function needsChatSlot(columns: Pick<RuleColumns, "event_type" | "enabled" | "always_actions" | "choices">): boolean {
   return columns.event_type === CHAT_EVENT_TYPE && columns.enabled === 1 &&
     ruleCanHaveChatOutput({ always_actions: parseJson(columns.always_actions), choices: parseJson(columns.choices) });
+}
+
+/**
+ * What a plan may rely on. A committed slot is only certain to stay while a rule that is on needs it: without one, or with
+ * rules that merely wait, it may be on its way back to the directory. Then it counts as free and has to be confirmed anew.
+ * Checking and applying ask this in the same way, the latter within its transaction.
+ */
+export function reliableChatSlot(ctx: Pick<RuleNeedsContext, "eventSubTypes">, chat: ChatSlotState): ChatSlotState {
+  return chat === "committed" && !ctx.eventSubTypes().includes(CHAT_EVENT_TYPE) ? "available" : chat;
 }
 
 /** The types to subscribe to, and whether the channel needs its slot for chat. */
@@ -116,6 +125,7 @@ function settle(ctx: ChatActivationContext, operationId: string, now: number, ou
     if (count > 0) recordChange(ctx, { actor: systemActor, action: "update", now, reason, operationId: `chat-activation:${operationId}`,
       elements: rules.map((rule) => ({ kind: "rule", key: rule.record_id, name: rule.name, before: null, after: null, guarded: false,
         summary: { event_type: CHAT_EVENT_TYPE, chat_rule: outcome } })) });
+    recording(() => { closeRestoreEntry(ctx, operationId); });
     dropRetry(ctx, operationId);
   });
   if (count === 0) return 0;
@@ -141,6 +151,13 @@ function updateRestoreEntry(ctx: ChangeContext, operationId: string, recordId: s
   }
   ctx.sql.exec("UPDATE change_element SET summary = ?, after_print = ? WHERE id = ?", JSON.stringify(summary),
     readElementState(ctx, "rule", recordId)?.print ?? null, element.id);
+}
+
+/** Rules that were saved, deleted or restored again while they waited: this restore has not switched them on and never will. */
+function closeRestoreEntry(ctx: ChangeContext, operationId: string): void {
+  ctx.sql.exec(`UPDATE change_element SET summary = json_set(summary, '$.chat_rule', json('{"state":"off"}'))
+    WHERE seq = (SELECT seq FROM change_entry WHERE operation_id = ?) AND element_kind = 'rule' AND
+      CASE WHEN json_valid(summary) THEN json_extract(summary, '$.chat_rule.state') END = 'pending'`, operationId);
 }
 
 /**

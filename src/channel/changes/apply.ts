@@ -5,8 +5,8 @@ import { isRecord, parseJson } from "../helpers";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
 import { ACTOR_MISSING, isChangeActor } from "./actor";
 import { AuthorizationError, type CheckedSession } from "./authorize";
-import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, ruleNeeds, scheduleChatSlot,
-  type RuleNeeds, type RuleNeedsContext } from "./chat-activation";
+import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, reliableChatSlot, ruleNeeds,
+  scheduleChatSlot, type RuleNeeds, type RuleNeedsContext } from "./chat-activation";
 import { forgetMediaDue, runsOnNewerSchema, type ChangeContext } from "./context";
 import { elementChange, membersChange } from "./element";
 import { planRestore, type PlannedRestore, type RestoreContext } from "./plan";
@@ -86,7 +86,8 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
     answer = ctx.applySubscriptionCoverageChange(now, (): RestoreAnswer => {
       const known = readRestoreResponse(ctx, input.operationId);
       if (known) return { status: 200, body: known };
-      const planned = planRestore(ctx, input.request, input.chat, now);
+      const chatSlot = reliableChatSlot(ctx, input.chat);
+      const planned = planRestore(ctx, input.request, chatSlot, now);
       if (!planned.ok) {
         // An entry that expired since the check. There is no plan without it.
         return planned.status === 404 ? { status: 409, body: { error: "plan_changed", plan: null } } : fail(planned.error, planned.status);
@@ -98,9 +99,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
       const needsSlot = usesChatSlot(planned.steps);
       // Can only be if the plan has changed twice since the Worker asked for it. Checking again reserves one.
       if (needsSlot && !input.slotReserved) return { status: 409, body: { error: "plan_changed", plan: planned.plan } };
-      // Even a committed slot may be on its way back to the directory, unless a rule needs it all the time.
-      const holdsSlot = input.chat === "committed" && needsBefore.types.includes(CHAT_EVENT_TYPE);
-      applyPlan(ctx, planned, actor, now, { operationId: input.operationId, holdsSlot });
+      applyPlan(ctx, planned, actor, now, { operationId: input.operationId, holdsSlot: chatSlot === "committed" });
       if (needsSlot) scheduleChatSlot(ctx, input.operationId, now);
       applied = planned;
       return { status: 200, body: readRestoreResponse(ctx, input.operationId)! };
@@ -301,12 +300,12 @@ function changeOf(step: WrittenStep, before: ElementState | null, after: Element
 
 /**
  * Whether a rule for chat is on afterwards; null for any other rule. Without a slot that is certain to stay it waits. „Sonst“
- * cannot be off: the plan lets it through only with a committed slot, which the reservation keeps until it is committed anew.
+ * cannot be off, so the plan does not let it through then.
  */
 function activationOf(step: RuleStep, columns: RuleColumns, planned: PlannedElements, { holdsSlot }: ChatSlotClaim):
 Pick<RestoreChatRule, "state" | "reason"> | null {
   if (columns.event_type !== CHAT_EVENT_TYPE) return null;
-  if (columns.enabled === 1) return { state: holdsSlot || columns.is_fallback === 1 || !needsChatSlot(columns) ? "active" : "pending" };
+  if (columns.enabled === 1) return { state: holdsSlot || !needsChatSlot(columns) ? "active" : "pending" };
   const issues = planned.get(`rule:${step.key}`)?.[0]?.issues ?? [];
   const reason = (["chat_slot_full", "list_missing"] as const).find((code) => issues.some((issue) => issue.code === code));
   return { state: "off", ...(reason ? { reason } : {}) };

@@ -802,9 +802,11 @@ export abstract class ChannelEventSub extends ChannelStage {
       const desiredTypes = this.eventSubTypes();
       const directory = this.env.DIRECTORY.getByName("directory");
       const chatState = this.chatRuleState();
+      // In this order: a reservation that is committed in between shows up in one of the two answers.
+      const chatSlotReserved = await directory.chatSlotReserved(channelId);
       const chatSlotCommitted = await directory.chatSlotCommitted(channelId);
       let chatHasSlot = chatSlotCommitted;
-      const chatReservationPending = !chatHasSlot && await directory.chatSlotReserved(channelId);
+      const chatReservationPending = !chatHasSlot && chatSlotReserved;
       if (desiredTypes.includes("channel.chat.message") && !chatHasSlot && !chatReservationPending) {
         chatHasSlot = await directory.syncChatSlot(channelId, true, chatState.revision);
       }
@@ -846,8 +848,10 @@ export abstract class ChannelEventSub extends ChannelStage {
           !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
       if (!this.persistEventSubState(activeReconciliation.generation, result.state)) return;
       const failedTypes = [...result.failedTypes, ...(chatCapacityMissing ? ["channel.chat.message"] : [])];
-      // Rules that only wait for the slot have their own retries; here they just keep one that is there.
-      if (!chatCapacityMissing && (desiredTypes.includes("channel.chat.message") || chatSlotCommitted)) {
+      // Rules that only wait for the slot have their own retries; here they just keep one that is there. If nobody needs the
+      // slot any more, the directory has to learn the revision before a reservation is committed late with an older one.
+      if (!chatCapacityMissing && (desiredTypes.includes("channel.chat.message") || chatSlotCommitted ||
+          chatReservationPending && !chatState.enabled)) {
         const slotSynced = await this.syncReconciledChatSlot(chatState);
         if (!eventSubGenerationsMatch(retryGeneration, activeReconciliation.generation,
           readGeneration(this.readKv("eventsub_retry_generation")),

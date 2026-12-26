@@ -72,6 +72,14 @@ async function deleted(channel: Channel, values: Json = {}): Promise<{ rule: Jso
   return { rule, seq };
 }
 
+/** „Sonst“ for chat, once with an output and now silent; `seq` is what took the output away. */
+async function silenced(channel: Channel): Promise<{ fallback: Json; seq: number }> {
+  const fallback = (await sql(channel, "SELECT * FROM rule WHERE event_type = ? AND is_fallback = 1", CHAT))[0]!;
+  const values = { name: "Sonst", event_type: CHAT, cooldown_s: 5 };
+  const { seq } = await save(channel, await save(channel, fallback, [HELLO], values), [IGNORE], values);
+  return { fallback, seq: seq as number };
+}
+
 /** Calls `before` and `after` around the real method, within the directory. */
 function around(method: DirectoryMethod, hooks: { before?: (object: DirectoryObject) => void; after?: (object: DirectoryObject) => void },
   once = true): void {
@@ -113,6 +121,9 @@ async function interrupted(channel: Channel, ...seqs: number[]): Promise<Json> {
   await directory().cancelChatSlotReservation(channel.id, await operation(channel, answer.seq as number));
   return answer;
 }
+/** What the history says about the rules of a restore. */
+const told = async (channel: Channel, seq: number): Promise<Json[]> =>
+  ((await call(channel, "GET", `/changes/${String(seq)}`)).elements as Json[]).map((item) => item.summary.chat_rule as Json);
 const operation = async (channel: Channel, seq: number): Promise<string> =>
   (await sql(channel, "SELECT operation_id FROM change_entry WHERE seq = ?", seq))[0]!.operation_id as string;
 
@@ -168,16 +179,61 @@ describe("Chat-Platz beim Zurückholen", () => {
     expect((await channel.rpc.chatRuleState!() as Json).enabled).toBe(false);
   });
 
-  it("„Sonst“ mit bestätigtem Platz kommt zurück, auch wenn der Abgleich ihn danach freigeben wollte", async () => {
+  it("„Sonst“ ohne laufenden Bedarf: nicht möglich, auch wenn das Verzeichnis den Platz noch als bestätigt führt", async () => {
     const channel = await addChannel();
-    const fallback = (await sql(channel, "SELECT * FROM rule WHERE event_type = ? AND is_fallback = 1", CHAT))[0]!;
-    const saved = await save(channel, fallback, [HELLO], { name: "Sonst", event_type: CHAT, cooldown_s: 5 });
-    const { seq } = await save(channel, saved, [IGNORE], { name: "Sonst", event_type: CHAT, cooldown_s: 5 });
-    const late = Number(await kv(channel, "chat_rule_revision"));
-    const answer = await restore(channel, seq as number);
-    expect(answer.chat_rules).toMatchObject([{ state: "active" }]);
-    await directory().syncChatSlot(channel.id, false, late);
-    expect([await committed(channel), await reserved(channel), await retries(channel)]).toEqual([true, false, []]);
+    const { fallback, seq } = await silenced(channel);
+    expect(await directory().chatSlotState(channel.id)).toBe("committed");
+    const plan = await check(channel, [seq]);
+    expect(plan.applicable).toBe(false);
+    expect(codes(element(plan, fallback.record_id as string))).toEqual(["chat_slot_full"]);
+    const response = await post(channel, [seq], plan.plan_id as string);
+    expect([response.status, await response.json()]).toEqual([409, { error: "restore_not_applicable" }]);
+    // The slot that was on its way out goes, and nothing is on without one.
+    await directory().syncChatSlot(channel.id, false, Number(await kv(channel, "chat_rule_revision")));
+    expect([await committed(channel), await reserved(channel), await channel.rpc.eventSubTypes!()]).toEqual(
+      [false, false, expect.not.arrayContaining([CHAT])]);
+  });
+
+  it("„Sonst“, solange eine andere Regel den Platz braucht: sofort aktiv, auch nach einem Abbruch", async () => {
+    const channel = await addChannel();
+    await chatRule(channel, { name: "Bleibt" });
+    const { fallback, seq } = await silenced(channel);
+    around("commitChatSlotReservation", { before: abort });
+    expect((await restore(channel, seq)).chat_rules).toMatchObject([{ record_id: fallback.record_id, state: "active" }]);
+    expect(await committed(channel)).toBe(true);
+    await tick(channel, await due(channel));
+    expect([await committed(channel), await retries(channel)]).toEqual([true, []]);
+  });
+
+  it("die letzte Chat-Regel fällt nach dem Prüfen des Platzes weg: neuer Plan statt „Sonst“ ohne Platz", async () => {
+    const channel = await addChannel();
+    const other = await chatRule(channel, { name: "Bleibt nicht" });
+    const { fallback, seq } = await silenced(channel);
+    const { plan_id: planId, applicable } = await check(channel, [seq]);
+    expect(applicable).toBe(true);
+    const real = ChannelObject.prototype.applyRestore;
+    vi.spyOn(ChannelObject.prototype, "applyRestore").mockImplementationOnce(function (this: ChannelObject, input) {
+      (this as unknown as Json).ctx.storage.sql.exec("DELETE FROM rule WHERE record_id = ?", other.record_id);
+      return real.call(this, input);
+    });
+    const response = await post(channel, [seq], planId as string);
+    const body = await response.json() as Json;
+    expect([response.status, body.error]).toEqual([409, "plan_changed"]);
+    expect(element(body.plan as Json, fallback.record_id as string).status).toBe("impossible");
+    expect(await reserved(channel)).toBe(false);
+  });
+
+  it("ein Bedarf nur aus einem offenen Vermerk gilt nicht als bestätigt", async () => {
+    const channel = await addChannel();
+    const { seq: silent } = await silenced(channel);
+    const [a, b] = [await deleted(channel, { name: "A" }), await deleted(channel, { name: "B" })];
+    around("commitChatSlotReservation", { after: abort });
+    await restore(channel, a.seq);
+    vi.restoreAllMocks();
+    expect([await committed(channel), (await stored(channel, a.rule)).activation_state]).toEqual([true, "pending"]);
+    expect((await check(channel, [silent])).applicable).toBe(false);
+    around("commitChatSlotReservation", { before: abort });
+    expect((await restore(channel, b.seq)).chat_rules).toMatchObject([{ state: "pending" }]);
   });
 });
 
@@ -233,6 +289,41 @@ describe("Wettlauf mit dem Abgleich", () => {
     expect((await stored(channel, rule)).enabled).toBe(0);
     await tick(channel, await due(channel));
     expect([(await stored(channel, rule)).enabled, await committed(channel)]).toEqual([1, true]);
+  });
+});
+
+describe("Regel gelöscht, bevor ihr Platz festgeschrieben ist", () => {
+  /** Restored with a reservation, read by the Worker, then deleted. The commit is still to come. */
+  async function overtaken(channel: Channel): Promise<{ operationId: string; revision: number }> {
+    const { rule, seq } = await deleted(channel);
+    const { plan_id: planId } = await check(channel, [seq]);
+    const { epoch } = await directory().touchUser(channel.id, channel.login);
+    const operationId = crypto.randomUUID();
+    await directory().reserveChatSlot(channel.id, operationId);
+    expect(await channel.rpc.applyRestore!({ request: { seqs: [seq] }, planId, chat: "available", operationId, slotReserved: true,
+      session: { uid: channel.id, epoch }, actor: { kind: "user", id: channel.id, login: channel.login, role: "owner" } })).toMatchObject({ status: 200 });
+    const { revision } = await channel.rpc.chatRuleState!() as { revision: number };
+    await remove(channel, "/rules", await stored(channel, rule));
+    await sql(channel, "UPDATE kv SET value = json_set(value, '$.nextAt', 1) WHERE key = 'eventsub_reconcile_retry'");
+    return { operationId, revision };
+  }
+
+  it("der Abgleich kommt zuerst: das späte Festschreiben belegt nichts mehr", async () => {
+    const channel = await addChannel();
+    const { operationId, revision } = await overtaken(channel);
+    await tick(channel, Date.now());
+    expect(await directory().commitChatSlotReservation(channel.id, operationId, revision)).toBe(false);
+    expect(await committed(channel)).toBe(false);
+  });
+
+  it("das Festschreiben fällt mitten in den Abgleich: der Platz wird wieder frei", async () => {
+    const channel = await addChannel();
+    const { operationId, revision } = await overtaken(channel);
+    const late: boolean[] = [];
+    around("chatSlotCommitted", { after: (object) => { late.push(object.commitChatSlotReservation(channel.id, operationId, revision)); } });
+    await tick(channel, Date.now());
+    expect(late).toEqual([true]);
+    expect([await committed(channel), await reserved(channel)]).toEqual([false, false]);
   });
 });
 
@@ -447,7 +538,9 @@ describe("Bestätigung und Tick", () => {
   it("von Hand gespeichert: Der alte Vermerk schaltet nichts mehr ein", async () => {
     const channel = await addChannel();
     const { rule, seq } = await deleted(channel);
-    const id = await operation(channel, (await interrupted(channel, seq)).seq as number);
+    const restored = (await interrupted(channel, seq)).seq as number;
+    const id = await operation(channel, restored);
+    expect(await told(channel, restored)).toEqual([{ state: "pending" }]);
     const now = await shown(channel, rule);
     // As the dashboard sends it when a rule is switched: everything it got, without what it knows to be the server's.
     const body: Json = { ...now, enabled: false, name: "Von Hand", ...identity(now) };
@@ -464,6 +557,19 @@ describe("Bestätigung und Tick", () => {
     await tick(channel, Date.now());
     expect((await stored(channel, rule)).enabled).toBe(0);
     expect([await retries(channel), await systemEntries(channel)]).toEqual([[], []]);
+    expect(await told(channel, restored)).toEqual([{ state: "off" }]);
+  });
+
+  it("eine von zwei Regeln vorher gelöscht: Der Vorgang schaltet die andere ein und schließt beide ab", async () => {
+    const channel = await addChannel();
+    const [a, b] = [await deleted(channel, { name: "A" }), await deleted(channel, { name: "B" })];
+    const restored = (await interrupted(channel, a.seq, b.seq)).seq as number;
+    await remove(channel, "/rules", await stored(channel, a.rule));
+    await tick(channel, await due(channel));
+    expect((await stored(channel, b.rule)).enabled).toBe(1);
+    const { elements } = await call(channel, "GET", `/changes/${String(restored)}`);
+    const state = (rule: Json): Json => (elements as Json[]).find((item) => item.key === rule.record_id)!.summary.chat_rule as Json;
+    expect([state(a.rule), state(b.rule)]).toEqual([{ state: "off" }, { state: "active" }]);
   });
 
   it("Umsortieren nimmt den Vermerk mit", async () => {
@@ -488,7 +594,7 @@ describe("Bestätigung und Tick", () => {
     const gone = await remove(channel, "/alerts", alert);
     const seq = await remove(channel, "/rules", await stored(channel, rule));
     await directory().releaseChatSlot(channel.id);
-    await interrupted(channel, seq);
+    const first = (await interrupted(channel, seq)).seq as number;
     expect((await stored(channel, rule)).activation_state).toBe("pending");
     const request = { seqs: [gone], rules: [{ record_id: rule.record_id, mode: "insert" }] };
     const { plan_id: planId } = await call(channel, "POST", "/changes/restore/plan", request);
@@ -497,6 +603,7 @@ describe("Bestätigung und Tick", () => {
     expect(JSON.parse((await stored(channel, rule)).choices as string)).toHaveLength(2);
     await tick(channel, Date.now() + 60_000);
     expect([await retries(channel), await committed(channel), (await stored(channel, rule)).enabled]).toEqual([[], true, 1]);
+    expect(await told(channel, first)).toEqual([{ state: "off" }]);
   });
 
   it("noch einmal zurückgenommen und wieder zurückgeholt: der neue Vorgang zählt", async () => {

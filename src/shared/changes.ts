@@ -298,7 +298,7 @@ export interface RestoreChatRule {
   state: "active" | "pending" | "off";
   /**
    * Why it is `off`: all slots are taken or the channel is not active, the channel got none in time, or a list is gone that it
-   * needs. None if it was off before.
+   * needs. None if it was off before, or if somebody changed or deleted the rule while it waited.
    */
   reason?: "chat_slot_full" | "chat_slot_missing" | "list_missing";
 }
