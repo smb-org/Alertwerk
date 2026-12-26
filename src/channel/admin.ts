@@ -9,6 +9,7 @@ import {
   type RuleEventType
 } from "../shared/types";
 import { resolveScene } from "../shared/compose";
+import { deriveVideoAnchors } from "../shared/voice-parts";
 import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
   uncoveredLeaves
@@ -883,7 +884,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (nameIssue) return apiValidation([nameIssue]);
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
     if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
-    const validation = validateAlertDocument(this.references(), value.doc);
+    const doc = deriveVideoAnchors(value.doc);
+    const validation = validateAlertDocument(this.references(), doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
@@ -891,7 +893,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const recordId = crypto.randomUUID();
     this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () =>
       this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-        name, JSON.stringify(value.doc), now, recordId)));
+        name, JSON.stringify(doc), now, recordId)));
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", name
     ).one();
@@ -909,18 +911,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
       { revision: row.revision, record_id: row.record_id });
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
-    const validation = validateAlertDocument(this.references(), value.doc);
+    const doc = deriveVideoAnchors(value.doc);
+    const validation = validateAlertDocument(this.references(), doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name, id)) return apiError("alert_name_exists", 409);
     const changes = this.changeContext();
     if (runsOnNewerSchema(changes) &&
-        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(value.doc))) return apiError("delete_locked", 503);
+        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(doc))) return apiError("delete_locked", 503);
     const now = Date.now();
     this.ctx.storage.transactionSync(() => changeElement(changes, { kind: "alert", key: row.record_id, actor, now }, () =>
       this.ctx.storage.sql.exec(
         "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        name, JSON.stringify(value.doc), now, id, row.revision, row.record_id
+        name, JSON.stringify(doc), now, id, row.revision, row.record_id
       )));
     const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id

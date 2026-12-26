@@ -1,5 +1,6 @@
 import { RULE_EVENT_TYPES, type Rule, type RuleConditions, type RuleEventType } from "../shared/types";
 import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
+import { deriveVideoAnchors } from "../shared/voice-parts";
 import { ruleNeedsRemote, validateRule } from "../rules";
 import { isCounterName } from "../actions/counter";
 import {
@@ -181,7 +182,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     if (nameIssue) errors.push({ field: `${path}.name`, code: nameIssue.code });
     else if (alertNames.has((item.name as string).trim())) errors.push({ field: `${path}.name`, code: "duplicate" });
     else alertNames.add((item.name as string).trim());
-    const doc = remapDocMedia(item.doc, mediaMap);
+    const doc = deriveVideoAnchors(remapDocMedia(item.doc, mediaMap));
     const validation = validateAlertDocument(ctx.references, doc);
     if (!validation.valid) for (const issue of validation.errors) errors.push({ field: `${path}.doc.${issue.path}`, code: issue.code });
     return [{ id: item.id as number, name: String(item.name).trim(), doc }];

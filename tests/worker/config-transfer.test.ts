@@ -253,6 +253,28 @@ describe("channel export and import", () => {
     expect(timed(await exportJson(target.id))).toEqual(layers);
   });
 
+  it("keeps the positions of the voice through export, import and another export", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    const template = (await exportJson(source.id)).alerts[0].doc;
+    for (const channel of [source, target]) await channelStub(channel.id).insertMediaForTest("video", "Ablauf-Video");
+    const clip = (await exportJson(source.id)).media.find((item: Json) => item.name === "Ablauf-Video").id as number;
+    const still = { type: "none", delay_ms: 0, duration_ms: 0 };
+    const layer = { type: "video", id: "video", name: "Video", media_id: clip, audio: true, loop: false, fit: "contain",
+      x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: still, exit: still, states: ["normal"] };
+    const order = { announcement: "after", message: "after" };
+    await apiJson(source, "/alerts", "POST", { name: "Ablauf", expected_revision: 0,
+      doc: { ...template, tts: { ...template.tts, order }, layers: [{ ...layer, start: "after_voice" }] } }, 201);
+    const found = (exported: Json): Json => (semantic(exported).alerts as Json[]).find((alert) => alert.name === "Ablauf")!.doc;
+
+    const sourceExport = await exportJson(source.id);
+    expect(found(sourceExport)).toMatchObject({ tts: { order }, layers: [{ ...layer, media_id: "Ablauf-Video" }] });
+    expect(found(sourceExport).layers[0]).not.toHaveProperty("start");
+    const response = await importInto(target.id, sourceExport);
+    expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+    expect(found(await exportJson(target.id))).toEqual(found(sourceExport));
+  });
+
   it("changes nothing when a single rule is invalid", async () => {
     const source = await addChannel();
     const target = await addChannel();
