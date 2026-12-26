@@ -476,6 +476,8 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 
 Branch `feat/verlauf-zurueckholen`. Kein neues Schema, ein Rückweg auf Schritt 1 ist ohne Vorbereitung möglich.
 
+**Aufteilung:** Die Serverseite (Tasks 2.1 bis 2.6 und der Worker-Teil von 2.10) kommt in einem eigenen PR. Die Oberfläche (2.7 bis 2.9, der Browser-Teil von 2.10, K27 und K18 im DOM) liegt bei #204.
+
 ### Task 2.1: Liste und Detail
 
 **Modell:** sonnet
@@ -711,9 +713,9 @@ Branch `feat/verlauf-zurueckholen`. Kein neues Schema, ein Rückweg auf Schritt 
 
 ### Freigabe Schritt 2 (Menschen)
 
-**Vor dem Release** (eigenes Release mit eigenem Tag)**:** CI grün; auf der Testinstanz den Anlassfall mit drei echten Videos von Hand durchspielen, einmal als Manager löschen und als Besitzer zurückholen; einen Import einspielen und zurückholen; Ansicht auf dem eigenen Bildschirm ansehen; kein Stream läuft.
-**Nach dem Deploy:** `/health` grün; „Änderungen“ zeigt die Einträge seit Schritt 1; einen Testalert samt Video löschen und zurückholen; Test-Alert im Overlay.
-**Rückweg:** auf Schritt 1 mit `gh workflow run release.yml -f tag=<Tag von Schritt 1>`, nur durch Menschen und nur, wenn kein Stream läuft. Zurückgeholtes bleibt; eine noch nicht aktive Chat-Regel bleibt ausgeschaltet.
+**Vor dem Release** (eigenes Release mit eigenem Tag)**:** CI grün; kein Stream läuft. Es gibt keine Testinstanz: Das Zurückholen ist vor dem Deploy nur durch automatische Tests geprüft.
+**Nach dem Deploy:** `/health` grün; Overlay verbindet sich neu; ein Test-Alert spielt. Solange die Oberfläche fehlt, ist der Verlauf nur über die API erreichbar; mit ihr: „Änderungen“ zeigt die Einträge seit Schritt 1, einen Testalert samt Video löschen und zurückholen, einen Import zurückholen, Ansicht auf dem eigenen Bildschirm ansehen.
+**Rückweg:** auf Schritt 1 mit `gh workflow run release.yml -f tag=v0.3.0`, nur durch Menschen und nur, wenn kein Stream läuft. Zurückgeholtes bleibt; eine noch nicht aktive Chat-Regel bleibt ausgeschaltet.
 
 ---
 
