@@ -15,6 +15,7 @@ import {
 import type { MediaChoice, MediaKind } from "./media-list";
 import type { ClipLength, MediaTrim } from "./media-trim";
 import { voiceOrderLengths, voiceTransition, type VoiceOrderLengths } from "./voice-order";
+import { voiceOrderIssue } from "./voice-parts";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
@@ -90,6 +91,10 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
       typeof value.tts.voice !== "string" || typeof value.tts.read_user_text !== "boolean") add("tts", "shape");
   if (isRecord(value.tts) && hasOwn(value.tts, "text") && value.tts.text !== null &&
       (typeof value.tts.text !== "string" || value.tts.text.length > 200)) add("tts.text", "text_length");
+  if (isRecord(value.tts) && hasOwn(value.tts, "order")) {
+    const issue = voiceOrderIssue(value.tts.order);
+    if (issue) add("tts.order", issue);
+  }
   if (!isRecord(value.duration) || !isStringMember(value.duration.mode, DURATION_MODES) ||
       !positiveInteger(value.duration.min_ms) || !positiveInteger(value.duration.max_ms) ||
       (typeof value.duration.min_ms === "number" && typeof value.duration.max_ms === "number" &&

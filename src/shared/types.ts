@@ -246,12 +246,21 @@ export interface SpeakingLayer extends LayerBase {
 
 export type CompositionLayer = VideoLayer | ImageLayer | TextLayer | AvatarLayer | SpeakingLayer | ShapeLayer;
 
+/** Stelle eines gesprochenen Teils zum Video: davor, dazu, danach. */
+export type VoicePosition = "before" | "with" | "after";
+
+/** Ohne das Feld starten Stimme und Video wie bisher. */
+export interface VoiceOrder {
+  announcement: VoicePosition;
+  message: VoicePosition;
+}
+
 export interface AlertDocument {
   v: 2;
   volume: number;
   sound_media_id: number | null;
   ai: { enabled: boolean; prompt: string };
-  tts: { enabled: boolean; provider: "google"; voice: string; read_user_text: boolean; text?: string | null };
+  tts: { enabled: boolean; provider: "google"; voice: string; read_user_text: boolean; text?: string | null; order?: VoiceOrder };
   frame?: AlertFrame;
   duration: { mode: "media" | "fixed"; min_ms: number; max_ms: number; exact?: true };
   layers: CompositionLayer[];
