@@ -167,7 +167,8 @@ const item = (seq: number, status: string, extra: Item = {}): Item =>
   ({ seq, status, type: "channel.raid", received_at: 0, is_test: false, ...extra });
 const scene = { version: 1, box: { w: 800, h: 600 }, layers: [] };
 
-function stage(state: { events: Item[]; scenes: number[]; queueSize?: number; statusAge?: number; hold?: Promise<void> }) {
+function stage(state: { events: Item[]; scenes: number[]; queueSize?: number; statusAge?: number; hold?: Promise<void>;
+  status?: Promise<unknown> }) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = new URL(String(input), "https://alertwerk.test").pathname;
@@ -181,6 +182,7 @@ function stage(state: { events: Item[]; scenes: number[]; queueSize?: number; st
     }
     if (path.endsWith("/events")) return Response.json({ events: state.events });
     if (path.endsWith("/counters")) return Response.json({ counters: [] });
+    if (path.endsWith("/status") && state.status) return Response.json(await state.status);
     return Response.json({});
   }));
   const client = testClient();
@@ -192,35 +194,43 @@ function stage(state: { events: Item[]; scenes: number[]; queueSize?: number; st
 }
 
 describe("„Neu laden“ nach einem Konflikt", () => {
-  it("behält, was während des Abrufs eingegeben wurde", async () => {
-    let release!: () => void;
-    let reads = 0;
+  it.each(["gelingt", "scheitert"])("sperrt den Bereich, solange es lädt, und gibt ihn frei, wenn es %s", async (way) => {
+    let finish: ((ok: boolean) => void) | undefined;
     const value = { value: "initial" };
     function Page() {
-      const current = useQuery({ queryKey: keys.config("1234"), initialData: value, staleTime: Infinity, queryFn: async () => {
-        reads += 1;
-        await new Promise<void>((done) => { release = done; });
-        return value;
-      } });
+      const current = useQuery({ queryKey: keys.config("1234"), initialData: value, staleTime: Infinity, retry: false,
+        queryFn: async () => {
+          if (!await new Promise<boolean>((done) => { finish = done; })) throw new Error("nope");
+          return { value: "frisch" };
+        } });
       const write = useWrite({ channelId: "1234", resource: "config", draftSection: "connection", fn: async () => {
         throw new ApiError(409, "revision_conflict", { error: "revision_conflict" });
       } });
       const draft = useDraft<typeof value>("connection", current.data, { save: async () => {} });
       return <>
         <Toasts />
-        <input aria-label="Grenze" value={draft.draft.value} onChange={(event) => draft.setDraft({ value: event.currentTarget.value })} />
+        <section data-panel="connection">
+          <input aria-label="Grenze" value={draft.draft.value} onChange={(event) => draft.setDraft({ value: event.currentTarget.value })} />
+        </section>
         <button type="button" onClick={() => { void write.run(undefined).catch(() => undefined); }}>Save</button>
       </>;
     }
     renderDashboard(<Page />);
-    fireEvent.change(screen.getByLabelText("Grenze"), { target: { value: "zone" } });
+    const field = screen.getByLabelText("Grenze");
+    const panel = field.closest("section")!;
+    fireEvent.change(field, { target: { value: "zone" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Neu laden" }));
-    await waitFor(() => expect(reads).toBe(1));
-    fireEvent.change(screen.getByLabelText("Grenze"), { target: { value: "später" } });
-    await act(async () => { release(); });
-    await tick();
-    expect(screen.getByLabelText("Grenze")).toHaveValue("später");
+    const reload = await screen.findByRole("button", { name: "Neu laden" });
+    field.focus();
+    fireEvent.click(reload);
+    expect(panel).toHaveAttribute("inert");
+    await waitFor(() => expect(finish).toBeDefined());
+    // Wie im Browser: `inert` nimmt den Fokus weg.
+    field.blur();
+    await act(async () => { finish!(way === "gelingt"); });
+    await waitFor(() => expect(panel).not.toHaveAttribute("inert"));
+    expect(document.activeElement).toBe(field);
+    await waitFor(() => expect(field).toHaveValue(way === "gelingt" ? "frisch" : "zone"));
   });
 });
 
@@ -278,6 +288,22 @@ describe("Bühne bei spätem oder veraltetem Stand", () => {
     const bar = within(screen.getByRole("region", { name: "Bühne" }));
     expect(await bar.findByText("Spielt")).toBeInTheDocument();
     expect(bar.queryByText(/Warteschlange/u)).not.toBeInTheDocument();
+  });
+});
+
+describe("Bühne mit altem Status", () => {
+  it("meldet nicht „Ruhe“, sondern lädt den Status einmal nach", async () => {
+    let release!: (body: unknown) => void;
+    const events = Array.from({ length: 50 }, (_, index) => item(100 - index, "done"));
+    const { calls } = stage({ events, scenes: [], queueSize: 1, statusAge: -5_000,
+      status: new Promise((done) => { release = done; }) });
+    const bar = within(screen.getByRole("region", { name: "Bühne" }));
+    await waitFor(() => expect(calls).toContain("GET /api/c/1234/status"));
+    expect(bar.getByText("Stand unbekannt")).toBeInTheDocument();
+    expect(bar.queryByText("Ruhe")).not.toBeInTheDocument();
+    await act(async () => { release({ queue_size: 1 }); });
+    expect(await bar.findByText("Warteschlange: 1")).toBeInTheDocument();
+    expect(calls.filter((call) => call.endsWith("/status"))).toHaveLength(1);
   });
 });
 
