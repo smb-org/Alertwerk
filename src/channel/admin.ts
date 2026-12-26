@@ -982,7 +982,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const { now } = deletion;
     const changes = this.changeContext();
     const elements = [deletion, ...rules.map((rule) => ({ kind: "rule" as const, key: rule.record_id! }))];
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     this.applySubscriptionCoverageChange(now, () => changeElements(changes,
       { elements, action: "delete", actor: deletion.actor, now }, () => {
         for (const rule of rules) {
@@ -993,11 +993,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         remove();
       }));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
   }
 
   private alertNameIsTaken(name: string, exceptId = 0): boolean {
