@@ -128,6 +128,18 @@ describe("parts of speech with a trim", () => {
     expect(applySceneTrim(plain, trim!)).not.toHaveProperty("voice_order");
   });
 
+  it("ignores the order after the voice in the record of a scene with parts", () => {
+    const { scene, trim } = compose();
+    const after_voice = { voice_end_ms: 5_000, wait_ms: 2_000, min_visible_ms: 0, rest_ms: 2_000 };
+    const older: SceneTrim = { ...trim!, after_voice };
+    expect(applySceneTrim(scene, older)).not.toHaveProperty("after_voice");
+    delete older.voice_plan;
+    expect(applySceneTrim(scene, older)).not.toHaveProperty("after_voice");
+    const plain: ResolvedScene = { ...scene };
+    delete plain.voice_order;
+    expect(applySceneTrim(plain, older).after_voice).toEqual(after_voice);
+  });
+
   it("rejects a record with a broken plan", () => {
     const trim = compose().trim!;
     const plan = trim.voice_plan!;
@@ -135,6 +147,9 @@ describe("parts of speech with a trim", () => {
     const missing: Partial<typeof plan> = { ...plan };
     delete missing.wait_ms;
     for (const broken of [null, "x", [], {}, missing, { ...plan, first_ms: -1 }, { ...plan, sound_wait_ms: 1.5 },
+      { ...plan, sound_wait_ms: 4_001 }, { ...plan, first_ms: Number.NaN }, { ...plan, late_ms: Number.POSITIVE_INFINITY },
+      { ...plan, video: { ...clip, ends: [{ id: 3, ms: 1, by: "clip" }] } },
+      { ...plan, video: { ...clip, ends: [{ id: "clip", ms: Number.NaN, by: "clip" }] } },
       { ...plan, late_ms: "0" }, { ...plan, min_visible_ms: null }, { ...plan, last_at: "later" },
       { ...plan, video: undefined }, { ...plan, video: { ...clip, layers: [] } }, { ...plan, video: { ...clip, layers: [3] } },
       { ...plan, video: { ...clip, ends: [] } }, { ...plan, video: { ...clip, ends: [{ id: "clip", by: "clip" }] } },
@@ -146,7 +161,7 @@ describe("parts of speech with a trim", () => {
     }
     const unknownLength = { ...plan, video: { ...clip, ends: [{ id: "clip", ms: null, by: "clip" }] } };
     const withoutVideo = { ...plan, video: null };
-    for (const valid of [plan, unknownLength, withoutVideo]) {
+    for (const valid of [plan, unknownLength, withoutVideo, { ...plan, sound_wait_ms: 4_000 }]) {
       expect(parseSceneTrim({ ...trim, voice_plan: valid })).toEqual({ ...trim, voice_plan: valid });
     }
   });

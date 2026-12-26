@@ -3,6 +3,7 @@
  * record of what the trim changes (`render.trim`); the version for an overlay page that can trim is derived from
  * both when it is sent, also for a replay.
  */
+import { VOICE_START_MAX_MS } from "./media-list";
 import type {
   ResolvedLayer, ResolvedScene, SceneAfterVoice, SceneEarlyEnd, SceneVoicePlan, SceneVoiceVideo
 } from "./types";
@@ -94,7 +95,7 @@ export function applySceneTrim(scene: ResolvedScene, trim: SceneTrim): ResolvedS
   if (trim.end_uncertain !== null && trim.early_end !== null) {
     result.early_end = { layers: [...trim.early_end.layers], min_ms: trim.early_end.min_ms };
   }
-  if (trim.after_voice) result.after_voice = { ...trim.after_voice };
+  if (trim.after_voice && !scene.voice_order) result.after_voice = { ...trim.after_voice };
   if (scene.sound && scene.sound.ms !== undefined) result.sound = { ...scene.sound, ms: trim.visible_ms };
   return result;
 }
@@ -152,8 +153,8 @@ function parseVoicePlan(value: unknown): SceneVoicePlan | null {
   if (!isRecord(value)) return null;
   const { first_ms: first, sound_wait_ms: soundWait, wait_ms: wait, last_at: lastAt, min_visible_ms: minVisible,
     late_ms: late } = value;
-  if (!wholeMs(first) || !wholeMs(soundWait) || !wholeMs(wait) || !wholeMs(minVisible) || !wholeMs(late) ||
-      !(lastAt === "before" || lastAt === "with" || lastAt === "after")) return null;
+  if (!wholeMs(first) || !wholeMs(soundWait) || soundWait > VOICE_START_MAX_MS || !wholeMs(wait) || !wholeMs(minVisible) ||
+      !wholeMs(late) || !(lastAt === "before" || lastAt === "with" || lastAt === "after")) return null;
   const video = value.video === null ? null : parseVoiceVideo(value.video);
   if (video === undefined) return null;
   return { first_ms: first, sound_wait_ms: soundWait, wait_ms: wait, last_at: lastAt, min_visible_ms: minVisible,
