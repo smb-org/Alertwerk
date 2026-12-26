@@ -1328,7 +1328,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     return response;
   }
-  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor }));
+  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor, sessionEpoch: session.epoch }));
 }
 
 function chatOutputField(value: Record<string, unknown>): string {
