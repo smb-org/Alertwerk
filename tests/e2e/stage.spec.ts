@@ -1112,8 +1112,9 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
       const afterBusyBox = await afterBusy.boundingBox();
       expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
         ((fallbackBox?.y ?? 0) + (fallbackBox?.height ?? 0)))).toBeLessThan(2);
-      expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
-        ((afterBusyBox?.y ?? 0) + (afterBusyBox?.height ?? 0)))).toBeLessThan(2);
+      // „Wenn belegt“ steht direkt unter dem Ersatz-Alert.
+      expect(Math.abs((afterBusyBox?.x ?? 0) - (fallbackBox?.x ?? 0))).toBeLessThan(2);
+      expect((afterBusyBox?.y ?? 0)).toBeGreaterThanOrEqual((fallbackBox?.y ?? 0) + (fallbackBox?.height ?? 0));
     } else {
       const actionType = await page.locator('[data-choice-actions] [aria-label="Aktion"]')
         .first().boundingBox();

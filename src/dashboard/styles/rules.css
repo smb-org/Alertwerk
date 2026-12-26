@@ -170,6 +170,13 @@
 .rules-line .satz-choice-playback>.satz-extra-add{grid-column:6;grid-row:1}
 .rules-line .satz-choice-playback>.satz-variant-actions{grid-column:4/7;grid-row:3}
 .rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:7;grid-row:1}
+/* Topfi hat zwei Felder untereinander: Anteil und Aktion bleiben auf der Höhe des ersten. */
+@media(min-width:900px){
+  .rules-line .satz-choice:has([data-topfi-after-busy]){grid-template-rows:36px}
+  .rules-line .satz-choice:has([data-topfi-after-busy]) .satz-playback-config{grid-row:1/span 2}
+  .rules-line .satz-choice:has([data-topfi-after-busy]) .satz-choice-hint{grid-row:3}
+  .rules-line .satz-choice:has([data-topfi-after-busy]) .satz-variant-actions{grid-row:4}
+}
 
 @media(min-width:1280px){
   .rule-layout.rules-line{grid-template-columns:minmax(300px,380px) minmax(0,1fr)}
@@ -202,12 +209,13 @@
   .bench-when>.bench-word{width:44px}
   .bench-and{left:-56px;font-size:15px}
   .rules-line .satz-section>h2.bench-word{font-size:15px}
-  .rules-line .satz-choice{grid-template-columns:12px 20px 92px minmax(0,1fr) 32px}
+  .rules-line .satz-choice{grid-template-columns:12px 0 84px minmax(0,1fr) 32px;column-gap:4px}
+  .rules-line .satz-choice>.satz-choice-kind,.rules-line .satz-choice>.branch-buffer{display:none}
+  .rules-line .satz-choice-playback>.satz-select select{padding:0 26px 0 10px}
   .rules-line .satz-choice-playback>.satz-select{grid-column:4;grid-row:1;width:100%}
   .rules-line .satz-playback-config{grid-column:1/-1;grid-row:2;min-width:0;max-width:100%}
   .rules-line .satz-choice-hint{grid-column:3/6;grid-row:3}
   .rules-line .satz-choice-playback>.satz-extra-add,.rules-line .satz-choice-playback>.satz-variant-actions{grid-column:3/6;grid-row:4}
-  .rules-line .satz-choice-hint{grid-column:3/6;grid-row:3}
   .rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:5}
 }
 @media(max-width:599px){
