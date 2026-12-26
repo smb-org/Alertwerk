@@ -683,6 +683,63 @@ describe("Kanal gesperrt oder inaktiv, während ein Vermerk offen ist", () => {
   });
 });
 
+describe("wartende Regel mit Listenfilter, gelöscht und zurückgeholt", () => {
+  /** `answer` is the one of the restore; with `isHeld` another rule needs the slot all the time. */
+  async function again(isHeld: boolean, list: "da" | "gelöscht" | "endgültig weg" | "abgewählt"):Promise<{ channel: Channel; rule: Json; answer: Json }> {
+    const channel = await addChannel();
+    const guests = await call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
+    const { rule, seq } = await deleted(channel, {
+      conditions: { v: 1, all: [{ field: "twitch.chatter_user_id", op: "in_list", value: { list_id: guests.id } }] } });
+    await interrupted(channel, seq);
+    expect(await stored(channel, rule)).toMatchObject({ enabled: 0, activation_state: "pending" });
+    if (isHeld) await chatRule(channel, { name: "Bleibt" });
+    const seqs = [await remove(channel, "/rules", await stored(channel, rule))];
+    const request: Json = { seqs };
+    if (list !== "da") {
+      const gone = await remove(channel, "/lists", guests);
+      // Its entry has expired, so nothing can bring it along any more.
+      if (list === "endgültig weg") for (const table of ["change_element", "change_entry"]) await sql(channel, `DELETE FROM ${table} WHERE seq = ?`, gone);
+      if (list === "abgewählt") {
+        seqs.push(gone);
+        request.exclude = [{ seq: gone, kind: "list", key: guests.record_id }];
+      }
+    }
+    const { plan_id: planId } = await call(channel, "POST", "/changes/restore/plan", request);
+    return { channel, rule, answer: await call(channel, "POST", "/changes/restore", { ...request, plan_id: planId }) };
+  }
+
+  for (const isHeld of [true, false]) {
+    const slot = isHeld ? "bestätigter Platz" : "freier Platz";
+    for (const list of ["endgültig weg", "abgewählt"] as const) it(`${slot}, Liste ${list}: aus und bleibt aus`, async () => {
+      const { channel, rule, answer } = await again(isHeld, list);
+      expect(answer.chat_rules).toEqual([{ record_id: rule.record_id, name: "Gruß", state: "off", reason: "list_missing" }]);
+      const row = await stored(channel, rule);
+      expect(row).toMatchObject({ enabled: 0, activation_state: null });
+      expect(JSON.parse(row.conditions as string).all).toEqual([]);
+      await directory().syncChatSlot(channel.id, true, 99);
+      await channel.rpc.confirmRestoredChatRules!(await operation(channel, answer.seq as number));
+      await tick(channel, Date.now() + 60_000);
+      expect(await stored(channel, rule)).toEqual(row);
+    });
+
+    // A list that is only deleted comes along.
+    for (const list of ["da", "gelöscht"] as const) it(`${slot}, Liste ${list}: wieder an, mit ihrem Filter`, async () => {
+      const { channel, rule, answer } = await again(isHeld, list);
+      expect(answer.chat_rules).toMatchObject([{ state: "active" }]);
+      const row = await stored(channel, rule);
+      expect([row.enabled, JSON.parse(row.conditions as string).all]).toMatchObject([1, [{ op: "in_list" }]]);
+    });
+  }
+});
+
+it("Prüfen, während das Verzeichnis nicht antwortet: 503", async () => {
+  const channel = await addChannel();
+  const { seq } = await deleted(channel);
+  around("chatSlotState", { before: abort });
+  const response = await send(channel, "POST", "/changes/restore/plan", { seqs: [seq] });
+  expect([response.status, await response.json()]).toEqual([503, { error: "authorization_unavailable" }]);
+});
+
 it("Regeln, die ein Import ersetzt hat, laufen durch denselben Weg", async () => {
   const channel = await addChannel();
   const { json } = await channel.rpc.exportConfig!() as { json: string };

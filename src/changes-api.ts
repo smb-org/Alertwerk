@@ -37,7 +37,9 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
   if (path === "/changes/restore/plan" && request.method === "POST") {
     const parsed = await readApiJson(request, RESTORE_REQUEST_BYTES);
     if (!parsed.ok) return failure(parsed.error, parsed.status);
-    const chat = await env.DIRECTORY.getByName("directory").chatSlotState(channelId);
+    let chat: ChatSlotState;
+    try { chat = await env.DIRECTORY.getByName("directory").chatSlotState(channelId); }
+    catch { return failure("authorization_unavailable", 503); }
     return answered(await channel.planRestore(parsed.value, chat));
   }
 

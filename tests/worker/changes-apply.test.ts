@@ -765,6 +765,27 @@ describe("Nacharbeiten", () => {
     expect((await directory().allChannels()).find((item) => item.channelId === channel.id)!.status).toBe("invited");
     expect(await channel.rpc.eventSubRetryForTest!()).toBeNull();
   });
+
+  it("gesperrt, bevor ihn jemand geöffnet hat: Ein Super-Admin holt Liste und Medium zurück", async () => {
+    const channel = await addChannel("added");
+    const chief = await person("9001", "super_admin");
+    const suspended = await handleRequest(new Request(`https://alertwerk.test/admin/channels/${channel.id}/suspend`, { method: "POST",
+      body: JSON.stringify({ suspended: true }), headers: { cookie: chief.cookie, origin: "https://alertwerk.test",
+        "content-type": "application/json" } }), testEnv);
+    expect(suspended.status).toBe(200);
+    expect(await kv(channel, "channel_id")).toBeNull();
+    const list = await call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 }, chief);
+    const seq = await remove(channel, "/lists", list, chief);
+    const clip = await video(channel, "clip.mp4");
+    await call(channel, "DELETE", `/media/${String(clip)}`, undefined, chief);
+    expect(await kv(channel, "channel_id")).toBeNull();
+
+    const { plan_id } = await call(channel, "POST", "/changes/restore/plan", { seqs: [seq] }, chief);
+    const response = await post(channel, { seqs: [seq], plan_id }, chief);
+    expect([response.status, await response.json()]).toMatchObject([200, { restored: 1 }]);
+    expect((await row(channel, "user_list", list)).name).toBe("Gäste");
+    expect((await send(channel, "POST", `/media/${String(clip)}/restore`, {}, chief)).status).toBe(200);
+  });
 });
 
 it("ein laufender Alert spielt weiter, das Overlay bleibt verbunden", async () => {

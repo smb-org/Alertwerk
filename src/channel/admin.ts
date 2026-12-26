@@ -1275,7 +1275,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let confirmed: ChangeActor;
     try {
       // The last `await` before the transaction: the body has been read, nothing can take the role away unnoticed.
-      confirmed = await confirmActor(this.env, this.readKv("channel_id") ?? "", actor, sessionEpochOf(request),
+      confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
         action === "purge" ? ["owner", "admin"] : ["owner", "manager", "admin"]);
     } catch (error) {
       if (error instanceof AuthorizationError) return apiError(error.code, error.status);
@@ -1651,7 +1651,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   async applyRestore(input: ApplyRestoreInput): Promise<{ status: number; json: string }> {
     const answer = await applyRestore({
       ...this.restoreContext(), ...this.chatActivationContext(),
-      confirm: (actor, session) => confirmActor(this.env, this.readKv("channel_id") ?? "", actor,
+      confirm: (actor, session) => confirmActor(this.env, this.directoryChannelId() ?? "", actor,
         actor.id === session.uid ? session.epoch : null, ["owner", "manager", "admin"]),
       sceneSize: () => this.sceneSize(),
       bumpTopfiOverlayVersion: () => { this.bumpTopfiOverlayConfigVersion(); },

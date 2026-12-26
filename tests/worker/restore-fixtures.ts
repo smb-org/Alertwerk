@@ -48,8 +48,11 @@ export async function person(id: string, login: string): Promise<Person> {
   return { id, login, cookie };
 }
 
-/** A channel, active unless told otherwise, with an empty history and only its standard rules and alerts. */
-export async function addChannel(status: "active" | "invited" = "active"): Promise<Channel> {
+/**
+ * A channel, active unless told otherwise, with an empty history and only its standard rules and alerts. One that is only
+ * `added` is known to the directory, but nobody has opened it yet.
+ */
+export async function addChannel(status: "active" | "invited" | "added" = "active"): Promise<Channel> {
   const id = uniqueTwitchId();
   sequence += 1;
   const login = `kanal_${String(sequence)}`;
@@ -59,7 +62,7 @@ export async function addChannel(status: "active" | "invited" = "active"): Promi
   if (status === "active") {
     const activated = await activateChannel(testEnv, id);
     if (!activated.ok) throw new Error(`activation_failed:${activated.error}`);
-  } else await rpc.prepare!(id);
+  } else if (status === "invited") await rpc.prepare!(id);
   stubs.add(rpc);
   await rpc.suppressAlarmsForTest!(true);
   const channel = { ...owner, rpc };

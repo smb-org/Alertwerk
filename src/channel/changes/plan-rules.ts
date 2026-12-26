@@ -228,7 +228,7 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
   }
 
   const { targets, answers } = recordAnswers(target);
-  const connected = target.askFor(`rule:${key}`, () => connectRule(row, refs, next, targets, (recordId) => target.alertName(recordId)));
+  const connected = target.askFor(`rule:${key}`, () => connectRule(withoutWaiting(row), refs, next, targets, (recordId) => target.alertName(recordId)));
   const { issues } = connected;
   const columns = ruleColumns(connected.row);
   let needsSlot = false;
@@ -285,7 +285,7 @@ function heldColumns(columns: RuleColumns): () => RuleColumns { return () => col
 /** The columns of a stored rule, connected by the `answers` of the plan. What it returns holds on to no state. */
 function storedColumns(ctx: RestoreContext, change: HistoryElement, answers: RuleTargets, enabled: number): () => RuleColumns {
   return () => {
-    const row = requireState(ctx, change);
+    const row = withoutWaiting(requireState(ctx, change));
     return { ...ruleColumns(connectRule(row, change.refs, namedChoices(row, change.refs), answers, () => undefined).row), enabled };
   };
 }
@@ -321,12 +321,18 @@ function withNames(refs: unknown, versions: readonly LostVersion[]): unknown {
   return { ...refs as Record<string, unknown> | null, webhooks };
 }
 
+/**
+ * A rule that waits for its slot is only off until then, so it comes back as one that is on. Ask this before `connectRule`,
+ * which switches a rule off for good if its list is missing.
+ */
+function withoutWaiting(row: StateRow): StateRow {
+  return row.activation_state === "pending" && row.activation_revision === row.revision ? { ...row, enabled: 1, activation_state: null } : row;
+}
+
 function ruleColumns(row: StateRow): RuleColumns {
   const conditions = parseJson(String(row.conditions)) as RuleConditions;
-  // A rule that waits for its slot is only off until then.
-  const isWaiting = row.activation_state === "pending" && row.activation_revision === row.revision;
   return {
-    event_type: String(row.event_type), enabled: isWaiting ? 1 : Number(row.enabled), name: String(row.name), conditions: String(row.conditions),
+    event_type: String(row.event_type), enabled: Number(row.enabled), name: String(row.name), conditions: String(row.conditions),
     text_override: row.text_override as string | null, cooldown_s: Number(row.cooldown_s), cooldown_scope: String(row.cooldown_scope),
     priority: Number(row.priority), is_fallback: Number(row.is_fallback), is_legacy_fallback: Number(row.is_legacy_fallback),
     include_gifts: Number(row.include_gifts), always_actions: String(row.always_actions), choices: String(row.choices),
