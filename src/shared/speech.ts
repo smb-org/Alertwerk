@@ -6,6 +6,10 @@ import type { AlertDocument } from "./types";
  * whose example voice exists only when the stream would have something to say.
  */
 
+/** Limits of everything an alert speaks. */
+export const SPEECH_MAX_CHARACTERS = 200;
+export const SPEECH_MAX_BYTES = 400;
+
 const encoder = new TextEncoder();
 
 export interface SpeechPolicyInput {
@@ -57,13 +61,13 @@ export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null 
 export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
   const placeholders = { ...input.placeholders };
   const viewerText = capCharacters(normalizePolicyText(input.viewerText ?? [placeholders.message, placeholders.args]
-    .filter((value) => value !== null && value !== undefined).map(String).filter(Boolean).join(" ")), 200);
+    .filter((value) => value !== null && value !== undefined).map(String).filter(Boolean).join(" ")), SPEECH_MAX_CHARACTERS);
   if (!input.readUserText) {
     placeholders.message = "";
     placeholders.args = "";
   } else {
-    placeholders.message = capCharacters(normalizePolicyText(String(placeholders.message ?? "")), 200);
-    placeholders.args = capCharacters(normalizePolicyText(String(placeholders.args ?? "")), 200);
+    placeholders.message = capCharacters(normalizePolicyText(String(placeholders.message ?? "")), SPEECH_MAX_CHARACTERS);
+    placeholders.args = capCharacters(normalizePolicyText(String(placeholders.args ?? "")), SPEECH_MAX_CHARACTERS);
   }
   const hasViewerPlaceholder = !input.literal && /\{(?:message|args)\}/iu.test(input.template);
   const rendered = input.literal ? input.template : renderTemplate(input.template, placeholders);
@@ -81,21 +85,24 @@ export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
 }
 
 function validateSpoken(value: string, terms: string[]): string | null {
-  const normalized = capCharacters(normalizePolicyText(value), 200);
-  if (!normalized) return null;
-  const safe = normalized;
+  const output = cutSpoken(value, SPEECH_MAX_CHARACTERS, SPEECH_MAX_BYTES);
+  if (!output || matchesBlockTerms(output, terms) || hasUrlOrDomain(output)) return null;
+  return output;
+}
+
+/** Cleans a text and cuts it: characters hard, bytes at the last space. A single word over the byte limit leaves nothing. */
+export function cutSpoken(value: string, characters: number, bytes: number): string {
+  const capped = capCharacters(normalizePolicyText(value), characters);
   let output = "";
-  for (const character of safe) {
-    if (encoder.encode(output + character).byteLength > 400) break;
+  for (const character of capped) {
+    if (encoder.encode(output + character).byteLength > bytes) break;
     output += character;
   }
-  if (output.length < safe.length) {
+  if (output.length < capped.length) {
     const boundary = output.lastIndexOf(" ");
     output = boundary > 0 ? output.slice(0, boundary) : "";
   }
-  output = normalizePolicyText(output);
-  if (!output || matchesBlockTerms(output, terms) || hasUrlOrDomain(output)) return null;
-  return output;
+  return normalizePolicyText(output);
 }
 
 export function renderTemplate(template: string, values: Record<string, string | number | null>): string {

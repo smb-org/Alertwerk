@@ -98,6 +98,20 @@ describe("alertSpeechParts", () => {
       expect(text).toBe(`${words(9)} Hallo`);
       expect(bytes(text)).toBeLessThanOrEqual(400);
     });
+
+    it("zählt das Leerzeichen zwischen den Teilen bei den Bytes mit", () => {
+      const euros = "€".repeat(130);
+      const message = `${euros} abc`;
+      expect(bytes("Ansage") + bytes(message)).toBe(400);
+      expect(spoken("Ansage", message).text).toBe(`Ansage ${euros}`);
+      expect(spoken("Ansag", message).text).toBe(`Ansag ${message}`);
+    });
+
+    it("bleibt stumm, wenn von der Ansage nach der Kürzung nichts übrig ist", () => {
+      expect(speech("😀".repeat(101), "Hallo")).toEqual({ ok: false, reason: "policy" });
+      expect(speech("Haupttext", "Hallo", { aiText: "あ".repeat(134) })).toEqual({ ok: false, reason: "policy" });
+      expect(spoken("あ".repeat(133), null).text).toBe("あ".repeat(133));
+    });
   });
 
   describe("Prüfung (K10)", () => {
