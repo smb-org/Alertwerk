@@ -1,11 +1,13 @@
 import { channelRequest } from "./channel-request";
+import { readApiJson } from "./channel/helpers";
 import { serveMedia } from "./media";
-import type { ChangeActor, ChangeActorRole } from "./shared/changes";
+import { RESTORE_REQUEST_BYTES, type ChangeActor, type ChangeActorRole, type ChatSlotState } from "./shared/changes";
 
 /** What these routes need of the `ChannelObject`. */
 export interface ChangesChannel {
   fetch(request: Request): Promise<Response>;
   trashedMediaKey(mediaId: number): Promise<string | null>;
+  planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string }>;
 }
 
 /** Who asks, as the Worker checked it at the start of the request. */
@@ -19,13 +21,22 @@ export interface ChangesCaller {
  * The routes of a channel for the history and the trash, or null for any other path. Call it behind the checks of origin
  * and content type that every write passes. Writes are checked a second time by the `ChannelObject`.
  */
-export async function handleChangesApi(request: Request, env: Env, channel: ChangesChannel, path: string,
+export async function handleChangesApi(request: Request, env: Env, channel: ChangesChannel, channelId: string, path: string,
   caller: ChangesCaller): Promise<Response | null> {
   if (path === "/media/trash" && request.method === "GET") return channel.fetch(channelRequest(path, request));
 
   const entry = path.match(/^\/changes\/[1-9][0-9]*$/u);
   if ((path === "/changes" || entry) && request.method === "GET") {
     return channel.fetch(channelRequest(`${path}${new URL(request.url).search}`, request));
+  }
+
+  if (path === "/changes/restore/plan" && request.method === "POST") {
+    const parsed = await readApiJson(request, RESTORE_REQUEST_BYTES);
+    if (!parsed.ok) return failure(parsed.error, parsed.status);
+    const chat = await env.DIRECTORY.getByName("directory").chatSlotState(channelId);
+    const planned = await channel.planRestore(parsed.value, chat);
+    return new Response(planned.json, { status: planned.status,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   }
 
   const preview = path.match(/^\/changes\/media\/([1-9][0-9]*)$/u);

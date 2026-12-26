@@ -1,5 +1,4 @@
 import { RULE_EVENT_TYPES, type Rule, type RuleConditions, type RuleEventType } from "../shared/types";
-import type { validateComposition } from "../shared/compose";
 import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
 import { ruleNeedsRemote, validateRule } from "../rules";
 import { isCounterName } from "../actions/counter";
@@ -9,6 +8,7 @@ import {
 import { ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { importElements, minimumImportBytes } from "./changes/import";
+import { validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
 import { ChangeLogError, changeErrorStatus, recordChange, requireProtectedRoom } from "./changes/record";
 import { nextRestoredRevision, raiseRevisionHighWater } from "./changes/revision";
 import type { ChangeActor } from "../shared/changes";
@@ -23,9 +23,8 @@ export interface ConfigTransferContext extends ChangeContext {
   readRules(): Rule[];
   readWebhookTargets(): Array<{ id: string; name: string }>;
   blockTerms(): string[];
-  validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition>;
-  validateRuleReferences(type: RuleEventType, conditions: RuleConditions, always: unknown, choices: unknown):
-    { field: string; code: string } | null;
+  /** Asks the tables, so within the import it finds what the import has written so far. */
+  references: ReferenceLookup;
   /** Checks settings like the settings route; null if it would refuse them. `save` writes, `announce` tells the overlays. */
   prepareSettings(value: Record<string, unknown>): { save(): void; announce(): void } | null;
   applySubscriptionCoverageChange(now: number, update: () => void): void;
@@ -179,7 +178,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     else if (alertNames.has((item.name as string).trim())) errors.push({ field: `${path}.name`, code: "duplicate" });
     else alertNames.add((item.name as string).trim());
     const doc = remapDocMedia(item.doc, mediaMap);
-    const validation = ctx.validateAlertDocument(doc);
+    const validation = validateAlertDocument(ctx.references, doc);
     if (!validation.valid) for (const issue of validation.errors) errors.push({ field: `${path}.doc.${issue.path}`, code: issue.code });
     return [{ id: item.id as number, name: String(item.name).trim(), doc }];
   });
@@ -364,7 +363,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
         if (target === undefined) issues.push({ field: `${rule.path}.${actionPath}`, code: "alert_reference" });
         return { ...action, [key]: target ?? action[key] };
       });
-      const referenceError = ctx.validateRuleReferences(rule.type, conditions, draft.always_actions, draft.choices);
+      const referenceError = validateRuleReferences(ctx.references, conditions, draft.always_actions, draft.choices);
       if (referenceError) issues.push({ field: `${rule.path}.${referenceError.field}`, code: referenceError.code });
       if (issues.length > 0) abort(issues);
       const position = next.get(rule.type) ?? 0;

@@ -166,13 +166,13 @@
         "record_id": "liste-gaeste",
         "members": [
           [
-            "gast-a",
+            "71",
             "gast_a",
             "Gast A",
             5000
           ],
           [
-            "gast-b",
+            "72",
             "gast_b",
             "Gast B",
             6000
@@ -187,12 +187,12 @@
       "refs": null,
       "before": {
         "user_ids": [
-          "gast-a",
-          "gast-c"
+          "71",
+          "73"
         ],
         "members": [
           [
-            "gast-a",
+            "71",
             "gast_a",
             "Gast A",
             5000
@@ -318,7 +318,7 @@
       "refs": null,
       "before": {
         "provider": "google",
-        "voice": "de-DE-Chirp3-HD-Kore"
+        "voice": "de-DE-Neural2-A"
       }
     },
     {

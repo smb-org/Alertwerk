@@ -128,3 +128,125 @@ export interface ChangeDetailResponse extends Omit<ChangeListEntry, "elements"> 
   remaining_elements: number;
   next_cursor: string | null;
 }
+
+/** Upper limit for the body of a restore, with thousands of excluded elements of an import. */
+export const RESTORE_REQUEST_BYTES = 512 * 1024;
+
+/**
+ * What to do with a rule that is connected to the selection. `insert` puts removed variants back and keeps all other work,
+ * `replace` brings back the whole state before the removal, `skip` leaves the rule as it is.
+ */
+export type RestoreRuleMode = "insert" | "replace" | "skip";
+
+/** One stored version of a variant: the entry that removed it, and its place in the rule right before. */
+export interface RestoreVersionKey { seq: number; index: number }
+
+/** Body of `POST /changes/restore/plan`. */
+export interface RestoreRequest {
+  /** 1 to `RESTORE_ENTRY_LIMIT` entries. */
+  seqs: number[];
+  /** Elements of these entries that stay as they are. They are not fetched because something else needs them, either. */
+  exclude?: Array<{ seq: number; kind: string; key: string }>;
+  /** Decisions about the rules in `related`. Without one the preselection counts. */
+  rules?: Array<{ record_id: string; mode: RestoreRuleMode; versions?: RestoreVersionKey[] }>;
+}
+
+export type RestoreStatus = "full" | "limited" | "impossible";
+
+export type RestoreIssueCode =
+  /** Comes back under `new_name`. */
+  | "name_taken"
+  /** What it pointed to is gone for good or excluded. `name` is missing if nobody knows it any more. */
+  | "alert_missing" | "list_missing" | "webhook_missing" | "media_missing" | "counter_missing"
+  /** There is only room for `free` of them. Nothing can be applied until the selection fits. */
+  | "limit_reached"
+  /** The event type has another rule „Sonst“ by now. */
+  | "fallback_exists"
+  | "state_lost" | "old_format" | "corrupt"
+  /** A rule for chat without a slot comes back switched off; „Sonst“ for chat cannot, because it is always on. */
+  | "chat_slot_full"
+  /** The placement comes back, the switch stays off. */
+  | "topfi_not_configured"
+  /** The history only tells that it happened, for example that something was created or a secret was set. */
+  | "not_restorable";
+
+export interface RestoreIssue { code: RestoreIssueCode; name?: string; free?: number }
+
+/** `at` is null if the change was made without an entry. */
+export interface RestoreLastChange { actor: ChangeActor; at: number | null }
+
+export interface RestoreElement {
+  kind: ChangeElementKind;
+  key: string;
+  name: string;
+  new_name?: string;
+  status: RestoreStatus;
+  /** Codes may be unknown to this version. None if `status` is `full`. */
+  issues: RestoreIssue[];
+  /** Somebody changed it since: this is the last change that would be lost. */
+  overwrites?: RestoreLastChange;
+  /** Not selected, but something selected needs it. */
+  required?: true;
+  source_seqs: number[];
+}
+
+/** A removed variant that can be put back. Several with the same `variant` are versions of it: only one can be chosen. */
+export interface RelatedVariant extends RestoreVersionKey {
+  variant: number;
+  weight_pct: number;
+  /** As stored. Its ids can mean something else by now, so use `alert_name`. */
+  actions: unknown[];
+  alert_name: string;
+  actor: ChangeActor;
+  at: number;
+  /** Is put back by the current decision. */
+  selected: boolean;
+}
+
+/** A variant of the rule as it would be afterwards. A weight can be 0 by rounding. */
+export interface RelatedChoice {
+  weight_pct: number;
+  /** The weight today; null for a variant that is not in the rule of today. */
+  previous_weight_pct: number | null;
+  /** With the ids that are valid afterwards. */
+  actions: unknown[];
+}
+
+/** A rule for which there is something to decide or that lost variants with one of the selected alerts. */
+export interface RelatedRule {
+  record_id: string;
+  name: string;
+  /** `deleted`: it is gone and its deletion is not selected. */
+  state: "unchanged" | "changed" | "deleted";
+  /** Who changed or deleted it since. */
+  last_change?: RestoreLastChange;
+  /** False only for `skip`. */
+  selected: boolean;
+  modes: RestoreRuleMode[];
+  /** The decision that counts, preselected or from the request; null if there must be one first. */
+  mode: RestoreRuleMode | null;
+  variants: RelatedVariant[];
+  /** All variants afterwards; null as long as something has to be decided, for `skip`, and if it is not possible. */
+  choices: RelatedChoice[] | null;
+}
+
+/** Answer of `POST /changes/restore/plan`. */
+export interface RestorePlan {
+  /** Changes with the selection, the result and the affected elements, but not with the running value of a counter. */
+  plan_id: string;
+  elements: RestoreElement[];
+  related: RelatedRule[];
+  counts: { full: number; limited: number; impossible: number };
+  /** A rule needs a `mode`, or a variant one of its versions. */
+  needs_choice: boolean;
+  /** False while a choice is open or a limit is exceeded, and if there is nothing to change. */
+  applicable: boolean;
+  /** At least one rule for chat is only active once the channel has got its slot. */
+  needs_chat_slot: boolean;
+}
+
+/**
+ * Whether the channel can have active rules for chat: `committed` it has its slot, `available` it could get one, `full`
+ * all are taken, `inactive` the channel itself is not active.
+ */
+export type ChatSlotState = "committed" | "available" | "full" | "inactive";

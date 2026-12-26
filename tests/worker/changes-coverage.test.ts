@@ -81,6 +81,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
 /** `src/changes-api.ts`. */
 const CHANGES_ROUTES: Record<string, Coverage> = {
   "GET /media/trash": READS, "GET /changes/media/*": READS, "GET /changes": READS, "GET /changes/*": READS,
+  "POST /changes/restore/plan": { not: "prüft nur, was ein Zurückholen ergäbe" },
   "POST /media/*/(restore|purge)": logged("Medium zurückholen", "Medium endgültig löschen")
 };
 
@@ -121,7 +122,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   setTopfiSecret: logged("Topfi-Zugang setzen"), removeTopfiSecret: logged("Topfi-Zugang entfernen"),
   importConfig: logged("Import"), setSuspended: logged("Sperren", "Freigeben", "Sperre im Alarm"),
   storeUserToken: logged("Autorisieren"), onRevocation: logged("Widerruf"), getUserAccessToken: logged("Token abgelehnt"),
-  actionStatus: READS, trashedMediaKey: READS, listWebhookTargets: READS, listCounters: READS, exportConfig: READS,
+  actionStatus: READS, trashedMediaKey: READS, planRestore: READS, listWebhookTargets: READS, listCounters: READS, exportConfig: READS,
   eventStatuses: READS, eventSubTypes: READS, chatRuleState: READS, getEventSubState: READS, getEventSubSyncStatus: READS,
   oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, topfiJob: READS,
   getStageHolder: READS, checkLink: READS, mediaIsServable: READS, getLinkGenerations: READS,

@@ -1,0 +1,559 @@
+import { MEDIA_TRASH_RETENTION_MS, type ChangeElementKind, type RestoreElement, type RestoreIssue,
+  type RestoreIssueCode, type RestoreLastChange } from "../../shared/changes";
+import { validateMediaTrim } from "../../shared/media-trim";
+import { isGoogleTtsVoice } from "../../shared/voice";
+import { isCounterName } from "../../actions/counter";
+import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
+import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
+import { hasStoredTopfiSecret } from "../topfi-credentials";
+import { changesSince, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
+  type HistoryElement } from "./history";
+import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
+import { restoredName } from "./merge";
+import { repairDocument, type RuleTargets } from "./repair";
+import { CONFIG_GROUPS, readSettings } from "./settings";
+import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
+import type { CounterValue, RestoreStep } from "./steps";
+import { trashOperationId } from "./trash";
+import type { StateRow } from "./upgrade";
+
+/** What planning a restore needs of a channel. */
+export interface RestoreContext extends HistoryContext {
+  webhookTargets(): ReadonlyArray<{ id: string; name: string }>;
+  /** Whether the settings route would accept these values. It looks up a background image among the media of today. */
+  validateSettings(values: Record<string, unknown>): boolean;
+}
+
+/** The chosen elements by kind and key, for each the oldest first, and what the user took out as `kind:key`. */
+export interface RestoreSelection {
+  groups: ReadonlyMap<string, ReadonlyMap<string, readonly HistoryElement[]>>;
+  excluded: ReadonlySet<string>;
+}
+
+/** The elements of one kind, those changed last first. */
+export function selected(selection: RestoreSelection, kind: string): Array<[string, readonly HistoryElement[]]> {
+  return [...selection.groups.get(kind) ?? []].sort(([, a], [, b]) => b.at(-1)!.seq - a.at(-1)!.seq || b.at(-1)!.id - a.at(-1)!.id);
+}
+
+/** Hands out ids: a record gets its old one if that is free, otherwise the next one after all others. */
+export class IdSpace {
+  private readonly used: Set<number>;
+
+  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule") {
+    this.used = new Set(ctx.sql.exec<{ id: number }>(`SELECT id FROM ${table}`).toArray().map((row) => row.id));
+  }
+
+  has(id: number): boolean { return this.used.has(id); }
+
+  assign(records: ReadonlyArray<{ id: number }>): void {
+    const left = records.filter((record) => {
+      if (this.used.has(record.id)) return true;
+      this.used.add(record.id);
+      return false;
+    });
+    let next = Math.max(0, ...this.used);
+    for (const record of left) {
+      next += 1;
+      record.id = next;
+      this.used.add(next);
+    }
+  }
+}
+
+/** A record that will be there with this id. It is only written if `op` is not null. */
+interface PlannedRecord { key: string; element: RestoreElement; op: "insert" | "update" | null; id: number; name: string; source: number }
+interface PlannedAlert extends PlannedRecord { doc: string }
+interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; upsert: StoredListMember[]; remove: string[] }
+interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue }
+
+/** A state to go back to, compared with today. */
+interface Goal { row: StateRow; source: number; current: ElementState | null; same: boolean; overwrites?: RestoreLastChange }
+
+/**
+ * The state of the channel as it would be after the restore, which every reference is checked against. It only reads the
+ * tables. Asking for something deleted that can come back plans it too, and names it as `required`.
+ */
+export class TargetState implements ReferenceLookup, RuleTargets {
+  readonly elements: RestoreElement[] = [];
+  /** The prints of today of all elements the result depends on, null for a missing one. */
+  readonly prints: Record<string, string | null> = {};
+  private readonly tables: ReferenceLookup;
+  private readonly alertIds: IdSpace;
+  private readonly listIds: IdSpace;
+  private readonly media = new Map<number, string | null>();
+  private readonly alerts = new Map<string, PlannedAlert | null>();
+  private readonly lists = new Map<string, PlannedList | null>();
+  private readonly counters = new Map<string, PlannedCounter | null>();
+  private readonly direct: RestoreStep[] = [];
+
+  constructor(private readonly ctx: RestoreContext, private readonly selection: RestoreSelection) {
+    this.tables = tableLookup(ctx, () => ctx.webhookTargets());
+    this.alertIds = new IdSpace(ctx, "alert");
+    this.listIds = new IdSpace(ctx, "user_list");
+    for (const [key, changes] of selected(selection, "media")) this.planMedia(key, changes);
+    this.planLists();
+    for (const [key, changes] of selected(selection, "counter")) this.counters.set(key, this.planCounter(key, changes));
+    for (const [key, changes] of selected(selection, "alert")) this.alerts.set(key, this.planAlert(key, changes));
+    this.alertIds.assign([...this.alerts.values()].filter((alert) => alert !== null && alert.op === "insert") as PlannedAlert[]);
+  }
+
+  // Lookup for the validators.
+
+  alertExists(id: number): boolean { return this.alertIds.has(id); }
+  listExists(id: number): boolean { return this.listIds.has(id); }
+  mediaKind(id: number): string | null { return this.media.get(id) ?? this.tables.mediaKind(id); }
+  counterReserved(name: string): boolean { return !this.counters.get(name) && this.tables.counterReserved(name); }
+  webhookExists(id: string): boolean { return this.tables.webhookExists(id); }
+
+  // What rules need.
+
+  alertId(recordId: string): number | null {
+    const known = this.alerts.get(recordId)?.id ?? this.recordId("alert", recordId);
+    if (known !== null || this.alerts.has(recordId)) return known;
+    const deletion = this.deletionOf("alert", recordId);
+    if (!deletion) return null;
+    const alert = this.planAlert(recordId, [deletion], true);
+    this.alerts.set(recordId, alert);
+    if (alert) this.alertIds.assign([alert]);
+    return alert?.id ?? null;
+  }
+
+  listId(recordId: string): number | null {
+    const known = this.lists.get(recordId)?.id ?? this.recordId("user_list", recordId);
+    if (known !== null || this.lists.has(recordId)) return known;
+    const deletion = this.deletionOf("list", recordId);
+    if (!deletion) return null;
+    const list = this.planList(recordId, [deletion], true);
+    this.lists.set(recordId, list);
+    if (list) this.listIds.assign([list]);
+    return list?.id ?? null;
+  }
+
+  provideCounter(name: string): boolean {
+    if (this.counters.get(name) || this.ctx.sql.exec("SELECT 1 FROM counter WHERE name = ?", name).toArray().length > 0) return true;
+    if (!this.counters.has(name)) {
+      const deletion = this.deletionOf("counter", name);
+      if (deletion) this.counters.set(name, this.planCounter(name, [deletion], true));
+    }
+    // Without a reservation the counter comes into being with the first event that counts.
+    return Boolean(this.counters.get(name)) || !this.tables.counterReserved(name);
+  }
+
+  counterName(name: string): string | undefined { return latestDeletion(this.ctx, "counter", name)?.name; }
+
+  /** The kind of a medium that is there or can be taken out of the trash. */
+  provideMedia(id: number): string | null {
+    const known = this.mediaKind(id);
+    if (known !== null || this.media.has(id) || this.isExcluded("media", String(id))) return known;
+    this.planMedia(String(id), null);
+    return this.media.get(id) ?? null;
+  }
+
+  /** Whether `alertId` would find the alert, without planning anything. */
+  canProvideAlert(recordId: string): boolean {
+    if (this.alerts.has(recordId)) return this.alerts.get(recordId) !== null || this.recordId("alert", recordId) !== null;
+    return this.recordId("alert", recordId) !== null || this.deletionOf("alert", recordId) !== null;
+  }
+
+  /** Selected alerts that are missing today and come back. */
+  returningAlerts(): Set<string> {
+    return new Set([...this.alerts].filter(([, alert]) => alert?.op === "insert" && !alert.element.required).map(([key]) => key));
+  }
+
+  alertName(recordId: string): string | undefined {
+    return this.alerts.get(recordId)?.name ??
+      this.ctx.sql.exec<{ name: string }>("SELECT name FROM alert WHERE record_id = ?", recordId).toArray()[0]?.name ??
+      latestDeletion(this.ctx, "alert", recordId)?.name;
+  }
+
+  isExcluded(kind: string, key: string): boolean { return this.selection.excluded.has(`${kind}:${key}`); }
+
+  /** Adds the answer for one element. Issues make it `limited`, unless it is impossible. */
+  report(changes: readonly HistoryElement[], issues: readonly RestoreIssue[] = [],
+    more: { impossible?: boolean; required?: boolean; name?: string; overwrites?: RestoreLastChange | null | undefined } = {}): RestoreElement {
+    const last = changes.at(-1)!;
+    const element: RestoreElement = {
+      kind: last.kind as ChangeElementKind, key: last.key, name: more.name ?? last.name,
+      status: more.impossible ? "impossible" : issues.length > 0 ? "limited" : "full", issues: [...issues],
+      ...(more.overwrites && !more.impossible ? { overwrites: more.overwrites } : {}), ...(more.required ? { required: true as const } : {}),
+      source_seqs: [...new Set(changes.map((change) => change.seq))]
+    };
+    this.elements.push(element);
+    return element;
+  }
+
+  refuse(changes: readonly HistoryElement[], code: RestoreIssueCode, required = false): null {
+    this.report(changes, [{ code }], { impossible: true, required });
+    return null;
+  }
+
+  // Settings come last, but need media.
+
+  planSettings(): void {
+    for (const [key, changes] of selected(this.selection, "settings")) this.planSettingsGroup(key, changes);
+  }
+
+  /** Limits and names over the whole selection. Call it once, after everything that can still ask for something. */
+  finish(): RestoreStep[] {
+    const { sql } = this.ctx;
+    const alerts = planned(this.alerts);
+    limit(alerts, ALERT_LIMIT - sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM alert").one().count);
+    name(alerts, sql.exec<Named>("SELECT record_id AS key, name FROM alert").toArray(), 80, (text) => text);
+    const lists = planned(this.lists);
+    limit(lists, USER_LIST_LIMIT - sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM user_list WHERE system = 0").one().count);
+    name(lists, sql.exec<Named>("SELECT record_id AS key, name FROM user_list").toArray(), 40, (text) => text);
+    const counters = planned(this.counters);
+    name(counters, sql.exec<Named>("SELECT name AS key, label AS name FROM counter").toArray(), 50, (text) => text.trim().toLowerCase());
+    return [...this.direct,
+      ...lists.filter(isWritten).map((list): RestoreStep => {
+        const common = { key: list.key, source_seq: list.source, id: list.id, upsert: list.upsert, remove: list.remove };
+        return list.kind === "list" ? { kind: "list", op: list.op!, name: list.name, ...common }
+          : { kind: "list_members", user_ids: list.userIds, ...common };
+      }),
+      ...counters.filter(isWritten).map((counter): RestoreStep => ({ kind: "counter", op: counter.op!, key: counter.key,
+        source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value })),
+      ...alerts.filter(isWritten).map((alert): RestoreStep => ({ kind: "alert", op: alert.op!, key: alert.key,
+        source_seq: alert.source, id: alert.id, name: alert.name, doc: alert.doc }))];
+  }
+
+  private recordId(table: "alert" | "user_list", recordId: string): number | null {
+    return this.ctx.sql.exec<{ id: number }>(`SELECT id FROM ${table} WHERE record_id = ?`, recordId).toArray()[0]?.id ?? null;
+  }
+
+  private deletionOf(kind: ChangeElementKind, key: string): HistoryElement | null {
+    return this.isExcluded(kind, key) ? null : latestDeletion(this.ctx, kind, key);
+  }
+
+  /** The state before the oldest change; the reason if there is none. */
+  private goal(changes: readonly HistoryElement[], current: ElementState | null): Goal | RestoreIssueCode {
+    const taken = changes.filter((change) => change.stateVersion !== null);
+    const oldest = taken[0];
+    if (!oldest) return "not_restorable";
+    this.prints[`${oldest.kind}:${oldest.key}`] = current?.print ?? null;
+    const stored = storedState(this.ctx, oldest);
+    if (!stored.ok) return stored.issue;
+    const same = current !== null && statePrint(oldest.kind as ChangeElementKind, stored.row) === current.print;
+    return { row: stored.row, source: oldest.seq, current, same,
+      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) ? {}
+        : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
+  }
+
+  /** `changes` is null for a medium that something needs. Media without a state can only be taken out of the trash. */
+  private planMedia(key: string, changes: readonly HistoryElement[] | null): void {
+    const id = Number(key);
+    const row = this.ctx.sql.exec<{ id: number; name: string; kind: string; duration_ms: number | null; trim_start_ms: number | null;
+      trim_end_ms: number | null; pending_deletion: number; trashed_at: number | null }>(
+      `SELECT id, name, kind, duration_ms, trim_start_ms, trim_end_ms, pending_deletion, trashed_at FROM media WHERE id = ?`,
+      Number.isSafeInteger(id) ? id : 0).toArray()[0];
+    const inTrash = row !== undefined && row.trashed_at !== null && row.trashed_at > this.ctx.now - MEDIA_TRASH_RETENTION_MS;
+    const current = row?.pending_deletion === 0 ? readElementState(this.ctx, "media", key) : null;
+    // The time tells one stay in the trash from the next.
+    this.prints[`media:${key}`] = current?.print ?? (inTrash ? `trash:${String(row.trashed_at)}` : null);
+    if (changes === null) {
+      if (!inTrash) return;
+      const entry = this.ctx.sql.exec<{ seq: number }>("SELECT seq FROM change_entry WHERE operation_id = ?",
+        trashOperationId(id, row.trashed_at!)).toArray()[0];
+      this.elements.push({ kind: "media", key, name: row.name, status: "full", issues: [], required: true,
+        source_seqs: entry ? [entry.seq] : [] });
+      this.media.set(id, row.kind);
+      this.direct.push({ kind: "media", key, id, source_seq: entry?.seq ?? null, untrash: true, values: null });
+      return;
+    }
+    if (!row || (current === null && !inTrash)) {
+      this.media.set(id, null);
+      this.report(changes, [{ code: "media_missing", name: row?.name ?? changes.at(-1)!.name }], { impossible: true });
+      return;
+    }
+    const printed = this.prints[`media:${key}`] ?? null;
+    const goal = this.goal(changes, current);
+    this.prints[`media:${key}`] = printed;
+    const isDeletion = changes.some((change) => change.action === "delete");
+    if (typeof goal === "string" && !(isDeletion && (goal === "not_restorable" || goal === "state_lost"))) {
+      this.refuse(changes, goal);
+      return;
+    }
+    const trim = typeof goal === "string" ? null
+      : { trim_start_ms: (goal.row.trim_start_ms ?? null) as number | null, trim_end_ms: (goal.row.trim_end_ms ?? null) as number | null };
+    if (trim && validateMediaTrim(trim, row).length > 0) {
+      this.refuse(changes, "old_format");
+      return;
+    }
+    const wanted = typeof goal === "string" || !trim ? null : { name: String(goal.row.name), ...trim };
+    const values = wanted && (wanted.name !== row.name || wanted.trim_start_ms !== row.trim_start_ms ||
+      wanted.trim_end_ms !== row.trim_end_ms) ? wanted : null;
+    this.media.set(id, row.kind);
+    this.report(changes, [], { overwrites: typeof goal === "string" ? undefined : goal.overwrites });
+    if (current === null || values) this.direct.push({ kind: "media", key, id, untrash: current === null, values,
+      source_seq: typeof goal === "string" ? changes[0]!.seq : goal.source });
+  }
+
+  private planAlert(key: string, changes: readonly HistoryElement[], required = false): PlannedAlert | null {
+    const goal = this.goal(changes, readElementState(this.ctx, "alert", key));
+    if (typeof goal === "string") return this.refuse(changes, goal, required);
+    const { row, current } = goal;
+    const text = String(row.name);
+    if (goal.same) return { key, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), name: text,
+      source: goal.source, doc: String(row.doc) };
+    const repaired = repairDocument(parseJson(String(row.doc)), (id) => this.provideMedia(id));
+    const issues = repaired.missing.map((id): RestoreIssue => {
+      const name = lastMediaName(this.ctx, id);
+      return { code: "media_missing", ...(name === undefined ? {} : { name }) };
+    });
+    if (validateAlertName(text) || !validateAlertDocument(this, repaired.doc).valid) {
+      this.report(changes, issues.length > 0 ? issues : [{ code: "old_format" }], { impossible: true, required });
+      return null;
+    }
+    return { key, element: this.report(changes, issues, { name: text, required, overwrites: goal.overwrites }),
+      op: current ? "update" : "insert", id: Number(current ? current.row.id : row.id), name: text, source: goal.source,
+      doc: repaired.missing.length > 0 ? JSON.stringify(repaired.doc) : String(row.doc) };
+  }
+
+  /** A list and changes of its members belong together: both are taken back in the order of the entries. */
+  private planLists(): void {
+    const all = new Map(selected(this.selection, "list").map(([key, changes]) => [key, [...changes]]));
+    for (const [key, changes] of selected(this.selection, "list_members")) all.set(key, [...all.get(key) ?? [], ...changes]);
+    for (const [key, changes] of all) this.lists.set(key, this.planList(key, changes.sort((a, b) => a.seq - b.seq || a.id - b.id)));
+    this.listIds.assign([...this.lists.values()].filter((list) => list !== null && list.op === "insert") as PlannedList[]);
+  }
+
+  private planList(key: string, changes: readonly HistoryElement[], required = false): PlannedList | null {
+    const { ctx } = this;
+    const current = readElementState(ctx, "list", key);
+    let whole = changes.filter((change) => change.kind === "list");
+    const some = changes.filter((change) => change.kind === "list_members");
+    let isFetched = required;
+    if (!current && whole.length === 0) {
+      const deletion = this.deletionOf("list", key);
+      if (!deletion) return this.refuse(some, "list_missing");
+      whole = [deletion];
+      isFetched = true;
+    }
+    let goal: Goal | null = null;
+    if (whole.length > 0) {
+      const found = this.goal(whole, current);
+      if (typeof found === "string") {
+        this.refuse(whole, found, isFetched);
+        if (!current) return some.length > 0 ? this.refuse(some, "list_missing") : null;
+      } else goal = found;
+    }
+    const before = new Map((current?.row.members as StoredListMember[] | undefined ?? []).map((member) => [member[0], member]));
+    const members = goal ? new Map((goal.row.members as StoredListMember[]).map((member) => [member[0], member])) : new Map(before);
+    const userIds = new Set<string>();
+    let membersIssue: RestoreIssueCode | null = null;
+    const states = some.filter((change) => change.stateVersion !== null).map((change) => ({ change, state: storedState(ctx, change) }));
+    if (some.length > 0 && states.length === 0) membersIssue = "not_restorable";
+    for (const { state } of states) if (!state.ok) membersIssue ??= state.issue;
+    if (!membersIssue) for (const { change, state } of states.reverse()) {
+      // An older state of the whole list already is without this change.
+      if (!state.ok || (goal && change.seq >= goal.source)) continue;
+      const kept = new Map((state.row.members as StoredListMember[]).map((member) => [member[0], member]));
+      for (const id of state.row.user_ids as string[]) {
+        userIds.add(id);
+        const member = kept.get(id);
+        if (member) members.set(id, member); else members.delete(id);
+      }
+    }
+    if (membersIssue) this.refuse(some, membersIssue);
+    if (membersIssue && !goal) return null;
+
+    const upsert = [...members.values()].filter((member) => {
+      const old = before.get(member[0]);
+      return !old || old[1] !== member[1] || old[2] !== member[2];
+    }).sort((a, b) => a[0] < b[0] ? -1 : 1);
+    const remove = [...before.keys()].filter((id) => !members.has(id)).sort();
+    const text = goal ? String(goal.row.name) : current!.name;
+    const refuse = (issue: RestoreIssue): null => {
+      if (goal) this.report(whole, [issue], { impossible: true, required: isFetched });
+      if (some.length > 0 && !membersIssue) this.report(some, [issue], { impossible: true });
+      return null;
+    };
+    if ((goal && !isListName(text)) || !upsert.every(([id, login, displayName]) =>
+      isTwitchId(id) && isLogin(login) && isDisplayName(displayName))) return refuse({ code: "old_format" });
+    if (members.size > LIST_MEMBER_LIMIT) {
+      const added = upsert.filter(([id]) => !before.has(id)).length;
+      return refuse({ code: "limit_reached", free: Math.max(0, LIST_MEMBER_LIMIT - (members.size - added)) });
+    }
+    const inserted = current === null;
+    if (!goal) this.prints[`list_members:${key}`] = readMembersState(ctx, key, [...userIds].sort())?.print ?? null;
+    const isWritten = inserted || upsert.length > 0 || remove.length > 0 || (goal !== null && !goal.same);
+    const element = goal ? this.report(whole, [], { name: text, required: isFetched,
+      overwrites: goal.overwrites && this.otherListChange(changes) }) : null;
+    const other = some.length > 0 && !membersIssue && !goal && isWritten ? this.otherMemberChange(some, userIds) : null;
+    const memberElement = some.length > 0 && !membersIssue ? this.report(some, [], { overwrites: other }) : null;
+    return { key, element: (element ?? memberElement)!, kind: goal ? "list" : "list_members", id: Number((current?.row ?? goal!.row).id),
+      op: !isWritten ? null : inserted ? "insert" : "update", name: text, source: goal?.source ?? some[0]!.seq,
+      userIds: [...userIds].sort(), upsert, remove };
+  }
+
+  /** The state of a list contains its members, so changes of them count too; null if all of them are selected. */
+  private otherListChange(changes: readonly HistoryElement[]): RestoreLastChange | null {
+    const other = lastOtherChange(this.ctx, changes, ["list", "list_members"]);
+    return other.at === null && changes.some((change) => change.kind === "list_members") ? null : other;
+  }
+
+  /** The last change of one of these members that is not selected; null if there is none. */
+  private otherMemberChange(changes: readonly HistoryElement[], userIds: ReadonlySet<string>): RestoreLastChange | null {
+    const known = new Set(changes.map((change) => change.id));
+    const last = changesSince(this.ctx, "list_members", changes[0]!.key, changes[0]!.seq).filter((change) => {
+      const stored = known.has(change.id) ? null : storedState(this.ctx, change);
+      return stored?.ok && (stored.row.user_ids as string[]).some((id) => userIds.has(id));
+    }).at(-1);
+    return last ? { actor: last.actor, at: last.at } : null;
+  }
+
+  private planCounter(key: string, changes: readonly HistoryElement[], required = false): PlannedCounter | null {
+    const goal = this.goal(changes, readElementState(this.ctx, "counter", key));
+    if (typeof goal === "string") return this.refuse(changes, goal, required);
+    const { row, current } = goal;
+    const label = String(row.label).trim();
+    const limitValue = row.goal as number | null;
+    if (!isCounterName(key) || label.length < 1 || label.length > 50 ||
+        (limitValue !== null && !(Number.isSafeInteger(limitValue) && numberInRange(limitValue, 1, 1_000_000_000)))) {
+      return this.refuse(changes, "old_format", required);
+    }
+    const value = this.counterValue(key, changes, current !== null);
+    if (value === null) return this.refuse(changes, "state_lost", required);
+    const isSame = goal.same && "add" in value && value.add === 0;
+    return { key, element: this.report(changes, [], { name: label, required, overwrites: goal.overwrites }), name: label,
+      op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value };
+  }
+
+  /**
+   * Takes the changes back from the newest on. A reset and an import had a value to go on from, so what was counted since
+   * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. Every other
+   * change left the value alone. A missing counter starts with the value of its deletion. Null if a state is lost.
+   */
+  private counterValue(key: string, changes: readonly HistoryElement[], exists: boolean): CounterValue | null {
+    let value: CounterValue | null = exists ? { add: 0 } : null;
+    const valueOf = (change: HistoryElement | null): number | null => {
+      const stored = change ? storedState(this.ctx, change) : null;
+      return stored?.ok ? stored.row.value as number : null;
+    };
+    const taken = changes.filter((change) => change.stateVersion !== null);
+    if (!exists) {
+      const last = valueOf(latestDeletion(this.ctx, "counter", key)) ?? valueOf(taken.at(-1)!);
+      if (last === null) return null;
+      value = { set: last };
+    }
+    for (const change of [...taken].reverse()) {
+      const after = change.summary.value;
+      const isReset = change.action === "reset";
+      if (change.afterPrint === null || (!isReset && change.action !== "set_value" && typeof after !== "number")) continue;
+      const before = valueOf(change);
+      if (before === null) return null;
+      if (change.action === "set_value") {
+        value = { set: before };
+        continue;
+      }
+      const more: number = before - (isReset ? 0 : after as number);
+      value = "set" in value! ? { set: value.set + more } : { add: value!.add + more };
+    }
+    return value;
+  }
+
+  private planSettingsGroup(key: string, changes: readonly HistoryElement[]): void {
+    if (readSettings(this.ctx, key) === null) {
+      this.refuse(changes, "old_format");
+      return;
+    }
+    const goal = this.goal(changes, readElementState(this.ctx, "settings", key));
+    if (typeof goal === "string") {
+      this.refuse(changes, goal);
+      return;
+    }
+    const issues: RestoreIssue[] = [];
+    let values = goal.row;
+    const missing = (id: number): RestoreIssue => {
+      const name = lastMediaName(this.ctx, id);
+      return { code: "media_missing", ...(name === undefined ? {} : { name }) };
+    };
+    if (!goal.same) {
+      if (key === "topfi" && Object.keys(values).length > 0) {
+        const { preview_media_id: preview = null, embed } = values;
+        if (!isTopfiEmbed(embed) || (preview !== null && !Number.isSafeInteger(preview))) {
+          this.refuse(changes, "old_format");
+          return;
+        }
+        if (preview !== null && this.provideMedia(preview as number) !== "image") {
+          issues.push(missing(preview as number));
+          values = { ...values, preview_media_id: null };
+        }
+        if (values.enabled === true && !hasStoredTopfiSecret(this.ctx.readKv("topfi_secret"))) {
+          issues.push({ code: "topfi_not_configured" });
+          values = { ...values, enabled: false };
+        }
+      } else if (key === "voice") {
+        if (Object.keys(values).length > 0 && !isGoogleTtsVoice(values.voice)) {
+          this.refuse(changes, "old_format");
+          return;
+        }
+      } else if (key === "block_terms" || Object.hasOwn(CONFIG_GROUPS, key)) {
+        const { scene_bg: background, ...others } = values;
+        const image = isRecord(background) && background.kind === "image" && Number.isSafeInteger(background.media_id) &&
+          Object.keys(background).length === 2 ? background.media_id as number : null;
+        // Without its image nothing of a background is left, so the one of today stays.
+        if (image !== null && this.provideMedia(image) !== "image") {
+          this.report(changes, [missing(image)], { impossible: true });
+          return;
+        }
+        if (!this.ctx.validateSettings(image === null ? values : others)) {
+          this.refuse(changes, "old_format");
+          return;
+        }
+      }
+    }
+    this.report(changes, issues, { overwrites: goal.overwrites });
+    const print = statePrint("settings", values);
+    if (print !== goal.current?.print) this.direct.push({ kind: "settings", key, source_seq: goal.source, values });
+  }
+}
+
+/** Rebuilds the state there would be after the restore from the selection; rules are planned on top of it. */
+export function buildTargetState(ctx: RestoreContext, selection: RestoreSelection): TargetState {
+  return new TargetState(ctx, selection);
+}
+
+interface Named extends Record<string, SqlStorageValue> { key: string; name: string }
+
+function planned<T>(records: ReadonlyMap<string, T | null>): T[] {
+  return [...records.values()].filter((record): record is T => record !== null);
+}
+
+function isWritten(record: { op: string | null; element: RestoreElement }): boolean {
+  return record.op !== null && record.element.status !== "impossible";
+}
+
+/** What does not fit is impossible, so that the user decides what to leave out. */
+export function limit(records: ReadonlyArray<{ op: string | null; element: RestoreElement }>, room: number): void {
+  const free = Math.max(0, room);
+  for (const { element } of records.filter((record) => record.op === "insert").slice(free)) {
+    element.status = "impossible";
+    element.issues.push({ code: "limit_reached", free });
+    delete element.overwrites;
+  }
+}
+
+/** Gives a record that would take the name of another one a new name. Who has its name already today keeps it. */
+function name(records: ReadonlyArray<{ key: string; name: string; op: string | null; element: RestoreElement }>,
+  today: readonly Named[], length: number, compared: (name: string) => string): void {
+  const written = records.filter(isWritten);
+  const own = new Map(today.map((record) => [record.key, compared(record.name)]));
+  const moving = written.filter((record) => own.get(record.key) !== compared(record.name));
+  const free = new Set(moving.map((record) => record.key));
+  const taken = new Set([...own].filter(([key]) => !free.has(key)).map(([, text]) => text));
+  for (const record of moving) {
+    const next = restoredName(record.name, (candidate) => taken.has(compared(candidate)), length);
+    taken.add(compared(next));
+    if (next === record.name) continue;
+    record.name = next;
+    record.element.new_name = next;
+    record.element.issues.push({ code: "name_taken" });
+    record.element.status = "limited";
+  }
+}
+
+/** As the settings of Topfi accept it. */
+function isTopfiEmbed(value: unknown): boolean {
+  return isRecord(value) && numberInRange(value.x, 0, 1920) && numberInRange(value.foot, 0, 1080) &&
+    numberInRange(value.size, 100, 1920) && typeof value.subtitles === "boolean";
+}

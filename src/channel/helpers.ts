@@ -209,3 +209,38 @@ export function checkRevision(expected: unknown, current: number): Response | nu
   if (!Number.isSafeInteger(expected) || (expected as number) < 0) return apiError("invalid_expected_revision", 400);
   return expected === current ? null : apiError("revision_conflict", 409, { revision: current });
 }
+
+/** Reads a JSON object of at most `maxBytes`, also if the length in the header is missing or wrong. */
+export async function readApiJson(request: Request, maxBytes: number): Promise<
+  { ok: true; value: Record<string, unknown> } | { ok: false; status: number; error: string }
+> {
+  const contentLength = request.headers.get("content-length");
+  if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) > maxBytes)) {
+    return { ok: false, status: 413, error: "body_too_large" };
+  }
+  if (!request.body) return { ok: false, status: 400, error: "invalid_json" };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let value: unknown;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      totalBytes += next.value.byteLength;
+      if (totalBytes > maxBytes) {
+        try { await reader.cancel(); } catch { /* Keep the size rejection. */ }
+        return { ok: false, status: 413, error: "body_too_large" };
+      }
+      chunks.push(next.value);
+    }
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+  } catch {
+    try { await reader.cancel(); } catch { /* Body may already be closed. */ }
+    return { ok: false, status: 400, error: "invalid_json" };
+  } finally { reader.releaseLock(); }
+  return isRecord(value) ? { ok: true, value } : { ok: false, status: 400, error: "object_required" };
+}

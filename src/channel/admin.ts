@@ -8,7 +8,7 @@ import {
   type RuleConditions,
   type RuleEventType
 } from "../shared/types";
-import { resolveScene, validateComposition } from "../shared/compose";
+import { resolveScene } from "../shared/compose";
 import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
   uncoveredLeaves
@@ -24,7 +24,7 @@ import { isCounterName } from "../actions/counter";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
+import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS,
   persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
@@ -34,7 +34,7 @@ import {
   isRecord, parseJson, isTwitchId, isEventType, numberInRange, eventSubTypesChanged,
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
-  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
@@ -43,6 +43,8 @@ import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMe
 import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
 import { listChanges, readChange } from "./changes/list";
+import { tableLookup, validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
+import { planRestore } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import {
@@ -55,7 +57,7 @@ import { raiseRevisionHighWater } from "./changes/revision";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
-import type { ChangeActor } from "../shared/changes";
+import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
@@ -537,7 +539,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
-    const referenceError = this.validateRuleReferences(eventType, conditions, value.always_actions, value.choices);
+    const referenceError = validateRuleReferences(this.references(), conditions, value.always_actions, value.choices);
     if (referenceError) return apiValidation([referenceError]);
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rule WHERE event_type = ?", eventType).one().n;
     if (count >= 100) return apiError("rule_limit", 409);
@@ -593,7 +595,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const errors = validateRule(draft, row.event_type as RuleEventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
-    const referenceError = this.validateRuleReferences(row.event_type as RuleEventType, conditions, value.always_actions, value.choices);
+    const referenceError = validateRuleReferences(this.references(), conditions, value.always_actions, value.choices);
     if (referenceError) return apiValidation([referenceError]);
     if (!rollback && runsOnNewerSchema(this.changeContext()) &&
         losesReferences(ruleReferences(this.ruleFromRow(row)), ruleReferences(draft))) return apiError("delete_locked", 503);
@@ -857,47 +859,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
   }
 
-  private validateRuleReferences(type: RuleEventType, conditions: RuleConditions, always: unknown, choices: unknown):
-    { field: string; code: string } | null {
-    for (const [index, condition] of conditions.all.entries()) {
-      if (condition.op === "in_list" || condition.op === "not_in_list") {
-        const listId = isRecord(condition.value) ? condition.value.list_id : null;
-        if (!Number.isSafeInteger(listId) || !this.ctx.storage.sql.exec<{ id: number }>(
-          "SELECT id FROM user_list WHERE id = ?", listId as number
-        ).toArray()[0]) return { field: `conditions.all[${index}].value.list_id`, code: "reference" };
-      }
-    }
-    const groups = [Array.isArray(always) ? always : [], ...(Array.isArray(choices) ? choices.map((item) =>
-      isRecord(item) && Array.isArray(item.actions) ? item.actions : []) : [])];
-    for (const [groupIndex, actions] of groups.entries()) for (const [actionIndex, action] of actions.entries()) {
-      if (!isRecord(action)) continue;
-      const actionPath = groupIndex === 0 ? `always_actions[${actionIndex}]`
-        : `choices[${groupIndex - 1}].actions[${actionIndex}]`;
-      const counterName = action.type === "counter" ? action.counter
-        : action.type === "ignore" ? action.count_as : null;
-      if (typeof counterName === "string" && this.counterNameIsReserved(counterName)) {
-        return { field: `${actionPath}.${action.type === "counter" ? "counter" : "count_as"}`,
-          code: "counter_deleted" };
-      }
-      const alertId = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : null;
-      if (alertId !== null && !this.ctx.storage.sql.exec<{ id: number }>(
-        "SELECT id FROM alert WHERE id = ?", alertId as number
-      ).toArray()[0]) return { field: actionPath, code: "alert_reference" };
-      if (action.type === "webhook" && (typeof action.target_id !== "string" ||
-          !this.readWebhookTargetRows().some((target) => target.id === action.target_id))) {
-        return { field: `${actionPath}.target_id`, code: "webhook_target_reference" };
-      }
-    }
-    return null;
-  }
-
   private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
     if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
-    const validation = this.validateAlertDocument(value.doc);
+    const validation = validateAlertDocument(this.references(), value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
@@ -923,7 +891,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       { revision: row.revision, record_id: row.record_id });
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
-    const validation = this.validateAlertDocument(value.doc);
+    const validation = validateAlertDocument(this.references(), value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name, id)) return apiError("alert_name_exists", 409);
@@ -988,11 +956,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?", name, exceptId).toArray().length > 0;
   }
 
-  private validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition> {
-    const mediaKinds = mediaKindsForValidation(this.ctx.storage.sql.exec<{
-      id: number; kind: string; pending_deletion: number;
-    }>("SELECT id, kind, pending_deletion FROM media").toArray());
-    return validateComposition(doc, mediaKinds);
+  private references(): ReferenceLookup {
+    return tableLookup(this.changeContext(), () => this.readWebhookTargetRows());
   }
 
   private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Response {
@@ -1701,15 +1666,23 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
+  /** `POST /changes/restore/plan`: only reads. `chat` is what the Worker asked the `DirectoryObject` right before. */
+  async planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string }> {
+    const planned = planRestore({ ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
+      validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
+        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response)
+    }, request, chat, Date.now());
+    return planned.ok ? { status: 200, json: JSON.stringify(planned.plan) }
+      : { status: planned.status, json: JSON.stringify({ error: planned.error }) };
+  }
+
   private configTransferContext(): ConfigTransferContext {
     return {
       ...this.changeContext(),
       readRules: () => this.readRules(null),
       readWebhookTargets: () => this.readWebhookTargetRows(),
       blockTerms: () => this.blockTerms(),
-      validateAlertDocument: (doc) => this.validateAlertDocument(doc),
-      validateRuleReferences: (type, conditions, always, choices) =>
-        this.validateRuleReferences(type, conditions, always, choices),
+      references: this.references(),
       prepareSettings: (value) => {
         const settings = this.prepareSettingsConfig(value);
         return settings instanceof Response ? null : settings;
@@ -1836,40 +1809,6 @@ function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string
     target[segments.at(-1)!] = value;
   }
   return merged;
-}
-
-async function readApiJson(request: Request, maxBytes: number): Promise<
-  { ok: true; value: Record<string, unknown> } | { ok: false; status: number; error: string }
-> {
-  const contentLength = request.headers.get("content-length");
-  if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) > maxBytes)) {
-    return { ok: false, status: 413, error: "body_too_large" };
-  }
-  if (!request.body) return { ok: false, status: 400, error: "invalid_json" };
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  let value: unknown;
-  try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      totalBytes += next.value.byteLength;
-      if (totalBytes > maxBytes) {
-        try { await reader.cancel(); } catch { /* Keep the size rejection. */ }
-        return { ok: false, status: 413, error: "body_too_large" };
-      }
-      chunks.push(next.value);
-    }
-    const bytes = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
-  } catch {
-    try { await reader.cancel(); } catch { /* Body may already be closed. */ }
-    return { ok: false, status: 400, error: "invalid_json" };
-  } finally { reader.releaseLock(); }
-  return isRecord(value) ? { ok: true, value } : { ok: false, status: 400, error: "object_required" };
 }
 
 interface HelixUserRecord { id: string; login: string; display_name: string }

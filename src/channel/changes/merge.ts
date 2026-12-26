@@ -65,6 +65,9 @@ export function insertVariants<R extends { choices: readonly RuleVariant[] }>(
  * rule, the whole variant is there and none of its other versions is offered. Each variant of the rule stands for one
  * variant of the history, the one with the newest equal version. What `insertVariants` would leave out is not named.
  *
+ * Limit: if the rule had two equal variants, and one of them got other actions and was removed after that, the one that is
+ * still there counts as its old version. So the removed one is not offered.
+ *
  * As for `insertVariants`, the actions have to name the ids of today.
  */
 export function missingVariants<V extends { variant: number; seq: number; actions: readonly unknown[] }>(

@@ -20,6 +20,7 @@ import { handleChangesApi } from "./changes-api";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
+import { ruleCanHaveChatOutput } from "./shared/chat-output";
 import {
   channelIdForEvent,
   EVENTSUB_DEFINITIONS,
@@ -1248,7 +1249,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (request.method !== "GET" && (!validOrigin(request, env) || !isJsonContent(request))) {
     return errorResponse("invalid_request", 403);
   }
-  const changes = await handleChangesApi(request, env, env.CHANNEL.getByName(channelId), channelPath,
+  const changes = await handleChangesApi(request, env, env.CHANNEL.getByName(channelId), channelId, channelPath,
     { role, actor, epoch: session.epoch });
   if (changes) return changes;
   const ruleWrite = request.method === "POST" && channelPath === "/rules" ||
@@ -1301,17 +1302,6 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     return response;
   }
   return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor }));
-}
-
-function ruleCanHaveChatOutput(value: Record<string, unknown>): boolean {
-  const admitsEventSub = (action: unknown): boolean => isRecord(action) && (
-    action.type === "alert" && Number.isSafeInteger(action.alert_id) && (action.alert_id as number) > 0 ||
-    ["topfi", "chat_reply", "webhook", "obs_scene", "counter"].includes(String(action.type)) ||
-    action.type === "ignore" && typeof action.count_as === "string");
-  return Array.isArray(value.always_actions) && value.always_actions.some(admitsEventSub) ||
-    Array.isArray(value.choices) && value.choices.some((choice) => isRecord(choice) &&
-      Number.isInteger(choice.weight_pct) && (choice.weight_pct as number) > 0 &&
-      Array.isArray(choice.actions) && choice.actions.some(admitsEventSub));
 }
 
 function chatOutputField(value: Record<string, unknown>): string {
