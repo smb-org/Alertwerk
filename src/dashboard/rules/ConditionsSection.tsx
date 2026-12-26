@@ -48,7 +48,7 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
           </details>;
         })}
       </div>
-      {draft.conditions.all.length === 0 && <p className="satz-fixed">Bei jedem {eventLabel}, ohne weitere Bedingung.</p>}
+      {draft.conditions.all.length === 0 && <p className="satz-fixed">Immer bei {eventLabel}, ohne weitere Bedingung.</p>}
       <button type="button" className="satz-link" id="add-condition"
         disabled={draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)}
         onClick={() => { setOpenAt(draft.conditions.all.length); onConditionAdd(); }}>+ Bedingung</button>

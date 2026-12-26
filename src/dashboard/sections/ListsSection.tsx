@@ -293,7 +293,8 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     const quiet = await unused(item.id);
     const ok = quiet ? window.confirm(message) : confirmLive("delete", message);
     if (ok !== true && !(await ok)) return;
-    await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id, quiet }, true);
+    try { await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id, quiet }, true); }
+    catch { /* The write hook reports the conflict or error. */ }
   }
 
   async function addMembers(): Promise<void> {
