@@ -714,6 +714,12 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("keeps a connection check pending when its credentials change during the request", async () => {
+    // The second check waits for the end of the first tick, which also refreshes the live state; stream requests bypass
+    // the fetch fixtures.
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).startsWith("https://api.twitch.tv/helix/streams?")) throw new Error("unexpected_request");
+      return Response.json({ data: [] });
+    }));
     const { instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
     const ready = { ready: true, reason: null, busy: false, current_job: null, budget: { available: true } };
     await instance.setFetchFixturesForTest([
