@@ -29,6 +29,11 @@ interface StageChannel {
   setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
   setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
   setStoredRenderFxForTest(messageId: string, fx: unknown[]): Promise<void>;
+  runAlarmForTest(deadlineMs?: number): Promise<void>;
+  runFxForTest(now?: number): Promise<void>;
+  getAlarmForTest(): Promise<number | null>;
+  listCounters(): Promise<Array<Record<string, unknown>>>;
+  alertMediaStateForTest(alertId: number): Promise<Record<string, unknown>>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
@@ -170,7 +175,14 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
   };
   /** Die Seite geht weg; nach `send` und vor `started` wird das Ereignis neu eingereiht. */
   const disconnect = (): void => socket.close(1000, "gone");
-  return { instance, mediaId, alertId, alerts, disconnect, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
+  /** Führt `process` aus; während der Synthese meldet dieselbe Verbindung andere Fähigkeiten. */
+  const switchCaps = async (caps: string[], process = () => instance.processQueuedAlertForTest()): Promise<void> => {
+    const pending = process();
+    await vi.waitFor(async () => expect(await spoken()).toHaveLength(1));
+    await hello(socket, caps);
+    await pending;
+  };
+  return { instance, switchCaps, mediaId, alertId, alerts, disconnect, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
     setAction, setDoc, row, render, enqueue, played, play, replay, spoken, detail };
 }
 
@@ -370,25 +382,131 @@ describe("overlay page without voice_parts", () => {
     expect(alert.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
   });
 
-  it("never gets the block, neither after a new hello during the synthesis nor by a replay", async () => {
+  it("never gets the block by a replay", async () => {
     const test = await setup();
-    await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 })]);
-    await test.enqueue("downgrade");
-    const alert = await test.played("downgrade", async () => {
-      const pending = test.instance.processQueuedAlertForTest();
-      await vi.waitFor(async () => expect(await test.spoken()).toHaveLength(1));
-      await test.hello(OLD_CAPS);
-      await pending;
-    });
-    expect(alert.scene).not.toHaveProperty("voice_order");
-    expect(alert.scene.tts).toMatchObject({ start_ms: 12_000, ms: SPEECH_MS });
-
-    const { alert: again, id } = await test.replay("downgrade");
-    expect(again.scene).toEqual(alert.scene);
+    const original = await test.play("original");
+    await test.hello(OLD_CAPS);
+    const { alert: again, id } = await test.replay("original");
+    const plain = { ...original.scene };
+    delete plain.voice_order;
+    expect(again.scene).toEqual(plain);
+    expect(again.scene.tts).toMatchObject({ start_ms: 12_000, ms: SPEECH_MS });
     // Gespeichert bleibt der Ablauf, eine neue Seite spielt ihn wieder.
     expect((await test.render(id)).scene).toHaveProperty("voice_order");
     await test.hello(CAPS);
-    expectStartCase((await test.replay("downgrade")).alert);
+    expectStartCase((await test.replay("original")).alert);
+  });
+});
+
+describe("overlay page that changes voice_parts during the synthesis", () => {
+  type Test = Awaited<ReturnType<typeof setup>>;
+
+  /** Zurück in der Warteschlange, ohne Spuren der verworfenen Szene. */
+  async function expectRequeued(test: Test, id: string): Promise<void> {
+    expect(test.alerts).toHaveLength(0);
+    expect(await test.row(id)).toMatchObject({ status: "queued", phase: null, deadline_at: null, delivery_id: null,
+      owner_gen: null });
+    const render = await test.render(id);
+    expect(render.reason).toBe("owner_changed");
+    for (const key of ["scene", "deadline_ms", "trim", "tts_text", "cache_hit"]) expect(render).not.toHaveProperty(key);
+    expect((render.fx as Array<{ type: string }> | undefined ?? []).filter(({ type }) => type === "tts")).toEqual([]);
+  }
+
+  /** Ein Audio mit beiden Texten am Anfang, aus dem Cache des ersten Versuchs. */
+  async function expectOneAudio(test: Test, id: string, alert: AlertMessage): Promise<void> {
+    expect(test.alerts).toHaveLength(1);
+    expect(alert.scene).not.toHaveProperty("voice_order");
+    expect(alert.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
+    expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+    const render = await test.render(id);
+    expect(render).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: true });
+    expect(render.scene).not.toHaveProperty("voice_order");
+    expect(ttsIssues((await test.detail(id)).actions)).toEqual([]);
+  }
+
+  it.each([["the queue", false], ["the local fallback of Topfi", true]] as const)(
+    "builds the alert anew when voice_parts is gone: %s", async (_name, topfi) => {
+      const test = await setup();
+      if (topfi) await test.setAction({ type: "topfi", fallback_alert_id: test.alertId, after_busy: "fallback" });
+      await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 }), audio()]);
+      await test.enqueue("downgrade");
+      await test.switchCaps(OLD_CAPS, topfi ? () => test.instance.processTopfiForTest() : undefined);
+      await expectRequeued(test, "downgrade");
+      // Der Ersatz-Alert bleibt örtlich: Den nächsten Versuch übernimmt die Warteschlange, nicht Topfi.
+      await expectOneAudio(test, "downgrade", await test.played("downgrade"));
+    });
+
+  it.each([["the queue", false], ["the local fallback of Topfi", true]] as const)(
+    "wakes the channel at once for the next attempt: %s", async (_name, topfi) => {
+      const test = await setup();
+      if (topfi) await test.setAction({ type: "topfi", fallback_alert_id: test.alertId, after_busy: "fallback" });
+      await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 }), audio()]);
+      await test.enqueue("tick");
+      await test.instance.suppressAlarmsForTest(false);
+      await test.switchCaps(OLD_CAPS, () => test.instance.runAlarmForTest());
+      await expectRequeued(test, "tick");
+      expect(await test.instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now());
+      await expectOneAudio(test, "tick", await test.played("tick", () => test.instance.runAlarmForTest()));
+    });
+
+  it("keeps the chosen medium and runs actions once", async () => {
+    const test = await setup();
+    const other = await test.instance.insertMediaForTest("video", "other", 12_000);
+    const doc = voiceDocument(test.mediaId);
+    await test.setDoc({ ...doc, layers: doc.layers.map((layer) =>
+      layer.type === "video" ? { ...layer, media_list: { ids: [test.mediaId, other] } } : layer) });
+    await test.setAction({ type: "alert", alert_id: test.alertId }, { type: "counter", counter: "requeue", delta: 1 });
+    await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 }), audio()]);
+    await test.enqueue("choice", undefined, {}, { runFx: true });
+    await test.instance.runFxForTest();
+    await test.switchCaps(OLD_CAPS);
+    await expectRequeued(test, "choice");
+    const choiceOf = async () => (JSON.parse(String((await test.row("choice")).plan)) as Record<string, unknown>).media_choice;
+    const chosen = await choiceOf() as { media_id: number };
+    expect([test.mediaId, other]).toContain(chosen.media_id);
+    const { fx } = await test.render("choice");
+    expect(fx).toEqual([expect.objectContaining({ type: "counter", state: "done" })]);
+    const mediaState = await test.instance.alertMediaStateForTest(test.alertId);
+
+    const alert = await test.played("choice");
+    await test.instance.runFxForTest();
+    await expectOneAudio(test, "choice", alert);
+    expect(await choiceOf()).toEqual(chosen);
+    expect(await test.render("choice")).toMatchObject({ fx, media_choice: { media_id: chosen.media_id } });
+    expect(await test.instance.alertMediaStateForTest(test.alertId)).toEqual(mediaState);
+    expect(await test.instance.listCounters())
+      .toContainEqual(expect.objectContaining({ name: "requeue", value: 1 }));
+  });
+
+  it("gives up after the time limit of the queue", async () => {
+    const test = await setup();
+    await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 })]);
+    await test.enqueue("expired");
+    await test.switchCaps(OLD_CAPS);
+    await expectRequeued(test, "expired");
+    await test.instance.processQueuedAlertForTest(Date.now() + 120_000);
+    expect(await test.row("expired")).toMatchObject({ status: "expired" });
+    expect(test.alerts).toHaveLength(0);
+  });
+
+  it.each([
+    ["voice_parts is added", OLD_CAPS, CAPS, {}, {}, { start_ms: 0, ms: SPEECH_MS }],
+    ["an alert without order", CAPS, OLD_CAPS, { order: undefined }, {}, { start_ms: 0, ms: SPEECH_MS }],
+    ["an alert left without audio", CAPS, OLD_CAPS, {}, { status: 500 }, null]
+  ] as const)("delivers once without a new attempt: %s", async (_name, before, after, tts, answer, voice) => {
+    const test = await setup({ caps: [...before], tts });
+    await test.instance.setFetchFixturesForTest([audio({ delayMs: 700, ...answer })]);
+    await test.enqueue("once");
+    const alert = await test.played("once", async () => {
+      await test.switchCaps([...after]);
+      expect(await test.row("once")).toMatchObject({ status: "playing", phase: "sent" });
+      expect(await test.render("once")).not.toHaveProperty("reason");
+    });
+    expect(test.alerts).toHaveLength(1);
+    expect(alert.scene).not.toHaveProperty("voice_order");
+    if (voice) expect(alert.scene.tts).toMatchObject(voice);
+    else expect(alert.scene.tts).toBeNull();
+    expect(await test.spoken()).toHaveLength(1);
   });
 });
 

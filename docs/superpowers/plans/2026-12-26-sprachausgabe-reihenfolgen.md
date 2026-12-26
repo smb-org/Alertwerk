@@ -102,10 +102,10 @@ Kommt vor der Freigabe, damit keine Zwischenfassung einen unbenannten Ausfall me
 
 **Vertrag:** Nach der Synthese, zusammen mit der Prüfung des Besitzers und vor dem synchronen Abschnitt bis `send`: Hat die Vorbereitung Sprachteile geliefert und kennt die Seite `voice_parts` nicht mehr, geht das Ereignis auf dem vorhandenen Weg zurück in die Warteschlange, mit dem Grund `owner_changed`. Es bekommt keinen Eintrag `tts` und keine gespeicherte Szene, die Medienwahl bleibt. Der nächste Versuch liest die Fähigkeit neu. Die Frist der Warteschlange von 120 s begrenzt Wiederholungen. `sceneForPage` bleibt für das Replay.
 
-- [ ] Rote Tests mit „nach, nach“ (zwei Audios folgen in Task 4): Fähigkeit entfällt während der Synthese, das Ereignis steht wieder auf `queued`, der nächste Versuch sendet genau einen Alert mit **einem** Audio und beiden Texten am Anfang. Dasselbe über den Ersatz-Alert von Topfi.
-- [ ] Der vorhandene Test „never gets the block …“ erwartet bisher den entfernten Block. Er wird geteilt: Neubau hier, Replay unverändert (E4).
-- [ ] Unverändert: Fähigkeit kommt hinzu; Alert ohne `tts.order`; stummer Alert; je genau eine Zustellung ohne erneutes Einreihen.
-- [ ] Commit: `🐛 fix(alerts): Alert neu bauen, wenn die Overlay-Seite wechselt`
+- [x] Rote Tests mit „nach, nach“ (zwei Audios folgen in Task 4): Fähigkeit entfällt während der Synthese, das Ereignis steht wieder auf `queued`, der nächste Versuch sendet genau einen Alert mit **einem** Audio und beiden Texten am Anfang. Dasselbe über den Ersatz-Alert von Topfi.
+- [x] Der vorhandene Test „never gets the block …“ erwartet bisher den entfernten Block. Er wird geteilt: Neubau hier, Replay unverändert (E4).
+- [x] Unverändert: Fähigkeit kommt hinzu; Alert ohne `tts.order`; stummer Alert; je genau eine Zustellung ohne erneutes Einreihen.
+- [x] Commit: `🐛 fix(alerts): Alert neu bauen, wenn die Overlay-Seite wechselt`
 
 ### Task 4: Kombinationen freigeben und zustellen
 

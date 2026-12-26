@@ -585,7 +585,8 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   /**
    * The one way an alert reaches the overlay: queue, Topfi fallback and replay. Preparation may wait on the network
-   * and reads no media lengths and no trim. After the last check of holder and owner one synchronous section reads
+   * and reads no media lengths and no trim. If the owner changed meanwhile, or its page lost `voice_parts` while
+   * speech parts were prepared, the event returns to the queue. After that check one synchronous section reads
    * capability and media, builds the scene, stores it and sends it; a trim saved before that section counts here,
    * one saved after it counts for the next delivery.
    */
@@ -628,9 +629,11 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     const liveAttachment = readAttachment(owner);
+    // Der Text der Teile passt nur zu einer Seite mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
+    const voicePartsLost = Boolean(prepared?.speech.voice) && !supportsVoiceParts(owner);
     if (!current || current.status !== "playing" || current.phase !== "prep" ||
         current.owner_gen !== ownerGen || liveAttachment.ownerGen !== ownerGen ||
-        !this.isOwner(owner, "overlay")) {
+        !this.isOwner(owner, "overlay") || voicePartsLost) {
       if (current?.status === "playing" && current.phase === "prep" && current.started_seen === 0) {
         const currentRender = parseJson(current.render);
         const render: Record<string, unknown> = isRecord(currentRender) ? { ...currentRender } : {};
