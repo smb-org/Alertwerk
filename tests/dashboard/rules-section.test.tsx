@@ -3971,7 +3971,8 @@ describe("rule preview in the side column", () => {
   describe("forced variant after other changes", () => {
     const TWO = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];
     it("resets after deleting the rule", async () => {
-      vi.stubGlobal("confirm", () => true);
+      const confirm = vi.fn(() => true);
+      vi.stubGlobal("confirm", confirm);
       mountPreview([{ ...ONE, choices: TWO }, { ...ONE, id: 78, name: "Zwei", choices: TWO }]);
       await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 60 %"));
       force("1");
@@ -3980,6 +3981,8 @@ describe("rule preview in the side column", () => {
       await vi.waitFor(() => expect(find("#rules [data-rule-id='77']")).toBeNull());
       await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 60 %"));
       expect((document.querySelector("[data-force-choice]") as unknown as { value: string }).value).toBe("");
+      // Ohne Stream und ohne Entwurf keine Rückfrage, dafür „Rückgängig“ in der Meldung.
+      expect(confirm).not.toHaveBeenCalled();
     });
 
     it("resets after a template", async () => {

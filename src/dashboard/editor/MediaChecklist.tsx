@@ -34,10 +34,22 @@ function kindLabel(item: EditorMedia): string {
   return item.mime === "image/gif" ? "GIF" : "Bild";
 }
 
-/** Videos first; within a kind the order of the API (newest first) stays. Ticking never reorders. */
-function listedMedia(media: readonly EditorMedia[]): EditorMedia[] {
+type Sort = "kind" | "newest" | "name" | "selected";
+const SORTS: ReadonlyArray<readonly [Sort, string]> = [
+  ["kind", "Videos zuerst"], ["newest", "Neueste zuerst"], ["name", "Name"], ["selected", "Gewählte zuerst"]
+];
+
+/**
+ * The API delivers newest first. `pinned` is the selection at the moment „Gewählte zuerst“ was picked, so ticking
+ * never reorders.
+ */
+function listedMedia(media: readonly EditorMedia[], sort: Sort, pinned: ReadonlySet<number>): EditorMedia[] {
   const usable = media.filter((item) => item.kind === "video" || item.kind === "image");
-  return [...usable.filter((item) => item.kind === "video"), ...usable.filter((item) => item.kind === "image")];
+  if (sort === "newest") return usable;
+  if (sort === "name") return usable.sort((a, b) => a.name.localeCompare(b.name, "de", { numeric: true }));
+  const byKind = [...usable.filter((item) => item.kind === "video"), ...usable.filter((item) => item.kind === "image")];
+  return sort === "selected"
+    ? [...byKind.filter((item) => pinned.has(item.id)), ...byKind.filter((item) => !pinned.has(item.id))] : byKind;
 }
 
 export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, status = "ready" }: MediaChecklistProps) {
@@ -45,6 +57,8 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
   const previewMedia = useEditor(store, (snapshot) => snapshot.preview.media);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<Sort>("kind");
+  const [pinned, setPinned] = useState<{ layerId: string; ids: ReadonlySet<number> }>({ layerId: "", ids: new Set() });
   // Id of the video whose trim dialog is open; the dialog saves at the medium, never in the alert.
   const [trimming, setTrimming] = useState<number | null>(null);
   const ids = useId();
@@ -64,6 +78,8 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
   const selected = selectedMediaIds(layer);
   const selectedSet = new Set(selected);
   const other = otherListLayer(doc, layer.id);
+  // Another layer has its own selection.
+  if (sort === "selected" && pinned.layerId !== layer.id) setPinned({ layerId: layer.id, ids: selectedSet });
   const ready = status === "ready";
   const usable = new Map(media.filter((item) => item.kind === "image" || item.kind === "video").map((item) => [item.id, item]));
   const byId = new Map(media.map((item) => [item.id, item]));
@@ -73,7 +89,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
   const full = selected.length >= MEDIA_LIST_MAX && !other;
   const stillText = seconds(doc.duration.min_ms);
   const needle = query.trim().toLocaleLowerCase("de");
-  const visible = ready ? listedMedia(media).filter((item) => (filter === "all" || item.kind === filter) &&
+  const visible = ready ? listedMedia(media, sort, pinned.ids).filter((item) => (filter === "all" || item.kind === filter) &&
     (needle === "" || item.name.toLocaleLowerCase("de").includes(needle))) : [];
   const hasLibrary = usable.size > 0;
   const rowOrder = [...unusable, ...visible.map((item) => item.id)];
@@ -130,6 +146,10 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
       <div className="media-checklist-filters" role="group" aria-label="Medienart">
         {FILTERS.map(([value, label]) => <button type="button" key={value} data-media-filter={value}
           aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
+        <select data-media-sort aria-label="Sortierung" value={sort} onChange={(event) => {
+          setPinned({ layerId: layer.id, ids: selectedSet });
+          setSort(event.currentTarget.value as Sort);
+        }}>{SORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
       </div>
       <ul className="media-checklist-list" data-media-list aria-labelledby={`${ids}-title`}>
         {unusable.map((id) => {

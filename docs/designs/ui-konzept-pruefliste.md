@@ -18,8 +18,8 @@ Absichtlich anders als heute: A-66 (Löschen ist ein Entwurf bis „Speichern“
 
 Die Spalte „Stand“ bewertet den Prototyp. Die Spalte „Code“ unter „Alle Einträge“ bewertet das Dashboard in `src/`:
 
-- **✓** mit Datei (182): Selektor, Katalogfeld oder Oberflächentext aus der Zeile steht im Code. Das belegt das Vorhandensein, nicht das Verhalten.
-- **✗** mit Grund (7): am Code geprüft, nicht so umgesetzt.
+- **✓** mit Datei (188): Selektor, Katalogfeld oder Oberflächentext aus der Zeile steht im Code. Das belegt das Vorhandensein, nicht das Verhalten.
+- **✗** mit Grund (1): am Code geprüft, nicht so umgesetzt.
 - leer (686): nicht einzeln belegt. Das heißt nicht, dass etwas fehlt.
 
 ## Zahlen je Bereich
@@ -33,14 +33,14 @@ Die Spalte „Stand“ bewertet den Prototyp. Die Spalte „Code“ unter „All
 | Szene | 40 | 8 | 0 | 0 | 0 | 0 | 0 | 48 |
 | Alert-Schema ohne Oberfläche | 8 | 0 | 0 | 0 | 8 | 3 | 0 | 19 |
 | Rahmen und Kopf | 41 | 4 | 0 | 0 | 1 | 0 | 0 | 46 |
-| Kanalübersicht | 15 | 1 | 0 | 0 | 1 | 1 | 0 | 18 |
+| Kanalübersicht | 14 | 2 | 0 | 0 | 1 | 1 | 0 | 18 |
 | Medien | 47 | 5 | 0 | 0 | 4 | 1 | 0 | 57 |
 | Listen | 36 | 1 | 0 | 0 | 3 | 1 | 0 | 41 |
 | Zähler | 28 | 1 | 0 | 0 | 2 | 0 | 0 | 31 |
 | Stimme | 12 | 1 | 0 | 0 | 1 | 0 | 0 | 14 |
 | Topfi | 28 | 3 | 0 | 0 | 3 | 1 | 0 | 35 |
 | Verbindung, Team, Status | 44 | 6 | 0 | 0 | 1 | 3 | 1 | 55 |
-| **Summe** | **791** | **43** | **0** | **13** | **30** | **20** | **1** | **898** |
+| **Summe** | **790** | **44** | **0** | **13** | **30** | **20** | **1** | **898** |
 
 ## Fehlt
 
@@ -84,6 +84,7 @@ Keine.
 
 ### Kanalübersicht
 
+- **K-01**: Kein Einleitungssatz unter der Überschrift (Gestaltungsregel: keine erklärenden Absätze)
 - **K-02**: Zeile „Kanalauswahl“
 
 ### Medien
@@ -394,7 +395,7 @@ Keine.
 | R-268 | Editor: Verwerfen | Kopf → „Verwerfen“ | vorhanden |  |
 | R-269 | Editor: Speichern | Kopf → „Speichern“ | vorhanden |  |
 | R-270 | Dirty guard on switching | Entwürfe bleiben beim Regelwechsel erhalten; Rückfrage beim Ortswechsel | vorhanden | ✓ Entwürfe bleiben je Regel im Speicher der Seite und sind im Linienplan markiert (`kept-drafts.ts`). Rückfrage nur beim Neuladen oder Verlassen der Seite; ein Wechsel des Orts in der App verwirft nichts. |
-| R-271 | Delete confirmation | Löschen sofort, Toast „Rückgängig“ | vereinfacht | ✗ Löschen fragt weiterhin nach; die Meldung danach trägt „Rückgängig“ (`changes/restore.tsx`, `toastDeleted`) |
+| R-271 | Delete confirmation | Löschen sofort, Toast „Rückgängig“ | vereinfacht | ✓ Löscht sofort, Meldung mit „Rückgängig“ stellt Platz und Inhalt wieder her; Rückfrage nur bei laufendem Stream oder ungespeichertem Entwurf (`RulesSection.tsx`, `changes.spec.ts`). |
 | R-272 | Toggle locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
 | R-273 | Move locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
 | R-274 | Template locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
@@ -538,7 +539,7 @@ Keine.
 | A-46 | Mindestdauer ms | Tab „Alert“ → Dauer „Wie Medium“ / „Genau“ / „Fest“, Regler; Zeitleiste „Dauer“ | vorhanden |  |
 | A-47 | Höchstdauer ms | Tab „Alert“ → Dauer „Wie Medium“ / „Genau“ / „Fest“, Regler; Zeitleiste „Dauer“ | vorhanden |  |
 | A-48 | Bilder und GIFs zeigen (Sekunden) | Tab „Alert“: Bilderdauer, genaue Dauer, Vorlesen, Stimme, gesprochener Text | vorhanden |  |
-| A-49 | Genaue Dauer ("exact") | Tab „Alert“ → Dauer „Genau“ | vorhanden | ✗ Keine Einstellung „Genau“: `exact` setzt nur ein neuer Alert (`AlertsSection.tsx`). |
+| A-49 | Genaue Dauer ("exact") | Tab „Alert“ → Dauer „Genau“ | vorhanden | ✓ „Dauer“ → „Genau so lang wie das Medium“, daneben „Wie das Medium, mit Grenzen“ und „Feste Dauer“; bestehende Alerts ändern sich nur durch die Wahl (`AlertSettings.tsx`, `setDurationChoice`). |
 | A-50 | Text vorlesen (Google) (Checkbox) | Tab „Alert“: Bilderdauer, genaue Dauer, Vorlesen, Stimme, gesprochener Text | vorhanden |  |
 | A-51 | Hinweis Stimme spricht über Videoton | Tab „Alert“: Bilderdauer, genaue Dauer, Vorlesen, Stimme, gesprochener Text | vorhanden |  |
 | A-52 | Stimme (Select) | Tab „Alert“: Bilderdauer, genaue Dauer, Vorlesen, Stimme, gesprochener Text | vorhanden |  |
@@ -573,7 +574,7 @@ Keine.
 | A-81 | Ton aktivieren (Video) | Ebene „Bild und Video“: Ton des Videos, Wiederholen | vorhanden |  |
 | A-82 | Video wiederholen | Ebene „Bild und Video“: Ton des Videos, Wiederholen | vorhanden |  |
 | A-83 | Typ: Bild | Jede Bild-/Video-Ebene hat ihr Medium, eine Ebene dazu eine Liste | vorhanden |  |
-| A-84 | Medienliste (Video/Bild): Checkliste "Medien" | „Medien wählen“ je Ebene (bis 100, Suche, Sortierung) | vorhanden | ✗ Checkliste mit Suche, ohne Sortierung (`MediaChecklist.tsx`). |
+| A-84 | Medienliste (Video/Bild): Checkliste "Medien" | „Medien wählen“ je Ebene (bis 100, Suche, Sortierung) | vorhanden | ✓ Sortierung „Videos zuerst“, „Neueste zuerst“, „Name“, „Gewählte zuerst“; Ankreuzen sortiert nicht um (`MediaChecklist.tsx`). |
 | A-85 | Typ wechselt mit Medium | Ebene „Bild und Video“: folgt dem gewählten Medium | vorhanden |  |
 | A-86 | Medium in Vorschau (Play-Knopf je Medium) | Dialog „Medien wählen“ → Knopf je Medium; Blätterpfeile in der Leinwand | vereinfacht |  |
 | A-87 | Zuschneiden (Schere, nur Video) | Schere (Zuschneiden), Längenhinweise, Grenzen, Pflichtmeldung | vorhanden |  |
@@ -733,7 +734,7 @@ Keine.
 |---|---|---|---|---|
 | N-01 | v | Nur Datenschema bzw. Server-Regel; heute kein eigenes Bedienelement | bewusst nicht: intern |  |
 | N-02 | tts.provider | Nur Datenschema bzw. Server-Regel; heute kein eigenes Bedienelement | bewusst nicht: intern |  |
-| N-03 | duration.exact | Tab „Alert“ → Dauer „Genau“ | vorhanden | ✗ Keine Einstellung „Genau“: `exact` setzt nur ein neuer Alert (`AlertsSection.tsx`). |
+| N-03 | duration.exact | Tab „Alert“ → Dauer „Genau“ | vorhanden | ✓ „Dauer“ → „Genau so lang wie das Medium“, daneben „Wie das Medium, mit Grenzen“ und „Feste Dauer“; bestehende Alerts ändern sich nur durch die Wahl (`AlertSettings.tsx`, `setDurationChoice`). |
 | N-04 | layers[].id | Nur Datenschema bzw. Server-Regel; heute kein eigenes Bedienelement | bewusst nicht: intern |  |
 | N-05 | frame.x, frame.y, frame.sw | Szene: Lage und Breite des Elements | vorhanden |  |
 | N-06 | frame.w, frame.h | Editor: Format „Eigen“, Breite und Höhe | vorhanden |  |
@@ -806,7 +807,7 @@ Keine.
 
 | ID | Heutige Funktion | Neuer Platz | Stand | Code |
 |---|---|---|---|---|
-| K-01 | Überschrift „Deine Kanäle“ / Intro „Wähle einen Kanal, um die Alertwerk-Einstellungen zu … | Kanäle: Überschrift und Intro | vorhanden | ✗ Die Überschrift ist da, der Einleitungssatz fehlt (`ChannelsPage.tsx`). |
+| K-01 | Überschrift „Deine Kanäle“ / Intro „Wähle einen Kanal, um die Alertwerk-Einstellungen zu … | Kanäle: Überschrift und Intro | vereinfacht | ✗ Bewusst vereinfacht: nur die Überschrift. Gestaltungsregel „keine erklärenden Absätze“ (`ChannelsPage.tsx`). |
 | K-02 | Kopfzeile „Alertwerk“ / „Kanalauswahl“ | Kanäle: Kopf der Anwendung | vereinfacht |  |
 | K-03 | Kanal-Karte: Name, „@{Login}“, Rollen-Chip (Besitzer / Manager / Super-Admin), Status-Chip | Kanalkarten, Knöpfe, Hinweise, Leer-/Lade-/Fehlerzustand | vorhanden |  |
 | K-04 | Button „Einstellungen öffnen“ | Kanalkarten, Knöpfe, Hinweise, Leer-/Lade-/Fehlerzustand | vorhanden | ✓ `channels/ChannelsPage.tsx` |
@@ -858,7 +859,7 @@ Keine.
 | M-27 | Bild-Vorschau | Bild-/Audio-Vorschau; Name anklicken zum Ändern | vorhanden |  |
 | M-28 | Audio-Vorschau | Bild-/Audio-Vorschau; Name anklicken zum Ändern | vorhanden |  |
 | M-29 | Name ändern: Feld „Name von {Name}“ | Bild-/Audio-Vorschau; Name anklicken zum Ändern | vorhanden |  |
-| M-30 | Name-Buttons | Enter/Escape/Fokusverlust | vereinfacht | ✗ Am Namensfeld steht kein „Speichert …“; das Feld ist nur gesperrt (`MediaSection.tsx`). |
+| M-30 | Name-Buttons | Enter/Escape/Fokusverlust | vereinfacht | ✓ Der Speichern-Knopf unter dem Feld zeigt „Speichert …“ an fester Stelle, das Feld bleibt stehen (`MediaSection.tsx`). |
 | M-31 | Name speichern: Erfolg | Toast, „Zuschneiden“, „Löschen“ (Papierkorb), Meldungen | vorhanden |  |
 | M-32 | Button „Zuschneiden“ | Toast, „Zuschneiden“, „Löschen“ (Papierkorb), Meldungen | vorhanden | ✓ `sections/MediaSection.tsx` |
 | M-33 | Button „×“ Löschen | Toast, „Zuschneiden“, „Löschen“ (Papierkorb), Meldungen | vorhanden |  |
@@ -1060,7 +1061,7 @@ Keine.
 | C-26 | Fehler Manager | Statuszeile im Team | vorhanden |  |
 | C-27 | Statusmeldung Manager (role=status) | Statuszeile Team | vorhanden |  |
 | C-28 | Hinweis veraltete Overlay-Seite (Abschnitt) | nur im Overlay-Popover im Kopf | vorhanden |  |
-| C-29 | Seitenspalte „OBS einrichten“ | OBS-Anleitung; Live → Testpult; Verbindung: „Test gesendet“, „Im Overlay angekommen“ oder „Kein Alert ausgelöst“ | vorhanden | ✗ Nur die Meldung „Test gesendet.“; keine Rückmeldung, ob der Test im Overlay ankam. |
+| C-29 | Seitenspalte „OBS einrichten“ | OBS-Anleitung; Live → Testpult; Verbindung: „Test gesendet“, „Im Overlay angekommen“ oder „Kein Alert ausgelöst“ | vorhanden | ✓ Nach „Test gesendet.“ folgt „Im Overlay angekommen.“ (nach dem Abspielen), „Kein Alert ausgelöst.“, „Kein Overlay verbunden.“ oder nach 20 s „Noch keine Rückmeldung.“ (`live/test-result.ts`). |
 | C-30 | Seitenspalte „Testen“ (Ereignis) | OBS-Anleitung; Live → Testpult; Verbindung: „Test gesendet“, „Im Overlay angekommen“ oder „Kein Alert ausgelöst“ | vorhanden | ✓ `sections/ConnectionSection.tsx` |
 | C-31 | Button „Test senden“ / „Wird gesendet …“ | OBS-Anleitung; Live → Testpult; Verbindung: „Test gesendet“, „Im Overlay angekommen“ oder „Kein Alert ausgelöst“ | vorhanden | ✓ `sections/ConnectionSection.tsx` |
 | C-32 | Test-Fehler Server | Toast „Test konnte nicht gesendet werden“ | vorhanden |  |

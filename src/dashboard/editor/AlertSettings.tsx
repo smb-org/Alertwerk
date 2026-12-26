@@ -7,7 +7,7 @@ import type { EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
-import { setDurationMode, speaksOverVideo } from "./media-selection";
+import { setDurationChoice, speaksOverVideo, type DurationChoice } from "./media-selection";
 import { isAnchored } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { PropertyInput } from "./PropertyInput";
@@ -42,7 +42,7 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
   function update(key: string, value: unknown, history: "push" | "debounced" = "push"): void {
     store.actions.mutate((next) => {
       if (key === "sound_media_id") next.sound_media_id = value === "" || value === null ? null : Number(value);
-      else if (key === "duration.mode") setDurationMode(next, value === "fixed" ? "fixed" : "media");
+      else if (key === "duration.mode") setDurationChoice(next, value as DurationChoice);
       else if (key === "duration.min_ms") next.duration.min_ms = value as number;
       else if (key === "duration.max_ms") next.duration.max_ms = value as number;
       else if (key === "ai.enabled") next.ai.enabled = Boolean(value);
@@ -122,9 +122,9 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
         options={[["", "Kein Sound"], ...media.filter((item) => item.kind === "audio").map((item) => [String(item.id), item.name] as [string, string])]}
         onCommit={(value) => update("sound_media_id", value)} />
       {/* The wrapper stays, so the select keeps its focus when the hint comes and goes. */}
-      <div>
-        <PropertyInput label="Dauer" name="duration.mode" value={doc.duration.mode} describedBy={countsFromVoiceEnd ? lateHintId : undefined}
-          options={[["media", "Wie Medium"], ["fixed", "Feste Dauer"]]} onCommit={(value) => update("duration.mode", value)} />
+      <div className="alert-duration">
+        <PropertyInput label="Dauer" name="duration.mode" value={doc.duration.mode === "fixed" ? "fixed" : exactMedia ? "media" : "bounds"} describedBy={countsFromVoiceEnd ? lateHintId : undefined}
+          options={[["media", "Genau so lang wie das Medium"], ["bounds", "Wie das Medium, mit Grenzen"], ["fixed", "Feste Dauer"]]} onCommit={(value) => update("duration.mode", value)} />
         {countsFromVoiceEnd && <p className="spoken-text-help" id={lateHintId}>Zählt ab dem Ende der Sprachausgabe.</p>}
       </div>
       {exactMedia ? <StillSecondsField store={store} /> : <>
@@ -167,7 +167,7 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
   </div>;
 }
 
-/** The "Bilder und GIFs zeigen" field; shown while the alert uses exact durations in "Wie Medium" mode. */
+/** The "Bilder und GIFs zeigen" field; shown while the alert lasts „Genau wie das Medium“. */
 function StillSecondsField({ store }: { store: EditorStore }) {
   const minMs = useEditor(store, (snapshot) => snapshot.doc?.duration.min_ms ?? EXACT_MIN_MS);
   return <PropertyInput label="Bilder und GIFs zeigen" name="duration.still_s" value={minMs / 1000} type="number"

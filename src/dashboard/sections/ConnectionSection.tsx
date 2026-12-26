@@ -10,6 +10,7 @@ import { eventLabels } from "../labels";
 import { copyText } from "../shell/clipboard";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import { reportTest, type TestAccepted } from "../live/test-result";
 import { channelError } from "./channel-errors";
 import { confirmLive } from "../shell/live-ask";
 import { Station, type StationState } from "./Station";
@@ -108,12 +109,12 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
   const edit = (patch: Partial<LimitsDraft>) => limits.setDraft({ ...limits.draft, ...patch });
   const timezones = useMemo(() => Intl.supportedValuesOf("timeZone"), []);
 
-  const testWrite = useWrite<{ event_type: string }, unknown>({
+  const testWrite = useWrite<{ event_type: string }, TestAccepted>({
     channelId,
     resource: "test",
     ask: "test",
-    fn: (body) => request(`${api}/test`, { method: "POST", body }),
-    onSaved: () => toast("Test gesendet."),
+    fn: (body) => request<TestAccepted>(`${api}/test`, { method: "POST", body }),
+    onSaved: (sent) => { toast("Test gesendet."); void reportTest(channelId, sent); },
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${channelError(error)}`, "error")
   });
   const [eventType, setEventType] = useState<string>(genericTestTypes[0] ?? "alertwerk.test");

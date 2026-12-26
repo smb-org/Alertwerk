@@ -667,8 +667,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (write.isPending || rule.is_fallback) return;
     const key = draftKey(rule);
     const current = dirty && draftKey(draftRef.current) === key ? draftRef.current : null;
+    // Ohne Stream wird sofort gelöscht („Rückgängig“ in der Meldung); nur ein Entwurf ließe sich nicht zurückholen.
+    const unsaved = Boolean(current) || keptRef.current.has(key);
     const ok = confirmLive("delete", "Regel „" + rule.name + "“ löschen?" +
-      (current || keptRef.current.has(key) ? " Der ungespeicherte Entwurf geht verloren." : ""));
+      (unsaved ? " Der ungespeicherte Entwurf geht verloren." : ""), unsaved ? undefined : () => true);
     if (ok !== true && !(await ok)) return;
     // Vor dem Löschen verwerfen, sonst stünde der Entwurf danach über der nächsten Regel.
     if (current) discard();

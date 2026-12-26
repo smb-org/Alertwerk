@@ -84,6 +84,22 @@ describe("MediaChecklist", () => {
     expect(store.getSnapshot().canUndo).toBe(false);
   });
 
+  it("sorts by name, date or the selection, without reordering while ticking", () => {
+    setup([video("a", 2)]);
+    const sort = (value: string) => act(() => {
+      fireEvent.change(document.querySelector("[data-media-sort]")!, { target: { value } });
+    });
+    sort("name");
+    expect(options()).toEqual(["feuerwerk.mp4", "jubel.webm", "konfetti.gif", "logo.png", "stumm.webm"]);
+    sort("newest");
+    expect(options()).toEqual(["konfetti.gif", "feuerwerk.mp4", "jubel.webm", "logo.png", "stumm.webm"]);
+    sort("selected");
+    const order = ["logo.png", "feuerwerk.mp4", "jubel.webm", "stumm.webm", "konfetti.gif"];
+    expect(options()).toEqual(order);
+    tick(1);
+    expect(options()).toEqual(order);
+  });
+
   it("lists videos first, newest first, without sounds, and keeps the order while ticking", () => {
     setup([video("a", 3)]);
     const order = ["feuerwerk.mp4", "jubel.webm", "stumm.webm", "konfetti.gif", "logo.png"];
@@ -166,6 +182,18 @@ describe("MediaChecklist", () => {
       expect(fields).toHaveLength(1);
       expect(fields[0]!.closest("[data-editor-panel]")!.getAttribute("data-editor-panel")).toBe("alert");
     }
+  });
+
+  it("switches between the exact duration and minimum and maximum only by choice", () => {
+    const { store } = setup([video("a", 3)]);
+    const select = document.querySelector<HTMLElement>('[data-property="duration.mode"]')!;
+    expect(select).toHaveValue("bounds");
+    act(() => { fireEvent.change(select, { target: { value: "media" } }); });
+    expect(store.getSnapshot().doc!.duration).toEqual({ mode: "media", min_ms: 4_000, max_ms: 30_000, exact: true });
+    expect(document.querySelector('[data-property="duration.still_s"]')).not.toBeNull();
+    act(() => { fireEvent.change(select, { target: { value: "bounds" } }); });
+    expect(store.getSnapshot().doc!.duration).toEqual({ mode: "media", min_ms: 4_000, max_ms: 30_000 });
+    expect(document.querySelector('[data-property="duration.max_ms"]')).not.toBeNull();
   });
 
   it("leaves the old duration fields alone for documents without exact", () => {
