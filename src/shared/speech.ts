@@ -29,14 +29,22 @@ export interface AlertSpeechInput {
   blockTerms: string[];
 }
 
-/** Text an alert speaks, or `null` when it does not speak at all: no voice, neutral, neither main nor spoken text. */
-export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null {
-  const { doc, placeholders, aiText } = input;
+/** Template an alert speaks, or `null` when it does not speak at all: no voice, neutral, neither main nor spoken text. */
+export function speechTemplate(input: AlertSpeechInput): string | null {
+  const { doc } = input;
   const main = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const spoken = typeof doc.tts.text === "string" && doc.tts.text.trim() ? doc.tts.text : null;
   if (!doc.tts.enabled || input.neutral || (!main && !spoken)) return null;
+  return input.aiText ?? input.textOverride ?? spoken ?? (main?.type === "text" ? main.text : input.phrase);
+}
+
+/** Text an alert speaks, or `null` when it does not speak at all: no voice, neutral, neither main nor spoken text. */
+export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null {
+  const { doc, placeholders, aiText } = input;
+  const template = speechTemplate(input);
+  if (template === null) return null;
   return speakPolicy({
-    template: aiText ?? input.textOverride ?? spoken ?? (main?.type === "text" ? main.text : input.phrase),
+    template,
     placeholders,
     literal: aiText !== null,
     viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)
@@ -90,7 +98,7 @@ function validateSpoken(value: string, terms: string[]): string | null {
   return output;
 }
 
-function renderTemplate(template: string, values: Record<string, string | number | null>): string {
+export function renderTemplate(template: string, values: Record<string, string | number | null>): string {
   return template.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
     const value = values[key.toLowerCase()];
     return value === null || value === undefined ? "" : String(value);
