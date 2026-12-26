@@ -96,6 +96,25 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     nudgeFlush.current = flush;
     setNudgePending(flush !== null);
   }, []);
+  // Laufende Platzierungen; jede liefert, ob sie geschrieben ist.
+  const placements = useRef(new Map<Promise<boolean>, number | "topfi">());
+  const trackPlacement = useCallback((id: number | "topfi", write: Promise<unknown>): Promise<boolean> => {
+    const written: Promise<boolean> = write.then((result) => result === true)
+      .finally(() => { placements.current.delete(written); });
+    placements.current.set(written, id);
+    return written;
+  }, []);
+  const placementsOf = useCallback((id: number): Array<Promise<boolean>> =>
+    [...placements.current].flatMap(([written, target]) => target === id ? [written] : []), []);
+  // Nur der letzte Öffnungsauftrag zählt: Auswahl und Navigation erhöhen die Kennung.
+  const openRequest = useRef(0);
+  const waitingJump = useRef(0);
+  const sectionRef = useRef(activeSection);
+  const cancelOpen = useCallback((): void => { openRequest.current += 1; }, []);
+  useEffect(() => {
+    sectionRef.current = activeSection;
+    cancelOpen();
+  }, [activeSection, cancelOpen]);
   const [pendingTopfiFrame, setPendingTopfiFrame] = useState<{ x: number; y: number; sw: number } | null>(null);
   const [backgroundPending, setBackgroundPending] = useState(false);
   const [manualSavePending, setManualSavePending] = useState(false);
@@ -619,6 +638,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   function create(): void {
+    cancelOpen();
     const state = store.getSnapshot();
     const alertDirty = Boolean(state.doc && editorSnapshotOf(state.doc, state.name) !== state.savedSnapshot);
     if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Neuen Alert anlegen?")) return;
@@ -635,10 +655,18 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
-    // A move that still rests is written first, so the editor starts from the revision it leaves behind.
-    const resting = nudgeFlush.current?.();
-    if (resting instanceof Promise) {
-      void resting.then(() => {
+    const attempt = ++openRequest.current;
+    // A move that still rests or runs is written first, so the editor starts from the revision it leaves behind.
+    nudgeFlush.current?.();
+    const running = placementsOf(alert.id);
+    if (running.length > 0) {
+      void Promise.all(running).then((written) => {
+        if (openRequest.current !== attempt) return;
+        // Die Meldung steht schon; aus der Schnellsuche geht es zurück in die Szene.
+        if (!written.every(Boolean)) {
+          if (sectionRef.current !== "scene") onOpenScene();
+          return;
+        }
         const latest = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts
           .find((item) => item.record_id === alert.record_id);
         if (latest) open(latest, beforeOpen);
@@ -808,13 +836,14 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     updateAlertCaches(latest);
   }
 
-  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame, placementDoc?: AlertDocument, confirmed?: true): Promise<void> {
+  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame,
+    placementDoc?: AlertDocument, confirmed?: true): Promise<boolean | void> {
     if (!scenePlacementReady || scenePlacementBusyIdsRef.current.has(source.id)) return;
     const next = clampAlertFrame(frame);
     const baseline = source.doc.frame ?? { w: savedSceneSize.w, h: savedSceneSize.h, x: 0, y: 0, sw: 100 };
     const doc = structuredClone(placementDoc ?? source.doc);
     doc.frame = next;
-    if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return;
+    if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return true;
     // Die neue Stelle steht schon während der Rückfrage da; „Abbrechen“ springt auf den gespeicherten Stand zurück.
     setPendingSceneFrame(source.id, next);
     const ok = confirmed ?? confirmLive("save");
@@ -830,6 +859,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         queryClient.cancelQueries({ queryKey: keys.alerts(channelId, saved.id), exact: true })
       ]);
       updateAlertCaches(saved);
+      return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
         toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
@@ -843,10 +873,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   async function commitTopfiPlacement(start: { x: number; y: number; sw: number },
-    frame: { x: number; y: number; sw: number }): Promise<void> {
+    frame: { x: number; y: number; sw: number }): Promise<boolean | void> {
     if (!topfiPlacementReady || topfiPlacementBusyRef.current) return;
     const next = clampTopfiPlacement(frame);
-    if (next.x === start.x && next.y === start.y && next.sw === start.sw) return;
+    if (next.x === start.x && next.y === start.y && next.sw === start.sw) return true;
     setPendingTopfiFrame(next);
     const ok = confirmLive("save");
     if (ok !== true && !(await ok)) { setPendingTopfiFrame(null); return; }
@@ -862,6 +892,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       // exact, weil der Schlüssel auch Anfang von keys.topfiStatus ist.
       await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
       queryClient.setQueryData(keys.topfi(channelId), saved);
+      return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
         toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
@@ -917,7 +948,16 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   useJump(jump, activeSection === "alerts", (target) => {
     if (target.kind !== "alert" || (!alertsQuery.data && !alertsQuery.isError)) return false;
     const alert = alerts.find((item) => item.id === target.alertId);
-    if (alert) open(alert);
+    if (alert) {
+      // Solange eine Platzierung läuft, bleibt der Sprung offen; `open` wartet selbst.
+      nudgeFlush.current?.();
+      const waiting = placementsOf(alert.id).length > 0;
+      if (waitingJump.current !== target.id) {
+        waitingJump.current = target.id;
+        open(alert);
+      }
+      return !waiting;
+    }
     else toast(alertsQuery.data ? "Dieser Alert wurde gelöscht." : "Alerts konnten nicht geladen werden.", "error");
     return true;
   });
@@ -947,8 +987,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         void open(alert, onOpenAlerts);
       }}
       onBackgroundChange={(value) => { void changeBackground(value); }}
-      onAlertPlacementCommit={(alert, frame, doc, confirmed) => commitAlertPlacement(alert, frame, doc, confirmed)}
-      onTopfiPlacementCommit={(start, frame) => commitTopfiPlacement(start, frame)}
+      onAlertPlacementCommit={(alert, frame, doc, confirmed) =>
+        trackPlacement(alert.id, commitAlertPlacement(alert, frame, doc, confirmed))}
+      onTopfiPlacementCommit={(start, frame) => trackPlacement("topfi", commitTopfiPlacement(start, frame))}
+      onSceneSelect={cancelOpen}
       onNudgeChange={handleNudgeChange}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
         store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
