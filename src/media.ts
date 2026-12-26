@@ -206,12 +206,11 @@ export async function serveMedia(request: Request, env: Env, key: string): Promi
     if (metadata) return rangeNotSatisfiable(metadata.size);
   }
   if (!object) {
-    if (!key.startsWith("default/")) return new Response(null, { status: 404, headers: mediaSecurityHeaders() });
+    if (!key.startsWith("default/")) return mediaError(404);
     const assetUrl = new URL(key.split("/").map(encodeURIComponent).join("/"), "https://alertwerk-assets.invalid/");
     const asset = await env.ASSETS.fetch(new Request(assetUrl, { redirect: "manual" }));
-    if (asset.status === 404 || asset.type === "opaqueredirect") {
-      return new Response(null, { status: 404, headers: mediaSecurityHeaders() });
-    }
+    // A redirect is as good as missing; no failure of ASSETS may become a cached answer or a range of its body.
+    if (!asset.ok) return mediaError(asset.status >= 400 ? asset.status : 404);
     const responseHeaders = mediaHeaders(asset.headers.get("content-type") ?? mimeFromKey(key), asset.headers.get("content-length"));
     for (const header of ["etag", "last-modified"]) {
       const value = asset.headers.get(header);
@@ -220,13 +219,7 @@ export async function serveMedia(request: Request, env: Env, key: string): Promi
     if (rangeHeader) {
       const bytes = new Uint8Array(await asset.arrayBuffer());
       const range = parseByteRange(rangeHeader, bytes.byteLength);
-      if (!range) return new Response(null, {
-        status: 416,
-        headers: {
-          ...Object.fromEntries(mediaSecurityHeaders()), "Accept-Ranges": "bytes",
-          "Content-Range": `bytes */${bytes.byteLength}`, "Cache-Control": privateMediaCache()
-        }
-      });
+      if (!range) return rangeNotSatisfiable(bytes.byteLength);
       const part = bytes.slice(range.start, range.end + 1);
       responseHeaders.set("Content-Length", String(part.byteLength));
       responseHeaders.set("Content-Range", `bytes ${range.start}-${range.end}/${bytes.byteLength}`);
@@ -234,7 +227,7 @@ export async function serveMedia(request: Request, env: Env, key: string): Promi
     }
     return new Response(asset.body, { status: asset.status, headers: responseHeaders });
   }
-  return new Response(null, { status: 404, headers: mediaSecurityHeaders() });
+  return mediaError(404);
 }
 
 function isUnsatisfiableRangeError(error: unknown): boolean {
@@ -260,13 +253,15 @@ function parseRequestedRange(value: string): { offset: number; length?: number }
 }
 
 function rangeNotSatisfiable(size: number): Response {
-  return new Response(null, {
-    status: 416,
-    headers: {
-      ...Object.fromEntries(mediaSecurityHeaders()),
-      "Accept-Ranges": "bytes", "Content-Range": `bytes */${size}`, "Cache-Control": privateMediaCache()
-    }
-  });
+  return mediaError(416, { "Accept-Ranges": "bytes", "Content-Range": `bytes */${size}` });
+}
+
+/** A failure must not be remembered: the file may be there at the next request for the same URL. */
+function mediaError(status: number, extra: Record<string, string> = {}): Response {
+  const headers = mediaSecurityHeaders();
+  headers.set("Cache-Control", "no-store");
+  for (const [name, value] of Object.entries(extra)) headers.set(name, value);
+  return new Response(null, { status, headers });
 }
 
 function parseByteRange(value: string, size: number): { start: number; end: number } | null {
@@ -298,7 +293,6 @@ function mediaHeaders(contentType: string, contentLength: string | null): Header
 
 function mediaSecurityHeaders(): Headers {
   return new Headers({
-    "Cache-Control": privateMediaCache(),
     "Content-Security-Policy": "default-src 'none'; sandbox",
     "X-Content-Type-Options": "nosniff"
   });
