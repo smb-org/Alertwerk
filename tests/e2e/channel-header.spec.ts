@@ -91,6 +91,30 @@ for (const width of [1440, 390]) {
   });
 }
 
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`all four stations of the event track have a circle at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page);
+    await openView(page, "connection");
+    const stations = await page.getByRole("list", { name: "Weg eines Ereignisses" }).locator("li").evaluateAll((items) =>
+      items.map((item) => {
+        const circle = item.querySelector(".ch-node")!.getBoundingClientRect();
+        const label = item.querySelector("strong")!.getBoundingClientRect();
+        const { x, y, width: size } = circle;
+        return { size, x, y: Math.round(y), above: y + size <= label.top, before: x + size <= label.left };
+      }));
+    expect(stations.map((station) => station.size)).toEqual([28, 28, 28, 28]);
+    // Breit liegen die Kreise nebeneinander über ihrer Beschriftung, auf dem Telefon untereinander davor.
+    if (width > 600) {
+      expect(new Set(stations.map((station) => station.y)).size).toBe(1);
+      expect(stations.every((station) => station.above)).toBe(true);
+    } else {
+      expect(new Set(stations.map((station) => station.x)).size).toBe(1);
+      expect(stations.every((station) => station.before)).toBe(true);
+    }
+  });
+}
+
 test("a long foreign name fits a phone without sideways scrolling", async ({ page }) => {
   await open(page, { foreign: true, name: LONG_NAME });
   // Der dritte Knopf, die Overlay-Warnung, kommt erst mit dem Verbindungsstatus.
@@ -102,8 +126,8 @@ test("a long foreign name fits a phone without sideways scrolling", async ({ pag
     const boxes = await page.locator(".channel-header a, .channel-header button").evaluateAll((elements) => elements
       .map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0)
       .map(({ left, right }) => ({ left, right })));
-    // Name, „Zurück“, Overlay-Warnung und die Schnellsuche.
-    expect(boxes).toHaveLength(4);
+    // Name, „Zurück“, Overlay-Warnung, „Änderungen“ und die Schnellsuche.
+    expect(boxes).toHaveLength(5);
     for (const [index, box] of boxes.entries()) {
       expect(box.left, String(width)).toBeGreaterThanOrEqual(index ? boxes[index - 1]!.right : 0);
       expect(box.right, String(width)).toBeLessThanOrEqual(width);

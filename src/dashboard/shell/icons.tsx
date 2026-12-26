@@ -14,6 +14,10 @@ const icons = {
   obs: <><circle cx="12" cy="12" r="9" /><path d="M12 12c-3-1.5-3-6 .5-7.5M12 12c3-1.8 6.5 0 6.8 3.3M12 12c.2 3.4-3.2 5.8-6.3 4.4" /></>,
   warning: <>{tone("M12 4 21.5 20h-19Z")}<path d="M10.7 4.8a1.5 1.5 0 0 1 2.6 0l7.9 13.4a1.5 1.5 0 0 1-1.3 2.3H4.1a1.5 1.5 0 0 1-1.3-2.3ZM12 9.5v4.5" />
     <circle cx="12" cy="17" r="1.2" fill="currentColor" stroke="none" /></>,
+  changes: <>{tone("M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16Z")}<circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>,
+  check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  mixed: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><circle cx="17" cy="7.5" r="3.8" /><path d="M7.5 13 11 20H4ZM13.5 13.5h7v7h-7Z" /></>,
+  trash: <path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9L17.5 7M10 10.5v5.5M14 10.5v5.5" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>,
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></>,
   close: <path d="M6 6l12 12M18 6 6 18" />,

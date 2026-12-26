@@ -94,7 +94,7 @@ describe("settings shell", () => {
 
     expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
     const rail = within(screen.getByRole("navigation", { name: "Einstellungsbereiche" }));
-    expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
+    expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Material", "Kanal", "Änderungen"]);
     expect(rail.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
     for (const [place, names] of [["Live", ["Pult", "Ereignisse"]], ["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
       ["Kanal", ["Verbindung", "Topfi", "Team"]]] as const) {

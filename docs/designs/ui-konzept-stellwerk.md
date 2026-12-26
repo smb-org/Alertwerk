@@ -2,11 +2,10 @@
 
 Stand 2026-12-25. Das Konzept hat Look und Aufbau des Dashboards ersetzt; der Text unten beschreibt den Entwurf.
 
-**Umgesetzt** (Stand 2026-12-26): fünf Orte, Linienplan, Regeleditor, Pult und Ereignisse, Galerie, Editor und Szene, Material, Kanal, Schnellsuche, Rückfrage bei laufendem Stream. Wie es heute aussieht, steht in [DESIGN.md](../../DESIGN.md) und den Bildern in [screenshots/stellwerk/](screenshots/stellwerk/).
+**Umgesetzt** (Stand 2026-12-26): sechs Orte mit „Änderungen“ (Verlauf, Papierkorb, Zurückholen, Rückgängig), Linienplan, Regeleditor, Pult und Ereignisse, Galerie, Editor und Szene, Material, Kanal, Schnellsuche, Rückfrage bei laufendem Stream. Wie es heute aussieht, steht in [DESIGN.md](../../DESIGN.md) und den Bildern in [screenshots/stellwerk/](screenshots/stellwerk/).
 
 **Offen:**
 
-- „Änderungen“ mit Verlauf, Rückgängig und Zurückholen (#204). `16-aenderungen.jpg` zeigt noch den Entwurf.
 - Gespeicherte Entwürfe (#205).
 - Einzelne Abweichungen stehen mit ✗ in der [Prüfliste](ui-konzept-pruefliste.md).
 
@@ -340,9 +339,9 @@ Am Code in `src/` geprüft, Stand 2026-12-25, vor dem Umbau. Ein Teil davon ist 
 |---|---|---|
 | Zählerwert setzen, plus und minus | Live, Material „Zähler“ | Ändern lassen sich nur Name und Ziel, dazu Zurücksetzen. |
 | Zähler oben anheften | Live „Alle Zähler“ | Kein Feld; alternativ nur im Browser merken. |
-| Änderungsverlauf | „Änderungen“, Team „Letzte Änderung“, „Kurz davor geändert“, „Frühere Stände“ | Auf `main` stehen Konzept (`aenderungsverlauf.md`, #180) und erster Serverteil (#190). Verlaufstabellen und Routen fehlen noch. |
-| Rückgängig und Zurückholen | Toasts, „Änderungen“ | Konzipiert (#180). `main` sperrt auf dem nächsten Schema nur das Löschen; Zurückholen ist noch nicht gebaut. |
-| Papierkorb für Medien | Material „Medien“ | `main` kennt die Löschmarke und sperrt den Abruf (#190), aktiv erst ab dem nächsten Schema. Liste, Zurückholen und Fristen fehlen. |
+| Änderungsverlauf | „Änderungen“, Team „Letzte Änderung“, „Kurz davor geändert“, „Frühere Stände“ | „Änderungen“ ist gebaut. Für die übrigen drei Stellen und für Filter nach Name, Person und Zeitraum fehlen Routen. |
+| Rückgängig und Zurückholen | Toasts, „Änderungen“ | Gebaut. |
+| Papierkorb für Medien | Material „Medien“ | Gebaut. |
 | Datei eines fehlenden Mediums ersetzen | Material „Medien“ | Es gibt nur Ändern (Name, Zuschnitt) und Löschen. |
 | „Stream läuft seit“ in der Kanalliste | Kanalübersicht | `src/directory.ts` liefert keinen Live-Stand; nur der Status des geöffneten Kanals hat ihn. |
 | Entscheidung je Ereignis vollständig | „Ereignisse“, Warum-Spur | Gespeichert sind Bedingungsergebnisse, Ist-Werte, Variante, Gewicht und Zug. Es fehlen Regelversion und Vergleichswerte. |

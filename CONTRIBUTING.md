@@ -30,7 +30,7 @@ grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example
 
 Die ersten vier müssen grün sein. Der `grep` findet lange Ziffernfolgen, etwa echte Twitch-IDs. Farbwerte wie `#000000` sind in Ordnung, jeder andere Treffer muss weg.
 
-Die CI führt `typecheck`, `lint`, `test` und `e2e` aus. Schlägt `e2e` fehl, hängen die Playwright-Traces als Artefakt am Lauf.
+Die CI führt `typecheck`, `lint`, `test` und `e2e` aus, verteilt auf parallele Jobs; die Pflichtprüfungen `test` und `e2e` fassen sie zusammen. Schlägt eine E2E-Gruppe (`scripts/e2e-groups.json`) fehl, hängen ihre Playwright-Traces als Artefakt am Lauf.
 
 ## Commit-Stil
 

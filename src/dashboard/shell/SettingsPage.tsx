@@ -31,6 +31,9 @@ import { EventLogSection, type EventRequest } from "../event-log/EventLogSection
 import { LiveDesk } from "../live/LiveDesk";
 import { CountersSection } from "../sections/CountersSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
+import { setOpenChanges } from "../changes/restore";
+import { ChangesSection } from "../changes/ChangesSection";
+import { trashHeadingId } from "../sections/MediaTrash";
 import type { SceneRequest, SceneTarget } from "../editor/SceneView";
 
 const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
@@ -55,6 +58,13 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const searchOrigin = useRef<Element | null>(null);
   const openSearch = () => { searchOrigin.current = document.activeElement; setSearching(true); };
   useSearchShortcut(openSearch);
+  // „Rückgängig“ im Toast braucht denselben Ortswechsel wie die Leiste.
+  useEffect(() => {
+    setOpenChanges(() => select("changes"));
+    return () => setOpenChanges(null);
+  }, [select]);
+  // Die Zahl am Umschalter „Papierkorb“ setzt die Liste der Änderungen, hier wird nur mitgelesen.
+  const deletedCount = useQuery<number>({ queryKey: keys.deletedCount(channelId), enabled: false }).data;
 
   useEffect(() => {
     document.body.dataset.activeSection = activeSection;
@@ -142,9 +152,13 @@ export function SettingsPage({ channelId }: { channelId: string }) {
       <Rail view={activeSection} onSelect={(name) => selectSection(name)} onSearch={openSearch} />
       <div className="workspace">
         <ChannelHeader identity={identity} channelId={channelId} channels={channelsQuery.data.channels}
-          currentSection={views.find((item) => item.id === activeSection)?.label}
+          currentSection={activeSection === "changes" ? place.label : views.find((item) => item.id === activeSection)?.label}
           live={<LiveBlock channelId={channelId} invited={invited} />}>
           <SaveBar activeSection={activeSection} />
+          <button type="button" className="header-search header-changes" aria-label="Änderungen"
+            aria-current={place.id === "changes" ? "page" : undefined} onClick={() => selectSection("changes")}>
+            <Icon name="changes" size={22} />
+          </button>
           <button type="button" className="header-search" aria-label="Schnellsuche öffnen" onClick={openSearch}>
             <Icon name="search" size={22} />
           </button>
@@ -155,7 +169,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
           Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert.
         </p>}
         <main className="workspace-main">
-          <PlaceHead view={activeSection} onSelect={(name) => selectSection(name)} />
+          <PlaceHead view={activeSection} onSelect={(name) => selectSection(name)} counts={{ trash: deletedCount }} />
           <div className="section-layout" data-active-panel={activeSection}>
             <div className="sections">
               <AlertsSection channelId={channelId}
@@ -173,6 +187,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
               {views.filter((item) => item.id in panelContent).map((item) => <section key={item.id} className="panel"
                 id={`panel-${item.id}`} aria-label={item.label} data-panel={item.id} hidden={activeSection !== item.id}
               >{panelContent[item.id as keyof typeof panelContent]}</section>)}
+              <section className="panel" id="panel-changes" aria-label="Änderungen" data-panel="changes" hidden={place.id !== "changes"}>
+                <ChangesSection channelId={channelId} active={place.id === "changes"} trash={activeSection === "trash"}
+                  foreign={foreign ? identity.name : null} onShowEvents={() => selectSection("event-log", true)}
+                  onShowMediaTrash={() => jumpTo({ kind: "view", view: "media", anchor: `#${trashHeadingId}` })} />
+              </section>
             </div>
           </div>
         </main>

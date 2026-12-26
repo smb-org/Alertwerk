@@ -79,6 +79,7 @@ export function displayError(error: unknown): string {
     delete_locked: "Löschen und Entfernen ist vorübergehend gesperrt. Bitte später erneut versuchen.",
     media_delete_pending: "Das Medium ist bereits gelöscht.",
     media_not_in_trash: "Das Medium liegt nicht mehr im Papierkorb.",
+    change_not_found: "Der Eintrag im Verlauf ist abgelaufen.",
     authorization_unavailable: "Die Berechtigung ließ sich gerade nicht prüfen. Bitte erneut versuchen.",
     channel_suspended: "Der Kanal ist gesperrt. Es wird nichts gesendet.",
     invalid_test_event: "Der Test konnte nicht zusammengestellt werden.",
