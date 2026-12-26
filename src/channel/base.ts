@@ -70,7 +70,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
   private chatRulesCache: Rule[] | null = null;
   private readonly mediaDue: MediaDueCache = {};
   protected readonly unplannedEntries: UnplannedEntries = {};
-  protected fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; headers?: Record<string, string>;
+  protected fetchFixtures: Array<{ path?: string; bodyIncludes?: string; status?: number; body?: unknown; headers?: Record<string, string>;
     text?: string; error?: string; delayMs?: number }> = [];
   protected readonly testFetchRequestGates: TestFetchRequestGate[] = [];
   protected testFetchRequestGateAborted = false;
@@ -744,13 +744,15 @@ export abstract class ChannelBase extends DurableObject<Env> {
       });
     }
     if (requestPath === "/helix/streams") return fetch(input, init);
-    const fixtureIndex = this.fetchFixtures.findIndex((item) => item.path === requestPath);
+    const findFixture = (path: string | undefined): number => this.fetchFixtures.findIndex((item) =>
+      item.path === path && (item.bodyIncludes === undefined || body.includes(item.bodyIncludes)));
+    const fixtureIndex = findFixture(requestPath);
     const fixture = fixtureIndex >= 0
       ? this.fetchFixtures.splice(fixtureIndex, 1)[0]
       : isTokenRequest || isTopfiRequest
         ? undefined
-        : this.fetchFixtures.findIndex((item) => item.path === undefined) >= 0
-          ? this.fetchFixtures.splice(this.fetchFixtures.findIndex((item) => item.path === undefined), 1)[0]
+        : findFixture(undefined) >= 0
+          ? this.fetchFixtures.splice(findFixture(undefined), 1)[0]
           : undefined;
     const fetchGate = this.testFetchRequestGates.find((gate) => gate.path === requestPath && !gate.enteredState);
     if (fetchGate) {

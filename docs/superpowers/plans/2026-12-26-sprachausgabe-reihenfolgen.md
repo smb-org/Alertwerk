@@ -115,17 +115,17 @@ Kommt vor der Freigabe, damit keine Zwischenfassung einen unbenannten Ausfall me
 
 **Test-Antworten:** Zwei Anfragen starten gleichzeitig, ihre Reihenfolge ist nicht zugesichert. Tests ordnen Antworten deshalb über den gesprochenen Text zu, nicht über die Reihenfolge der Fixtures. Dafür bekommt die Test-Antwort ein optionales Merkmal „Anfrage enthält diesen Text“; ohne das Merkmal gilt die Auswahl wie heute.
 
-- [ ] Prüfung und Speichern (K12): die Tests der Sperre umkehren. Je Kombination Anlegen, Ändern, Import und Zurückholen: angenommen, der Anker am Video ist abgeleitet („vor“ setzt `start`, sonst keiner), `end` am Video entfällt. „Vor, vor“, „zum, zum“ und falsche Formen bleiben abgelehnt, der Kanal unverändert.
-- [ ] K1 über den Server: Video 10 s, Ansage 3 s, Nachricht 5 s, alle sechs Kombinationen mit und ohne Nachricht. Teile, Stellen, erster Start und Ende wie in 2.2; zwei Anfragen mit den richtigen Texten, ohne Nachricht eine; Frist 60 s; `scene.tts` trägt den ersten Teil.
-- [ ] K7 über den Server: Nr. 2, 4 und 6 mit 1,5 s und 6 s Sound.
-- [ ] K9: zweite Zustellung ohne Anfrage und `cache_hit: true`; gleiche Ansage mit neuer Nachricht: eine Anfrage und `false`; Dienstkonto statt Schlüssel: eine Anmeldung, zwei Synthesen.
-- [ ] Ausfall: Eine Synthese dauert 5 s. Der Alert geht nach höchstens 4,5 s mit dem anderen Teil hinaus, das Event-Log nennt den fehlenden (`GET /events/<seq>`). Je einmal Ansage und Nachricht, dazu Review Focus 1.
-- [ ] Ausfall mit Abbruch vor `started` (E8): erst fehlt die Ansage, beim zweiten Versuch die Nachricht: genau ein Grund, passend zur gespeicherten Szene. Dann gelingt der zweite Versuch: kein Grund, das Replay spielt beide.
-- [ ] Budget über den echten Tick (`runAlarmForTest`, nicht `processQueuedAlertForTest`, das das gemeinsame Budget umgeht): kurze Restzeit mit kaltem Dienstkonto und einer langsamen Synthese; erschöpfte Anfragen. Der Alert geht zur Frist mit dem fertigen Teil hinaus, das Event-Log passt, danach startet keine Synthese mehr.
-- [ ] K14 mit zwei echt zugestellten Teilen statt der nachgebauten, mit und ohne Zuschnitt. Replay nach dem Ausfall eines Teils: nur der vorhandene, keine neue Anfrage (E5).
-- [ ] K13 mit Nr. 3 und Nr. 6 (Review Focus 4). Wechsel der Fähigkeit aus Task 3 mit Nr. 6: Beide Texte kommen in einem Audio an. K17 mit Nr. 3 über den Ersatz-Alert von Topfi, Alert-Test ebenso.
-- [ ] Der Test „plays an order that is not released yet …“ prüft künftig einen ungültigen gespeicherten Wert.
-- [ ] `voice_order_unsupported` kommt in `src` und `tests` nicht mehr vor. Commit: `✨ feat(alerts): Ansage und Nachricht vor, zum oder nach dem Video zustellen`
+- [x] Prüfung und Speichern (K12): die Tests der Sperre umkehren. Je Kombination Anlegen, Ändern, Import und Zurückholen: angenommen, der Anker am Video ist abgeleitet („vor“ setzt `start`, sonst keiner), `end` am Video entfällt. „Vor, vor“, „zum, zum“ und falsche Formen bleiben abgelehnt, der Kanal unverändert.
+- [x] K1 über den Server: Video 10 s, Ansage 3 s, Nachricht 5 s, alle sechs Kombinationen mit und ohne Nachricht. Teile, Stellen, erster Start und Ende wie in 2.2; zwei Anfragen mit den richtigen Texten, ohne Nachricht eine; Frist 60 s; `scene.tts` trägt den ersten Teil.
+- [x] K7 über den Server: Nr. 2, 4 und 6 mit 1,5 s und 6 s Sound.
+- [x] K9: zweite Zustellung ohne Anfrage und `cache_hit: true`; gleiche Ansage mit neuer Nachricht: eine Anfrage und `false`; Dienstkonto statt Schlüssel: eine Anmeldung, zwei Synthesen.
+- [x] Ausfall: Eine Synthese dauert 5 s. Der Alert geht nach höchstens 4,5 s mit dem anderen Teil hinaus, das Event-Log nennt den fehlenden (`GET /events/<seq>`). Je einmal Ansage und Nachricht, dazu Review Focus 1.
+- [x] Ausfall mit Abbruch vor `started` (E8): erst fehlt die Ansage, beim zweiten Versuch die Nachricht: genau ein Grund, passend zur gespeicherten Szene. Dann gelingt der zweite Versuch: kein Grund, das Replay spielt beide.
+- [x] Budget über den echten Tick (`runAlarmForTest`, nicht `processQueuedAlertForTest`, das das gemeinsame Budget umgeht): kurze Restzeit mit kaltem Dienstkonto und einer langsamen Synthese; erschöpfte Anfragen. Der Alert geht zur Frist mit dem fertigen Teil hinaus, das Event-Log passt, danach startet keine Synthese mehr.
+- [x] K14 mit zwei echt zugestellten Teilen statt der nachgebauten, mit und ohne Zuschnitt. Replay nach dem Ausfall eines Teils: nur der vorhandene, keine neue Anfrage (E5).
+- [x] K13 mit Nr. 3 und Nr. 6 (Review Focus 4). Wechsel der Fähigkeit aus Task 3 mit Nr. 6: Beide Texte kommen in einem Audio an. K17 mit Nr. 3 über den Ersatz-Alert von Topfi, Alert-Test ebenso.
+- [x] Der Test „plays an order that is not released yet …“ prüft künftig einen ungültigen gespeicherten Wert.
+- [x] `voice_order_unsupported` kommt in `src` und `tests` nicht mehr vor. Commit: `✨ feat(alerts): Ansage und Nachricht vor, zum oder nach dem Video zustellen`
 
 ### Task 5: Echte Medien, Doku, Abschluss
 
