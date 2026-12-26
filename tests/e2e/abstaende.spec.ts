@@ -3,6 +3,7 @@ import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
+import { createStandardAlertDocument } from "../../src/composition-presets";
 
 const origin = () => `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
@@ -298,4 +299,43 @@ test("Karte „Zuletzt“ verschiebt das Testpult auf dem Handy nicht", async ({
   release();
   await expect(page.locator(".lv-last")).toBeVisible();
   expect(await top()).toBeCloseTo(before, 0);
+});
+
+test("the editor toolbar above the stage never overlaps, clips or moves the stage", async ({ page }) => {
+  test.setTimeout(60_000);
+  const id = await page.evaluate(async (doc) => {
+    const response = await fetch("/api/c/4567/alerts", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Werkzeugleiste", doc, expected_revision: 0 }) });
+    return (await response.json() as { id: number }).id;
+  }, createStandardAlertDocument());
+  await page.reload();
+  await openSection(page, "alerts");
+  await page.locator(`[data-alert-open="${String(id)}"]`).click();
+  await expect(page.locator("[data-layer-list]")).toBeVisible();
+
+  for (const [width, height] of [[1024, 700], [1280, 560], [1366, 768], [1519, 739], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    const stage = new Set<number>();
+    for (const type of ["text", "shape", "avatar"]) {
+      await page.locator(`[data-add-layer="${type}"]`).click();
+      await expect(page.locator(".layer-toolbar [data-toolbar-action=motion]")).toBeVisible();
+      const found = await page.evaluate(() => {
+        const bar = document.querySelector(".canvas-tools")!.getBoundingClientRect();
+        const items = [...document.querySelectorAll(".canvas-tools :is(button,summary,select,.toolbar-value,.toolbar-tag)")]
+          .map((node) => ({ name: node.getAttribute("aria-label") ?? node.textContent ?? "", box: node.getBoundingClientRect() }))
+          .filter(({ box }) => box.width > 0);
+        const bad = items.flatMap((a, index) => [
+          ...(a.box.left < bar.left - 1 || a.box.right > bar.right + 1 ? [`abgeschnitten: ${a.name}`] : []),
+          ...items.slice(index + 1).filter((b) =>
+            Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 &&
+            Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1).map((b) => `${a.name} × ${b.name}`)
+        ]);
+        const column = document.querySelector(".canvas-column")!.getBoundingClientRect();
+        return { bad, stage: Math.round(document.querySelector(".canvas-stage-area")!.getBoundingClientRect().top - column.top) };
+      });
+      expect(found.bad, `${String(width)} px, ${type}`).toEqual([]);
+      stage.add(found.stage);
+    }
+    expect(stage.size, `Bühne springt bei ${String(width)} px`).toBe(1);
+  }
 });

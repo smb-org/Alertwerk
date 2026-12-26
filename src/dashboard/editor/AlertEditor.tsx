@@ -112,7 +112,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     <div className="editor-toolbar">
       <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>Galerie</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
-        <input data-alert-name maxLength={80} value={name} onChange={(event) => store.actions.setName(event.currentTarget.value, "debounced")} /></label>
+        <input data-alert-name maxLength={80} value={name} title={name} onChange={(event) => store.actions.setName(event.currentTarget.value, "debounced")} /></label>
       <label className="preview-type"><span className="sr-only">Vorschau</span><select className="preview-type-select" data-preview-type value={preview.type}
         onChange={(event) => { onPreviewTypeChange(); store.actions.setPreview({ type: event.currentTarget.value }); }}>
         {eventTypes.map((type) => <option key={type} value={type}>{eventLabels[type] ?? type}</option>)}
