@@ -248,11 +248,22 @@ test("settings sections and composition editor do not cause horizontal page over
     { width: 1024, height: 768 }, { width: 800, height: 900 }, { width: 320, height: 568 }
   ];
   const sections = ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log"] as const;
+  // Die Zähleransicht mit langem Namen prüfen, nicht leer.
+  const counterLabel = await page.evaluate(async () => {
+    const label = `Satz layout ${crypto.randomUUID()}`;
+    const response = await fetch("/api/c/4567/counters", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ label })
+    });
+    if (!response.ok) throw new Error(`Could not create layout counter: ${response.status}`);
+    return label;
+  });
+  await page.reload();
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     for (const section of sections) {
       await openView(page, section);
       await expect(page.locator(`[data-panel="${section}"]`)).toBeVisible();
+      if (section === "counters") await expect(page.locator(`[data-panel="${section}"]`)).toContainText(counterLabel);
       const pageWidth = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
       expect(pageWidth.scroll, `${section} at ${viewport.width}px`).toBeLessThanOrEqual(pageWidth.viewport);
       if (section === "media") {
@@ -500,7 +511,19 @@ test("event log filters a test event, opens its trace, and replays its stored sc
     return list.events.find((entry) => entry.seq === seq)?.status;
   }, source!.seq), { timeout: 15_000 }).toBe("done");
 
+  // Ein Vergleichsereignis mit anderem Typ und Status, das der Filter ausblenden muss.
+  const otherSeq = await page.evaluate(async () => {
+    const sent = await fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.shoutout.create" }) });
+    if (!sent.ok) throw new Error(`test event: ${sent.status}`);
+    const listed = await fetch("/api/c/4567/events?type=channel.shoutout.create&limit=1");
+    const { events } = await listed.json() as { events: Array<{ seq: number }> };
+    return events[0]!.seq;
+  });
+
   await openView(page, "event-log");
+  const otherRow = page.locator(`[data-event-log-list] .event-log-row[data-event-seq="${String(otherSeq)}"]`);
+  await expect(otherRow).toBeVisible();
   await page.locator("[data-log-type]").selectOption("alertwerk.test");
   await page.locator("[data-log-status]").selectOption("done");
   await page.locator("[data-log-origin]").selectOption("test");
@@ -522,6 +545,7 @@ test("event log filters a test event, opens its trace, and replays its stored sc
   expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeFilter);
   const row = page.locator(`[data-event-log-list] .event-log-row[data-event-seq="${String(source!.seq)}"]`);
   await expect(row).toBeVisible();
+  await expect(otherRow).toHaveCount(0);
   await row.click();
   await expect(page.locator("[data-event-log-detail]")).toContainText("So wurde entschieden");
   await expect(page.locator("[data-log-replay]")).toBeEnabled();

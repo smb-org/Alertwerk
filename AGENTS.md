@@ -94,3 +94,4 @@ grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example
 
 - `pnpm` muss im `PATH` liegen (`corepack enable`), weil `scripts/*.mjs` es selbst aufrufen.
 - `pnpm e2e` belegt Port 22175 und bricht ab, wenn er belegt ist; Chromium einmalig mit `pnpm exec playwright install chromium`.
+- Eine neue E2E-Spec gehört in genau eine Gruppe in `scripts/e2e-groups.json`, sonst wird die CI rot (`node scripts/check-e2e-groups.mjs`).

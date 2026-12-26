@@ -473,6 +473,16 @@ test("the controls of a condition share one line, hints stand below the value", 
 });
 
 test("the controls of an extra action share one line above their placeholders", async ({ page }) => {
+  // Mit langem Zählernamen messen; ohne Zähler sähe die Auswahl anders aus.
+  await page.evaluate(async () => {
+    const response = await fetch("/api/c/4567/counters", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ label: `Satz layout ${crypto.randomUUID()}` })
+    });
+    if (!response.ok) throw new Error(`Could not create layout counter: ${response.status}`);
+  });
+  await page.reload();
+  await openLine(page);
   await page.locator('[data-rule-tabs] [data-event="channel.raid"]').click();
   await page.locator("[data-new-rule]").click();
   await page.locator("#extra [data-add-always]").click();

@@ -9,6 +9,7 @@ const port = Number.isInteger(requested) && requested >= 1024 && requested <= 65
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  globalTeardown: "./tests/e2e/global-teardown.ts",
   snapshotPathTemplate: ".gstack/tmp/shots-baseline/{arg}{ext}",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
