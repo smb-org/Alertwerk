@@ -61,6 +61,8 @@ Versionen haben die Form `v0.x.y`: Die mittlere Zahl steigt bei neuen Funktionen
 
 War die CI noch nicht grün, bricht der Lauf ab. Dann den CI-Lauf abwarten und den Release-Lauf neu starten. Ein neu gestarteter Release-Lauf bleibt beim Commit der Veröffentlichung, auch wenn der Tag inzwischen woanders steht. Wer einen Tag bewusst verschoben hat, startet den Workflow [von Hand](#ältere-version-erneut-deployen). Wird aus einem Pre-Release nachträglich ein Release, startet nichts von selbst; dann den Workflow von Hand starten.
 
+Es gilt, was zuletzt deployt wurde, nicht die höchste Version. Deshalb Releases nicht direkt nacheinander veröffentlichen, sondern den ersten Lauf abwarten. Ist schon ein neueres Release live, einen älteren Release-Lauf nicht mehr neu starten.
+
 ### Ältere Version erneut deployen
 
 Unter „Actions“ den Workflow „Release“ auf `main` von Hand starten und den vorhandenen Tag angeben, oder `gh workflow run release.yml -f tag=v0.x.y`.
