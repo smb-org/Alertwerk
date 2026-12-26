@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApiError, request } from "../data/api";
 import { channelError } from "../sections/channel-errors";
 import { useLiveSince } from "../shell/LiveBlock";
+import { LIVE_MAX_AGE_MS } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { exportConfig } from "./export-config";
 import { liveLabel } from "./live-label";
@@ -38,7 +39,14 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
   const choice = useRef(0);
   const live = useLiveSince(channelId, active);
   const since = active ? live.since ?? liveSince : null;
-  const unknown = active && since === null && (live.failed || live.status.isPending);
+  // Ein altes „nicht live“ sagt nichts mehr, etwa nach einer Pause im Hintergrund. Der Wecker zeichnet dann neu.
+  const { dataUpdatedAt } = live.status;
+  const [expired, setExpired] = useState<number | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setExpired(dataUpdatedAt), Math.max(0, dataUpdatedAt + LIVE_MAX_AGE_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [dataUpdatedAt]);
+  const unknown = active && since === null && (live.failed || live.status.isPending || expired === dataUpdatedAt);
 
   useEffect(() => {
     const element = dialog.current!;

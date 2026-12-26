@@ -46,6 +46,24 @@ function choose(input: HTMLInputElement, text: Promise<string>): void {
 const run = () => document.querySelector<HTMLButtonElement>("[data-import-run]")!;
 
 describe("Import", () => {
+  it("treats an old \"not live\" as unknown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answered = 0;
+      stub((call) => call.path === "/api/channels" ? channels() : undefined);
+      const fallback = globalThis.fetch;
+      // Only the first status answers, like a tab whose later requests are still on their way.
+      vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith("/status") &&
+        answered++ > 0 ? new Promise<Response>(() => undefined) : fallback(input, init));
+      renderDashboard(<ChannelsPage />);
+      await openImport();
+      await waitFor(() => expect(document.querySelector("[data-live-hint]")).toBeNull());
+      await vi.advanceTimersByTimeAsync(25_000);
+      await waitFor(() => expect(document.querySelector("[data-live-hint]")).toHaveTextContent("ist unbekannt"));
+    } finally { vi.useRealTimers(); }
+  });
+
+
   it("takes the file chosen last, however long an earlier one is read", async () => {
     const calls = stub((call) => call.path === "/api/channels" ? channels() : undefined);
     renderDashboard(<ChannelsPage />);
@@ -99,6 +117,7 @@ describe("Import", () => {
   }, 15_000);
 });
 
+const replaced = "Der Zähler wurde inzwischen ersetzt. Prüfe ihn und versuche es noch einmal.";
 const counterA = { name: "a", label: "Alpha", value: 1, goal: null };
 const counterB = { name: "b", label: "Beta", value: 2, goal: null };
 
@@ -136,16 +155,84 @@ describe("Zähler", () => {
 
   it("sends the generation the entry began with and drops it when the counters were replaced", async () => {
     const state = { generation: 3, counters: [counterA] };
-    const calls = counterStub(state, (call) => call.method === "POST"
-      ? Response.json({ error: "counter_replaced" }, { status: 409 }) : undefined);
-    const { client } = renderDashboard(<><Toasts /><CountersSection channelId="1" active /></>);
+    const calls = counterStub(state, (call) => {
+      if (call.method !== "POST") return undefined;
+      state.generation = 4;
+      return Response.json({ error: "counter_replaced" }, { status: 409 });
+    });
+    renderDashboard(<><Toasts /><CountersSection channelId="1" active /></>);
     fireEvent.change(await stand("Alpha"), { target: { value: "40" } });
-    state.generation = 4;
-    await client.refetchQueries({ queryKey: keys.counters("1") });
     fireEvent.click(screen.getByRole("button", { name: "Stand setzen" }));
     await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({ value: 40, generation: 3 }));
-    await screen.findByText("Der Zähler wurde inzwischen ersetzt. Gib den Stand neu ein.", { selector: ".counter-row-feedback" });
+    await screen.findByText(replaced, { selector: ".counter-row-feedback" });
     expect(await stand("Alpha")).toHaveValue(1);
+  });
+
+  it("takes no absolute value before the generation is known", async () => {
+    counterStub({ counters: [counterA] } as { generation: number; counters: object[] });
+    renderDashboard(<CountersSection channelId="1" active />);
+    expect(await stand("Alpha")).toBeDisabled();
+  });
+
+  it("closes open questions and drafts when an import replaces the counters", async () => {
+    const state = { generation: 0, counters: [counterA] };
+    counterStub(state);
+    const { client } = renderDashboard(<CountersSection channelId="1" active />);
+    fireEvent.change(await stand("Alpha"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Zähler löschen: Alpha" }));
+    state.generation = 1;
+    await client.refetchQueries({ queryKey: keys.counters("1") });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Löschen bestätigen" })).not.toBeInTheDocument());
+    expect(await stand("Alpha")).toHaveValue(1);
+  });
+
+  it("names the generation when it deletes, renames and resets", async () => {
+    const calls = counterStub({ generation: 2, counters: [counterA] },
+      (call) => call.method === "GET" ? undefined : Response.json(counterA));
+    renderDashboard(<CountersSection channelId="1" active />);
+    fireEvent.click(await screen.findByRole("button", { name: "Zurücksetzen: Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Auf 0 zurücksetzen" }));
+    await waitFor(() => expect(calls.find((call) => call.path.endsWith("/reset"))?.search).toBe("?generation=2"));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Ziel für Alpha" }), { target: { value: "7" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Ziel speichern" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Ziel speichern" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.search).toBe("?generation=2"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Zähler löschen: Alpha" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Zähler löschen: Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Löschen bestätigen" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "DELETE")?.search).toBe("?generation=2"));
+  });
+
+  it("leaves the draft of another counter alone when a late refusal arrives", async () => {
+    let answer!: (response: Response) => void;
+    const state = { generation: 0, counters: [counterA, counterB] };
+    stub((call) => call.path === "/counters" ? Response.json(state) : undefined);
+    const fallback = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST"
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : fallback(input, init));
+    renderDashboard(<CountersSection channelId="1" active />);
+    fireEvent.change(await stand("Alpha"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stand setzen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Beta" }));
+    fireEvent.change(await stand("Beta"), { target: { value: "50" } });
+    await waitFor(() => expect(answer).toBeDefined());
+    answer(Response.json({ error: "counter_replaced" }, { status: 409 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await stand("Beta")).toHaveValue(50);
+  });
+
+  it("stays with the counter shown after a deletion", async () => {
+    const state = { generation: 0, counters: [counterA, { name: "z", label: "Zulu", value: 3, goal: null }] };
+    counterStub(state);
+    const { client } = renderDashboard(<CountersSection channelId="1" active />);
+    await stand("Alpha");
+    state.counters = [state.counters[1]!];
+    await client.refetchQueries({ queryKey: keys.counters("1") });
+    fireEvent.change(await stand("Zulu"), { target: { value: "8" } });
+    state.counters = [counterB, ...state.counters];
+    await client.refetchQueries({ queryKey: keys.counters("1") });
+    await screen.findByRole("button", { name: "Beta" });
+    expect(screen.getByRole("spinbutton", { name: "Stand für Zulu" })).toHaveValue(8);
   });
 
   it("asks before setting a value while the stream runs, but not for one step", async () => {
@@ -191,6 +278,25 @@ describe("Listen", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Logins hinzufügen" }), { target: { value: "other" } });
     fireEvent.click(screen.getByRole("button", { name: "B" }));
     expect(screen.getByRole("textbox", { name: "Logins hinzufügen" })).toHaveValue("");
+  });
+
+  it("keeps what was typed while the add was on its way", async () => {
+    let answer!: (response: Response) => void;
+    stub((call) => call.path === "/lists" ? Response.json({ lists: [list(1, "A")] })
+      : call.path.endsWith("/members") ? members() : undefined);
+    const fallback = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST"
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : fallback(input, init));
+    renderDashboard(<><Toasts /><ListsSection channelId="1" /></>);
+    await screen.findByRole("heading", { name: "A" });
+    const input = screen.getByRole("textbox", { name: "Logins hinzufügen" });
+    fireEvent.change(input, { target: { value: "first" } });
+    fireEvent.click(document.querySelector<HTMLButtonElement>("[data-member-add]")!);
+    await waitFor(() => expect(answer).toBeDefined());
+    fireEvent.change(input, { target: { value: "second" } });
+    answer(Response.json({ added: 1 }));
+    await screen.findByText("1 hinzugefügt.");
+    expect(input).toHaveValue("second");
   });
 
   it("asks while live when a rule uses the list by now, although the loaded rules do not", async () => {

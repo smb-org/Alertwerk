@@ -3,16 +3,17 @@ import type { ChangeRefusal } from "./changes/record";
 
 export type CounterState = { name: string; label: string; value: number; goal: number | null };
 /** `generation`: the state of the counters the absolute value was entered for, see `counter_generation`. */
-export type CounterChange = { value: number; generation?: number } | { delta: number };
+export type CounterChange = { value: number; generation: number } | { delta: number };
 export type CounterValueResult = { ok: boolean; counter?: CounterState; error?: string };
 
-/** Accepts exactly `{ value }` (any safe integer, with an optional `generation`) or `{ delta }` (non-zero, within the limit of counter actions). */
+/** Accepts exactly `{ value, generation }` (safe integers) or `{ delta }` (non-zero, within the limit of counter actions). */
 export function parseCounterChange(input: unknown): CounterChange | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
   const { value, delta, generation } = input as { value?: unknown; delta?: unknown; generation?: unknown };
-  const extra = Number.isSafeInteger(value) && Number.isSafeInteger(generation) ? 1 : 0;
-  if (Object.keys(input).length !== 1 + extra) return null;
-  if (Number.isSafeInteger(value)) return { value: value as number, ...(extra ? { generation: generation as number } : {}) };
+  if (Object.keys(input).length === 2 && Number.isSafeInteger(value) && Number.isSafeInteger(generation)) {
+    return { value: value as number, generation: generation as number };
+  }
+  if (Object.keys(input).length !== 1) return null;
   if (typeof delta === "number" && delta !== 0 && resolveCounterDelta(delta, null) !== null) return { delta };
   return null;
 }
@@ -30,7 +31,7 @@ export function changeCounterValue(context: {
   if (!isCounterName(name) || !parsed) return { ok: false, error: "invalid_counter" };
   const current = context.readCounter(name);
   if (!current) return { ok: false, error: "counter_not_found" };
-  if ("value" in parsed && parsed.generation !== undefined && parsed.generation !== context.generation()) {
+  if ("value" in parsed && parsed.generation !== context.generation()) {
     return { ok: false, error: "counter_replaced" };
   }
   const value = "value" in parsed ? parsed.value : current.value + parsed.delta;

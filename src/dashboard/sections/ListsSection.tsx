@@ -74,7 +74,8 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   const [showGifts, setShowGifts] = useState(false);
   // An der Identität der Liste, nicht an der Position: Umbenennen sortiert um, vorbereitete Logins bleiben bei ihr.
   const [selectedRecord, setSelectedRecord] = useState<string | null>(null);
-  const selectedRecordRef = useRef<string | null>(null);
+  /** Was gerade im Feld steht, samt Liste und Modus. */
+  const memberEntry = useRef("");
   const [memberCursor, setMemberCursor] = useState(0);
   const [searchInput, setSearchInput] = useState("");
   const [listName, setListName] = useState("");
@@ -104,7 +105,8 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     setMemberCursor(0);
     setMemberState(null);
   }
-  useEffect(() => { selectedRecordRef.current = activeList?.record_id ?? null; }, [activeList]);
+  const entry = JSON.stringify([activeList?.record_id, memberBy, memberInput]);
+  useEffect(() => { memberEntry.current = entry; }, [entry]);
   const rules = useRules(channelId, active);
   const configQuery = useQuery({
     queryKey: keys.config(channelId),
@@ -165,7 +167,6 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   };
 
   const selectList = useCallback((item: ListItem) => {
-    selectedRecordRef.current = item.record_id;
     setSelectedRecord((previous) => {
       if (previous !== item.record_id) setMemberInput("");
       return item.record_id;
@@ -298,6 +299,7 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   async function addMembers(): Promise<void> {
     if (!activeList) return;
     const listAtRequest = activeList;
+    const sent = entry;
     // Doppelte lehnt der Server ab, Logins unabhängig von der Schreibweise.
     const values = [...new Map(memberInput.split(/[\s,;]+/u)
       .map((value) => memberBy === "logins" ? value.replace(/^@/u, "") : value).filter(Boolean)
@@ -313,7 +315,7 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     setMemberState(null);
     const result = await addMembersWrite.run({ list: listAtRequest, by: memberBy, values,
       quiet: await unused(listAtRequest.id) });
-    if (result && selectedRecordRef.current === listAtRequest.record_id) setMemberInput("");
+    if (result && memberEntry.current === sent) setMemberInput("");
   }
 
   async function removeMember(member: Member): Promise<void> {

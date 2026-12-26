@@ -29,7 +29,7 @@ interface Question { kind: LiveKind; message: string | undefined; running: strin
  * Älter darf ein „nicht live“ nicht sein: Im Vordergrund kommt alle `STATUS_POLL_MS` ein neues, der Zuschlag ist die
  * Laufzeit des Abrufs. Darüber liegt nur, was nicht regelmäßig abgefragt wurde, etwa nach Rückkehr in den Tab.
  */
-const LIVE_MAX_AGE_MS = STATUS_POLL_MS + 5_000;
+export const LIVE_MAX_AGE_MS = STATUS_POLL_MS + 5_000;
 /** So lange wird höchstens auf den Status gewartet, danach gilt er als unbekannt. */
 export const LIVE_CHECK_TIMEOUT_MS = 8_000;
 

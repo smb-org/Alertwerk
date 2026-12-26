@@ -188,7 +188,7 @@ describe("history of a counter value", () => {
   it("records the value before, like a reset", async () => {
     const channel = await addChannel();
     const { name } = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
-    expect((await value(channel, name, { value: 4 })).status).toBe(200);
+    expect((await value(channel, name, { value: 4, generation: 0 })).status).toBe(200);
     const since = await lastSeq(channel);
     expect((await value(channel, name, { delta: 3 })).status).toBe(200);
     const [entry, ...more] = await history(channel, since);
@@ -197,7 +197,7 @@ describe("history of a counter value", () => {
       actor_role: "owner", guarded: 0 });
     expect(JSON.parse(entry!.before as string)).toMatchObject({ value: 4 });
     expect((await value(channel, name, { delta: 0 })).status).toBe(400);
-    expect((await value(channel, "gibtsnicht", { value: 1 })).status).toBe(404);
+    expect((await value(channel, "gibtsnicht", { value: 1, generation: 0 })).status).toBe(404);
     expect(await history(channel, since)).toHaveLength(1);
   });
 
@@ -205,7 +205,7 @@ describe("history of a counter value", () => {
     const channel = await addChannel();
     const { name } = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
     await breakHistory(channel);
-    const response = await value(channel, name, { value: 9 });
+    const response = await value(channel, name, { value: 9, generation: 0 });
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "change_log_failed" });
     expect(await stored(channel, name)).toBe(0);

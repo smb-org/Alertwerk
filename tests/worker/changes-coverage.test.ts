@@ -453,7 +453,7 @@ const CALLS: Record<string, Call> = {
   "Zähler auf 0": { action: "reset", kinds: ["counter"], write: async (channel) =>
     ({ method: "POST", path: `${await newCounter(channel)}/reset` }) },
   "Zähler auf Wert": { action: "set_value", kinds: ["counter"], write: async (channel) =>
-    ({ method: "POST", path: `${await newCounter(channel)}/value`, body: { value: 7 } }) },
+    ({ method: "POST", path: `${await newCounter(channel)}/value`, body: { value: 7, generation: 0 } }) },
   "Zähler löschen": { action: "delete", kinds: ["counter"], write: async (channel) =>
     ({ method: "DELETE", path: await newCounter(channel) }) },
   "Overlay-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async () =>
