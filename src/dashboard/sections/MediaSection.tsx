@@ -368,7 +368,7 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePend
     onDeletePending();
     const release = markDeleting(channelId, item.id);
     let result: DeleteResult | undefined;
-    try { result = await deleteWrite.run({ id: item.id }); }
+    try { result = await deleteWrite.run({ id: item.id }, true); }
     finally { release(); onDeleteEnd(); }
     if (!result) return;
     if (result.ok) {

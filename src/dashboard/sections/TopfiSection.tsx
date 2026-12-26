@@ -101,8 +101,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
   });
   const [secretAction, setSecretAction] = useState<"save" | "remove" | null>(null);
   const serverValue = useMemo(() => toDraft(topfiQuery.data), [topfiQuery.data]);
-  const draft = useDraft("topfi", serverValue, { validate: () => !topfiWrite.isPending && secretAction !== "remove", save: async (value) => {
-    const saved = await topfiWrite.run(value);
+  const draft = useDraft("topfi", serverValue, { validate: () => !topfiWrite.isPending && secretAction !== "remove", save: async (value, confirmed) => {
+    const saved = await topfiWrite.run(value, confirmed);
     if (!saved) return undefined;
     draftStart.current = toDraft(saved);
     editedFields.current.clear();

@@ -89,7 +89,7 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
   });
   const limits = useDraft("connection", serverLimits, {
     validate: (draft) => configReady && !configWrite.isPending && Object.values(ok(draft)).every(Boolean),
-    save: async (draft) => {
+    save: async (draft, confirmed) => {
       const body: Record<string, unknown> = { expected_revision: draft.revision };
       if (draft.queueMax.trim() !== serverLimits.queueMax) body.queue_max = Number(draft.queueMax);
       if (draft.chatCap.trim() !== serverLimits.chatCap) body.chat_global_cap_per_min = Number(draft.chatCap);
@@ -97,7 +97,7 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
       if (draft.waveThreshold.trim() !== serverLimits.waveThreshold || draft.waveWindow.trim() !== serverLimits.waveWindow) {
         body.follow_wave = { threshold: Number(draft.waveThreshold), window_s: Number(draft.waveWindow) };
       }
-      const saved = await configWrite.run(body);
+      const saved = await configWrite.run(body, confirmed);
       if (!saved) throw new Error("Die Änderungen konnten nicht gespeichert werden.");
       toast("Änderungen gespeichert.");
       return limitsFrom(saved);

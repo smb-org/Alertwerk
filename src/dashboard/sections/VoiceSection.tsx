@@ -29,7 +29,7 @@ export function VoiceSection({ channelId, active = true }: { channelId: string; 
     onSaved: () => toast("Änderungen gespeichert.")
   });
   const voice = useDraft("voice", voiceQuery.data?.voice ?? DEFAULT_GOOGLE_TTS_VOICE, {
-    save: async (value) => (await voiceWrite.run({ voice: value }))?.voice
+    save: async (value, confirmed) => (await voiceWrite.run({ voice: value }, confirmed))?.voice
   });
   // Der Testsatz gehört nicht zum Entwurf: Er macht die Speichern-Leiste nicht unruhig und überdauert Verwerfen und Wechsel.
   const [text, setText] = useState("Hallo, das ist eine Stimmprobe.");

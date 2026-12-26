@@ -126,12 +126,12 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   });
   const blockTermsDraft = useDraft("lists", serverTermsDraft, {
     validate: (draft) => configReady && !configWrite.isPending && giftUserIdValid(draft.giftUserId),
-    save: async (draft) => {
+    save: async (draft, confirmed) => {
       const body: ConfigSaveBody = { expected_revision: draft.revision, block_terms: draft.terms };
       const giftUserId = draft.giftUserId.trim();
       if (giftUserId !== serverGiftUserId) body.platform_gift_user_id = giftUserId === "" ? null : giftUserId;
       if (draft.suppressAnonymous !== serverSuppressAnonymous) body.suppress_anonymous_gifts = draft.suppressAnonymous;
-      const saved = await configWrite.run(body);
+      const saved = await configWrite.run(body, confirmed);
       if (!saved) throw new Error("Die Änderungen konnten nicht gespeichert werden.");
       toast("Änderungen gespeichert.");
       const savedConfig = saved.config;
@@ -292,7 +292,7 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     const quiet = await unused(item.id);
     const ok = quiet ? window.confirm(message) : confirmLive("delete", message);
     if (ok !== true && !(await ok)) return;
-    await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id, quiet });
+    await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id, quiet }, true);
   }
 
   async function addMembers(): Promise<void> {

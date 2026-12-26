@@ -177,8 +177,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   });
 
   /** A write cancels every rules query; the gift tab's sub rules are loaded again afterwards, also when the write failed. */
-  const runWrite = useCallback(async (variables: MutationVariables): Promise<MutationResult | undefined> => {
-    try { return await write.run(variables); }
+  const runWrite = useCallback(async (variables: MutationVariables, confirmed?: true): Promise<MutationResult | undefined> => {
+    try { return await write.run(variables, confirmed); }
     finally {
       // Writes on the sub tab already reload this key (writes.tsx); a second load would keep the test buttons locked longer.
       if (variables.event_type !== "alertwerk.sub") void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, "alertwerk.sub") });
@@ -196,11 +196,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         value.conditions.all.every((condition) => !isListCondition(condition) ||
           lists.some((list) => list.id === conditionObject(condition.value).list_id))))),
     onDiscard: resetCounterEditorState,
-    save: async (submitted) => {
+    save: async (submitted, approved) => {
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
       const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
-        draft: submitted, ...(selectedSaved ? { original: selectedSaved } : {}) });
+        draft: submitted, ...(selectedSaved ? { original: selectedSaved } : {}) }, approved);
       if (!result?.saved) return undefined;
       const editorSaved = normalizeRuleForSentenceEditor(result.saved);
       if (selectionGeneration.current === generation && eventType === submitted.event_type) {
@@ -579,7 +579,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const submittedDraftRecordId = draftRef.current.record_id;
     const result = await runWrite({
       kind: "reorder", eventType, event_type: eventType, ids: reordered.map((item) => item.id), expectedRevisions, expectedRecordIds
-    });
+    }, true);
     if (!result?.rules || selectedId === undefined || selectionGeneration.current !== selectedGeneration) return;
     const updated = result.rules.find((item) => item.id === selectedId);
     if (!updated) return;
@@ -603,7 +603,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     };
     for (const key of ["id", "record_id", "position", "is_fallback", "is_legacy_fallback", "needs_remote",
       "updated_at", "revision"]) delete body[key];
-    await runWrite({ kind: "toggle", eventType, event_type: eventType, rule, body });
+    await runWrite({ kind: "toggle", eventType, event_type: eventType, rule, body }, true);
   }
 
   async function deleteRule(rule: Rule): Promise<void> {
@@ -613,7 +613,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (ok !== true && !(await ok)) return;
     if (dirty) discard();
     setForceChoice("");
-    await runWrite({ kind: "delete", eventType, event_type: eventType, rule });
+    await runWrite({ kind: "delete", eventType, event_type: eventType, rule }, true);
   }
 
   async function checkRule(): Promise<void> {

@@ -35,9 +35,6 @@ export const LIVE_CHECK_TIMEOUT_MS = 8_000;
 
 /** Von <LiveAsk> gesetzt; ohne Kanalseite oder ohne Stream wird nicht gefragt. */
 let host: { state: () => LiveState; name: () => string; ask: (kind: LiveKind, message: string | undefined, plain: Plain) => Promise<boolean> } | null = null;
-/** Ein bestätigtes `confirmLive` deckt den direkt folgenden Schreibaufruf, damit er nicht noch einmal fragt. */
-let granted = false;
-
 /** Der eine Satz zur Wirkung; `since` null heißt: Live-Status unbekannt. */
 function effectSentence(kind: LiveKind, channelName: string, since: number | null): string {
   const [effect, ifLive, , suffix = ""] = wording[kind];
@@ -74,36 +71,20 @@ export function mayBeLive(): boolean {
  *
  * Vor dem Ladezustand und vor jeder Änderung am Entwurf aufrufen. `message` ist eine Bestätigung, die es auch ohne
  * Stream gibt (Löschen); mit Stream steht sie im selben Dialog.
+ *
+ * Gemerkt wird nichts: Wer danach über `useWrite` schreibt, gibt `run(…, true)` mit, sonst fragt der Schreibweg selbst.
  */
 export function confirmLive(kind: LiveKind, message?: string,
   plain: Plain = (text) => window.confirm(text)): boolean | Promise<boolean> {
-  if (granted) {
-    granted = false;
-    return true;
-  }
   if (!host || host.state() === "off") return message === undefined || plain(message);
-  return host.ask(kind, message, plain).then((ok) => {
-    if (ok) {
-      granted = true;
-      window.setTimeout(() => { granted = false; }, 0);
-    }
-    return ok;
-  });
+  return host.ask(kind, message, plain);
 }
 
-/**
- * Ein „Speichern“: eine Frage, egal wie viele Schreibvorgänge `save` nacheinander auslöst. Der erste, den `save`
- * sofort beginnt, ist damit gedeckt; jedem weiteren gibt `save` sein `confirmed` an `useWrite().run` mit. Eine
- * Ausnahme für alles, was nebenher schreibt, gibt es nicht.
- */
+/** Ein „Speichern“: eine Frage, egal wie viele Schreibvorgänge `save` auslöst; jedem gibt es sein `confirmed` mit. */
 export async function saveWithLiveAsk(save: (confirmed?: true) => Promise<void>): Promise<void> {
   const ok = confirmLive("save");
   if (ok !== true && !(await ok)) return;
-  let saving: Promise<void>;
-  granted = true;
-  try { saving = save(true); }
-  finally { granted = false; }
-  await saving;
+  await save(true);
 }
 
 export function LiveAsk({ channelId, channelName }: { channelId: string; channelName: string }) {
@@ -183,7 +164,6 @@ export function LiveAsk({ channelId, channelName }: { channelId: string; channel
     window.addEventListener("popstate", leave);
     return () => {
       gone = true;
-      granted = false;
       window.removeEventListener("popstate", leave);
       open.current?.answer(false);
       if (host === own) host = null;

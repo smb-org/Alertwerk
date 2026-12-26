@@ -162,30 +162,69 @@ describe("Bestätigung und Entwurf gehören zum Vorgang", () => {
   });
 });
 
+type Item = Record<string, unknown>;
+const item = (seq: number, status: string, extra: Item = {}): Item =>
+  ({ seq, status, type: "channel.raid", received_at: 0, is_test: false, ...extra });
+const scene = { version: 1, box: { w: 800, h: 600 }, layers: [] };
+
+function stage(state: { events: Item[]; scenes: number[]; queueSize?: number; statusAge?: number; hold?: Promise<void> }) {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    calls.push(`${init.method ?? "GET"} ${path}`);
+    const seq = Number(/\/events\/(\d+)$/u.exec(path)?.[1]);
+    if (seq) {
+      const body = { playback: { scene: state.scenes.includes(seq) ? scene : null } };
+      // Die erste Antwort zu Ereignis 2 lässt sich zurückhalten.
+      if (seq === 2 && state.hold) { const { hold } = state; delete state.hold; await hold; }
+      return Response.json(body);
+    }
+    if (path.endsWith("/events")) return Response.json({ events: state.events });
+    if (path.endsWith("/counters")) return Response.json({ counters: [] });
+    return Response.json({});
+  }));
+  const client = testClient();
+  client.setDefaultOptions({ queries: { retry: false, gcTime: 60_000 } });
+  // Jünger als jede Liste: sonst gälte nur, was die Liste selbst zeigt.
+  client.setQueryData(keys.status("1234"), { queue_size: state.queueSize ?? 0 }, { updatedAt: Date.now() + (state.statusAge ?? 60_000) });
+  renderDashboard(<LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={vi.fn()} />, client);
+  return { client, calls };
+}
+
+describe("„Neu laden“ nach einem Konflikt", () => {
+  it("behält, was während des Abrufs eingegeben wurde", async () => {
+    let release!: () => void;
+    let reads = 0;
+    const value = { value: "initial" };
+    function Page() {
+      const current = useQuery({ queryKey: keys.config("1234"), initialData: value, staleTime: Infinity, queryFn: async () => {
+        reads += 1;
+        await new Promise<void>((done) => { release = done; });
+        return value;
+      } });
+      const write = useWrite({ channelId: "1234", resource: "config", draftSection: "connection", fn: async () => {
+        throw new ApiError(409, "revision_conflict", { error: "revision_conflict" });
+      } });
+      const draft = useDraft<typeof value>("connection", current.data, { save: async () => {} });
+      return <>
+        <Toasts />
+        <input aria-label="Grenze" value={draft.draft.value} onChange={(event) => draft.setDraft({ value: event.currentTarget.value })} />
+        <button type="button" onClick={() => { void write.run(undefined).catch(() => undefined); }}>Save</button>
+      </>;
+    }
+    renderDashboard(<Page />);
+    fireEvent.change(screen.getByLabelText("Grenze"), { target: { value: "zone" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Neu laden" }));
+    await waitFor(() => expect(reads).toBe(1));
+    fireEvent.change(screen.getByLabelText("Grenze"), { target: { value: "später" } });
+    await act(async () => { release(); });
+    await tick();
+    expect(screen.getByLabelText("Grenze")).toHaveValue("später");
+  });
+});
+
 describe("Bühne", () => {
-  type Item = Record<string, unknown>;
-  const item = (seq: number, status: string, extra: Item = {}): Item =>
-    ({ seq, status, type: "channel.raid", received_at: 0, is_test: false, ...extra });
-  const scene = { version: 1, box: { w: 800, h: 600 }, layers: [] };
-
-  function stage(state: { events: Item[]; scenes: number[]; queueSize?: number }) {
-    const calls: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      const path = new URL(String(input), "https://alertwerk.test").pathname;
-      calls.push(`${init.method ?? "GET"} ${path}`);
-      const seq = Number(/\/events\/(\d+)$/u.exec(path)?.[1]);
-      if (seq) return Response.json({ playback: { scene: state.scenes.includes(seq) ? scene : null } });
-      if (path.endsWith("/events")) return Response.json({ events: state.events });
-      if (path.endsWith("/counters")) return Response.json({ counters: [] });
-      return Response.json({});
-    }));
-    const client = testClient();
-    client.setDefaultOptions({ queries: { retry: false, gcTime: 60_000 } });
-    client.setQueryData(keys.status("1234"), { queue_size: state.queueSize ?? 0 });
-    renderDashboard(<LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={vi.fn()} />, client);
-    return { client, calls };
-  }
-
   it("zeigt und wiederholt den neuen Alert, sobald seine Szene gespeichert ist", async () => {
     const state = { events: [item(2, "playing", { phase: "prep" }), item(1, "done")], scenes: [1] };
     const { client, calls } = stage(state);
@@ -208,6 +247,37 @@ describe("Bühne", () => {
     const bar = within(screen.getByRole("region", { name: "Bühne" }));
     expect(await bar.findByText("Warteschlange: 73")).toBeInTheDocument();
     expect(bar.getByText("Stand unbekannt")).toBeInTheDocument();
+  });
+});
+
+describe("Bühne bei spätem oder veraltetem Stand", () => {
+  it("übernimmt keine Antwort, die noch vor der gespeicherten Szene begonnen wurde", async () => {
+    let release!: () => void;
+    const state = { events: [item(2, "playing", { phase: "prep" }), item(1, "done")], scenes: [1],
+      hold: new Promise<void>((done) => { release = done; }) };
+    const { client, calls } = stage(state);
+    await waitFor(() => expect(calls).toContain("GET /api/c/1234/events/2"));
+    state.scenes.push(2);
+    state.events = [item(2, "done"), item(1, "done")];
+    await act(() => client.invalidateQueries({ queryKey: keys.channel("1234", "events"),
+      predicate: (query) => typeof query.queryKey.at(-1) === "object" }));
+    // Die neue Suche läuft schon, die alte Antwort steht noch aus.
+    await tick();
+    await tick();
+    await act(async () => { release(); });
+    const replay = screen.getByRole("button", { name: "Nochmal abspielen" });
+    await waitFor(() => expect(replay).toBeEnabled());
+    await act(async () => { fireEvent.click(replay); });
+    expect(calls).toContain("POST /api/c/1234/events/2/replay");
+    expect(calls).not.toContain("POST /api/c/1234/events/1/replay");
+  });
+
+  it("zeigt neben „Spielt“ keine ältere Warteschlange aus dem Status", async () => {
+    const events = [item(100, "playing"), ...Array.from({ length: 49 }, (_, index) => item(99 - index, "done"))];
+    stage({ events, scenes: [], queueSize: 1, statusAge: -5_000 });
+    const bar = within(screen.getByRole("region", { name: "Bühne" }));
+    expect(await bar.findByText("Spielt")).toBeInTheDocument();
+    expect(bar.queryByText(/Warteschlange/u)).not.toBeInTheDocument();
   });
 });
 

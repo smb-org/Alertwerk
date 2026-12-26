@@ -8,6 +8,8 @@ export interface DraftEntry {
   /** `confirmed` kommt von der Rückfrage bei laufendem Stream und gehört zu genau diesem Speichern. */
   save: (confirmed?: true) => Promise<void>;
   discard: () => void;
+  /** Ändert sich mit jeder Eingabe, nicht durch nachgeladene Serverdaten. */
+  version?: () => unknown;
 }
 
 export interface DraftOptions<T> {
@@ -46,6 +48,10 @@ export function discardDraft(sectionId: string): void {
   snapshot.get(sectionId)?.discard();
 }
 
+export function draftVersion(sectionId: string): unknown {
+  return snapshot.get(sectionId)?.version?.();
+}
+
 export function useDraftRegistry(): ReadonlyMap<string, DraftEntry> {
   return useSyncExternalStore(subscribeDrafts, getDraftSnapshot, getDraftSnapshot);
 }
@@ -55,7 +61,9 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   const [baseline, setBaseline] = useState<T>(() => clone(serverValue));
   const draftRef = useRef(draft);
   const baselineRef = useRef(baseline);
+  const edits = useRef(0);
   const updateDraft = useCallback((next: T) => {
+    edits.current += 1;
     draftRef.current = next;
     setDraftState(next);
   }, []);
@@ -97,7 +105,7 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
     }
   }, [dirty, options, updateDraft, valid]);
 
-  useEffect(() => registerDraft(sectionId, { dirty, valid, save, discard }), [sectionId, dirty, valid, save, discard]);
+  useEffect(() => registerDraft(sectionId, { dirty, valid, save, discard, version: () => edits.current }), [sectionId, dirty, valid, save, discard]);
 
   return { draft, setDraft: updateDraft, dirty, valid, save, discard };
 }

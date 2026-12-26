@@ -88,7 +88,7 @@ function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { 
     const ok = confirmLive(action === "purge" ? "delete" : "restore", action === "purge"
       ? `„${item.name}“ endgültig löschen? Das lässt sich nicht rückgängig machen.` : undefined);
     if (ok !== true && !(await ok)) return;
-    const result = await write.run(action);
+    const result = await write.run(action, true);
     if (!result) return;
     if (result.error !== undefined) {
       toast(displayError(result.error), "error");

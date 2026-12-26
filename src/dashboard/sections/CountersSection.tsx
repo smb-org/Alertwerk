@@ -210,7 +210,7 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     const ok = confirmLive("reset", message);
     if (ok !== true && !(await ok)) return;
     setFeedback(null);
-    try { if (await resetWrite.run({ name })) { setConfirm(null); setValueDraft(null); } }
+    try { if (await resetWrite.run({ name }, true)) { setConfirm(null); setValueDraft(null); } }
     catch { /* The write hook reports the error. */ }
   }
 
@@ -219,7 +219,7 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     if (ok !== true && !(await ok)) return;
     setFeedback(null);
     try {
-      await deleteWrite.run({ name });
+      await deleteWrite.run({ name }, true);
       setConfirm(null);
     } catch { /* The write hook reports the error. */ }
   }

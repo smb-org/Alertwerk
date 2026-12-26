@@ -53,7 +53,7 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
       const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
       if (ok !== true && !(await ok)) return;
       const fields = testBodyFields(eventType, own);
-      await testWrite.run({ type: eventType, run_fx: runActions, ...(fields ? { fields } : {}) });
+      await testWrite.run({ type: eventType, run_fx: runActions, ...(fields ? { fields } : {}) }, true);
     } catch { /* The write hook reports the error. */ }
     finally { window.setTimeout(() => locked.current.delete(eventType), REPEAT_LOCK_MS); }
   }

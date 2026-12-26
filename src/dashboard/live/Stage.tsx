@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ResolvedScene } from "../../shared/types";
 import { request } from "../data/api";
@@ -34,7 +35,8 @@ export function Stage({ channelId, active, onOpenConnection }: {
     queryFn: async () => {
       for (const item of candidates) {
         const detail = await queryClient.fetchQuery({
-          queryKey: keys.event(channelId, item.seq),
+          // Je Stand ein eigener Schlüssel: Eine noch laufende Antwort von vorher wird nicht übernommen.
+          queryKey: [...keys.event(channelId, item.seq), item.status, item.phase],
           queryFn: ({ signal }) => request<EventDetail>(
             `/api/c/${encodeURIComponent(channelId)}/events/${String(item.seq)}`, { signal }),
           // Ohne Szene kann sie inzwischen da sein.
@@ -71,7 +73,11 @@ export function Stage({ channelId, active, onOpenConnection }: {
   const isPlaying = Boolean(playing);
   // Die Liste endet bei 50: Dann zählt der Server, und ob etwas spielt, ist ohne Fund darin offen.
   const cut = list.length >= RECENT_LIMIT;
-  const waiting = cut ? Math.max(status.data?.queue_size ?? 0, queued.length) : queued.length;
+  // Der Status wird seltener geholt als die Liste. Ist er älter als ihre letzte Änderung, gilt nur das sicher Gesehene.
+  const listed = [playing?.seq, ...queued.map((item) => item.seq)].join();
+  const [change, setChange] = useState({ listed, at: events.dataUpdatedAt });
+  if (change.listed !== listed) setChange({ listed, at: events.dataUpdatedAt });
+  const waiting = cut && status.dataUpdatedAt >= change.at ? Math.max(status.data?.queue_size ?? 0, queued.length) : queued.length;
   const known = events.data && (isPlaying || !cut || waiting === 0);
   return <section className="lv-stage" aria-label="Bühne">
     <div className="lv-screen">
