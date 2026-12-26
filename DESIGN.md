@@ -401,6 +401,10 @@ Reihenfolge: Kanal, Live-Block, im fremden Kanal „Zu deinem Kanal", dann Speic
 - **Hover-Menü:** öffnet bei Hover und Fokus neben der Leiste mit den Unterzielen des Orts; Pfeiltasten wandern, es schließt 250ms nach Verlassen. Jedes Ziel ist auch ohne Menü erreichbar. Warnwerte stehen mit Icon.
 - **Reiter und Segmente:** Text ohne Rahmen, 32px, 13/600 muted. Gewählt: `picked`, `picked-ink`, kräftiger.
 
+### Strecke (Verbindung, Topfi)
+
+Station 28px: erledigt gefüllt in `ev-points` mit dunklem Haken, offen Ring in `danger` mit Ausrufezeichen, unbekannt leerer Ring in `line-ctl`; die Linie trägt je zur Hälfte die Farbe ihrer Nachbarn und hat eine Lücke, wenn eine Seite offen ist.
+
 ### Regeln: Linienplan
 
 - **Linie:** 6px in Ereignisfarbe (Hover 9px). Eine Familie ist eine Linie, jede Ereignisart ein Gleis mit eigenen Regeln und eigenem „Sonst".

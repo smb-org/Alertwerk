@@ -12,6 +12,7 @@ import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { channelError } from "./channel-errors";
 import { confirmLive } from "../shell/live-ask";
+import { Station, type StationState } from "./Station";
 import {
   overlayOutdatedHints, type ConnectionLinks, useConnectionLinks, useConnectionStatus, useSessionChannels, useSubscriptions
 } from "./connection-data";
@@ -246,8 +247,11 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
         : `Nur ganze Zahlen von ${String(LIMITS[field].min)} bis ${String(LIMITS[field].max)}.`}</p>
   </div>;
 
-  // Der Abschnitt zwischen zwei Stationen zeigt den Zustand ihrer Verbindung.
-  const eventsLink = authBroken || syncBroken ? "broken" : !manages || sync === undefined ? "unknown" : "ok";
+  // Erledigt ist nur, was der Server bestätigt; beim Laden bleibt alles grau.
+  const twitchState: StationState = authBroken ? "broken" : owner?.oauth?.status === "authorized" ? "ok" : "unknown";
+  const eventsState: StationState = syncBroken ? "broken" : manages && sync === "ok" ? "ok" : "unknown";
+  const alertwerkState: StationState = missing.length ? "broken" : status.data ? "ok" : "unknown";
+  const obsState: StationState = overlayDown || outdated ? "broken" : socket?.connected ? "ok" : "unknown";
 
   return <div className="ch-page">
     <h1 className="sr-only" data-panel-heading="connection">Verbindung und Status</h1>
@@ -259,35 +263,29 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
     </div>
 
     <ol className="ch-track" aria-label="Weg eines Ereignisses">
-      <li data-station={authBroken ? "broken" : "ok"} data-link={eventsLink} data-span="2">
-        <strong>Twitch</strong>
+      <Station label="Twitch" state={twitchState} next={eventsState}>
         <span>{authBroken ? "Autorisierung fehlt" : "Angemeldet"}</span>
         {authBroken && authorizeLink("ch-primary")}
-      </li>
-      <li data-station={syncBroken ? "broken" : !manages || sync === undefined ? "unknown" : "ok"} data-link={eventsLink}
-        data-segment>
-        <strong>Ereignisse von Twitch</strong>
+      </Station>
+      <Station label="Ereignisse von Twitch" state={eventsState} next={alertwerkState} path={twitchState}>
         <span>{!manages ? "Stand sieht nur der Besitzer" : syncBroken
           ? failedTypes.length ? `Nicht eingerichtet: ${failedTypes.join(", ")}` : syncLabels[sync!]
           : sync === "ok" ? "Kommen an" : syncLabels[sync ?? "unknown"] ?? "Status nicht verfügbar"}</span>
         {syncBroken && (sync === "reauthorize" ? authorizeLink(authBroken ? "ch-button" : "ch-primary")
           : reconcileButton(authBroken ? "ch-button" : "ch-primary"))}
-      </li>
-      <li data-station={missing.length ? "broken" : status.data ? "ok" : "unknown"}
-        data-link={overlayDown || outdated ? "broken" : socket?.connected ? "ok" : "unknown"}>
-        <strong>Alertwerk</strong>
+      </Station>
+      <Station label="Alertwerk" state={alertwerkState} next={obsState}>
         <span>{missing.length ? `Ohne ${missing.join(", ")}: auf dem Server nicht eingerichtet`
           : status.data ? "Bereit" : "Wird geprüft …"}</span>
         <a className="ch-link" href="#kanal/topfi">{delegating ? "Übergabe an Topfi aktiv" : "Topfi"}</a>
-      </li>
-      <li data-station={overlayDown || outdated ? "broken" : socket?.connected ? "ok" : "unknown"}>
-        <strong>OBS</strong>
+      </Station>
+      <Station label="OBS" state={obsState}>
         <span>{outdated ? "Overlay veraltet: Browserquelle neu laden" : overlayDown
           ? "Kein Overlay verbunden: Adresse in OBS eintragen" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
         {overlayDown && typeof overlayUrl === "string" &&
           <button type="button" className={authBroken || syncBroken ? "ch-button" : "ch-primary"}
             onClick={() => { void copyUrl(overlayUrl, "Overlay"); }}>Adresse kopieren</button>}
-      </li>
+      </Station>
     </ol>
 
     <div className="ch-columns">

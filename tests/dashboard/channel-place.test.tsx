@@ -110,4 +110,45 @@ describe("connection", () => {
     expect(document.querySelector("[data-rotate]")).toBeNull();
     expect(calls.some((call) => call.path.includes("/subscriptions"))).toBe(false);
   });
+
+  const oauth = () => Response.json({ user_id: "1", channels: [
+    channel({ role: "owner", oauth: { status: "authorized", scopes: [] } })] });
+  const track = () => screen.getByRole("list", { name: "Weg eines Ereignisses" });
+  const stations = () => [...track().querySelectorAll("li")].map((li) => li.dataset.station);
+  const links = () => [...track().querySelectorAll("li")].slice(0, 3).map((li) => li.dataset.link);
+
+  it.each([
+    ["unknown", "unknown", ["unknown", "unknown"]],
+    ["retrying", "unknown", ["unknown", "unknown"]],
+    ["ok", "ok", ["ok", "ok"]],
+    ["failed", "broken", ["broken", "broken"]]
+  ])("draws four stations and claims nothing for sync %s", async (status, station, expected) => {
+    stub((path) => path === "/auth/me" ? oauth() : path.endsWith("/subscriptions")
+      ? Response.json({ subscriptions: [], sync: { status } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="owner" />);
+    await screen.findByText("EventSub-Synchronisierung");
+    await waitFor(() => expect(stations()[0]).toBe("ok"));
+    expect(track().querySelectorAll("li[data-station]")).toHaveLength(4);
+    expect(stations()[1]).toBe(station);
+    expect(links().slice(0, 2)).toEqual(expected);
+  });
+
+  it("shows two stations done and two open, in words too", async () => {
+    stub((path) => path === "/auth/me" ? oauth()
+      : path.endsWith("/subscriptions") ? Response.json({ subscriptions: [], sync: { status: "ok" } })
+      : path.endsWith("/status") ? Response.json({ configured: { claude: false }, overlay_socket: { connected: false } })
+      : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="owner" />);
+    await waitFor(() => expect(stations()).toEqual(["ok", "ok", "broken", "broken"]));
+    expect(links()).toEqual(["ok", "broken", "broken"]);
+    expect([...track().querySelectorAll("li .sr-only")].map((mark) => mark.textContent))
+      .toEqual(["erledigt", "erledigt", "offen", "offen"]);
+  });
+
+  it("claims neither done nor open while loading", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    renderDashboard(<ConnectionSection channelId="1" role="owner" />);
+    expect(stations()).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+    expect(links()).toEqual(["unknown", "unknown", "unknown"]);
+  });
 });
