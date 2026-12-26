@@ -213,7 +213,18 @@ export abstract class ChannelAdmin extends ChannelIngest {
       // Room for one entry per rule that is switched over along with the deletion: 100 rules per event type.
       const parsed = await readApiJson(request, RULE_EVENT_TYPES.length * 100 * 256);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteAlert(Number(alertMatch[1]), parsed.value, actor!);
+      let confirmed = actor!;
+      if (parsed.value.rules !== undefined) {
+        try {
+          // The last `await` before rules are switched over, see `changeTrash`.
+          confirmed = await confirmActor(this.env, this.readKv("channel_id") ?? "", actor!, sessionEpochOf(request),
+            ["owner", "manager", "admin"]);
+        } catch (error) {
+          if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+          throw error;
+        }
+      }
+      return this.deleteAlert(Number(alertMatch[1]), parsed.value, confirmed);
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);

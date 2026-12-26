@@ -412,7 +412,7 @@ describe("multichannel Worker routes", () => {
       async chatRuleState(): Promise<{ enabled: boolean; revision: number }> { return { enabled: false, revision: 0 }; }
     }) } } as unknown as WorkerEnvironment;
     const forged = { "x-alertwerk-origin": "rollback", "x-alertwerk-actor-id": "forged", "x-alertwerk-new": "forged",
-      "x-other": "kept" };
+      "x-alertwerk-session-epoch": "7", "x-other": "kept" };
     const json = { ...forged, origin: "https://alertwerk.test", "content-type": "application/json" };
     const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
     await handleRequest(sessionRequest(`/api/c/${channelId}/media`, cookie, { method: "POST",
@@ -431,7 +431,7 @@ describe("multichannel Worker routes", () => {
       "x-alertwerk-actor-login": login, "x-alertwerk-actor-role": "owner" };
     for (const [index, item] of seen.entries()) {
       expect(Object.fromEntries([...item.headers].filter(([name]) => name.startsWith("x-alertwerk-"))))
-        .toEqual(index === 3 ? {} : owner);
+        .toEqual(index === 3 ? {} : index === 2 ? { ...owner, "x-alertwerk-session-epoch": "0" } : owner);
       expect(item.headers.get("x-other")).toBe("kept");
     }
     expect(await seen[0]!.text()).toBe("file-bytes");

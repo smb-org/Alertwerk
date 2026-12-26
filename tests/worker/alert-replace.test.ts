@@ -8,6 +8,8 @@ import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-life
 interface DirectoryRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
   storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
+  addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<unknown>;
+  removeMember(channelId: string, userId: string): Promise<unknown>;
   addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }):
     Promise<{ ok: boolean; error?: string }>;
   setStatus(channelId: string, status: "active" | "suspended" | "invited"): Promise<{ ok: boolean }>;
@@ -294,6 +296,34 @@ describe("replace and delete a used alert", () => {
       ({ ...chosen(used, next)[0], id: index + 1 })), 409, { error: "usage_changed" });
     // Without `rules` the deletion behaves as before.
     await rejected(undefined, 409, { error: "in_use" });
+  });
+
+  it("refuses a manager whose role is taken away while the request is read", async () => {
+    const { channel, old, next } = await setup();
+    const list = chosen(await usage(channel, old), next);
+    const untouched = await rules(channel);
+    const manager = uniqueTwitchId();
+    await directory().touchUser(manager, "alert_manager");
+    await directory().storeIdentityToken(manager, "fixture-identity-token", Date.now());
+    await directory().addMember(channel.id, manager, "alert_manager", "manager", channel.id);
+    const now = Math.floor(Date.now() / 1_000);
+    const cookie = (await createSessionCookie(testEnv.SESSION_KEY!,
+      { uid: manager, login: "alert_manager", epoch: 0, exp: now + 86_400 }, now)).split(";")[0]!;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await directory().removeMember(channel.id, manager);
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({
+          expected_revision: old.revision, expected_record_id: old.record_id, rules: list })));
+        controller.close();
+      }
+    }, { highWaterMark: 0 });
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/alerts/${old.id}`, {
+      method: "DELETE", body, duplex: "half",
+      headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" }
+    } as RequestInit & { duplex: "half" }), testEnv);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden" });
+    expect(await rules(channel)).toEqual(untouched);
   });
 
   it("reports a queued alert and keeps everything until it is gone", async () => {
