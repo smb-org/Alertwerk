@@ -28,6 +28,7 @@ interface StageChannel {
   insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number>;
   setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
   setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
+  setStoredRenderFxForTest(messageId: string, fx: unknown[]): Promise<void>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
@@ -111,8 +112,8 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
     { name: "Startfall", doc: voiceDocument(mediaId, options.tts), expected_revision: 0 }, 201)).id as number;
   const ruleId = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ id: number }>(
     "SELECT id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1").one().id);
-  const setAction = (action: unknown): Promise<void> =>
-    instance.setLegacyRuleActionsForTest(ruleId, [], [{ weight_pct: 100, actions: [action] }]);
+  const setAction = (...actions: unknown[]): Promise<void> =>
+    instance.setLegacyRuleActionsForTest(ruleId, [], [{ weight_pct: 100, actions }]);
   await setAction({ type: "alert", alert_id: alertId });
   await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
   await instance.setFetchFixturesForTest([audio()]);
@@ -167,7 +168,9 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
       for (const resolve of release.splice(0)) resolve();
     });
   };
-  return { instance, mediaId, alertId, alerts, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
+  /** Die Seite geht weg; nach `send` und vor `started` wird das Ereignis neu eingereiht. */
+  const disconnect = (): void => socket.close(1000, "gone");
+  return { instance, mediaId, alertId, alerts, disconnect, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
     setAction, setDoc, row, render, enqueue, played, play, replay, spoken, detail };
 }
 
@@ -415,6 +418,40 @@ describe("audio storage that hangs with one audio at the start", () => {
   });
 });
 
+describe("redelivery after the overlay is lost before started", () => {
+  it.each([["without order", { order: undefined }], ["with after, after", {}]] as const)(
+    "replaces the voice diagnosis of the earlier attempt (%s)", async (_name, tts) => {
+      const test = await setup({ tts });
+      await test.setAction({ type: "alert", alert_id: test.alertId },
+        { type: "webhook", target_id: "fixture-target", template: "{name}" });
+      await test.instance.setFetchFixturesForTest([audio({ status: 500 })]);
+      await test.enqueue("redelivery");
+      await test.instance.processQueuedAlertForTest();
+      await vi.waitFor(() => expect(test.alerts).toHaveLength(1));
+      const fxOf = async () => ((await test.render("redelivery")).fx ?? []) as Array<Record<string, unknown>>;
+      const before = await fxOf();
+      expect(before.at(-1)).toEqual({ type: "tts", reason: "unavailable" });
+      test.disconnect();
+      await vi.waitFor(async () => expect(await test.row("redelivery")).toMatchObject({ status: "queued" }));
+
+      await test.connect(CAPS);
+      await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 })]);
+      // Eine Aktion schreibt, während die zweite Synthese läuft.
+      const action = { i: 1, type: "webhook", state: "done", at: 1 };
+      const alert = await test.played("redelivery", async () => {
+        const pending = test.instance.processQueuedAlertForTest();
+        await vi.waitFor(async () => expect(await test.spoken()).toHaveLength(1));
+        await test.instance.setStoredRenderFxForTest("redelivery", [...await fxOf(), action]);
+        await pending;
+      });
+      expect(alert.scene.tts).toMatchObject({ ms: SPEECH_MS });
+      expect(await fxOf()).toEqual([...before.filter((entry) => entry.type !== "tts"), action]);
+      const { actions } = await test.detail("redelivery");
+      expect(ttsIssues(actions)).toEqual([]);
+      expect(actions.map((entry) => entry.type)).toEqual(["alert", "webhook"]);
+    });
+});
+
 describe("replay after a new overlay link", () => {
   it.each([
     ["untrimmed", false, 1], ["trimmed", true, 1], ["untrimmed, two parts", false, 2], ["trimmed, two parts", true, 2]
@@ -497,9 +534,44 @@ describe("prepareAlertSpeech with two audios", () => {
     expect(await ask({ bucket: bucket(true) })).toMatchObject({ issue: null, cacheHit: true });
   });
 
-  it.each([["Danke", "after"], ["Hallo", "with"]])("keeps the other part when %s fails", async (text, at) => {
-    expect(await ask({ fetcher: failing(text) })).toMatchObject({ issue: "unavailable", cacheHit: false,
+  it.each([["Danke", "after", "announcement_unavailable"], ["Hallo", "with", "message_unavailable"]])(
+    "keeps the other part when %s fails", async (text, at, issue) => {
+    expect(await ask({ fetcher: failing(text) })).toMatchObject({ issue, cacheHit: false,
       voice: { parts: [{ at }], last_at: "after" } });
+  });
+
+  const TWO_PARTS: VoiceOrder[] = [
+    { announcement: "before", message: "with" }, { announcement: "before", message: "after" },
+    { announcement: "with", message: "before" }, { announcement: "with", message: "after" },
+    { announcement: "after", message: "before" }, { announcement: "after", message: "with" }
+  ];
+  const POSITION = { before: 0, with: 1, after: 2 } as const;
+  const ordered = (order: VoiceOrder, tts: Partial<AlertDocument["tts"]> = {}) => voiceDocument(1, { order, ...tts });
+
+  it.each(TWO_PARTS.flatMap((order) => (["announcement", "message"] as const).map((missing) =>
+    [order.announcement, order.message, missing] as const)))(
+    "names the missing part with announcement %s and message %s: %s", async (announcement, message, missing) => {
+      const messageFirst = POSITION[message] < POSITION[announcement];
+      const kept = missing === "announcement" ? message : announcement;
+      expect(await ask({ doc: ordered({ announcement, message }),
+        fetcher: failing(missing === "announcement" ? "Danke" : "Hallo") })).toMatchObject({
+        issue: `${missing}_unavailable`, text: messageFirst ? "Hallo Danke" : "Danke Hallo", cacheHit: false,
+        voice: { parts: [{ at: kept }], last_at: messageFirst ? announcement : message } });
+    });
+
+  const noAudio: typeof fetch = async () => Response.json({}, { status: 500 });
+
+  it.each(TWO_PARTS)("stays unavailable without any audio: %o", async (order) => {
+    expect(await ask({ doc: ordered(order), fetcher: noAudio }))
+      .toMatchObject({ voice: null, issue: "unavailable", cacheHit: null });
+  });
+
+  it.each([
+    ["the message is empty", { placeholders: { name: "Testperson", message: "" } }],
+    ["the message is not read", { readUserText: false }],
+    ["after, after has no audio", { doc: ordered(AFTER) }]
+  ] as const)("stays unavailable with only one part: %s", async (_name, patch) => {
+    expect(await ask({ ...patch, fetcher: noAudio })).toMatchObject({ voice: null, issue: "unavailable" });
   });
 
   it("counts one part from the cache as no hit", async () => {

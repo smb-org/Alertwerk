@@ -673,11 +673,11 @@ export abstract class ChannelStage extends ChannelTopfi {
       render.tts_text = prepared.speech.text;
       render.tts_voice = prepared.speech.voiceName;
       render.cache_hit = prepared.speech.cacheHit;
-      if (prepared.speech.issue) {
-        const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
-        fx.push({ type: "tts", reason: prepared.speech.issue });
-        render.fx = fx;
-      }
+      // Die Sprachdiagnose eines früheren Versuchs gehört zur ersetzten Szene; Einträge von Aktionen tragen `i`.
+      const fx = Array.isArray(render.fx)
+        ? render.fx.filter(isRecord).filter((entry) => entry.type !== "tts" || Number.isSafeInteger(entry.i)) : [];
+      if (prepared.speech.issue) fx.push({ type: "tts", reason: prepared.speech.issue });
+      if (Array.isArray(render.fx) || fx.length > 0) render.fx = fx;
     }
     this.ctx.storage.sql.exec(
       `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,

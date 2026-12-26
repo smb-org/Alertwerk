@@ -24,7 +24,8 @@ export interface AlertSpeech {
   ttsMs: number;
   /** Sprachteile nach `tts.order`, statt `ttsUrl` und `ttsMs`. */
   voice: ResolveSceneOptions["voice"];
-  issue: "policy" | "unavailable" | "unconfigured" | null;
+  /** `…_unavailable`: Von zwei Teilen fehlt dieser; `unavailable`: Nichts ist zu hören. */
+  issue: "policy" | "unavailable" | "announcement_unavailable" | "message_unavailable" | "unconfigured" | null;
   text: string | null;
   voiceName: string | null;
   cacheHit: boolean | null;
@@ -65,8 +66,10 @@ async function speakOrdered(input: AlertSpeechRequest, linkToken: string, order:
     return audio ? [{ url: audio.url, ms: audio.ms, at }] : [];
   });
   if (parts.length === 0) return { ...named, issue: "unavailable" };
+  // Bleibt etwas zu hören und fehlt ein Teil, waren es zwei an verschiedenen Stellen.
+  const missing = speech.parts.find((_part, index) => !spoken[index]);
   return { ...named, voice: { parts, last_at: speech.last_at },
-    issue: parts.length < speech.parts.length ? "unavailable" : null,
+    issue: !missing ? null : missing.at === order.announcement ? "announcement_unavailable" : "message_unavailable",
     cacheHit: spoken.every((audio) => audio?.cache_hit === true) };
 }
 

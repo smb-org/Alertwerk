@@ -92,9 +92,9 @@ Kommt vor der Freigabe, damit keine Zwischenfassung einen unbenannten Ausfall me
 
 **Vertrag (E8):** Speichert die Zustellung eine neu gebaute Szene, entfallen vorher die TTS-Diagnosen früherer Versuche: Einträge vom Typ `tts` ohne Aktionsnummer, dieselbe Abgrenzung wie im Event-Detail. Alle anderen Einträge bleiben samt Reihenfolge. Ein Replay baut nichts neu und ist nicht betroffen.
 
-- [ ] Rote Tests: für alle sechs Kombinationen fällt je einmal die Ansage und einmal die Nachricht aus; beide fehlen; Nachricht leer oder nicht vorgelesen und Ansage fehlt; „nach, nach“ ohne Audio: je `unavailable`.
-- [ ] Rote Tests im Kanalpfad: Erster Versuch ohne Audio, Overlay fällt nach `send` und vor `started` aus, zweiter Versuch vollständig: keine TTS-Diagnose. Einmal ohne `tts.order`, einmal mit „nach, nach“. Ein Eintrag einer Chat- oder Webhook-Aktion bleibt erhalten.
-- [ ] Commit: `✨ feat(voice): fehlenden Teil der Sprachausgabe im Event-Log nennen`
+- [x] Rote Tests: für alle sechs Kombinationen fällt je einmal die Ansage und einmal die Nachricht aus; beide fehlen; Nachricht leer oder nicht vorgelesen und Ansage fehlt; „nach, nach“ ohne Audio: je `unavailable`.
+- [x] Rote Tests im Kanalpfad: Erster Versuch ohne Audio, Overlay fällt nach `send` und vor `started` aus, zweiter Versuch vollständig: keine TTS-Diagnose. Einmal ohne `tts.order`, einmal mit „nach, nach“. Ein Eintrag einer Chat- oder Webhook-Aktion bleibt erhalten.
+- [x] Commit: `✨ feat(voice): fehlenden Teil der Sprachausgabe im Event-Log nennen`
 
 ### Task 3: Wechsel der Fähigkeit während der Synthese
 
