@@ -186,3 +186,26 @@ a.ch-primary{text-decoration:none}
 .ch-secrets .ch-actions{min-width:0}
 .ch-secrets .ch-actions>button{max-width:100%;height:auto;min-height:36px;padding-block:6px;white-space:normal;overflow-wrap:anywhere}
 @media (max-width:899px){.ch-secrets .ch-actions>button{min-height:44px}}
+
+/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
+@layer base{
+.connection-source-line{display:grid;grid-template-columns:minmax(110px,140px) minmax(0,1fr);align-items:center}
+.connection-source-line>div{display:flex;min-width:0;gap:8px}
+.connection-source-line input{min-width:0;flex:1}
+.connection-links{display:grid;gap:8px;overflow-wrap:anywhere}
+.connection-links a.btn-small{display:inline-flex;align-items:center;justify-content:center;background:var(--color-raised);border:1px solid var(--color-line);color:var(--color-ink);padding:0 12px;border-radius:8px}
+.connection-links p{margin:0}
+.connection-links a{overflow-wrap:anywhere}
+/* Doppelte Klasse: muss gegen .property-check aus app.css (gleiche Ebene, später im Bündel) gewinnen. */
+.property-check.topfi-switch{display:grid;align-items:center}
+.property-check.topfi-switch input{appearance:none;position:relative;width:36px;height:20px;min-height:20px;padding:0;border:0;border-radius:999px;background:var(--color-line);cursor:pointer}
+.topfi-switch input::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--color-ink);transition:transform .15s ease}
+.topfi-switch input:checked::after{transform:translateX(16px)}
+.topfi-switch input:disabled{cursor:not-allowed;opacity:.55}
+@media(max-width:600px){
+  .connection-source-line{grid-template-columns:minmax(0,1fr)}
+}
+.connection-links p{padding:0;border:0}
+.property-check.topfi-switch{grid-template-columns:36px minmax(0,1fr);gap:8px;margin-left:0}
+.topfi-switch small{grid-column:2;grid-row:auto;margin:0;color:var(--color-muted);font-size:12px}
+}

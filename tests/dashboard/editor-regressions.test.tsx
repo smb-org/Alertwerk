@@ -7,7 +7,7 @@ import { useState } from "react";
 import { compositionLayerIndexFromErrorPath, fitCanvasPreview, uniqueAlertCopyName } from "../../src/composition-editor-utils";
 import { STARTER_COMPOSITIONS } from "../../src/composition-presets";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
-import legacyStyles from "../../src/dashboard/styles/legacy.css?inline";
+import baseStyles from "../../src/dashboard/styles/app.css?inline";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { clearToast } from "../../src/dashboard/shell/toast";
@@ -104,7 +104,7 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
   options: { waitForRules?: boolean; skipInitialOpen?: boolean; initialSection?: "alerts" | "scene" | "rules" } = {}) {
   const window = new Window({ url: "https://alertwerk.test/settings/1234" });
   const style = window.document.createElement("style");
-  style.textContent = legacyStyles;
+  style.textContent = baseStyles;
   window.document.head.append(style);
   window.document.body.dataset.activeSection = options.initialSection ?? "alerts";
   Object.defineProperty(window, "structuredClone", { value: structuredClone, configurable: true });

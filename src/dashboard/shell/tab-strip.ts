@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 
-// Breite des Verlaufs und Luft zur Kante. Dieselben 24 px stehen in legacy.css bei `[data-scroll-fade]`.
+// Breite des Verlaufs und Luft zur Kante. Dieselben 24 px stehen in app.css bei `[data-scroll-fade]`.
 const FADE = 24;
 const TOLERANCE = 1;
 

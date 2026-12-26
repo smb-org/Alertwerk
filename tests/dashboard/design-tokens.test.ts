@@ -23,7 +23,7 @@ const EXCEPTIONS: readonly Exception[] = [
   ["styles/app.css", ".scene-stage[data-bg=black]", "background", "#000", 1],
   ["styles/app.css", ".scene-stage[data-bg=white]", "background", "#fff", 1],
   ["styles/app.css", ".satz-swatch", "border-radius", "2px", 1],
-  ["styles/legacy.css", ".resize-handle", "border-radius", "1px", 1],
+  ["styles/editor.css", ".resize-handle", "border-radius", "1px", 1],
   ["styles/app.css", ".topfi-preview-avatar::after", "border-radius", "48% 48% 38% 38%", 1],
   ["styles/app.css", ".topfi-preview-subtitles", "font-size", "clamp(7px,8cqi,12px)", 1],
   ["editor/Inspector.tsx", "", "color", "#17181bf0", 1],
@@ -252,7 +252,7 @@ describe("Selbstprobe des Wächters", () => {
 
   it("verlangt genau einen @theme-Block mit static in app.css", () => {
     for (const head of ["", "@theme{--color-bg:#000}", `${theme}${theme}`, "@theme static{--spacing-x:4px}"]) expect(css("", head), head).toHaveLength(1);
-    expect(evaluate([{ path: "styles/legacy.css", text: theme }], [])).toHaveLength(1);
+    expect(evaluate([{ path: "styles/shell.css", text: theme }], [])).toHaveLength(1);
   });
 
   it("gleicht die Farben aus DESIGN.md mit dem @theme-Block ab, auch mit CRLF", () => {

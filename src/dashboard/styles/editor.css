@@ -392,3 +392,29 @@
 button[data-editor-test-send]{height:36px;min-height:36px;padding:0 16px}
 @media(max-width:899px){button[data-editor-test-send]{height:44px;min-height:44px}}
 @media(max-width:899px){.canvas-hint{white-space:normal;line-height:14px;max-height:28px}}
+
+/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
+@layer base{
+body[data-editor-open=true] .workspace-main{padding:0;overflow:hidden}
+body[data-editor-open=true] .section-layout{display:block;height:100%}
+body[data-editor-open=true] .sections{height:100%}
+body[data-editor-open=true] #panel-alerts{height:100%;gap:0}
+.resize-handle{position:absolute;width:8px;height:8px;min-height:0;padding:0;background:var(--color-ground);border:1px solid var(--color-signal);border-radius:1px;z-index:55}
+.property-check-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.property-check-grid .property-check{margin:0}
+body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
+.snap-guide-label{position:absolute;left:4px;top:4px;padding:1px 4px;background:var(--color-raised);color:var(--color-signal);font:11px "Commit Mono",monospace;white-space:nowrap;border-radius:8px}
+.snap-guide-y .snap-guide-label{top:2px}
+@media(max-width:1279px) and (min-width:900px){
+  body[data-editor-open=true] .workspace-main{overflow:auto}
+}
+@media(max-width:1279px){
+  body[data-editor-open=true] .workspace-main{height:100%;padding:0;overflow:hidden}
+}
+@media(max-width:899px){
+  body[data-editor-open=true] .workspace-main{height:100%;overflow:hidden}
+}
+@media(min-width:1280px) and (max-width:1399px){
+  body[data-editor-open=true] .workspace-main{padding:0}
+}
+}
