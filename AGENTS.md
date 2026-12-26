@@ -41,6 +41,10 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `live-report.ts`: freie Funktionen, die den Live-Stand aus dem Alarm-Tick ans Verzeichnis melden.
   - `topfi-credentials.ts`: freie Funktionen zu Topfi-Zugangsdaten und Delegationsschalter, vor allem das Entfernen in einer Transaktion.
   - `last-delegation.ts`: freie Funktion für die letzte Delegation an Topfi in `GET /topfi/status`, liest zeilenweise bis zum ersten Treffer.
+  - `media-update.ts`: freie Funktion für `PATCH /media/:id`, Name und Zuschnitt.
+  - `overlay-caps.ts`: Fähigkeiten der Overlay-Seite aus `hello.caps`.
+  - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
+  - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht.
 - Regeln für `src/channel*`:
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.
   - Neue Logik kommt als eigenes Modul mit freien Funktionen und schmalem Kontext (Vorbild `src/actions/`), nicht als weitere Methoden der Kette.
@@ -56,6 +60,12 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/media.ts`: Medien und Kontingente.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
+  - `shell/`: Rahmen mit Leiste, Kopf, Ansichten (`views.ts`), Speicherstand, Meldungen und Live-Rückfrage.
+  - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom). `event-log/`: Ansicht „Ereignisse“.
+  - `rules/`: Linienplan und Regel-Editor. `editor/`: Galerie, Alert-Editor, Szene.
+  - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
+  - `channels/`: Kanalübersicht `/channels`. `search/`: Schnellsuche.
+  - `data/`: API-Zugriff, Query-Schlüssel, Schreibwege. `styles/`: CSS, eine Datei je Bereich.
 - `tests/worker`, `tests/settings`, `tests/dashboard`: Vitest. `tests/e2e`: Playwright.
 - `docs/designs/alertwerk-spec.md`: Spec; weicht sie vom Code ab, gilt der Code.
 - `PRODUCT.md`, `DESIGN.md`: Zielgruppe, Grundsätze und Design-System (Farben, Schrift, Komponenten). Neue UI hält sich daran; offene UI-Vorschläge stehen in `docs/designs/ui-optimierungen.md`.

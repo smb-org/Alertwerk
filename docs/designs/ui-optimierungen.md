@@ -1,14 +1,22 @@
 # UI-Optimierungen
 
-Stand 2026-12-16. Grundlage sind die Screenshot-Baselines aller Bereiche (360 × 740 bis 1920 × 1080), `src/dashboard/styles/` und [DESIGN.md](../../DESIGN.md). Die Liste ist nach Wirkung im Streamalltag sortiert.
+Stand 2026-12-26. Grundlage sind die Screenshot-Baselines aller Bereiche (360 × 740 bis 1920 × 1080), `src/dashboard/styles/` und [DESIGN.md](../../DESIGN.md). Die Liste ist nach Wirkung im Streamalltag sortiert.
 
-## Ohne Issue (kleiner, bei Gelegenheit)
+## Umgesetzt mit „Stellwerk“ (Stand 2026-12-26)
 
-1. **Regelzeile entschlacken.** „Bearbeiten ↑ ↓ Löschen“ stehen gleich gewichtet nebeneinander, und Löschen liegt direkt neben den Pfeilen. Vorschlag: Die Zeile öffnet die Regel ohnehin. Die Pfeile bleiben für die Tastatur, und Löschen wandert in den geöffneten Editor mit einem Rückgängig-Toast.
-2. **Ein Ort pro Einstellung als Grundsatz.** Die Platzierung von Topfi, die nur in der Szene steht, ist das Vorbild. Beim Bauen neuer Einstellungen sollte geprüft werden, ob der Wert schon woanders gepflegt wird.
-3. **Szenen-Werkzeugleiste ausrichten.** „Größe kopieren“ wirkt im Screenshot niedriger und kleiner gesetzt als die Selects daneben. Das Label „Hintergrund“ ist kleiner als „Format“.
-4. **Versalien-Labels einheitlich.** „EBENEN“ und „EIGENSCHAFTEN · PANEL“ sind Versalien, gleichrangige Köpfe anderswo nicht. Entweder überall Label-Stil oder überall Title-Stil.
-5. **Leere Fläche unter „Sonst“.** Die Regelkarte reserviert unter der letzten Zeile etwa 56 px ohne Inhalt. Hier könnte eine Zeile „+ Regel hinzufügen“ stehen, statt nur oben im Kopf.
+- **Regelzeile entschlacken:** Die Zeile öffnet die Regel, Löschen und Verschieben liegen im Menü der Zeile. Ein „Rückgängig“ nach dem Löschen fehlt noch (#204).
+- **Szenen-Werkzeugleiste ausrichten:** Die Leiste ist neu gebaut.
+- **Versalien-Labels:** Die Köpfe im Editor stehen in normaler Schrift.
+- **Leere Fläche unter „Sonst“:** Die Regelkarte gibt es nicht mehr.
+
+## Grundsatz
+
+**Ein Ort pro Einstellung.** Die Platzierung von Topfi, die nur in der Szene steht, ist das Vorbild. Beim Bauen neuer Einstellungen sollte geprüft werden, ob der Wert schon woanders gepflegt wird.
+
+## Offen
+
+- „Änderungen“ mit Verlauf und Zurückholen (#204).
+- Gespeicherte Entwürfe (#205).
 
 ## Später
 

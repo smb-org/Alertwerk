@@ -33,12 +33,14 @@ Das Ziel: Im Stream kommt zuverlässig der richtige Alert zur richtigen Zeit, oh
 
 - Das Dashboard läuft unter `/settings/<channel_id>`, meist am Desktop neben OBS. Mobil wird es nur für schnelle Änderungen und Kontrolle genutzt.
 - Das Overlay läuft als OBS-Browserquelle unter `/o/<token>`, transparent und ohne Bedienelemente. Es zeigt jeweils einen Alert, dann wird die Bühne für das nächste Ereignis frei.
-- Der typische Ablauf: Regel anlegen, Alert gestalten, mit „Test senden“ im echten Overlay prüfen und dann im Event-Log nachvollziehen, warum welche Regel gegriffen hat.
-- Änderungen werden gesammelt und über die feste Speichern-Leiste gespeichert. Ausnahmen sind die Zugangsdaten von Topfi, die sofort und verschlüsselt gelten, die Mediennamen, die je Karte mit „Speichern“ oder Enter übernommen werden, und der Zuschnitt eines Videos, den sein Dialog sofort speichert. Die Leiste meldet einen offenen Mediennamen als ungespeicherte Änderung, hat dort aber keine eigenen Knöpfe. Schreiben zwei Personen gleichzeitig, meldet Alertwerk einen Revisionskonflikt mit „Neu laden“.
+- Der typische Ablauf: Regel anlegen, Alert gestalten, mit „Test senden“ im echten Overlay prüfen und dann unter Live › Ereignisse nachvollziehen, warum welche Regel gegriffen hat.
+- Änderungen werden gesammelt und über den Speicherstand im Kopf gespeichert. Ausnahmen sind die Zugangsdaten von Topfi, die sofort und verschlüsselt gelten, die Mediennamen, die je Karte mit „Speichern“ oder Enter übernommen werden, und der Zuschnitt eines Videos, den sein Dialog sofort speichert. Der Kopf meldet einen offenen Mediennamen als ungespeicherte Änderung. Schreiben zwei Personen gleichzeitig, meldet Alertwerk einen Revisionskonflikt mit „Neu laden“.
 
 ## Capabilities and Constraints
 
-- Bereiche: Regeln, Alerts (Editor), Szene, Listen, Zähler, Medien, Stimme, Topfi, Verbindung und Status, Event-Log. Dazu kommt eine Kanalübersicht unter `/channels`.
+- Fünf Orte: Live (Pult, Ereignisse), Regeln, Alerts (Galerie, Editor, Szene), Material (Medien, Zähler, Listen, Stimme), Kanal (Verbindung, Topfi, Team). Dazu die Schnellsuche und eine Kanalübersicht unter `/channels`.
+- Was sofort in einen laufenden Stream wirken kann, fragt vorher nach.
+- Noch nicht gebaut: „Änderungen“ mit Verlauf und Zurückholen (#204) und gespeicherte Entwürfe (#205).
 - Rollen: Besitzer, Manager, Super-Admin. Eingeladene Kanäle sind vorbereitbar, aber erst nach der Autorisierung aktiv.
 - Stimme: Google Cloud TTS mit Neural2-Stimmen (Standard `de-DE-Neural2-B`). Ohne Konfiguration läuft der Alert ohne Stimme.
 - Medien: bis 50 MB je Datei, 100 Dateien und 500 MB je Kanal.
@@ -60,13 +62,13 @@ Das Ziel: Im Stream kommt zuverlässig der richtige Alert zur richtigen Zeit, oh
 
 ## Product Principles
 
-1. **Der Stream hat Vorrang.** Was im Overlay passiert, muss vorhersehbar sein. Jede Einstellung zeigt, was sie im Stream bewirkt, über Vorschau, Test senden oder Event-Log.
+1. **Der Stream hat Vorrang.** Was im Overlay passiert, muss vorhersehbar sein. Jede Einstellung zeigt, was sie im Stream bewirkt, über Vorschau, Test senden oder die Ereignisse.
 2. **Erklären, was die Regel tut.** Regeln werden als Satz gelesen („Bei Raid: Alert ‚Standard‘. Danach ohne Pause.“), nicht als Formular voller Rohwerte.
 3. **Nichts geht still verloren.** Ungespeicherte Änderungen, Konflikte und fehlende Verbindungen sind immer sichtbar.
 4. **Ruhige Seiten.** Meldungen, Ladezustände und aufklappende Teile verschieben keinen Inhalt.
 
 ## Accessibility & Inclusion
 
-- Alles ist per Tastatur erreichbar, mit sichtbarem Fokus (Bernstein-Umriss, 2 px).
+- Alles ist per Tastatur erreichbar, mit sichtbarem Fokus (gelber Umriss, 2 px).
 - `prefers-reduced-motion` wird im Dashboard respektiert.
 - Kontrast auf dunklem Grund mindestens WCAG AA für Text.

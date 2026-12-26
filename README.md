@@ -2,6 +2,15 @@
 
 Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro Kanal und einem R2-Bucket für Medien.
 
+## Dashboard
+
+Das Dashboard unter `/settings/<channel_id>` hat fünf Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Szene), **Material** (Medien, Zähler, Listen, Stimme) und **Kanal** (Verbindung, Topfi, Team). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
+
+![Live-Pult mit Bühne, Testpult, Zählern und Ereignisstrom](docs/designs/screenshots/stellwerk/01-live.jpg)
+![Linienplan: je Ereignis eine Linie mit ihren Regeln](docs/designs/screenshots/stellwerk/03-linienplan.jpg)
+![Regel als Satz mit Bedingungen und Anteilen](docs/designs/screenshots/stellwerk/04-regel.jpg)
+![Alert-Editor mit Ebenen, Bühne und Zeitleiste](docs/designs/screenshots/stellwerk/08-editor.jpg)
+
 ## Architektur im Überblick
 
 Der Weg eines Twitch-Events bis ins Overlay:
@@ -67,7 +76,7 @@ Der Test-Endpunkt akzeptiert jeden Typ aus `GET /api/c/<channel_id>/catalog`. Di
 
 ## Regeln und Alert-Vorlagen
 
-`GET /settings/<channel_id>` öffnet das kataloggetriebene Regelformular. `GET /api/c/<channel_id>/catalog` liefert die Ereignistypen, Felder, Gruppen und erlaubten Operatoren. Regeln lassen sich mit `GET/POST /api/c/<channel_id>/rules`, `PUT/DELETE /api/c/<channel_id>/rules/<id>` und `POST /api/c/<channel_id>/rules/reorder` lesen und bearbeiten; `?event_type=channel.follow` filtert nach Ereignistyp.
+Regeln bearbeitest du im Dashboard unter **Regeln**: Der Linienplan zeigt alle Ereignisse, eine Linie öffnet ihre Regeln mit dem kataloggetriebenen Editor. `GET /api/c/<channel_id>/catalog` liefert die Ereignistypen, Felder, Gruppen und erlaubten Operatoren. Regeln lassen sich mit `GET/POST /api/c/<channel_id>/rules`, `PUT/DELETE /api/c/<channel_id>/rules/<id>` und `POST /api/c/<channel_id>/rules/reorder` lesen und bearbeiten; `?event_type=channel.follow` filtert nach Ereignistyp.
 
 Alert-Vorlagen und Nutzerlisten verwenden `/api/c/<channel_id>/alerts` beziehungsweise `/api/c/<channel_id>/lists`. Neue Dokumente senden `expected_revision: 0`; Änderungen und Löschungen senden die zuletzt gelesene `revision` als `expected_revision` und `record_id` als `expected_record_id`. Reorders senden die erwarteten Revisionen und Record-IDs aller Regeln als `expected_revisions` und `expected_record_ids`. Eine veraltete Revision wird mit `409 revision_conflict`, eine ersetzte Regel, Vorlage oder Liste mit `409 record_identity_conflict` abgelehnt. Bedingungen akzeptieren nur Katalogfelder und typisierte Operatoren; Fehler enthalten Feldpfade. Listen oder Alerts, die noch referenziert werden, können nicht gelöscht werden.
 
@@ -77,13 +86,13 @@ Entfernte Bedingungen wie Kontoalter, Rollen, aktuelle Kategorie und Spielvergle
 
 ## Einstellungen, Medien und Kompositions-Editor
 
-`/settings/<channel_id>` enthält die Bereiche Regeln, Alerts, Listen, Medien, Stimme, Topfi und Verbindung/Status. Die Alert-Box-Einstellungen zeigen die passende OBS-Quellgröße. Der Editor legt Alerts aus Bild-, Video-, Text-, Avatar-, Form- und Sprechanzeige-Ebenen an. Ebenen lassen sich auf der Vorschau ziehen, skalieren, einrasten, sortieren, ausblenden und sperren; Eigenschaften und Ein-/Ausgangszeiten können in den Seitenleisten bearbeitet werden. Rückgängig/Wiederholen und die feste Speichern-Leiste gelten auch für den Editor. Bei einem Revisionskonflikt zeigt der Editor einen Hinweis mit „Neu laden“.
+Listen, Zähler, Medien und Stimme liegen unter **Material**, Verbindung, Topfi und Team unter **Kanal**. Die Alert-Box-Einstellungen zeigen die passende OBS-Quellgröße. Der Editor legt Alerts aus Bild-, Video-, Text-, Avatar-, Form- und Sprechanzeige-Ebenen an. Ebenen lassen sich auf der Vorschau ziehen, skalieren, einrasten, sortieren, ausblenden und sperren; Eigenschaften und Ein-/Ausgangszeiten können in den Seitenleisten bearbeitet werden. Der Editor hat Rückgängig und Wiederholen; gespeichert wird im Kopf. Bei einem Revisionskonflikt zeigt der Editor einen Hinweis mit „Neu laden“.
 
-Medien werden über den Bereich Medien hochgeladen, umbenannt und gelöscht. Unterstützt werden PNG, JPEG, WebP, GIF, WebM, MP4, MP3, Ogg und WAV bis 50 MB je Datei. Pro Kanal sind bis zu 100 eigene Medien mit zusammen 500 MB erlaubt; gemeinsame Standardmedien zählen nicht zum Kontingent. Der Bereich zeigt, wie viel davon belegt und frei ist. Gelöschte Medien liegen 30 Tage im Papierkorb und zählen so lange weiter mit; bis dahin lassen sie sich zurückholen. Besitzer und Super-Admins können sie vorher endgültig löschen. Verwendete Medien zeigen ihre Referenzen und lassen sich erst nach dem Entfernen dieser Referenzen löschen, auch wenn sie nur in der Medienliste eines Alerts stehen.
+Medien werden unter **Material › Medien** hochgeladen, umbenannt und gelöscht. Unterstützt werden PNG, JPEG, WebP, GIF, WebM, MP4, MP3, Ogg und WAV bis 50 MB je Datei. Pro Kanal sind bis zu 100 eigene Medien mit zusammen 500 MB erlaubt; gemeinsame Standardmedien zählen nicht zum Kontingent. Der Bereich zeigt, wie viel davon belegt und frei ist. Gelöschte Medien liegen 30 Tage im Papierkorb und zählen so lange weiter mit; bis dahin lassen sie sich zurückholen. Besitzer und Super-Admins können sie vorher endgültig löschen. Verwendete Medien zeigen ihre Referenzen und lassen sich erst nach dem Entfernen dieser Referenzen löschen, auch wenn sie nur in der Medienliste eines Alerts stehen.
 
-Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medienliste, nie zweimal direkt hintereinander dasselbe. Die Liste entsteht im Alert-Editor durch Anhaken in den Eigenschaften einer Video- oder Bild-Ebene; hochgeladen wird weiter im Bereich Medien. Mit einer Liste läuft ein Video in genau seiner Länge (höchstens 30 s, auch unter 4 s), Bilder und GIFs so lange, wie das Feld „Bilder und GIFs zeigen“ sagt (oder so lange wie ein längerer fester Sound). Videos starten erst, wenn sie abspielbar sind, höchstens 2 s nach Eingang. „Test senden“ im Alert-Editor spielt den geöffneten Alert in seiner gespeicherten Fassung, auch ohne passende Regel; ein in der Liste zur Vorschau gewählter Eintrag wird genau so gespielt. Nutzerlisten verwalten Mitglieder anhand der von Helix aufgelösten Twitch-User-ID.
+Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medienliste, nie zweimal direkt hintereinander dasselbe. Die Liste entsteht im Alert-Editor durch Anhaken in den Eigenschaften einer Video- oder Bild-Ebene; hochgeladen wird weiter unter **Material › Medien**. Mit einer Liste läuft ein Video in genau seiner Länge (höchstens 30 s, auch unter 4 s), Bilder und GIFs so lange, wie das Feld „Bilder und GIFs zeigen“ sagt (oder so lange wie ein längerer fester Sound). Videos starten erst, wenn sie abspielbar sind, höchstens 2 s nach Eingang. „Test senden“ im Alert-Editor spielt den geöffneten Alert in seiner gespeicherten Fassung, auch ohne passende Regel; ein in der Liste zur Vorschau gewählter Eintrag wird genau so gespielt. Nutzerlisten verwalten Mitglieder anhand der von Helix aufgelösten Twitch-User-ID.
 
-Der Bereich **Event-Log** zeigt bis zu 500 abgeschlossene Originalereignisse und separat bis zu 50 abgeschlossene Replay-Einträge; aktive Zeilen bleiben zusätzlich erhalten. Er bietet Filter, Entscheidungsspur, Statusverlauf und Aktionsstatus. Details sind über `GET /api/c/<channel_id>/events/<seq>` abrufbar; `GET /api/c/<channel_id>/events` unterstützt Typ, Status, Test/echt, Zeit, Nutzer und Cursorfilter. `POST /api/c/<channel_id>/events/<seq>/replay` stellt nur die gespeicherte Szene erneut in die Overlay-Warteschlange. Chat, Webhook, OBS-Aktionen, Zähler, Cooldowns und Statistik werden dabei nicht erneut ausgelöst. Das Replay prüft Sperrliste und Sperrbegriffe erneut, erhält frische Medien-Zugangsdaten und wird mit Priorität 0 eingereiht; eine volle Queue bleibt unverändert. Höchstens fünf Replays je Kanal sind pro gleitender Minute erlaubt.
+**Live › Ereignisse** zeigt bis zu 500 abgeschlossene Originalereignisse und separat bis zu 50 abgeschlossene Replay-Einträge; aktive Zeilen bleiben zusätzlich erhalten. Er bietet Filter, Entscheidungsspur, Statusverlauf und Aktionsstatus. Details sind über `GET /api/c/<channel_id>/events/<seq>` abrufbar; `GET /api/c/<channel_id>/events` unterstützt Typ, Status, Test/echt, Zeit, Nutzer und Cursorfilter. `POST /api/c/<channel_id>/events/<seq>/replay` stellt nur die gespeicherte Szene erneut in die Overlay-Warteschlange. Chat, Webhook, OBS-Aktionen, Zähler, Cooldowns und Statistik werden dabei nicht erneut ausgelöst. Das Replay prüft Sperrliste und Sperrbegriffe erneut, erhält frische Medien-Zugangsdaten und wird mit Priorität 0 eingereiht; eine volle Queue bleibt unverändert. Höchstens fünf Replays je Kanal sind pro gleitender Minute erlaubt.
 
 ## Browser-E2E
 
@@ -121,13 +130,13 @@ Der Test-Login legt den Kanal `4567` an und meldet dich als dessen Besitzer an. 
    fetch("/__test/session", { method: "POST" }).then(async (r) => { const s = await r.json(); if (r.ok) location.assign(s.settings); else console.error(r.status, s); })
    ```
 
-4. Löse im Dashboard mit „Test senden“ einen Test-Alert aus, oder in derselben Konsole:
+4. Löse unter **Live › Pult** mit „Test senden“ einen Test-Alert aus, oder in derselben Konsole:
 
    ```js
    fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "channel.raid", fixture: { viewers: 5 } }) }).then((r) => r.json()).then(console.log)
    ```
 
-Um den Alert zu sehen, öffne vorher den Overlay-Link aus dem Bereich „Verbindung und Status“. Die Anmeldung hält eine Stunde; antwortet die API danach mit `401`, Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
+Um den Alert zu sehen, öffne vorher den Overlay-Link aus **Kanal › Verbindung**. Die Anmeldung hält eine Stunde; antwortet die API danach mit `401`, Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
 
 ## Prüfen
 

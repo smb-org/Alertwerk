@@ -175,13 +175,13 @@ components:
 
 # Design System: Alertwerk
 
-Diese Datei beschreibt den Zielzustand; bis zum Abschluss des Umbaus folgt das bestehende Dashboard der alten Fassung auf `main`.
+Diese Datei beschreibt die Oberfläche in `src/dashboard/`. Weicht sie vom Code ab, gilt der Code. Bilder des echten Dashboards liegen in `docs/designs/screenshots/stellwerk/` (`16-aenderungen.jpg` zeigt noch den Entwurf).
 
 ## Overview
 
 **Creative North Star: „Das Stellwerk"**
 
-Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. Das Dashboard zeigt diesen Weg: welche Regel greift, was sie auslöst und wo es hakt. Es ist ein Arbeitsgerät neben dem laufenden Stream, dunkel, ruhig und ohne Erklärabsätze. Vorlage ist der klickbare Entwurf in `docs/designs/mockups/stellwerk/`; Begründungen stehen in `docs/designs/ui-konzept-stellwerk.md`.
+Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. Das Dashboard zeigt diesen Weg: welche Regel greift, was sie auslöst und wo es hakt. Es ist ein Arbeitsgerät neben dem laufenden Stream, dunkel, ruhig und ohne Erklärabsätze. Vorlage war der klickbare Entwurf in `docs/designs/mockups/stellwerk/`; Begründungen stehen in `docs/designs/ui-konzept-stellwerk.md`.
 
 **Key Characteristics:**
 
@@ -195,7 +195,7 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 
 ### Primary
 
-- **signal** `#ffc93c` (Hover `#ffd666`, gedrückt `#e9b42c`): Gelb. Erlaubt für die eine Hauptaktion, den aktiven Ort in der Leiste, den Tastaturfokus (samt Rahmen und Anfasser gewählter Ebenen auf der Bühne) und echte Warnungen (Overlay veraltet, fehlende Berechtigung, Warnzeichen).
+- **signal** `#ffc93c` (Hover `#ffd666`; `--color-signal-active` `#e9b42c` ist definiert, aber nirgends verwendet): Gelb. Erlaubt für die eine Hauptaktion, den aktiven Ort in der Leiste, den Tastaturfokus (samt Rahmen und Anfasser gewählter Ebenen auf der Bühne) und echte Warnungen (Overlay veraltet, fehlende Berechtigung, Warnzeichen).
 - **picked** `#4f7670` mit **picked-ink** `#ffffff`: „Das ist gewählt" (Reiter, Segment, Regel, Kachel, Chip, Kanal in der Liste). Kein gelber Rand, Streifen, Bogen oder Unterstrich als Auswahlzeichen. Auf gewählten Flächen gelten `--muted`, `--live-text` und `--line-ctl` = `--ink`; Ereignis-Icons sind dort schlicht `--ink`, ohne Rand und ohne Fläche; nur Linie, Weichen und Stationsring der gewählten Regel behalten ihre Farbe mit dünnem Rand in `ground`.
 
 ### Neutral
@@ -204,8 +204,8 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 - **deck** `#182c2b`: Leiste, Flächen, Dialoge.
 - **raised** `#223a38`: Hover, gefüllter Neben-Knopf.
 - **hover** `#2b4745`: Hover auf bereits Angehobenem.
-- **line** `#35514e`: nur Trennlinien.
-- **line-ctl** `#6b918b`: Rahmen von Bedienelementen (Felder, Haken, Reglerspur).
+- **line** `#35514e`: Trennlinien und der Rahmen neutraler Knöpfe, die auch ihre Fläche und Schrift erkennbar macht.
+- **line-ctl** `#6b918b`: Rahmen von Feldern, Haken, Reglerspur und Hover.
 - **ink** `#f1f5ee`: Text.
 - **muted** `#a3b8b2`: Nebentext und unausgewählte Reiter. Auf `picked` wird es zu `ink`.
 
@@ -257,7 +257,7 @@ Auf gewählten Flächen sind `--muted`, `--live-text` und `--line-ctl` gleich `-
 |---|---|---|
 | picked gegen deck | 2,90 | gewählte Reiter, Zeilen und Kacheln auf Flächen und Dialogen |
 | picked gegen raised | 2,40 | Auswahl auf angehobenem Grund |
-| line gegen ground / deck / raised | 1,95 / 1,70 / 1,41 | Trennlinien; kein Bedienelement hängt daran |
+| line gegen ground / deck / raised | 1,95 / 1,70 / 1,41 | Trennlinien und Rahmen neutraler Knöpfe; kein Bedienelement ist nur daran erkennbar |
 
 ### Named Rules
 
@@ -297,10 +297,10 @@ Auf gewählten Flächen sind `--muted`, `--live-text` und `--line-ctl` gleich `-
 ## Layout
 
 - **Hauptziel 1519 × 739** (4K bei 250 %). Jeder Ort ist dort ohne seitliches Scrollen bedienbar.
-- **Leiste** links, 92px. **Kopf** 64px. Inhalt mit 20px 28px 12px Innenabstand, Abstand zwischen Blöcken 20px.
+- **Leiste** links, 92px, unten darin „Suchen". **Kopf** 64px. Inhalt mit 20px 28px 12px Innenabstand, Abstand zwischen Blöcken 20px.
 - **Höhe bis 800px:** Kopf 56px, Ortskopf 48px, Abstand 12px. Die Schrift wird nicht kleiner als oben beschrieben. Der Editor scrollt nie als Seite; Listen scrollen in sich.
 - **1280 breit (auch 560 hoch):** bis 1400px Breite schrumpft der Overlay-Stand auf 72px mit zwei Wortzeilen; Nebenangaben in Werkzeugleisten fallen weg.
-- **Bis 899px** (390 × 844): Leiste unten (68px), Kopf 56px, Treffflächen 44px, eine Spalte.
+- **Bis 899px** (390 × 844): Leiste unten (68px), Kopf 100px mit eigener Zeile für den Live-Block und Suchknopf, Treffflächen 44px, eine Spalte.
 - **1920 und breiter:** ab 1600 × 801 werden die Seitenspalten des Editors breiter und die Kacheln mindestens 232px; Lesespalten bleiben begrenzt (Kanalliste 880px, lange Listen bis 1600px). Höhere Auflösung zeigt mehr auf einmal, nicht größer.
 
 ### Stabiles Layout
@@ -353,11 +353,11 @@ Stehen mehrere runde Elemente nebeneinander, werden sie zu Text mit Linie oder A
 
 ### Buttons
 
-- 36px hoch (Touch 44px), 0 14px, 8px, Gewicht 600, transparent; Hover `raised`, gedrückt `line`.
-- **Hauptaktion:** `signal`, Schrift `ground`, 700. Höchstens eine.
-- **Gefahr:** Schrift `danger`, 1px Innenrahmen `rgb(255 155 133 / .5)`.
+- Meist 32px oder 36px hoch (Touch 44px), 8px, transparent; Hover mit Fläche oder Rahmen. Die Grundregel setzt `raised` und 1px `line`, die Seiten-CSS nimmt beides meist zurück.
+- **Hauptaktion:** `signal`, Schrift `ground`, 700, 36px oder 44px. Höchstens eine.
+- **Gefahr:** Schrift `danger`.
 - **Icon-Knopf:** quadratisch, `muted`, immer mit `aria-label`; gedrückt (`aria-pressed`) `picked`.
-- **Deaktiviert:** Deckkraft 0,45; der Grund steht daneben (etwa „höchstens 8").
+- **Deaktiviert:** Schrift `muted`, ohne Fläche, `not-allowed`.
 - Keine Pfeile oder Winkel auf Knöpfen.
 
 ### Textaktionen
@@ -366,7 +366,7 @@ Steht eine Aktion allein im Inhalt, ist sie Text mit feinem Unterstrich (1px, `m
 
 ### Chips
 
-28px (bedienbar 32px, Touch 44px), 13px, ohne Fläche. Gewählt: `picked`. Chips sind Wahl oder Status, keine Verzierung.
+Mindestens 24px (bedienbar 32px, Touch 44px), 12–13px, ohne Fläche. Gewählt: `picked`. Chips sind Wahl oder Status, keine Verzierung.
 
 ### Cards
 
@@ -374,18 +374,26 @@ Fläche `deck`, 12px, Innenabstand = Blockabstand. Nur um Dinge, die zusammen be
 
 ### Inputs
 
-36px, Grund `ground`, 1px `line-ctl`, 8px. Hover-Rahmen `muted`, Fokus `signal`. Feldname darüber (13/600, muted, 6px Abstand). Zahlen im Satz oder in der Ausgangstabelle tragen nur eine Unterlinie. Ein Wert steht nie ohne Einheit. Jede neue Einstellung ist mit Vorschau oder „Test senden" prüfbar.
+36px, Grund `ground`, 1px Rahmen (`line-ctl`, in vielen Feldern noch `line`), 8px. Hover-Rahmen `muted`, Fokus `signal`. Feldname darüber (13/600, muted, 6px Abstand). Zahlen im Satz oder in der Ausgangstabelle tragen nur eine Unterlinie. Ein Wert steht nie ohne Einheit. Jede neue Einstellung ist mit Vorschau oder „Test senden" prüfbar.
+
+**Fehlerplatz.** Unter Feldern und im Dialogfuß ist eine Zeile für den Fehler reserviert (18 bis 36px), damit nichts springt. Ungültige Felder tragen `aria-invalid`.
 
 ### Kopf
 
-Reihenfolge: Kanal, Live-Block, Suche, Overlay-Stand, Speicherblock.
+Reihenfolge: Kanal, Live-Block, im fremden Kanal „Zu deinem Kanal", dann Speicherstand und Overlay-Stand. Die Suche steht in der Leiste, bis 899px als Knopf im Kopf.
 
-- **Kanal:** Profilbild, Name 15/700, darunter die Rolle. Ein Klick öffnet die Kanalliste (300px, Zeilen ab 52px, gewählter Kanal `picked`). Links, nie bei den Meldungen.
-- **Fremder Kanal:** ganzer Kopf `foreign-bg` mit 3px Unterkante `foreign`, Profilbild 38px, Name 19/800, „Fremder Kanal · du bist Manager", Knopf „Zu deinem Kanal", Tab-Titel beginnt mit „Fremd: …". Sofort speichernde Aktionen nennen den Kanal. Unter 1100px bekommt der Kanal eine eigene Zeile.
-- **Live-Block:** „Stream läuft" mit „seit 20:15, 1 Std. 12 Min.", „Stream nicht live" oder „Live-Status unbekannt" mit Grund.
-- **Overlay-Stand in Worten:** „Overlay verbunden" (bei mehreren mit Anzahl), „Overlay getrennt", „Overlay veraltet", „Verbindung wird geprüft", „nicht verfügbar".
-- **Speicherblock:** „Gespeichert", „Speichert sofort", „Ungespeichert: <Bereiche>" oder „Speichert …", mit Verwerfen und Speichern. Ohne Änderungen nur leiser Text, die Knöpfe sind weg; auf dem Handy steht dann auch kein Text. Ab 900px abwärts schwebt er über der unteren Leiste; der Inhalt hält dafür Platz frei.
-- **Hinweis:** bekommt eine eigene 36px-Zeile im Kopf (zweizeilig gekürzt) und überdeckt nichts.
+- **Kanal:** Profilbild, Name 15/700, darunter die Rolle. Ein Klick öffnet die Kanalliste (300px, gewählter Kanal `picked`).
+- **Fremder Kanal:** ganzer Kopf `foreign-bg` mit Unterkante `foreign`, „Fremder Kanal · …", Knopf „Zu deinem Kanal", Tab-Titel beginnt mit „Fremd: ". Unter 1100px bekommt der Kanal eine eigene Zeile.
+- **Live-Block:** „Stream läuft" mit „seit 20:15, 1 Std. 12 Min.", „Stream nicht live" oder „Live-Status unbekannt".
+- **Overlay-Stand in Worten:** „Overlay verbunden" (bei mehreren mit Anzahl), „Overlay getrennt", „Overlay veraltet". Getrennt und veraltet öffnen ein Aufklappfeld mit Hinweis, Adresse und Weg zu „Verbindung und Status"; es überlagert den Inhalt.
+- **Speicherstand:** „Alle Änderungen gespeichert" (kurz „Gespeichert"), „Speichert …" oder „Ungespeicherte Änderungen" (auch „in Alerts", „in einem anderen Bereich") mit „Verwerfen" und „Speichern". Ohne Änderungen sind die Knöpfe weg, bis 899px der ganze Block. Mit Änderungen schwebt er dort über der unteren Leiste, der Inhalt hält dafür Platz frei.
+
+### Schnellsuche
+
+- Strg+K, Cmd+K oder „Suchen". Am Mac löscht Strg+K in Textfeldern weiter bis zum Zeilenende. Bei offenem Dialog passiert nichts.
+- Dialog, bis 640px breit, feste Höhe (bis 560px): Eingabe 44px, Treffer in Gruppen (Seiten, Linien, Regeln, Alerts, Medien, Zähler, Listen, Einstellungen), Zeilen 44px, gewählte Zeile `picked`.
+- Höchstens 60 Treffer, bei mehreren Gruppen 8 je Gruppe; die Fußzeile nennt „12 Treffer", „60 von 90 Treffern …", „Keine Treffer" oder was nicht geladen wurde.
+- Pfeiltasten wählen, Enter springt, Escape schließt.
 
 ### Navigation
 
@@ -407,7 +415,7 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 
 ### Alerts: Editor und Szene
 
-- Galerie mit Vorschaubildern; Editor mit Ebenen links, Bühne mitte, Eigenschaften rechts, Zeitleiste unten. Die Bühne ist mindestens 560px breit (Hauptziel).
+- Galerie mit Vorschaubildern; Editor mit Ebenen links, Bühne mitte, Eigenschaften rechts, Zeitleiste unten.
 - Zeitleiste: Ein- und Ausgänge liegen als Balken auf dem Sichtbarkeitsbalken der Ebene, die Sprachausgabe ist eine grüne Spur mit gestrichelter Linie an ihrem Ende. Klammern von 16px vor und hinter jedem Balken schalten Start und Ende der Ebene um, eine Raute zeigt den Anker am Sprachende.
 - Die rechte Spalte hat die Reiter „Ebene“ und „Alert“; sie stehen über ihrem einzigen Scrollbereich.
 - Anfasser der Ebene behalten einen gelben Rahmen (Fokus und Griff). Auge und Schloss sind Editorzustände, nicht Teil des Alerts.
@@ -421,25 +429,27 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 
 ### Dialoge, Rückfragen, Meldungen
 
-- **Dialog:** natives `<dialog>`, bis 520px, 12px, `deck`; Kopf und Fuß fest, Mitte scrollt, passt in 739px Höhe. Fokus beginnt im ersten Feld, kehrt zum Auslöser zurück, Escape ist „Abbrechen", Fehler in reservierter Zeile.
-- **Live-Rückfrage:** genau eine vor allem, was sofort im laufenden Stream wirkt. Titel „Stream läuft gerade" oder „Live-Status unbekannt", ein Satz mit dem Kanalnamen. Keine doppelte Frage.
-- **Meldung:** unten rechts, hell (`ink` mit `ground`), höchstens drei, 4s, mit Aktion 6s, Hover hält sie an; Fehler mit `role="alert"` und Icon.
-- **Rückgängig:** Löschen und Massenaktionen antworten mit einer Meldung und „Rückgängig"; die Aktion wirkt nur im Kanal, in dem sie entstand.
+- **Dialog:** natives `<dialog>`, bis 520px, 12px, `deck`; Escape ist „Abbrechen", Fehler in reservierter Zeile. Einfache Fragen (Regeländerungen verwerfen, Liste ohne Regel löschen, Manager entfernen) nutzen `window.confirm`.
+- **Live-Rückfrage** (`shell/live-ask.tsx`): kommt vor allem, was sofort in den laufenden Stream wirken kann, also bei laufendem Stream oder unbekanntem Status. Titel „Stream läuft gerade" oder „Live-Status unbekannt", ein Satz mit dem Kanalnamen, „Abbrechen" und „Trotzdem …".
+  - Ist der Status noch nicht da, sperrt der Dialog sofort, wird aber erst nach 400ms sichtbar („Live-Status wird geprüft …"). Nach 8s gilt der Status als unbekannt.
+  - Eine Frage je Aktion: Ein zweiter Auslöser, während sie steht, zählt nicht.
+- **Testzeile der Regel:** Sie nennt die Regel und ihre Testwerte, etwa „Test „Befreundete Streamer": Anzahl Raider 5", daneben „Nur prüfen" und „Testen".
+- **Meldung:** unten rechts, hell (`ink` mit `ground`), immer nur eine; die neue ersetzt die alte. 4s; bleibende Fehler nur dort, wo sie ausdrücklich so gesendet werden. Fehler mit `role="alert"` und rotem Innenrahmen.
+- **Rückgängig:** nur im Alert-Editor, für ungespeicherte Schritte. Ein Rückgängig für Gespeichertes gibt es noch nicht („Änderungen", #204).
 
 ### Zustände
 
 - **Leer:** ein Satz, was fehlt, und die eine Aktion, die es füllt.
-- **Laden:** Platzhalter in ungefährer Form (Kacheln 190px, Zeilen 48px).
+- **Laden:** Platzhalter in ungefährer Form (Zeilen 44 bis 56px) oder eine reservierte Textzeile.
 - **Fehler:** an Ort und Stelle mit Ursache und „Neu laden"; vorhandene Eingaben bleiben.
-- **Konflikt:** Dialog; hat jemand anderes gespeichert, wird nichts still überschrieben, der Weg heißt „Neu laden".
+- **Konflikt:** hat jemand anderes gespeichert, wird nichts still überschrieben, der Weg heißt „Neu laden".
 - **Verlassen mit Änderungen** und **abgelaufene Anmeldung** fragen nach, bevor etwas verloren geht.
 - **Eingeladen, gesperrt, nicht gefunden:** eigene Hinweise, Aktionen mit Grund gesperrt.
 
 ### Motion
 
-- Eine Hauptbewegung: das Signal läuft die Linie entlang, wenn geprüft oder getestet wird.
-- Sonst 120–180ms mit `cubic-bezier(.2, .8, .2, 1)`; Einblenden `sw-up` 140–180ms. Nur Deckkraft, Farbe und Verschiebung, nie Maße.
-- `prefers-reduced-motion`: keine Animationen und Übergänge, das Signal steht sofort am Ergebnis.
+- Kurze Übergänge (150ms) für Farbe und Deckkraft. Animiert sind nur die Vorschaukacheln der Ein- und Ausgänge und das verzögerte Erscheinen der Live-Rückfrage.
+- `prefers-reduced-motion`: Animationen und Übergänge dauern 0,01ms.
 
 ### Zugänglichkeit
 
