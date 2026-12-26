@@ -10,6 +10,7 @@ import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { channelError } from "./channel-errors";
 import { useConnectionStatus } from "./connection-data";
+import { Station, type StationState } from "./Station";
 import { confirmLive } from "../shell/live-ask";
 
 interface TopfiResponse {
@@ -227,12 +228,17 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
   const staleSince = statusQuery.failed ? statusQuery.dataUpdatedAt : null;
   const [secretsOpen, setSecretsOpen] = useState<boolean | null>(null);
   const stored = status?.configured === true || status?.credentials_stored === true;
+  const eventState: StationState = lastDelegation ? "ok" : "unknown";
+  const alertwerkState: StationState = delegating ? "ok" : "unknown";
+  // Solange geprüft wird, ist nichts offen.
+  const topfiNode: StationState = topfiState === "ok" ? "ok" : topfiState === "muted" || statusQuery.loading
+    || check.checking || status?.checking ? "unknown" : "broken";
+  const overlayNode: StationState = socket?.connected === false ? "broken" : socket?.connected ? "ok" : "unknown";
 
   return <div className="ch-page">
     <h1 className="sr-only" data-panel-heading="topfi">Topfi</h1>
     <ol className="ch-track" aria-label="Weg zu Topfi">
-      <li data-station={lastDelegation ? "ok" : "unknown"} data-link={lastDelegation ? "ok" : "unknown"} data-topfi-delegation>
-        <strong>Ereignis</strong>
+      <Station label="Ereignis" state={eventState} next={alertwerkState} data-topfi-delegation>
         {lastDelegation ? <>
           <span>{eventLabels[lastDelegation.type] ?? "Weiteres Ereignis"}{" · "}
             <span data-state={outcome.state} data-topfi-delegation-outcome>{outcome.label}</span></span>
@@ -245,21 +251,17 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
           ? "Keine Delegation bei den Ereignissen." : "Nicht verfügbar."}</span>}
         {lastDelegation !== undefined && staleSince !== null &&
           <span>Stand von <span className="mono">{timeText(staleSince)}</span></span>}
-      </li>
-      <li data-station="ok" data-link={!delegating || topfiState === "muted" ? "unknown" : topfiState === "ok" ? "ok" : "broken"}>
-        <strong>Alertwerk</strong>
-        <span>{delegating ? "Übergibt an Topfi" : status ? "Übergibt nichts" : "Wird geprüft …"}</span></li>
-      <li data-station={topfiState === "ok" ? "ok" : topfiState === "muted" ? "unknown" : "broken"}
-        data-link={socket?.connected === false ? "broken" : socket?.connected ? "ok" : "unknown"}>
-        <strong>Topfi</strong>
+      </Station>
+      <Station label="Alertwerk" state={alertwerkState} next={topfiNode}>
+        <span>{delegating ? "Übergibt an Topfi" : status ? "Übergibt nichts" : "Wird geprüft …"}</span></Station>
+      <Station label="Topfi" state={topfiNode} next={overlayNode}>
         <span data-topfi-status data-state={topfiState}>
           {check.checking ? "Verbindung wird geprüft …" : topfiStatusLabel(status, statusQuery.loading, statusQuery.failed)}
         </span>
-      </li>
-      <li data-station={socket?.connected === false ? "broken" : socket?.connected ? "ok" : "unknown"}>
-        <strong>Overlay</strong>
+      </Station>
+      <Station label="Overlay" state={overlayNode}>
         <span>{socket?.connected === false ? "Nicht verbunden" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
-      </li>
+      </Station>
     </ol>
 
     <div className="ch-topfi">
