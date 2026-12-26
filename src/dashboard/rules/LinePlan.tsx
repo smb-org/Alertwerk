@@ -16,7 +16,9 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
   const matches = (rule: Rule) => needle === "" || [rule.name, conditionsText(rule, lists),
     ...branches(rule, alerts, counters).map((out) => out.name)].join(" ").toLowerCase().includes(needle);
   // ponytail: feste Zahl Weichen je Breite, eine Messung der Spaltenbreite wäre genauer.
-  const room = window.matchMedia?.("(min-width: 1440px)").matches ? 5 : 4;
+  // Beim Suchen am Handy stehen alle Treffer untereinander, ohne Sammelweiche.
+  const room = needle !== "" && window.matchMedia?.("(max-width: 899px)").matches ? Infinity
+    : window.matchMedia?.("(min-width: 1440px)").matches ? 5 : 4;
   const found = needle === "" ? 0 : (rules ?? []).filter(matches).length;
 
   const stop = (rule: Rule, type: RuleEventType) => {
@@ -30,23 +32,25 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
     </button>;
   };
 
-  return <div className="plan" data-rules-map>
+  return <div className={"plan" + (needle === "" ? "" : " is-searching")} data-rules-map>
     <div className="plan-head">
       <h1 className="panel-title" data-panel-heading="rules">Linienplan</h1>
       <p className="panel-intro" role="status">{failed ? "Die Regeln konnten nicht geladen werden."
         : "Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“."}</p>
       <div className="plan-search">
-        <span role="status">{needle === "" ? "" : found === 0 ? "Nichts gefunden" : String(found) + " Treffer"}</span>
+        <span role="status" className={needle !== "" && found === 0 ? "is-zero" : undefined}>{needle === "" ? "" : found === 0 ? "Nichts gefunden" : String(found) + " Treffer"}</span>
         <input type="search" aria-label="Regel, Bedingung oder Alert suchen" placeholder="Regel, Bedingung oder Alert"
           value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
       </div>
     </div>
     {failed ? <div className="plan-lines plan-failed"><p>Ohne die Regeln lässt sich der Plan nicht zeichnen.</p>
       <button type="button" className="btn-small" onClick={onRetry}>Erneut laden</button></div>
-      : <ul className="plan-lines" aria-label="Linienplan aller Ereignisse" aria-busy={rules === undefined}>
+      : <ul className={"plan-lines" + (needle !== "" && found === 0 ? " is-empty" : "")} aria-label="Linienplan aller Ereignisse" aria-busy={rules === undefined}>
         {families.flatMap((family) => {
           const kinds = family.kinds.filter((kind) => visibleEventTypes.includes(kind));
-          const expanded = open.has(family.label);
+          // Treffer auf einem Nebengleis klappen die Familie von selbst auf.
+          const hit = needle !== "" && rules !== undefined && kinds.slice(1).some((kind) => lineRules(rules, kind).some(matches));
+          const expanded = hit || open.has(family.label);
           return (expanded ? kinds : kinds.slice(0, 1)).map((type, index) => {
             const line = rules ? lineRules(rules, type) : [];
             const stops = line.filter((rule) => !rule.is_fallback);
@@ -54,14 +58,14 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
             const ordered = needle === "" ? stops : [...stops.filter(matches), ...stops.filter((rule) => !matches(rule))];
             const shown = ordered.length > room ? ordered.slice(0, room - 1) : ordered;
             const name = index === 0 && !expanded ? family.label : lineName(type);
-            return <li className={"plan-line" + (rules ? "" : " is-loading")} key={type} data-line={type}
+            return <li className={"plan-line" + (rules ? "" : " is-loading") + (line.some(matches) ? " has-hit" : "")} key={type} data-line={type}
               style={{ "--line": lineColor(type) } as CSSProperties}>
               <div className="plan-name">
                 <button type="button" className="plan-depart" data-open-line={type} onClick={() => onOpen(type)}
                   aria-label={name + ": Linie öffnen, " + String(stops.length) + (stops.length === 1 ? " Regel" : " Regeln")}>
                   <span className="plan-disc"><Glyph name={familyIcon(family)} size={20} /></span><span>{name}</span>
                 </button>
-                {index === 0 && kinds.length > 1 && <button type="button" className="plan-toggle" aria-expanded={expanded}
+                {index === 0 && kinds.length > 1 && <button type="button" className="plan-toggle" aria-expanded={expanded} disabled={hit}
                   aria-label={family.label + ": weitere Arten " + (expanded ? "einklappen" : "zeigen")}
                   onClick={() => setOpen((current) => {
                     const next = new Set(current);
@@ -87,6 +91,7 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
             </li>;
           });
         })}
+        {needle !== "" && found === 0 && <li className="plan-none">Keine Regel gefunden.</li>}
       </ul>}
   </div>;
 }

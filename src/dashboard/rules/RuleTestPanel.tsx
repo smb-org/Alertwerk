@@ -14,9 +14,9 @@ export function testSummary(values: Record<string, unknown>, fields: FieldDescri
 }
 
 /** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection, weil jede Entwurfsänderung sie verwirft. */
-export function RuleTestPanel({ summary, preview, fields, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
+export function RuleTestPanel({ target, pane, summary, preview, fields, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
   runActions, onRunActions, dirty, confirmed, loaded, busy, testReady, testing, onCheck, onSend }: {
-  summary: string; preview: RuleCheckResult | null; fields: FieldDescriptor[]; forceValue: string; forceChoices: Rule["choices"];
+  target: string; pane: "list" | "edit"; summary: string; preview: RuleCheckResult | null; fields: FieldDescriptor[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
   runActions: boolean; onRunActions: (value: boolean) => void; dirty: boolean; confirmed: boolean; loaded: boolean;
   busy: boolean; testReady: boolean; testing: boolean | undefined; onCheck: () => Promise<void>; onSend: () => Promise<void>;
@@ -24,13 +24,16 @@ export function RuleTestPanel({ summary, preview, fields, forceValue, forceChoic
   const values = useRef<HTMLDetailsElement>(null);
   // Das Ergebnis steht unter den Testwerten: Nach dem Prüfen klappt es von selbst auf.
   useEffect(() => { if (preview && values.current) values.current.open = true; }, [preview]);
-  return <div className="test-bar" data-rule-test-bar>
+  return <div className="test-bar" data-rule-test-bar data-pane={pane}>
     <details className="test-values" ref={values} onKeyDown={(event) => {
       if (event.key !== "Escape" || !values.current) return;
       values.current.open = false;
       values.current.querySelector("summary")?.focus();
     }}>
-      <summary>Test: {summary}</summary>
+      {/* Nur der Name kürzt, die Testwerte bleiben lesbar. */}
+      <summary title={"Test " + target + ": " + summary}><span className="test-title">
+        <span className="test-name">Test {target}</span><span className="test-facts">: {summary}</span>
+      </span></summary>
       <div className="test-pop">
         <label>Ausgang erzwingen<select data-force-choice value={forceValue}
           onChange={(event) => onForceChoice(event.currentTarget.value)}>

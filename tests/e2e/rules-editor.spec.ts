@@ -554,3 +554,13 @@ test("a long own text without a break stays inside the rule editor", async ({ pa
     await page.locator("[data-page-discard]").click();
   }
 });
+
+test("the phone list offers no test buttons for the rule it does not show", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".rules-line[data-pane=list]")).toBeVisible();
+  await expect(page.locator("[data-rule-test-send]")).toBeHidden();
+  await expect(page.locator("[data-rule-check]")).toBeHidden();
+  await page.locator("[data-new-rule]").click();
+  await expect(page.locator(".test-values>summary")).toContainText("Neue Regel");
+  await expect(page.locator("[data-rule-test-send]")).toBeVisible();
+});

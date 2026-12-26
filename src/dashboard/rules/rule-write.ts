@@ -76,8 +76,8 @@ export function isRule(value: unknown): value is Rule {
   return typeof value === "object" && value !== null && "id" in value && "event_type" in value && "revision" in value;
 }
 
-export function ruleError(error: unknown): string {
-  if (!(error instanceof Error)) return "Die Regel konnte nicht gespeichert werden.";
+export function ruleError(error: unknown, fallback = "Die Regel konnte nicht gespeichert werden."): string {
+  if (!(error instanceof Error)) return fallback;
   const history = historyError(error);
   if (history) return history;
   if (error instanceof ApiError) {
@@ -105,5 +105,5 @@ export function ruleError(error: unknown): string {
     record_identity_conflict: "Die Regel wurde zwischenzeitlich ersetzt. Lade sie neu.",
     request_failed: "Die Anfrage konnte nicht abgeschlossen werden."
   };
-  return messages[error.message] ?? "Die Regel konnte nicht gespeichert werden.";
+  return messages[error.message] ?? fallback;
 }
