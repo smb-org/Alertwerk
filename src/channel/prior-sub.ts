@@ -1,6 +1,7 @@
 import type { SubUpgradeInfo } from "../events";
 import { PENDING_EVAL_TTL_MS, SUB_NOTICE_TTL_MS } from "./constants";
 import { isRecord, parseJson } from "./helpers";
+import type { EventSqlRow } from "./types";
 
 /** `kv` key: viewer id to receipt time of a chat notice that proves an earlier subscription. */
 const RESUB_HINTS_KEY = "sub_resub_hints";
@@ -52,6 +53,20 @@ export function withPriorSub(sql: SqlStorage, stamp: SubUpgradeInfo, payload: Re
   query: PriorSubQuery): SubUpgradeInfo {
   return payload !== null && provesPriorSub(payload) || hasSubscribedBefore(sql, query)
     ? { ...stamp, prior_sub: true } : stamp;
+}
+
+/**
+ * The payload of a waiting event at the moment its decision is adopted. A subscribe event takes over a proof that
+ * arrived while it waited, whatever it waited for. The decision itself stays as it is.
+ */
+export function payloadWithPriorSub(sql: SqlStorage, row: EventSqlRow, now: number): unknown {
+  const payload = parseJson(row.payload);
+  if (row.event_type !== "channel.subscribe" || row.is_test === 1 || !row.user_id || !isRecord(payload) ||
+      !isRecord(payload.alertwerk_sub) || provesPriorSub(payload) ||
+      !hasSubscribedBefore(sql, { userId: row.user_id, eventAt: row.occurred_at, now, own: row })) return payload;
+  const proven = { ...payload, alertwerk_sub: { ...payload.alertwerk_sub, prior_sub: true } };
+  sql.exec("UPDATE event SET payload = ? WHERE seq = ?", JSON.stringify(proven), row.seq);
+  return proven;
 }
 
 /**

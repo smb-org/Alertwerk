@@ -28,7 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
-import { withoutSubStamp, withPriorSub } from "./prior-sub";
+import { payloadWithPriorSub, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
 interface PendingEvalWork {
@@ -1336,7 +1336,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         JSON.stringify(boundDecisionTrace(trace)), row.seq
       );
       this.persistTopfiIdForSelectedActions(row.seq, selectedActions, selectedTopfiId);
-      const payload = parseJson(current.payload);
+      const payload = payloadWithPriorSub(this.ctx.storage.sql, current, now);
       const storedPlan = parseJson(current.plan);
       if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload) &&
           isRecord(storedPlan) && storedPlan.notice_evidence_only === true) {

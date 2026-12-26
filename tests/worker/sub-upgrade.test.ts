@@ -21,6 +21,9 @@ interface SubStateFixture {
 }
 
 interface UpgradeChannel {
+  deferPendingEvalAdoptionForTest(): Promise<void>;
+  pendingEvalAdoptionWaitingForTest(): Promise<boolean>;
+  resumePendingEvalAdoptionForTest(): Promise<void>;
   alarm(): Promise<void>;
   activate(channelId: string): Promise<boolean>;
   setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<void>;
@@ -465,6 +468,46 @@ describe("subscription upgrade derivation", () => {
 
     const row = await instance.eventByMessageIdForTest("fixture-months-late-purchase");
     expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months).toBe("");
+  });
+
+  it("uses a resub notice for a subscription that waits only for remote data", async () => {
+    for (const [arrival, cumulativeMonths, expected] of [["waiting", 7, ""], ["waiting", 1, 1], ["adopting", 7, ""]] as const) {
+      const instance = channel(`sub-months-remote-${arrival}-${cumulativeMonths}`);
+      await configureSignals(instance, "71");
+      const rule = await addBasicRule(instance, "channel.subscribe", "Account age", [
+        { field: "ctx.first_sub", op: "eq", value: true },
+        { field: "ctx.account_age_days", op: "gte", value: 0 }], [{ type: "alert", alert_id: 1 }]);
+      await instance.setFetchFixturesForTest([
+        { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 } },
+        { path: "/helix/users", body: { data: [{ id: "72", created_at: "2020-01-01T00:00:00Z" }] } }
+      ]);
+      const now = Date.now();
+      const notice = () => instance.ingest("channel.chat.notification", "1", "fixture-months-remote-notice", now,
+        chatSignal("71", "72", "resub", { is_prime: false, duration_months: 1, sub_tier: "1000",
+          cumulative_months: cumulativeMonths }), signalOptions("71", "chat"));
+      await instance.ingest("channel.subscribe", "1", "fixture-months-remote", now, subscribe("71", "72"));
+      const waiting = await instance.eventByMessageIdForTest("fixture-months-remote");
+      expect(waiting).toMatchObject({ status: "pending_eval" });
+      expect(JSON.parse(String(waiting?.plan))).not.toHaveProperty("notice_deadline_at");
+
+      if (arrival === "waiting") {
+        await notice();
+        await instance.processPendingEvaluationsForTest();
+      } else {
+        await instance.deferPendingEvalAdoptionForTest();
+        const evaluation = instance.processPendingEvaluationsForTest();
+        await vi.waitFor(async () => expect(await instance.pendingEvalAdoptionWaitingForTest()).toBe(true));
+        await notice();
+        await instance.resumePendingEvalAdoptionForTest();
+        await evaluation;
+      }
+
+      const row = await instance.eventByMessageIdForTest("fixture-months-remote");
+      expect(row?.status).not.toBe("pending_eval");
+      expect(row).toMatchObject({ rule_id: rule });
+      expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months,
+        `${arrival} ${cumulativeMonths}`).toBe(expected);
+    }
   });
 
   it("counts an unreconciled end of an unknown viewer without treating the purchase as an upgrade", async () => {
