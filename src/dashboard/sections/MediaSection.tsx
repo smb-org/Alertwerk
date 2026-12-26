@@ -15,6 +15,7 @@ import { MediaUsage, type ReportedUsage } from "./MediaUsage";
 import { revealStacked } from "./stacked";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 import { confirmLive } from "../shell/live-ask";
+import { toastDeleted } from "../changes/restore";
 
 interface MediaItem {
   id: number;
@@ -304,7 +305,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
           onNameState={reportName} onClose={() => setSelected(null)}
           onDeletePending={() => { beginDelete(); setDeletingIds((ids) => new Set(ids).add(item.id)); }}
           onDeleteEnd={() => setDeletingIds((ids) => new Set([...ids].filter((id) => id !== item.id)))}
-          onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+          onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toastDeleted(channelId, "Medium gelöscht.", { kind: "media", key: String(item.id), id: item.id })} />)}
         {!selectedShown && media.length > 0 && <div className="mt-largest">
           <h2>Größte Dateien</h2>
           <p className="mt-muted">Wähle eine Datei für Vorschau, Verwendung, Schnitt und Name.</p>

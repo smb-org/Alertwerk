@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { getToastSnapshot, subscribeToast } from "./toast";
+import { getToastSnapshot, holdToast, subscribeToast } from "./toast";
 
 export function Toasts({ channel = false }: { channel?: boolean }) {
   const message = useSyncExternalStore(subscribeToast, getToastSnapshot, getToastSnapshot);
@@ -12,5 +12,9 @@ export function Toasts({ channel = false }: { channel?: boolean }) {
     aria-live={message?.live ?? "polite"}
     hidden={!message}
     style={{ pointerEvents: "none" }}
+    onPointerEnter={() => holdToast(true)}
+    onPointerLeave={() => holdToast(false)}
+    onFocus={() => holdToast(true)}
+    onBlur={() => holdToast(false)}
   >{message?.content}</div>;
 }

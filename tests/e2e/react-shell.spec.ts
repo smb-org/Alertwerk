@@ -29,10 +29,10 @@ test("SPA shell keeps its frame and head in place while views change", async ({ 
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
     { id: "team", name: "Team" },
-    { id: "desk", name: "Pult" }, { id: "event-log", name: "Ereignisse" }
+    { id: "desk", name: "Pult" }, { id: "event-log", name: "Ereignisse" }, { id: "changes", name: "Änderungen" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
-  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
+  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal", "Änderungen"]);
   await expect(page.locator("[data-panel]")).toHaveCount(sections.length);
   const frame = async () => ({ rail: await rail.boundingBox(), header: await page.locator(".channel-header").boundingBox(),
     live: await page.locator("[data-live-status]").boundingBox(), overlay: await page.locator("[data-shell-status]").boundingBox() });

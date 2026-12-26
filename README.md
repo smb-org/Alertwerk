@@ -4,7 +4,7 @@ Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro 
 
 ## Dashboard
 
-Das Dashboard unter `/settings/<channel_id>` hat fünf Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Szene), **Material** (Medien, Zähler, Listen, Stimme) und **Kanal** (Verbindung, Topfi, Team). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
+Das Dashboard unter `/settings/<channel_id>` hat sechs Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Szene), **Material** (Medien, Zähler, Listen, Stimme), **Kanal** (Verbindung, Topfi, Team) und **Änderungen** (wer was geändert hat, Papierkorb, Zurückholen). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
 
 ![Live-Pult mit Bühne, Testpult, Zählern und Ereignisstrom](docs/designs/screenshots/stellwerk/01-live.jpg)
 ![Linienplan: je Ereignis eine Linie mit ihren Regeln](docs/designs/screenshots/stellwerk/03-linienplan.jpg)

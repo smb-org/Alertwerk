@@ -124,7 +124,9 @@ function isKeyboardFocus(element: HTMLElement): boolean {
 }
 
 /** Kopf eines Orts mit mehreren Ansichten: Ortsname und Umschalter. */
-export function PlaceHead({ view, onSelect }: { view: ViewId; onSelect: (view: ViewId) => void }) {
+export function PlaceHead({ view, onSelect, counts = {} }: {
+  view: ViewId; onSelect: (view: ViewId) => void; counts?: Partial<Record<ViewId, number>>;
+}) {
   const place = placeOf(view);
   if (place.views.length < 2) return null;
   return <div className="place-head">
@@ -132,7 +134,8 @@ export function PlaceHead({ view, onSelect }: { view: ViewId; onSelect: (view: V
     <nav className="place-switch" aria-label={place.label}>
       {place.views.map((entry) => <a key={entry.id} id={`tab-${entry.id}`} href={entry.hash} data-section={entry.id}
         aria-current={view === entry.id ? "page" : undefined}
-        onClick={(event) => followView(event, () => onSelect(entry.id))}>{entry.label}</a>)}
+        onClick={(event) => followView(event, () => onSelect(entry.id))}>{entry.label}
+        {counts[entry.id] !== undefined && <span className="place-count">{counts[entry.id]}</span>}</a>)}
     </nav>
   </div>;
 }

@@ -13,6 +13,7 @@ import { revealStacked } from "./stacked";
 import { confirmLive, mayBeLive } from "../shell/live-ask";
 import { counterApi as channelApi, postCounterValue, useCounterSteps, type Counter } from "./counter-steps";
 import { CounterGoalBar, CounterSteps } from "./CounterControls";
+import { toastDeleted } from "../changes/restore";
 
 interface CountersResponse {
   /** Steigt, wenn ein Import die Zähler ersetzt. */
@@ -129,7 +130,7 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     channelId,
     resource: "counters",
     fn: ({ name, generation }) => request<void>(counterPath(name, "", generation), { method: "DELETE", body: {} }),
-    onSaved: () => toast("Zähler gelöscht."),
+    onSaved: (_result, { name }) => toastDeleted(channelId, "Zähler gelöscht.", { kind: "counter", key: name }),
     onError: (error, variables) => reportError(error, variables.name)
   });
 

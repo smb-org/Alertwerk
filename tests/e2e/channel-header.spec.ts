@@ -102,8 +102,8 @@ test("a long foreign name fits a phone without sideways scrolling", async ({ pag
     const boxes = await page.locator(".channel-header a, .channel-header button").evaluateAll((elements) => elements
       .map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0)
       .map(({ left, right }) => ({ left, right })));
-    // Name, „Zurück“, Overlay-Warnung und die Schnellsuche.
-    expect(boxes).toHaveLength(4);
+    // Name, „Zurück“, Overlay-Warnung, „Änderungen“ und die Schnellsuche.
+    expect(boxes).toHaveLength(5);
     for (const [index, box] of boxes.entries()) {
       expect(box.left, String(width)).toBeGreaterThanOrEqual(index ? boxes[index - 1]!.right : 0);
       expect(box.right, String(width)).toBeLessThanOrEqual(width);

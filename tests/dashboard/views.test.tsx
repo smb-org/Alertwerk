@@ -26,7 +26,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("addresses of the views", () => {
   it("gives every view its own address and reads it back", () => {
     const views = places.flatMap((place) => [...place.views]);
-    expect(views).toHaveLength(12);
+    expect(views).toHaveLength(14);
     for (const view of views) expect(viewFromHash(hashOf(view.id))).toBe(view.id);
     expect(viewFromHash("#material/zaehler")).toBe("counters");
     expect(viewFromHash("#material")).toBe("media");

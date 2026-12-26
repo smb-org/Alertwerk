@@ -395,7 +395,7 @@ Keine.
 | R-268 | Editor: Verwerfen | Kopf → „Verwerfen“ | vorhanden |  |
 | R-269 | Editor: Speichern | Kopf → „Speichern“ | vorhanden |  |
 | R-270 | Dirty guard on switching | Entwürfe bleiben beim Regelwechsel erhalten; Rückfrage beim Ortswechsel | vereinfacht | ✗ Kein behaltener Entwurf: beim Wechsel fragt `RulesSection.tsx`, ob er verworfen wird. Gespeicherte Entwürfe sind #205. |
-| R-271 | Delete confirmation | Löschen sofort, Toast „Rückgängig“ | vereinfacht | ✗ Löschen fragt nach, es gibt kein „Rückgängig“ (`RulesSection.tsx`, `deleteRule`). Zurückholen ist #204. |
+| R-271 | Delete confirmation | Löschen sofort, Toast „Rückgängig“ | vereinfacht | ✗ Löschen fragt weiterhin nach; die Meldung danach trägt „Rückgängig“ (`changes/restore.tsx`, `toastDeleted`) |
 | R-272 | Toggle locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
 | R-273 | Move locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |
 | R-274 | Template locks | Werkbank/Weichenliste: gesperrte Zustände mit Grund | vorhanden |  |

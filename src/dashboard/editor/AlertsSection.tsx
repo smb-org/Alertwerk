@@ -24,6 +24,7 @@ import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
 import { confirmLive } from "../shell/live-ask";
+import { toastDeleted } from "../changes/restore";
 
 interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -744,7 +745,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       if (!deleted) return;
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: (current?.alerts ?? alerts).filter((item) => item.id !== alert.id) }));
       setDeleteTarget(null);
-      toast("Alert gelöscht.");
+      toastDeleted(channelId, "Alert gelöscht.", { kind: "alert", key: alert.record_id });
     } finally { deleteInFlight.current = false; deletingIdRef.current = null; setDeletePending(false); setPending(alert.id, false); }
   }
   async function reloadConfig(): Promise<void> {

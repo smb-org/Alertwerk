@@ -5,8 +5,10 @@ export interface ToastSnapshot {
   kind: string;
   role: "status" | "alert";
   live: "polite" | "assertive";
+  action?: true;
 }
 
+const ACTION_MS = 10_000;
 let current: ToastSnapshot | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
@@ -33,6 +35,8 @@ export function clearToastIf(expected: ToastSnapshot | null): void {
 
 type Toast = ((text: string, kind?: "status" | "error") => void) & {
   sticky: (content: ReactNode, kind?: string) => void;
+  /** Eine Meldung mit Knopf, etwa „Rückgängig“; sie bleibt länger stehen. */
+  action: (content: ReactNode) => void;
 };
 
 export const toast: Toast = Object.assign(
@@ -40,15 +44,23 @@ export const toast: Toast = Object.assign(
     setToast({ content: text, kind, role: kind === "error" ? "alert" : "status",
       live: kind === "error" ? "assertive" : "polite" }, false);
   },
-  { sticky: (content: ReactNode, kind = "error") => setToast({ content, kind, role: "alert", live: "assertive" }, true) }
+  { sticky: (content: ReactNode, kind = "error") => setToast({ content, kind, role: "alert", live: "assertive" }, true),
+    action: (content: ReactNode) => setToast({ content, kind: "status", role: "status", live: "polite", action: true }, false, ACTION_MS) }
 );
 
-function setToast(next: ToastSnapshot, sticky: boolean): void {
+/** Zeiger oder Fokus auf einer Meldung mit Knopf: Sie bleibt stehen, danach läuft die volle Zeit neu. */
+export function holdToast(hold: boolean): void {
+  if (!current?.action) return;
+  if (timer !== undefined) clearTimeout(timer);
+  timer = hold ? undefined : setTimeout(clearToast, ACTION_MS);
+}
+
+function setToast(next: ToastSnapshot, sticky: boolean, duration = 4_000): void {
   if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
   current = next;
   publish();
-  if (!sticky) timer = setTimeout(clearToast, 4_000);
+  if (!sticky) timer = setTimeout(clearToast, duration);
 }
 
 function publish(): void {

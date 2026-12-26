@@ -11,6 +11,7 @@ import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
 import { trashShare } from "./MediaUsage";
+import "../styles/changes.css";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const trashHeadingId = "media-trash-heading";
@@ -107,16 +108,15 @@ function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { 
       : item.kind === "image" ? <img loading="lazy" src={url} className="media-preview" alt={item.name} />
         : <AudioPreview url={url} />}
     <h3 id={itemHeadingId(item.id)} tabIndex={-1} title={item.name}>{item.name}</h3>
-    <p className="media-meta muted">
-      <span className="media-kind">{mediaKindLabels[item.kind] ?? "Medium"}</span>
-      <span>{mediaSize(item.bytes)}{duration}</span>
+    <p className="media-trash-meta">
+      <span><span className="media-kind">{mediaKindLabels[item.kind] ?? "Medium"}</span><span>{mediaSize(item.bytes)}{duration}</span></span>
+      <span>Gelöscht von: {actorText(item.actor)}</span>
+      <span>{remainingText(item.expires_at - loadedAt)}</span>
     </p>
-    <p className="muted">Gelöscht von: {actorText(item.actor)}</p>
-    <p className="muted">{remainingText(item.expires_at - loadedAt)}</p>
     <div className="media-trash-actions">
-      <button type="button" className="btn-small" disabled={write.isPending} aria-label={`Zurückholen: ${item.name}`}
+      <button type="button" className="cl-link" disabled={write.isPending} aria-label={`Zurückholen: ${item.name}`}
         onClick={() => { void run("restore"); }}>Zurückholen</button>
-      {canPurge && <button type="button" className="btn-small danger" disabled={write.isPending}
+      {canPurge && <button type="button" className="cl-link danger" disabled={write.isPending}
         aria-label={`Endgültig löschen: ${item.name}`} onClick={() => { void run("purge"); }}>Endgültig löschen</button>}
     </div>
   </li>;
