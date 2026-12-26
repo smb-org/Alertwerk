@@ -281,12 +281,13 @@ describe("Ortswechsel und Doppelklick", () => {
     const button = screen.getByRole("button", { name: "Rückgängig" });
     await act(async () => { fireEvent.click(button); fireEvent.click(button); });
     await waitFor(() => expect(toastText()).toHaveTextContent("In Beispielkanal: 1 Element zurückgeholt"));
-    expect(applied(calls)).toHaveLength(1);
+    expect(applied(calls).map((call) => call.url)).toEqual(["/api/c/1234/changes/restore"]);
   });
 
   it("applies once after a double click on „Zurückholen“", async () => {
     const calls = api((call) => standard(call));
     open();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Änderungen");
     const button = await rowButton();
     await act(async () => { fireEvent.click(button); fireEvent.click(button); });
     await waitFor(() => expect(toastText()).toHaveTextContent("1 Element zurückgeholt"));

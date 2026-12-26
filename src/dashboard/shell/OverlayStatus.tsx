@@ -55,7 +55,9 @@ function OverlayWarning({ channelId, invited, onOpenConnection, outdatedHints = 
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const active = document.activeElement;
-        if (active && active !== document.body && !isInside(active)) setOpen(false);
+        // Safari gibt beim Drücken auf einen Knopf dem Kopf darum den Fokus. Beim Antippen kommt dieser Frame
+        // erst nach dem Klick und nähme das eben geöffnete Popover wieder weg.
+        if (active && active !== document.body && !isInside(active) && !active.contains(chipRef.current)) setOpen(false);
       });
     };
     const onPointerDown = (event: PointerEvent) => {

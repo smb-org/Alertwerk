@@ -110,6 +110,8 @@ describe("settings shell", () => {
     fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "ArrowRight" });
     act(() => { vi.advanceTimersByTime(1_000); });
     expect(rail.getByRole("group", { name: "Material" })).toBeInTheDocument();
+    // Safari: Drücken im Menü darf den Fokus nicht wegnehmen, sonst verschwindet das Menü vor dem Klick.
+    expect(fireEvent.mouseDown(within(rail.getByRole("group", { name: "Material" })).getByRole("link", { name: "Zähler" }))).toBe(false);
     fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "Escape" });
     vi.useRealTimers();
     for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log", "desk"]) {
@@ -120,6 +122,13 @@ describe("settings shell", () => {
     expect(document.querySelector('[data-panel="alerts"]')).toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
     expect(channelMenuLink()).toHaveAttribute("href", "/channels");
+
+    // Wahl im Menü mit der Tastatur: Der Fokus bleibt in der Leiste.
+    fireEvent.keyDown(rail.getByRole("link", { name: "Live" }), { key: "ArrowRight" });
+    const entry = within(rail.getByRole("group", { name: "Live" })).getByRole("link", { name: "Pult" });
+    act(() => entry.focus());
+    fireEvent.click(entry);
+    expect(rail.getByRole("link", { name: "Live" })).toHaveFocus();
 
     openView("Ereignisse");
 

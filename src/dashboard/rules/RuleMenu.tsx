@@ -12,6 +12,10 @@ export function RuleMenu({ label, children }: { label: string; children: ReactNo
     if ((event.target as HTMLElement).closest("button")) event.currentTarget.open = false;
   }}>
     <summary className="float-trigger" aria-label={label}>…</summary>
-    <div className="float float-menu">{children}</div>
+    {/* Safari fokussiert Knöpfe beim Klick nicht: ohne preventDefault verliert die Zeile beim Drücken den Fokus,
+        und das Menü schließt, bevor der Klick ankommt. */}
+    <div className="float float-menu" onMouseDown={(event) => {
+      if ((event.target as HTMLElement).closest("button")) event.preventDefault();
+    }}>{children}</div>
   </details>;
 }

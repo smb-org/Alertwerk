@@ -328,6 +328,16 @@ describe("overlay popover", () => {
     return client;
   }
 
+  it("stays open when Safari gives the header the focus on tap", async () => {
+    await mountDisconnected();
+    const header = chip().parentElement as HTMLElement;
+    header.tabIndex = -1;
+    act(() => header.focus());
+    fireEvent.click(chip());
+    await advance(100);
+    expect(document.querySelector("[data-overlay-popover]")).not.toBeNull();
+  });
+
   async function toggle(): Promise<void> {
     act(() => chip().focus());
     fireEvent.pointerDown(chip());
