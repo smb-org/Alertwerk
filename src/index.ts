@@ -12,6 +12,9 @@ import {
   type LinkRole,
   type SessionClaims
 } from "./crypto";
+import { authErrorPage } from "./auth-error-page";
+import type { AllowMissing } from "./channel/config-import";
+import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
@@ -117,7 +120,7 @@ interface ChannelRpc {
     latency_ms?: number
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
-  importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }>;
+  importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
@@ -132,14 +135,19 @@ interface ChannelRpc {
   createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
+  patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor,
+    generation?: number): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
+  updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor,
+    generation?: number): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
-  resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean;
+  deleteCounter(name: string, actor: ChangeActor, generation?: number): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
+  counterGeneration(): Promise<number>;
+  setCounterValue(name: string, change: CounterChange, actor: ChangeActor, epoch: number | null):
+    Promise<CounterValueResult>;
+  resetCounter(name: string, actor: ChangeActor, generation?: number): Promise<{ ok: boolean;
     counter?: { name: string; label: string; value: number; goal: number | null }; error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
     Promise<{ ok: boolean; error?: string }>;
@@ -269,12 +277,12 @@ export async function handleRequest(
     return finishOAuth(request, env);
   }
   if (url.pathname === "/auth/authorize" && request.method === "GET") {
-    if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
+    if (!isStrongSecret(env.SESSION_KEY)) return authErrorPage("session_signing_unavailable", 503);
     const session = await currentSession(request, env);
-    if (!session) return errorResponse("unauthorized", 401);
+    if (!session) return authErrorPage("unauthorized", 401);
     const channelId = url.searchParams.get("c") ?? "";
     if (session.uid !== channelId || !await directory(env).isOwner(session.uid, session.epoch, channelId)) {
-      return errorResponse("forbidden", 403);
+      return authErrorPage("forbidden", 403);
     }
     return startOAuth(env, "authorize", channelId, session);
   }
@@ -422,7 +430,9 @@ export async function handleRequest(
     }
     const stub = env.CHANNEL.getByName(channelId);
     const result = importing
-      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1", adminActor(admin.session))
+      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1" && {
+        media: url.searchParams.get("missing_media"), webhooks: url.searchParams.get("missing_webhooks") },
+      adminActor(admin.session))
       : await stub.exportConfig();
     return new Response(result.json, { status: result.status, headers: {
       ...noStoreHeaders(), "content-type": "application/json", ...(!importing && result.status === 200
@@ -484,13 +494,13 @@ export default worker;
 
 async function startOAuth(env: WorkerEnvironment, purpose: "login" | "authorize",
   channelId?: string, session?: SessionClaims): Promise<Response> {
-  if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
-  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) return errorResponse("twitch_auth_unavailable", 503);
+  if (!isStrongSecret(env.SESSION_KEY)) return authErrorPage("session_signing_unavailable", 503);
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) return authErrorPage("twitch_auth_unavailable", 503);
   if (purpose === "authorize" && !isValidEventSubSecret(env.EVENTSUB_SECRET)) {
-    return errorResponse("eventsub_unavailable", 503);
+    return authErrorPage("eventsub_unavailable", 503);
   }
   const base = publicBaseUrl(env);
-  if (!base) return errorResponse("public_base_unavailable", 503);
+  if (!base) return authErrorPage("public_base_unavailable", 503);
   const now = Math.floor(Date.now() / 1000);
   const state = randomState();
   const stateClaims = {
@@ -616,7 +626,7 @@ function oauthRedirect(location: string, cookies: string[]): Response {
 }
 
 function oauthFailure(error: string, status: number, clearCookie: string): Response {
-  return Response.json({ error }, { status, headers: { ...noStoreHeaders(), "Set-Cookie": clearCookie } });
+  return authErrorPage(error, status, clearCookie);
 }
 
 async function reconcileChannelSubscriptions(input: {
@@ -935,11 +945,15 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       rpcErrorResponse(result.error ?? "webhook_target_not_found", result.error === "webhook_target_in_use" ? 409 : 404);
   }
 
+  // Optional on delete, rename and reset. Passed on only when named, so the other callers stay as they were.
+  const expected = url.searchParams.get("generation");
+  const generation: [number?] = expected === null ? [] : [Number(expected)];
   const counterMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})$/u);
   if (channelPath === "/counters" && request.method === "GET") {
-    return Response.json({ counters: await env.CHANNEL.getByName(channelId).listCounters() }, {
-      headers: noStoreHeaders()
-    });
+    const channel = env.CHANNEL.getByName(channelId);
+    // Read first: if an import comes in between, a value entered for this answer is refused rather than applied.
+    const current = await channel.counterGeneration();
+    return Response.json({ generation: current, counters: await channel.listCounters() }, { headers: noStoreHeaders() });
   }
   if (channelPath === "/counters" && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
@@ -969,31 +983,46 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (request.method === "PATCH" && Object.keys(parsed.value).length === 0) return errorResponse("invalid_counter", 400);
     const channel = env.CHANNEL.getByName(channelId);
     const result = request.method === "PATCH"
-      ? await channel.patchCounter(counterMatch[1]!, input, actor)
-      : await channel.updateCounter(counterMatch[1]!, input, actor);
+      ? await channel.patchCounter(counterMatch[1]!, input, actor, ...generation)
+      : await channel.updateCounter(counterMatch[1]!, input, actor, ...generation);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
       rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
-        result.error === "counter_label_taken" ? 409 : 400);
+        result.error === "counter_label_taken" || result.error === "counter_replaced" ? 409 : 400);
   }
 
   if (counterMatch && request.method === "DELETE") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!, actor);
+    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!, actor, ...generation);
     if (result.ok) return new Response(null, { status: 204, headers: noStoreHeaders() });
     if (result.error === "counter_in_use") return Response.json({ error: "counter_in_use", rules: result.rules ?? [] }, {
       status: 409, headers: noStoreHeaders()
     });
     return rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
-      result.error === "delete_locked" ? 503 : 400);
+      result.error === "delete_locked" ? 503 : result.error === "counter_replaced" ? 409 : 400);
+  }
+  const counterValueMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/value$/u);
+  if (counterValueMatch && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 2_048);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    const change = parseCounterChange(parsed.value);
+    if (!change) return errorResponse("invalid_counter", 400);
+    const result = await env.CHANNEL.getByName(channelId).setCounterValue(counterValueMatch[1]!, change, actor,
+      session.epoch);
+    return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
+      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+        result.error === "counter_overflow" || result.error === "counter_replaced" ? 409 :
+        result.error === "forbidden" ? 403 : result.error === "authorization_unavailable" ? 503 : 400);
   }
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
   if (counterResetMatch && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!, actor);
+    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!, actor, ...generation);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
+      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : result.error === "counter_replaced" ? 409 : 400);
   }
 
   if (channelPath === "/links" && request.method === "GET") {
@@ -1304,7 +1333,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     return response;
   }
-  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor }));
+  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor, sessionEpoch: session.epoch }));
 }
 
 function chatOutputField(value: Record<string, unknown>): string {

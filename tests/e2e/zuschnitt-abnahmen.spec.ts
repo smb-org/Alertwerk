@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import { Buffer } from "node:buffer";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -319,7 +320,7 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
   const name = `weg-${Date.now().toString(36)}.webm`;
 
   // Hochladen über die Mediathek.
-  await page.getByRole("tab", { name: "Medien" }).click();
+  await openView(page, "media");
   const { body } = await recordWebm(page);
   await page.locator("[data-media-upload]").setInputFiles({ name, mimeType: "video/webm", buffer: body });
   await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
@@ -328,7 +329,7 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
   createdByPage.get(page)!.media.push(uploaded.id);
 
   // Neuer Alert mit einer Video-Ebene, die das Video aus ihrer Medienliste zeigt und wiederholt.
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await page.locator("[data-alert-create]").click();
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
   const alertName = uniqueName("Ganzer Weg");

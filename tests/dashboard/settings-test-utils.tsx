@@ -177,7 +177,7 @@ export async function setup(options: {
     return Response.json({ accepted: true });
   });
   vi.stubGlobal("fetch", fetcher);
-  window.history.replaceState(null, "", options.path ?? "/settings/1234");
+  window.history.replaceState(null, "", options.path ?? "/settings/1234#regeln");
   const view = renderDashboard(<SettingsPage channelId="1234" />);
   await waitFor(() => expect(document.querySelector('[data-section="rules"]')).toBeInTheDocument());
   if (!options.deferTopfi && !options.deferConfig && !options.topfiLoadFailure) await waitFor(() => {

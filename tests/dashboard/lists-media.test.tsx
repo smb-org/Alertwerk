@@ -43,18 +43,18 @@ describe("Listen section", () => {
     }));
 
     renderDashboard(<><Toasts /><ListsSection channelId="fixture" /></>, client);
-    await screen.findByRole("button", { name: "Entfernen" });
+    await screen.findByRole("button", { name: "Shared Viewer entfernen" });
     fireEvent.click(screen.getByRole("button", { name: "List B" }));
 
-    expect(await screen.findByText("Mitglieder von List B")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "List B" })).toBeInTheDocument();
     expect(document.querySelector("[data-member-items]")).toHaveAttribute("aria-busy", "true");
     expect(document.querySelectorAll("[data-member-items] .member-row-placeholder")).toHaveLength(1);
     expect(document.querySelector("[data-member-items]")).toHaveTextContent("Mitglieder werden geladen …");
-    expect(screen.queryByRole("button", { name: "Entfernen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Shared Viewer entfernen" })).not.toBeInTheDocument();
     finishSecondMembers(Response.json({ members: [
       { user_id: "shared-user", login: "shared_viewer", display_name: "Shared Viewer" }
     ], total: 1, next_cursor: null }));
-    expect(await screen.findByRole("button", { name: "Entfernen" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Shared Viewer entfernen" })).toBeInTheDocument();
   });
 
   it("saves block terms with the revision their draft was based on", async () => {
@@ -101,6 +101,8 @@ describe("Listen section", () => {
   });
 
   describe("Geschenk-Filter", () => {
+    const openGifts = () => fireEvent.click(screen.getByRole("button", { name: "Geschenke" }));
+
     function stubConfig(config: Record<string, unknown>, onPut: (body: Record<string, unknown>) => Response) {
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
         const url = new URL(String(input), "https://alertwerk.test");
@@ -116,6 +118,7 @@ describe("Listen section", () => {
     it("loads both settings from the config", async () => {
       stubConfig({ platform_gift_user_id: "4711", suppress_anonymous_gifts: true }, () => Response.json({}));
       renderDashboard(<ListsSection channelId="fixture" />);
+      openGifts();
       await waitFor(() => expect(screen.getByLabelText(/Nutzer-ID des Twitch-Absenders/u)).toHaveValue("4711"));
       expect(screen.getByRole("checkbox", { name: "Anonyme Geschenke nicht anzeigen" })).toBeChecked();
     });
@@ -128,6 +131,7 @@ describe("Listen section", () => {
           block_terms: [], revision: 6 });
       });
       renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      openGifts();
       const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
       await waitFor(() => expect(input).toHaveValue("12"));
       fireEvent.change(input, { target: { value: "4711" } });
@@ -160,10 +164,11 @@ describe("Listen section", () => {
         return Response.json({});
       }));
       renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      expect(screen.getByPlaceholderText("Begriff eingeben")).toBeDisabled();
+      openGifts();
       const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
       expect(input).toBeDisabled();
       expect(screen.getByRole("checkbox", { name: "Anonyme Geschenke nicht anzeigen" })).toBeDisabled();
-      expect(screen.getByPlaceholderText("Begriff eingeben")).toBeDisabled();
       release();
       await waitFor(() => expect(input).toBeEnabled());
       fireEvent.change(input, { target: { value: "4711" } });
@@ -180,6 +185,7 @@ describe("Listen section", () => {
         return Response.json({});
       }));
       renderDashboard(<ListsSection channelId="fixture" />);
+      openGifts();
       const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(input).toBeDisabled();
@@ -193,6 +199,7 @@ describe("Listen section", () => {
           block_terms: [], revision: 6 });
       });
       renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      openGifts();
       const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
       await waitFor(() => expect(input).toHaveValue("4711"));
       fireEvent.change(input, { target: { value: "" } });
@@ -204,6 +211,7 @@ describe("Listen section", () => {
     it("blocks saving a non-numeric sender ID", async () => {
       stubConfig({}, () => Response.json({}));
       renderDashboard(<><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      openGifts();
       const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
       fireEvent.change(input, { target: { value: "abc" } });
       expect(input).toHaveAttribute("aria-invalid", "true");
@@ -215,6 +223,7 @@ describe("Listen section", () => {
       stubConfig({}, () => Response.json({ error: "validation_failed",
         fields: [{ field: "platform_gift_user_id", code: "twitch_id" }] }, { status: 400 }));
       renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      openGifts();
       const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
       fireEvent.change(input, { target: { value: "4711" } });
       fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
@@ -322,7 +331,7 @@ describe("Listen section", () => {
 
     renderDashboard(<><Toasts /><ListsSection channelId="fixture" /></>);
     await screen.findByRole("button", { name: "List A" });
-    fireEvent.click(await screen.findByRole("button", { name: "Entfernen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "First Viewer entfernen" }));
     await started;
     fireEvent.click(screen.getByRole("button", { name: "List B" }));
     finishRemoval(Response.json({ revision: 9 }));
@@ -375,7 +384,7 @@ describe("Medien section", () => {
 
     renderDashboard(<MediaSection channelId="fixture" active />);
     const status = document.querySelector<HTMLElement>("[data-media-status]")!;
-    await screen.findByRole("button", { name: "Medium Clip.mp4 löschen" });
+    fireEvent.click(await screen.findByRole("button", { name: "Clip.mp4" }));
     status.hidden = true;
     fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
     const retry = await screen.findByRole("button", { name: "Erneut versuchen" });
@@ -400,7 +409,8 @@ describe("Medien section", () => {
     }));
 
     renderDashboard(<MediaSection channelId="fixture" active />);
-    fireEvent.click(await screen.findByRole("button", { name: "Medium Clip.mp4 löschen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clip.mp4" }));
+    fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
     const status = document.querySelector<HTMLElement>("[data-media-status]")!;
     await waitFor(() => expect(status).toHaveTextContent("Der Änderungsverlauf ist voll"));
     expect(screen.queryByRole("button", { name: "Erneut versuchen" })).toBeNull();
@@ -447,3 +457,70 @@ function AlertsQueryObserver() {
   useQuery({ queryKey: keys.alerts("fixture"), queryFn: async () => [] });
   return null;
 }
+
+describe("Sperrbegriffe und Mitglieder", () => {
+  const render = (terms: string[], post: (body: unknown) => Response = () => Response.json({ added: 1, revision: 2 })): void => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname === apiPath("/lists")) return Response.json({ lists: [
+        { id: 3, record_id: "list-block", name: "blocklist", system: true, revision: 1 }
+      ] });
+      if (url.pathname === apiPath("/lists/3/members")) return init.method === "POST"
+        ? post(JSON.parse(String(init.body))) : Response.json({ members: [], total: 0, next_cursor: null });
+      return Response.json({ config: {}, block_terms: terms, revision: 1 });
+    }));
+    renderDashboard(<><Toasts /><ListsSection channelId="fixture" /></>);
+  };
+  const terms = (count: number): string[] => Array.from({ length: count }, (_, index) => `wort-${String(index)}`);
+  const count = (): string => document.querySelector("[data-block-term-count]")!.textContent;
+  const field = (): HTMLInputElement => screen.getByLabelText<HTMLInputElement>("Sperrbegriff");
+  const add = (value: string): void => {
+    fireEvent.change(field(), { target: { value } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+  };
+
+  it("counts block terms and takes a pasted batch completely or not at all", async () => {
+    render(terms(98));
+    await waitFor(() => expect(count()).toBe("98 von 100"));
+
+    const paste = (text: string): void => { fireEvent.paste(field(), { clipboardData: { getData: () => text } }); };
+    paste("eins\nzwei\ndrei\n");
+    expect(count()).toBe("98 von 100");
+    expect(screen.getByRole("alert", { name: "" })).toHaveTextContent("3 neue Begriffe, Platz für 2. Nichts hinzugefügt.");
+
+    add("eins, zwei");
+    expect(count()).toBe("99 von 100");
+    expect(screen.getByText("eins, zwei")).toBeInTheDocument();
+    paste("drei\n");
+    expect(count()).toBe("99 von 100");
+    add("drei");
+
+    expect(count()).toBe("100 von 100");
+    expect(field()).toBeDisabled();
+    expect(document.querySelector("[data-block-term-add]")).toBeDisabled();
+    expect(document.querySelector("#block-term-help")).toHaveTextContent("Voll: höchstens 100 Begriffe.");
+  });
+
+  it("adds members by user ID and reports unknown ones like logins", async () => {
+    const bodies: unknown[] = [];
+    render([], (body) => {
+      bodies.push(body);
+      return Response.json({ added: 1, revision: 2, not_found: { values: ["222"] } });
+    });
+    await screen.findByRole("group", { name: "Hinzufügen nach" });
+    fireEvent.click(screen.getByRole("button", { name: "Nutzer-ID" }));
+    const input = screen.getByLabelText("Nutzer-IDs hinzufügen");
+    const submit = (value: string): void => {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.submit(input.closest("form")!);
+    };
+
+    submit("viewer");
+    expect(document.querySelector("[data-member-state]")).toHaveTextContent("besteht nur aus Ziffern");
+    expect(bodies).toEqual([]);
+
+    submit("111, 222 111");
+    await screen.findByText("1 hinzugefügt. Nicht gefunden: 222.");
+    expect(bodies).toEqual([{ user_ids: ["111", "222"], expected_revision: 1, expected_record_id: "list-block" }]);
+  });
+});

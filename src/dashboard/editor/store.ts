@@ -39,7 +39,9 @@ export interface EditorSnapshot {
    * reserve of the scene); always `false` while not playing.
    */
   preview: { playing: boolean; waiting: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
-    media: { layerId: string; mediaId: number } | null };
+    media: { layerId: string; mediaId: number } | null;
+    /** Nur Vorschau: sehr lange Namen und große Zahlen. */
+    extreme?: boolean };
   canUndo: boolean;
   canRedo: boolean;
   hiddenLayers: ReadonlySet<string>;

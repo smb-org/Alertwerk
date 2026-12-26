@@ -1,13 +1,16 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ChangeActor, TrashedMedia } from "../../shared/changes";
+import type { MediaUsage as Usage } from "../../shared/media-limits";
 import { effectiveDurationMs } from "../../shared/media-trim";
 import { displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { roleLabels } from "../labels";
+import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
+import { trashShare } from "./MediaUsage";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const trashHeadingId = "media-trash-heading";
@@ -22,8 +25,8 @@ export function useLoadedTrash(channelId: string): TrashedMedia[] | undefined {
 }
 
 /** The media that were deleted and can still be brought back. Shown only while there is one. */
-export function MediaTrash({ channelId, canPurge, active, onPurged }:
-  { channelId: string; canPurge: boolean; active: boolean; onPurged: () => void }) {
+export function MediaTrash({ channelId, canPurge, active, onPurged, share }:
+  { channelId: string; canPurge: boolean; active: boolean; onPurged: () => void; share?: Usage["trashed"] }) {
   const cardRef = useRef<HTMLElement>(null);
   const trash = useQuery({
     queryKey: keys.mediaTrash(channelId),
@@ -52,7 +55,7 @@ export function MediaTrash({ channelId, canPurge, active, onPurged }:
   return <section ref={cardRef} className="card media-trash" data-media-trash aria-labelledby={trashHeadingId}>
     <div className="card-head"><h2 id={trashHeadingId} tabIndex={-1}>Papierkorb</h2></div>
     {media ? <>
-      <p className="media-trash-intro">Gelöschte Medien bleiben 30 Tage hier und zählen so lange zur Belegung.</p>
+      <p className="media-trash-intro">Gelöschte Medien bleiben 30 Tage hier und zählen so lange zur Belegung{share ? `, zurzeit ${trashShare(share)}` : ""}.</p>
       <ul className="media-trash-list">
         {media.map((item) => <TrashItem key={item.id} item={item} loadedAt={trash.dataUpdatedAt} channelId={channelId} canPurge={canPurge}
           onGone={() => moveFocus(item)} onPurged={onPurged} />)}
@@ -82,9 +85,10 @@ function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { 
   });
 
   async function run(action: Action): Promise<void> {
-    if (action === "purge" &&
-        !window.confirm(`„${item.name}“ endgültig löschen? Das lässt sich nicht rückgängig machen.`)) return;
-    const result = await write.run(action);
+    const ok = confirmLive(action === "purge" ? "delete" : "restore", action === "purge"
+      ? `„${item.name}“ endgültig löschen? Das lässt sich nicht rückgängig machen.` : undefined);
+    if (ok !== true && !(await ok)) return;
+    const result = await write.run(action, true);
     if (!result) return;
     if (result.error !== undefined) {
       toast(displayError(result.error), "error");

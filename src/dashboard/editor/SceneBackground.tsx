@@ -14,15 +14,21 @@ interface SceneBackgroundControlProps {
 export function SceneBackgroundControl({ value, media, disabled = false, onChange }: SceneBackgroundControlProps) {
   const images = media.filter((item) => item.kind === "image");
   const kind = value.kind;
+  const choose = (next: string): void => {
+    if (next === "image") {
+      const first = images[0];
+      if (first) onChange({ kind: "image", media_id: first.id });
+    } else if (next === "checker" || next === "black" || next === "white") onChange({ kind: next });
+  };
   return <div className="scene-bg-control" data-scene-bg-control>
-    <label>Hintergrund<select data-scene-bg value={kind} disabled={disabled}
-      onChange={(event) => {
-        const next = event.currentTarget.value;
-        if (next === "image") {
-          const first = images[0];
-          if (first) onChange({ kind: "image", media_id: first.id });
-        } else if (next === "checker" || next === "black" || next === "white") onChange({ kind: next });
-      }}>
+    <div className="seg" role="group" aria-label="Hintergrund">
+      {([["checker", "Schachbrett"], ["black", "Schwarz"], ["white", "Weiß"], ["image", "Bild"]] as const).map(([next, label]) =>
+        <button key={next} type="button" data-scene-bg-segment={next} aria-pressed={kind === next}
+          disabled={disabled || (next === "image" && images.length === 0 && kind !== "image")}
+          onClick={() => { if (next !== kind) choose(next); }}>{label}</button>)}
+    </div>
+    <label className="seg-fallback">Hintergrund<select data-scene-bg value={kind} disabled={disabled}
+      onChange={(event) => choose(event.currentTarget.value)}>
       <option value="checker">Schachbrett</option><option value="black">Schwarz</option>
       <option value="white">Weiß</option><option value="image" disabled={images.length === 0 && kind !== "image"}>Bild aus Medien</option>
     </select></label>

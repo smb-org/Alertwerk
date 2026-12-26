@@ -45,12 +45,18 @@ const orderHint = (): HTMLElement => document.querySelector<HTMLElement>("[data-
 const panel = (name: "layer" | "alert"): HTMLElement => document.querySelector<HTMLElement>(`[data-editor-panel="${name}"]`)!;
 
 describe("Gruppe „Ablauf“", () => {
-  it("sits directly above „Animation“ with the two fields and their defaults", () => {
-    setup();
+  it("sits directly above „Animation“ for a layer without media list", () => {
+    setup(makeDoc([{ ...common, id: "f", name: "Fläche", z: 1, type: "shape", shape: "rect", fill: null, border: null, glow: null }]));
     const titles = [...panel("layer").querySelectorAll(".property-group-title")].map((item) => item.textContent);
     expect(titles.indexOf("Ablauf")).toBe(titles.indexOf("Animation") - 1);
+    expect(document.querySelector("[data-layer-order]")!.nextElementSibling!.textContent).toBe("Animation");
+  });
+
+  it("sits before the media list of a video, with the two fields and their defaults", () => {
+    setup();
     const group = document.querySelector("[data-layer-order]")!;
-    expect(group.nextElementSibling!.textContent).toBe("Animation");
+    const media = document.querySelector("[data-media-checklist]")!;
+    expect(group.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Start" })).toBe(select("start"));
     expect(screen.getByRole("combobox", { name: "Ende" })).toBe(select("end"));
     expect(texts("start")).toEqual([["Sofort", false], ["Nach der Sprachausgabe", false]]);

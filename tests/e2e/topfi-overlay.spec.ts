@@ -1,6 +1,7 @@
+import { openView } from "./navigation";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { E2ESession } from "./session";
+import { settingsPath, type E2ESession } from "./session";
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
@@ -10,8 +11,8 @@ async function open(page: Page): Promise<void> {
   const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
   await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
     url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto((JSON.parse(await response.text()) as E2ESession).settings);
-  await page.getByRole("tab", { name: "Topfi" }).click();
+  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openView(page, "topfi");
 }
 
 test.afterEach(async ({ page }) => {
@@ -26,6 +27,9 @@ test("an open overlay shows the widget only while the delegation is on", async (
   await open(page);
   const saveSecrets = async (widgetOrigin: string) => {
     await page.getByLabel("Overlay-URL", { exact: true }).fill(`${widgetOrigin}/widget#key=fixture-widget-key`);
+    // Die Zugangsdaten sind zugeklappt, sobald welche gespeichert sind.
+    const secrets = page.locator("[data-topfi-secrets]");
+    if (await secrets.getAttribute("open") === null) await secrets.locator("summary").click();
     await page.getByLabel("API-URL", { exact: true }).fill(widgetOrigin);
     await page.getByLabel("API-Key", { exact: true }).fill("fixture-api-key");
     await page.getByRole("button", { name: "Zugangsdaten speichern" }).click();
@@ -45,7 +49,7 @@ test("an open overlay shows the widget only while the delegation is on", async (
   const setDelegation = async (enabled: boolean) => {
     await page.getByRole("checkbox", { name: "Delegation aktiv" }).setChecked(enabled);
     await page.getByRole("button", { name: "Speichern", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Speichern", exact: true })).toBeDisabled();
+    await expect(page.locator("[data-page-save]")).toBeDisabled();
     await expect(chip).toHaveText(enabled ? "Noch nicht geprüft" : "Delegation ist aus");
   };
   await expect(page.locator("[data-shell-status]")).toContainText("Overlay verbunden", { timeout: 20_000 });
@@ -78,6 +82,8 @@ test("an open overlay shows the widget only while the delegation is on", async (
   expect(recreated).toEqual(await placement(overlay));
 
   page.once("dialog", (dialog) => { void dialog.dismiss(); });
+  const stored = page.locator("[data-topfi-secrets]");
+  if (await stored.getAttribute("open") === null) await stored.locator("summary").click();
   await page.getByRole("button", { name: "Zugangsdaten entfernen" }).click();
   await expect(widget).toHaveCount(1);
   page.once("dialog", (dialog) => { void dialog.accept(); });

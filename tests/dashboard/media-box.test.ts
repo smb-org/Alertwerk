@@ -147,7 +147,7 @@ describe("canvasHint", () => {
     expect(canvasHint("video")).toContain("Ecken halten das Verhältnis, Umschalt löst es");
     expect(canvasHint("image")).toBe(canvasHint("video"));
     for (const type of ["text", "shape", "avatar", undefined] as const) {
-      expect(canvasHint(type)).toBe("Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.");
+      expect(canvasHint(type)).toBe("Umschalt hält das Verhältnis · Alt ohne Einrasten · Pfeile verschieben");
     }
   });
 });

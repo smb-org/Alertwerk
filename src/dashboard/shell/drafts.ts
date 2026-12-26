@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { saveWithLiveAsk } from "./live-ask";
 
 export interface DraftEntry {
   dirty: boolean;
   pending?: boolean;
   valid: boolean;
-  save: () => Promise<void>;
+  /** `confirmed` kommt von der Rückfrage bei laufendem Stream und gehört zu genau diesem Speichern. */
+  save: (confirmed?: true) => Promise<void>;
   discard: () => void;
 }
 
 export interface DraftOptions<T> {
   validate?: (draft: T) => boolean;
   onDiscard?: () => void;
-  save: (draft: T) => Promise<T | void>;
+  save: (draft: T, confirmed?: true) => Promise<T | void>;
 }
 
 const listeners = new Set<() => void>();
@@ -27,7 +29,9 @@ export function getDraftSnapshot(): ReadonlyMap<string, DraftEntry> {
   return snapshot;
 }
 
-export function registerDraft(sectionId: string, entry: DraftEntry): () => void {
+export function registerDraft(sectionId: string, draft: DraftEntry): () => void {
+  // Jedes „Speichern“ läuft hier durch: bei laufendem Stream genau eine Rückfrage.
+  const entry = { ...draft, save: () => saveWithLiveAsk(draft.save) };
   entries = new Map(entries).set(sectionId, entry);
   publishDrafts();
   return () => {
@@ -76,10 +80,10 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
     updateDraft(clone(serverValue));
     onDiscard?.();
   }, [onDiscard, serverValue, updateDraft]);
-  const save = useCallback(async () => {
+  const save = useCallback(async (confirmed?: true) => {
     if (!valid || !dirty) return;
     const submitted = clone(draftRef.current);
-    const response = await options.save(submitted);
+    const response = await options.save(submitted, confirmed);
     const saved = clone(response === undefined ? submitted : response);
     baselineRef.current = saved;
     setBaseline(saved);

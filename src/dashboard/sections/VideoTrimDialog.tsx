@@ -5,6 +5,7 @@ import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useIsDeleting } from "../data/media-deleting";
 import { useWrite } from "../data/writes";
+import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { refreshConnectionStatus } from "./connection-data";
 import {
@@ -195,11 +196,13 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (!canSave || !body) return;
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     setSaving(true);
     setRefused(null);
     stopClip();
     try {
-      const saved = await write.run(body);
+      const saved = await write.run(body, true);
       if (!saved) return;
       void refreshConnectionStatus(queryClient, channelId);
       toast(saved.trim_start_ms !== null || saved.trim_end_ms !== null ? "Zuschnitt gespeichert." : "Zuschnitt entfernt.");

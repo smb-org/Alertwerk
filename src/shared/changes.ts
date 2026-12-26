@@ -17,8 +17,12 @@ export type ChangeActorRole = "owner" | "manager" | "admin";
 /** Who made a change, as known at that moment. Only a `user` has id, login and role. */
 export type ChangeActor = { kind: ChangeActorKind; id: string | null; login: string | null; role: ChangeActorRole | null };
 
-export type ChangeAction = "create" | "update" | "delete" | "restore" | "reorder" | "reset" | "rotate" | "purge" |
-  "suspend" | "resume" | "authorize" | "migrate" | "import";
+/**
+ * `reset` and `set_value` only concern counters: taking back a reset adds the old value to what was counted since, taking
+ * back a set value must not.
+ */
+export type ChangeAction = "create" | "update" | "delete" | "restore" | "reorder" | "reset" | "set_value" | "rotate" |
+  "purge" | "suspend" | "resume" | "authorize" | "migrate" | "import";
 
 export type ChangeElementKind = "alert" | "rule" | "rule_order" | "list" | "list_members" | "counter" | "settings" |
   "topfi_secret" | "media" | "webhook_target" | "link" | "channel" | "oauth" | "migration";

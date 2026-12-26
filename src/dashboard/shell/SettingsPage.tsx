@@ -2,33 +2,36 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
-import { Aside } from "../sections/Aside";
 import { HeaderOverlayStatus } from "./OverlayStatus";
 import { ConnectionSection } from "../sections/ConnectionSection";
 import { TopfiSection } from "../sections/TopfiSection";
+import { TeamSection } from "../sections/TeamSection";
 import { VoiceSection } from "../sections/VoiceSection";
 import { ChannelHeader, canOpenChannel, channelIdentity, isInvitedGuest, useChannelTitle, type ChannelListResponse } from "./ChannelHeader";
 import { LoginScreen } from "./LoginScreen";
-import { LogoutButton } from "./LogoutButton";
 import { NotFound } from "./NotFound";
 import { AlertsSection } from "../editor/AlertsSection";
 import { RulesSection } from "../rules/RulesSection";
 import { SaveBar } from "./SaveBar";
-import { useTabStrip } from "./tab-strip";
 import { getDraftSnapshot, hasDirtyDrafts } from "./drafts";
+import { LiveAsk } from "./live-ask";
+import { LiveBlock } from "./LiveBlock";
+import { PlaceHead, Rail } from "./Rail";
+import { revealAnchor, viewOfTarget, type Jump, type JumpTarget } from "./jump";
+import { Icon } from "./icons";
+import { QuickSearch } from "../search/QuickSearch";
+import { useSearchShortcut } from "../search/shortcut";
+import { useViewHistory } from "./useViewHistory";
+import { placeOf, places, type ViewId } from "./views";
 import { toast } from "./toast";
 import { Toasts } from "./Toasts";
 import { ListsSection } from "../sections/ListsSection";
 import { MediaSection } from "../sections/MediaSection";
 import { EventLogSection, type EventRequest } from "../event-log/EventLogSection";
+import { LiveDesk } from "../live/LiveDesk";
 import { CountersSection } from "../sections/CountersSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
 import type { SceneRequest, SceneTarget } from "../editor/SceneView";
-
-const sections = [
-  ["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["lists", "Listen"], ["counters", "Zähler"], ["media", "Medien"],
-  ["voice", "Stimme"], ["topfi", "Topfi"], ["connection", "Verbindung und Status"], ["event-log", "Event-Log"]
-] as const;
 
 const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
   ok: { text: "Twitch wurde autorisiert und EventSub ist eingerichtet." },
@@ -38,20 +41,20 @@ const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
 };
 
 export function SettingsPage({ channelId }: { channelId: string }) {
-  const [activeSection, setActiveSection] = useState("rules");
   const [mediaDetour, setMediaDetour] = useState(false);
   const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
-  const [rulePreviewMount, setRulePreviewMount] = useState<HTMLDivElement | null>(null);
-  const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
-  const [topfiMount, setTopfiMount] = useState<HTMLDivElement | null>(null);
-  const [voiceMount, setVoiceMount] = useState<HTMLDivElement | null>(null);
-  const sectionTabs = useTabStrip(activeSection);
+  const [activeSection, select, show] = useViewHistory(canLeaveView);
   const channelsQuery = useQuery({
     queryKey: keys.channels,
     queryFn: ({ signal }) => request<ChannelListResponse>("/api/channels", { signal })
   });
   const channel = channelsQuery.data?.channels.find((item) => item.channelId === channelId);
+  const [jump, setJump] = useState<Jump | undefined>();
+  const [searching, setSearching] = useState(false);
+  const searchOrigin = useRef<Element | null>(null);
+  const openSearch = () => { searchOrigin.current = document.activeElement; setSearching(true); };
+  useSearchShortcut(openSearch);
 
   useEffect(() => {
     document.body.dataset.activeSection = activeSection;
@@ -85,21 +88,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const invited = isInvitedGuest(channel);
   const foreign = identity.ownership === "foreign";
 
-  function canLeaveActiveSection(name: string): boolean {
-    const activeDraft = getDraftSnapshot().get(activeSection);
-    if ((activeSection === "alerts" || activeSection === "scene") && name !== activeSection && activeDraft?.dirty) {
-      const message = activeSection === "scene"
-        ? "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?"
-        : "Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?";
-      return window.confirm(message);
-    }
-    return true;
-  }
-
-  function selectSection(name: string, focus = false): boolean {
-    if (!canLeaveActiveSection(name)) return false;
-    setActiveSection(name);
-    if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
+  function selectSection(name: ViewId, focus = false): boolean {
+    if (!select(name)) return false;
+    if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
     return true;
   }
 
@@ -111,89 +102,93 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     if (selectSection("event-log")) setEventRequest((current) => ({ id: (current?.id ?? 0) + 1, seq }));
   }
 
+  function closeSearch(): void {
+    setSearching(false);
+    if (searchOrigin.current instanceof HTMLElement) searchOrigin.current.focus({ preventScroll: true });
+  }
+
+  /** Derselbe Weg wie beim Klick in der Leiste, samt Rückfrage; die Seite wählt dann selbst die Stelle. */
+  function jumpTo(target: JumpTarget): void {
+    // Eine Regel fokussiert ihre Zeile selbst.
+    if (!selectSection(viewOfTarget(target), target.kind !== "rule" && target.kind !== "newRule")) return;
+    setJump((current) => ({ ...target, id: (current?.id ?? 0) + 1 }));
+    if (target.kind === "view" && target.anchor) revealAnchor(target.anchor, target.click);
+  }
+
+  const admin = channel.role === "admin";
   const panelContent = {
-    voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} asideMount={voiceMount} />,
-    topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"} asideMount={topfiMount}
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} admin={admin} onJump={jumpTo}
+      onOpenView={(name) => selectSection(name, true)} />,
+    voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
+    topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
       foreignChannelName={foreign ? identity.name : null}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
-    connection: <ConnectionSection channelId={channelId} />,
-    lists: <ListsSection channelId={channelId} />,
-    counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
-    media: <MediaSection channelId={channelId} active={activeSection === "media"} canPurge={channel.role !== "manager"} />,
-    rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
-      previewMount={rulePreviewMount} showInternalEvents={channel.role === "admin"} />,
+    connection: <ConnectionSection channelId={channelId} role={channel.role} />,
+    team: <TeamSection channelId={channelId} role={channel.role} />,
+    lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
+    counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
+    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} canPurge={channel.role !== "manager"} />,
+    rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
   };
+
+  const views = places.flatMap((place) => [...place.views]);
+  const place = placeOf(activeSection);
 
   return <>
     <Toasts />
-    <div className="app-shell" data-foreign={foreign ? "" : undefined}>
-      <nav className="side-nav" aria-label="Einstellungen">
-        <div className="brand">Alertwerk</div>
-        <div className="side-nav-scroll" ref={sectionTabs}>
-          <div role="tablist" aria-label="Einstellungsbereiche">
-            {sections.map(([name, label]) => <button
-              key={name}
-              id={`tab-${name}`}
-              type="button"
-              role="tab"
-              aria-selected={activeSection === name}
-              aria-controls={`panel-${name}`}
-              data-section={name}
-              tabIndex={activeSection === name ? 0 : -1}
-              onClick={() => selectSection(name)}
-              onKeyDown={(event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                event.preventDefault();
-                const index = sections.findIndex(([section]) => section === name);
-                const offset = event.key === "ArrowRight" ? 1 : -1;
-                selectSection(sections[(index + offset + sections.length) % sections.length]![0], true);
-              }}
-            >{label}</button>)}
-          </div>
-        </div>
-      </nav>
-      <div className="workspace" data-invited={invited ? "true" : undefined}>
-        <ChannelHeader identity={identity} currentSection={sections.find(([name]) => name === activeSection)?.[1]}>
+    <LiveAsk channelId={channelId} channelName={identity.name} />
+    <div className="app-shell" data-foreign={foreign ? "" : undefined} data-switcher={place.views.length > 1 ? "" : undefined}
+      data-invited={invited ? "" : undefined}>
+      <Rail view={activeSection} onSelect={(name) => selectSection(name)} onSearch={openSearch} />
+      <div className="workspace">
+        <ChannelHeader identity={identity} channelId={channelId} channels={channelsQuery.data.channels}
+          currentSection={views.find((item) => item.id === activeSection)?.label}
+          live={<LiveBlock channelId={channelId} invited={invited} />}>
+          <SaveBar activeSection={activeSection} />
+          <button type="button" className="header-search" aria-label="Schnellsuche öffnen" onClick={openSearch}>
+            <Icon name="search" size={22} />
+          </button>
           <HeaderOverlayStatus channelId={channelId} invited={invited}
             onOpenConnection={() => selectSection("connection", true)} />
-          <a className="btn-small" href="/channels">Kanäle</a>
-          <LogoutButton />
         </ChannelHeader>
         {invited && <p className="invited-banner" role="status">
           Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert.
         </p>}
         <main className="workspace-main">
+          <PlaceHead view={activeSection} onSelect={(name) => selectSection(name)} />
           <div className="section-layout" data-active-panel={activeSection}>
             <div className="sections">
-              {sections.map(([name, label]) => name === "alerts" ? <AlertsSection key={name} channelId={channelId}
+              <AlertsSection channelId={channelId}
                 active={activeSection === "alerts" || activeSection === "scene"}
                 editorActive={activeSection === "alerts"}
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
-                sceneRequest={sceneRequest}
-                onOpenScene={openScene} canOpenAlerts={() => canLeaveActiveSection("alerts")}
-                onOpenAlerts={() => setActiveSection("alerts")}
+                sceneRequest={sceneRequest} jump={jump}
+                onOpenScene={openScene} canOpenAlerts={() => canLeaveView(activeSection, "alerts")}
+                onOpenAlerts={() => show("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
-                onOpenMedia={() => { setMediaDetour(true); setActiveSection("media"); }}
-                resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
-                  key={name} channelId={channelId} active={activeSection === name} request={eventRequest}
-                /> : <section
-                  key={name}
-                  className="panel"
-                  id={`panel-${name}`}
-                  role="tabpanel"
-                  aria-labelledby={`tab-${name}`}
-                  data-panel={name}
-                  hidden={activeSection !== name}
-                >{panelContent[name as keyof typeof panelContent] ?? <h1 className="panel-title" data-panel-heading={name}>{label}</h1>}</section>)}
+                onOpenMedia={() => { setMediaDetour(true); show("media"); }}
+                resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} />
+              <EventLogSection channelId={channelId} active={activeSection === "event-log"} request={eventRequest}
+                admin={admin} onJump={jumpTo} />
+              {views.filter((item) => item.id in panelContent).map((item) => <section key={item.id} className="panel"
+                id={`panel-${item.id}`} aria-label={item.label} data-panel={item.id} hidden={activeSection !== item.id}
+              >{panelContent[item.id as keyof typeof panelContent]}</section>)}
             </div>
-            <Aside channelId={channelId} activeSection={activeSection} onRulePreviewMount={setRulePreviewMount}
-              onRuleTestMount={setRuleTestMount} onTopfiMount={setTopfiMount} onVoiceMount={setVoiceMount} />
           </div>
         </main>
       </div>
     </div>
-    <SaveBar activeSection={activeSection} />
+    {searching && <QuickSearch channelId={channelId} admin={admin} onClose={closeSearch}
+      onPick={(target) => { closeSearch(); jumpTo(target); }} />}
   </>;
+}
+
+/** Alerts und Szene verlieren ungespeicherte Änderungen nur nach Rückfrage, egal über welchen Weg gewechselt wird. */
+function canLeaveView(from: ViewId, to: ViewId): boolean {
+  if ((from !== "alerts" && from !== "scene") || from === to || !getDraftSnapshot().get(from)?.dirty) return true;
+  return window.confirm(from === "scene"
+    ? "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?"
+    : "Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
 }
 
 function useEventSubResult(channelId: string): void {
@@ -215,7 +210,7 @@ function useEventSubResult(channelId: string): void {
       pendingStatus.current = status;
       params.delete("eventsub");
       const query = params.toString();
-      window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
     }
 
     const status = pendingStatus.current;

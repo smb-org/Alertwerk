@@ -9,17 +9,21 @@ import { keys } from "../data/keys";
 import { linksQueryOptions, refreshConnectionStatus } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
+import { useJump, type Jump } from "../shell/jump";
 import { readSceneSize } from "../data/scene-size";
 import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
 import { AlertOverview } from "./AlertOverview";
+import { AlertDeleteDialog, type AlertDeleteBody } from "./AlertDeleteDialog";
+import { eventLabels as eventNames } from "../labels";
 import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
 import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
+import { confirmLive } from "../shell/live-ask";
 
 interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -52,7 +56,7 @@ interface AlertSaveVariables {
 
 type ConfigSaveVariables = { kind: "box"; w: number; h: number; preset: string; revision: number;
   baseline: { w: number; h: number; preset: string } } |
-  { kind: "background"; value: SceneBackground };
+  { kind: "background"; value: SceneBackground; baseline: unknown; revision: number };
 
 const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
@@ -60,11 +64,12 @@ const noRules: RuleRow[] = [];
 
 export function AlertsSection({ channelId, active = true, editorActive = active, sceneRequest, onOpenScene = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
-  activeSection = "alerts" }: {
+  activeSection = "alerts", jump }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
   sceneRequest?: SceneRequest;
+  jump?: Jump;
   activeSection?: "inactive" | "alerts" | "scene";
   onOpenScene?: (target?: SceneTarget) => void;
   onOpenAlerts?: () => void;
@@ -83,7 +88,33 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const [scenePlacementBusyIds, setScenePlacementBusyIds] = useState<ReadonlySet<number>>(() => new Set());
   const [pendingSceneFrames, setPendingSceneFrames] = useState<Readonly<Record<number, AlertFrame>>>({});
   const [deletePending, setDeletePending] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<EditorAlert | null>(null);
   const [topfiPlacementBusy, setTopfiPlacementBusy] = useState(false);
+  const nudgeFlush = useRef<(() => unknown) | null>(null);
+  const [nudgePending, setNudgePending] = useState(false);
+  const handleNudgeChange = useCallback((flush: (() => unknown) | null): void => {
+    nudgeFlush.current = flush;
+    setNudgePending(flush !== null);
+  }, []);
+  // Laufende Platzierungen; jede liefert, ob sie geschrieben ist.
+  const placements = useRef(new Map<Promise<boolean>, number | "topfi">());
+  const trackPlacement = useCallback((id: number | "topfi", write: Promise<unknown>): Promise<boolean> => {
+    const written: Promise<boolean> = write.then((result) => result === true)
+      .finally(() => { placements.current.delete(written); });
+    placements.current.set(written, id);
+    return written;
+  }, []);
+  const placementsOf = useCallback((id: number): Array<Promise<boolean>> =>
+    [...placements.current].flatMap(([written, target]) => target === id ? [written] : []), []);
+  // Nur der letzte Öffnungsauftrag zählt: Auswahl und Navigation erhöhen die Kennung.
+  const openRequest = useRef(0);
+  const waitingJump = useRef(0);
+  const sectionRef = useRef(activeSection);
+  const cancelOpen = useCallback((): void => { openRequest.current += 1; }, []);
+  useEffect(() => {
+    sectionRef.current = activeSection;
+    cancelOpen();
+  }, [activeSection, cancelOpen]);
   const [pendingTopfiFrame, setPendingTopfiFrame] = useState<{ x: number; y: number; sw: number } | null>(null);
   const [backgroundPending, setBackgroundPending] = useState(false);
   const [manualSavePending, setManualSavePending] = useState(false);
@@ -232,6 +263,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     onError: () => undefined
   });
   const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number }, unknown>({
+    ask: "test",
     channelId,
     resource: "alert-test",
     fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId }) => request<unknown>(`${api}/test`, {
@@ -246,23 +278,27 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       method: "POST", body: { name, doc: alert.doc, expected_revision: 0 }
     })
   });
-  const deleteWrite = useWrite<EditorAlert, true>({
+  const deleteWrite = useWrite<{ alert: EditorAlert; body: AlertDeleteBody }, true>({
+    // Der Stream-Hinweis steht im Löschdialog selbst.
+    ask: false,
     channelId, resource: "alerts",
-    fn: async (alert) => {
-      await request<void>(`${api}/alerts/${String(alert.id)}`, {
-        method: "DELETE", body: { expected_revision: alert.revision, expected_record_id: alert.record_id }
-      });
+    fn: async ({ alert, body }) => {
+      await request<void>(`${api}/alerts/${String(alert.id)}`, { method: "DELETE", body });
       return true;
-    }
+    },
+    // Der Löschdialog zeigt Fehler selbst.
+    onError: () => undefined
   });
   const configWrite = useWrite<ConfigSaveVariables, ConfigResponse>({
-    channelId, resource: "config", queue: true,
+    channelId, resource: "config", queue: true, draftSection: "scene",
     fn: (variables) => {
       const current = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
       const expectedRevision = variables.kind === "box"
         ? current?.revision !== undefined && configBoxMatches(current.config?.alert_box, variables.baseline)
           ? current.revision : variables.revision
-        : current?.revision ?? 0;
+        // Like the box: a newer revision counts only while the background that was replaced still stands.
+        : current?.revision !== undefined && JSON.stringify(current.config?.scene_bg) === JSON.stringify(variables.baseline)
+          ? current.revision : variables.revision;
       const update = variables.kind === "box"
         ? { alert_box: { preset: variables.preset, w: variables.w, h: variables.h } }
         : { scene_bg: variables.value };
@@ -382,7 +418,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
   }, [clearEditorConflictToast, store]);
 
-  const save = useCallback(async (): Promise<void> => {
+  const save = useCallback(async (confirmed?: true): Promise<void> => {
     if (saveInFlight.current) return;
     const submitted = store.getSnapshot();
     if (!submitted.doc) return;
@@ -460,7 +496,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     try {
       const saved = await alertSaveWrite.run({ id: submitted.alert.id, recordId: submitted.alert.recordId,
         revision: submitted.alert.revision, name: submittedName, editorName: submitted.name,
-        doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration });
+        doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration }, confirmed);
       // The saved alert may be the first to need a newer overlay page, also if another alert is open by now.
       if (saved) void refreshConnectionStatus(queryClient, channelId);
       if (abandonIfStale()) return;
@@ -514,7 +550,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     } finally { saveInFlight.current = false; setManualSavePending(false); }
   }, [alertSaveWrite, channelId, media, mediaStatus, queryClient, showEditorConflict, store]);
 
-  const saveScene = useCallback(async (): Promise<void> => {
+  const saveScene = useCallback(async (confirmed?: true): Promise<void> => {
     if (sceneSaveInFlight.current) return;
     const current = store.getSnapshot();
     if (!current.boxDirty) return;
@@ -527,7 +563,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     toast("Speichere …");
     try {
       await configWrite.run({ kind: "box", w: current.box.w, h: current.box.h, preset: current.box.preset,
-        revision: current.box.revision, baseline: { w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset } });
+        revision: current.box.revision, baseline: { w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset } }, confirmed);
       toast("Szenengröße gespeichert.");
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
@@ -585,14 +621,14 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     const unregisterScene = registerDraft("scene", {
       dirty: snapshot.boxDirty,
-      pending: scenePlacementBusyIds.size > 0 || topfiPlacementBusy || backgroundPending || sceneSavePending,
+      pending: nudgePending || scenePlacementBusyIds.size > 0 || topfiPlacementBusy || backgroundPending || sceneSavePending,
       valid: !configWrite.isPending && !sceneSavePending,
       save: saveScene,
       discard: discardScene
     });
     return () => { unregisterAlerts(); unregisterScene(); };
   }, [alertDraftDirty, alertSaveWrite.isPending, backgroundPending, configWrite.isPending, deleteWrite.isPending, discard,
-    discardScene, manualSavePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
+    discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
     snapshot.editorOpen, topfiPlacementBusy]);
 
   function setPending(id: number, value: boolean): void {
@@ -601,6 +637,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   function create(): void {
+    cancelOpen();
     const state = store.getSnapshot();
     const alertDirty = Boolean(state.doc && editorSnapshotOf(state.doc, state.name) !== state.savedSnapshot);
     if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Neuen Alert anlegen?")) return;
@@ -614,10 +651,27 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     store.actions.setPreview({ playing: false });
     store.actions.setPreviewTime(0);
     store.actions.setEditorOpen(true);
-    toast("Neuer Alert. Füge eine Ebene hinzu und speichere über die feste Leiste.");
   }
 
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
+    const attempt = ++openRequest.current;
+    // A move that still rests or runs is written first, so the editor starts from the revision it leaves behind.
+    nudgeFlush.current?.();
+    const running = placementsOf(alert.id);
+    if (running.length > 0) {
+      void Promise.all(running).then((written) => {
+        if (openRequest.current !== attempt) return;
+        // Die Meldung steht schon; aus der Schnellsuche geht es zurück in die Szene.
+        if (!written.every(Boolean)) {
+          if (sectionRef.current !== "scene") onOpenScene();
+          return;
+        }
+        const latest = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts
+          .find((item) => item.record_id === alert.record_id);
+        if (latest) open(latest, beforeOpen);
+      });
+      return false;
+    }
     if (scenePlacementBusyIdsRef.current.has(alert.id)) return false;
     const current = store.getSnapshot();
     const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
@@ -662,10 +716,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function duplicate(alert: EditorAlert): Promise<void> {
     if (pendingIdsRef.current.has(alert.id)) return;
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     setPending(alert.id, true);
     const name = uniqueAlertCopyName(alert.name, alerts.map((item) => item.name));
     try {
-      const copy = await duplicateWrite.run({ alert, name });
+      const copy = await duplicateWrite.run({ alert, name }, true);
       if (!copy) return;
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: [
         ...(current?.alerts ?? alerts).filter((item) => item.id !== copy.id), copy
@@ -677,25 +733,20 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     } finally { setPending(alert.id, false); }
   }
 
-  async function remove(alert: EditorAlert): Promise<void> {
-    if (deleteInFlight.current || pendingIdsRef.current.has(alert.id) || !confirm(`Alert „${alert.name}“ löschen?`)) return;
+  async function remove(alert: EditorAlert, body: AlertDeleteBody): Promise<void> {
+    if (deleteInFlight.current || pendingIdsRef.current.has(alert.id)) return;
     deleteInFlight.current = true;
     deletingIdRef.current = alert.id;
     setDeletePending(true);
     setPending(alert.id, true);
     try {
-      const deleted = await deleteWrite.run(alert);
+      const deleted = await deleteWrite.run({ alert, body });
       if (!deleted) return;
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: (current?.alerts ?? alerts).filter((item) => item.id !== alert.id) }));
+      setDeleteTarget(null);
       toast("Alert gelöscht.");
-    } catch (error) {
-      const usedBy = error instanceof ApiError && Array.isArray(error.data?.used_by) ?
-        (error.data.used_by as Array<{ name?: string }>).map((entry) => entry.name).filter(Boolean).join(", ") : "";
-      toast(error instanceof ApiError && error.code === "in_use" ? (usedBy ? `Dieser Alert wird noch verwendet: ${usedBy}` : "Dieser Alert wird noch verwendet.") :
-        historyError(error) ?? "Alert konnte nicht gelöscht werden.", "error");
     } finally { deleteInFlight.current = false; deletingIdRef.current = null; setDeletePending(false); setPending(alert.id, false); }
   }
-
   async function reloadConfig(): Promise<void> {
     if (configReloadInFlight.current) return;
     configReloadInFlight.current = true;
@@ -784,15 +835,19 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     updateAlertCaches(latest);
   }
 
-  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame, placementDoc?: AlertDocument): Promise<void> {
+  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame,
+    placementDoc?: AlertDocument, confirmed?: true): Promise<boolean | void> {
     if (!scenePlacementReady || scenePlacementBusyIdsRef.current.has(source.id)) return;
     const next = clampAlertFrame(frame);
     const baseline = source.doc.frame ?? { w: savedSceneSize.w, h: savedSceneSize.h, x: 0, y: 0, sw: 100 };
     const doc = structuredClone(placementDoc ?? source.doc);
     doc.frame = next;
-    if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return;
-    updateScenePlacementBusy(source.id, true);
+    if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return true;
+    // Die neue Stelle steht schon während der Rückfrage da; „Abbrechen“ springt auf den gespeicherten Stand zurück.
     setPendingSceneFrame(source.id, next);
+    const ok = confirmed ?? confirmLive("save");
+    if (ok !== true && !(await ok)) { setPendingSceneFrame(source.id, null); return; }
+    updateScenePlacementBusy(source.id, true);
     try {
       const saved = await request<EditorAlert>(`${api}/alerts/${String(source.id)}`, {
         method: "PUT", body: { name: source.name, doc, expected_revision: source.revision,
@@ -803,6 +858,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         queryClient.cancelQueries({ queryKey: keys.alerts(channelId, saved.id), exact: true })
       ]);
       updateAlertCaches(saved);
+      return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
         toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
@@ -816,13 +872,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   async function commitTopfiPlacement(start: { x: number; y: number; sw: number },
-    frame: { x: number; y: number; sw: number }): Promise<void> {
+    frame: { x: number; y: number; sw: number }): Promise<boolean | void> {
     if (!topfiPlacementReady || topfiPlacementBusyRef.current) return;
     const next = clampTopfiPlacement(frame);
-    if (next.x === start.x && next.y === start.y && next.sw === start.sw) return;
+    if (next.x === start.x && next.y === start.y && next.sw === start.sw) return true;
+    setPendingTopfiFrame(next);
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) { setPendingTopfiFrame(null); return; }
     topfiPlacementBusyRef.current = true;
     setTopfiPlacementBusy(true);
-    setPendingTopfiFrame(next);
     try {
       const scenePlace = Object.fromEntries((Object.keys(next) as Array<keyof typeof next>)
         .filter((field) => next[field] !== start[field]).map((field) => [field, next[field]]));
@@ -833,6 +891,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       // exact, weil der Schlüssel auch Anfang von keys.topfiStatus ist.
       await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
       queryClient.setQueryData(keys.topfi(channelId), saved);
+      return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
         toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
@@ -852,10 +911,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function changeBackground(value: SceneBackground): Promise<void> {
     if (backgroundInFlight.current) return;
+    const seen = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     backgroundInFlight.current = true;
     setBackgroundPending(true);
     try {
-      await configWrite.run({ kind: "background", value });
+      await configWrite.run({ kind: "background", value, baseline: seen?.config?.scene_bg, revision: seen?.revision ?? 0 }, true);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
         try {
@@ -882,16 +944,35 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     } catch { /* useWrite reports request errors in the shared toast. */ }
   }
 
+  useJump(jump, activeSection === "alerts", (target) => {
+    if (target.kind !== "alert" || (!alertsQuery.data && !alertsQuery.isError)) return false;
+    const alert = alerts.find((item) => item.id === target.alertId);
+    if (alert) {
+      // Solange eine Platzierung läuft, bleibt der Sprung offen; `open` wartet selbst.
+      nudgeFlush.current?.();
+      const waiting = placementsOf(alert.id).length > 0;
+      if (waitingJump.current !== target.id) {
+        waitingJump.current = target.id;
+        open(alert);
+      }
+      return !waiting;
+    }
+    else toast(alertsQuery.data ? "Dieser Alert wurde gelöscht." : "Alerts konnten nicht geladen werden.", "error");
+    return true;
+  });
+
   return <div id="composition-editor" ref={rootRef}>
+    {deleteTarget && <AlertDeleteDialog channelId={channelId} alert={deleteTarget} alerts={alerts}
+      onDelete={(body) => remove(deleteTarget, body)} onClose={() => setDeleteTarget(null)} />}
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
       sceneRequest={sceneRequest}
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
-      alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}
+      alertsLoadError={Boolean(alertsQuery.error)} alertsLoading={alertsQuery.isPending} onRetryAlerts={() => { void alertsQuery.refetch(); }}
       scenePlacementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
       scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
       topfiPlacementPending={topfiPlacementBusy}
-      onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { void remove(alert); }}
+      onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { if (!deleteInFlight.current && !pendingIdsRef.current.has(alert.id)) setDeleteTarget(alert); }}
       onReloadConfig={() => { void reloadConfig(); }} configReloading={configReloading} pendingSceneFrames={pendingSceneFrames}
       onRetryPlacements={() => { void retryScenePlacements(); }} topfiFrame={topfiFrame}
       sceneBackground={sceneBackground} backgroundPending={backgroundPending}
@@ -905,9 +986,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         void open(alert, onOpenAlerts);
       }}
       onBackgroundChange={(value) => { void changeBackground(value); }}
-      onAlertPlacementCommit={(alert, frame, doc) => { void commitAlertPlacement(alert, frame, doc); }}
-      onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }}>
-      <AlertEditor store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
+      onAlertPlacementCommit={(alert, frame, doc, confirmed) =>
+        trackPlacement(alert.id, commitAlertPlacement(alert, frame, doc, confirmed))}
+      onTopfiPlacementCommit={(start, frame) => trackPlacement("topfi", commitTopfiPlacement(start, frame))}
+      onSceneSelect={cancelOpen}
+      onNudgeChange={handleNudgeChange}>
+      <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
+        store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void reloadConfig(); }}
         alertReloading={alertReloading} configReloading={configReloading}
@@ -985,23 +1070,25 @@ function isPlacementConflict(error: unknown): error is ApiError {
 }
 
 function applyUsage(alerts: readonly EditorAlert[], rules: readonly RuleRow[]): EditorAlert[] {
-  const names = new Map<number, Set<string>>();
-  const visit = (actions: RuleAction[] | undefined, name: string): void => {
+  const uses = new Map<number, Map<string, { name: string; event?: string }>>();
+  const visit = (actions: RuleAction[] | undefined, rule: RuleRow): void => {
     for (const action of actions ?? []) {
       const id = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : undefined;
       if (!Number.isSafeInteger(id)) continue;
-      const forAlert = names.get(id!) ?? new Set<string>();
-      forAlert.add(name);
-      names.set(id!, forAlert);
+      const event = rule.event_type;
+      const name = event ? `${eventNames[event] ?? "Weiteres Ereignis"}: ${rule.name!}` : rule.name!;
+      const forAlert = uses.get(id!) ?? new Map<string, { name: string; event?: string }>();
+      forAlert.set(name, { name, ...(event ? { event } : {}) });
+      uses.set(id!, forAlert);
     }
   };
   for (const rule of rules) {
     if (!rule.name) continue;
-    visit(rule.always_actions, rule.name);
-    for (const choice of rule.choices ?? []) visit(choice.actions, rule.name);
+    visit(rule.always_actions, rule);
+    for (const choice of rule.choices ?? []) visit(choice.actions, rule);
   }
   return alerts.map((alert) => {
-    const usedBy = [...(names.get(alert.id) ?? [])].map((name) => ({ name }));
+    const usedBy = [...(uses.get(alert.id)?.values() ?? [])];
     if (JSON.stringify(alert.used_by ?? []) === JSON.stringify(usedBy)) return alert;
     return { ...alert, used_by: usedBy };
   });

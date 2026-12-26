@@ -1,0 +1,113 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChannelsPage } from "../../src/dashboard/channels/ChannelsPage";
+import { ConnectionSection } from "../../src/dashboard/sections/ConnectionSection";
+import { TeamSection } from "../../src/dashboard/sections/TeamSection";
+import { channelError } from "../../src/dashboard/sections/channel-errors";
+import { ApiError } from "../../src/dashboard/data/api";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { renderDashboard } from "./test-utils";
+
+type Reply = (path: string, method: string, body: unknown) => Response | undefined;
+function stub(reply: Reply) {
+  const calls: Array<{ path: string; method: string; body: unknown }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "https://alertwerk.test");
+    const call = { path: url.pathname + url.search, method: init?.method ?? "GET",
+      body: typeof init?.body === "string" ? JSON.parse(init.body) as unknown : undefined };
+    calls.push(call);
+    return reply(call.path, call.method, call.body) ?? Response.json({});
+  }));
+  return calls;
+}
+const fail = (error: string, status = 409, extra: object = {}) => Response.json({ error, ...extra }, { status });
+const channel = (patch: object) => ({ channelId: "1", login: "a_channel", displayName: "A Channel", status: "active",
+  role: "admin", ...patch });
+const list = (channels: object[]) => Response.json({ user_id: "9", super_admin: true, channels });
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("channel list", () => {
+  it("says since when a stream runs and claims nothing without a value", async () => {
+    stub((path) => path === "/api/channels" ? list([channel({ liveSince: Date.now() }),
+      channel({ channelId: "2", login: "quiet", displayName: "Quiet", liveSince: null })]) : undefined);
+    renderDashboard(<ChannelsPage />);
+    expect(await screen.findByText("Stream läuft")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Quiet" }).closest("article")!.textContent).not.toMatch(/Stream|offline/iu);
+  });
+
+  it("offers a search only for many channels", async () => {
+    stub((path) => path === "/api/channels" ? list(Array.from({ length: 8 }, (_, index) =>
+      channel({ channelId: String(index), login: `login_${index}`, displayName: `Name ${index}` }))) : undefined);
+    renderDashboard(<ChannelsPage />);
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "name 7" } });
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("suspends only after the question and explains the channel limit", async () => {
+    const calls = stub((path) => path === "/api/channels" ? list([channel({ status: "suspended" })])
+      : path.endsWith("/suspend") ? fail("active_channel_limit") : undefined);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    renderDashboard(<ChannelsPage />);
+    const open = async () => fireEvent.click(await screen.findByRole("button", { name: "Verwaltung für A Channel" }));
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Sperre aufheben" }));
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Sperre aufheben" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({ suspended: false }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(channelError(new ApiError(409, "active_channel_limit")));
+  });
+
+  it("names what an import replaces, shows missing media and imports anyway on request", async () => {
+    const calls = stub((path) => path === "/api/channels" ? list([channel({})])
+      : path.endsWith("/import") ? fail("missing_references", 409, { missing_media: [{ id: 3, name: "horn.mp3" }] })
+      : path.includes("/import?") ? Response.json({ ok: true, imported: {}, missing_media: [] })
+      : undefined);
+    renderDashboard(<ChannelsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Verwaltung für A Channel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Konfiguration importieren" }));
+    const dialog = within(document.querySelector("dialog")!);
+    expect(dialog.getByText("Ersetzt:").closest("p")).toHaveTextContent("alle Regeln, Alerts, Listen");
+    const file = new File(['{"rules":[{}]}'], "export.json", { type: "application/json" });
+    fireEvent.change(document.querySelector("[data-import-file]")!, { target: { files: [file] } });
+    expect(await dialog.findByText(/In der Datei: 1 Regeln/u)).toBeInTheDocument();
+    fireEvent.click(document.querySelector("[data-import-run]")!);
+    expect(await dialog.findByText(/In diesem Kanal fehlt: Medien: horn\.mp3/u)).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Trotzdem importieren" }));
+    expect(await screen.findByText(/Konfiguration in A Channel importiert/u)).toBeInTheDocument();
+    expect(calls.some((call) => call.path === "/admin/c/1/import?allow_missing=1&missing_media=3&missing_webhooks=")).toBe(true);
+  });
+});
+
+describe("team", () => {
+  it("explains a rejected invitation and keeps the typed login", async () => {
+    stub((path, method) => method === "POST" && path.endsWith("/members") ? fail("member_exists")
+      : path.endsWith("/members") ? Response.json({ members: [] }) : undefined);
+    renderDashboard(<><Toasts channel /><TeamSection channelId="1" role="owner" /></>);
+    const input = screen.getByRole("textbox", { name: "Login einladen" });
+    fireEvent.change(input, { target: { value: "helper" } });
+    fireEvent.click(screen.getByRole("button", { name: "Einladen" }));
+    await waitFor(() => expect(document.body).toHaveTextContent(channelError(new ApiError(409, "member_exists"))));
+    expect(input).toHaveValue("helper");
+  });
+
+  it("does not ask for the team without the right to see it", () => {
+    const calls = stub(() => undefined);
+    renderDashboard(<TeamSection channelId="1" role="manager" />);
+    expect(screen.getByText("Das Team sieht und ändert nur der Besitzer.")).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("connection", () => {
+  it("offers reconcile and new addresses only to the owner", async () => {
+    const calls = stub(() => undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" />);
+    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/status"))).toBe(true));
+    expect(document.querySelector("[data-reconcile]")).toBeNull();
+    expect(document.querySelector("[data-rotate]")).toBeNull();
+    expect(calls.some((call) => call.path.includes("/subscriptions"))).toBe(false);
+  });
+});

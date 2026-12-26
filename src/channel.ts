@@ -34,6 +34,7 @@ import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/ch
 import { recordFallbackTrash } from "./channel/changes/trash";
 import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
+import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
 export { runVersionedMigrations } from "./channel/schema";
@@ -195,6 +196,7 @@ export class ChannelObject extends ChannelTestHooks {
           this.refreshLiveState(Date.now(), fetcher),
           this.processSubscriptionEndReconciliations(Date.now(), fetcher, budget),
           this.processSubscriptionMessageReconciliations(Date.now(), fetcher, budget)]);
+        await reportLiveState(this.liveReportContext(), Date.now());
         const validatedAt = Number(this.readKv("user_token_validated_at")) || 0;
         const cleanupAt = tokenCheckCompleted && validatedAt > 0
           ? Math.max(Date.now(), validatedAt + TOKEN_REVALIDATION_INTERVAL_MS)
@@ -700,6 +702,18 @@ export class ChannelObject extends ChannelTestHooks {
     return bytes.byteLength;
   }
 
+  private liveReportContext(): LiveReportContext {
+    return {
+      readKv: (key) => this.readKv(key),
+      writeKv: (key, value) => this.writeKv(key, value),
+      openSessionStartedAt: () => this.ctx.storage.sql.exec<{ started_at: number }>(
+        "SELECT started_at FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+      ).toArray()[0]?.started_at ?? null,
+      active: () => this.isActivated(),
+      directory: () => this.env.DIRECTORY.getByName("directory")
+    };
+  }
+
   /** Wakes the scheduler for a new event. A running tick may hang on the network, so it does not wait for its end. */
   protected async wakeForNewEvent(now: number): Promise<void> {
     await this.nextWake(now);
@@ -769,7 +783,8 @@ export class ChannelObject extends ChannelTestHooks {
       this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY,
       topfiRetryAt ?? Number.POSITIVE_INFINITY,
       topfiCheckAt ?? Number.POSITIVE_INFINITY,
-      chatSlotAt
+      chatSlotAt,
+      liveReportAt(this.liveReportContext(), now) ?? Number.POSITIVE_INFINITY
     ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
     const fxAlarmSuppressed = this.env.TEST_MODE === "1" && this.readKv("test_fx_alarm_suppressed") === "true";
     const fxAt = fxAlarmSuppressed ? null : this.ctx.storage.sql.exec<{ at: number | null }>(

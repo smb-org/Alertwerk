@@ -1,6 +1,8 @@
+import { openLine, openView } from "./navigation";
+import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { E2ESession } from "./session";
+import { settingsPath, type E2ESession } from "./session";
 
 const origin = () => `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
@@ -13,13 +15,13 @@ test.beforeEach(async ({ page }) => {
     name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
     url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
   }]);
-  await page.goto((JSON.parse(body) as E2ESession).settings);
+  await page.goto(settingsPath(JSON.parse(body) as E2ESession));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
   await page.evaluate(() => document.fonts.ready);
 });
 
 const openSection = async (page: Page, section: string) => {
-  await page.locator(`[role="tab"][data-section="${section}"]`).click();
+  await openView(page, section as ViewId);
   await expect(page.locator(`[data-panel="${section}"]`)).toBeVisible();
 };
 
@@ -55,7 +57,7 @@ for (const { width, height } of viewports) {
         ...[2, 3, 4].map((id) => ({ user_id: String(id), login: `manager_${String(id)}`, role: "manager" }))] } });
     });
     await page.reload();
-    await openSection(page, "connection");
+    await openSection(page, "team");
     const buttons = page.locator("[data-manager-list] .member-row button");
     await expect(buttons).toHaveCount(3);
     const gaps = await page.evaluate(() => [...document.querySelectorAll("[data-manager-list] .member-row")].flatMap((row) => {
@@ -94,11 +96,8 @@ for (const { width, height } of viewports) {
       const left = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
       const title = left(".scene-list-title strong");
       const actions = left(".scene-list-title-actions");
-      const controls = left("[data-scene-placement-controls]");
-      return { box, titleLeft: title.left, actionsRight: actions.right, titleTop: title.top - box.top, controlsBottom: controls.bottom,
-        controlsRight: controls.right, controlsLeft: controls.left,
-        heading: document.querySelector(".scene-list h2")!.getBoundingClientRect().left,
-        clipped: [...element.querySelectorAll<HTMLInputElement>("input")].filter((input) => input.scrollWidth > input.clientWidth).length };
+      return { box, iconLeft: left(":scope > .ev-icon").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
+        heading: document.querySelector(".scene-list-head h2")!.getBoundingClientRect().left };
     });
     const second = rows.nth(1);
     const before = await measure(second);
@@ -108,14 +107,16 @@ for (const { width, height } of viewports) {
     expect(after.titleLeft, "Text springt nicht").toBe(before.titleLeft);
     expect(after.actionsRight, "Knöpfe springen nicht").toBe(before.actionsRight);
     expect(after.titleTop, "Zeile springt nicht").toBe(before.titleTop);
-    expect(after.heading, "Überschrift und Inhalt auf einer Kante").toBeCloseTo(after.titleLeft, 0);
-    expect(after.titleLeft - after.box.left, "links").toBeGreaterThanOrEqual(4);
-    expect(after.box.right - Math.max(after.actionsRight, after.controlsRight), "rechts").toBeGreaterThanOrEqual(4);
+    expect(after.heading, "Überschrift und Inhalt auf einer Kante").toBeCloseTo(after.iconLeft, 0);
+    expect(after.iconLeft - after.box.left, "links").toBeGreaterThanOrEqual(4);
+    expect(after.box.right - after.actionsRight, "rechts").toBeGreaterThanOrEqual(4);
     expect(after.titleTop, "oben").toBeGreaterThanOrEqual(4);
-    expect(after.box.bottom - after.controlsBottom, "unten").toBeGreaterThanOrEqual(4);
+    expect(after.box.bottom - after.actionsBottom, "unten").toBeGreaterThanOrEqual(4);
     // 64.84 muss in die Zahlenfelder passen (Topfi-Zeile).
-    const topfi = await measure(page.locator('.scene-list-row[data-target-id="topfi"]'));
-    expect(topfi.clipped, "Zahlenfelder abgeschnitten").toBe(0);
+    await page.locator('.scene-list-row[data-target-id="topfi"]').click();
+    const clipped = await page.locator(".scene-values input").evaluateAll((inputs: HTMLInputElement[]) =>
+      inputs.filter((input) => input.scrollWidth > input.clientWidth).length);
+    expect(clipped, "Zahlenfelder abgeschnitten").toBe(0);
   });
 }
 
@@ -133,24 +134,28 @@ for (const selected of [false, true]) {
         conditions: index === 0 ? { v: 1, all: [] } : { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 30 - index }] } })) } });
     });
     await page.reload();
+    await openLine(page);
     const rows = page.locator("#rules [data-rule-id]:not(.fallback-row)");
     await expect(rows).toHaveCount(3);
     await expect(page.locator("[data-rule-warning]").first()).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
-    if (selected) await rows.nth(1).locator(".rule-info").click();
+    if (selected) {
+      // Eine Ebene zur Zeit: Die Wahl öffnet die Werkbank, gemessen wird zurück in der Liste.
+      await rows.nth(1).locator(".rule-info").click();
+      await page.locator("[data-pane-back]").click();
+    }
     const geometry = await rows.evaluateAll((elements) => elements.map((row) => {
       const rect = (selector: string) => row.querySelector(selector)!.getBoundingClientRect();
       return { row: row.getBoundingClientRect(), handle: rect(".rule-edit"), toggle: rect(".rule-toggle"),
-        info: rect(".rule-info"), tags: rect(".rule-tags") };
+        info: rect(".rule-info") };
     }));
-    for (const { row, handle, toggle, info, tags } of geometry) {
-      expect(handle.right, "Griff links vom Schalter").toBeLessThanOrEqual(toggle.left);
-      expect(toggle.right, "Schalter links vom Text").toBeLessThanOrEqual(info.left);
+    for (const { row, handle, toggle, info } of geometry) {
+      expect(handle.right, "Griff links vom Text").toBeLessThanOrEqual(info.left);
+      expect(info.right, "Text links vom Schalter").toBeLessThanOrEqual(toggle.left);
       expect(Math.max(handle.top, toggle.top, info.top), "Griff, Schalter und Text teilen sich eine Zeile")
         .toBeLessThan(Math.min(handle.bottom, toggle.bottom, info.bottom));
       expect(toggle.top - row.top, "kein Leerraum über dem Schalter").toBeLessThanOrEqual(40);
-      expect(tags.top, "Knöpfe unter dem Text").toBeGreaterThanOrEqual(info.bottom - 1);
-      expect(row.bottom - tags.bottom, "unten kein Leerraum").toBeLessThanOrEqual(20);
+      expect(row.bottom - info.bottom, "unten kein Leerraum").toBeLessThanOrEqual(20);
       expect(handle.width, "Griff bedienbar").toBeGreaterThanOrEqual(24);
     }
   });
@@ -176,6 +181,7 @@ for (const { width, height } of viewports) {
       await page.setViewportSize({ width, height });
       await mockRules(page, withHint);
       await page.reload();
+      await openLine(page);
       const rows = page.locator("#rules [data-rule-id]:not(.fallback-row)");
       await expect(rows).toHaveCount(3);
       if (withHint) await expect(page.locator("[data-rule-warning]").first()).toBeVisible();
@@ -205,6 +211,7 @@ test("the rule list placeholders are as tall as the rows and reserve exactly the
   const gate = new Promise<void>((resolve) => { release = resolve; });
   await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => { await gate; await route.fallback(); });
   await page.reload();
+  await openLine(page);
   await expect(page.locator(".rules-skeleton-row")).toHaveCount(3);
   await page.evaluate(() => document.fonts.ready);
   const heights = (selector: string) => page.locator(selector).evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
@@ -246,6 +253,7 @@ for (const width of [360, 390, 601, 700, 1024, 1280, 1519]) {
     await page.setViewportSize({ width, height: 739 });
     await mockNarrowList(page);
     await page.reload();
+    await openLine(page);
     for (const [tab, rowCount] of [["channel.raid", 4], ["channel.subscription.gift", 3]] as const) {
       await page.locator(`[data-rule-tabs] [data-event="${tab}"]`).click();
       const rows = page.locator("#rules [data-rule-id]");
@@ -265,9 +273,29 @@ for (const width of [360, 390, 601, 700, 1024, 1280, 1519]) {
         expect(row.width >= 200 || row.missing <= 1, `${tab} ${row.id!}: ${String(Math.round(row.width))} px`).toBe(true);
         expect(row.outside, `${tab} ${row.id!}: außerhalb der Zeile`).toBe(0);
       }
-      for (const button of await rows.locator(".rule-tags button:enabled").all()) await button.click({ trial: true });
+      for (const menu of await rows.locator(".rule-menu>summary").all()) await menu.click({ trial: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "kein waagerechtes Scrollen").toBeLessThanOrEqual(0);
     }
   });
 }
+
+test("Karte „Zuletzt“ verschiebt das Testpult auf dem Handy nicht", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const event = { seq: 1, type: "channel.raid", status: "done", phase: null, user_name: "Beispiel", rule_name: "Raid",
+    received_at: 1, is_test: 1 };
+  await page.route("**/events?*", async (route) => { await held; await route.fulfill({ json: { events: [event] } }); });
+  await page.route("**/events/1", (route) => route.fulfill({ json: { ...event, playback: { tts_text: null, scene: {
+    canvas: { w: 1920, h: 1080 }, state: "normal", visual_ms: 1000, visible_ms: 1000, volume: 0, sound: null, tts: null,
+    layers: [] } } } }));
+  await page.reload();
+  await openSection(page, "desk");
+  const top = () => page.locator(".lv-state").evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+  await expect(page.locator(".lv-blank")).toBeVisible();
+  const before = await top();
+  release();
+  await expect(page.locator(".lv-last")).toBeVisible();
+  expect(await top()).toBeCloseTo(before, 0);
+});

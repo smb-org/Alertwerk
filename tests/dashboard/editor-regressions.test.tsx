@@ -7,7 +7,7 @@ import { useState } from "react";
 import { compositionLayerIndexFromErrorPath, fitCanvasPreview, uniqueAlertCopyName } from "../../src/composition-editor-utils";
 import { STARTER_COMPOSITIONS } from "../../src/composition-presets";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
-import legacyStyles from "../../src/dashboard/styles/legacy.css?inline";
+import baseStyles from "../../src/dashboard/styles/app.css?inline";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { clearToast } from "../../src/dashboard/shell/toast";
@@ -89,6 +89,13 @@ function followWaveAlert(): AlertRow {
   return alert;
 }
 
+/** Bestätigt den Löschdialog, sobald die Verwendung geladen ist. */
+async function confirmDelete(window: Window): Promise<void> {
+  const button = () => window.document.querySelector("[data-alert-delete-confirm]") as unknown as HTMLButtonElement | null;
+  await vi.waitFor(() => expect(button()?.disabled).toBe(false));
+  button()!.click();
+}
+
 async function initializeEditor(respond: (path: string, method: string, body?: string,
   signal?: AbortSignal | null) => Promise<Response> | Response = () => Response.json({}),
   configResponse?: (method: string, body?: string, signal?: AbortSignal | null) => Promise<Response> | Response,
@@ -97,7 +104,7 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
   options: { waitForRules?: boolean; skipInitialOpen?: boolean; initialSection?: "alerts" | "scene" | "rules" } = {}) {
   const window = new Window({ url: "https://alertwerk.test/settings/1234" });
   const style = window.document.createElement("style");
-  style.textContent = legacyStyles;
+  style.textContent = baseStyles;
   window.document.head.append(style);
   window.document.body.dataset.activeSection = options.initialSection ?? "alerts";
   Object.defineProperty(window, "structuredClone", { value: structuredClone, configurable: true });
@@ -130,6 +137,10 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
       config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: ["baseline-term"], revision: 1
     });
     if (url.pathname.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
+    if (url.pathname.endsWith("/usage")) {
+      const used = alerts.find((alert) => url.pathname.endsWith(`/alerts/${String(alert.id)}/usage`))!;
+      return Response.json({ alert: { id: used.id, revision: used.revision, record_id: used.record_id }, rules: [], events: [] });
+    }
     return respond(url.pathname, method, init.body ? String(init.body) : undefined, init.signal);
   });
   vi.stubGlobal("fetch", fetcher);
@@ -243,7 +254,8 @@ describe("composition editor regression behavior", () => {
 
     expect(previewType.value).toBe("alertwerk.follow_wave");
     expect(previewType.querySelector('option[value="alertwerk.follow_wave"]')?.textContent).toBe("Follow-Welle");
-    const chips = query<HTMLElement>(window.document, "[data-alert-text-chips]")?.textContent ?? "";
+    const chips = [...(query<HTMLElement>(window.document, "[data-alert-text-chips]")?.querySelectorAll<HTMLElement>("[data-placeholder]") ?? [])]
+      .map((chip) => `{${chip.dataset.placeholder!}}`);
     expect(chips).toContain("{count}");
     expect(chips).not.toContain("{name}");
     await window.happyDOM.abort();
@@ -353,8 +365,8 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, "[data-starter-import]")!.click();
       const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
       expect(previewType.value).toBe("channel.subscribe");
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [aria-label="{duration_months}"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [aria-label="{months}"]')).toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="duration_months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="months"]')).toBeNull();
 
       releaseRules?.();
       await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)
@@ -880,7 +892,8 @@ describe("composition editor regression behavior", () => {
       method === "DELETE" ? Response.json({ error }, { status }) : Response.json({}));
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
     query<HTMLButtonElement>(window.document, '[data-alert-delete="1"]')!.click();
-    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain(text));
+    await confirmDelete(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-delete-dialog] [role=alert]")?.textContent).toContain(text));
     await window.happyDOM.abort();
   });
 
@@ -901,6 +914,7 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     await vi.waitFor(() => expect(window.document.querySelector("[data-alert-delete]")).not.toBeNull());
     query<HTMLButtonElement>(window.document, "[data-alert-delete]")!.click();
+    await confirmDelete(window);
     await started;
     query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
     const name = changeValue<HTMLInputElement>(window, "[data-alert-name]", "Draft B");
@@ -997,7 +1011,7 @@ describe("composition editor regression behavior", () => {
     expect(stage.style.height).toBe("423px");
     const hint = query<HTMLElement>(window.document, "[data-scene-size-draft-hint]")!;
     expect(hint.textContent).toContain("Szenengröße noch nicht gespeichert");
-    expect(hint.closest(".editor-canvas-notes")).not.toBeNull();
+    expect(hint.closest("[data-editor-notes]")).not.toBeNull();
     await window.happyDOM.abort();
   });
 
@@ -1060,12 +1074,13 @@ describe("composition editor regression behavior", () => {
       if (method === "DELETE") deletes.push(path);
       return Response.json({});
     }, undefined, [first, second]);
-    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    Object.defineProperty(window, "confirm", { value: confirm, configurable: true });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     query<HTMLButtonElement>(window.document, '[data-alert-delete="2"]')!.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(confirm).toHaveBeenCalledTimes(1);
+    const cancel = () => [...window.document.querySelectorAll("[data-alert-delete-dialog] button")]
+      .find((button) => button.textContent === "Abbrechen") as unknown as HTMLButtonElement | undefined;
+    await vi.waitFor(() => expect(cancel()).toBeDefined());
+    cancel()!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-delete-dialog]")).toBeNull());
     expect(deletes).toEqual([]);
     await window.happyDOM.abort();
   });
@@ -1085,6 +1100,7 @@ describe("composition editor regression behavior", () => {
     const firstDelete = query<HTMLButtonElement>(window.document, '[data-alert-delete="1"]')!;
     const secondDelete = query<HTMLButtonElement>(window.document, '[data-alert-delete="2"]')!;
     firstDelete.click();
+    await confirmDelete(window);
     await vi.waitFor(() => expect(firstDelete.disabled).toBe(true));
     expect(secondDelete.disabled).toBe(true);
     secondDelete.click();
@@ -1138,6 +1154,7 @@ describe("composition editor regression behavior", () => {
     await duplicateStartedPromise;
     const deleteSecond = query<HTMLButtonElement>(window.document, '[data-alert-delete="2"]')!;
     deleteSecond.click();
+    await confirmDelete(window);
     await vi.waitFor(() => expect(deleteSecond.disabled).toBe(true));
 
     try {
@@ -1730,6 +1747,7 @@ describe("composition editor regression behavior", () => {
     });
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
     query<HTMLButtonElement>(window.document, '[data-alert-delete="1"]')!.click();
+    await confirmDelete(window);
     await vi.waitFor(() => expect(deleteStarted).toBe(true));
     const duplicate = query<HTMLButtonElement>(window.document, '[data-alert-duplicate="1"]')!;
     const remove = query<HTMLButtonElement>(window.document, '[data-alert-delete="1"]')!;

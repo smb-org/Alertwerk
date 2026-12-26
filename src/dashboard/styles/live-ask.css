@@ -1,0 +1,25 @@
+/* Rückfrage bei laufendem Stream (docs/designs/screenshots/stellwerk/20-live-rueckfrage.jpg). */
+.live-ask{width:min(520px,calc(100vw - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:20px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--color-line);border-radius:12px;background:var(--color-deck);box-shadow:0 12px 28px var(--color-shadow-dialog);color:var(--color-ink);font-size:14px;line-height:1.5;text-align:left}
+.live-ask::backdrop{background:var(--color-scrim)}
+.live-ask header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.live-ask h2{margin:0;font-size:18px;line-height:32px}
+.live-ask .live-ask-close{width:32px;min-height:32px;height:32px;flex:none;padding:0;border-color:transparent;background:transparent;font-size:20px;line-height:1}
+.live-ask-body{overflow-wrap:anywhere}
+.live-ask-body p{margin:0 0 8px}
+.live-ask-since{display:block;color:var(--color-muted)}
+.live-ask-effect{display:grid}
+.live-ask-effect>p,.live-ask-effect::before,.live-ask-effect::after{grid-area:1/1}
+.live-ask-effect::before,.live-ask-effect::after{margin-bottom:8px;white-space:pre-line;visibility:hidden}
+.live-ask-effect::before{content:attr(data-unknown)}
+.live-ask-effect::after{content:attr(data-live)}
+/* Beim Prüfen erst nach kurzer Zeit sichtbar, damit bei schneller Antwort nichts aufblitzt; bedient wird sofort nichts dahinter. */
+.live-ask[data-checking],.live-ask[data-checking]::backdrop{animation:live-ask-appear 1ms linear 400ms both}
+@keyframes live-ask-appear{from{opacity:0}to{opacity:1}}
+.live-ask footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px;margin-top:20px}
+.live-ask footer button{min-height:44px;height:44px;padding:0 18px;font-weight:700}
+
+/* Derselbe Hinweis in einem Dialog, den es ohnehin gibt. */
+dialog header p.live-hint, dialog p.live-hint { margin: 8px 0 0; color: var(--color-signal); font-size: 13px; line-height: 18px; }
+/* Im Löschdialog steht der Hinweis schon beim Prüfen: sein Platz bleibt, wie kurz die Antwort auch ausfällt. */
+.alert-delete header p.live-hint { min-height: 36px; }
+@media (max-width: 480px) { .alert-delete header p.live-hint { min-height: 54px; } }

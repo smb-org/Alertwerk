@@ -75,3 +75,9 @@ export const EVENT_VERSIONS: Record<EventType, string> = {
   "alertwerk.test": "1",
   "alertwerk.follow_wave": "1"
 };
+
+/** Limits of the block terms; the size limit of the settings route follows from them. */
+export const BLOCK_TERM_LIMIT = 100;
+export const BLOCK_TERM_LENGTH = 100;
+/** A full block list on top of the other settings: at most three bytes per character, plus quotes and comma. */
+export const CONFIG_MAX_BYTES = 16 * 1024 + BLOCK_TERM_LIMIT * (BLOCK_TERM_LENGTH * 3 + 3);

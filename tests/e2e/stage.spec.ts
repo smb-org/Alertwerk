@@ -1,3 +1,4 @@
+import { openLine, openView } from "./navigation";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Locator, Page, Route, WebSocketRoute } from "@playwright/test";
@@ -1090,7 +1091,9 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
     await page.setViewportSize(viewport);
     await page.goto(`${origin}/settings/4567`);
-    await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+    await expect(page.locator("[data-current-section]")).toHaveText("Pult");
+    await openView(page, "rules");
+    await openLine(page);
     await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
     await page.locator("[data-rule-template]").click();
     await page.locator('[data-template-kind="Topfi teilweise"]').click();
@@ -1109,8 +1112,9 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
       const afterBusyBox = await afterBusy.boundingBox();
       expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
         ((fallbackBox?.y ?? 0) + (fallbackBox?.height ?? 0)))).toBeLessThan(2);
-      expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
-        ((afterBusyBox?.y ?? 0) + (afterBusyBox?.height ?? 0)))).toBeLessThan(2);
+      // „Wenn belegt“ steht direkt unter dem Ersatz-Alert.
+      expect(Math.abs((afterBusyBox?.x ?? 0) - (fallbackBox?.x ?? 0))).toBeLessThan(2);
+      expect((afterBusyBox?.y ?? 0)).toBeGreaterThanOrEqual((fallbackBox?.y ?? 0) + (fallbackBox?.height ?? 0));
     } else {
       const actionType = await page.locator('[data-choice-actions] [aria-label="Aktion"]')
         .first().boundingBox();
@@ -1135,14 +1139,19 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     const rulePath = resolve(output, `topfi-rule-editor-${viewport.width}x${viewport.height}.png`);
     if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: rulePath });
 
-    await page.locator('[role="tab"][data-section="topfi"]').click();
-    const topfiTab = page.locator('[role="tab"][data-section="topfi"]');
-    const rulesTab = page.locator('[role="tab"][data-section="rules"]');
-    await expect(topfiTab).toHaveAttribute("aria-selected", "true");
-    await expect(rulesTab).toHaveAttribute("aria-selected", "false");
-    await expect(page.locator('.side-nav [role="tab"][aria-selected="true"]')).toHaveCount(1);
-    await expect(rulesTab).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    await expect(topfiTab).toHaveCSS("background-color", "rgb(41, 44, 49)");
+    await openView(page, "topfi");
+    await expect(page.locator('[data-section="topfi"]')).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('.rail a[aria-current="page"]')).toHaveCount(1);
+    await expect(page.locator('.place-switch a[aria-current="page"]')).toHaveCount(1);
+    const picked = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--color-picked)";
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    await expect(page.locator('[data-section="connection"]')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(page.locator('[data-section="topfi"]')).toHaveCSS("background-color", picked);
     await expect(page.locator("[data-current-section]")).toHaveText("Topfi");
     const secrets = page.locator("[data-topfi-secrets]");
     await expect(secrets).toBeVisible();
@@ -1153,14 +1162,15 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     if (viewport.width >= 1440) {
       const boxOf = async (locator: Locator) => (await locator.boundingBox())!;
       const settings = await boxOf(page.locator(".topfi-settings"));
-      const heading = await boxOf(page.locator(".topfi-settings .card-head h2"));
       const status = await boxOf(page.locator("[data-topfi-status]"));
       const card = await boxOf(secrets);
-      const check = await boxOf(page.locator("[data-settings-aside] [data-topfi-check]"));
-      expect(Math.abs(heading.y + heading.height / 2 - status.y - status.height / 2)).toBeLessThan(3);
-      expect(status.x + status.width).toBeLessThanOrEqual(settings.x + settings.width);
-      expect(card.y).toBeGreaterThanOrEqual(settings.y + settings.height);
-      expect(check.x).toBeGreaterThanOrEqual(settings.x + settings.width);
+      const check = await boxOf(page.locator("[data-panel=topfi] [data-topfi-check]"));
+      const place = await boxOf(page.locator("[data-panel=topfi] [data-topfi-place]"));
+      // Strecke oben, darunter links die Einstellungen mit den Zugangsdaten, rechts die Vorschau.
+      expect(status.y + status.height).toBeLessThanOrEqual(settings.y);
+      expect(card.y).toBeGreaterThanOrEqual(check.y + check.height);
+      expect(check.x + check.width).toBeLessThanOrEqual(settings.x + settings.width);
+      expect(place.x).toBeGreaterThanOrEqual(settings.x + settings.width);
       await page.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0; });
     } else await secrets.scrollIntoViewIfNeeded();
     const settingsPath = resolve(output, `topfi-settings-secrets-${viewport.width}x${viewport.height}.png`);

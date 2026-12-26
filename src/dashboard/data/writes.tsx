@@ -4,6 +4,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, displayError } from "./api";
 import { keys, resourceKey } from "./keys";
 import { discardDraft } from "../shell/drafts";
+import { confirmLive } from "../shell/live-ask";
+import type { LiveKind } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 
 const dependents: Record<string, readonly string[]> = {
@@ -34,12 +36,16 @@ export interface UseWriteOptions<TVariables, TData> {
    * touch one existing record and need no ordering against the others (rename, trim).
    */
   parallel?: boolean;
+  /** Rückfrage bei laufendem Stream; `false`, wenn die Aktion nichts am Kanal ändert oder der Aufrufer selbst fragt. */
+  ask?: LiveKind | false | ((variables: TVariables) => LiveKind | false);
+  /** Der Entwurf, den „Neu laden“ nach einem Konflikt verwirft, falls ihn die Ressource nicht eindeutig bestimmt. */
+  draftSection?: string;
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
   onError?: (error: unknown, variables: TVariables) => void;
 }
 
-export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", draftSection, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
@@ -76,11 +82,11 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
       }
       if (error instanceof ApiError && error.status === 409 &&
           (error.code === "revision_conflict" || error.code === "record_identity_conflict")) {
-        const section = draftSections[resource];
+        const section = draftSection ?? draftSections[resource];
         toast.sticky(<span>
           Konflikt: {resourceLabel(resource)} wurde zwischenzeitlich geändert. {" "}
           <button type="button" className="toast-action" onClick={() => {
-            void reloadAndDiscardDraft(queryClient, key, section).catch(() => {
+            void whileLocked(section, () => reloadAndDiscardDraft(queryClient, key, section)).catch(() => {
               toast("Die aktuellen Daten konnten nicht geladen werden. Bitte erneut versuchen.", "error");
             });
           }}>Neu laden</button>
@@ -91,12 +97,18 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
     }
   });
 
-  const run = useCallback(async (variables: TVariables): Promise<TData | undefined> => {
+  const run = useCallback(async (variables: TVariables, confirmed?: true): Promise<TData | undefined> => {
     if (!queue && (inFlight.current || mutation.isPending)) return undefined;
     inFlight.current = true;
-    try { return await mutation.mutateAsync(variables); }
+    try {
+      const kind = typeof ask === "function" ? ask(variables) : ask;
+      const ok = kind === false || confirmed === true || confirmLive(kind);
+      // Ohne Frage kein zusätzlicher Takt: der Schreibvorgang beginnt wie bisher sofort.
+      if (ok !== true && !(await ok)) return undefined;
+      return await mutation.mutateAsync(variables);
+    }
     finally { inFlight.current = false; }
-  }, [mutation, queue]);
+  }, [mutation, queue, ask]);
 
   return { run, isPending: mutation.isPending, error: mutation.error };
 }
@@ -125,6 +137,25 @@ async function invalidateResource<TVariables>(
     }
   }
   await queryClient.invalidateQueries({ queryKey: resourceKey(channelId, resource) });
+}
+
+/**
+ * Während des Konfliktabrufs ist der betroffene Bereich gesperrt: Eine Eingabe in dieser Zeit ginge verloren oder hielte
+ * den Entwurf auf der alten Revision, und das nächste Speichern liefe wieder in den Konflikt. Alerts und Szene haben
+ * keine eigene Tafel, dort gilt die Sperre für alle Bereiche.
+ */
+async function whileLocked(section: string | null | undefined, reload: () => Promise<void>): Promise<void> {
+  const area = section ? document.querySelector(`[data-panel="${section}"]`) ?? document.querySelector(".sections") : null;
+  // Ein zweiter Klick während des Abrufs gäbe die Sperre zu früh frei.
+  if (area?.hasAttribute("inert")) return;
+  const focused = document.activeElement;
+  area?.setAttribute("inert", "");
+  try { await reload(); }
+  finally {
+    area?.removeAttribute("inert");
+    // `inert` nimmt den Fokus weg.
+    if (focused instanceof HTMLElement && area?.contains(focused)) focused.focus({ preventScroll: true });
+  }
 }
 
 async function reloadAndDiscardDraft(

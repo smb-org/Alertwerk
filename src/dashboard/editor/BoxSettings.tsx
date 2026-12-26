@@ -59,7 +59,11 @@ export function BoxSettings({ store, onReload, reloading = false }: BoxSettingsP
   }
 
   return <div ref={rootRef} className="box-settings scene-box-settings" data-box-settings>
-    <label>Format<select data-box-preset value={box.preset} onChange={(event) => setPreset(event.currentTarget.value)}>
+    <div className="seg" role="group" aria-label="Format">
+      {[...Object.keys(presets), "custom"].map((preset) => <button key={preset} type="button" data-box-segment={preset}
+        aria-pressed={box.preset === preset} onClick={() => setPreset(preset)}>{preset === "custom" ? "Eigene" : preset}</button>)}
+    </div>
+    <label className="seg-fallback">Format<select data-box-preset value={box.preset} onChange={(event) => setPreset(event.currentTarget.value)}>
       <option>16:9</option><option>4:1</option><option>3:1</option><option>1:1</option><option>9:16</option>
       <option value="custom">Benutzerdefiniert</option>
     </select></label>

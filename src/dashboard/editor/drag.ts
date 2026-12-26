@@ -34,8 +34,8 @@ export function keepsAspect(type: CompositionLayer["type"], handle: string, shif
 
 export function canvasHint(type: CompositionLayer["type"] | undefined): string {
   return type === "video" || type === "image"
-    ? "Ziehen verschiebt · Ecken halten das Verhältnis, Umschalt löst es · Alt ohne Einrasten · Pfeiltasten verschieben."
-    : "Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.";
+    ? "Ecken halten das Verhältnis, Umschalt löst es · Alt ohne Einrasten · Pfeile verschieben"
+    : "Umschalt hält das Verhältnis · Alt ohne Einrasten · Pfeile verschieben";
 }
 
 export function attachDragResize(node: HTMLElement, options: DragResizeOptions): () => void {

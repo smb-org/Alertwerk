@@ -1,8 +1,19 @@
 import { placeholderNames } from "./preview";
 
+/** Lesbare Namen der Platzhalter; ein hier unbekannter erscheint mit seinem technischen Namen. */
+const LABELS: Record<string, string> = {
+  name: "Name", event: "Ereignis", channel: "Kanal", viewers: "Zuschauer", amount: "Anzahl", category: "Kategorie", ai: "KI-Text",
+  tier: "Stufe", previous_tier: "Vorherige Stufe", upgrade_kind: "Art des Upgrades", duration_months: "Laufzeit",
+  total_gifted: "Insgesamt verschenkt", months: "Monate", streak: "Serie", message: "Nachricht", type: "Art", reward: "Belohnung",
+  cost: "Kosten", level: "Level", total: "Stand", goal: "Ziel", progress: "Fortschritt", command: "Befehl", args: "Zusatz",
+  count: "Zählerstand"
+};
+
 export function PlaceholderChips({ type, onInsert, dataAttribute }: { type: string; onInsert: (text: string) => void; dataAttribute?: string }) {
-  return <div className="placeholder-chips" aria-label="Platzhalter" {...(dataAttribute ? { [dataAttribute]: "true" } : {})}>
-    {placeholderNames(type).map((name) => <button type="button" key={name} aria-label={`{${name}}`} onClick={() => onInsert(`{${name}}`)}>{`{${name}}`}</button>)}
+  return <div className="placeholder-chips" role="group" aria-label="Einfügen" {...(dataAttribute ? { [dataAttribute]: "true" } : {})}>
+    <span aria-hidden="true">Einfügen</span>
+    {placeholderNames(type).map((name) => <button type="button" key={name} data-placeholder={name} title={`{${name}}`}
+      aria-label={`${LABELS[name] ?? name} {${name}}`} onClick={() => onInsert(`{${name}}`)}>{LABELS[name] ?? name}</button>)}
   </div>;
 }
 

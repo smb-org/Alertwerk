@@ -20,6 +20,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `admin.ts`: `ChannelAdmin`: Verwaltungs-API (Regeln, Alerts, Medien, Listen, Event-Log, Webhooks, Zähler).
   - `test-hooks.ts`: `ChannelTestHooks`: alle `…ForTest`-Methoden, nur mit `TEST_MODE` nutzbar.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
+  - `alert-usage.ts`: freie Funktionen dazu, welche Regeln und Ereignisse einen Alert verwenden, und wie die Regeln beim Löschen umgestellt werden.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).
@@ -36,8 +37,14 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
+  - `counter-value.ts`: freie Funktionen zum Setzen und relativen Ändern eines Zählerwerts.
+  - `live-report.ts`: freie Funktionen, die den Live-Stand aus dem Alarm-Tick ans Verzeichnis melden.
   - `topfi-credentials.ts`: freie Funktionen zu Topfi-Zugangsdaten und Delegationsschalter, vor allem das Entfernen in einer Transaktion.
   - `last-delegation.ts`: freie Funktion für die letzte Delegation an Topfi in `GET /topfi/status`, liest zeilenweise bis zum ersten Treffer.
+  - `media-update.ts`: freie Funktion für `PATCH /media/:id`, Name und Zuschnitt.
+  - `overlay-caps.ts`: Fähigkeiten der Overlay-Seite aus `hello.caps`.
+  - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
+  - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht.
 - Regeln für `src/channel*`:
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.
   - Neue Logik kommt als eigenes Modul mit freien Funktionen und schmalem Kontext (Vorbild `src/actions/`), nicht als weitere Methoden der Kette.
@@ -47,11 +54,18 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/changes-api.ts`: Routen des Kanals für Verlauf, Zurückholen (Prüfen, Anwenden mit Chat-Platz), Papierkorb und Vorschau gelöschter Medien.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
+- `src/auth-error-page.ts`: Fehlerseite der Anmelde-Routen, die der Browser direkt öffnet.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
 - `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `changes.ts` (Typen, Kürzel und Fristen des Verlaufs), `voice-order.ts` (Ablauf nach der Stimme: Längen, Übergang, Fenster je Ebene; teils ins Overlay-Skript kopiert, deshalb in sich geschlossen), `speech.ts` (Wahl und Prüfung des Sprechtexts für Server und Beispielstimme), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/media.ts`: Medien und Kontingente.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
+  - `shell/`: Rahmen mit Leiste, Kopf, Ansichten (`views.ts`), Speicherstand, Meldungen und Live-Rückfrage.
+  - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom). `event-log/`: Ansicht „Ereignisse“.
+  - `rules/`: Linienplan und Regel-Editor. `editor/`: Galerie, Alert-Editor, Szene.
+  - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
+  - `channels/`: Kanalübersicht `/channels`. `search/`: Schnellsuche.
+  - `data/`: API-Zugriff, Query-Schlüssel, Schreibwege. `styles/`: CSS, eine Datei je Bereich.
 - `tests/worker`, `tests/settings`, `tests/dashboard`: Vitest. `tests/e2e`: Playwright.
 - `docs/designs/alertwerk-spec.md`: Spec; weicht sie vom Code ab, gilt der Code.
 - `PRODUCT.md`, `DESIGN.md`: Zielgruppe, Grundsätze und Design-System (Farben, Schrift, Komponenten). Neue UI hält sich daran; offene UI-Vorschläge stehen in `docs/designs/ui-optimierungen.md`.

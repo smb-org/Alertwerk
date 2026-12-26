@@ -88,6 +88,62 @@ describe("overlay link and the deletion status", () => {
   });
 });
 
+describe("cache rules of media answers", () => {
+  const bucket = (env as unknown as WorkerEnvironment).MEDIA;
+  const cached = `private, max-age=${60 * 60 * 24 * 7}`;
+
+  it("does not let a missing file be remembered, and serves the same URL once it is back", async () => {
+    const channelId = "7006";
+    const key = `c/${channelId}/media/comes-back`;
+    const get = await overlayChannel(channelId);
+    await addMediaRow(channelId, key);
+    for (const headers of [{}, { Range: "bytes=1-3" }, { Range: "items=1" }] as Record<string, string>[]) {
+      const missing = await get(key, headers);
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get("cache-control")).toBe("no-store");
+    }
+
+    await bucket.put(key, "abcdef");
+    try {
+      for (const [headers, status] of [[{}, 200], [{ Range: "bytes=1-3" }, 206]] as const) {
+        const response = await get(key, headers);
+        expect(response.status).toBe(status);
+        expect(response.headers.get("cache-control")).toBe(cached);
+        await response.arrayBuffer();
+      }
+      for (const range of ["bytes=8-9", "items=1"]) {
+        const outside = await get(key, { Range: range });
+        expect(outside.status, range).toBe(416);
+        expect(outside.headers.get("cache-control"), range).toBe("no-store");
+      }
+    } finally {
+      await bucket.delete(key);
+    }
+  });
+
+  it("does not let a missing default file be remembered", async () => {
+    const get = await overlayChannel("7007");
+    const response = await get("default/missing.png");
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("does not let a failure of ASSETS be remembered or cut into a range", async () => {
+    for (const [status, expected] of [[500, 500], [307, 404], [404, 404]] as const) {
+      const fakeEnv = {
+        MEDIA: { get: async () => null, head: async () => null },
+        ASSETS: { fetch: async () => new Response("failure", { status }) }
+      } as unknown as WorkerEnvironment;
+      for (const headers of [{}, { Range: "bytes=1-3" }] as Record<string, string>[]) {
+        const response = await serveMedia(new Request("https://alertwerk.test/media/file.png", { headers }),
+          fakeEnv, "default/file.png");
+        expect(response.status, String(status)).toBe(expected);
+        expect(response.headers.get("cache-control"), String(status)).toBe("no-store");
+      }
+    }
+  });
+});
+
 describe("protected media delivery", () => {
   it("enforces documented per-channel media count and byte quotas", () => {
     expect(exceedsChannelMediaQuota(MAX_CHANNEL_MEDIA_COUNT, 0, 1)).toBe(true);
@@ -189,6 +245,7 @@ describe("protected media delivery", () => {
         headers: { Range: `bytes=${bytes.byteLength}-` }
       }), workerEnv);
       expect(invalid.status).toBe(416);
+      expect(invalid.headers.get("cache-control")).toBe("no-store");
       expect(invalid.headers.get("content-range")).toBe(`bytes */${bytes.byteLength}`);
     } finally {
       if (originalBytes) {

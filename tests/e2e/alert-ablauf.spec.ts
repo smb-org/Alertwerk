@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import { Buffer } from "node:buffer";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -134,7 +135,7 @@ async function savedDoc(page: Page, name: string): Promise<AlertDocument> {
 
 async function openAlerts(page: Page): Promise<void> {
   await page.reload();
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
 }
 

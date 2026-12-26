@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
@@ -16,9 +15,7 @@ interface VoicePreviewResponse {
   url: string;
 }
 
-export function VoiceSection({ channelId, active = true, asideMount = null }: {
-  channelId: string; active?: boolean; asideMount?: HTMLElement | null;
-}) {
+export function VoiceSection({ channelId, active = true }: { channelId: string; active?: boolean }) {
   const voiceQuery = useQuery({
     queryKey: keys.voices(channelId),
     queryFn: ({ signal }) => request<VoiceResponse>(`/api/c/${encodeURIComponent(channelId)}/voices`, { signal })
@@ -32,12 +29,13 @@ export function VoiceSection({ channelId, active = true, asideMount = null }: {
     onSaved: () => toast("Änderungen gespeichert.")
   });
   const voice = useDraft("voice", voiceQuery.data?.voice ?? DEFAULT_GOOGLE_TTS_VOICE, {
-    save: async (value) => (await voiceWrite.run({ voice: value }))?.voice
+    save: async (value, confirmed) => (await voiceWrite.run({ voice: value }, confirmed))?.voice
   });
   // Der Testsatz gehört nicht zum Entwurf: Er macht die Speichern-Leiste nicht unruhig und überdauert Verwerfen und Wechsel.
   const [text, setText] = useState("Hallo, das ist eine Stimmprobe.");
-  const [previewing, setPreviewing] = useState(false);
-  const [previewPending, setPreviewPending] = useState(false);
+  /** Die Stimme, die gerade zu hören ist. */
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const [previewPending, setPreviewPending] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   // Laufende Nummer der Probe: Was nicht mehr die aktuelle ist, spielt nicht, meldet nichts und setzt keinen Zustand.
@@ -46,14 +44,14 @@ export function VoiceSection({ channelId, active = true, asideMount = null }: {
   const stopSample = useCallback(() => {
     sample.current += 1;
     audioRef.current?.pause();
-    setPreviewing(false);
-    setPreviewPending(false);
+    setPreviewing(null);
+    setPreviewPending(null);
   }, []);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const ended = () => setPreviewing(false);
+    const ended = () => setPreviewing(null);
     audio.addEventListener("ended", ended);
     return () => {
       audio.removeEventListener("ended", ended);
@@ -68,30 +66,29 @@ export function VoiceSection({ channelId, active = true, asideMount = null }: {
     stopSample();
   }, [active, voice.draft, stopSample]);
 
-  async function previewVoice(): Promise<void> {
+  async function previewVoice(name: string): Promise<void> {
     const audio = audioRef.current;
-    if (!audio || previewPending) return;
-    if (previewing) {
-      stopSample();
-      return;
-    }
+    if (!audio || previewPending === name) return;
+    const wasPlaying = previewing;
+    if (wasPlaying !== null || previewPending !== null) stopSample();
+    if (wasPlaying === name) return;
     const id = ++sample.current;
-    setPreviewPending(true);
+    setPreviewPending(name);
     try {
       const result = await request<VoicePreviewResponse>(`/api/c/${encodeURIComponent(channelId)}/voices/preview`, {
-        method: "POST", body: { text, voice: voice.draft }
+        method: "POST", body: { text, voice: name }
       });
       if (id !== sample.current) return;
       audio.src = result.url;
       await audio.play();
       if (id !== sample.current) return;
-      setPreviewing(true);
+      setPreviewing(name);
       announce("Vorhörprobe bereit.");
     } catch (error) {
       // Der Abbruchfehler eines `play()`, das `pause()` beendet hat, gehört zur veralteten Probe.
       if (id === sample.current) announce(voiceError(error), true);
     } finally {
-      if (id === sample.current) setPreviewPending(false);
+      if (id === sample.current) setPreviewPending(null);
     }
   }
 
@@ -102,42 +99,50 @@ export function VoiceSection({ channelId, active = true, asideMount = null }: {
 
   // Ein leerer Satz sperrt nur den Start: Eine laufende oder ladende Probe bleibt bedienbar.
   const emptySentence = text.trim() === "";
-  const column = <section className="card aside-card" data-voice-test>
-    <h2>Vorhören</h2>
-    <label>Testsatz<input data-voice-text maxLength={200} value={text}
-      onChange={(event) => setText(event.currentTarget.value)} /></label>
-    <div className="voice-preview-row">
-      <button type="button" className="btn-small" data-voice-preview aria-pressed={previewing}
-        aria-busy={previewPending} aria-disabled={previewPending || undefined} disabled={emptySentence && !previewing && !previewPending}
-        onClick={() => { void previewVoice(); }}>{previewing ? "Anhalten" : "Vorhören"}</button>
-      {voice.dirty && <span className="aside-note" data-voice-unsaved>Ungespeicherte Stimme</span>}
-    </div>
-    <div className="section-state" data-voice-status role="status" aria-live="polite" hidden
-      data-kind={feedback?.error ? "error" : "ok"}>{feedback?.text}</div>
-    <p className="aside-note">Die Ausgabe folgt der Text- und Sperrbegriff-Richtlinie.</p>
-  </section>;
+  const playButton = (name: string, main: boolean) => {
+    const playing = previewing === name;
+    const pending = previewPending === name;
+    const label = playing ? "Anhalten" : "Vorhören";
+    return <button type="button" className={main ? "btn-primary mt-play" : "mt-icon mt-play"}
+      {...(main ? { "data-voice-preview": true } : { "data-voice-sample": name, "aria-label": `${label}: ${voiceLabel(name)}` })}
+      aria-pressed={playing} aria-busy={pending} aria-disabled={pending || undefined}
+      disabled={emptySentence && !playing && !pending} onClick={() => { void previewVoice(name); }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">{playing ? <path d="M8 6h3v12H8zM14 6h3v12h-3z" /> : <path d="m8 5 12 7-12 7z" />}</svg>
+      {main && label}
+    </button>;
+  };
 
-  return <>
-    <div className="panel-head">
-      <h1 className="panel-title" data-panel-heading="voice">Stimme</h1>
-      <p className="panel-intro">Die Standardstimme für deine Alerts festlegen und anhören.</p>
+  return <div className="mt-page mt-voice" data-voice-test>
+    <h1 className="panel-title" data-panel-heading="voice">Stimme</h1>
+    <div className="mt-title">
+      <h2 data-default-voice={voice.draft}>{voiceLabel(voice.draft)}</h2>
+      <span className="mt-muted">spricht deine Alerts</span>
+      {voice.draft === DEFAULT_GOOGLE_TTS_VOICE && <span className="mt-muted">Voreinstellung</span>}
+      {voice.dirty && <span className="mt-warn" data-voice-unsaved>Ungespeicherte Stimme</span>}
     </div>
-    <div className="panel-body">
-      <div className="card voice-content">
-        <div className="grid">
-          <label>Anbieter<span className="provider-value">Google Cloud TTS</span></label>
-          <label>Standardstimme<select data-default-voice value={voice.draft}
-            onChange={(event) => voice.setDraft(event.currentTarget.value)}>
-            {GOOGLE_TTS_VOICES.map((option) => <option value={option} key={option}>
-              {option.replace("de-DE-Neural2-", "Deutsch · Neural2 ")}
-            </option>)}
-          </select></label>
-        </div>
-      </div>
+    <div className="mt-try">
+      {playButton(voice.draft, true)}
+      <label>Testsatz<input data-voice-text maxLength={200} value={text}
+        onChange={(event) => setText(event.currentTarget.value)} /></label>
+      <small className="mt-muted">{text.length} von 200 Zeichen</small>
     </div>
+    <div className="mt-feedback" data-voice-status role="status" aria-live="polite"
+      data-kind={feedback?.error ? "error" : "ok"}>{feedback?.text}</div>
+    <ul className="mt-voices" aria-label="Andere Stimmen">
+      {GOOGLE_TTS_VOICES.filter((name) => name !== voice.draft).map((name) => <li key={name}>
+        <span>{voiceLabel(name)}<small>{name.replace("de-DE-", "").replace("-", " ")}</small></span>
+        {playButton(name, false)}
+        <button type="button" className="mt-link" aria-label={`Als Standard: ${voiceLabel(name)}`}
+          onClick={() => voice.setDraft(name)}>Als Standard</button>
+      </li>)}
+    </ul>
+    <p className="mt-muted">Die Ausgabe folgt der Text- und Sperrbegriff-Richtlinie. Anbieter: Google Cloud TTS</p>
     <audio data-voice-audio hidden ref={audioRef} />
-    {active && asideMount && createPortal(column, asideMount)}
-  </>;
+  </div>;
+}
+
+function voiceLabel(name: string): string {
+  return name.replace("de-DE-Neural2-", "Deutsch, Stimme ");
 }
 
 function voiceError(error: unknown): string {

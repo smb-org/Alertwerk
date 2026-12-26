@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import { BoxSettings } from "./BoxSettings";
-import { SceneView } from "./SceneView";
+import { EventIcon, SceneView } from "./SceneView";
 import type { SceneRequest, SceneTarget } from "./SceneView";
 import { SceneBackgroundControl, type SceneBackground } from "./SceneBackground";
 import { ScenePreview } from "./ScenePreview";
@@ -9,6 +9,9 @@ import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 import { resolveEditorScene, tilePreviewType, type EditorAlert, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
+import { eventLabels } from "../labels";
+import "../styles/gallery.css";
+import "../styles/scene.css";
 import { copyText } from "../shell/clipboard";
 import { topfiWidgetStatusLabel, type TopfiWidgetStatus } from "./topfi-status";
 
@@ -24,6 +27,7 @@ interface AlertOverviewProps {
   pendingIds: ReadonlySet<number>;
   deletePending: boolean;
   alertsLoadError: boolean;
+  alertsLoading: boolean;
   onCreate: () => void;
   onOpen: (alert: EditorAlert) => void;
   onOpenSceneAlert: (alert: EditorAlert) => void;
@@ -51,18 +55,34 @@ interface AlertOverviewProps {
   backgroundPending: boolean;
   onBackgroundChange: (value: SceneBackground) => void;
   onRetryPlacements: () => void;
-  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"]) => void;
-  onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => void;
+  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"], confirmed?: true) => unknown;
+  onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
+  /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
+  onNudgeChange: (flush: (() => unknown) | null) => void;
+  onSceneSelect: () => void;
   onOpenTopfiSettings: () => void;
 }
 
 export function AlertOverview({ store, activeSection, children, alerts, media, savedSceneSize, overlayUrl, pendingIds, sceneRequest, onCreate, onOpen,
   onOpenSceneAlert, onOpenScene, onDuplicate,
-  onDelete, onReloadAlert, alertReloading, onReloadConfig, onRetryAlerts, alertsLoadError, configReloading, pendingSceneFrames,
+  onDelete, onReloadAlert, alertReloading, onReloadConfig, onRetryAlerts, alertsLoadError, alertsLoading, configReloading, pendingSceneFrames,
   topfiFrame, topfiSubtitles, sceneBackground, backgroundPending,
   topfiPreviewUrl, topfiWidgetStatus, deletePending, scenePlacementReady, topfiPlacementReady, scenePlacementMessage, scenePlacementError, scenePlacementRetrying, scenePlacementBusyIds, topfiPlacementPending,
-  onBackgroundChange, onRetryPlacements, onAlertPlacementCommit, onTopfiPlacementCommit, onOpenTopfiSettings }: AlertOverviewProps) {
+  onBackgroundChange, onRetryPlacements, onAlertPlacementCommit, onTopfiPlacementCommit, onNudgeChange, onSceneSelect, onOpenTopfiSettings }: AlertOverviewProps) {
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
+  const [query, setQuery] = useState("");
+  const [eventFilter, setEventFilter] = useState("");
+  const usedEvents = useMemo(() => {
+    const used = new Set(alerts.flatMap((alert) => usageOf(alert).map((entry) => entry.event)));
+    return Object.keys(eventLabels).filter((type) => used.has(type));
+  }, [alerts]);
+  // Ein Filter ohne Treffer in den Regeln (z. B. nach dem Löschen) gilt als „Alle“.
+  const activeFilter = usedEvents.includes(eventFilter) ? eventFilter : "";
+  const needle = query.trim().toLocaleLowerCase("de");
+  const matches = (name: string): boolean => name.toLocaleLowerCase("de").includes(needle);
+  const shownAlerts = alerts.filter((alert) => matches(alert.name) &&
+    (!activeFilter || usageOf(alert).some((entry) => entry.event === activeFilter)));
+  const showTopfi = !activeFilter && matches("Topfi");
   const editorConflict = useEditor(store, (snapshot) => snapshot.editorConflict);
   const [selectedSceneId, setSelectedSceneId] = useState<SceneTarget | null>(null);
   const [visibilityState, setVisibilityState] = useState<{ alerts: readonly EditorAlert[]; hiddenKeys: ReadonlySet<string> }>(() =>
@@ -150,34 +170,44 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   }
 
   return <>
-    <section className="panel alerts-route-panel" id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts"
+    <section className="panel alerts-route-panel" id="panel-alerts" aria-label="Galerie"
       data-panel="alerts" hidden={activeSection !== "alerts"}>
       <div className="alert-overview" data-alert-overview hidden={editorOpen}>
         <div className="overview-head"><h1 className="panel-title" data-panel-heading="alerts">Alerts</h1>
           <div className="overview-actions">
+            <button type="button" className="btn-primary" data-alert-create onClick={onCreate}>Neuer Alert</button>
+            <input type="search" className="gallery-search" aria-label="Alerts suchen" placeholder="Alerts suchen"
+              value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
+            <span className="gallery-count" role="status">{alerts.length > 0 ? `${String(shownAlerts.length)} von ${String(alerts.length)}` : ""}</span>
+          </div>
+          <div className="gallery-row">
+          <div className="gallery-filter" role="group" aria-label="Nach Ereignis filtern">
+            {["", ...usedEvents].map((type) => <button key={type} type="button" aria-pressed={activeFilter === type}
+              onClick={() => setEventFilter(type)}>{type && <EventIcon type={type} />}{type ? eventLabels[type] : "Alle"}</button>)}
+          </div>
             <div className="overview-alert-conflict" data-editor-conflict-overview role="status" aria-live="polite" hidden={!editorConflict}>
               <span className="overview-alert-conflict-icon" aria-hidden="true">⚠</span>
               <span className="overview-alert-conflict-label-long">Entwurf im Konflikt</span>
               <span className="overview-alert-conflict-label-short">Konflikt</span>
               <button type="button" aria-label="Entwurf neu laden" disabled={alertReloading} onClick={onReloadAlert}>Neu laden</button>
             </div>
-            <button type="button" className="btn-primary" data-alert-create onClick={onCreate}>+ Alert</button>
           </div>
         </div>
         <div className="alert-tiles" data-alert-list aria-label="Alerts" role="list">
-          {alerts.map((alert) => <AlertTile key={alert.id} alert={alert} media={media} savedSceneSize={savedSceneSize} pending={pendingIds.has(alert.id)}
+          {shownAlerts.map((alert) => <AlertTile key={alert.id} alert={alert} media={media} savedSceneSize={savedSceneSize} pending={pendingIds.has(alert.id)}
             deletePending={deletePending} active={!editorOpen && activeSection === "alerts"} placementBusy={scenePlacementBusyIds.has(alert.id)}
             onOpen={() => onOpen(alert)} onDuplicate={() => onDuplicate(alert)} onDelete={() => onDelete(alert)} />)}
-          <TopfiTile savedSceneSize={savedSceneSize} widgetStatus={topfiWidgetStatus} previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles}
-            onOpenScene={() => onOpenScene("topfi")} onOpenSettings={onOpenTopfiSettings} />
+          {showTopfi && <TopfiTile savedSceneSize={savedSceneSize} widgetStatus={topfiWidgetStatus} previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles}
+            onOpenScene={() => onOpenScene("topfi")} onOpenSettings={onOpenTopfiSettings} />}
           {alerts.length === 0 && (alertsLoadError
-            ? <p className="muted" role="alert">Alerts konnten nicht geladen werden. <button type="button" className="btn-small" onClick={onRetryAlerts}>Erneut laden</button></p>
-            : <p className="muted">Noch keine Alerts. Lege einen Alert an.</p>)}
+            ? <p className="muted gallery-empty" role="alert">Alerts konnten nicht geladen werden. <button type="button" className="btn-small" onClick={onRetryAlerts}>Erneut laden</button></p>
+            : <p className="muted gallery-empty">{alertsLoading ? "Alerts werden geladen …" : "Noch keine Alerts. Lege einen Alert an."}</p>)}
+          {alerts.length > 0 && shownAlerts.length === 0 && !showTopfi && <p className="muted gallery-empty">Kein Alert passt zu Suche und Filter.</p>}
         </div>
       </div>
       {children}
     </section>
-    <section className="panel scene-route-panel" id="panel-scene" role="tabpanel" aria-labelledby="tab-scene"
+    <section className="panel scene-route-panel" id="panel-scene" aria-label="Szene"
       data-panel="scene" hidden={activeSection !== "scene"}>
       <div className="scene-overview" data-scene-overview>
         <h1 className="panel-title" data-panel-heading="scene" ref={sceneHeadingRef} tabIndex={-1}>Szene</h1>
@@ -215,9 +245,15 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
           active={activeSection === "scene"} topfiFrame={topfiFrame} topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
           background={sceneBackground}
           onSelect={(target) => {
+            onSceneSelect();
             if (!hiddenTargets.has(target)) setSelectedSceneId(target);
           }} onToggleVisibility={toggleSceneVisibility} onShowAll={() => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set() }))}
-          onOpen={onOpenSceneAlert} onAlertPlacementCommit={onAlertPlacementCommit} onTopfiPlacementCommit={onTopfiPlacementCommit} />
+          onShowOnly={(only) => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set([
+            ...alerts.filter((alert) => alert.id !== only).map(alertVisibilityKey),
+            ...(only === "topfi" ? [] : [topfiVisibilityKey])
+          ]) }))}
+          onOpen={onOpenSceneAlert} onAlertPlacementCommit={onAlertPlacementCommit} onTopfiPlacementCommit={onTopfiPlacementCommit}
+          onNudgeChange={onNudgeChange} />
       </div>
     </section>
   </>;
@@ -236,6 +272,23 @@ const topfiVisibilityKey = "system:topfi";
 
 function alertVisibilityKey(alert: Pick<EditorAlert, "record_id">): string {
   return `alert:${alert.record_id}`;
+}
+
+/** Verwendung eines Alerts, wie AlertsSection sie aus den Regeln ableitet. */
+function usageOf(alert: EditorAlert): Array<{ name: string; event?: string }> {
+  return alert.used_by ?? [];
+}
+
+/** Vorschauen stehen still; Videos laufen stumm, solange man die Kachel ansieht. */
+function watch(tile: HTMLElement, on: boolean): void {
+  if (on && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  for (const video of tile.querySelectorAll<HTMLVideoElement>(".alert-preview video")) {
+    if (on) {
+      video.muted = true;
+      video.loop = true;
+      void video.play()?.catch(() => undefined);
+    } else video.pause();
+  }
 }
 
 function TopfiTile({ savedSceneSize, widgetStatus, previewUrl, subtitles, onOpenScene, onOpenSettings }: TopfiTileProps) {
@@ -275,9 +328,13 @@ interface AlertTileProps {
 const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, pending, placementBusy, deletePending, active, onOpen, onDuplicate, onDelete }: AlertTileProps) {
   const scene = useMemo(() => resolveEditorScene(alert.doc, media, savedSceneSize, tilePreviewType(alert), "normal"),
     [alert, media, savedSceneSize]);
-  const usedBy = alert.used_by?.map((entry) => entry.name) ?? [];
-  const kind = alert.name;
-  return <article className="alert-tile" data-alert-id={alert.id} role="listitem">
+  const usedBy = usageOf(alert);
+  const first = usedBy[0];
+  return <article className="alert-tile" data-alert-id={alert.id} role="listitem"
+    onPointerEnter={(event) => watch(event.currentTarget, true)}
+    onPointerLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) watch(event.currentTarget, false); }}
+    onFocus={(event) => watch(event.currentTarget, true)}
+    onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) watch(event.currentTarget, false); }}>
     <button type="button" className="alert-tile-open" data-alert-open={alert.id} aria-label={`${alert.name} öffnen`}
       title={placementBusy ? "Platzierung wird gespeichert" : `${alert.name} öffnen`} disabled={placementBusy} onClick={onOpen}>
       <ScenePreview scene={scene} canvasSize={scene.canvas} ariaLabel={`Vorschau: ${alert.name}`} muted
@@ -288,14 +345,14 @@ const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, pendin
       <div className="alert-tile-heading"><h2 className="alert-tile-name">{alert.name}</h2><div className="alert-tile-actions">
         <button type="button" data-alert-duplicate={alert.id} disabled={pending} aria-label={`${alert.name} duplizieren`}
           title={`${alert.name} duplizieren`} onClick={onDuplicate}><Icon name="duplicate" /></button>
-        <button type="button" className="danger" data-alert-delete={alert.id} disabled={pending || deletePending}
+        <button type="button" data-alert-delete={alert.id} disabled={pending || deletePending}
           aria-label={`${alert.name} löschen`} title={`${alert.name} löschen`} onClick={onDelete}><Icon name="remove" /></button>
       </div></div>
-      <div className="alert-tile-body"><p className="alert-used-by">
-        {usedBy.length ? `Verwendet von: ${usedBy.join(", ")}` : "Noch in keiner Regel verwendet"}
+      <div className="alert-tile-body"><p className="alert-used-by" title={usedBy.map((entry) => entry.name).join(", ") || undefined}>
+        {first ? <><EventIcon type={first.event} /><span>{first.name}</span>
+          {usedBy.length > 1 && <span className="alert-used-more">+{usedBy.length - 1}</span>}</> : "In keiner Regel"}
       </p></div>
     </div>
-    <span className="sr-only" data-alert-kind={alert.id}>{kind}</span>
   </article>;
 });
 

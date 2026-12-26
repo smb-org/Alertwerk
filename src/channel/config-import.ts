@@ -93,8 +93,14 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
  * with a list, unless `allowMissing` is set: then the sound of an alert is cleared, layers with such a media and
  * webhook actions are dropped.
  */
+/**
+ * `true` allows whatever is missing. A caller that names what it confirmed (comma separated export ids) is asked again
+ * if anything else is missing by now.
+ */
+export type AllowMissing = boolean | { media: string | null; webhooks: string | null };
+
 export function applyImport(ctx: ConfigTransferContext, body: unknown,
-  allowMissing: boolean, actor: ChangeActor): TransferResult {
+  allowMissing: AllowMissing, actor: ChangeActor): TransferResult {
   const fail = (error: string, status: number, extra: Record<string, unknown> = {}): TransferResult =>
     ({ status, body: { error, ...extra } });
   if (runsOnNewerSchema(ctx)) return fail("delete_locked", 503);
@@ -276,7 +282,11 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
       bytes: exportedMedia.get(id)?.bytes ?? null }));
   const missing = { missing_media: missingMedia, missing_webhook_targets: [...missingWebhooks.values()] };
   if (errors.length > 0) return fail("validation_failed", 400, { fields: errors.slice(0, 100), ...missing });
-  if (!allowMissing && (missingMedia.length > 0 || missingWebhooks.size > 0)) {
+  const unconfirmed = (list: string | null, ids: Array<number | string>): boolean =>
+    list !== null && ids.some((id) => !list.split(",").includes(String(id)));
+  if (allowMissing === false ? missingMedia.length > 0 || missingWebhooks.size > 0
+    : allowMissing !== true && (unconfirmed(allowMissing.media, missingMedia.map((item) => item.id)) ||
+      unconfirmed(allowMissing.webhooks, [...missingWebhooks.keys()]))) {
     return fail("missing_references", 409, missing);
   }
 
@@ -325,6 +335,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
         member.user_id, listMap.get(list.id)!, member.login, member.display_name,
         joined.get(JSON.stringify([listMap.get(list.id), member.user_id, member.login, member.display_name])) ?? now);
     }
+    ctx.writeKv("counter_generation", String(Number(ctx.readKv("counter_generation") ?? 0) + 1));
     sql.exec("DELETE FROM counter");
     for (const counter of counters) sql.exec(
       "INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, ?, ?)",

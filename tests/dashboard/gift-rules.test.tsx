@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useState } from "react";
 import { cleanup, fireEvent } from "@testing-library/react";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import { Aside } from "../../src/dashboard/sections/Aside";
 import { isPersonalRule, subOnlyConditionLabels, unreachableBecause } from "../../src/dashboard/rules/gift-rules-ui";
 import { mergeGiftRules } from "../../src/shared/gift-rules";
 import type { Rule, RuleCondition } from "../../src/shared/types";
@@ -20,6 +18,13 @@ function makeRule(patch: Omit<Partial<Rule>, "conditions"> & { conditions?: Rule
     choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }],
     needs_remote: false, tts_user_text: null, updated_at: 1, revision: 1, ...rest
   };
+}
+
+/** Cheer ist ein Gleis der Bits-Linie: erst die Linie, dann die Art. */
+function openKind(type: string): void {
+  const line = type === "channel.cheer" ? "channel.bits.use" : type;
+  fireEvent.click(document.querySelector(`[data-rule-tabs] [data-event="${line}"]`) as HTMLButtonElement);
+  if (line !== type) fireEvent.click(document.querySelector(`[data-kind="${type}"]`) as HTMLButtonElement);
 }
 
 describe("gift rule helpers", () => {
@@ -94,22 +99,21 @@ function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: R
   });
   vi.stubGlobal("fetch", fetchMock);
   function Fixture() {
-    const [asideMount, setAsideMount] = useState<HTMLDivElement | null>(null);
-    const [previewMount, setPreviewMount] = useState<HTMLDivElement | null>(null);
     return <>
       <div className="section-layout" data-active-panel="rules">
         <div className="sections">
           <section className="panel" id="panel-rules" role="tabpanel" data-panel="rules">
-            <RulesSection channelId="1234" active asideMount={asideMount} previewMount={previewMount} />
+            <RulesSection channelId="1234" active />
           </section>
         </div>
-        <Aside channelId="1234" activeSection="rules" onRulePreviewMount={setPreviewMount} onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />
       <Toasts />
     </>;
   }
   renderDashboard(<Fixture />);
+  // Die Seite beginnt auf dem Linienplan; diese Fälle prüfen die Linie „Raid“.
+  fireEvent.click(document.querySelector<HTMLButtonElement>('[data-open-line="channel.raid"]')!);
   return requests;
 }
 
@@ -194,9 +198,9 @@ describe("gift flag in the rule editor", () => {
     expect(document.querySelector("[data-gift-warning]")).toBeNull();
     fireEvent.click(giftBox()!);
     expect(document.querySelector("[data-gift-warning]")).not.toBeNull();
-    expect(document.querySelector<HTMLButtonElement>("[data-editor-save]")!.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>("[data-page-save]")!.disabled).toBe(true);
     fireEvent.change(document.getElementById("name") as HTMLInputElement, { target: { value: "Neu" } });
-    expect(document.querySelector<HTMLButtonElement>("[data-editor-save]")!.disabled).toBe(false);
+    expect(document.querySelector<HTMLButtonElement>("[data-page-save]")!.disabled).toBe(false);
   });
 
   it("names several sub-only conditions together", async () => {
@@ -220,7 +224,7 @@ describe("gift flag in the rule editor", () => {
     fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-info") as HTMLButtonElement);
     await vi.waitFor(() => expect(giftBox()).not.toBeNull());
     for (const type of ["channel.raid", "channel.subscription.gift", "channel.cheer"]) {
-      fireEvent.click(document.querySelector(`[data-rule-tabs] [data-event="${type}"]`) as HTMLButtonElement);
+      openKind(type);
       await vi.waitFor(() => expect(document.querySelector(`[data-rule-list-event="${type}"]`)).not.toBeNull());
       expect(giftBox()).toBeNull();
     }
@@ -618,7 +622,7 @@ describe("inherited rules on the gift tab", () => {
 
   const SHARED = "Soll mal das eine, mal das andere laufen, nimm beide in eine gemeinsame Regel.";
   async function openTab(event: string, ids: number[]): Promise<void> {
-    fireEvent.click(document.querySelector(`[data-rule-tabs] [data-event="${event}"]`) as HTMLButtonElement);
+    openKind(event);
     await vi.waitFor(() => expect(rowIds()).toEqual(ids));
   }
 

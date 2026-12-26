@@ -13,7 +13,7 @@ export interface ConnectionStatus {
 
 export interface Subscriptions {
   subscriptions?: { ids?: string[] };
-  sync?: { status?: string; updatedAt?: number };
+  sync?: { status?: string; updatedAt?: number; failedTypes?: string[] };
 }
 
 export interface ConnectionLinks {
@@ -40,7 +40,7 @@ interface QueryOptions {
   enabled?: boolean;
 }
 
-const STATUS_POLL_MS = 15_000;
+export const STATUS_POLL_MS = 15_000;
 const STATUS_ATTEMPT_TIMEOUT_MS = 10_000;
 const STATUS_RETRY_DELAY_MS = 1_000;
 
@@ -136,15 +136,6 @@ export function useConnectionLinks(channelId: string, { enabled = true, reloadOn
     ...linksQueryOptions(channelId),
     enabled,
     ...(reloadOnMount ? { refetchOnMount: "always" as const } : {})
-  });
-}
-
-export function useConnectionMembers(channelId: string) {
-  return useQuery({
-    queryKey: keys.members(channelId),
-    queryFn: ({ signal }) => request<{ members?: ConnectionMember[] }>(
-      `/api/c/${encodeURIComponent(channelId)}/members`, { signal }
-    )
   });
 }
 

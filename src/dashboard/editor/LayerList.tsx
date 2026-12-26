@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { clampGeometry, orderLayersForEditor } from "../../editor";
+import { EditorIcon } from "./EditorIcon";
+import { reorderLayer } from "./layer-actions";
 import { COMPOSITION_PRESETS, STARTER_COMPOSITIONS } from "../../composition-presets";
 import type { CanvasSize, CompositionLayer, RenderState } from "../../shared/types";
 import { EFFECT_CATALOGUE, validateLayerFx } from "../../shared/effects";
@@ -7,7 +9,7 @@ import { toast } from "../shell/toast";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
 import { defaultMediaBox } from "./media-box";
-import { hasAudibleVideo, prepareLayerCopy } from "./media-selection";
+import { hasAudibleVideo } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 
@@ -22,6 +24,8 @@ const kindLabels: Record<CompositionLayer["type"], string> = {
   video: "Video", image: "Bild", text: "Text", avatar: "Avatar", speaking: "Sprechanzeige", shape: "Form"
 };
 
+const INSERT = [["text", "Text"], ["image", "Bild"], ["video", "Video"], ["avatar", "Avatar"], ["shape", "Form"], ["speaking", "Stimme"]] as const;
+
 export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }: LayerListProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
@@ -33,6 +37,8 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
   const [editingLayer, setEditingLayer] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const ordered = useMemo(() => orderLayersForEditor(doc?.layers ?? []), [doc?.layers]);
+  // Every keystroke clones the document; only another order is a reason to scroll again.
+  const orderKey = ordered.map((layer) => layer.id).join(" ");
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
 
   useEffect(() => {
@@ -46,9 +52,15 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
 
   useEffect(() => {
     if (!editorOpen || !selectedLayerId) return;
-    const row = listRef.current?.querySelector<HTMLElement>(`.layer-row[data-layer-id="${CSS.escape(selectedLayerId)}"]`);
-    if (row) requestAnimationFrame(() => row.scrollIntoView({ block: "nearest" }));
-  }, [editorOpen, ordered, selectedLayerId]);
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>(`.layer-row[data-layer-id="${CSS.escape(selectedLayerId)}"]`);
+    // Only the list scrolls; `scrollIntoView` would take the page with it.
+    if (list && row) requestAnimationFrame(() => {
+      const outer = list.getBoundingClientRect();
+      const inner = row.getBoundingClientRect();
+      list.scrollTop += Math.min(0, inner.top - outer.top) + Math.max(0, inner.bottom - outer.bottom);
+    });
+  }, [editorOpen, orderKey, selectedLayerId]);
 
   function addLayer(type: CompositionLayer["type"]): void {
     if (!doc) return;
@@ -132,49 +144,11 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
     toast(`${starter.label} importiert. Änderungen speichern.`);
   }
 
-  function reorder(sourceId: string, targetId: string): void {
-    if (!doc || sourceId === targetId) return;
-    store.actions.mutate((next) => {
-      const nextOrdered = orderLayersForEditor(next.layers);
-      const sourceIndex = nextOrdered.findIndex((layer) => layer.id === sourceId);
-      const targetIndex = nextOrdered.findIndex((layer) => layer.id === targetId);
-      if (sourceIndex < 0 || targetIndex < 0) return;
-      const [moving] = nextOrdered.splice(sourceIndex, 1);
-      nextOrdered.splice(targetIndex, 0, moving!);
-      nextOrdered.forEach((layer, index) => { layer.z = nextOrdered.length - index - 1; });
-    });
-  }
-
   function order(direction: -1 | 1): void {
     if (!selected) return;
     const index = ordered.findIndex((layer) => layer.id === selected.id);
     const target = ordered[index + direction];
-    if (target) reorder(selected.id, target.id);
-  }
-
-  function duplicate(): void {
-    if (!selected || !doc || doc.layers.length >= 24) return;
-    const duplicate = prepareLayerCopy(selected);
-    let index = doc.layers.length + 1;
-    let id = `layer_${String(index)}`;
-    while (doc.layers.some((layer) => layer.id === id)) { index += 1; id = `layer_${String(index)}`; }
-    duplicate.id = id;
-    duplicate.name = `${selected.name} Kopie`;
-    duplicate.x += 2;
-    duplicate.y += 2;
-    duplicate.z = Math.max(...doc.layers.map((layer) => layer.z), -1) + 1;
-    store.actions.mutate((next) => { next.layers.push(duplicate); });
-    store.actions.setSelectedLayer(id);
-  }
-
-  function remove(): void {
-    if (!selected) return;
-    const nextId = ordered.find((layer) => layer.id !== selected.id)?.id ?? null;
-    store.actions.mutate((next) => {
-      next.layers = next.layers.filter((item) => item.id !== selected.id);
-      next.layers.sort((a, b) => a.z - b.z).forEach((layer, index) => { layer.z = index; });
-    });
-    store.actions.setSelectedLayer(nextId);
+    if (target) reorderLayer(store, selected.id, target.id);
   }
 
   function rename(layerId: string): void {
@@ -188,19 +162,25 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
 
   return <>
     <section className="editor-column layer-column">
-      <div className="layer-head"><h3>Ebenen</h3><div className="layer-add-menu"><details ref={menuRef} onKeyDown={(event) => {
+      <div className="layer-head">
+        <div className="layer-insert" role="group" aria-label="Ebene hinzufügen">
+          {INSERT.map(([type, label]) => {
+            const missing = (type === "video" || type === "image") && !media.some((item) => item.kind === type);
+            return <button type="button" key={type} data-add-layer={type} disabled={missing}
+              aria-label={`${kindLabels[type]} hinzufügen`} title={missing ? "Zuerst ein passendes Medium hochladen." : `${kindLabels[type]} hinzufügen`}
+              onClick={() => addLayer(type)}><EditorIcon name={type} /><span>{label}</span></button>;
+          })}
+        </div>
+        {/* Steht nach den Einfüge-Knöpfen: Bei offenem Menü führt Tab von hier nur noch hinein. */}
+        <div className="layer-add-menu"><details ref={menuRef} onToggle={(event) => {
+        // Auf dem Telefon scrollt der Editor in sich: Das geöffnete Menü soll ganz im Bild stehen.
+        if (event.currentTarget.open) event.currentTarget.querySelector(".layer-menu-popover")?.scrollIntoView({ block: "nearest" });
+      }} onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.open) return;
         event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false;
         event.currentTarget.querySelector("summary")?.focus();
       }}>
-        <summary>+ Ebene</summary><div className="layer-menu-popover"><h4>Ebenen</h4>
-          {(["video", "image", "text", "avatar", "speaking", "shape"] as const).map((type) => <button type="button"
-            key={type} data-add-layer={type} disabled={(type === "video" || type === "image") && !media.some((item) => item.kind === type)}
-            title={(type === "video" || type === "image") && !media.some((item) => item.kind === type) ? "Zuerst ein passendes Medium hochladen." : ""}
-            onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); addLayer(type); }}>
-            {type === "video" ? "Video hinzufügen" : type === "image" ? "Bild hinzufügen" : type === "text" ? "Text hinzufügen" :
-              type === "avatar" ? "Avatar hinzufügen" : type === "speaking" ? "Sprechanzeige hinzufügen" : "Form hinzufügen"}
-          </button>)}
+        <summary><EditorIcon name="blocks" /><span>Bausteine</span></summary><div className="layer-menu-popover">
           <h4>Bausteine</h4><select data-editor-preset defaultValue=""><option value="">Baustein wählen</option>
             {[...new Set(COMPOSITION_PRESETS.map((preset) => preset.group))].map((group) => <optgroup label={group} key={group}>
               {COMPOSITION_PRESETS.filter((preset) => preset.group === group).map((preset) => <option value={preset.id} key={preset.id}
@@ -222,32 +202,42 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
             importStarter((root?.querySelector("[data-starter-composition]") as HTMLSelectElement | null)?.value ?? "");
           }}>Importieren</button></div>
         </div>
-      </details></div></div>
+      </details></div>
+      </div>
+      <div className="layer-title"><h3>Ebenen</h3>
+        {(["up", "down"] as const).map((direction) => {
+          const label = `${selected?.name ?? "Ebene"} nach ${direction === "up" ? "oben" : "unten"}`;
+          return <button type="button" key={direction} data-layer-action={direction} data-layer-action-id={selected?.id}
+            disabled={!selected || (direction === "up" ? ordered[0]?.id : ordered.at(-1)?.id) === selected.id}
+            aria-label={label} title={label} onClick={() => order(direction === "up" ? -1 : 1)}><Icon name={direction} /></button>;
+        })}
+      </div>
       <div className="editor-column-scroll" data-layer-list aria-label="Ebenenliste" ref={listRef}>
         {!doc?.layers.length && <p className="muted">Ebene hinzufügen, um zu beginnen.</p>}
         {ordered.map((layer) => {
           const detail = layer.type === "text" ? ` · „${layer.text}“` : layer.type === "speaking" ? ` · ${{ bars: "Balken", pulse: "Punkt · Puls", ring: "Ring" }[layer.style]}` :
             layer.type === "avatar" ? ` · ${{ square: "Quadrat", circle: "Kreis", rounded: "Abgerundet" }[layer.shape]}` :
               layer.type === "shape" ? ` · ${layer.fill && "gradient" in layer.fill ? "Verlauf" : "Fläche"}` : "";
+          // Die zweite Zeile steht nur da, wenn sie mehr sagt als der Name.
+          const second = layer.name === kindLabels[layer.type] ? detail.replace(" · ", "") : `${kindLabels[layer.type]}${detail}`;
           const hidden = hiddenLayers.has(layer.id);
           const locked = lockedLayers.has(layer.id);
           return <div className={`layer-row${selectedLayerId === layer.id ? " is-selected" : ""}`} data-layer-id={layer.id} key={layer.id}
             onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
-              event.preventDefault(); const source = event.dataTransfer?.getData("text/plain"); if (source) reorder(source, layer.id);
+              event.preventDefault(); const source = event.dataTransfer?.getData("text/plain"); if (source) reorderLayer(store, source, layer.id);
             }}>
-            <span className="layer-drag-handle" data-layer-drag-handle={layer.id} draggable role="img" aria-label={`${layer.name} verschieben`}
+            <span className="layer-drag-handle layer-type-icon" data-layer-drag-handle={layer.id} draggable role="img"
+              aria-label={`${layer.name} verschieben`} title={kindLabels[layer.type]}
               onDragStart={(event) => { event.dataTransfer.setData("text/plain", layer.id); event.dataTransfer.effectAllowed = "move"; }}>
-              {String(layer.z).padStart(2, "0")}
-            </span>
-            <span className="layer-type-icon" title={kindLabels[layer.type]} aria-hidden="true">
-              {layer.type === "text" ? "T" : layer.type === "shape" ? "◇" : layer.type === "avatar" ? "◉" : layer.type === "speaking" ? "≋" : layer.type === "image" ? "▧" : "▶"}
+              <EditorIcon name={layer.type} />
             </span>
             {editingLayer === layer.id ? <input aria-label={`${layer.name} umbenennen`} value={renameValue} autoFocus
               onChange={(event) => setRenameValue(event.currentTarget.value)} onBlur={() => rename(layer.id)}
               onKeyDown={(event) => { if (event.key === "Enter") rename(layer.id); if (event.key === "Escape") setEditingLayer(null); }} /> :
               <button type="button" className="layer-select" data-layer-action="select" data-layer-action-id={layer.id}
-                data-kind={`${kindLabels[layer.type]}${detail}`} title={`${layer.name} · ${kindLabels[layer.type]}${detail}`}
+                data-kind={`${kindLabels[layer.type]}${detail}`} data-second={second || undefined} title={`${layer.name} · ${kindLabels[layer.type]}${detail}`}
                 aria-label={`${layer.name}, ${kindLabels[layer.type]}${detail}`} aria-pressed={selectedLayerId === layer.id}
+                data-z={selectedLayerId === layer.id ? String(layer.z).padStart(2, "0") : undefined}
                 onClick={() => store.actions.setSelectedLayer(layer.id)} onDoubleClick={() => { setRenameValue(layer.name); setEditingLayer(layer.id); }}
                 onKeyDown={(event) => {
                   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -272,19 +262,6 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
               aria-pressed={locked} onClick={() => store.actions.toggleLockedLayer(layer.id)}><Icon name={locked ? "lock" : "unlock"} /></button>
           </div>;
         })}
-      </div>
-      <div className="layer-action-toolbar" data-layer-actions data-layer-id={selected?.id} role={selected ? "toolbar" : undefined}
-        aria-label={selected ? `${selected.name} Aktionen` : undefined} hidden={!selected}>
-        {selected && <>
-          <button type="button" data-layer-action="up" data-layer-action-id={selected.id} disabled={ordered[0]?.id === selected.id}
-            aria-label={`${selected.name} nach oben`} title={`${selected.name} nach oben`} onClick={() => order(-1)}><Icon name="up" /></button>
-          <button type="button" data-layer-action="down" data-layer-action-id={selected.id} disabled={ordered.at(-1)?.id === selected.id}
-            aria-label={`${selected.name} nach unten`} title={`${selected.name} nach unten`} onClick={() => order(1)}><Icon name="down" /></button>
-          <button type="button" data-layer-action="duplicate" data-layer-action-id={selected.id} aria-label={`${selected.name} duplizieren`}
-            title={`${selected.name} duplizieren`} onClick={duplicate}><Icon name="duplicate" /></button>
-          <button type="button" data-layer-action="remove" data-layer-action-id={selected.id} aria-label={`${selected.name} löschen`}
-            title={`${selected.name} löschen`} onClick={remove}><Icon name="remove" /></button>
-        </>}
       </div>
     </section>
   </>;

@@ -1,3 +1,4 @@
+import { openKind, openLine, openView } from "./navigation";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
 
@@ -23,6 +24,7 @@ test.beforeEach(async ({ page }) => {
     return (await response.json() as { rules: RuleApiItem[] }).rules;
   });
   rulesByPage.set(page, baseline);
+  await openLine(page);
 });
 
 test.afterEach(async ({ page }) => {
@@ -46,7 +48,7 @@ test.afterEach(async ({ page }) => {
 });
 
 test("alert tiles open the full editor and return to the overview", async ({ page }) => {
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   const tile = page.locator("[data-alert-list] .alert-tile").first();
   await expect(tile).toBeVisible();
   await tile.locator("[data-alert-open]").click();
@@ -122,6 +124,7 @@ test("always and variant side-effect rows stay inside their cards at desktop and
   expect(seeded.status, seeded.error).toBe(201);
   expect(seeded.id).toBeTruthy();
   await page.reload();
+  await openLine(page);
   const rule = page.locator(`#rules [data-rule-id="${String(seeded.id)}"]`);
   await expect(rule).toBeVisible();
   await rule.locator(".rule-info").click();
@@ -130,12 +133,14 @@ test("always and variant side-effect rows stay inside their cards at desktop and
 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 360, height: 740 }]) {
     await page.setViewportSize(viewport);
+    // Auf dem Handy steht die Werkbank allein, die Regel ist schon gewählt.
     const addLink = page.locator("#extra [data-add-always]");
     await addLink.scrollIntoViewIfNeeded();
     const addGeometry = await page.evaluate(() => {
       const section = document.querySelector<HTMLElement>("#extra")!;
       const link = section.querySelector<HTMLElement>("[data-add-always]")!;
-      return { section: section.getBoundingClientRect().toJSON(), link: link.getBoundingClientRect().toJSON(),
+      // Links steht das Wort des Satzes („dazu“), der Link beginnt in der Spalte daneben.
+      return { section: { x: section.querySelector("h2")!.getBoundingClientRect().right }, link: link.getBoundingClientRect().toJSON(),
         whiteSpace: getComputedStyle(link).whiteSpace };
     });
     expect(Math.abs(addGeometry.link.x - addGeometry.section.x), "the add link starts at the section edge")
@@ -231,13 +236,12 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const seeded = await seedPreviewRules(page);
   await page.reload();
-  await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
   const row = (id: number) => page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`);
   const preview = page.locator("[data-rule-preview-mount]");
   const caption = preview.locator("[data-sidebar-caption]");
   const variant = preview.locator("[data-rule-preview-variant]");
-  const details = page.locator("[data-settings-aside] details");
-  if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
 
   await row(seeded.single).click();
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
@@ -247,6 +251,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await row(seeded.multi).click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
   await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
+  await page.locator("[data-rule-test-bar] summary").click();
   await page.locator("[data-force-choice]").selectOption("0");
   await expect(variant).toHaveText("Variante 1 von 3 · 0 %");
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
@@ -257,6 +262,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   // Der Entwurf zählt, nicht der gespeicherte Stand; Verwerfen stellt die Vorschau zurück.
   await page.locator("[data-force-choice]").selectOption("");
   await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
+  await page.locator("[data-rule-test-bar] summary").click();
   const alertSelect = page.locator("[data-action-alert]").nth(1);
   await expect(alertSelect).toHaveValue(String(seeded.secondId));
   await alertSelect.selectOption({ label: seeded.first });
@@ -264,7 +270,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await page.locator("[data-advanced-toggle]").click();
   await page.getByLabel("Eigener Text für diese Regel").fill("Eigener Vorschautext");
   await expect(preview.locator("[data-sidebar-preview-canvas]")).toContainText("Eigener Vorschautext");
-  await page.locator("[data-editor-discard]").click();
+  await page.locator("[data-page-discard]").click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
   await expect(preview.locator("[data-sidebar-preview-canvas]")).not.toContainText("Eigener Vorschautext");
 
@@ -289,9 +295,8 @@ test("rule preview note stays readable in a very flat scene", async ({ page }) =
     }, baseline.revision);
     expect(status).toBe(200);
     await page.reload();
-    await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
-    const details = page.locator("[data-settings-aside] details");
-    if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+    await openLine(page);
+    await openKind(page, "channel.cheer");
     await page.locator(`#rules [data-rule-id="${String(seeded.none)}"] .rule-info`).click();
     const frame = page.locator("[data-rule-preview-mount] .scene-ratio-preview");
     const note = frame.locator("p");
@@ -318,11 +323,13 @@ test("rule preview fits a 360 px wide window", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const seeded = await seedPreviewRules(page);
   await page.reload();
-  await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
-  const details = page.locator("[data-settings-aside] details");
-  if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
   const preview = page.locator("[data-rule-preview-mount]");
   for (const id of [seeded.single, seeded.multi, seeded.topfi, seeded.none]) {
+    // Eine Ebene zur Zeit: vor der nächsten Regel zurück zur Liste.
+    const back = page.locator("[data-pane-back]");
+    if (await back.isVisible()) await back.click();
     await page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`).click();
     await expect(preview).toBeVisible();
     await expect(preview).not.toContainText("geladen");
@@ -354,6 +361,7 @@ test("the gift tab lists rules in the order a gift checks them", async ({ page }
     return { missing, inherited, suffix };
   });
   await page.reload();
+  await openLine(page);
   await page.locator('[data-rule-tabs] [data-event="channel.subscription.gift"]').click();
   const rows = page.locator("#rules [data-rule-id]");
   await expect(rows.locator(`xpath=self::*[@data-rule-id="${String(seeded.inherited)}"]`)).toBeVisible();
@@ -403,6 +411,7 @@ test("the controls of a condition share one line, hints stand below the value", 
   // Ohne Listen, damit der Hinweis erscheint. Der Entwurf wird nicht gespeichert.
   await page.route("**/api/c/4567/lists", (route) => route.fulfill({ json: { lists: [] } }));
   await page.reload();
+  await openLine(page);
   await page.locator('[data-rule-tabs] [data-event="channel.raid"]').click();
   await page.locator("[data-new-rule]").click();
   const add = async (field: string, operator?: string) => {
@@ -420,6 +429,9 @@ test("the controls of a condition share one line, hints stand below the value", 
   const rows = page.locator("#conditions .condition");
   await expect(rows).toHaveCount(6);
   const hint = rows.nth(2).getByText("Lege zuerst eine Liste unter „Listen“ an.");
+  // In der Werkbank ist nur eine Zeile offen.
+  await page.locator("#conditions details").evaluateAll((all) => all.forEach((element) => { (element as HTMLDetailsElement).open = false; }));
+  await page.locator("#conditions details").nth(2).locator("summary").click();
   await expect(hint).toBeVisible();
 
   const layout = () => rows.evaluateAll((items) => items.map((row) => {
@@ -427,6 +439,8 @@ test("the controls of a condition share one line, hints stand below the value", 
       const { left, right, top, bottom } = element.getBoundingClientRect();
       return { left, right, top, bottom, middle: (top + bottom) / 2 };
     };
+    // Zum Messen öffnen: gleich danach gelesen, bevor die Werkbank die anderen wieder schließt.
+    row.closest("details")!.open = true;
     const [field, operator, ...values] = [...row.querySelectorAll("select,input")].map(box);
     const belowElement = row.querySelector(".satz-condition-hint,.satz-days");
     return { field: field!, operator: operator!, values, remove: box(row.querySelector(".satz-remove")!),
@@ -481,6 +495,7 @@ test("the advanced toggle shows its state without moving the editor head", async
   for (const width of [1519, 360]) {
     await page.setViewportSize({ width, height: 739 });
     await page.reload();
+    await openLine(page);
     await page.locator("#rules .rule-info").first().click();
     await page.evaluate(() => document.fonts.ready);
     const toggle = page.locator("[data-advanced-toggle]");
@@ -496,7 +511,7 @@ test("the advanced toggle shows its state without moving the editor head", async
     await toggle.click();
     const amber = await page.evaluate(() => {
       const probe = document.body.appendChild(document.createElement("i"));
-      probe.style.color = "var(--color-amber)";
+      probe.style.color = "var(--color-signal)";
       const color = getComputedStyle(probe).color;
       probe.remove();
       return color;
@@ -526,6 +541,7 @@ test("a long own text without a break stays inside the rule editor", async ({ pa
   for (const width of [1519, 700, 390]) {
     await page.setViewportSize({ width, height: 739 });
     await page.reload();
+    await openLine(page);
     await page.locator("#rules .rule-info").first().click();
     await page.locator("[data-advanced-toggle]").click();
     const field = page.getByLabel("Eigener Text für diese Regel");
@@ -535,6 +551,16 @@ test("a long own text without a break stays inside the rule editor", async ({ pa
       const box = (await part.boundingBox())!;
       expect(box.x + box.width, `${String(width)} px`).toBeLessThanOrEqual(section.x + section.width + 0.5);
     }
-    await page.locator("[data-editor-discard]").click();
+    await page.locator("[data-page-discard]").click();
   }
+});
+
+test("the phone list offers no test buttons for the rule it does not show", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".rules-line[data-pane=list]")).toBeVisible();
+  await expect(page.locator("[data-rule-test-send]")).toBeHidden();
+  await expect(page.locator("[data-rule-check]")).toBeHidden();
+  await page.locator("[data-new-rule]").click();
+  await expect(page.locator(".test-values>summary")).toContainText("Neue Regel");
+  await expect(page.locator("[data-rule-test-send]")).toBeVisible();
 });

@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useSavedSceneSize } from "../data/scene-size";
 import { overlayOutdated, overlayOutdatedHints, overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
 import { copyText } from "./clipboard";
+import { Icon } from "./icons";
 
 interface OverlayWarningProps {
   channelId: string;
@@ -24,18 +25,12 @@ export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: Ov
   const text = overlay === "ready" ? `Overlay verbunden${count === null ? "" : ` · ${String(count)}`}`
     : overlay === "disconnected" ? "Overlay getrennt" : "Overlay-Status nicht verfügbar";
   const state = overlay === "ready" ? "ok" : overlay === "disconnected" ? "error" : "muted";
-  const liveSince = Number(status.data?.live_since);
-  const liveLabel = Number.isSafeInteger(liveSince) && liveSince > 0
-    ? `Live seit ${new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" }).format(liveSince)}` : "";
-
-  return <>
-    {(overlay === "disconnected" || outdated) && !checking
-      ? <OverlayWarning channelId={channelId} invited={invited} onOpenConnection={onOpenConnection} outdatedHints={overlayOutdatedHints(socket, failed)} />
-      : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status>
-        {checking ? "Verbindung wird geprüft" : text}
-      </span>}
-    <span className="status-chip" data-state="ok" data-live-status hidden={!liveLabel}>{liveLabel}</span>
-  </>;
+  return (overlay === "disconnected" || outdated) && !checking
+    ? <OverlayWarning channelId={channelId} invited={invited} onOpenConnection={onOpenConnection} outdatedHints={overlayOutdatedHints(socket, failed)} />
+    : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status>
+      <Icon name={checking ? "clock" : overlay === "ready" ? "obs" : "unknown"} size={18} />
+      <span className="status-text">{checking ? "Verbindung wird geprüft" : text}</span>
+    </span>;
 }
 
 /** Nur eingehängt, solange das Overlay getrennt oder veraltet ist. Danach ist das Popover deshalb immer wieder zu. */
@@ -106,7 +101,7 @@ function OverlayWarning({ channelId, invited, onOpenConnection, outdatedHints = 
   return <>
     <button ref={chipRef} type="button" className="status-chip" data-state={outdated ? "warning" : "error"} data-shell-status
       data-overlay-warning aria-expanded={open} aria-controls={popoverId} onClick={() => setOpen(!open)}>
-      {outdated ? "Overlay veraltet" : "Overlay getrennt"}</button>
+      <Icon name="warning" size={18} /><span className="status-text">{outdated ? "Overlay veraltet" : "Overlay getrennt"}</span></button>
     {open && <div ref={popoverRef} id={popoverId} className="overlay-popover" role="group"
       aria-label={outdated ? "Overlay veraltet" : "Overlay verbinden"} data-overlay-popover tabIndex={-1}>
       {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : <>
@@ -116,7 +111,7 @@ function OverlayWarning({ channelId, invited, onOpenConnection, outdatedHints = 
           }} />}
         <OverlaySizeHint channelId={channelId} />
       </>}
-      <a href="#connection" onClick={(event) => {
+      <a href="#kanal/verbindung" onClick={(event) => {
         event.preventDefault();
         if (onOpenConnection()) setOpen(false);
       }}>Verbindung und Status</a>

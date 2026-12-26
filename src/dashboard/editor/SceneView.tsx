@@ -8,7 +8,9 @@ import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { ScenePreview } from "./ScenePreview";
 import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 import { resolveEditorScene, tilePreviewType, type EditorAlert, type EditorMedia } from "./preview";
+import { confirmLive, mayBeLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
+import { eventLine, Glyph } from "../event-log/icons";
 
 export interface SceneViewProps {
   alerts: readonly EditorAlert[];
@@ -30,9 +32,12 @@ export interface SceneViewProps {
   onSelect: (id: SceneTarget) => void;
   onToggleVisibility: (id: SceneTarget) => void;
   onShowAll: () => void;
+  onShowOnly: (target: SceneTarget) => void;
   onOpen: (alert: EditorAlert) => void;
-  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"]) => void;
-  onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => void;
+  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"], confirmed?: true) => unknown;
+  onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
+  /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
+  onNudgeChange: (flush: (() => unknown) | null) => void;
 }
 
 interface SceneGeometry extends Geometry { id: string }
@@ -68,19 +73,25 @@ interface ActiveDrag {
   altKey: boolean;
 }
 
+/** So lange müssen die Pfeiltasten ruhen, bis eine Verschiebung geschrieben wird. */
+const NUDGE_REST_MS = 600;
+
 export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placementReady, topfiPlacementReady, disabledAlertIds, topfiDisabled, selectedId, hiddenTargets,
   visibleTargetCount, active = true, topfiFrame, topfiSubtitles = true, topfiPreviewUrl, background, onSelect, onOpen,
-  onToggleVisibility, onShowAll, onAlertPlacementCommit, onTopfiPlacementCommit }: SceneViewProps) {
+  onToggleVisibility, onShowAll, onShowOnly, onAlertPlacementCommit, onTopfiPlacementCommit, onNudgeChange }: SceneViewProps) {
   const sceneStageRef = useRef<HTMLDivElement>(null);
   const activeDrag = useRef<ActiveDrag | null>(null);
   const [dragPreview, setDragPreview] = useState<{ id: string; geometry: Geometry } | null>(null);
   const suppressNextClick = useRef(false);
+  const [listQuery, setListQuery] = useState("");
   const suppressNextClickTimer = useRef<number | null>(null);
   const cropWarningRef = useRef<HTMLDivElement>(null);
-  const [cropState, setCropState] = useState<{ active: boolean; warning: CropWarning | null }>(() => ({ active, warning: null }));
-  if (cropState.active !== active) setCropState({ active, warning: null });
+  // Die Rückfrage gehört zum gewählten Ziel: Wechselt es oder verlässt man die Szene, verfällt sie.
+  const [cropState, setCropState] = useState<{ active: boolean; target: SceneTarget | null; warning: CropWarning | null }>(
+    () => ({ active, target: selectedId, warning: null }));
+  if (cropState.active !== active || cropState.target !== selectedId) setCropState({ active, target: selectedId, warning: null });
   const cropWarning = cropState.warning;
-  const setCropWarning = useCallback((warning: CropWarning | null): void => setCropState({ active, warning }), [active]);
+  const setCropWarning = useCallback((warning: CropWarning | null): void => setCropState({ active, target: selectedId, warning }), [active, selectedId]);
   const savedSceneSizeRef = useRef({ w: savedSceneSize.w, h: savedSceneSize.h });
   useLayoutEffect(() => {
     const previous = savedSceneSizeRef.current;
@@ -167,6 +178,13 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
       onAlertPlacementCommit(alert, cropped.doc.frame, cropped.doc);
       return;
     }
+    if (mayBeLive()) {
+      // Eine Frage statt zwei: die Zuschnitt-Warnung steht in der Stream-Rückfrage.
+      const { frame } = cropped.doc;
+      const warning = `Beim Zuschneiden werden Werte begrenzt: ${describeCropClamps(cropped.clampedFields).join(", ")}.`;
+      void Promise.resolve(confirmLive("save", warning)).then((ok) => { if (ok) onAlertPlacementCommit(alert, frame, cropped.doc, true); });
+      return;
+    }
     const rect = button.getBoundingClientRect();
     const view = button.ownerDocument.defaultView;
     const width = Math.min(300, (view?.innerWidth ?? 1024) - 32);
@@ -202,6 +220,21 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     }
   }, [allPositions, hiddenTargets, onSelect, selectedId]);
 
+  const nudge = useRef<{ id: number | "topfi"; alert?: { alert: EditorAlert; frame: AlertFrame };
+    topfi?: { x: number; y: number; sw: number }; next: { x: number; y: number }; commit: () => unknown; timer: number } | null>(null);
+  const flushNudge = useCallback((): unknown => {
+    const pending = nudge.current;
+    if (!pending) return undefined;
+    window.clearTimeout(pending.timer);
+    nudge.current = null;
+    setDragPreview(null);
+    onNudgeChange(null);
+    return pending.commit();
+  }, [onNudgeChange]);
+  // Beim Verlassen der Szene geht eine noch ruhende Verschiebung nicht verloren.
+  useEffect(() => () => { flushNudge(); }, [flushNudge]);
+  useEffect(() => { if (!active) flushNudge(); }, [active, flushNudge]);
+
   const handleNudge = useCallback((event: ReactKeyboardEvent<HTMLElement>): void => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     if ((event.target as HTMLElement).closest("button,input,select,textarea,[contenteditable=true]")) return;
@@ -212,18 +245,43 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     const step = event.shiftKey ? 5 : 0.5;
     const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
     const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-    if (selectedId === "topfi") {
-      if (!topfiPlacementReady || topfiDisabled) return;
-      onTopfiPlacementCommit({ ...topfiFrame }, { ...topfiFrame, x: topfiFrame.x + dx, y: topfiFrame.y + dy });
-    } else {
-      const alert = alerts.find((item) => item.id === selectedId);
-      if (!placementReady || !alert || disabledAlertIds.has(alert.id) || hiddenTargets.has(alert.id)) return;
-      const frame = frameForAlert(alert);
-      onAlertPlacementCommit(alert, { ...frame, x: frame.x + dx, y: frame.y + dy });
-    }
+    const alert = selectedId === "topfi" ? null : alerts.find((item) => item.id === selectedId);
+    if (selectedId === "topfi" ? !topfiPlacementReady || topfiDisabled
+      : !placementReady || !alert || disabledAlertIds.has(alert.id) || hiddenTargets.has(alert.id)) return;
     event.preventDefault();
-  }, [alerts, disabledAlertIds, frameForAlert, hiddenTargets, onAlertPlacementCommit, onTopfiPlacementCommit,
-    placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
+
+    // Eine Tastenfolge ist eine Verschiebung: geschrieben (und gefragt) wird erst nach einer kurzen Ruhe.
+    if (nudge.current && nudge.current.id !== selectedId) flushNudge();
+    const shown = allPositions().find((item) => item.id === String(selectedId));
+    if (!shown) return;
+    const pending = nudge.current;
+    if (pending) window.clearTimeout(pending.timer);
+    let geometry: Geometry;
+    let commit: () => unknown;
+    let next: { x: number; y: number };
+    if (alert) {
+      const base = pending?.alert ?? { alert, frame: frameForAlert(alert) };
+      const from = pending?.next ?? base.frame;
+      const moved = clampSceneAlert({ ...base.frame, x: from.x + dx, y: from.y + dy });
+      next = moved;
+      // `shown` is still the saved place, so the preview adds every step so far.
+      geometry = { x: shown.x + moved.x - base.frame.x, y: shown.y + moved.y - base.frame.y, w: shown.w, h: shown.h };
+      commit = () => onAlertPlacementCommit(base.alert, moved);
+      nudge.current = { id: alert.id, alert: base, next, commit, timer: 0 };
+    } else {
+      const base = pending?.topfi ?? { ...topfiFrame };
+      const from = pending?.next ?? base;
+      const moved = clampSceneTopfi({ ...base, x: from.x + dx, y: from.y + dy });
+      next = moved;
+      geometry = { x: moved.x, y: moved.y, w: shown.w, h: shown.h };
+      commit = () => onTopfiPlacementCommit(base, moved);
+      nudge.current = { id: "topfi", topfi: base, next, commit, timer: 0 };
+    }
+    setDragPreview({ id: String(selectedId), geometry });
+    nudge.current.timer = window.setTimeout(flushNudge, NUDGE_REST_MS);
+    onNudgeChange(flushNudge);
+  }, [alerts, allPositions, disabledAlertIds, flushNudge, frameForAlert, hiddenTargets, onAlertPlacementCommit,
+    onTopfiPlacementCommit, onNudgeChange, placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
 
   useEffect(() => {
     const stage = sceneStageRef.current;
@@ -377,7 +435,8 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     <div className="scene-view-layout">
       <div className="scene-stage-wrap">
         <div ref={sceneStageRef} className="scene-stage" data-scene-stage data-bg={image.dataBg}
-          aria-label="Konfigurierte Szene" style={{ aspectRatio: `${String(savedSceneSize.w)} / ${String(savedSceneSize.h)}`,
+          aria-label="Konfigurierte Szene" data-crowded={alerts.length - hiddenTargets.size > 12 ? "" : undefined}
+          onPointerDownCapture={commitFocusedNumber} style={{ aspectRatio: `${String(savedSceneSize.w)} / ${String(savedSceneSize.h)}`,
             "--scene-ratio": String(savedSceneSize.w / savedSceneSize.h), ...image.style } as CSSProperties}>
           {alerts.map((alert) => {
             if (hiddenTargets.has(alert.id)) return null;
@@ -396,7 +455,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                 if (suppressNextClick.current) { suppressNextClick.current = false; event.stopPropagation(); }
                 else if (event.altKey) { event.stopPropagation(); cycleFocusAtPoint(event.clientX, event.clientY); }
                 else onSelect(alert.id);
-              }} onFocus={(event) => { if (event.target === event.currentTarget) onSelect(alert.id); }}
+              }} onKeyDown={(event) => selectOnKey(event, () => onSelect(alert.id))}
               onDoubleClick={() => onOpen(alert)}>
               {selected && active && selectedScene && <ScenePreview scene={selectedScene} canvasSize={selectedScene.canvas}
                 className="scene-frame-preview" canvasClassName="alert-preview-canvas" ariaLabel={`Vorschau: ${alert.name}`}
@@ -415,7 +474,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                 if (suppressNextClick.current) { suppressNextClick.current = false; event.stopPropagation(); }
                 else if (event.altKey) { event.stopPropagation(); cycleFocusAtPoint(event.clientX, event.clientY); }
                 else onSelect("topfi");
-              }} onFocus={(event) => { if (event.target === event.currentTarget) onSelect("topfi"); }}>
+              }} onKeyDown={(event) => selectOnKey(event, () => onSelect("topfi"))}>
             {selectedId === "topfi" && active && <TopfiWidgetPreview previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles} />}
             {selectedId === "topfi" && <CornerHandles name="Topfi" disabled={!topfiPlacementReady || topfiDisabled} />}
           </div>}
@@ -423,7 +482,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
             if (hiddenTargets.has(alert.id)) return null;
             const label = labelPositions.get(String(alert.id));
             if (!label) return null;
-            return <span key={`scene-label-${String(alert.id)}`} className="scene-frame-name" data-scene-label={alert.id}
+            return <span key={`scene-label-${String(alert.id)}`} className={`scene-frame-name${selectedId === alert.id ? " is-selected" : ""}`} data-scene-label={alert.id}
               style={{ left: `${String(label.x)}%`, top: `calc(${String(label.y)}% + ${String(3 + label.stackIndex * 19)}px)`,
                 zIndex: selectedId === alert.id ? 11 : 9 }}>{alert.name}</span>;
           })}
@@ -437,92 +496,85 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
         </div>
       </div>
       <div className="scene-list" aria-label="Szenenplatzierungen">
+        {(() => {
+          // Werte nur für das gewählte Ziel: eine feste Fläche über der Liste, damit beim Wählen nichts springt.
+          if (selectedId === "topfi") {
+            const disabled = !topfiPlacementReady || topfiDisabled;
+            return <div className="scene-values" data-scene-values="topfi">
+              <h2 title="Topfi">Topfi</h2>
+              <div className="scene-values-fields" data-scene-placement-controls aria-disabled={disabled}>
+                {(["x", "y", "width"] as const).map((field) => <SceneNumber key={`topfi-${field}`}
+                  label={`Topfi ${fieldLabels[field]} %`} field={field} id="topfi" disabled={disabled}
+                  value={topfiFrame[field === "width" ? "sw" : field]} snapshot={{ kind: "topfi", frame: topfiFrame }}
+                  onCommit={(version, key, value) => {
+                    if (version.kind === "topfi") onTopfiPlacementCommit(version.frame, { ...version.frame, [key]: value });
+                  }} />)}
+              </div>
+              <span className="scene-values-note">Festes Widget, immer quadratisch.</span>
+            </div>;
+          }
+          if (!selectedAlert) return <div className="scene-values" />;
+          const alert = selectedAlert;
+          const frame = frameForAlert(alert);
+          const busy = disabledAlertIds.has(alert.id);
+          const disabled = !placementReady || busy;
+          return <div className="scene-values" data-scene-values={alert.id}>
+            <h2 title={alert.name}>{alert.name}</h2>
+            <div className="scene-values-fields" data-scene-placement-controls aria-disabled={disabled}>
+              {(["x", "y", "width"] as const).map((field) => <SceneNumber key={`${String(alert.id)}-${field}`}
+                label={`${alert.name} ${fieldLabels[field]} %`} field={field} id={String(alert.id)} disabled={disabled}
+                value={frame[field === "width" ? "sw" : field]} snapshot={{ kind: "alert", alert, frame }}
+                onCommit={(version, key, value) => {
+                  if (version.kind === "alert") onAlertPlacementCommit(version.alert, { ...version.frame, [key]: value });
+                }} />)}
+            </div>
+            <button type="button" className="scene-crop" data-scene-crop={alert.id} disabled={disabled}
+              aria-label={`An Inhalt anpassen: ${alert.name}`} onClick={(event) => cropAlert(alert, event.currentTarget)}>
+              An Inhalt anpassen</button>
+          </div>;
+        })()}
         <div className="scene-list-head"><h2>Platzierungen</h2><button type="button" className={`btn-small scene-show-all${hiddenTargets.size === 0 ? " is-empty" : ""}`}
           aria-label="Alle einblenden" aria-hidden={hiddenTargets.size === 0} disabled={hiddenTargets.size === 0}
           onClick={onShowAll}>Alle einblenden</button></div>
+        <div className="scene-list-tools">
+          <input type="search" aria-label="Platzierungen suchen" placeholder="Suchen" value={listQuery}
+            onChange={(event) => setListQuery(event.currentTarget.value)} />
+          <button type="button" className="btn-small" data-scene-solo disabled={selectedId === null || visibleTargetCount <= 1}
+            onClick={() => { if (selectedId !== null) onShowOnly(selectedId); }}>Nur diesen zeigen</button>
+        </div>
         <div className="scene-list-rows">
-          {alerts.map((alert) => {
-            const frame = frameForAlert(alert);
-            const rowDisabled = !placementReady;
-            const placementBusy = disabledAlertIds.has(alert.id);
-            const placementDisabled = rowDisabled || placementBusy;
-            const hidden = hiddenTargets.has(alert.id);
-            return <div key={alert.id} className={`scene-list-row${selectedId === alert.id ? " is-selected" : ""}${rowDisabled || placementBusy ? " is-disabled" : ""}${hidden ? " is-hidden" : ""}`}
-              data-target-id={alert.id} aria-current={selectedId === alert.id ? "true" : undefined}
+          {[...alerts, "topfi" as const].filter((item) => (item === "topfi" ? "Topfi" : item.name)
+            .toLocaleLowerCase("de").includes(listQuery.trim().toLocaleLowerCase("de"))).map((item) => {
+            const alert = item === "topfi" ? null : item;
+            const id = alert ? alert.id : "topfi" as const;
+            const name = alert ? alert.name : "Topfi";
+            const busy = alert ? disabledAlertIds.has(alert.id) : topfiDisabled;
+            const disabled = alert ? !placementReady || busy : !topfiPlacementReady || busy;
+            const hidden = hiddenTargets.has(id);
+            const usage = alert?.used_by?.[0]?.name;
+            return <div key={id} className={`scene-list-row${alert ? "" : " scene-list-topfi"}${selectedId === id ? " is-selected" : ""}${disabled ? " is-disabled" : ""}${hidden ? " is-hidden" : ""}`}
+              data-target-id={id} aria-current={selectedId === id ? "true" : undefined}
               tabIndex={hidden ? -1 : 0}
-              onClick={() => { if (!hidden) onSelect(alert.id); }}
-              onFocus={(event) => { if (event.target === event.currentTarget && !hidden) onSelect(alert.id); }}
-              onKeyDown={(event) => {
-                if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget && !hidden) {
-                  event.preventDefault(); onSelect(alert.id);
-                }
-              }}>
-              <div className="scene-list-title"><strong>{alert.name}</strong><div className="scene-list-title-actions">
+              onClick={() => { if (!hidden) onSelect(id); }}
+              onKeyDown={(event) => { if (!hidden) selectOnKey(event, () => onSelect(id)); }}>
+              {alert?.used_by?.[0] ? <EventIcon type={(alert.used_by[0] as { event?: string }).event} /> : <span className="ev-icon" aria-hidden="true" />}
+              <div className="scene-list-title"><strong title={name}>{name}</strong>
+                {alert ? <span className="scene-list-sub">{usage ?? "In keiner Regel"}</span>
+                  : <span className="scene-list-sub scene-fixed-badge">Festes Widget</span>}
+              </div>
+              <div className="scene-list-title-actions">
                 <button type="button" className="btn-small scene-visibility-toggle" aria-pressed={hidden}
                   disabled={!hidden && visibleTargetCount <= 1}
-                  aria-label={`${alert.name} in der Szene ${hidden ? "einblenden" : "ausblenden"}`} onClick={(event) => {
-                    event.stopPropagation(); onToggleVisibility(alert.id);
+                  aria-label={`${name} in der Szene ${hidden ? "einblenden" : "ausblenden"}`} onClick={(event) => {
+                    event.stopPropagation(); onToggleVisibility(id);
                   }}><VisibilityIcon hidden={hidden} /></button>
-                <button type="button" className="btn-small" data-scene-crop={alert.id} disabled={!placementReady || placementBusy}
-                  aria-label={`An Inhalt anpassen: ${alert.name}`} onClick={(event) => {
-                    event.stopPropagation(); cropAlert(alert, event.currentTarget);
-                  }}>An Inhalt anpassen</button>
-                <button type="button" className="btn-small" data-scene-open={alert.id}
-                  aria-disabled={placementBusy || undefined}
-                  onClick={(event) => { event.stopPropagation(); if (!placementBusy) onOpen(alert); }}>Öffnen</button>
-              </div></div>
-              <div data-scene-placement-controls aria-disabled={rowDisabled || placementBusy}>
-                <SceneNumber label={`${alert.name} X %`} field="x" id={String(alert.id)} value={frame.x} disabled={placementDisabled}
-                  snapshot={{ kind: "alert", alert, frame }} onCommit={(version, field, value) => {
-                    if (version.kind === "alert") onAlertPlacementCommit(version.alert, { ...version.frame, [field]: value });
-                  }} />
-                <SceneNumber label={`${alert.name} Y %`} field="y" id={String(alert.id)} value={frame.y} disabled={placementDisabled}
-                  snapshot={{ kind: "alert", alert, frame }} onCommit={(version, field, value) => {
-                    if (version.kind === "alert") onAlertPlacementCommit(version.alert, { ...version.frame, [field]: value });
-                  }} />
-                <SceneNumber label={`${alert.name} Breite %`} field="width" id={String(alert.id)} value={frame.sw} disabled={placementDisabled}
-                  snapshot={{ kind: "alert", alert, frame }} onCommit={(version, field, value) => {
-                    if (version.kind === "alert") onAlertPlacementCommit(version.alert, { ...version.frame, [field]: value });
-                  }} />
+                {alert ? <button type="button" className="scene-open" data-scene-open={alert.id}
+                  aria-label="Öffnen" title="Öffnen" aria-disabled={busy || undefined}
+                  onClick={(event) => { event.stopPropagation(); if (!busy) onOpen(alert); }}><EditIcon /></button>
+                  : <span className="scene-open" aria-hidden="true" />}
               </div>
             </div>;
           })}
-          {(() => {
-            const topfiPlacementDisabled = !topfiPlacementReady || topfiDisabled;
-            return <div className={`scene-list-row scene-list-topfi${selectedId === "topfi" ? " is-selected" : ""}${topfiPlacementDisabled ? " is-disabled" : ""}${hiddenTargets.has("topfi") ? " is-hidden" : ""}`}
-              data-target-id="topfi" aria-current={selectedId === "topfi" ? "true" : undefined}
-              tabIndex={hiddenTargets.has("topfi") ? -1 : 0}
-              onClick={() => { if (!hiddenTargets.has("topfi")) onSelect("topfi"); }}
-              onFocus={(event) => { if (event.target === event.currentTarget && !hiddenTargets.has("topfi")) onSelect("topfi"); }}
-              onKeyDown={(event) => {
-                if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget &&
-                  !hiddenTargets.has("topfi")) {
-                  event.preventDefault(); onSelect("topfi");
-                }
-              }}>
-              <div className="scene-list-title"><strong>Topfi</strong><div className="scene-list-title-actions">
-                <button type="button" className="btn-small scene-visibility-toggle" aria-pressed={hiddenTargets.has("topfi")}
-                  disabled={!hiddenTargets.has("topfi") && visibleTargetCount <= 1}
-                  aria-label={`Topfi in der Szene ${hiddenTargets.has("topfi") ? "einblenden" : "ausblenden"}`} onClick={(event) => {
-                    event.stopPropagation(); onToggleVisibility("topfi");
-                  }}><VisibilityIcon hidden={hiddenTargets.has("topfi")} /></button><span className="scene-fixed-badge">Festes Widget</span>
-              </div></div>
-              <div data-scene-placement-controls aria-disabled={topfiPlacementDisabled}>
-                <SceneNumber label="Topfi X %" field="x" id="topfi" value={topfiFrame.x} disabled={topfiPlacementDisabled}
-                  snapshot={{ kind: "topfi", frame: topfiFrame }} onCommit={(version, field, value) => {
-                    if (version.kind === "topfi") onTopfiPlacementCommit(version.frame, { ...version.frame, [field]: value });
-                  }} />
-                <SceneNumber label="Topfi Y %" field="y" id="topfi" value={topfiFrame.y} disabled={topfiPlacementDisabled}
-                  snapshot={{ kind: "topfi", frame: topfiFrame }} onCommit={(version, field, value) => {
-                    if (version.kind === "topfi") onTopfiPlacementCommit(version.frame, { ...version.frame, [field]: value });
-                  }} />
-                <SceneNumber label="Topfi Breite %" field="width" id="topfi" value={topfiFrame.sw} disabled={topfiPlacementDisabled}
-                  snapshot={{ kind: "topfi", frame: topfiFrame }} onCommit={(version, field, value) => {
-                    if (version.kind === "topfi") onTopfiPlacementCommit(version.frame, { ...version.frame, [field]: value });
-                  }} />
-              </div>
-            </div>;
-          })()}
         </div>
       </div>
     </div>
@@ -562,6 +614,34 @@ function describeCropClamps(fields: readonly CropClampField[]): string[] {
   return fields.length > 0 ? [...new Set(fields)].map((field) => labels[field]) : ["Rahmen wird begrenzt"];
 }
 
+/** Focus alone selects nothing: tabbing past would hand the shared fields to another target. */
+function selectOnKey(event: ReactKeyboardEvent<HTMLElement>, select: () => void): void {
+  if ((event.key !== "Enter" && event.key !== " ") || event.target !== event.currentTarget) return;
+  event.preventDefault();
+  select();
+}
+
+const fieldLabels = { x: "X", y: "Y", width: "Breite" } as const;
+
+/** Ein Griff auf die Bühne übernimmt zuerst den getippten Wert; sonst ginge er mit dem Wechsel des Ziels verloren. */
+function commitFocusedNumber(): void {
+  const focused = document.activeElement;
+  if (focused instanceof HTMLInputElement && focused.dataset.sceneField) focused.blur();
+}
+
+/** Zeichen in der Farbe der Ereignislinie; der Text daneben bleibt ink bzw. muted. */
+export function EventIcon({ type }: { type: string | undefined }) {
+  const line = eventLine(type);
+  return <span className="ev-icon" data-event-kind={line === "live" ? "stream" : line}><Glyph name={line} size={16} /></span>;
+}
+
+function EditIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"
+    strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16Z" /><path d="m13.5 6.5 4 4" />
+  </svg>;
+}
+
 function VisibilityIcon({ hidden }: { hidden: boolean }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"
     strokeLinejoin="round" aria-hidden="true" focusable="false">
@@ -599,9 +679,14 @@ function SceneNumber({ label, field, id, value, disabled = false, snapshot, onCo
   const committed = useRef(false);
   const edited = useRef(false);
   const [draft, setDraft] = useState(() => numberText(value));
+  const latest = useRef(snapshot);
+  useEffect(() => { latest.current = snapshot; });
 
   useEffect(() => {
-    if (!editing.current) setDraft(numberText(value));
+    if (editing.current && edited.current) return;
+    // Nach „Abbrechen“ liegt der Fokus noch im Feld: Anzeige und Ausgangsstand folgen dem gespeicherten Wert.
+    setDraft(numberText(value));
+    if (editing.current) start.current = structuredClone(latest.current);
   }, [value]);
 
   function begin(): void {

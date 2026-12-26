@@ -1,3 +1,4 @@
+import { openView, openViewWhenReady, viewLink } from "./navigation";
 import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +27,7 @@ afterEach(() => {
 describe("Stimme, Topfi und Verbindung", () => {
   it("saves the configured Topfi preview image for the scene editor", async () => {
     const { calls } = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
 
     const preview = await screen.findByRole("combobox", { name: /Vorschaubild für die Szene/u });
     await waitFor(() => expect(preview).toBeEnabled());
@@ -45,7 +46,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("keeps Topfi controls usable when its settings response has no embed", async () => {
     await setup({ topfi: {} });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     expect(screen.getByLabelText("Untertitel")).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).not.toBeChecked();
     expect(document.querySelector("select[data-topfi-preview-image]")).toHaveValue("");
@@ -54,7 +55,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("shows an unchecked Topfi connection as not checked yet in settings", async () => {
     await setup({ topfiStatus: { configured: true, enabled: true, ready: false, reason: null, busy: false,
       checking: false, budget: { available: false }, last: null } });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
 
     const status = await screen.findByText("Noch nicht geprüft", { selector: "[data-topfi-status]" });
     expect(status).toHaveAttribute("data-state", "muted");
@@ -63,7 +64,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("saves delegation state and exposes secret fields only to a super-admin role", async () => {
     const app = await setup({ role: "admin", topfiStatus: { configured: true, enabled: false, ready: true,
       last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const overlay_url = "https://topfi.example/widget#key=overlay-secret";
     const api_url = "https://topfi.example";
     const apiKey = crypto.randomUUID();
@@ -92,7 +93,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("explains a failed Topfi settings load and retries it with Erneut laden", async () => {
     const app = await setup({ topfiLoadFailure: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const notice = await waitFor(() => document.querySelector("[data-topfi-load-error]")!);
     expect(notice).toHaveAttribute("role", "alert");
     expect(notice).toHaveTextContent("Topfi-Einstellungen konnten nicht geladen werden.");
@@ -107,7 +108,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("keeps the load notice, its slot and the keyboard focus while Erneut laden retries", async () => {
     const app = await setup({ topfiLoadFailure: true, deferTopfi: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const slot = document.querySelector("[data-topfi-load-state]")!;
     expect(slot).not.toBeNull();
     const retry = await screen.findByRole("button", { name: "Erneut laden" });
@@ -131,7 +132,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     const app = await setup({ topfiLoadFailure: true });
     // Der erste Abruf scheitert, der Wiederholungsversuch pausiert, weil der Browser offline ist.
     onlineManager.setOnline(false);
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const notice = await waitFor(() => document.querySelector("[data-topfi-load-error]")!);
     expect(notice).toHaveTextContent("Topfi-Einstellungen warten auf die Verbindung.");
     const button = within(notice as HTMLElement).getByRole("button", { name: "Lädt …" });
@@ -144,7 +145,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("shows a retry paused by going offline as waiting", async () => {
     const app = await setup({ topfiLoadFailure: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const retry = await screen.findByRole("button", { name: "Erneut laden" });
     onlineManager.setOnline(false);
     app.failTopfiLoad(false);
@@ -158,7 +159,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("gives both labels of the retry button the same width", async () => {
     await setup({ topfiLoadFailure: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const retry = await screen.findByRole("button", { name: "Erneut laden" });
     const texts = [...retry.querySelectorAll("[data-label]")].map((node) => node.textContent);
     expect(texts).toEqual(["Erneut laden", "Lädt …"]);
@@ -166,7 +167,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("moves the focus to the first usable setting when Erneut laden succeeds", async () => {
     const app = await setup({ topfiLoadFailure: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const retry = await screen.findByRole("button", { name: "Erneut laden" });
     retry.focus();
     app.failTopfiLoad(false);
@@ -179,7 +180,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("leaves the focus alone when the user moved on during the retry", async () => {
     const app = await setup({ topfiLoadFailure: true, deferTopfi: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const retry = await screen.findByRole("button", { name: "Erneut laden" });
     retry.focus();
     app.failTopfiLoad(false);
@@ -194,7 +195,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("allows disabling delegation when Topfi status retrieval fails", async () => {
     const app = await setup({ topfi: { enabled: true, preview_media_id: null,
       embed: { x: 100, foot: 200, size: 300, subtitles: true } }, topfiStatusFailure: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     await waitFor(() => expect(app.client.getQueryState(keys.topfiStatus("1234"))?.status).toBe("error"));
 
     const enabled = screen.getByRole("checkbox", { name: "Delegation aktiv" });
@@ -212,7 +213,7 @@ describe("Stimme, Topfi und Verbindung", () => {
       embed: { x: 100, foot: 200, size: 300, subtitles: true } },
     topfiStatus: { configured: true, enabled: false, ready: true, checking: false,
       last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     await waitFor(() => expect(screen.getByText("Delegation ist aus", { selector: "[data-topfi-status]" }))
       .toHaveAttribute("data-state", "muted"));
 
@@ -234,7 +235,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("shows an unconfigured status response distinctly from a failed status fetch", async () => {
     await setup({ topfiNotConfigured: true, topfi: { enabled: false, preview_media_id: null,
       embed: { x: 100, foot: 200, size: 300, subtitles: true } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
 
     await waitFor(() => expect(screen.getByText("Nicht eingerichtet", { selector: "[data-topfi-status]" }))
       .toHaveAttribute("data-state", "muted"));
@@ -245,7 +246,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     // Behavior changed (issue #83): owner and manager manage the credentials too.
     for (const role of ["owner", "manager"]) {
       const { unmount } = await setup({ role });
-      fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+      openView("Topfi");
       expect(await screen.findByLabelText("Overlay-URL")).toHaveValue("");
       expect(screen.getByLabelText("API-URL")).toBeInTheDocument();
       expect(screen.getByLabelText("API-Key")).toHaveAttribute("type", "password");
@@ -256,7 +257,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("shows a rate-limit explanation when a Topfi connection check is rejected", async () => {
     await setup({ topfiCheckFailure: "rate_limited" });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByRole("button", { name: "Verbindung prüfen" }));
     expect(await screen.findByText(/Zu viele Prüfungen/u)).toBeInTheDocument();
     expect(document.querySelector("[data-topfi-check-result]")).toHaveAttribute("role", "status");
@@ -264,7 +265,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("reports when the Topfi connection check has not refreshed before timeout", async () => {
     await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const check = await screen.findByRole("button", { name: "Verbindung prüfen" });
     vi.useFakeTimers();
     try {
@@ -281,7 +282,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("clears the timeout feedback when a Topfi connection check completes later", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const check = await screen.findByRole("button", { name: "Verbindung prüfen" });
     vi.useFakeTimers();
     try {
@@ -303,17 +304,17 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("preserves a scene placement when saving another Topfi setting", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const subtitles = await screen.findByLabelText("Untertitel");
     fireEvent.click(subtitles);
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    openView("Alerts");
+    await openViewWhenReady("Szene");
     const topfiX = await screen.findByLabelText("Topfi X %");
     fireEvent.change(topfiX, { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const save = screen.getByRole("button", { name: "Speichern" });
     expect(save).toBeEnabled();
     fireEvent.click(save);
@@ -323,22 +324,22 @@ describe("Stimme, Topfi und Verbindung", () => {
       .toEqual({ embed: { subtitles: false } });
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 50 });
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    openView("Alerts");
+    await openViewWhenReady("Szene");
     expect(await screen.findByLabelText("Topfi X %")).toHaveValue(50);
   });
 
   it("keeps a scene placement when a Topfi draft receives a newer server snapshot", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    openView("Alerts");
+    await openViewWhenReady("Szene");
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
 
@@ -347,18 +348,18 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("does not restore a locally moved Topfi frame after a newer server move", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    openView("Alerts");
+    await openViewWhenReady("Szene");
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     app.remoteMoveTopfi({ ...app.latestTopfi,
       embed: { x: 1152, foot: 760, size: 450, subtitles: true },
       scene_place: { scene: { w: 1920, h: 1080 }, x: 60, y: 28.7, sw: 23.44 } });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
 
@@ -367,7 +368,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("sends only edited Topfi fields and leaves a concurrently moved scene in place", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
     app.refreshTopfi({ ...app.latestTopfi,
@@ -383,12 +384,12 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("omits scene placement guards when only Topfi subtitles are edited", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    openView("Alerts");
+    await openViewWhenReady("Szene");
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByLabelText("Untertitel"));
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
@@ -398,12 +399,12 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("omits scene placement guards when only the Topfi preview image is edited", async () => {
     const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    openView("Alerts");
+    await openViewWhenReady("Szene");
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.change(await screen.findByRole("combobox", { name: /Vorschaubild für die Szene/u }), { target: { value: "8" } });
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
@@ -413,7 +414,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("disables Topfi fields while a save is pending and resets to the server response", async () => {
     const app = await setup({ deferTopfiPut: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     const subtitles = await screen.findByLabelText("Untertitel");
     const enabled = screen.getByRole("checkbox", { name: "Delegation aktiv" });
     await waitFor(() => expect(enabled).toBeEnabled());
@@ -438,7 +439,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("locks the Topfi fields until the settings are loaded and then saves only the edited field", async () => {
     const app = await setup({ deferTopfi: true, topfi: { enabled: true, preview_media_id: 8, embed: { subtitles: true } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     // Die anderen Abfragen sind da, nur die Einstellungen fehlen noch.
     await waitFor(() => expect(app.client.getQueryData(keys.topfiStatus("1234"))).toBeDefined());
     await waitFor(() => expect(app.client.getQueryData(keys.media("1234"))).toBeDefined());
@@ -463,11 +464,10 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("changes the active tab and saves the chosen standard voice through the settings API", async () => {
     const { calls } = await setup();
-    const voiceTab = screen.getByRole("tab", { name: "Stimme" });
-    fireEvent.click(voiceTab);
-    expect(voiceTab).toHaveAttribute("aria-selected", "true");
-    const select = await screen.findByLabelText("Standardstimme");
-    fireEvent.change(select, { target: { value: "de-DE-Neural2-A" } });
+    openView("Stimme");
+    const voiceTab = viewLink("Stimme");
+    expect(voiceTab).toHaveAttribute("aria-current", "page");
+    fireEvent.click(await screen.findByRole("button", { name: "Als Standard: Deutsch, Stimme A" }));
     const save = screen.getByRole("button", { name: "Speichern" });
     expect(save).toBeEnabled();
     fireEvent.click(save);
@@ -526,7 +526,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("ignores unknown EventSub result values", async () => {
     await setup({ path: "/settings/1234?eventsub=unknown" });
-    await screen.findByRole("tab", { name: "Verbindung und Status" });
+    await screen.findByRole("navigation", { name: "Einstellungsbereiche" });
     expect(window.location.search).toBe("?eventsub=unknown");
     expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
   });
@@ -536,17 +536,18 @@ describe("Stimme, Topfi und Verbindung", () => {
       { userId: "owner-id", login: "fixture_channel", role: "owner" },
       { userId: "manager-id", login: "helper", role: "manager" }
     ] });
+    await openViewWhenReady("Team");
     expect(await screen.findByText("@fixture_channel")).toBeInTheDocument();
     expect(screen.getByText("Besitzer")).toBeInTheDocument();
     expect(screen.getByText("@helper")).toBeInTheDocument();
-    expect(screen.getAllByText("Manager")).toHaveLength(2);
+    expect(screen.getAllByText("Manager")).toHaveLength(1);
   });
 
   it("reports EventSub reconciliation independently and leaves unknown overlay socket status unclaimed", async () => {
     await setup({ status: { configured: { chat: false }, unconfigured: ["chat"] },
       subscriptions: { subscriptions: { ids: [] }, sync: { status: "ok" } } });
     expect(await screen.findByText("Aktuell")).toBeInTheDocument();
-    expect(await screen.findByText("Overlay-Status nicht verfügbar")).toHaveAttribute("data-state", "muted");
+    expect((await screen.findByText("Overlay-Status nicht verfügbar")).closest("[data-shell-status]")).toHaveAttribute("data-state", "muted");
   });
 
   it("renders overlay socket count, queue size, and the latest alert type and time", async () => {
@@ -554,8 +555,9 @@ describe("Stimme, Topfi und Verbindung", () => {
     await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2, ready: true }, queue_size: 3,
       last_alert: { at: Date.UTC(2026, 10, 30, 9, 15), type: "channel.follow" } } });
     expect(await screen.findByText("Overlay verbunden · 2")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
-    expect(await screen.findByText("3")).toBeInTheDocument();
+    openView("Verbindung und Status");
+    // Im Pult stehen die Tasten 1 bis 9: die Warteschlange nur in „Verbindung“ suchen.
+    expect(await within(document.querySelector<HTMLElement>('[data-panel="connection"]')!).findByText("3")).toBeInTheDocument();
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });
 
@@ -564,7 +566,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
       overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: true } },
     links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    openView("Verbindung und Status");
     const overlayInput = await screen.findByLabelText("Overlay-Browserquellen-URL");
     expect(await screen.findByText(hint)).toBeInTheDocument();
     expect(overlayInput.closest(".connection-source-line")?.nextElementSibling).toHaveTextContent(hint);
@@ -578,7 +580,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
       overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: trim, order_outdated: true } },
     links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    openView("Verbindung und Status");
     const overlayInput = await screen.findByLabelText("Overlay-Browserquellen-URL");
     expect(await screen.findByText(order)).toBeInTheDocument();
     expect(screen.queryAllByText(/älter als der Zuschnitt/)).toHaveLength(trim ? 1 : 0);
@@ -589,7 +591,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
       overlay_socket: { connected: true, count: 1, ready: true } },
     links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
-    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    openView("Verbindung und Status");
     await screen.findByLabelText("Overlay-Browserquellen-URL");
     expect(screen.queryByText(/älter als der Zuschnitt/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Ablauf nach der Sprachausgabe/)).not.toBeInTheDocument();
@@ -633,13 +635,17 @@ describe("Stimme, Topfi und Verbindung", () => {
   });
 });
 
-describe("Stimme: Vorhören in der Spalte", () => {
+describe("Stimme: Vorhören in der Seite", () => {
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
   const preview = () => find("[data-voice-preview]") as HTMLButtonElement;
   const sentence = () => find("[data-voice-text]") as HTMLInputElement;
   const audio = () => find("[data-voice-audio]") as HTMLAudioElement;
-  const openVoice = () => fireEvent.click(screen.getByRole("tab", { name: "Stimme" }));
-  const chooseVoice = (voice: string) => fireEvent.change(screen.getByLabelText("Standardstimme"), { target: { value: voice } });
+  const openVoice = () => openView("Stimme");
+  // Die Stimmen stehen als Zeilen mit „Als Standard“ da; die gewählte steht oben.
+  const chooseVoice = (voice: string) => fireEvent.click(screen.getByRole("button",
+    { name: `Als Standard: ${voice.replace("de-DE-Neural2-", "Deutsch, Stimme ")}` }));
+  const chosen = () => find("[data-default-voice]").getAttribute("data-default-voice");
+  const loaded = () => screen.findByRole("button", { name: "Als Standard: Deutsch, Stimme A" });
   const previewCalls = (app: { calls: Array<{ path: string }> }) => app.calls.filter((call) => call.path.endsWith("/voices/preview"));
   const toastHidden = () => expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
   let play: ReturnType<typeof vi.spyOn>;
@@ -657,20 +663,20 @@ describe("Stimme: Vorhören in der Spalte", () => {
     finishPlay = (error) => { if (error) reject(error); else resolve(); };
   }));
 
-  it("keeps the test sentence and the play button only in the column", async () => {
+  it("keeps the test sentence and the play button in the panel, without a column", async () => {
     await setup();
     openVoice();
-    expect(find("[data-panel=voice] [data-voice-text]")).toBeNull();
-    expect(find("[data-panel=voice] [data-voice-preview]")).toBeNull();
-    expect(find("[data-aside-slot=voice] [data-voice-text]")).toBe(sentence());
+    expect(find("[data-panel=voice] [data-voice-text]")).toBe(sentence());
+    expect(find("[data-panel=voice] [data-voice-preview]")).toBe(preview());
+    expect(document.querySelector("[data-settings-aside]")).toBeNull();
     expect(preview()).toHaveTextContent("Vorhören");
   });
 
-  it("plays the unsaved voice from the column", async () => {
+  it("plays the unsaved voice", async () => {
     const app = await setup();
     openVoice();
-    const select = await screen.findByLabelText("Standardstimme");
-    await waitFor(() => expect(select).toHaveValue("de-DE-Neural2-B"));
+    await loaded();
+    await waitFor(() => expect(chosen()).toBe("de-DE-Neural2-B"));
     expect(find("[data-voice-unsaved]")).toBeNull();
     chooseVoice("de-DE-Neural2-A");
     expect(find("[data-voice-unsaved]")).toHaveTextContent("Ungespeicherte Stimme");
@@ -687,7 +693,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("does not mark the draft dirty when the sentence changes", async () => {
     await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     fireEvent.change(sentence(), { target: { value: "Noch ein Satz." } });
     expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false);
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
@@ -705,7 +711,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("keeps the sentence and stops the sample on discard", async () => {
     await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.change(sentence(), { target: { value: "Mein Satz." } });
     fireEvent.click(preview());
@@ -713,7 +719,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
 
-    expect(screen.getByLabelText("Standardstimme")).toHaveValue("de-DE-Neural2-B");
+    expect(chosen()).toBe("de-DE-Neural2-B");
     expect(pause).toHaveBeenCalled();
     expect(preview()).toHaveTextContent("Vorhören");
     expect(sentence()).toHaveValue("Mein Satz.");
@@ -722,7 +728,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("leaves a running sample alone when saving", async () => {
     const app = await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
     await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
@@ -739,11 +745,11 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it.each([
     ["a changed voice", () => chooseVoice("de-DE-Neural2-C")],
     ["a discard", () => fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }))],
-    ["leaving the section", () => fireEvent.click(screen.getByRole("tab", { name: "Regeln" }))]
+    ["leaving the section", () => openView("Regeln")]
   ])("drops a late sample after %s", async (_name, act) => {
     const app = await setup({ deferVoicePreview: true });
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
     await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
@@ -766,7 +772,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   ])("stops a sample that was invalidated while play was pending and play() %s", async (_name, end) => {
     await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     holdPlay();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
@@ -787,7 +793,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("does not let an old sample reset a new one", async () => {
     const app = await setup({ deferVoicePreview: true });
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
     await waitFor(() => expect(previewCalls(app)).toHaveLength(1));
@@ -875,7 +881,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
     fireEvent.click(preview());
     await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Regeln" }));
+    openView("Regeln");
     expect(pause).toHaveBeenCalled();
     openVoice();
     expect(preview()).toHaveTextContent("Vorhören");
@@ -884,7 +890,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
 });
 
 describe("Verbindung: OBS-Hilfe und Status", () => {
-  const openConnection = () => fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+  const openConnection = () => openView("Verbindung und Status");
   const help = () => document.querySelector<HTMLElement>("[data-obs-help]")!;
   const config = (box: Record<string, unknown>) => ({ config: { alert_box: box }, block_terms: [], revision: 1 });
 
@@ -951,8 +957,7 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     openConnection();
     const details = await screen.findByText("EventSub-Abos");
     expect(details.parentElement).toHaveTextContent(/3 \/ \d+/u);
-    const column = document.querySelector<HTMLElement>("[data-settings-aside]")!;
-    expect(column).not.toHaveTextContent("EventSub");
+    expect(document.querySelector("[data-settings-aside]")).toBeNull();
     expect(document.querySelector("[data-aside-eventsub]")).toBeNull();
     expect(screen.getAllByText(/^3 \/ \d+$/u)).toHaveLength(1);
   });
@@ -960,14 +965,14 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
   it("keeps the preview out of the connection column", async () => {
     await setup();
     openConnection();
-    const headings = [...document.querySelectorAll("[data-settings-aside] h2")].filter((heading) => !heading.closest("[hidden]"))
-      .map((heading) => heading.textContent);
-    expect(headings).toEqual(["OBS einrichten", "Testen", "Status"]);
+    // Verbindung hat keine Seitenspalte mehr; die Seite zeigt keine Szenenvorschau.
+    expect(document.querySelector("[data-settings-aside]")).toBeNull();
+    expect(document.querySelector('[data-panel="connection"] [data-topfi-scene-box]')).toBeNull();
   });
 
   it("edits the queue and chat limits through the page save bar", async () => {
     const { calls } = await setup({ config: { config: { queue_max: 30 }, block_terms: [], revision: 4 } });
-    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    openView("Verbindung und Status");
     const queue = await screen.findByRole("spinbutton", { name: /Warteschlange/u });
     const chat = screen.getByRole("spinbutton", { name: /Chat-Regeln/u });
     await waitFor(() => expect(queue).toBeEnabled());
@@ -986,7 +991,7 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
 
   it("blocks saving out-of-range limits and explains it in the fixed hint line", async () => {
     await setup({ config: { config: {}, block_terms: [], revision: 2 } });
-    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    openView("Verbindung und Status");
     const queue = await screen.findByRole("spinbutton", { name: /Warteschlange/u });
     await waitFor(() => expect(queue).toBeEnabled());
     const hint = document.getElementById("queue-max-help")!;

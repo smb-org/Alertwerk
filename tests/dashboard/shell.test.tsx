@@ -1,15 +1,15 @@
+import { openView, openViewWhenReady, viewLink, channelMenuLink } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { LoginScreen } from "../../src/dashboard/shell/LoginScreen";
 import { NotFound } from "../../src/dashboard/shell/NotFound";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
-import { Aside } from "../../src/dashboard/sections/Aside";
 import { registerDraft, useDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { toast } from "../../src/dashboard/shell/toast";
-import { renderDashboard, resizeTo, stubMatchMedia } from "./test-utils";
+import { renderDashboard } from "./test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -67,7 +67,7 @@ describe("settings shell", () => {
     }));
   }
 
-  it("keeps all nine panels mounted and changes the active tab", async () => {
+  it("keeps all ten panels mounted and changes the active tab", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), "https://alertwerk.test").pathname;
       if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
@@ -92,34 +92,48 @@ describe("settings shell", () => {
 
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
-    const tabs = within(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).getAllByRole("tab");
-    expect(tabs).toHaveLength(10);
-    const sectionIds = tabs.map((tab) => tab.getAttribute("data-section"));
-    expect(sectionIds.indexOf("scene")).toBe(sectionIds.indexOf("alerts") + 1);
-    expect(sectionIds.indexOf("counters")).toBe(sectionIds.indexOf("lists") + 1);
-    expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("data-section", "scene");
-    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"]) {
+    expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
+    const rail = within(screen.getByRole("navigation", { name: "Einstellungsbereiche" }));
+    expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
+    expect(rail.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
+    for (const [place, names] of [["Live", ["Pult", "Ereignisse"]], ["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
+      ["Kanal", ["Verbindung", "Topfi", "Team"]]] as const) {
+      fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "ArrowRight" });
+      const menu = within(within(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).getByRole("group", { name: place }));
+      expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([...names]);
+      fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "Escape" });
+      expect(rail.queryByRole("group", { name: place })).not.toBeInTheDocument();
+    }
+    // Die Maus hat eben einen Ort verlassen: Sein laufendes Schließen darf das per Tastatur geöffnete Menü nicht wegnehmen.
+    vi.useFakeTimers();
+    fireEvent.pointerOut(rail.getByRole("link", { name: "Kanal" }).closest("li")!, { pointerType: "mouse", relatedTarget: document.body });
+    fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "ArrowRight" });
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(rail.getByRole("group", { name: "Material" })).toBeInTheDocument();
+    fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "Escape" });
+    vi.useRealTimers();
+    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log", "desk"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
-    expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="desk"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="alerts"]')).toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
-    expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
+    expect(channelMenuLink()).toHaveAttribute("href", "/channels");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Event-Log" }));
+    openView("Ereignisse");
 
-    expect(screen.getByRole("tab", { name: "Event-Log" })).toHaveAttribute("aria-selected", "true");
+    expect(viewLink("Ereignisse")).toHaveAttribute("aria-current", "page");
     expect(document.querySelector('[data-panel="event-log"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
-    expect(screen.getByText("Event-Log", { selector: "[data-current-section]" })).toBeInTheDocument();
+    expect(screen.getByText("Ereignisse", { selector: "[data-current-section]" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+    openView("Alerts");
     expect(document.querySelector('[data-panel="alerts"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
     const topfiLink = await screen.findByRole("link", { name: "Einstellungen" });
     fireEvent.click(topfiLink);
-    expect(screen.getByRole("tab", { name: "Topfi" })).toHaveAttribute("aria-selected", "true");
+    expect(viewLink("Topfi")).toHaveAttribute("aria-current", "page");
     expect(document.querySelector('[data-panel="topfi"]')).not.toHaveAttribute("hidden");
   });
 
@@ -127,10 +141,10 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await openViewWhenReady("Szene");
     fireEvent.click(await screen.findByRole("button", { name: "Öffnen" }));
 
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(viewLink("Alerts")).toHaveAttribute("aria-current", "page"));
     await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
     expect(document.querySelector("[data-editor-workspace]")).not.toHaveAttribute("hidden");
   }, 20_000);
@@ -139,7 +153,7 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await openViewWhenReady("Szene");
     await screen.findByLabelText("Raid X %");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     const confirm = vi.fn().mockReturnValue(false);
@@ -148,8 +162,8 @@ describe("settings shell", () => {
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
 
     expect(confirm).toHaveBeenCalledWith("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
-    expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "false");
+    expect(viewLink("Szene")).toHaveAttribute("aria-current", "page");
+    expect(viewLink("Alerts")).not.toHaveAttribute("aria-current");
     expect(document.querySelector("[data-box-preset]")).toHaveValue("9:16");
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
   });
@@ -157,14 +171,14 @@ describe("settings shell", () => {
   it("stops editor preview playback when leaving the Alerts tab", async () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Alerts" }));
+    await openViewWhenReady("Alerts");
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
     const play = await screen.findByRole("button", { name: "Abspielen" });
     fireEvent.click(screen.getByRole("checkbox", { name: "Schleife" }));
     fireEvent.click(play);
     expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Stoppen");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
+    openView("Szene");
 
     await waitFor(() => expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Abspielen"));
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
@@ -204,7 +218,7 @@ describe("settings shell", () => {
     expect(await screen.findByText(
       "Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert."))
       .toBeInTheDocument();
-    expect(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).toBeInTheDocument();
   });
 
   it("shows the settings page with the banner for a manager in an invited channel", async () => {
@@ -240,7 +254,7 @@ describe("settings shell", () => {
     expect(screen.queryByRole("heading", { name: "Kanal nicht gefunden" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Erneut laden" }));
-    expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
   });
 
   it("discards only the active section and recomputes the save bar when returning to Alerts", () => {
@@ -260,186 +274,6 @@ describe("settings shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled();
     expect(screen.getByRole("textbox", { name: "alerts" })).toHaveValue("alert draft");
-  });
-});
-
-describe("settings column", () => {
-  const column = () => document.querySelector<HTMLElement>("[data-settings-aside]")!;
-  const details = () => column().querySelector("details")!;
-  const summary = () => column().querySelector("summary")!;
-  const slot = () => undefined;
-
-  beforeEach(() => stubMatchMedia());
-
-  function stubApi(): void {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(String(input), "https://alertwerk.test").pathname;
-      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
-        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
-      ] });
-      if (path.endsWith("/rules")) return Response.json({ rules: [] });
-      if (path.endsWith("/alerts")) return Response.json({ alerts: [] });
-      if (path.endsWith("/media")) return Response.json({ media: [] });
-      return Response.json({});
-    }));
-  }
-
-  // Alle Plätze haben einen Abnehmer, also hat jeder Bereich aus der Tabelle seine Spalte.
-  const aside = (section: string) => <Aside channelId="1234" activeSection={section}
-    onRuleTestMount={slot} onTopfiMount={slot} onVoiceMount={slot} />;
-
-  afterEach(() => resizeTo(1440));
-
-  it("shows no column for lists, counters and media", async () => {
-    stubApi();
-    renderDashboard(<SettingsPage channelId="1234" />);
-    for (const [section, shown] of [["rules", true], ["lists", false], ["counters", false], ["media", false],
-      ["connection", true], ["alerts", false], ["scene", false], ["event-log", false]] as const) {
-      fireEvent.click(await screen.findByRole("tab", { name: { rules: "Regeln", lists: "Listen", counters: "Zähler",
-        media: "Medien", connection: "Verbindung und Status", alerts: "Alerts", scene: "Szene", "event-log": "Event-Log" }[section] }));
-      expect(column().hidden, section).toBe(!shown);
-    }
-  });
-
-  it("shows no column for a section that does not fill its place", async () => {
-    stubApi();
-    renderDashboard(<Aside channelId="1234" activeSection="topfi" />);
-    expect(column().hidden).toBe(true);
-  });
-
-  it("shows only the cards of the open section", () => {
-    stubApi();
-    const view = renderDashboard(aside("rules"));
-    const cards = () => [...column().querySelectorAll("h2")].filter((heading) => !heading.closest("[hidden]"))
-      .map((heading) => heading.textContent);
-    expect(cards()).toEqual(["Vorschau", "Testen"]);
-    view.rerender(aside("connection"));
-    expect(cards()).toEqual(["OBS einrichten", "Testen", "Status"]);
-    for (const section of ["topfi", "voice"]) {
-      view.rerender(aside(section));
-      expect(cards()).toEqual([]);
-      expect(column().querySelector(`[data-aside-slot="${section}"]`)!.closest("[hidden]")).toBeNull();
-    }
-  });
-
-  it("names the collapsed column per section", () => {
-    stubApi();
-    resizeTo(1024);
-    const view = renderDashboard(aside("rules"));
-    for (const [section, label, open] of [
-      ["rules", "Vorschau und Test", false],
-      ["topfi", "Vorschau, Verbindung und letzte Delegation", false],
-      ["voice", "Vorhören", true],
-      ["connection", "OBS-Hilfe, Test und Status", false]
-    ] as const) {
-      view.rerender(aside(section));
-      expect(column().hidden).toBe(false);
-      expect(summary().textContent).toBe(label);
-      expect(details().open, section).toBe(open);
-    }
-  });
-
-  it("keeps the column open while the window height changes", () => {
-    stubApi();
-    resizeTo(360, 740);
-    renderDashboard(aside("rules"));
-    fireEvent.click(summary());
-    expect(details().open).toBe(true);
-    resizeTo(360, 420);
-    expect(details().open).toBe(true);
-    resizeTo(800, 420);
-    expect(details().open).toBe(true);
-  });
-
-  it("keeps the column open between 1279 and 1280 px", () => {
-    stubApi();
-    resizeTo(1279.5);
-    renderDashboard(aside("rules"));
-    expect(details().open).toBe(true);
-  });
-
-  it("restores the chosen state after crossing 1280 px", () => {
-    stubApi();
-    resizeTo(1279);
-    const view = renderDashboard(aside("rules"));
-    fireEvent.click(summary());
-    view.rerender(aside("voice"));
-    fireEvent.click(summary());
-    expect(details().open).toBe(false);
-
-    resizeTo(1280);
-    for (const section of ["voice", "rules", "connection"]) {
-      view.rerender(aside(section));
-      expect(details().open, section).toBe(true);
-    }
-
-    resizeTo(1279);
-    for (const [section, open] of [["connection", false], ["rules", true], ["voice", false]] as const) {
-      view.rerender(aside(section));
-      expect(details().open, section).toBe(open);
-    }
-  });
-
-  it("hands over focus between 1279 and 1280 px", () => {
-    stubApi();
-    resizeTo(1280);
-    const view = renderDashboard(aside("connection"));
-    const select = column().querySelector<HTMLElement>("[data-test-type]")!;
-    select.focus();
-    resizeTo(1279);
-    expect(details().open).toBe(false);
-    expect(summary()).toHaveFocus();
-
-    resizeTo(1280);
-    expect(select).toHaveFocus();
-
-    resizeTo(1279);
-    fireEvent.click(summary());
-    select.focus();
-    resizeTo(1280);
-    expect(select).toHaveFocus();
-    resizeTo(1279);
-    expect(details().open).toBe(true);
-    expect(select).toHaveFocus();
-
-    // Ohne bedienbares Element nimmt die Spalte selbst den Fokus.
-    view.rerender(aside("topfi"));
-    summary().focus();
-    resizeTo(1280);
-    expect(column().contains(document.activeElement)).toBe(true);
-    expect(summary()).not.toHaveFocus();
-  });
-
-  it("finds the focus again when the browser drops it before the change event", () => {
-    stubApi();
-    resizeTo(1279);
-    renderDashboard(aside("connection"));
-    act(() => summary().focus());
-    // Die Aufklappzeile ist ab 1280 px nicht mehr dargestellt, Chromium nimmt ihr den Fokus teils sofort.
-    window.innerWidth = 1280;
-    act(() => summary().blur());
-    resizeTo(1280);
-    expect(column().querySelector("[data-test-type]")).toHaveFocus();
-  });
-
-  it("does not take the focus back after the user left the summary", () => {
-    stubApi();
-    resizeTo(1279);
-    renderDashboard(aside("connection"));
-    act(() => summary().focus());
-    act(() => summary().blur());
-    resizeTo(1280);
-    expect(column().contains(document.activeElement)).toBe(false);
-  });
-
-  it("leaves focus outside the column alone", () => {
-    stubApi();
-    resizeTo(1280);
-    renderDashboard(<><button type="button">Außen</button>{aside("connection")}</>);
-    screen.getByRole("button", { name: "Außen" }).focus();
-    resizeTo(1279);
-    resizeTo(1280);
-    expect(screen.getByRole("button", { name: "Außen" })).toHaveFocus();
   });
 });
 
@@ -605,7 +439,7 @@ describe("EventSub result toast", () => {
 
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Regeln" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Pult" })).toBeInTheDocument());
     expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
     expect(replaceState).not.toHaveBeenCalled();
     expect(window.location.search).toBe("?eventsub=constructor");
