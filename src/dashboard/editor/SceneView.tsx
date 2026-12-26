@@ -34,7 +34,7 @@ export interface SceneViewProps {
   onShowAll: () => void;
   onShowOnly: (target: SceneTarget) => void;
   onOpen: (alert: EditorAlert) => void;
-  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"]) => unknown;
+  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"], confirmed?: true) => unknown;
   onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
   /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
   onNudgeChange: (flush: (() => unknown) | null) => void;
@@ -182,7 +182,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
       // Eine Frage statt zwei: die Zuschnitt-Warnung steht in der Stream-Rückfrage.
       const { frame } = cropped.doc;
       const warning = `Beim Zuschneiden werden Werte begrenzt: ${describeCropClamps(cropped.clampedFields).join(", ")}.`;
-      void Promise.resolve(confirmLive("save", warning)).then((ok) => { if (ok) onAlertPlacementCommit(alert, frame, cropped.doc); });
+      void Promise.resolve(confirmLive("save", warning)).then((ok) => { if (ok) onAlertPlacementCommit(alert, frame, cropped.doc, true); });
       return;
     }
     const rect = button.getBoundingClientRect();

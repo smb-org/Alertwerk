@@ -399,7 +399,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
   }, [clearEditorConflictToast, store]);
 
-  const save = useCallback(async (): Promise<void> => {
+  const save = useCallback(async (confirmed?: true): Promise<void> => {
     if (saveInFlight.current) return;
     const submitted = store.getSnapshot();
     if (!submitted.doc) return;
@@ -477,7 +477,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     try {
       const saved = await alertSaveWrite.run({ id: submitted.alert.id, recordId: submitted.alert.recordId,
         revision: submitted.alert.revision, name: submittedName, editorName: submitted.name,
-        doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration });
+        doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration }, confirmed);
       // The saved alert may be the first to need a newer overlay page, also if another alert is open by now.
       if (saved) void refreshConnectionStatus(queryClient, channelId);
       if (abandonIfStale()) return;
@@ -531,7 +531,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     } finally { saveInFlight.current = false; setManualSavePending(false); }
   }, [alertSaveWrite, channelId, media, mediaStatus, queryClient, showEditorConflict, store]);
 
-  const saveScene = useCallback(async (): Promise<void> => {
+  const saveScene = useCallback(async (confirmed?: true): Promise<void> => {
     if (sceneSaveInFlight.current) return;
     const current = store.getSnapshot();
     if (!current.boxDirty) return;
@@ -544,7 +544,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     toast("Speichere …");
     try {
       await configWrite.run({ kind: "box", w: current.box.w, h: current.box.h, preset: current.box.preset,
-        revision: current.box.revision, baseline: { w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset } });
+        revision: current.box.revision, baseline: { w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset } }, confirmed);
       toast("Szenengröße gespeichert.");
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
@@ -598,7 +598,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       pending: alertSaveWrite.isPending || deleteWrite.isPending || (snapshot.editorOpen && manualSavePending),
       valid: !alertSaveWrite.isPending && !manualSavePending,
       save,
-      discard
+      discard,
+      version: () => JSON.stringify([store.getSnapshot().doc, store.getSnapshot().name])
     });
     const unregisterScene = registerDraft("scene", {
       dirty: snapshot.boxDirty,
@@ -609,7 +610,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     return () => { unregisterAlerts(); unregisterScene(); };
   }, [alertDraftDirty, alertSaveWrite.isPending, backgroundPending, configWrite.isPending, deleteWrite.isPending, discard,
-    discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
+    discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty, store,
     snapshot.editorOpen, topfiPlacementBusy]);
 
   function setPending(id: number, value: boolean): void {
@@ -693,7 +694,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     setPending(alert.id, true);
     const name = uniqueAlertCopyName(alert.name, alerts.map((item) => item.name));
     try {
-      const copy = await duplicateWrite.run({ alert, name });
+      const copy = await duplicateWrite.run({ alert, name }, true);
       if (!copy) return;
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: [
         ...(current?.alerts ?? alerts).filter((item) => item.id !== copy.id), copy
@@ -807,7 +808,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     updateAlertCaches(latest);
   }
 
-  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame, placementDoc?: AlertDocument): Promise<void> {
+  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame, placementDoc?: AlertDocument, confirmed?: true): Promise<void> {
     if (!scenePlacementReady || scenePlacementBusyIdsRef.current.has(source.id)) return;
     const next = clampAlertFrame(frame);
     const baseline = source.doc.frame ?? { w: savedSceneSize.w, h: savedSceneSize.h, x: 0, y: 0, sw: 100 };
@@ -816,7 +817,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return;
     // Die neue Stelle steht schon während der Rückfrage da; „Abbrechen“ springt auf den gespeicherten Stand zurück.
     setPendingSceneFrame(source.id, next);
-    const ok = confirmLive("save");
+    const ok = confirmed ?? confirmLive("save");
     if (ok !== true && !(await ok)) { setPendingSceneFrame(source.id, null); return; }
     updateScenePlacementBusy(source.id, true);
     try {
@@ -946,7 +947,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         void open(alert, onOpenAlerts);
       }}
       onBackgroundChange={(value) => { void changeBackground(value); }}
-      onAlertPlacementCommit={(alert, frame, doc) => commitAlertPlacement(alert, frame, doc)}
+      onAlertPlacementCommit={(alert, frame, doc, confirmed) => commitAlertPlacement(alert, frame, doc, confirmed)}
       onTopfiPlacementCommit={(start, frame) => commitTopfiPlacement(start, frame)}
       onNudgeChange={handleNudgeChange}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}

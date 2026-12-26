@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, displayError } from "./api";
 import { keys, resourceKey } from "./keys";
-import { discardDraft } from "../shell/drafts";
+import { discardDraft, draftVersion } from "../shell/drafts";
 import { confirmLive } from "../shell/live-ask";
 import type { LiveKind } from "../shell/live-ask";
 import { toast } from "../shell/toast";
@@ -102,7 +102,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
     inFlight.current = true;
     try {
       const kind = typeof ask === "function" ? ask(variables) : ask;
-      const ok = kind === false || (confirmed === true && kind === "save") || confirmLive(kind);
+      const ok = kind === false || confirmed === true || confirmLive(kind);
       // Ohne Frage kein zusätzlicher Takt: der Schreibvorgang beginnt wie bisher sofort.
       if (ok !== true && !(await ok)) return undefined;
       return await mutation.mutateAsync(variables);
@@ -144,6 +144,7 @@ async function reloadAndDiscardDraft(
   queryKey: readonly unknown[],
   section: string | null | undefined
 ): Promise<void> {
+  const before = section ? draftVersion(section) : undefined;
   const queries = queryClient.getQueryCache().findAll({ queryKey })
     .filter((query) => !query.isDisabled() && !query.isStatic());
   if (queries.length === 0) throw new Error("No current query to reload");
@@ -152,7 +153,8 @@ async function reloadAndDiscardDraft(
   if (queries.some((query) => query.state.status !== "success" || query.state.fetchStatus === "paused")) {
     throw new Error("The current query did not finish loading");
   }
-  if (section) discardDraft(section);
+  // Was erst während des Abrufs eingegeben wurde, bleibt.
+  if (section && draftVersion(section) === before) discardDraft(section);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

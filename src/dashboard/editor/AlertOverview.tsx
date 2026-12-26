@@ -55,7 +55,7 @@ interface AlertOverviewProps {
   backgroundPending: boolean;
   onBackgroundChange: (value: SceneBackground) => void;
   onRetryPlacements: () => void;
-  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"]) => unknown;
+  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"], confirmed?: true) => unknown;
   onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
   /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
   onNudgeChange: (flush: (() => unknown) | null) => void;

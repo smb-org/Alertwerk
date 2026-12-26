@@ -202,7 +202,7 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
     setRefused(null);
     stopClip();
     try {
-      const saved = await write.run(body);
+      const saved = await write.run(body, true);
       if (!saved) return;
       void refreshConnectionStatus(queryClient, channelId);
       toast(saved.trim_start_ms !== null || saved.trim_end_ms !== null ? "Zuschnitt gespeichert." : "Zuschnitt entfernt.");
