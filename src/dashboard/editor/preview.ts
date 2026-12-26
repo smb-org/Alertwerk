@@ -8,7 +8,7 @@ import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../sh
 import { alertSpeech } from "../../shared/speech";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
-import { newSubPlaceholders } from "../rules/rule-test-fields";
+import { subTestPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
 export interface EditorMedia {
@@ -88,7 +88,7 @@ export function placeholderNames(type: string): string[] {
 /**
  * Example values for the placeholders. `onlyLive` is the rule preview: it fills only what the event fills live
  * (`PLACEHOLDERS_BY_EVENT`), the others stay empty. Editor, tiles and scene fill all of them (#39).
- * With the `conditions` of a sub rule the months and upgrade values are those of its test.
+ * With the `conditions` of a sub rule the event values are those of its test.
  */
 export function examplePlaceholdersForType(type: string, onlyLive = false,
   conditions?: RuleConditions): Record<string, string> {
@@ -98,11 +98,10 @@ export function examplePlaceholdersForType(type: string, onlyLive = false,
     .map((key) => [key, onlyLive && !live.has(key) ? "" : examples[key] ?? ""]));
   if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; placeholders.amount = "24"; }
   // Like a test of a new sub (`fixtureFor`): the first month.
-  if (type === "channel.subscribe") {
-    placeholders.months = "1";
-    const tested = conditions ? newSubPlaceholders(conditions) : {};
-    for (const key of ["months", "duration_months", "previous_tier", "upgrade_kind"]) {
-      if (Object.hasOwn(tested, key)) placeholders[key] = String(tested[key] ?? "");
+  if (type === "channel.subscribe") placeholders.months = "1";
+  if (conditions && (type === "channel.subscribe" || type === "channel.subscription.message")) {
+    for (const [key, value] of Object.entries(subTestPlaceholders(type, conditions, examples.message!))) {
+      if (live.has(key) && key !== "name" && key !== "channel") placeholders[key] = String(value ?? "");
     }
   }
   return placeholders;

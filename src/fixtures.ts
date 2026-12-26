@@ -93,3 +93,22 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
       return { count: 11, started_at: now, ended_at: now };
   }
 }
+
+/** The fixture with the `twitch.` fields of a test set, also nested ones. */
+export function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string, unknown>): Record<string, unknown> {
+  const merged = structuredClone(base);
+  for (const [rawPath, value] of Object.entries(fields)) {
+    const path = rawPath.startsWith("twitch.") ? rawPath.slice("twitch.".length) : rawPath;
+    const segments = path.split(".");
+    if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) ||
+        ["__proto__", "prototype", "constructor"].includes(segment))) continue;
+    let target: Record<string, unknown> = merged;
+    for (const segment of segments.slice(0, -1)) {
+      const child = target[segment];
+      if (typeof child !== "object" || child === null || Array.isArray(child)) target[segment] = {};
+      target = target[segment] as Record<string, unknown>;
+    }
+    target[segments.at(-1)!] = value;
+  }
+  return merged;
+}

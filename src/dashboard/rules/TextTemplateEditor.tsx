@@ -4,7 +4,7 @@ import { concreteSubType } from "../../shared/subscription";
 import { EXPECTED_VERSIONS, eventPlaceholderNames, parseEvent } from "../../events";
 import { fixtureFor } from "../../fixtures";
 import { renderActionTemplate } from "../../actions/template";
-import { newSubPlaceholders } from "./rule-test-fields";
+import { subTestPlaceholders } from "./rule-test-fields";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
   dataAttribute }: {
@@ -63,7 +63,8 @@ function samplePlaceholders(type: EventType, conditions: Rule["conditions"]): Re
   const event: Record<string, unknown> = { ...fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Danke" }) };
   switch (type) {
     case "channel.raid": event.viewers = 42; break;
-    case "channel.subscribe": return { ...newSubPlaceholders(conditions), name: "Mara" };
+    case "channel.subscribe": case "channel.subscription.message":
+      return { ...subTestPlaceholders(type, conditions, "Danke"), name: "Mara" };
     case "channel.subscription.gift": event.total = 12; event.cumulative_total = 24; break;
     case "channel.channel_points_custom_reward_redemption.add":
       event.reward = { id: "reward", title: "Belohnung", prompt: "", cost: 50 }; break;

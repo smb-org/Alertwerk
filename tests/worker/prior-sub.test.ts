@@ -29,3 +29,62 @@ describe("memory for resub notices", () => {
     });
   });
 });
+
+describe("evidence of an earlier subscription", () => {
+  const now = 1_000_000;
+
+  async function withStorage<T>(name: string, run: (sql: SqlStorage) => T): Promise<T> {
+    return await runInDurableObject(env.CHANNEL.getByName(name), (_instance: unknown, state: DurableObjectState) =>
+      run(state.storage.sql)) as T;
+  }
+
+  function addEvent(sql: SqlStorage, seq: number, userId: string, status: string, type = "channel.subscribe"): void {
+    sql.exec(`INSERT INTO event (seq, message_id, event_type, event_version, user_id, received_at, occurred_at, status, payload)
+      VALUES (?, ?, ?, '1', ?, ?, ?, ?, '{}')`, seq, `prior-${seq}`, type, userId, now, now, status);
+  }
+
+  it("does not read the event log for a first sub", async () => {
+    const { rowsRead, plan } = await withStorage("prior-sub-rows-read", (sql) => {
+      for (let seq = 1; seq <= 600; seq += 1) addEvent(sql, seq, String(5_000 + seq), "done",
+        seq % 2 === 0 ? "channel.subscribe" : "channel.raid");
+      addEvent(sql, 601, "71", "pending_eval");
+      const calls: Array<{ query: string; bindings: SqlStorageValue[]; cursor: { rowsRead: number } }> = [];
+      const counting = { exec: (query: string, ...bindings: SqlStorageValue[]) => {
+        const cursor = sql.exec(query, ...bindings);
+        calls.push({ query, bindings, cursor });
+        return cursor;
+      } } as unknown as SqlStorage;
+      expect(hasSubscribedBefore(counting, { userId: "72", eventAt: now, now, own: null })).toBe(false);
+      expect(hasSubscribedBefore(counting, { userId: "72", eventAt: now, now, own: { seq: 700, received_at: now } })).toBe(false);
+      return { rowsRead: calls.reduce((sum, call) => sum + call.cursor.rowsRead, 0),
+        plan: calls.flatMap((call) => sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${call.query}`, ...call.bindings)
+          .toArray().map((step) => step.detail)) };
+    });
+    expect(rowsRead).toBeLessThan(10);
+    expect(plan.filter((step) => /\bevent\b/u.test(step) && !step.includes("event_queue"))).toEqual([]);
+  });
+
+  it("counts waiting subs, waiting resubs and ends before the purchase, but not the event itself", async () => {
+    await withStorage("prior-sub-evidence", (sql) => {
+      const known = (userId: string, own: { seq: number; received_at: number } | null = null) =>
+        hasSubscribedBefore(sql, { userId, eventAt: now, now, own });
+      addEvent(sql, 10, "80", "pending_eval");
+      expect(known("80")).toBe(true);
+      expect(known("80", { seq: 11, received_at: now })).toBe(true);
+      expect(known("80", { seq: 10, received_at: now })).toBe(false);
+
+      const addEnd = (seq: number, userId: string, at: number) => sql.exec(
+        `INSERT INTO sub_end_reconcile (seq, user_id, message_id, tier, is_gift, received_at, next_at, source_event_at)
+         VALUES (?, ?, ?, '1000', 0, ?, ?, ?)`, seq, userId, `end-${seq}`, now, now, at);
+      addEnd(20, "81", now - 1);
+      addEnd(21, "82", now + 1);
+      expect(known("81")).toBe(true);
+      expect(known("82")).toBe(false);
+
+      sql.exec(`INSERT INTO sub_message_reconcile (user_id, tier, received_at, next_at, source_event_at, arrival_seq)
+        VALUES ('83', '1000', ?, ?, ?, 30)`, now, now, now + 1);
+      expect(known("83")).toBe(true);
+      expect(known("83", { seq: 29, received_at: now })).toBe(false);
+    });
+  });
+});

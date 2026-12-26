@@ -19,8 +19,11 @@ export interface PriorSubQuery {
 
 /**
  * Whether Alertwerk knows of a subscription of this viewer other than the event in question. Order of arrival counts
- * for events and history, because an older event may be delivered late. Only `sub_state` is compared by purchase time:
- * it also holds the state the event itself wrote (same time) or a snapshot taken after the purchase.
+ * for events and history, because an older event may be delivered late. `sub_state` is compared by purchase time: it
+ * also holds the state the event itself wrote (same time) or a snapshot taken after the purchase. So are ends that
+ * still await their reconcile: one before the purchase belongs to an earlier subscription.
+ * Of the event log only waiting rows are read, through the status index: evaluated ones are in `sub_seen`, and a resub
+ * that expired while waiting is in `sub_message_reconcile` or `sub_state`.
  */
 export function hasSubscribedBefore(sql: SqlStorage, { userId, eventAt, now, own }: PriorSubQuery): boolean {
   const ownSeq = own?.seq ?? Number.MAX_SAFE_INTEGER;
@@ -31,17 +34,40 @@ export function hasSubscribedBefore(sql: SqlStorage, { userId, eventAt, now, own
      SELECT 1 AS found FROM sub_state WHERE user_id = ? AND source_event_at < ?
        AND (source_event_at > 0 OR updated_at < ?)
      UNION ALL
-     SELECT 1 AS found FROM event WHERE user_id = ? AND seq < ? AND is_test = 0 AND status <> 'failed'
-       AND event_type IN ('channel.subscribe','channel.subscription.message')
-     LIMIT 1`, userId, receivedAt, userId, eventAt, eventAt, userId, ownSeq
+     SELECT 1 AS found FROM event INDEXED BY event_queue
+       WHERE status = 'pending_eval' AND user_id = ? AND +seq < ? AND is_test = 0
+         AND event_type IN ('channel.subscribe','channel.subscription.message')
+     UNION ALL
+     SELECT 1 AS found FROM sub_message_reconcile WHERE user_id = ? AND arrival_seq < ?
+     UNION ALL
+     SELECT 1 AS found FROM sub_end_reconcile WHERE user_id = ? AND source_event_at < ?
+     LIMIT 1`, userId, receivedAt, userId, eventAt, eventAt, userId, ownSeq,
+    userId, ownSeq, userId, eventAt
   ).toArray().length > 0) return true;
   return Object.hasOwn(freshHints(sql, now), userId);
 }
 
-/** The stamp with `prior_sub` where an earlier subscription is known, now or when `stored` was written. */
-export function withPriorSub(sql: SqlStorage, stamp: SubUpgradeInfo, stored: unknown, query: PriorSubQuery): SubUpgradeInfo {
-  return isRecord(stored) && stored.prior_sub === true || hasSubscribedBefore(sql, query)
+/** The stamp with `prior_sub` where an earlier subscription is known, now or when the stored `payload` was written. */
+export function withPriorSub(sql: SqlStorage, stamp: SubUpgradeInfo, payload: Record<string, unknown> | null,
+  query: PriorSubQuery): SubUpgradeInfo {
+  return payload !== null && provesPriorSub(payload) || hasSubscribedBefore(sql, query)
     ? { ...stamp, prior_sub: true } : stamp;
+}
+
+/**
+ * The payload of a subscribe event that waits for another one: its stamp is made again on release, but the proof
+ * stays, because the other event may enter `sub_seen` only after this one was received.
+ */
+export function withoutSubStamp(payload: Record<string, unknown>): Record<string, unknown> {
+  const rest: Record<string, unknown> = { ...payload, ...(provesPriorSub(payload) ? { alertwerk_prior_sub: true } : {}) };
+  delete rest.alertwerk_sub;
+  delete rest.alertwerk_sub_notice;
+  return rest;
+}
+
+function provesPriorSub(payload: Record<string, unknown>): boolean {
+  return payload.alertwerk_prior_sub === true ||
+    isRecord(payload.alertwerk_sub) && payload.alertwerk_sub.prior_sub === true;
 }
 
 /** Keeps the proof of a resub notice for a subscribe event that arrives later. Rule conditions never read it. */

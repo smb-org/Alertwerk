@@ -44,6 +44,15 @@ describe("example placeholders", () => {
     expect(values({ field: "ctx.duration_months", op: "gte", value: 3 })).toMatchObject({ months: "1", duration_months: "3" });
   });
 
+  it("uses the event fields of the rule test for both sub types", () => {
+    const values = (type: string, condition: RuleCondition) => examplePlaceholdersForType(type, true, { v: 1, all: [condition] });
+    expect(values("channel.subscribe", { field: "twitch.is_gift", op: "eq", value: true }).months).toBe("");
+    expect(values("channel.subscribe", { field: "twitch.tier", op: "eq", value: "3000" }).tier).toBe("Stufe 3");
+    expect(values("channel.subscription.message", { field: "twitch.duration_months", op: "eq", value: 3 }))
+      .toMatchObject({ name: "Mara", months: "6", duration_months: "3", message: "Hallo zusammen!" });
+    expect(values("channel.subscription.message", { field: "ctx.sub_months", op: "gte", value: 12 }).months).toBe("12");
+  });
+
   it("never fills a name the catalog does not list for the event", () => {
     for (const type of EVENT_TYPES) {
       const filled = Object.entries(examplePlaceholdersForType(type, true))

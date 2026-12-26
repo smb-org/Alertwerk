@@ -467,6 +467,20 @@ describe("subscription upgrade derivation", () => {
     expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months).toBe("");
   });
 
+  it("counts an unreconciled end of an unknown viewer without treating the purchase as an upgrade", async () => {
+    const instance = channel("sub-months-pending-end");
+    await configureSignals(instance, "71");
+    const now = Date.now();
+    await instance.ingest("channel.subscription.end", "1", "fixture-months-end", now - 60_000, endSignal("71", "72"),
+      signalOptions("71", "end"));
+    await instance.ingest("channel.subscribe", "1", "fixture-months-after-end", now, subscribe("71", "72"));
+
+    const row = await instance.eventByMessageIdForTest("fixture-months-after-end");
+    const payload = JSON.parse(String(row?.payload)) as Record<string, unknown>;
+    expect(payload.alertwerk_sub).toMatchObject({ upgrade: false, kind: "none", known: false });
+    expect(eventPlaceholders("channel.subscribe", payload).months).toBe("");
+  });
+
   it("does not count a held subscription as its own predecessor, only earlier ones of the viewer", async () => {
     const instance = channel("sub-months-held-queue");
     await configureSignals(instance, "71");

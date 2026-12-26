@@ -28,7 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
-import { withPriorSub } from "./prior-sub";
+import { withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
 interface PendingEvalWork {
@@ -483,9 +483,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       let persistedEvent = eventForParse;
       if (!isTest && deferredBySubscribe && type === "channel.subscribe" &&
           (mergeBlocker !== null || deferredEndSeq !== null)) {
-        persistedEvent = { ...eventForParse };
-        delete persistedEvent.alertwerk_sub;
-        delete persistedEvent.alertwerk_sub_notice;
+        persistedEvent = withoutSubStamp(eventForParse);
       } else if (deferredBySubscribe && type === "channel.subscribe" && subscribeNotice) {
         persistedEvent = { ...eventForParse, alertwerk_sub_notice: subscribeNotice };
       } else if (subscribeNoticeHold && subscribeNotice) {
@@ -1083,7 +1081,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
               refreshedStamp.duration_months = priorStamp.duration_months as number;
             }
           }
-          rawEvent.alertwerk_sub = withPriorSub(this.ctx.storage.sql, refreshedStamp, rawEvent.alertwerk_sub,
+          rawEvent.alertwerk_sub = withPriorSub(this.ctx.storage.sql, refreshedStamp, rawEvent,
             { userId: current.user_id, eventAt: current.occurred_at, now, own: current });
           const updatedPayload = JSON.stringify(rawEvent);
           this.ctx.storage.sql.exec(

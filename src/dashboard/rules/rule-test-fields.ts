@@ -1,14 +1,16 @@
-import type { Rule } from "../../shared/types";
+import type { EventType, Rule } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
 import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
-import { fixtureFor } from "../../fixtures";
+import { fixtureFor, mergeFixtureFields } from "../../fixtures";
 
-/** Die Platzhalter, die ein Test dieser Sub-Regel als neuer Sub füllt: Erstsub oder, wenn verlangt, ein Upgrade. */
-export function newSubPlaceholders(conditions: Rule["conditions"]): Record<string, string | number | null> {
+/** Die Platzhalter, die ein Test dieser Sub-Regel füllt; ein neuer Sub ist ein Erstsub oder, wenn verlangt, ein Upgrade. */
+export function subTestPlaceholders(type: EventType, conditions: Rule["conditions"],
+  message: string): Record<string, string | number | null> {
   const fields = ruleTestFields({ event_type: "alertwerk.sub", conditions }, fieldsForRuleEvent("alertwerk.sub"));
-  const parsed = parseEvent("channel.subscribe", EXPECTED_VERSIONS["channel.subscribe"],
-    { ...fixtureFor("channel.subscribe"), alertwerk_sub: subscriptionUpgradeTestStamp(fields) });
+  const event = mergeFixtureFields(fixtureFor(type, { message }), fields);
+  if (type === "channel.subscribe") event.alertwerk_sub = subscriptionUpgradeTestStamp(fields);
+  const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
   return parsed.ok ? parsed.event.placeholders : {};
 }
 
@@ -23,7 +25,8 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
     // A plain first sub, unless a condition asks about an upgrade.
     const upgrade = conditions.some(({ field }) =>
       field === "ctx.upgrade" || field === "ctx.upgrade_kind" || field === "ctx.previous_tier");
-    Object.assign(values, { "ctx.sub_kind": fixtureKind, "ctx.sub_months": 1,
+    Object.assign(values, { "ctx.sub_kind": fixtureKind,
+      "ctx.sub_months": fixtureKind === "renewal" ? fixtureFor("channel.subscription.message").cumulative_months : 1,
       "ctx.upgrade": upgrade, "ctx.upgrade_kind": upgrade ? "tier" : "none",
       "ctx.previous_tier": upgrade ? "1000" : null, "ctx.duration_months": 1 });
   }

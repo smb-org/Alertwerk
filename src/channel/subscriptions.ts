@@ -1234,7 +1234,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
       if (payload.is_gift !== true) {
         payload.alertwerk_sub = withPriorSub(this.ctx.storage.sql, this.detectSubscribeStampAtRelease(row.user_id,
           payload, row.occurred_at, now, notice, baselineGeneration, storedPlan.sub_family_barrier === true),
-        payload.alertwerk_sub, { userId: row.user_id, eventAt: row.occurred_at, now, own: row });
+        payload, { userId: row.user_id, eventAt: row.occurred_at, now, own: row });
         this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'",
           JSON.stringify(payload), row.seq);
       }
