@@ -171,10 +171,26 @@ test("the whole way back works with the keyboard and keeps the focus somewhere u
   expect(await ruleNames(page)).toContain(name);
 });
 
-test("„Rückgängig“ is reachable with the keyboard", async ({ page }) => {
-  page.on("dialog", (dialog) => { void dialog.accept(); });
+/** Die Raid-Regeln in ihrer Reihenfolge, ohne das, was jedes Schreiben neu vergibt. */
+const raidRules = (page: Page): Promise<unknown[]> => page.evaluate(async () => {
+  const { rules } = await (await fetch("/api/c/4567/rules?event_type=channel.raid")).json() as
+    { rules: Array<Record<string, unknown>> };
+  return rules.map((rule) => ({ ...rule, id: 0, revision: 0, updated_at: 0 }));
+});
+
+test("a rule is deleted at once, and „Rückgängig“ by keyboard restores its place and content", async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   await signIn(page);
   expect(await createRule(page, null)).toBe(201);
+  // Eine zweite Regel dahinter, damit die gelöschte nicht am Ende steht.
+  expect(await page.evaluate(async (ruleName) => (await fetch("/api/c/4567/rules", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event_type: "channel.raid", name: ruleName, enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }], expected_revision: 0 })
+  })).status, stand)).toBe(201);
+  const before = await raidRules(page);
   await page.reload();
   await openLine(page);
   await page.getByLabel(`Aktionen für „${name}“`).click();
@@ -185,7 +201,8 @@ test("„Rückgängig“ is reachable with the keyboard", async ({ page }) => {
   await tabTo(page, undo);
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-toast]")).toContainText("1 Element zurückgeholt");
-  expect(await ruleNames(page)).toContain(name);
+  expect(await raidRules(page)).toEqual(before);
+  expect(dialogs).toEqual([]);
 });
 
 test("an alert deleted with „Umstellen und löschen“ comes back into its rule", async ({ page }) => {

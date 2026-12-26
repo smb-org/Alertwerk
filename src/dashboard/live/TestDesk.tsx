@@ -9,6 +9,7 @@ import { genericTestTypes } from "../sections/ConnectionSection";
 import { channelError } from "../sections/channel-errors";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
+import { reportTest, type TestAccepted } from "./test-result";
 import { testBodyFields } from "./test-values";
 import { TestValuesDialog } from "./TestValuesDialog";
 
@@ -33,14 +34,15 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
   const [editing, setEditing] = useState<string | null>(null);
   const locked = useRef(new Set<string>());
 
-  const testWrite = useWrite<{ type: string; run_fx: boolean; fields?: Record<string, unknown> }, unknown>({
+  const testWrite = useWrite<{ type: string; run_fx: boolean; fields?: Record<string, unknown> }, TestAccepted>({
     ask: false,
     channelId,
     resource: "test",
     queue: true,
-    fn: (body) => request(`/api/c/${encodeURIComponent(channelId)}/test`, { method: "POST", body }),
-    onSaved: () => {
+    fn: (body) => request<TestAccepted>(`/api/c/${encodeURIComponent(channelId)}/test`, { method: "POST", body }),
+    onSaved: (sent) => {
       toast("Test gesendet.");
+      void reportTest(channelId, sent);
       void queryClient.invalidateQueries({ queryKey: keys.channel(channelId, "events") });
     },
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${channelError(error)}`, "error")

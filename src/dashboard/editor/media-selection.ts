@@ -87,6 +87,14 @@ export function setLayerMedia(doc: AlertDocument, layerId: string, ids: readonly
   }
 }
 
+/** The three choices of „Dauer“: `media` is the exact length of the medium, `bounds` keeps minimum and maximum. */
+export type DurationChoice = "media" | "bounds" | "fixed";
+export function setDurationChoice(doc: AlertDocument, choice: DurationChoice): void {
+  if (choice === "media") doc.duration.exact = true;
+  else if (choice === "bounds") delete doc.duration.exact;
+  setDurationMode(doc, choice === "fixed" ? "fixed" : "media");
+}
+
 /** Duration mode switch; with `exact` it keeps the stored values valid in both modes. */
 export function setDurationMode(doc: AlertDocument, mode: "media" | "fixed"): void {
   doc.duration.mode = mode;
