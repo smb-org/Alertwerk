@@ -692,6 +692,8 @@ describe("overlay popover on the settings page", () => {
   it("closes on Escape, focuses the chip and leaves the page untouched", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
     await screen.findByRole("button", { name: "Overlay getrennt" });
+    // Vorlagen gibt es auf einer Linie, die Seite beginnt auf dem Linienplan.
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-open-line="channel.raid"]')!);
     const template = await waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>("[data-rule-template]");
       expect(button).not.toBeNull();

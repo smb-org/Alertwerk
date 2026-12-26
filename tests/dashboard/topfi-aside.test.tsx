@@ -419,7 +419,7 @@ describe("Topfi-Seite: Verbindung", () => {
   it("shows the check button once, on the Topfi page", async () => {
     await setup({ topfiCheckFailure: "rate_limited" });
     openTopfi();
-    expect(find("[data-settings-aside]")!.hidden).toBe(true);
+    expect(find("[data-settings-aside]")).toBeNull();
     expect(document.querySelectorAll("[data-topfi-check]")).toHaveLength(1);
     expect(page().contains(checkButton())).toBe(true);
     await waitFor(() => expect(checkButton()).toBeEnabled());

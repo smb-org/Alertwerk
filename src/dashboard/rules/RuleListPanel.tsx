@@ -1,28 +1,28 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { Rule, RuleEventType } from "../../shared/types";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
 import { RuleRow } from "./RuleRow";
 import { hiddenRuleWarning, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
-import { ruleSentence } from "./rule-summary";
+import { branches, conditionsText, outcomes } from "./rule-line";
 import { ruleError } from "./rule-write";
-import type { AlertChoice } from "./rule-types";
+import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
 
 // Der Fehler-Toast kommt schon aus useWrite.onError; hier bleibt nichts zu tun.
 function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
-export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules, alerts, selectedId, busy, loading, subLoading,
+export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
   loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onToggle, onDelete,
   onMove }: {
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
-  alerts: AlertChoice[]; selectedId: number | undefined; busy: boolean;
+  alerts: AlertChoice[]; lists: RuleListItem[]; counters: CounterItem[]; selectedId: number | undefined; busy: boolean;
   loading: { data: unknown; isPending: boolean; isFetching: boolean; isError: boolean; error: unknown };
   subLoading: { data: unknown; isPending: boolean; isError: boolean };
   loadingAnnounced: boolean; templateOpen: boolean;
   onToggleTemplates: () => void; onTemplate: (kind: string) => void; onNewRule: () => void;
   onOpenSubRule: (rule: Rule) => void; onSelect: (rule: Rule) => void; onEdit: (rule: Rule) => void;
   onToggle: (rule: Rule) => Promise<void>; onDelete: (rule: Rule) => Promise<void>;
-  onMove: (rule: Rule, offset: -1 | 1) => Promise<void>;
+  onMove: (rule: Rule, offset: number) => Promise<void>;
 }) {
   const onGiftTab = eventType === "channel.subscription.gift";
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
@@ -49,10 +49,26 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
     if (rule.is_fallback || rule.is_legacy_fallback === true) return null;
     return hiddenRuleWarning(rule, ordered, eventType === "alertwerk.sub" ? giftRules : null);
   }
+  const movable = rules.filter((rule) => !rule.is_fallback && !rule.is_legacy_fallback);
+  /** Gezogene Regel auf eine andere derselben Linie fallen lassen; die Pfeile bleiben der Weg ohne Maus. */
+  function dropOn(target: Rule, fromId: number): void {
+    const from = movable.find((rule) => rule.id === fromId);
+    const to = movable.findIndex((rule) => rule.id === target.id);
+    if (from && to >= 0 && from.id !== target.id) onMove(from, to - movable.indexOf(from)).catch(ignoreRejectedWrite);
+  }
   const showList = loading.data !== undefined;
-  return <section className="card rules-list">
+  // Die Suche blendet nur aus, die Reihenfolge und das Verschieben rechnen weiter mit allen Regeln.
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const matches = (rule: Rule) => needle === "" || [rule.name, conditionsText(rule, lists),
+    ...outcomes(rule, alerts, counters)].join(" ").toLowerCase().includes(needle);
+  const count = rules.filter((rule) => !rule.is_fallback).length;
+  return <section className="rules-list">
     <div className="card-head">
-      <h2 data-rule-event-label>{eventLabel}</h2>
+      <h2 data-rule-event-label className="sr-only">{eventLabel}</h2>
+      <span className="rules-count">{loading.data === undefined ? "" : String(count) + (count === 1 ? " Regel" : " Regeln") + ", von oben geprüft"}</span>
+      <input type="search" className="rules-search" aria-label="Regeln dieser Linie suchen" placeholder="Suchen" value={query}
+        onChange={(event) => setQuery(event.currentTarget.value)} />
       <div className="action-row">
         <div className="rule-template-control">
           <button type="button" className="btn-small" data-rule-template aria-expanded={templateOpen}
@@ -90,11 +106,11 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
           : "Die Sub-Regeln für verschenkte Subs konnten nicht geladen werden. Die Liste zeigt nur die eigenen Regeln; die wirkliche Prüfreihenfolge kann davon abweichen."}</p>}
       {showList && onGiftTab && subLoading.isPending &&
         <p className="muted rules-message" data-inherited-status>Sub-Regeln für verschenkte Subs werden geladen …</p>}
-      {showList && listedRules.map((rule) => {
+      {showList && listedRules.filter(matches).map((rule) => {
         const own = ownRulesById.get(rule.id);
         if (!own || own.event_type !== eventType) {
           return <InheritedRuleRow key={"inherited:" + rule.id} rule={rule}
-            sentence={ruleSentence(rule, alerts)} personal={isPersonalRule(rule)}
+            sentence={conditionsText(rule, lists) + " · " + outcomes(rule, alerts, counters).join(", ")} personal={isPersonalRule(rule)}
             warnings={rule.enabled ? inheritedWarnings(rule, listedRules) : []}
             onOpen={() => onOpenSubRule(rule)} />;
         }
@@ -104,7 +120,9 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
           selected={selectedId === rule.id}
           rules={rules}
           busy={busy}
-          alerts={alerts}
+          conditions={conditionsText(own, lists)}
+          outs={branches(own, alerts, counters)}
+          onDrop={(fromId) => dropOn(own, fromId)}
           personal={tabMarksRules && !own.is_fallback && isPersonalRule(own)}
           includesGifts={eventType === "alertwerk.sub" && own.include_gifts === true}
           warning={rowWarning(own, listedRules)}
@@ -117,6 +135,7 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
       })}
       {showList && rules.length === 0 && !loading.isError &&
         <p className="muted rules-message rules-empty-message">Noch keine Regeln für diesen Ereignistyp.</p>}
+      {showList && needle !== "" && !listedRules.some(matches) && <p className="muted rules-message" role="status">Nichts gefunden.</p>}
     </div>
   </section>;
 }

@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openKind, openLine, openView } from "./navigation";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mkdir } from "node:fs/promises";
@@ -1376,9 +1376,8 @@ test("Vorschau wartet auf den Sprung", async ({ page }) => {
   }, name);
   await page.reload();
   await openView(page, "rules");
-  await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
-  const details = page.locator("[data-settings-aside] details");
-  if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
   await page.locator(`#rules [data-rule-id="${String(ruleId)}"] .rule-info`).click();
   const sidebarVideo = page.locator("[data-rule-preview-mount] [data-sidebar-preview-canvas] video");
   await expect(sidebarVideo).toHaveAttribute("data-trim-start-ms", "400");

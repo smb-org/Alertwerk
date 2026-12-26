@@ -668,7 +668,7 @@ describe("Stimme: Vorhören in der Seite", () => {
     openVoice();
     expect(find("[data-panel=voice] [data-voice-text]")).toBe(sentence());
     expect(find("[data-panel=voice] [data-voice-preview]")).toBe(preview());
-    expect((find("[data-settings-aside]") as HTMLElement).hidden).toBe(true);
+    expect(document.querySelector("[data-settings-aside]")).toBeNull();
     expect(preview()).toHaveTextContent("Vorhören");
   });
 
@@ -957,8 +957,7 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     openConnection();
     const details = await screen.findByText("EventSub-Abos");
     expect(details.parentElement).toHaveTextContent(/3 \/ \d+/u);
-    const column = document.querySelector<HTMLElement>("[data-settings-aside]")!;
-    expect(column).not.toHaveTextContent("EventSub");
+    expect(document.querySelector("[data-settings-aside]")).toBeNull();
     expect(document.querySelector("[data-aside-eventsub]")).toBeNull();
     expect(screen.getAllByText(/^3 \/ \d+$/u)).toHaveLength(1);
   });
@@ -967,7 +966,7 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     await setup();
     openConnection();
     // Verbindung hat keine Seitenspalte mehr; die Seite zeigt keine Szenenvorschau.
-    expect(document.querySelector<HTMLElement>("[data-settings-aside]")!.hidden).toBe(true);
+    expect(document.querySelector("[data-settings-aside]")).toBeNull();
     expect(document.querySelector('[data-panel="connection"] [data-topfi-scene-box]')).toBeNull();
   });
 

@@ -5,6 +5,7 @@ import { ControlSelect } from "./ControlSelect";
 import { SideEffectAddLink, SideEffectRow } from "./SideEffectRow";
 import { choicePlayback, distributeShares, makeSideEffect, replaceChoicePlayback } from "./rule-draft";
 import { isPlaybackAction } from "./rule-preview";
+import { Icon } from "../shell/icons";
 import { playbackColor } from "./rule-summary";
 import type { ActionDraft, AlertChoice, CounterItem, WebhookTarget } from "./rule-types";
 
@@ -28,7 +29,7 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
   }
 
   function addChoice(): void {
-    if (draft.choices.length >= 8) return;
+    if (draft.choices.length >= 10) return;
     const count = draft.choices.length + 1;
     const newShare = Math.round(100 / count);
     const oldShares = distributeShares(draft.choices.map((choice) => choice.weight_pct), 100 - newShare);
@@ -123,13 +124,24 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
   function onSplitPointerUp(): void { dragBoundary.current = null; }
 
   return <section className="satz-section" id="was" tabIndex={-1} aria-labelledby="was-heading">
-    <h2 id="was-heading">Was passiert?<small>{draft.choices.length > 1 ? "zufällig nach Anteil" : "jedes Mal dasselbe"}
-      {!supportsTopfi && " · Topfi gibt es nur bei Sub, verschenkten Subs und Cheer"}</small></h2>
+    <h2 id="was-heading" className="bench-word"><span aria-hidden="true">dann</span><span className="sr-only">Was passiert?</span></h2>
+    <div className="bench-outs-head">
+      <span>{draft.choices.length > 1 ? "zufällig eines von " + String(draft.choices.length) : "jedes Mal dasselbe"}</span>
+      {draft.choices.length >= 2 && <button type="button" className="link-plain" data-even-weights data-balance-weights
+        onClick={equalizeChoices}>Gleichmäßig verteilen</button>}
+      {!supportsTopfi && <small>Topfi gibt es nur bei Sub, verschenkten Subs und Cheer</small>}
+    </div>
     {draft.choices.length > 1 && <div className="satz-split" data-choice-split role="group" aria-label="Anteile verteilen"
       onPointerDown={onSplitPointerDown} onPointerMove={onSplitPointerMove} onPointerUp={onSplitPointerUp}
       onPointerCancel={onSplitPointerUp}>
-      {draft.choices.map((choice, index) => <span key={index} style={{ width: String(choice.weight_pct) + "%",
-        "--satz-color": playbackColor(choicePlayback(choice), index) } as CSSProperties} />)}
+      {draft.choices.map((choice, index) => {
+        const action = choicePlayback(choice);
+        const name = action.type === "alert" ? alerts.find((alert) => alert.id === action.alert_id)?.name ?? "Alert"
+          : action.type === "topfi" ? "Topfi" : "Nichts";
+        return <span key={index} style={{ width: String(choice.weight_pct) + "%",
+          "--satz-color": playbackColor(action, index) } as CSSProperties}>
+          <em>{choice.weight_pct >= 18 ? name : choice.weight_pct >= 8 ? String(choice.weight_pct) + " %" : ""}</em></span>;
+      })}
       {draft.choices.slice(0, -1).map((_choice, index) => {
         const left = draft.choices.slice(0, index + 1).reduce((sum, item) => sum + item.weight_pct, 0);
         return <span key={index} className="satz-split-handle" data-split-handle={index}
@@ -158,6 +170,8 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
         return <div className="satz-choice" data-choice-row key={(ruleId ?? "new") + ":" + eventType + ":choice:" + choiceIndex}>
           <span className="satz-choice-swatch" aria-hidden="true"
             style={{ "--satz-color": playbackColor(playback, choiceIndex) } as CSSProperties} />
+          {playback.type === "ignore" ? <span className="branch-buffer" aria-hidden="true" />
+            : <span className="satz-choice-kind" aria-hidden="true"><Icon name={isTopfi ? "material" : "alerts"} size={16} /></span>}
           <label className="satz-weight" data-choice-weight-group>
             <span className="sr-only">Anteil in Prozent</span>
             {draft.choices.length === 1 ? <span className="satz-weight-fixed" data-choice-weight-fixed>100 %</span> : <>
@@ -265,10 +279,8 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
       <span data-weight-message>{weightsValid ? "" : "Die Anteile müssen zusammen 100 % ergeben."}</span>
     </div>
     <div className="satz-links">
-      <button type="button" className="satz-link" data-add-choice disabled={draft.choices.length >= 8}
+      <button type="button" className="satz-link" data-add-choice disabled={draft.choices.length >= 10}
         onClick={addChoice}>{supportsTopfi ? "+ Zufällig auch anderer Alert oder Topfi" : "+ Zufällig auch anderer Alert"}</button>
-      {draft.choices.length >= 3 && <button type="button" className="satz-link" data-even-weights data-balance-weights
-        onClick={equalizeChoices}>Gleichmäßig verteilen</button>}
     </div>
   </section>;
 }

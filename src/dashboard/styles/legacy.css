@@ -31,10 +31,9 @@ h3{font-size:13px;line-height:18px;margin:0;color:var(--color-muted);font-weight
 .overlay-popover:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
 .overlay-popover p{margin:0}
 .overlay-popover .mono{white-space:nowrap}
-.overlay-popover a,.aside-link{color:var(--color-ink);text-decoration:underline;text-underline-offset:2px}
+.overlay-popover a{color:var(--color-ink);text-decoration:underline;text-underline-offset:2px}
 .workspace-main{min-width:0;min-height:0;padding:24px 28px calc(var(--savebar-height) + 27px);overflow:auto}
-.section-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,360px);gap:24px;align-items:start}
-.section-layout:has(>.section-aside[hidden]){grid-template-columns:minmax(0,1fr)}
+.section-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
 .sections{min-width:0}
 .panel,.panel-body{display:flex;flex-direction:column;gap:20px;min-width:0}
 #panel-rules{row-gap:16px}
@@ -173,16 +172,8 @@ a{color:var(--color-signal);text-decoration:none}
 .weight-status[data-valid=false]{color:var(--color-danger)}
 .weight-status button{font:12px "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .editor-error{min-height:20px;font-size:12px;color:var(--color-danger)}
-.section-aside{display:grid;gap:16px}
-.aside-card{padding:16px}
-.aside-card h2{margin-bottom:12px}
 .aside-preview{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:16px 16px;background-position:0 0,8px 8px}
-.aside-note{margin:0;color:var(--color-muted);font-size:12px}
-.aside-link{justify-self:start;font-size:13px}
 .aside-caption{margin:8px 0 0;color:var(--color-muted);font-size:12px}
-.aside-fields{display:grid;gap:10px}
-.aside-actions{display:flex;gap:8px}
-.aside-actions>*{flex:1}
 .status-list{display:grid;gap:8px}
 .status-line{display:flex;justify-content:space-between;gap:8px;font-size:13px}
 .status-line span:first-child{color:var(--color-muted)}
@@ -219,7 +210,6 @@ body[data-editor-open=true] .section-layout{display:block;height:100%}
 body[data-editor-open=true] .sections{height:100%}
 body[data-editor-open=true] #panel-alerts{height:100%;gap:0}
 
-body[data-editor-open=true] .section-aside{display:none}
 .alert-box-row .back-button{flex:none}
 .alert-box-row strong{font-size:13px}
 .alert-box-row label{display:flex;align-items:center;gap:8px;white-space:nowrap}
@@ -256,8 +246,6 @@ body[data-editor-open=true] .section-aside{display:none}
 .connection-links{display:grid;gap:8px;overflow-wrap:anywhere}
 .status-stack{min-height:20px}
 .media-kind{display:inline-flex;padding:2px 8px;border:1px solid var(--color-line);border-radius:999px;color:var(--color-muted);font-size:11px}
-.section-aside details{display:contents}
-.section-aside summary{display:none}
 .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .logout-link{display:inline-flex;align-items:center;background:var(--color-raised);border:1px solid var(--color-line);padding:0 12px;border-radius:8px}
 .rule-template-control{position:relative}
@@ -321,10 +309,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 
 @media(max-width:1279px){
   .workspace-main{padding:20px 20px calc(var(--savebar-height) + 27px)}
-  .section-layout{grid-template-columns:minmax(0,1fr)}
-  .section-aside details{display:block}
-  .section-aside summary{display:block;min-height:36px;padding:8px 12px;background:var(--color-deck);border:1px solid var(--color-line);border-radius:8px;cursor:pointer}
-  .section-aside details[open] .aside-content{height:360px;max-height:360px;overflow:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:12px;margin-top:8px}
   
   
   
@@ -352,7 +336,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .workspace-main{padding:16px 16px calc(var(--savebar-height) + 27px)}
   .global-header{padding:10px 16px}
   .overlay-popover{right:16px}
-  .section-aside details[open] .aside-content{height:196px;max-height:196px;grid-template-columns:repeat(3,minmax(0,1fr));overflow:hidden;gap:12px}
   body[data-editor-open=true] .workspace-main{overflow:visible}
   
   
@@ -380,8 +363,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   
   .topfi-switch{grid-template-columns:36px minmax(0,1fr)}
   .topfi-switch small{grid-column:2}
-}
-@media(min-width:900px) and (max-width:1199px){
 }
 @media(max-width:600px){
   .connection-source-line{grid-template-columns:minmax(0,1fr)}
@@ -506,26 +487,11 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 @media(min-width:1280px){
   /* Die Überschrift geht über die volle Breite, darunter stehen Inhalt und Spalte in derselben Rasterzeile. Ohne Subgrid steht die Spalte neben dem ganzen Bereich. */
   @supports (grid-template-rows:subgrid) and selector(:has(a)){
-    .section-layout:has(>.section-aside:not([hidden])){grid-template-rows:auto auto;row-gap:20px}
-    .section-layout[data-active-panel=rules]:has(>.section-aside){row-gap:16px}
-    .section-layout:has(>.section-aside:not([hidden]))>.sections,
-    .section-layout:has(>.section-aside:not([hidden]))>.sections>.panel{display:grid;grid-area:1/1/-1/-1;grid-template:subgrid/subgrid;gap:inherit;align-items:start}
     .section-layout>.sections .panel-head{grid-area:1/1/auto/-1}
     .section-layout>.sections .panel-body{grid-area:2/1}
-    .section-layout>.section-aside{grid-area:2/2}
   }
 }
-.section-aside{align-self:start}
-.section-aside .aside-content{display:grid;gap:16px}
-.aside-card{display:grid;gap:12px;align-content:start}
-.aside-card h2{margin:0 0 4px}
-.aside-fields{gap:10px}
-.rule-test-actions{display:flex;align-items:center;gap:8px;margin-top:4px}
 .rule-check-hint{box-sizing:border-box;height:36px;min-height:36px;display:flex;align-items:center;overflow:hidden;color:var(--color-muted);font-size:12px;line-height:16px}
-.rule-test-actions>[data-rule-check]{height:44px;min-height:44px}
-.rule-test-actions>[data-rule-test-send]{flex:1;height:44px;min-height:44px}
-.aside-card[data-generic-test]{gap:12px}
-.aside-card[data-generic-test]>[data-test-send]{height:44px;min-height:44px}
 .status-chip[data-state=muted]{color:var(--color-muted);border-color:var(--color-line)}
 
 .rule-layout{gap:16px}
@@ -583,18 +549,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .manager-card .member-row{min-height:44px;gap:8px;padding:6px 0}
 .manager-card .member-row+.member-row{border-top:1px solid var(--color-line)}
 @media(max-width:1279px){
-  .section-aside details[open] .aside-content{height:216px;max-height:216px;grid-template-columns:repeat(3,minmax(0,1fr));overflow:hidden;gap:12px}
-  .section-aside .aside-card{min-width:0;min-height:0;padding:10px;overflow:auto}
-  .section-aside .aside-card h2{font-size:14px}
-  .section-layout[data-active-panel=rules] .section-aside{position:fixed;top:auto;left:16px;right:16px;bottom:68px;height:234px;z-index:12;padding:8px;background:var(--color-ground);border:1px solid var(--color-line);border-radius:8px}
-  .section-layout[data-active-panel=rules] .section-aside summary{display:none}
   .workspace-main:has(.section-layout[data-active-panel=rules]){padding-bottom:280px}
 }
 @media(max-width:899px){
-  .section-aside details[open] .aside-content{height:216px;max-height:216px;grid-template-columns:repeat(3,minmax(0,1fr));overflow:hidden;gap:8px}
-  .section-aside .aside-card{padding:8px;gap:8px}
-  .section-aside .aside-preview{min-width:0}
-  .section-aside .aside-caption{font-size:11px}
   
   
   
@@ -618,17 +575,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .fallback-row .rule-tags{grid-column:2;grid-row:1;justify-content:center;align-self:center}
 @media(max-width:1279px){
   .section-layout{grid-template-columns:minmax(0,1fr);gap:16px}
-  .section-layout[data-active-panel=rules] .section-aside{position:static;inset:auto;z-index:auto;width:auto;height:auto;margin:0;padding:0;background:transparent;border:0;border-radius:0}
-  .section-layout[data-active-panel=rules] .section-aside summary{display:flex;align-items:center;min-height:36px;padding:8px 12px;background:var(--color-deck);border:1px solid var(--color-line);border-radius:8px;cursor:pointer}
-  .section-aside details[open] .aside-content{height:auto;max-height:none;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));overflow:visible;gap:12px;margin-top:8px}
-  .section-aside .aside-card{min-width:0;min-height:0;overflow:visible}
   .workspace-main:has(.section-layout[data-active-panel=rules]){padding-bottom:calc(var(--savebar-height) + 27px)}
-}
-@media(min-width:900px) and (max-width:1099px){
-}
-@media(max-width:899px){
-}
-@media(max-width:599px){
 }
 /* Round 4 finish: align the detail, overview, and settings refinements with the canvas. */
 .event-tabs{flex-wrap:nowrap;align-content:flex-start;row-gap:0;column-gap:4px;max-height:none;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--color-line) transparent}

@@ -50,7 +50,8 @@ export function rulePayload(rule: Rule, original?: Rule): Record<string, unknown
     ...rule.conditions,
     all: rule.conditions.all.map((condition) => {
       const descriptor = catalog[rule.event_type].find((field) => field.field === condition.field);
-      const isRawMultiValue = typeof condition.value === "string" && ["in", "nin", "between"].includes(condition.op) &&
+      // Bedingungen, die der Katalog nicht kennt, gehen unverändert zurück an den Server.
+      const isRawMultiValue = descriptor !== undefined && typeof condition.value === "string" && ["in", "nin", "between"].includes(condition.op) &&
         condition.field !== "ctx.combo" && condition.field !== "ctx.local_time";
       return isRawMultiValue
         ? { ...condition, value: parseConditionValue(condition, condition.value as string, descriptor) }

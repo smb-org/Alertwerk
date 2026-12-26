@@ -14,6 +14,18 @@ export function SideEffectAddLink({ variant = false, disabled = false, onClick }
   </div>;
 }
 
+/** Einstellungen, die nur die API setzt: nennen, damit niemand sie übersieht. Sie bleiben beim Speichern erhalten. */
+function serverOnly(action: ActionDraft): string {
+  if (action.type === "chat_reply") return [action.mode === "claude" && "Antwort von Claude",
+    action.reply_to_trigger && "als Antwort auf die Nachricht",
+    action.mode === "claude" && action.max_chars !== undefined && `höchstens ${String(action.max_chars)} Zeichen`]
+    .filter(Boolean).join(", ");
+  if (action.type !== "obs_scene") return "";
+  if (action.return_scene === undefined && action.return_after_ms === undefined) return "";
+  return `zurück zu „${String(action.return_scene ?? "vorheriger Szene")}“` +
+    (action.return_after_ms === undefined ? "" : ` nach ${String(action.return_after_ms)} ms`);
+}
+
 export function SideEffectRow({ action, eventType, conditions, counters, targets, sceneNames, variant = false,
   customCounterDelta = false, customScene = false, allowCounterCreation = false, onChange, onTypeChange,
   onCounterChange, onCounterDeltaModeChange, onSceneModeChange, onRemove }: {
@@ -72,6 +84,7 @@ export function SideEffectRow({ action, eventType, conditions, counters, targets
       value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
       dataAttribute={variant ? "data-variant-chat-reply" : undefined}
       onChange={(value) => onChange({ ...action, [action.mode === "claude" ? "prompt" : "text"]: value })} />}
+    {serverOnly(action) && <small className="bench-server" data-server-setting>Nur über den Server einstellbar: {serverOnly(action)}</small>}
     {action.type === "obs_scene" && <>
       <ControlSelect aria-label="OBS-Szene" data-action-scene data-variant-scene={variant ? "" : undefined}
         value={customScene ? "__other" : sceneName} onChange={(value) => {

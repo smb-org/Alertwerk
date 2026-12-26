@@ -21,7 +21,7 @@ export function ExtrasSection({ draft, eventType, ruleId, counters, targets, sce
   onCreateCounter: (index: number) => Promise<void>; onAdd: () => void; onRemove: (index: number) => void;
 }) {
   return <section className="satz-section" id="extra" tabIndex={-1} aria-labelledby="extra-heading">
-    <h2 id="extra-heading">Zusätzlich jedes Mal<small>läuft immer mit, spielt nichts ab</small></h2>
+    <h2 id="extra-heading" className="bench-word"><span aria-hidden="true">dazu</span><span className="sr-only">Zusätzlich jedes Mal</span><small>läuft immer mit, spielt nichts ab</small></h2>
     <div className="satz-extras action-list" data-always-actions>
       {draft.always_actions.map((action, index) => ({ action, index }))
         .filter(({ action }) => !isPlaybackAction(action) && action.type !== "ignore")

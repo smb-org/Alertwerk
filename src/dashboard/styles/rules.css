@@ -1,0 +1,221 @@
+/* Ort „Regeln“: Linienplan, Linienansicht, Werkbank. Entwurf: docs/designs/mockups/stellwerk/rules.css */
+
+.plan{display:grid;gap:12px;min-width:0}
+.plan-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 20px}
+.plan-head>*{margin:0}
+.plan-lines{margin:0;padding:8px 16px;list-style:none;background:var(--color-deck);border-radius:var(--r-panel)}
+.plan-line{position:relative;display:grid;grid-template-columns:240px minmax(0,1fr) 190px;align-items:stretch;column-gap:12px;height:clamp(60px,calc((100dvh - 230px) / 9),92px)}
+.plan-line::before{content:"";position:absolute;left:18px;right:181px;top:calc(50% - 3px);height:6px;border-radius:4px;background:var(--line)}
+.plan button{min-width:0;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--color-ink);text-align:left;cursor:pointer}
+.plan button:focus-visible,.rules-line .rules-back:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.plan button:hover:not(:disabled){border-color:transparent;background:var(--color-raised);color:var(--color-ink)}
+.plan-name{position:relative;display:flex;align-items:center;gap:8px;min-width:0}
+.plan .plan-depart{display:flex;flex:1 1 auto;align-items:center;gap:10px;height:40px;padding:0 4px 0 0;font-size:15px;font-weight:700}
+.plan-depart>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px;border-radius:4px;background:var(--color-deck)}
+.plan-disc{display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--line);color:var(--color-ground)}
+.plan .plan-toggle{flex:none;height:28px;min-height:28px;padding:0 8px;background:var(--color-raised);font-size:12px;font-weight:600}
+.plan-stops{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0;padding:0;list-style:none}
+.plan-stops>li{display:flex;min-width:0}
+/* Titel über der Linie, Ziel am Abzweig darunter, die Weiche als Ring darauf. */
+.plan-stops button,.plan .plan-end{position:relative;display:grid;flex:1;grid-template-rows:1fr 1fr;width:100%;min-height:0;height:100%;padding:0 6px}
+.plan-stops button::before,.plan .plan-end::before{content:"";position:absolute;left:6px;top:calc(50% - 9px);z-index:1;box-sizing:border-box;width:18px;height:18px;border:5px solid var(--line);border-radius:50%;background:var(--color-ink)}
+.plan .plan-end::before{width:12px;height:26px;top:calc(50% - 13px);border-width:3px;border-radius:999px}
+.plan-title{display:flex;align-self:start;align-items:baseline;gap:8px;min-width:0;padding-top:4px;white-space:nowrap;font-size:14px}
+.plan-title strong{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+.plan-title span{flex:1 1 0;overflow:hidden;color:var(--color-muted);font-size:13px;text-overflow:ellipsis}
+.plan-spur{position:absolute;left:13px;top:50%;width:14px;height:calc(50% - 12px);border-left:4px solid var(--line);border-bottom:4px solid var(--line);border-bottom-left-radius:12px}
+.plan-dest{display:flex;grid-row:2;align-self:end;align-items:center;gap:6px;min-width:0;padding:0 0 4px 22px;color:var(--color-muted);font-size:13px}
+.plan-dest>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan-stops li.is-off button::before{border-style:dashed;background:var(--color-deck)}
+.plan-stops li.is-off .plan-spur{border-style:dashed}
+.plan-stops li.is-off strong{color:var(--color-muted)}
+.plan .is-unfound{opacity:.35}
+.plan-search{display:flex;align-items:center;gap:10px;margin-left:auto!important;color:var(--color-muted);font-size:13px}
+.plan-search input{width:260px}
+.plan-line.is-loading .plan-stops{margin:auto 0;height:14px;border-radius:8px;background:var(--color-raised)}
+.plan-failed{display:grid;justify-items:start;align-content:center;gap:12px;min-height:420px}
+.plan .plan-toggle{background:var(--color-deck);text-decoration:underline;text-underline-offset:4px}
+.plan-count{display:none}
+.branch-mark{display:inline-grid;flex:none;place-items:center;width:20px;height:16px;border-radius:4px;background:var(--line);color:var(--color-ground)}
+.branch-buffer{display:inline-block;flex:none;width:5px;height:16px;margin:0 8px;border-radius:4px;background:var(--line)}
+
+/* Linienkopf: Reiter in einer Zeile, darunter Name der Linie, Art und Test. */
+.rules-tabs{display:flex;align-items:stretch;gap:4px;min-width:0}
+.rules-tabs>.event-tabs{flex:1 1 auto;min-width:0}
+.rules-tabs>.event-tabs>button{position:relative;border-radius:var(--r-ctl)}
+.rules-line .rules-back{flex:none;width:96px;height:36px;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--color-muted)}
+.rules-line .rules-back:hover{background:var(--color-raised);color:var(--color-ink)}
+.rules-line .rules-back:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.tab-icon{display:inline-flex;margin-right:6px;vertical-align:-3px}
+.line-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-top:10px;margin-bottom:12px}
+.line-title>h1{margin:0}
+.kind-switch{display:flex;flex-wrap:wrap;gap:4px}
+.kind-switch>button{height:32px;min-height:32px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--color-muted)}
+.kind-switch>button[aria-pressed=true]{background:var(--color-picked);color:var(--color-ink)}
+.rules-line .satz-pause-row .satz-segmented{padding:0;border:0;background:transparent}
+.rules-line .satz-save-row{justify-content:flex-start}
+.test-bar [data-rule-test-send][data-quiet]{border-color:var(--color-line);background:transparent;color:var(--color-ink)}
+.wave{margin-top:6px;font-size:13px}
+.wave p{margin:0;min-height:20px}
+.wave a{color:var(--color-ink);text-decoration:underline;text-underline-offset:4px}
+.wave-note{color:var(--color-muted)}
+.link-plain{height:auto;min-height:32px;padding:0 4px;border:0;border-radius:4px;background:transparent;color:var(--color-ink);text-decoration:underline;text-underline-offset:4px;cursor:pointer}
+.link-plain:hover:not(:disabled){background:var(--color-raised);color:var(--color-ink)}
+.link-plain:disabled{color:var(--color-muted);cursor:default}
+.test-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 16px;margin-left:auto}
+.test-values>summary{max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-underline-offset:4px;cursor:pointer;line-height:32px}
+.test-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto;padding:14px;border:1px solid var(--color-line);border-radius:var(--r-panel);background:var(--color-raised)}
+.test-pop label:not(.property-check){display:grid;gap:4px}
+.test-pop fieldset{margin:0;padding:0;border:0}
+.test-bar .rule-check-hint{position:absolute;right:0;top:100%;margin:0;color:var(--color-muted);font-size:12px;white-space:nowrap}
+
+/* Liste und Werkbank ohne Kästen, getrennt durch eine Linie. */
+.rule-layout.rules-line{grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
+.rules-line .rules-list{overflow:visible;padding:0;border:0;background:transparent}
+.rules-line .rules-list .card-head{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:0;padding:0 0 8px;border:0}
+.rules-line .rules-count{color:var(--color-muted);font-size:13px}
+.rules-line .rules-search{width:130px;height:32px;min-height:32px;margin-left:auto}
+.rules-line .rules-list .action-row{flex:1 0 100%;gap:12px}
+.rules-line .rules-list .action-row button{height:auto;min-height:32px;padding:0 4px;border:0;background:transparent;text-decoration:underline;text-underline-offset:4px}
+
+/* Die Regelliste ist die Linie: Gleis links, je Regel eine Weiche, „Sonst“ als Endstation. */
+.rules-line .rules .rule-row{position:relative;display:grid;grid-template-columns:28px minmax(0,1fr) 44px 32px;align-items:start;gap:8px;min-height:56px;padding:10px 8px 10px 0;border:0;border-radius:var(--r-ctl);cursor:default}
+.rules-line .rules .rule-row.is-selected{background:var(--color-picked)}
+.rules-line .rules .rule-row[draggable=true]{cursor:grab}
+.rules-line .rules .rule-row::before{content:"";position:absolute;left:11px;top:0;bottom:0;width:6px;background:var(--line)}
+.rules-line .rules .rule-row:last-of-type::before{bottom:auto;height:24px}
+.rules-line .rules .rule-row>.rule-edit:first-child,.rules-line .rules .rule-gutter{position:relative;z-index:1;grid-column:1;grid-row:1;justify-self:center;align-self:start;box-sizing:border-box;width:24px;height:24px;min-width:0;min-height:0;margin:0;padding:0;border:4px solid var(--line);border-radius:50%;background:var(--color-ink);color:var(--color-ground);font-size:11px;line-height:1}
+.rules-line .rules .rule-row>.rule-edit:first-child:disabled{opacity:1}
+.rules-line .rules .fallback-row>.rule-edit:first-child,.rules-line .rules .fallback-row>.rule-gutter{width:14px;height:28px;border-width:3px;border-radius:999px}
+.rules-line .rules .rule-row.is-off>.rule-edit:first-child{border-style:dashed}
+.rules-line .rules .rule-row>.rule-body{display:grid;grid-column:2;grid-row:1;gap:4px;min-width:0;margin:0}
+.rules-line .rules .rule-row>.rule-body>*{grid-area:auto;margin:0}
+.rules-line .rules .rule-row>.rule-toggle{grid-column:3;grid-row:1;margin:0}
+.rules-line .rules .rule-row>.rule-menu,.rules-line .rules .rule-row>.fallback-lock{grid-column:4;grid-row:1}
+.rules-line .rules .rule-row .rule-info{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:start;height:auto;min-height:0}
+.rules-line .rules .rule-info>*{grid-column:1}
+.rules-line .rules .rule-title strong{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;white-space:normal}
+.rules-line .rules .rule-sentence{display:grid;gap:4px;white-space:normal;overflow-wrap:anywhere}
+.rules-line .rule-conditions{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--color-muted);font-size:13px}
+.rules-line .rules .rule-info>.rule-dest{display:flex;grid-column:2;grid-row:1/span 2;align-items:center;gap:6px;max-width:120px;font-size:13px}
+.rule-dest>span:not(.branch-mark,.branch-buffer){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rule-branches{display:grid;gap:2px;font-size:13px}
+.rule-branches>span::before{content:"";display:inline-block;width:14px;height:12px;margin:0 6px 4px 0;border-left:3px solid var(--line);border-bottom:3px solid var(--line);border-bottom-left-radius:12px}
+.rules-line .rules .rule-tags{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px 10px;color:var(--color-muted);font-size:12px}
+.rules-line .rules .is-selected .rule-conditions{color:var(--color-ink)}
+.rule-menu{position:relative}
+.rule-menu>summary{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-ctl);list-style:none;cursor:pointer;font-weight:700}
+.rule-menu>summary::-webkit-details-marker{display:none}
+.rule-menu>summary:hover{background:var(--color-raised)}
+.rule-menu>div{position:absolute;right:0;top:calc(100% + 4px);z-index:20;display:grid;gap:2px;min-width:160px;padding:6px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised)}
+.rules-line .rules .rule-menu button{height:auto;min-height:36px;padding:0 10px;border:0;background:transparent;text-align:left;white-space:nowrap}
+.rules-line .rules .rule-menu button:hover:not(:disabled){background:var(--color-deck)}
+.rules-line .rules .fallback-lock{color:var(--color-muted);font-size:12px;line-height:22px}
+
+/* Werkbank: ein Satz. Links das Wort, rechts die Werte. */
+.rules-line .rule-editor.satz-editor{position:relative;min-height:100dvh;padding:0;border:0;border-radius:0;background:transparent}
+.bench-back{display:none}
+.bench-preview{float:right;width:220px;margin:0 0 8px 16px}
+.bench-preview .aside-caption{font-size:12px}
+.rules-line .satz-head{margin:0 0 4px -9px}
+/* Die Art steht schon im Satz darunter. */
+.rules-line .satz-event-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.rules-line .satz-editor .satz-link,.rules-line .satz-editor .satz-extra-add button{color:var(--color-ink);text-decoration:underline;text-underline-offset:4px}
+.rules-line .satz-editor .satz-rule-name textarea{box-sizing:border-box;width:100%;min-height:36px;padding:2px 8px;resize:none;field-sizing:content;border:1px solid transparent;background:transparent;color:var(--color-ink);font:inherit;font-size:20px;font-weight:700;line-height:1.35}
+.rules-line .satz-editor .satz-rule-name textarea:hover,.rules-line .satz-editor .satz-rule-name textarea:focus{border-color:var(--color-line)}
+.rules-line .satz-editor .satz-rule-name textarea:disabled{color:var(--color-ink);opacity:1}
+.bench-when,.rules-line .satz-section{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:start}
+.bench-when{display:flex;align-items:baseline;gap:12px;margin:0;font-size:18px;line-height:36px}
+.bench-when>.bench-word{width:64px;font-weight:700}
+.bench-event{text-decoration:underline;text-underline-offset:6px}
+.rules-line .satz-section{margin:0;padding:4px 0;border:0}
+.rules-line .satz-section[hidden]{display:none}
+.rules-line .satz-section>*{grid-column:2;min-width:0}
+.rules-line .satz-section>h2.bench-word{display:block;grid-column:1;grid-row:1/span 12;margin:0;font-size:18px;line-height:32px}
+.rules-line .satz-section>h2.bench-word small{display:block;font-size:11px;line-height:1.3}
+.bench-cond{position:relative}
+.bench-cond>summary{display:flex;align-items:center;gap:8px;min-height:32px;list-style:none;cursor:pointer;border-radius:4px}
+.bench-cond>summary::-webkit-details-marker{display:none}
+.bench-cond>summary>span:last-child{text-decoration:underline;text-underline-offset:4px;overflow-wrap:anywhere}
+.bench-cond>summary:hover,.bench-cond[open]>summary{background:var(--color-raised)}
+.bench-and{position:absolute;left:-76px;font-size:18px;font-weight:700;line-height:32px}
+.bench-cond-edit{display:flow-root;margin:4px 0 8px;padding:2px 6px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised)}
+/* Die letzte Zeile öffnet nach oben, damit „+ Bedingung“ darunter erreichbar bleibt. */
+.satz-condition-row.satz-condition-server{grid-template-columns:minmax(0,1fr) 32px;align-items:center;color:var(--color-ink);font-size:14px}
+.satz-condition-server code{overflow-wrap:anywhere}
+.satz-condition-server small,.satz-condition-server span{color:var(--color-muted);font-size:12px}
+.satz-condition-server span{display:block}
+.bench-server{flex:1 0 100%;grid-column:1/-1;color:var(--color-muted);font-size:12px}
+.bench-outs-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:32px}
+.bench-outs-head small{color:var(--color-muted);font-size:12px}
+.rules-line .satz-split{height:36px;margin:4px 0 8px;border-radius:var(--r-ctl);clear:none}
+.rules-line .satz-split>span:first-child{border-radius:var(--r-ctl) 0 0 var(--r-ctl)}
+.rules-line .satz-split>span:nth-last-child(2){border-radius:0}
+.satz-split em{display:block;overflow:hidden;padding:0 8px;text-align:center;color:var(--color-ground);font-size:12px;font-style:normal;font-weight:700;line-height:36px;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+.rules-line .satz-choice{grid-template-columns:12px 20px 92px minmax(0,160px) minmax(0,280px) minmax(104px,1fr) 32px;gap:4px 8px;padding:4px 0}
+/* Grenze: schmaler Strich mit Lücke, 24px breit zum Greifen. */
+.rules-line .satz-split-handle{width:24px;height:44px;margin:-22px 0 0 -12px;border:0;border-radius:4px;background:transparent}
+.rules-line .satz-split-handle::before{content:"";position:absolute;inset:0 10px;border-radius:4px;background:var(--color-ink);box-shadow:0 0 0 3px var(--color-ground)}
+.rules-line .satz-split>.satz-split-handle{box-shadow:none}
+.rules-line .satz-split-handle:hover{transform:none}
+.rules-line .satz-split-handle:hover::before{inset:0 9px}
+.rules-line .satz-choice>.satz-choice-swatch{grid-column:1;grid-row:1;width:14px;height:14px;border-radius:4px}
+.rules-line .satz-choice>.satz-choice-kind,.rules-line .satz-choice>.branch-buffer{grid-column:2;grid-row:1;justify-self:center;margin:0}
+.satz-choice-kind{display:inline-grid;place-items:center;color:var(--color-muted)}
+.rules-line .satz-choice>.branch-buffer{background:var(--color-muted)}
+.rules-line .satz-choice>.satz-weight{grid-column:3;grid-row:1}
+.rules-line .satz-choice-playback>.satz-select{grid-column:4;grid-row:1}
+.rules-line .satz-playback-config{grid-column:5;grid-row:1}
+.rules-line .satz-choice-hint{grid-column:4/7;grid-row:2}
+.rules-line .satz-choice-playback>.satz-extra-add{grid-column:6;grid-row:1}
+.rules-line .satz-choice-playback>.satz-variant-actions{grid-column:4/7;grid-row:3}
+.rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:7;grid-row:1}
+
+@media(min-width:1280px){
+  .rule-layout.rules-line{grid-template-columns:minmax(300px,380px) minmax(0,1fr)}
+  .rules-line .rule-editor.satz-editor{border-left:1px solid var(--color-line);padding-left:20px}
+}
+@media(min-width:1800px){
+  .rule-layout.rules-line{grid-template-columns:minmax(400px,480px) minmax(0,1fr)}
+  .bench-preview{width:320px}
+}
+@media(max-width:899px){
+  .plan-lines{padding:4px 8px}
+  .plan-line{grid-template-columns:minmax(0,1fr);height:auto;padding:4px 0}
+  .plan-line::before,.plan-stops,.plan .plan-end{display:none}
+  .plan .plan-depart{min-height:44px}
+  .plan-depart>span:last-child{white-space:normal}
+  .plan-count{display:block;min-height:18px;padding-left:46px;overflow:hidden;color:var(--color-muted);font-size:13px;text-overflow:ellipsis;white-space:nowrap}
+  .plan-search{flex:1 0 100%;margin-left:0!important}
+  .plan-search input{width:100%}
+  .rules-back[data-show-plan]{padding:0 8px}
+  .test-bar{flex:1 0 100%;justify-content:flex-start;margin:0 0 14px}
+  .test-pop{left:0;right:auto}
+  .test-bar .rule-check-hint{left:0;right:auto}
+  /* Eine Ebene nach der anderen. */
+  .rules-line[data-pane=list]>.rule-editor{display:none}
+  .rules-line[data-pane=edit]>.rules-list{display:none}
+  .bench-back{display:inline-block}
+  .bench-preview{float:none;width:200px;margin:0 0 8px}
+  .rules-line .satz-section,.bench-when{grid-template-columns:56px minmax(0,1fr)}
+  .bench-when{flex-wrap:wrap}
+  .bench-when>.bench-word{width:44px}
+  .bench-and{left:-56px;font-size:15px}
+  .rules-line .satz-section>h2.bench-word{font-size:15px}
+  .rules-line .satz-choice{grid-template-columns:12px 20px 92px minmax(0,1fr) 32px}
+  .rules-line .satz-choice-playback>.satz-select{grid-column:4;grid-row:1;width:100%}
+  .rules-line .satz-playback-config{grid-column:1/-1;grid-row:2;min-width:0;max-width:100%}
+  .rules-line .satz-choice-hint{grid-column:3/6;grid-row:3}
+  .rules-line .satz-choice-playback>.satz-extra-add,.rules-line .satz-choice-playback>.satz-variant-actions{grid-column:3/6;grid-row:4}
+  .rules-line .satz-choice-hint{grid-column:3/6;grid-row:3}
+  .rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:5}
+}
+@media(max-width:599px){
+  .rules-tabs>.event-tabs button[aria-selected=false] .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .rules-tabs>.event-tabs button[aria-selected=false] .tab-icon{margin:0}
+}
+/* Höhenwechsel über der Liste (nachgeladene Zeilen) dürfen die Seite nicht nachführen. */
+[data-panel=rules]{overflow-anchor:none}
+/* Platzhalter so hoch wie eine einfache Zeile. */
+.rules-line .rules-reserved{min-height:260px}
+.rules-line .rules-skeleton-row{height:56px}
