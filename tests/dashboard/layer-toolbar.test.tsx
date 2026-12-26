@@ -34,6 +34,18 @@ const press = (selector: string): void => { act(() => { fireEvent.click(document
 const image = (store: EditorStore) => store.getSnapshot().doc!.layers[0]!;
 
 describe("Leiste der gewählten Ebene", () => {
+  it("zeigt die Größe nach dem Skalieren und nach Eingaben im Inspector", () => {
+    const store = setup();
+    const size = (): string => document.querySelector(".toolbar-tag")!.textContent;
+    act(() => { store.actions.setGeometry("i", { x: 10, y: 10, w: 55, h: 30 }, { transient: true }); });
+    act(() => { store.actions.commitGeometryDrag(); });
+    expect(size()).toBe("Bild55,0 × 30,0 %");
+    const width = document.querySelector<HTMLInputElement>('[data-property="w"]')!;
+    act(() => { fireEvent.change(width, { target: { value: "25" } }); });
+    act(() => { fireEvent.blur(width); });
+    expect(size()).toBe("Bild25,0 × 30,0 %");
+  });
+
   it("richtet am Rahmen aus und lässt eine gesperrte Ebene stehen", () => {
     const store = setup();
     press('[data-toolbar-align="center-x"]');

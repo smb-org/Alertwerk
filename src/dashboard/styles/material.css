@@ -13,6 +13,8 @@
 .mt-hint.mt-intro{max-width:none}
 .mt-warn{color:var(--color-signal);font-size:13px}
 .mt-help[data-kind=error]{color:var(--color-danger)}
+.mt-count{margin-left:8px;font-weight:400;font-variant-numeric:tabular-nums}
+.mt-page .mt-term-help{min-height:2.9em}
 .mt-feedback{min-height:20px;color:var(--color-muted);font-size:13px}
 .mt-feedback[data-kind=error]{color:var(--color-danger)}
 .mt-bar,.mt-row,.mt-title,.mt-actions,.mt-confirm,.mt-field{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
@@ -159,7 +161,8 @@
 
 @media(max-width:1100px){
   .mt-two{grid-template-columns:minmax(0,1fr)}
-  .mt-terms{order:-1}
+  /* Die Sperrbegriffe darunter bleiben erreichbar. */
+  .mt-two .mt-member-list{max-height:40dvh;overflow-y:auto}
 }
 @media(max-width:899px){
   .mt-split,.mt-lists{grid-template-columns:minmax(0,1fr);gap:16px}
@@ -176,6 +179,8 @@
   .mt-page :is(.mt-icon,.mt-segments button){min-width:44px;min-height:44px}
   .mt-row{flex-wrap:wrap}
   .mt-row>input{flex-basis:160px}
+  .member-add-row>.mt-segments{flex-basis:100%}
+  .mt-page .mt-term-help{scroll-margin-bottom:150px}
 }
 
 /* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
