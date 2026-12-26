@@ -915,7 +915,8 @@ describe("one of two parts is missing", () => {
 });
 
 describe("two parts within the limits of the alarm tick", () => {
-  /** Kaltes Dienstkonto, das Ereignis wartet, der Tick darf laufen. */
+  /** Kaltes Dienstkonto, das Ereignis wartet, der Tick darf laufen. Den Live-Stand fragt er nicht ab: Diese Anfrage
+   *  geht wirklich ins Netz, und ihr Ende gibt zu beliebiger Zeit eine Verbindung an eine wartende Synthese weiter. */
   async function setupTick(...answers: FetchFixture[]) {
     const test = await setupParts(NR3);
     await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: null,
@@ -923,6 +924,10 @@ describe("two parts within the limits of the alarm tick", () => {
     await test.instance.setFetchFixturesForTest(answers);
     const stored = await test.countStored();
     await test.enqueue("tick");
+    await runInDurableObject(test.stub, (_instance, state) => {
+      state.storage.sql.exec(`INSERT INTO kv (key, value) VALUES ('channel_state_refresh_retry_at', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`, String(Date.now() + 60_000));
+    });
     await test.instance.suppressAlarmsForTest(false);
     const logins = async () => (await test.instance.fetchCallsForTest()).filter(({ url }) => url.endsWith("/token")).length;
     return { ...test, stored, logins };
@@ -970,6 +975,8 @@ describe("two parts within the limits of the alarm tick", () => {
     expectSilent(await test.played("tick", () => withClock(test.stub, async (turn) => {
       const pending = test.instance.runAlarmForTest(1_500);
       await eventually(() => (budget?.connectionWaiters.length ?? 0) >= 2);
+      // Anmeldung und zwei Synthesen: Keine andere Anfrage des Ticks kann eine Verbindung freigeben.
+      expect(budget!.requestCount).toBe(3);
       await expectSentAfter(test.alerts, turn, 1_500);
       // Erst jetzt werden Verbindungen frei.
       await runInDurableObject(test.stub, () => { for (const resume of budget!.connectionWaiters.splice(0)) resume(); });
