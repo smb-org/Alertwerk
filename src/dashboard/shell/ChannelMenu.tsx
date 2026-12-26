@@ -35,7 +35,7 @@ export function ChannelMenu({ identity, channelId, channels }: {
   }, [open]);
 
   return <div className="channel-switch" ref={root}>
-    <button ref={trigger} type="button" className="channel-identity" data-channel-identity
+    <button ref={trigger} type="button" className="channel-identity float-trigger" data-channel-identity
       aria-expanded={open} aria-controls={menuId} onClick={() => setOpen(!open)}>
       <ChannelAvatar name={name} src={identity.profileImageUrl} />
       <span className="channel-identity-text">
@@ -45,7 +45,7 @@ export function ChannelMenu({ identity, channelId, channels }: {
         <strong className="channel-identity-name" title={name}>{name}</strong>
       </span>
     </button>
-    {open && <div id={menuId} className="channel-menu" role="group" aria-label="Kanäle">
+    {open && <div id={menuId} className="channel-menu float float-menu" role="group" aria-label="Kanäle">
       <ul>{channels.filter(canOpenChannel).map((channel) => {
         const label = channel.displayName || channel.login;
         return <li key={channel.channelId}>

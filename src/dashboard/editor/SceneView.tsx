@@ -528,7 +528,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                   if (version.kind === "alert") onAlertPlacementCommit(version.alert, { ...version.frame, [key]: value });
                 }} />)}
             </div>
-            <button type="button" className="scene-crop" data-scene-crop={alert.id} disabled={disabled}
+            <button type="button" className="scene-crop float-trigger" aria-expanded={cropWarning?.alert.id === alert.id} data-scene-crop={alert.id} disabled={disabled}
               aria-label={`An Inhalt anpassen: ${alert.name}`} onClick={(event) => cropAlert(alert, event.currentTarget)}>
               An Inhalt anpassen</button>
           </div>;
@@ -579,9 +579,9 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
       </div>
     </div>
     </section>
-    {cropWarning && createPortal(<div ref={cropWarningRef} className="scene-crop-warning" data-scene-crop-warning role="dialog"
+    {cropWarning && createPortal(<div ref={cropWarningRef} className="scene-crop-warning float" data-scene-crop-warning role="dialog"
       aria-label="An Inhalt anpassen" style={{ left: `${String(cropWarning.left)}px`, top: `${String(cropWarning.top)}px` }}>
-      <strong>Beim Zuschneiden werden Werte begrenzt:</strong>
+      <strong className="float-title">Beim Zuschneiden werden Werte begrenzt:</strong>
       <ul>{cropWarning.changes.map((change) => <li key={change}>{change}</li>)}</ul>
       <div className="scene-crop-warning-actions">
         <button type="button" className="btn-primary" onClick={() => {

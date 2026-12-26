@@ -78,9 +78,9 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
         onChange={(event) => onQuery(event.currentTarget.value)} />
       <div className="action-row">
         <div className="rule-template-control">
-          <button type="button" className="btn-small" data-rule-template aria-expanded={templateOpen}
+          <button type="button" className="btn-small float-trigger" data-rule-template aria-expanded={templateOpen}
             onClick={onToggleTemplates}>Aus Vorlage</button>
-          <div className="rule-template-menu" data-rule-template-menu hidden={!templateOpen}>
+          <div className="rule-template-menu float float-menu" data-rule-template-menu hidden={!templateOpen}>
             {["Bot-Schutz", "Stammraider", "Erster Sub", "Upgrade", "Topfi teilweise"].map((kind) => <button
               key={kind}
               type="button"

@@ -1,0 +1,27 @@
+/* Alles, was über dem Inhalt schwebt. `.float` ist ein Fenster mit Inhalt, `.float-menu` eine reine Auswahlliste.
+   Im Fenster gelten hellere Töne; so passen Knöpfe, Zeilen und Felder ohne eigene Regeln je Fenster. */
+:root{--shadow:0 18px 40px -12px var(--color-shadow),0 2px 8px var(--color-shadow)}
+dialog{border:1px solid var(--color-float-line);box-shadow:var(--shadow)}
+.float{border:1px solid var(--color-float-line);border-radius:var(--r-panel);background:var(--color-float);box-shadow:var(--shadow);color:var(--color-ink);padding:16px}
+.float.float-menu{padding:6px;border-radius:var(--r-ctl)}
+.float{
+  --color-muted:var(--color-float-muted);--color-danger:var(--color-float-danger);
+  --color-line:var(--color-float-rule);--color-line-ctl:var(--color-float-line);
+  --color-deck:var(--color-float-hover);--color-raised:var(--color-float-hover);--color-hover:var(--color-float-hover);
+  --color-picked:var(--color-ground);--color-picked-ink:var(--color-ink);
+}
+/* Gewählt ist eine ruhige, dunkle Fläche mit Haken; Felder haben dagegen einen Rand. */
+.float [aria-current]::after{content:"";flex:none;width:5px;height:10px;margin:0 4px 3px auto;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+/* Felder sind dunkle Vertiefungen: Feld und Fenster sehen nie gleich aus. */
+.float.float :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea){background-color:var(--color-ground);border-color:var(--color-float-line)}
+.float .float-title,.float-title{margin:0;text-transform:none;letter-spacing:normal;color:var(--color-ink);font-size:18px;font-weight:700;line-height:1.25}
+/* Meldungen, die sich über den Inhalt legen. */
+.scene-box-settings .box-config-conflict,.mt-index>.mt-feedback:not(:empty){border:1px solid var(--color-float-line);background:var(--color-float);box-shadow:var(--shadow)}
+/* Der Auslöser bleibt sichtbar aktiv, solange sein Fenster offen ist. */
+.float-trigger[aria-expanded=true]:not([aria-current]),details[open]>summary.float-trigger{background:var(--color-picked)!important;color:var(--color-picked-ink)!important;--color-muted:var(--color-picked-ink)}
+.float-trigger[aria-expanded=true],.float-trigger[aria-expanded=true] span,details[open]>summary.float-trigger,details[open]>summary.float-trigger span{text-decoration:none!important}
+/* In der gewählten Regelzeile ist der Grund schon `picked`. */
+.rule-row.is-selected details[open]>summary.float-trigger{background:var(--color-ground)!important;color:var(--color-ink)!important}
+/* Die Speicherleiste schwebt nur am Handy. */
+@media(max-width:899px){.savebar{border:1px solid var(--color-float-line);background:var(--color-float);box-shadow:var(--shadow);--color-muted:var(--color-float-muted);--color-line-ctl:var(--color-float-line)}}
+.event-log-period:has(>details[open]) select{background-color:var(--color-picked);color:var(--color-picked-ink)}

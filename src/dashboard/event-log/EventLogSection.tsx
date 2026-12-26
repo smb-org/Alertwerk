@@ -255,6 +255,13 @@ export function EventLogSection({ channelId, active = false, request: eventReque
         <option value="all">Echt und Test</option><option value="real">Echt</option><option value="test">Test</option>
       </select></label>
       <div className="event-log-period" data-log-period-wrap
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !customRangeOpen) return;
+          event.stopPropagation();
+          // Erst der Fokus (er würde wieder öffnen), dann schließen.
+          event.currentTarget.querySelector("select")?.focus();
+          setCustomRangeOpen(false);
+        }}
         // Das Feld schließt, sobald der Fokus den Zeitraum verlässt: Sonst verdeckt es Zeitleiste und Liste.
         onFocus={(event) => setCustomRangeOpen(event.currentTarget.querySelector("select")?.value === "custom")}
         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setCustomRangeOpen(false); }}>
@@ -264,7 +271,8 @@ export function EventLogSection({ channelId, active = false, request: eventReque
         </select></label>
         <details className="event-log-custom-range" data-log-custom-range open={customRangeOpen}>
           <summary>Eigener Zeitraum</summary>
-          <div className="event-log-custom-fields">
+          <div className="event-log-custom-fields float">
+            <h3 className="float-title">Zeitraum wählen</h3>
             <label>Von<input name="from" type="datetime-local" data-log-from onBlur={applyFilters} /></label>
             <label>Bis<input name="to" type="datetime-local" data-log-to onBlur={applyFilters} /></label>
           </div>

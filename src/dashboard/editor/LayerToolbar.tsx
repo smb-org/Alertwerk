@@ -5,6 +5,7 @@ import { useEditor } from "./hooks";
 import { selectedMediaIds } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
+import { closeDetailsOnEscape } from "../shell/close-details";
 
 const ALIGN = [["left", "Links"], ["center-x", "Horizontal mittig"], ["right", "Rechts"],
   ["top", "Oben"], ["center-y", "Vertikal mittig"], ["bottom", "Unten"]] as const;
@@ -69,14 +70,9 @@ export function LayerToolbar({ store, media }: { store: EditorStore; media: read
     <button type="button" data-toolbar-action={action} aria-label={label} title={label} onClick={onClick}><EditorIcon name={icon} /></button>;
 
   return <div className="layer-toolbar" role="toolbar" aria-label="Gewählte Ebene">
-    <details className="toolbar-align" onKeyDown={(event) => {
-      if (event.key !== "Escape" || !event.currentTarget.open) return;
-      event.stopPropagation();
-      event.currentTarget.open = false;
-      event.currentTarget.querySelector("summary")?.focus();
-    }}>
-      <summary aria-label="Am Rahmen ausrichten" title="Am Rahmen ausrichten"><EditorIcon name="align" /></summary>
-      <div>{ALIGN.map(([how, label]) => <button type="button" key={how} data-toolbar-align={how} disabled={locked}
+    <details className="toolbar-align" onKeyDown={closeDetailsOnEscape}>
+      <summary className="float-trigger" aria-label="Am Rahmen ausrichten" title="Am Rahmen ausrichten"><EditorIcon name="align" /></summary>
+      <div className="float float-menu">{ALIGN.map(([how, label]) => <button type="button" key={how} data-toolbar-align={how} disabled={locked}
         onClick={(event) => {
           event.currentTarget.closest("details")?.removeAttribute("open");
           store.actions.mutate((next) => {

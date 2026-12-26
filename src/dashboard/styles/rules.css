@@ -64,12 +64,16 @@
 .link-plain:hover:not(:disabled){background:var(--color-raised);color:var(--color-ink)}
 .link-plain:disabled{color:var(--color-muted);cursor:default}
 .test-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 16px;margin-left:auto}
-.test-title{display:inline-flex;width:calc(100% - 20px);vertical-align:top}
+.test-title{display:flex;min-width:0}
 .test-name,.test-facts{overflow:hidden;text-overflow:ellipsis;white-space:pre;text-decoration:underline;text-underline-offset:4px}
 .test-name{flex:0 1 auto;min-width:64px}
 .test-facts{flex:none;max-width:calc(100% - 64px)}
-.test-values>summary{box-sizing:border-box;width:min(420px,calc(100vw - 32px));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-underline-offset:4px;cursor:pointer;line-height:32px}
-.test-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto;padding:14px;border:1px solid var(--color-line);border-radius:var(--r-panel);background:var(--color-raised)}
+.test-values>summary{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:fit-content;max-width:min(420px,calc(100vw - 32px));padding:0 10px;border-radius:var(--r-ctl);white-space:nowrap;cursor:pointer;line-height:32px}
+.test-values>summary::-webkit-details-marker{display:none}
+.test-values>summary::before{content:"▸" / "";flex:none;width:1em}
+.test-values[open]>summary::before{content:"▾" / ""}
+.test-bar [data-rule-check]{padding:0 10px;border-radius:var(--r-ctl)}
+.test-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto}
 .test-pop label:not(.property-check){display:grid;gap:4px}
 .test-pop fieldset{margin:0;padding:0;border:0}
 .test-bar .rule-check-hint{position:absolute;right:0;top:100%;margin:0;color:var(--color-muted);font-size:12px;white-space:nowrap}
@@ -112,7 +116,7 @@
 .rule-menu>summary{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-ctl);list-style:none;cursor:pointer;font-weight:700}
 .rule-menu>summary::-webkit-details-marker{display:none}
 .rule-menu>summary:hover{background:var(--color-raised)}
-.rule-menu>div{position:absolute;right:0;top:calc(100% + 4px);z-index:20;display:grid;gap:2px;min-width:160px;padding:6px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised)}
+.rule-menu>div{position:absolute;right:0;top:calc(100% + 8px);z-index:20;display:grid;gap:2px;min-width:160px}
 .rules-line .rules .rule-menu button{height:auto;min-height:36px;padding:0 10px;border:0;background:transparent;text-align:left;white-space:nowrap}
 .rules-line .rules .rule-menu button:hover:not(:disabled){background:var(--color-deck)}
 .rules-line .rules .fallback-lock{color:var(--color-muted);font-size:12px;line-height:22px}
@@ -207,7 +211,6 @@
   .plan.is-searching .plan-none{display:block;padding:12px 0;color:var(--color-muted)}
   .rules-back[data-show-plan]{padding:0 8px}
   .test-bar{flex:1 0 100%;justify-content:flex-start;margin:0 0 14px}
-  .test-pop{left:0;right:auto}
   /* Die Regel, die getestet würde, ist in der Listenansicht nicht zu sehen. */
   .test-bar[data-pane=list]{display:none}
   .plan.is-searching .plan-stops{display:grid;grid-auto-flow:row;gap:0;padding-left:46px}
@@ -318,7 +321,7 @@
 .condition-result strong[data-match=true]{color:var(--color-ev-points)}
 .condition-result strong[data-match=false]{color:var(--color-danger)}
 .rule-template-control{position:relative}
-.rule-template-menu{position:absolute;top:36px;right:0;z-index:2;display:grid;width:160px;padding:6px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:8px;box-shadow:0 10px 24px var(--color-shadow-popover)}
+.rule-template-menu{position:absolute;top:calc(100% + 8px);left:0;z-index:2;display:grid;width:160px}
 .rule-template-menu[hidden]{display:none!important}
 .rule-template-menu button{border:0;background:transparent;text-align:left}
 .rule-row .rule-info:hover{color:var(--color-ink)}
@@ -386,7 +389,8 @@
 /* Offener Entwurf: Wort mit Rahmen, ohne Farbe als einzigem Zeichen. */
 .draft-mark{flex:none;align-self:center;padding:0 5px;border:1px solid var(--color-line-ctl);border-radius:var(--r-ctl);color:var(--color-ink);font-size:11px;font-weight:600;line-height:15px}
 .plan-title .draft-mark{flex:none;overflow:visible;color:var(--color-ink);font-size:11px}
-.check-summary{display:grid;gap:2px;margin:0 0 6px}
+.check-summary{display:grid;gap:2px;margin:0 0 12px}
+.check-summary>b.float-title{margin-bottom:6px}
 .check-summary span{color:var(--color-muted);font-size:13px}
 .savebar .savebar-next{flex:none;border-color:transparent;background:transparent;color:var(--color-ink);text-decoration:underline;text-underline-offset:4px;white-space:nowrap}
 .plan-name .draft-mark{background:var(--color-deck)}

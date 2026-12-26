@@ -99,7 +99,7 @@
 .lv-skeleton span{height:48px;border-radius:var(--r-ctl);background:var(--color-deck)}
 .lv-stream-note{display:flex;align-items:center;gap:16px;padding:16px 8px;color:var(--color-muted)}
 
-.lv-values{width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px;border:1px solid var(--color-line);border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink)}
+.lv-values{width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink)}
 .lv-values::backdrop{background:var(--color-scrim)}
 .lv-values form{display:grid;gap:12px}
 .lv-values h2{margin:0;font-size:18px}
