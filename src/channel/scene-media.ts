@@ -80,6 +80,9 @@ export interface AlertScene {
  * Untrimmed scene, its deadline and the trim record. The untrimmed scene is counted with the file lengths as before
  * trimming existed; the trimmed one with the clip lengths (`clipLength`). Both use the same calculation, so
  * `applySceneTrim(scene, trim)` equals the trimmed scene.
+ *
+ * Mit Sprachteilen trägt die ungeschnittene Szene als Start der Stimme den früheren beider Fassungen: Ein älterer
+ * Worker kennt beim Replay nur diesen Wert, setzt aber die kürzeren Zeiten des Zuschnitts.
  */
 export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): AlertScene {
   const { storedDoc, doc, choice, lengthState } = input;
@@ -128,5 +131,8 @@ export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): Al
     const row = media.rows.get(layerMedia.get(layerId) ?? -1);
     return row ? effectiveDurationMs(row) : null;
   });
+  if (scene.tts && trim?.voice_plan) {
+    scene.tts = { ...scene.tts, start_ms: Math.min(scene.tts.start_ms, trim.voice_plan.first_ms) };
+  }
   return { scene, deadlineMs, trim };
 }

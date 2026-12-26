@@ -3,7 +3,9 @@
  * record of what the trim changes (`render.trim`); the version for an overlay page that can trim is derived from
  * both when it is sent, also for a replay.
  */
-import type { ResolvedLayer, ResolvedScene, SceneAfterVoice, SceneEarlyEnd } from "./types";
+import type {
+  ResolvedLayer, ResolvedScene, SceneAfterVoice, SceneEarlyEnd, SceneVoicePlan, SceneVoiceVideo
+} from "./types";
 
 /** Trim of one video layer of the scene; `ms` is the effective length of the clip, `null` when unknown. */
 export interface SceneTrimLayer {
@@ -26,6 +28,8 @@ export interface SceneTrim {
   deadline_ms: number;
   /** Times of the order after the voice. Missing, never `null`, for a scene without an order. */
   after_voice?: SceneAfterVoice;
+  /** Plan der Sprachteile in der zugeschnittenen Fassung, ohne Adressen. Nur bei Szenen mit `voice_order`. */
+  voice_plan?: SceneVoicePlan;
 }
 
 /**
@@ -49,7 +53,8 @@ export function sceneTrimFromScene(trimmed: ResolvedScene, deadlineMs: number,
     end_uncertain: trimmed.end_uncertain ?? null,
     early_end: trimmed.early_end ? { layers: [...trimmed.early_end.layers], min_ms: trimmed.early_end.min_ms } : null,
     deadline_ms: deadlineMs,
-    ...(trimmed.after_voice ? { after_voice: { ...trimmed.after_voice } } : {})
+    ...(trimmed.after_voice ? { after_voice: { ...trimmed.after_voice } } : {}),
+    ...(trimmed.voice_order ? { voice_plan: { ...trimmed.voice_order.plan } } : {})
   };
 }
 
@@ -59,11 +64,15 @@ export function sceneTrimFromScene(trimmed: ResolvedScene, deadlineMs: number,
  * `sound.ms` to the new visible length exactly when the stored scene has one (exact duration). Speech keeps its
  * times; an image never gets a trim. A record without `after_voice` gives a scene without any order. Does not change
  * its input.
+ *
+ * Eine Szene mit `voice_order` behält ihre Teile und bekommt den Plan und den Start der Stimme aus dem Eintrag. Fehlt
+ * dort der Plan, entfallen Block und Anker: Zeiten beider Fassungen werden nie gemischt.
  */
 export function applySceneTrim(scene: ResolvedScene, trim: SceneTrim): ResolvedScene {
   const edges = new Map(trim.layers.map((layer) => [layer.id, layer]));
+  const ordered = scene.voice_order ? trim.voice_plan !== undefined : trim.after_voice !== undefined;
   const layers = Array.isArray(scene.layers) ? scene.layers.map((stored): ResolvedLayer => {
-    const layer = trim.after_voice ? stored : withoutOrder(stored);
+    const layer = ordered ? stored : withoutOrder(stored);
     const edge = edges.get(layer.id);
     if (!edge || layer.type !== "video" || !layer.media || layer.media.kind !== "video") return layer;
     return { ...layer, media: { ...layer.media, trim: { start_ms: edge.start_ms, end_ms: edge.end_ms } } };
@@ -74,6 +83,11 @@ export function applySceneTrim(scene: ResolvedScene, trim: SceneTrim): ResolvedS
   delete result.end_uncertain;
   delete result.early_end;
   delete result.after_voice;
+  delete result.voice_order;
+  if (scene.voice_order && trim.voice_plan) {
+    result.voice_order = { parts: scene.voice_order.parts, plan: { ...trim.voice_plan } };
+    if (scene.tts) result.tts = { ...scene.tts, start_ms: trim.voice_plan.first_ms };
+  }
   if (trim.start_wait_ms !== null) result.start_wait_ms = trim.start_wait_ms;
   if (trim.audio_end_ms !== null) result.audio_end_ms = trim.audio_end_ms;
   if (trim.end_uncertain !== null) result.end_uncertain = trim.end_uncertain;
@@ -110,9 +124,11 @@ export function parseSceneTrim(value: unknown): SceneTrim | null {
   if (earlyEnd === undefined) return null;
   const order = value.after_voice === undefined ? undefined : parseAfterVoice(value.after_voice);
   if (order === null) return null;
+  const voicePlan = value.voice_plan === undefined ? undefined : parseVoicePlan(value.voice_plan);
+  if (voicePlan === null) return null;
   return { layers, visual_ms: visual, visible_ms: visible, start_wait_ms: wait, audio_end_ms: audioEnd,
     end_uncertain: uncertain, early_end: earlyEnd, deadline_ms: deadline,
-    ...(order ? { after_voice: order } : {}) };
+    ...(order ? { after_voice: order } : {}), ...(voicePlan ? { voice_plan: voicePlan } : {}) };
 }
 
 /** `null` for none, `undefined` for a malformed value. */
@@ -129,6 +145,36 @@ function parseAfterVoice(value: unknown): SceneAfterVoice | null {
   const { voice_end_ms: voiceEnd, wait_ms: wait, min_visible_ms: minVisible, rest_ms: rest } = value;
   if (!wholeMs(voiceEnd) || !wholeMs(wait) || !wholeMs(minVisible) || !wholeMs(rest)) return null;
   return { voice_end_ms: voiceEnd, wait_ms: wait, min_visible_ms: minVisible, rest_ms: rest };
+}
+
+/** `null` bei einem defekten Plan. Wie bei `after_voice` darf die Stimme nach den 60 s der Bühne enden. */
+function parseVoicePlan(value: unknown): SceneVoicePlan | null {
+  if (!isRecord(value)) return null;
+  const { first_ms: first, sound_wait_ms: soundWait, wait_ms: wait, last_at: lastAt, min_visible_ms: minVisible,
+    late_ms: late } = value;
+  if (!wholeMs(first) || !wholeMs(soundWait) || !wholeMs(wait) || !wholeMs(minVisible) || !wholeMs(late) ||
+      !(lastAt === "before" || lastAt === "with" || lastAt === "after")) return null;
+  const video = value.video === null ? null : parseVoiceVideo(value.video);
+  if (video === undefined) return null;
+  return { first_ms: first, sound_wait_ms: soundWait, wait_ms: wait, last_at: lastAt, min_visible_ms: minVisible,
+    late_ms: late, video };
+}
+
+/** `undefined` for a malformed value. Only a clip end may have an unknown length. */
+function parseVoiceVideo(value: unknown): SceneVoiceVideo | undefined {
+  if (!isRecord(value) || !Array.isArray(value.layers) || value.layers.length === 0 ||
+      !value.layers.every((id) => typeof id === "string") || !Array.isArray(value.ends) || value.ends.length === 0 ||
+      !wholeMs(value.ms) || !wholeMs(value.cap_ms)) return undefined;
+  const ends: SceneVoiceVideo["ends"] = [];
+  for (const end of value.ends) {
+    if (!isRecord(end)) return undefined;
+    const { id, ms, by } = end;
+    if (typeof id !== "string" || !(by === "clip" || by === "time") || !(wholeMs(ms) || (ms === null && by === "clip"))) {
+      return undefined;
+    }
+    ends.push({ id, ms, by });
+  }
+  return { layers: [...value.layers as string[]], ends, ms: value.ms, cap_ms: value.cap_ms };
 }
 
 function wholeMs(value: unknown): value is number {
