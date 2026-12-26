@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import type { ChangeActor } from "../../src/shared/changes";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -33,7 +34,9 @@ async function setup() {
       headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json", ...headers },
       body: typeof body === "string" ? body : JSON.stringify(body) }), testEnv);
   expect((await send("/counters", { label: "Subs" })).status).toBe(201);
-  return { channelId, stub, send };
+  const counters = async () => (await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/counters`,
+    { headers: { cookie } }), testEnv)).json<{ generation: number; counters: unknown[] }>();
+  return { channelId, stub, send, counters };
 }
 
 describe("POST /counters/:name/value", () => {
@@ -88,5 +91,52 @@ describe("POST /counters/:name/value", () => {
     const strangerCookie = (await createSessionCookie(testEnv.SESSION_KEY!,
       { uid: other.channelId, login: "counter_owner", epoch: 0, exp: now + 86_400 }, now)).split(";")[0]!;
     expect((await send("/counters/subs/value", { delta: 1 }, { cookie: strangerCookie })).status).toBe(404); // like every channel route for non-members
+  });
+
+  it("refuses an absolute value entered before an import replaced the counters", async () => {
+    const { stub, send, counters } = await setup();
+    const { generation } = await counters();
+    // Counting does not change what the entry was made for.
+    await send("/counters/subs/value", { delta: 1 });
+    expect((await send("/counters/subs/value", { value: 5, generation })).status).toBe(200);
+    await runInDurableObject(stub, async (instance) => {
+      const channel = instance as unknown as {
+        exportConfig(): Promise<{ json: string }>;
+        importConfig(body: unknown, allow: boolean, actor: ChangeActor): Promise<{ status: number }>;
+      };
+      const exported = JSON.parse((await channel.exportConfig()).json) as unknown;
+      expect((await channel.importConfig(exported, false,
+        { kind: "admin_token", id: null, login: null, role: null })).status).toBe(200);
+    });
+    const stale = await send("/counters/subs/value", { value: 9, generation });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "counter_replaced" });
+    expect((await counters()).counters).toContainEqual(expect.objectContaining({ name: "subs", value: 5 }));
+    expect((await send("/counters/subs/value", { value: 9, generation: (await counters()).generation })).status).toBe(200);
+  });
+
+  it("refuses a value of a manager whose role is taken away while the request is read", async () => {
+    const { channelId, counters } = await setup();
+    const manager = uniqueTwitchId();
+    await directory().touchUser(manager, "counter_manager");
+    await directory().storeIdentityToken(manager, "fixture-identity-token", Date.now());
+    await directory().addMember(channelId, manager, "counter_manager", "manager", channelId);
+    const now = Math.floor(Date.now() / 1_000);
+    const cookie = (await createSessionCookie(testEnv.SESSION_KEY!,
+      { uid: manager, login: "counter_manager", epoch: 0, exp: now + 86_400 }, now)).split(";")[0]!;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await directory().removeMember(channelId, manager);
+        controller.enqueue(new TextEncoder().encode('{"value":99}'));
+        controller.close();
+      }
+    }, { highWaterMark: 0 });
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/counters/subs/value`, {
+      method: "POST", body, duplex: "half",
+      headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" }
+    } as RequestInit & { duplex: "half" }), testEnv);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden" });
+    expect((await counters()).counters).toContainEqual(expect.objectContaining({ name: "subs", value: 0 }));
   });
 });

@@ -10,6 +10,7 @@ import { LogoutButton } from "../shell/LogoutButton";
 import { Toasts } from "../shell/Toasts";
 import { toast } from "../shell/toast";
 import { exportConfig } from "./export-config";
+import { liveLabel } from "./live-label";
 import { ImportDialog } from "./ImportDialog";
 import "../styles/live-ask.css";
 
@@ -44,11 +45,13 @@ export function ChannelsPage() {
     refetchInterval: 60_000
   });
   const [search, setSearch] = useState("");
-  const [importing, setImporting] = useState<Channel | null>(null);
+  const [importingId, setImportingId] = useState<string | null>(null);
 
   if (query.error instanceof ApiError && query.error.status === 401) return <LoginScreen />;
 
   const channels = query.data?.channels ?? [];
+  // Aus den aktuellen Daten, damit ein inzwischen begonnener Stream im Dialog ankommt.
+  const importing = channels.find((channel) => channel.channelId === importingId);
   const userId = query.data?.user_id ?? "";
   const superAdmin = query.data?.super_admin === true;
   const loading = query.isPending;
@@ -62,7 +65,7 @@ export function ChannelsPage() {
     <h2 className="ch-group-title">{title}</h2>
     <div role="list">
       {list.map((channel) => <ChannelRow key={channel.channelId} channel={channel} currentUserId={userId}
-        superAdmin={superAdmin} onImport={() => setImporting(channel)} />)}
+        superAdmin={superAdmin} onImport={() => setImportingId(channel.channelId)} />)}
     </div>
   </section>;
 
@@ -97,16 +100,9 @@ export function ChannelsPage() {
       </main>
     </div>
     {importing && <ImportDialog channelId={importing.channelId} login={importing.login} name={importing.displayName || importing.login}
-      liveSince={importing.status === "active" && typeof importing.liveSince === "number" ? liveLabel(importing.liveSince) : null}
-      onClose={() => setImporting(null)} />}
+      active={importing.status === "active"} liveSince={typeof importing.liveSince === "number" ? importing.liveSince : null}
+      onClose={() => setImportingId(null)} />}
   </>;
-}
-
-function liveLabel(since: number): string {
-  const date = new Date(since);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return new Intl.DateTimeFormat("de-DE", sameDay ? { hour: "2-digit", minute: "2-digit" }
-    : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 function ChannelRow({ channel, currentUserId, superAdmin, onImport }: {

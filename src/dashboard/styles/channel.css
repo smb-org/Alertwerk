@@ -142,6 +142,9 @@
 .ch-dialog::backdrop{background:var(--color-scrim)}
 .ch-dialog h2{margin-bottom:12px;font-size:18px}
 .ch-dialog label{display:grid;gap:6px}
+/* Zwei Zeilen reserviert: Der Live-Status kann sich bei offenem Dialog ändern. */
+.ch-dialog p.ch-import-live{min-height:36px;margin-bottom:12px}
+@media (max-width:520px){.ch-dialog p.ch-import-live{min-height:54px}}
 .ch-dialog-status{min-height:60px;margin:8px 0;font-size:13px}
 .ch-dialog-status[data-kind=error]{color:var(--color-danger)}
 .ch-dialog-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}

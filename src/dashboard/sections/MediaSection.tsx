@@ -223,6 +223,8 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
   const trashShown = useLoadedTrash(channelId)?.length !== 0;
 
   const unused = media.filter((item) => !item.used_by?.length);
+  // Ohne unbenutzte Dateien verschwindet der Schalter, also darf sein Filter nicht stehen bleiben.
+  if (unusedOnly && unused.length === 0) setUnusedOnly(false);
   const needle = search.trim().toLocaleLowerCase("de-DE");
   const shown = media.filter((item) => (kind === "all" || item.kind === kind) && (!unusedOnly || !item.used_by?.length) &&
     item.name.toLocaleLowerCase("de-DE").includes(needle)).sort(orders[order].compare);

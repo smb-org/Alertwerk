@@ -127,7 +127,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   storeUserToken: logged("Autorisieren"), onRevocation: logged("Widerruf"), getUserAccessToken: logged("Token abgelehnt"),
   actionStatus: READS, trashedMediaKey: READS, planRestore: READS, applyRestore: logged("Zurückholen"),
   confirmRestoredChatRules: { not: "Teil des Zurückholens; schaltet dessen Chat-Regeln ein, mit eigenem System-Eintrag (changes-chat.test.ts)" },
-  listWebhookTargets: READS, listCounters: READS, exportConfig: READS,
+  listWebhookTargets: READS, listCounters: READS, counterGeneration: READS, exportConfig: READS,
   eventStatuses: READS, eventSubTypes: READS, chatRuleState: READS, getEventSubState: READS, getEventSubSyncStatus: READS,
   oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, topfiJob: READS,
   getStageHolder: READS, checkLink: READS, mediaIsServable: READS, getLinkGenerations: READS,

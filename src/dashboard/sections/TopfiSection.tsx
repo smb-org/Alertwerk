@@ -301,7 +301,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
           <button type="button" className="ch-link" data-topfi-test disabled={!status?.configured || test.busy}
             onClick={() => { void test.start(runFx); }}>Topfi testen</button>
           <label className="ch-check"><input type="checkbox" checked={runFx}
-            onChange={(event) => setRunFx(event.currentTarget.checked)} />mit Sprache</label>
+            onChange={(event) => setRunFx(event.currentTarget.checked)} />an Topfi senden</label>
         </div>
         {/* Prüfung und Test teilen sich eine Zeile, damit kein leerer Platz stehen bleibt. */}
         <div className="ch-results" data-testing={test.message !== "" || undefined}>
@@ -368,6 +368,17 @@ const testStates: Record<string, string> = {
 };
 const TEST_FINAL = new Set(["done", "failed", "expired", "ignored"]);
 
+interface TopfiTestJob { status?: string; topfi?: { state?: string; fallback?: boolean; reason?: string } | null }
+
+/** Was geschehen ist: nur simuliert, wirklich an Topfi gegangen oder als Ersatz-Alert gelaufen. */
+export function topfiTestResult({ status, topfi }: TopfiTestJob): string {
+  const sent = topfi?.state === "done" || status === "delegated";
+  const way = topfi?.fallback ? topfi.reason === "simulated" ? "Simulation" : "Ersatz-Alert"
+    : sent ? "An Topfi gesendet" : "Test";
+  const state = topfi?.state === "done" ? "done" : status;
+  return `${way}: ${state ? testStates[state] ?? "Stand unbekannt" : "wartet"}`;
+}
+
 /** Testauftrag an Topfi: absenden und den Stand bis zum Ende nachfragen, höchstens 30 Sekunden lang. */
 function useTopfiTest(channelId: string) {
   const [job, setJob] = useState<{ id: string; until: number } | null>(null);
@@ -376,7 +387,7 @@ function useTopfiTest(channelId: string) {
   const api = `/api/c/${encodeURIComponent(channelId)}/topfi`;
   const query = useQuery({
     queryKey: keys.channel(channelId, "topfi-job", job?.id),
-    queryFn: ({ signal }) => request<{ status?: string; topfi?: { state?: string } | null }>(
+    queryFn: ({ signal }) => request<TopfiTestJob>(
       `${api}/jobs/${encodeURIComponent(job!.id)}`, { signal }),
     enabled: job !== null,
     placeholderData: undefined,
@@ -401,9 +412,8 @@ function useTopfiTest(channelId: string) {
     } finally { setSending(false); }
   }
 
-  const state = query.data?.topfi?.state === "done" ? "done" : query.data?.status;
   const message = sending ? "Test wird gesendet …" : error || (job === null ? "" : query.isError
-    ? "Test gesendet. Der Stand ist nicht abrufbar." : `Test gesendet: ${state ? testStates[state] ?? "Stand unbekannt" : "wartet"}`);
+    ? "Test gesendet. Der Stand ist nicht abrufbar." : topfiTestResult(query.data ?? {}));
   const clear = () => { setJob(null); setError(""); };
   return { start, clear, message, busy: sending };
 }

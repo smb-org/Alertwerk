@@ -6,7 +6,8 @@ import { displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
-import { confirmLive } from "../shell/live-ask";
+import { confirmLive, mayBeLive } from "../shell/live-ask";
+import type { Rule } from "../../shared/types";
 import { toast } from "../shell/toast";
 import { eventLabels } from "../labels";
 import { rulesUsingList, useRules } from "./rule-usage";
@@ -71,8 +72,9 @@ const BLOCK_TERM_LENGTH = 100;
 export function ListsSection({ channelId, active = true, jump }: { channelId: string; active?: boolean; jump?: Jump }) {
   const queryClient = useQueryClient();
   const [showGifts, setShowGifts] = useState(false);
-  const [selectedListId, setSelectedListId] = useState<number | null>(null);
-  const selectedListIdRef = useRef<number | null>(null);
+  // An der Identität der Liste, nicht an der Position: Umbenennen sortiert um, vorbereitete Logins bleiben bei ihr.
+  const [selectedRecord, setSelectedRecord] = useState<string | null>(null);
+  const selectedRecordRef = useRef<string | null>(null);
   const [memberCursor, setMemberCursor] = useState(0);
   const [searchInput, setSearchInput] = useState("");
   const [listName, setListName] = useState("");
@@ -94,10 +96,15 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   const lists = listsQuery.data?.lists ?? emptyLists;
   const ownLists = lists.filter((item) => !item.system);
   const blocklist = lists.find((item) => item.system);
-  const activeList = lists.find((item) => item.id === selectedListId) ?? ownLists[0] ?? lists[0] ?? null;
-  useEffect(() => {
-    if (selectedListIdRef.current === null && activeList) selectedListIdRef.current = activeList.id;
-  }, [activeList]);
+  const activeList = lists.find((item) => item.record_id === selectedRecord) ?? ownLists[0] ?? lists[0] ?? null;
+  // Auch die Vorauswahl wird festgehalten. Wechselt die Liste, wandert nichts Vorbereitetes mit.
+  if (activeList && activeList.record_id !== selectedRecord) {
+    setSelectedRecord(activeList.record_id);
+    setMemberInput("");
+    setMemberCursor(0);
+    setMemberState(null);
+  }
+  useEffect(() => { selectedRecordRef.current = activeList?.record_id ?? null; }, [activeList]);
   const rules = useRules(channelId, active);
   const configQuery = useQuery({
     queryKey: keys.config(channelId),
@@ -158,8 +165,11 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   };
 
   const selectList = useCallback((item: ListItem) => {
-    selectedListIdRef.current = item.id;
-    setSelectedListId(item.id);
+    selectedRecordRef.current = item.record_id;
+    setSelectedRecord((previous) => {
+      if (previous !== item.record_id) setMemberInput("");
+      return item.record_id;
+    });
     setShowGifts(false);
     setMemberCursor(0);
     setMemberState(null);
@@ -179,11 +189,17 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     } : current);
   }, [channelId, queryClient]);
 
-  /** Keine Wirkung im Stream: keine Systemliste und in den schon geladenen Regeln nicht verwendet. Sonst fragen. */
-  function unused(listId: number): boolean {
-    const rules = queryClient.getQueryState(keys.rules(channelId));
-    return lists.some((list) => list.id === listId && !list.system) && rules?.data !== undefined && !rules.isInvalidated &&
-      !new RegExp(`"list_id":${String(listId)}\\b`, "u").test(JSON.stringify(rules.data));
+  /**
+   * Keine Wirkung im Stream: keine Systemliste und laut den jetzt geladenen Regeln nicht verwendet. Die Regeln im
+   * Speicher können alt sein, eine in einem anderen Fenster gespeicherte Regel fehlt dort. Sonst fragen.
+   */
+  async function unused(listId: number): Promise<boolean> {
+    // Ohne Stream fragt niemand, dann braucht es auch keine Abfrage.
+    if (!mayBeLive() || !lists.some((list) => list.id === listId && !list.system)) return false;
+    try {
+      const { rules: current } = await request<{ rules: Rule[] }>(channelApi(channelId, "/rules"));
+      return rulesUsingList(current, listId).length === 0;
+    } catch { return false; }
   }
 
   const createListWrite = useWrite<{ name: string }, ListItem>({
@@ -195,15 +211,12 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
       method: "POST", body: { name, expected_revision: 0 }
     }),
     onSaved: (item) => {
-      selectedListIdRef.current = item.id;
-      setSelectedListId(item.id);
-      setShowGifts(false);
-      setMemberCursor(0);
+      selectList(item);
       toast("Liste angelegt.");
     }
   });
-  const renameListWrite = useWrite<{ id: number; name: string; revision: number; record_id: string }, ListItem>({
-    ask: ({ id }) => unused(id) ? false : "save",
+  const renameListWrite = useWrite<{ id: number; name: string; revision: number; record_id: string; quiet: boolean }, ListItem>({
+    ask: ({ quiet }) => quiet ? false : "save",
     channelId,
     resource: "lists",
     fn: ({ id, name, revision, record_id }) => request<ListItem>(channelApi(channelId, `/lists/${String(id)}`), {
@@ -211,27 +224,22 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     }),
     onSaved: () => toast("Liste umbenannt.")
   });
-  const deleteListWrite = useWrite<{ id: number; revision: number; record_id: string }, void>({
-    ask: ({ id }) => unused(id) ? false : "delete",
+  const deleteListWrite = useWrite<{ id: number; revision: number; record_id: string; quiet: boolean }, void>({
+    ask: ({ quiet }) => quiet ? false : "delete",
     channelId,
     resource: "lists",
     fn: ({ id, revision, record_id }) => request<void>(channelApi(channelId, `/lists/${String(id)}`), {
       method: "DELETE", body: { expected_revision: revision, expected_record_id: record_id }
     }),
-    onSaved: (_data, variables) => {
-      if (selectedListIdRef.current === variables.id) {
-        selectedListIdRef.current = null;
-        setSelectedListId(null);
-      }
-      toast("Liste gelöscht.");
-    }
+    onSaved: () => toast("Liste gelöscht.")
   });
   const addMembersWrite = useWrite<{
     list: ListItem;
     by: "logins" | "user_ids";
     values: string[];
+    quiet: boolean;
   }, ListMutationResult>({
-    ask: ({ list }) => unused(list.id) ? false : "save",
+    ask: ({ quiet }) => quiet ? false : "save",
     channelId,
     resource: "lists",
     fn: ({ list, by, values }) => request<ListMutationResult>(channelApi(channelId, `/lists/${String(list.id)}/members`), {
@@ -243,8 +251,8 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
       toast(`${result.added ?? variables.values.length} hinzugefügt.${missing}`, result.not_found?.values?.length ? "error" : "status");
     }
   });
-  const removeMemberWrite = useWrite<{ list: ListItem; member: Member }, ListMutationResult>({
-    ask: ({ list }) => unused(list.id) ? false : "delete",
+  const removeMemberWrite = useWrite<{ list: ListItem; member: Member; quiet: boolean }, ListMutationResult>({
+    ask: ({ quiet }) => quiet ? false : "delete",
     channelId,
     resource: "lists",
     fn: ({ list, member }) => request<ListMutationResult>(
@@ -274,15 +282,17 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   async function renameList(item: ListItem): Promise<void> {
     const name = window.prompt("Listenname", item.name)?.trim();
     if (!name || name === item.name) return;
-    try { await renameListWrite.run({ id: item.id, name, revision: item.revision, record_id: item.record_id }); }
+    try { await renameListWrite.run({ id: item.id, name, revision: item.revision, record_id: item.record_id,
+      quiet: await unused(item.id) }); }
     catch { /* The write hook reports the conflict or error. */ }
   }
 
   async function deleteList(item: ListItem): Promise<void> {
     const message = `Liste „${item.name}“ löschen?`;
-    const ok = unused(item.id) ? window.confirm(message) : confirmLive("delete", message);
+    const quiet = await unused(item.id);
+    const ok = quiet ? window.confirm(message) : confirmLive("delete", message);
     if (ok !== true && !(await ok)) return;
-    await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id });
+    await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id, quiet });
   }
 
   async function addMembers(): Promise<void> {
@@ -301,13 +311,15 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
       return;
     }
     setMemberState(null);
-    const result = await addMembersWrite.run({ list: listAtRequest, by: memberBy, values });
-    if (result && selectedListIdRef.current === listAtRequest.id) setMemberInput("");
+    const result = await addMembersWrite.run({ list: listAtRequest, by: memberBy, values,
+      quiet: await unused(listAtRequest.id) });
+    if (result && selectedRecordRef.current === listAtRequest.record_id) setMemberInput("");
   }
 
   async function removeMember(member: Member): Promise<void> {
     if (!activeList || membersQuery.isPlaceholderData) return;
-    await removeMemberWrite.run({ list: activeList, member });
+    const list = activeList;
+    await removeMemberWrite.run({ list, member, quiet: await unused(list.id) });
   }
 
   /** Nimmt alle Begriffe oder keinen. Kommas trennen nicht: Sie dürfen Teil eines Begriffs sein. */
