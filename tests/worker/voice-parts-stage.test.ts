@@ -1,0 +1,437 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareAlertSpeech, type AlertSpeechRequest } from "../../src/channel/alert-speech";
+import { createStandardAlertDocument } from "../../src/composition-presets";
+import { signLink } from "../../src/crypto";
+import { fixtureFor } from "../../src/fixtures";
+import type { WorkerEnvironment } from "../../src/index";
+import type { ChangeActor } from "../../src/shared/changes";
+import type { AlertDocument, ResolvedScene, VideoLayer, VoiceOrder } from "../../src/shared/types";
+import { actorHeaders, testActor } from "./actor";
+import { uniqueTwitchId } from "./test-ids";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+
+interface FetchFixture { path?: string; status?: number; body?: unknown; delayMs?: number }
+
+interface StageChannel {
+  activate(channelId: string): Promise<boolean>;
+  fetch(request: Request): Promise<Response>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
+  getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
+  rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | string | null>;
+  ownerHelloAtForTest(role: "overlay" | "goal"): Promise<number | null>;
+  ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>,
+    options?: Record<string, unknown>): Promise<string>;
+  processQueuedAlertForTest(now?: number): Promise<void>;
+  processTopfiForTest(now?: number): Promise<void>;
+  eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
+  insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number>;
+  setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
+  setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
+  setBlockTermsForTest(terms: string[]): Promise<void>;
+  setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
+  setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
+  setFetchFixturesForTest(responses: FetchFixture[]): Promise<void>;
+  fetchCallsForTest(): Promise<Array<{ url: string; body: string }>>;
+}
+
+interface AlertMessage { id: string; delivery_id: string; deadline_ms: number; scene: ResolvedScene }
+
+type EventType = Parameters<typeof fixtureFor>[0];
+
+const SPEECH_MS = 5_000;
+const CAPS = ["trim", "after_voice", "voice_parts"];
+const OLD_CAPS = ["trim", "after_voice"];
+const AFTER: VoiceOrder = { announcement: "after", message: "after" };
+const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+const channelStubs = new Set<ChannelAlarmStub>();
+const testSockets = new Set<WebSocket>();
+
+afterEach(async () => cleanupWorkerTestEnvironment(channelStubs, new Set(), testSockets));
+
+/** Die Antwort des Sprachdienstes trägt 4 Bytes je Millisekunde und reicht für eine Synthese. */
+const audio = (patch: FetchFixture = {}): FetchFixture =>
+  ({ body: { audioContent: btoa("x".repeat(SPEECH_MS * 4)) }, ...patch });
+
+/** Startfall: Video von 12 s, danach Ansage „Danke“ und die Nachricht. */
+function voiceDocument(mediaId: number, tts: Partial<AlertDocument["tts"]> = {}): AlertDocument {
+  const doc = createStandardAlertDocument();
+  const clip: VideoLayer = { id: "clip", type: "video", name: "Clip", media_id: mediaId, audio: true, loop: false,
+    fit: "cover", x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: still, exit: still, states: ["normal"] };
+  return { ...doc, duration: { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true },
+    tts: { ...doc.tts, enabled: true, text: "Danke", read_user_text: true, order: AFTER, ...tts },
+    layers: [...doc.layers, clip] };
+}
+
+async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partial<AlertDocument["tts"]> } = {}) {
+  const channelId = uniqueTwitchId();
+  const stub = env.CHANNEL.getByName(channelId);
+  channelStubs.add(stub as unknown as ChannelAlarmStub);
+  const instance = stub as unknown as StageChannel;
+  await instance.suppressAlarmsForTest(true);
+  await instance.activate(channelId);
+  const alerts: AlertMessage[] = [];
+  let socket!: WebSocket;
+  let token = "";
+  const hello = async (target: WebSocket, caps: string[]): Promise<void> => {
+    const before = await instance.ownerHelloAtForTest("overlay") ?? 0;
+    target.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, caps }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(before));
+  };
+  /** Öffnet eine Overlay-Seite mit dem aktuellen Link; sie wird Besitzer. */
+  const connect = async (caps: string[]): Promise<void> => {
+    const { overlay: generation } = await instance.getLinkGenerations();
+    token = await signLink((env as unknown as WorkerEnvironment).LINK_KEY!, channelId, "o", generation);
+    const upgrade = await instance.fetch(new Request("https://alertwerk.test/ws?r=overlay", {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` }
+    }));
+    expect(upgrade.status).toBe(101);
+    const opened = (upgrade as Response & { webSocket: WebSocket }).webSocket;
+    opened.accept();
+    testSockets.add(opened);
+    opened.addEventListener("message", (message) => {
+      const value = JSON.parse(String(message.data)) as { t: string };
+      if (value.t === "alert") alerts.push(value as unknown as AlertMessage);
+    });
+    await hello(opened, caps);
+    socket = opened;
+  };
+  await connect(options.caps ?? CAPS);
+
+  const request = async (path: string, method: string, body: unknown, status: number): Promise<Record<string, unknown>> => {
+    const response = await instance.fetch(new Request(`https://channel.internal${path}`, { method,
+      headers: { ...actorHeaders(), "content-type": "application/json" },
+      ...(method === "GET" ? {} : { body: JSON.stringify(body) }) }));
+    expect(response.status, await response.clone().text()).toBe(status);
+    return await response.json() as Record<string, unknown>;
+  };
+  const mediaId = await instance.insertMediaForTest("video", "clip", 12_000);
+  if (options.trimmed) await request(`/media/${String(mediaId)}`, "PATCH", { trim_start_ms: 2_000, trim_end_ms: 8_000 }, 200);
+  const alertId = (await request("/alerts", "POST",
+    { name: "Startfall", doc: voiceDocument(mediaId, options.tts), expected_revision: 0 }, 201)).id as number;
+  const ruleId = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ id: number }>(
+    "SELECT id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1").one().id);
+  const setAction = (action: unknown): Promise<void> =>
+    instance.setLegacyRuleActionsForTest(ruleId, [], [{ weight_pct: 100, actions: [action] }]);
+  await setAction({ type: "alert", alert_id: alertId });
+  await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+  await instance.setFetchFixturesForTest([audio()]);
+
+  const row = async (id: string): Promise<Record<string, unknown>> => (await instance.eventByMessageIdForTest(id))!;
+  const render = async (id: string): Promise<Record<string, unknown>> =>
+    JSON.parse(String((await row(id)).render)) as Record<string, unknown>;
+  const enqueue = async (id: string, type: EventType = "channel.cheer", event: Record<string, unknown> = {},
+    extra: Record<string, unknown> = {}): Promise<void> => {
+    const fixture = fixtureFor(type, { broadcasterId: channelId, actorId: "viewer-fixture" }) as Record<string, unknown>;
+    expect(await instance.ingest(type, type === "channel.follow" ? "2" : "1", id, Date.now(), { ...fixture, ...event },
+      { isTest: true, ...extra })).toBe("accepted");
+  };
+  /** Wartet auf den Alert, den `process` auf die Bühne bringt, und meldet ihn als gespielt. */
+  const played = async (id: string, process = () => instance.processQueuedAlertForTest()): Promise<AlertMessage> => {
+    const before = alerts.length;
+    await process();
+    await vi.waitFor(() => expect(alerts).toHaveLength(before + 1));
+    const alert = alerts.at(-1)!;
+    socket.send(JSON.stringify({ t: "started", id: alert.id, delivery_id: alert.delivery_id }));
+    socket.send(JSON.stringify({ t: "done", id: alert.id, delivery_id: alert.delivery_id, reason: "ok" }));
+    await vi.waitFor(async () => expect(await row(id)).toMatchObject({ status: "done" }));
+    return alert;
+  };
+  const play = async (id: string, type?: EventType, event?: Record<string, unknown>): Promise<AlertMessage> => {
+    await enqueue(id, type, event, type && type !== "channel.cheer" ? { forceAlertId: alertId } : {});
+    return await played(id);
+  };
+  const replay = async (id: string): Promise<{ alert: AlertMessage; id: string }> => {
+    const { message_id: replayId } = await request(`/events/${String((await row(id)).seq)}/replay`, "POST", {}, 202) as
+      { message_id: string };
+    return { alert: await played(replayId), id: replayId };
+  };
+  /** Texte der Anfragen an den Sprachdienst. */
+  const spoken = async (): Promise<string[]> => (await instance.fetchCallsForTest())
+    .filter((call) => call.url.includes("text:synthesize"))
+    .map((call) => (JSON.parse(call.body) as { input: { text: string } }).input.text);
+  const detail = async (id: string) => await request(`/events/${String((await row(id)).seq)}`, "GET", null, 200) as
+    { actions: Array<{ type: string; reason: string | null }>; playback: Record<string, unknown> };
+  const setDoc = (doc: AlertDocument): Promise<void> => instance.setAlertDocRawForTest(alertId, JSON.stringify(doc));
+  return { instance, mediaId, alertId, alerts, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
+    setAction, setDoc, row, render, enqueue, played, play, replay, spoken, detail };
+}
+
+const ttsIssues = (actions: Array<{ type: string; reason: string | null }>) =>
+  actions.filter(({ type }) => type === "tts").map(({ reason }) => reason);
+
+/** Alle Medienadressen eines Werts, gleich in welchem Feld. */
+function mediaUrls(value: unknown): string[] {
+  if (typeof value === "string") return value.startsWith("/media/") ? [value] : [];
+  return value && typeof value === "object" ? Object.values(value).flatMap(mediaUrls) : [];
+}
+
+/** Startfall: Video von 0 an, danach ein Teil von 5 s und 2 s Nachlauf. */
+function expectStartCase(alert: AlertMessage, videoMs = 12_000): void {
+  expect(alert.scene.voice_order!.parts).toEqual([{ url: alert.scene.tts!.url, ms: SPEECH_MS, at: "after" }]);
+  expect(alert.scene.voice_order!.plan).toMatchObject({ first_ms: videoMs, last_at: "after",
+    video: { layers: ["clip"], ms: videoMs } });
+  expect(alert.scene).toMatchObject({ visible_ms: videoMs + SPEECH_MS + 2_000, start_wait_ms: 2_000,
+    tts: { start_ms: videoMs, ms: SPEECH_MS } });
+  expect(alert.scene).not.toHaveProperty("after_voice");
+  expect(alert.deadline_ms).toBe(60_000);
+}
+
+function expectSilent(alert: AlertMessage): void {
+  expect(alert.scene).not.toHaveProperty("voice_order");
+  expect(alert.scene.tts).toBeNull();
+}
+
+describe("speech after the video on the stage", () => {
+  it("speaks announcement and message in one audio after the video", async () => {
+    const test = await setup();
+    expectStartCase(await test.play("message"));
+    expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+    expect(await test.render("message")).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: false,
+      deadline_ms: 60_000 });
+    expect(ttsIssues((await test.detail("message")).actions)).toEqual([]);
+
+    await test.play("again");
+    expect(await test.spoken()).toHaveLength(1);
+    expect(await test.render("again")).toMatchObject({ cache_hit: true });
+  });
+
+  it("plans the trimmed video", async () => {
+    const test = await setup({ trimmed: true });
+    expectStartCase(await test.play("trimmed"), 6_000);
+  });
+
+  it("speaks only the announcement when the message is not read", async () => {
+    const test = await setup({ tts: { read_user_text: false } });
+    expectStartCase(await test.play("announcement"));
+    expect(await test.spoken()).toEqual(["Danke"]);
+  });
+
+  // Beide laufen über den Alert-Test (`force_alert_id`).
+  it.each(["channel.follow", "channel.subscription.gift"] as const)("speaks only the announcement of an alert test: %s", async (type) => {
+    const test = await setup();
+    expectStartCase(await test.play("no-message", type));
+    expect(await test.spoken()).toEqual(["Danke"]);
+  });
+
+  it("speaks the AI greeting as the announcement, followed by the message", async () => {
+    const test = await setup();
+    const doc = voiceDocument(test.mediaId);
+    await test.setDoc({ ...doc, ai: { enabled: true, prompt: "Begrüße" } });
+    await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key", CF_ACCOUNT_ID: "test-account",
+      AI_GATEWAY_ID: "test-gateway", AI_GATEWAY_TOKEN: "test-gateway-token", ANTHROPIC_API_KEY: "test-anthropic-key" });
+    await test.instance.setFetchFixturesForTest([
+      { path: "/v1/test-account/test-gateway/anthropic/v1/messages",
+        body: { stop_reason: "end_turn", content: [{ type: "text", text: "Willkommen im Stream" }] } },
+      audio()
+    ]);
+    expectStartCase(await test.play("greeting"));
+    expect(await test.spoken()).toEqual(["Willkommen im Stream Fixture message"]);
+    expect(await test.render("greeting")).toMatchObject({ ai_origin: "claude",
+      tts_text: "Willkommen im Stream Fixture message" });
+  });
+
+  it("has no block for a neutral alert and with the voice off", async () => {
+    const test = await setup();
+    expectSilent(await test.play("neutral", "channel.cheer", { is_anonymous: true }));
+    await test.setDoc(voiceDocument(test.mediaId, { enabled: false }));
+    expectSilent(await test.play("off"));
+    expect(await test.spoken()).toEqual([]);
+  });
+
+  it("delivers without the voice when the speech service answers too late", async () => {
+    const test = await setup();
+    await test.instance.setFetchFixturesForTest([audio({ delayMs: 5_000 })]);
+    await test.enqueue("late");
+    const startedAt = Date.now();
+    const alert = await test.played("late");
+    expect(Date.now() - startedAt).toBeLessThan(4_500);
+    expectSilent(alert);
+    expect(ttsIssues((await test.detail("late")).actions)).toEqual(["unavailable"]);
+    expect(await test.render("late")).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: null });
+  });
+
+  it("asks for nothing and reports nothing when there is nothing to say", async () => {
+    const test = await setup({ tts: { text: "{message}" } });
+    expectSilent(await test.play("empty", "channel.follow"));
+    expect(await test.spoken()).toEqual([]);
+    expect(ttsIssues((await test.detail("empty")).actions)).toEqual([]);
+    expect(await test.render("empty")).toMatchObject({ tts_text: null, tts_voice: null, cache_hit: null });
+  });
+
+  it("stays silent when a blocked term is in the announcement", async () => {
+    const test = await setup();
+    await test.instance.setBlockTermsForTest(["Danke"]);
+    expectSilent(await test.play("policy"));
+    expect(await test.spoken()).toEqual([]);
+    expect(ttsIssues((await test.detail("policy")).actions)).toEqual(["policy"]);
+  });
+
+  it("reports a blocked message that was all there was to say", async () => {
+    const test = await setup({ tts: { text: "{message}" } });
+    await test.instance.setBlockTermsForTest(["message"]);
+    expectSilent(await test.play("policy"));
+    expect(await test.spoken()).toEqual([]);
+    expect(ttsIssues((await test.detail("policy")).actions)).toEqual(["policy"]);
+  });
+
+  it("reports a missing speech service", async () => {
+    const test = await setup();
+    await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: null, GOOGLE_SA_KEY_B64: null });
+    expectSilent(await test.play("unconfigured"));
+    expect(ttsIssues((await test.detail("unconfigured")).actions)).toEqual(["unconfigured"]);
+  });
+
+  it("plays an order that is not released yet as if there was none", async () => {
+    const test = await setup();
+    await test.setDoc(voiceDocument(test.mediaId, { order: { announcement: "before", message: "after" } }));
+    const ordered = await test.play("unreleased");
+    expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+    expect(ordered.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
+    expect(ordered.scene).not.toHaveProperty("voice_order");
+    await test.setDoc(voiceDocument(test.mediaId, { order: undefined }));
+    const plain = await test.play("plain");
+    expect(ordered.scene).toEqual(plain.scene);
+    expect(ordered.deadline_ms).toBe(plain.deadline_ms);
+  });
+
+  it.each([["untrimmed", false], ["trimmed", true]] as const)(
+    "sends the same order for the local fallback of Topfi (%s)", async (_name, trimmed) => {
+      const test = await setup({ trimmed });
+      await test.setAction({ type: "topfi", fallback_alert_id: test.alertId, after_busy: "fallback" });
+      await test.enqueue("fallback");
+      expectStartCase(await test.played("fallback", () => test.instance.processTopfiForTest()), trimmed ? 6_000 : 12_000);
+      expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+    });
+});
+
+describe("overlay page without voice_parts", () => {
+  it("gets the alert as if it had no order", async () => {
+    const test = await setup({ caps: OLD_CAPS });
+    const ordered = await test.play("ordered");
+    const orderedRender = await test.render("ordered");
+    await test.setDoc(voiceDocument(test.mediaId, { order: undefined }));
+    const plain = await test.play("plain");
+    expect(ordered.scene).toEqual(plain.scene);
+    expect(ordered.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
+    expect(ordered.scene).not.toHaveProperty("voice_order");
+    expect(ordered.deadline_ms).toBe(plain.deadline_ms);
+    const plainRender = await test.render("plain");
+    expect(orderedRender.tts_text).toBe("Danke Fixture message");
+    for (const key of ["scene", "deadline_ms", "tts_text"]) expect(orderedRender[key]).toEqual(plainRender[key]);
+  });
+
+  it("gets the alert built anew when it takes over during the synthesis", async () => {
+    const test = await setup();
+    await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 }), audio()]);
+    await test.enqueue("takeover");
+    const first = test.instance.processQueuedAlertForTest();
+    await vi.waitFor(async () => expect(await test.spoken()).toHaveLength(1));
+    await test.connect(OLD_CAPS);
+    await first;
+    expect(test.alerts).toHaveLength(0);
+    expect(await test.row("takeover")).toMatchObject({ status: "queued" });
+    const alert = await test.played("takeover");
+    expect(alert.scene).not.toHaveProperty("voice_order");
+    expect(alert.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
+  });
+
+  it("never gets the block, neither after a new hello during the synthesis nor by a replay", async () => {
+    const test = await setup();
+    await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 })]);
+    await test.enqueue("downgrade");
+    const alert = await test.played("downgrade", async () => {
+      const pending = test.instance.processQueuedAlertForTest();
+      await vi.waitFor(async () => expect(await test.spoken()).toHaveLength(1));
+      await test.hello(OLD_CAPS);
+      await pending;
+    });
+    expect(alert.scene).not.toHaveProperty("voice_order");
+    expect(alert.scene.tts).toMatchObject({ start_ms: 12_000, ms: SPEECH_MS });
+
+    const { alert: again, id } = await test.replay("downgrade");
+    expect(again.scene).toEqual(alert.scene);
+    // Gespeichert bleibt der Ablauf, eine neue Seite spielt ihn wieder.
+    expect((await test.render(id)).scene).toHaveProperty("voice_order");
+    await test.hello(CAPS);
+    expectStartCase((await test.replay("downgrade")).alert);
+  });
+});
+
+describe("replay after a new overlay link", () => {
+  it.each([
+    ["untrimmed", false, 1], ["trimmed", true, 1], ["untrimmed, two parts", false, 2], ["trimmed, two parts", true, 2]
+  ] as const)("renews every address of the scene (%s)", async (_name, trimmed, parts) => {
+    const test = await setup({ trimmed });
+    const first = await test.play("original");
+    const oldToken = test.token();
+    if (parts === 2) {
+      const scene = (await test.render("original")).scene as ResolvedScene;
+      const second = { ...scene.voice_order!.parts[0]!, url: scene.tts!.url.replace(".mp3", "-b.mp3") };
+      scene.voice_order!.parts.push(second);
+      await test.instance.setStoredSceneForTest("original", scene);
+    }
+    expect(await test.instance.rotateLink("overlay", testActor)).toBe(1);
+    await test.connect(CAPS);
+    const token = test.token();
+    expect(token).not.toBe(oldToken);
+
+    const { alert, id } = await test.replay("original");
+    expect(alert.scene.voice_order!.parts).toHaveLength(parts);
+    expect(alert.scene.voice_order!.plan).toEqual(first.scene.voice_order!.plan);
+    const stored = (await test.render(id)).scene;
+    for (const scene of [alert.scene, stored]) {
+      const urls = mediaUrls(scene);
+      // Video, erster Teil als Stimme und jeder Teil der Liste.
+      expect(urls).toHaveLength(2 + parts);
+      for (const url of urls) expect(new URL(url, "https://alertwerk.test").searchParams.getAll("t")).toEqual([token]);
+    }
+    expect(alert.scene.tts!.url).toBe(alert.scene.voice_order!.parts[0]!.url);
+
+    const detail = await test.detail(id);
+    expect(mediaUrls(detail)).toHaveLength(2 + parts);
+    expect(JSON.stringify(detail)).not.toMatch(/[?&]t=/u);
+  });
+});
+
+/** Zwei Audios stellt erst PR 2 zu; hier zählt nur, was aus ihnen wird. */
+describe("prepareAlertSpeech with two audios", () => {
+  const bucket = (cached: boolean) => ({ head: async () => cached ? { size: 13 } : null, put: async () => undefined });
+  const ask = (patch: Partial<AlertSpeechRequest>) => prepareAlertSpeech({
+    doc: voiceDocument(1, { order: { announcement: "with", message: "after" } }),
+    placeholders: { name: "Testperson", message: "Hallo" }, phrase: "", neutral: false, aiText: null, textOverride: null,
+    readUserText: null, blockTerms: [], linkToken: "token", channelId: "fixture-channel",
+    env: { GOOGLE_TTS_API_KEY: "fixture-google-key" }, bucket: bucket(false), deadlineAt: Date.now() + 8_000,
+    fetcher: async () => Response.json({ audioContent: btoa("fixture-audio") }), ...patch });
+  const failing = (text: string): typeof fetch => async (_input, init) =>
+    String(init?.body).includes(`"${text}"`) ? Response.json({}, { status: 500 })
+      : Response.json({ audioContent: btoa("fixture-audio") });
+
+  it("returns both parts in their order", async () => {
+    expect(await ask({})).toMatchObject({ ttsUrl: null, ttsMs: 0, issue: null, text: "Danke Hallo", cacheHit: false,
+      voice: { parts: [{ at: "with", ms: 4 }, { at: "after", ms: 4 }], last_at: "after" } });
+    expect(await ask({ bucket: bucket(true) })).toMatchObject({ issue: null, cacheHit: true });
+  });
+
+  it.each([["Danke", "after"], ["Hallo", "with"]])("keeps the other part when %s fails", async (text, at) => {
+    expect(await ask({ fetcher: failing(text) })).toMatchObject({ issue: "unavailable", cacheHit: false,
+      voice: { parts: [{ at }], last_at: "after" } });
+  });
+
+  it("counts one part from the cache as no hit", async () => {
+    let heads = 0;
+    const half = { head: async () => ++heads === 1 ? { size: 13 } : null, put: async () => undefined };
+    expect(await ask({ bucket: half })).toMatchObject({ issue: null, cacheHit: false });
+  });
+
+  it("has no voice when both fail, without a token and after the deadline", async () => {
+    expect(await ask({ fetcher: async () => Response.json({}, { status: 500 }) }))
+      .toMatchObject({ voice: null, issue: "unavailable", cacheHit: null });
+    const fetcher = vi.fn(async () => Response.json({}));
+    for (const patch of [{ linkToken: null }, { deadlineAt: Date.now() - 1 }]) {
+      expect(await ask({ ...patch, fetcher })).toEqual({ ttsUrl: null, ttsMs: 0, voice: null, issue: null, text: null,
+        voiceName: null, cacheHit: null });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});

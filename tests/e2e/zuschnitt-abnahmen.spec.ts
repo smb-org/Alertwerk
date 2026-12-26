@@ -169,7 +169,7 @@ test("Versionswechsel: alte Seite ungeschnitten, neue zugeschnitten, Replay und 
   // Neu laden: Die Seite meldet `trim`, der Hinweis verschwindet.
   await overlay.close();
   overlay = await openOverlay(page);
-  expect((await probe(overlay)).socket.find((entry) => entry.value.t === "hello")?.value.caps).toEqual(["trim", "after_voice"]);
+  expect((await probe(overlay)).socket.find((entry) => entry.value.t === "hello")?.value.caps).toEqual(["trim", "after_voice", "voice_parts"]);
   await expect.poll(async () => (await call<{ overlay_socket: { trim_outdated: boolean } }>(page, "GET", "/status"))
     .body.overlay_socket.trim_outdated).toBe(false);
   await page.reload();

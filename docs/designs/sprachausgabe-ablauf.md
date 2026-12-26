@@ -123,7 +123,7 @@ Mit `tts.order` werden Ansage und Nachricht **immer vor der Synthese getrennt**:
 
 Alerts ohne `tts.order` behalten Sprechtext, Kürzung und Einträge von heute.
 
-**Prüfung:** Jeder Teil durchläuft die Textregel, dazu beide aneinandergehängt, damit ein Sperrbegriff nicht über die Naht rutscht. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht. Fällt die Ansage durch, bleibt der Alert stumm, wie heute.
+**Prüfung:** Jeder Teil durchläuft die Textregel, dazu beide aneinandergehängt, damit ein Sperrbegriff nicht über die Naht rutscht. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht. Bleibt danach nichts zu sagen, steht `policy` im Event-Log. Fällt die Ansage durch, bleibt der Alert stumm, wie heute.
 
 **Zustellfrist:** Alle Audios eines Alerts mit `tts.order` entstehen gleichzeitig unter **einer** Frist von 4 s, nie länger als der Tick. Sie umfasst Anmeldung, Google sowie Lesen und Schreiben in R2. Danach geht der Alert mit dem hinaus, was da ist. Fehlt ein Teil, spricht der andere, und das Event-Log nennt den fehlenden.
 
@@ -155,6 +155,8 @@ Der Alert endet am spätesten dieser Punkte:
 
 Enden alle Ebenen mit der Sprachausgabe, zählt wie in #185 nur ihre längste Ausgangsanimation.
 
+Das echte Ende des Videos verlängert den Alert nur, solange noch ein Teil oder eine Ebene darauf wartet; sonst zählt die geplante Länge.
+
 **Eine Grenze:** Ein Alert mit dem neuen Ablauf endet spätestens **58 s nach dem Empfang**, einschließlich Startreserve und aller Wartezeiten. Was dann noch läuft, wird abgeschnitten, was noch nicht begonnen hat, entfällt. Er meldet regulär `ok`. Die harte Frist ist für solche Szenen immer 60 s, es bleiben also 2 s Abstand. Vorschau und Plan rechnen wie in #185 mit 56 s bei Startreserve, sonst 58 s.
 
 - Hinten steht meist die Nachricht. **Bei langer fester Dauer oder Höchstdauer kann es auch die Ansage treffen**, bei 58 s fester Dauer kommt „Nach dem Video“ gar nicht mehr zu Wort. Der Editor warnt davor.
@@ -175,6 +177,8 @@ Maßgeblich sind die tatsächlichen Enden, geplante Zeiten sind die Sicherung. D
 | Video hängt mittendrin | gilt 2 s nach seinem erwarteten Ende als zu Ende |
 | Video endet früher | der nächste Teil beginnt sofort |
 | Ein Audio lädt nicht, beginnt nicht binnen 2 s oder hängt 2 s über seine Länge | gilt als erledigt, der nächste Schritt folgt |
+
+Ein Audio, das schon vorab ausgefallen ist, zählt erst an seiner Stelle im Ablauf als erledigt. Stockt das Video davor, läuft es deshalb zu Ende, höchstens 2 s über sein erwartetes Ende hinaus.
 
 Folgt auf ein ausgefallenes Video noch ein Teil „nach“, erscheint es auch später nicht mehr, sonst liefe sein Ton unter der Stimme. Sonst darf es wie in #185 nachkommen. Ein Ausfall verkürzt den Alert nicht unter die geplante Videolänge, der Text bleibt also lesbar.
 

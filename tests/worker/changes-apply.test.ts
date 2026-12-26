@@ -441,6 +441,23 @@ describe("Einzelne Arten", () => {
     expect((await row(channel, "alert", alert)).name).toBe("Drei");
   });
 
+  it("ein überschriebener Alert kommt mit abgeleitetem Anker am Video zurück, auch wenn das Video im Papierkorb liegt", async () => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const alert = await newAlert(channel, "Tanz", clip);
+    const doc = { ...alert.doc, tts: { ...alert.doc.tts, order: { announcement: "after", message: "after" } } };
+    // As another version could have stored it: the anchors do not fit the order.
+    await sql(channel, "UPDATE alert SET doc = ? WHERE id = ?", JSON.stringify({ ...doc,
+      layers: [{ ...doc.layers[0], start: "after_voice", end: "with_voice" }] }), alert.id as number);
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Tanz", doc: { ...alert.doc, layers: [] }, ...identity(alert) });
+    const seq = await lastSeq(channel);
+    await call(channel, "DELETE", `/media/${String(clip)}`);
+    expect(await restore(channel, [seq])).toMatchObject({ restored: 2 });
+    const restored = await row(channel, "alert", alert);
+    expect(JSON.parse(restored.doc as string)).toEqual(doc);
+    expect(restored.revision).toBe((alert.revision as number) + 2);
+  });
+
   it("Name und Zuschnitt eines Mediums kommen aus dem Papierkorb zurück, der überschriebene Name bleibt erhalten", async () => {
     const channel = await addChannel();
     const id = await video(channel, "alt.mp4");

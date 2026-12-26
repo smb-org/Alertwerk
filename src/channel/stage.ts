@@ -1,14 +1,13 @@
 import type { AlertDocument, ResolvedScene, RuleAction } from "../shared/types";
 import { applyMediaChoice, type MediaChoice } from "../shared/media-list";
 import { applySceneTrim, parseSceneTrim } from "../shared/scene-trim";
-import { alertSpeech } from "../shared/speech";
+import { playableVoiceOrder, withoutVoiceOrder } from "../shared/voice-parts";
 import { parsePersistedEvent } from "../events";
 import { capChatReply, renderSafeChatReply } from "../actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "../actions/counter";
 import { obsSceneMessage } from "../actions/obs_scene";
 import { renderDiscordWebhookTemplate, sendDiscordWebhook, validateDiscordWebhookUrl } from "../actions/webhook";
 import { greet } from "../greet";
-import { speak } from "../voice";
 import { signLink } from "../crypto";
 import { getUsers, getChannelInfo, sendChatMessage } from "../twitch";
 import type { EventSqlRow, AlarmWork, TickFetchBudget, ActionFetcher, WebhookTargetInput } from "./types";
@@ -17,9 +16,10 @@ import {
   safeAvatarUrl
 } from "./helpers";
 import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
+import { prepareAlertSpeech, type AlertSpeech } from "./alert-speech";
 import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
-import { supportsTrim } from "./overlay-caps";
+import { sceneForPage, supportsTrim, supportsVoiceParts } from "./overlay-caps";
 import { composeAlertScene, readSceneMedia, type AlertScene, type AlertSceneInput } from "./scene-media";
 import { systemActor } from "./changes/actor";
 import { changeElement } from "./changes/element";
@@ -28,11 +28,8 @@ import { ChannelTopfi } from "./topfi";
 /** Result of `prepareAlertScene`: the scene input and what the event log keeps about text and speech. */
 interface PreparedAlert {
   input: AlertSceneInput;
-  ttsIssue: string | null;
+  speech: AlertSpeech;
   aiOrigin: "claude" | "template" | "neutral";
-  ttsText: string | null;
-  ttsVoice: string | null;
-  cacheHit: boolean | null;
 }
 
 export abstract class ChannelStage extends ChannelTopfi {
@@ -622,7 +619,8 @@ export abstract class ChannelStage extends ChannelTopfi {
         // From here on only the plan read by the choice counts, row.plan may be outdated.
         const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
         choiceLayerId = chosen.choice?.layer_id ?? null;
-        prepared = await this.prepareAlertScene(row, chosen.plan, chosen.choice, deadlineAt, fetcher);
+        prepared = await this.prepareAlertScene(row, chosen.plan, chosen.choice, supportsVoiceParts(owner),
+          deadlineAt, fetcher);
       }
     } catch {
       fail(replay ? "replay_scene_unavailable" : "scene_build_failed");
@@ -672,12 +670,12 @@ export abstract class ChannelStage extends ChannelTopfi {
       if (built.trim) render.trim = built.trim;
       else delete render.trim;
       render.ai_origin = prepared.aiOrigin;
-      render.tts_text = prepared.ttsText;
-      render.tts_voice = prepared.ttsVoice;
-      render.cache_hit = prepared.cacheHit;
-      if (prepared.ttsIssue) {
+      render.tts_text = prepared.speech.text;
+      render.tts_voice = prepared.speech.voiceName;
+      render.cache_hit = prepared.speech.cacheHit;
+      if (prepared.speech.issue) {
         const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
-        fx.push({ type: "tts", reason: prepared.ttsIssue });
+        fx.push({ type: "tts", reason: prepared.speech.issue });
         render.fx = fx;
       }
     }
@@ -686,18 +684,24 @@ export abstract class ChannelStage extends ChannelTopfi {
          deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
       deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
-    send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: sent.deadlineMs, scene: sent.scene });
+    send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: sent.deadlineMs,
+      scene: sceneForPage(sent.scene, owner) });
     this.prefetchIfDue();
   }
 
-  /** Network part of a new scene: avatar, raid category, AI text and speech. Reads no media lengths and no trim. */
+  /**
+   * Network part of a new scene: avatar, raid category, AI text and speech. Reads no media lengths and no trim.
+   * `voiceParts`: whether the page can play `tts.order`; read before the synthesis, because it decides on the text.
+   */
   private async prepareAlertScene(row: EventSqlRow, planValue: Record<string, unknown> | null,
-    choice: MediaChoice | null, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<PreparedAlert> {
+    choice: MediaChoice | null, voiceParts: boolean, deadlineAt: number, fetcher: typeof fetch): Promise<PreparedAlert> {
     const alertId = alertIdFromPlan(planValue);
     if (alertId === null) throw new Error("alert_not_selected");
     const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
-    const storedDoc = JSON.parse(alertRow.doc) as AlertDocument;
+    const savedDoc = JSON.parse(alertRow.doc) as AlertDocument;
+    // Kann die Seite `tts.order` nicht oder ist es nicht freigegeben, gilt der Alert wie ohne das Feld.
+    const storedDoc = voiceParts && playableVoiceOrder(savedDoc) ? savedDoc : withoutVoiceOrder(savedDoc);
     const doc = applyMediaChoice(storedDoc, choice);
     const event = parseJson(row.payload);
     if (!isRecord(event)) throw new Error("event_payload_invalid");
@@ -735,38 +739,19 @@ export abstract class ChannelStage extends ChannelTopfi {
       this.recordGreetResult(greeting);
       if (greeting.kind === "claude") aiText = greeting.text;
     }
-    let ttsUrl: string | null = null;
-    let ttsMs = 0;
-    let ttsIssue: string | null = null;
-    let ttsText: string | null = null;
-    let ttsVoice: string | null = null;
-    let cacheHit: boolean | null = null;
-    const speech = linkToken && Date.now() < deadlineAt ? alertSpeech({
+    const speech = await prepareAlertSpeech({
       doc, placeholders, phrase: parsedEvent.event.phrase, neutral, aiText, textOverride: planTextOverride,
-      readUserText: planUserText, blockTerms: this.blockTerms()
-    }) : null;
-    if (linkToken && speech) {
-      if (!speech.ok) ttsIssue = "policy";
-      else {
-        ttsText = speech.text;
-        ttsVoice = doc.tts.voice;
-        if (actionEnv.GOOGLE_TTS_API_KEY || actionEnv.GOOGLE_SA_KEY_B64) {
-          const voice = await speak({ text: speech.text, channelId: this.readKv("channel_id") ?? "",
-            voice: doc.tts.voice, mediaToken: linkToken, env: actionEnv, bucket: this.env.MEDIA,
-            timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher });
-          if (voice) { ttsUrl = voice.url; ttsMs = voice.ms; cacheHit = voice.cache_hit; }
-          else ttsIssue = "unavailable";
-        } else ttsIssue = "unconfigured";
-      }
-    }
+      readUserText: planUserText, blockTerms: this.blockTerms(), linkToken,
+      channelId: this.readKv("channel_id") ?? "", env: actionEnv, bucket: this.env.MEDIA, deadlineAt, fetcher
+    });
     return {
       input: {
         storedDoc, doc, choice, lengthState: neutral ? "neutral" : "normal",
         event: { type: row.event_type, phrase: parsedEvent.event.phrase, placeholders, avatarUrl,
           blocked: row.blocked === 1, isAnonymous },
-        canvas, ttsUrl, ttsMs, textOverride: planTextOverride, aiText
+        canvas, ttsUrl: speech.ttsUrl, ttsMs: speech.ttsMs, voice: speech.voice, textOverride: planTextOverride, aiText
       },
-      ttsIssue, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template", ttsText, ttsVoice, cacheHit
+      speech, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template"
     };
   }
 
@@ -928,6 +913,10 @@ function refreshSceneMediaCredentials(value: unknown, token: string | null): unk
   const scene = structuredClone(value);
   if (isRecord(scene.sound)) scene.sound.url = refreshMediaUrl(scene.sound.url, token);
   if (isRecord(scene.tts)) scene.tts.url = refreshMediaUrl(scene.tts.url, token);
+  if (isRecord(scene.voice_order) && Array.isArray(scene.voice_order.parts)) {
+    scene.voice_order.parts = scene.voice_order.parts.map((part) =>
+      isRecord(part) ? { ...part, url: refreshMediaUrl(part.url, token) } : part);
+  }
   if (Array.isArray(scene.layers)) {
     scene.layers = scene.layers.map((layer) => {
       if (!isRecord(layer) || !isRecord(layer.media)) return layer;

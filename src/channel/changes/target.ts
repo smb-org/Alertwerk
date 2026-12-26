@@ -2,6 +2,7 @@ import { MEDIA_TRASH_RETENTION_MS, type ChangeElementKind, type RestoreElement, 
   type RestoreIssueCode, type RestoreLastChange } from "../../shared/changes";
 import { validateMediaTrim } from "../../shared/media-trim";
 import { isGoogleTtsVoice } from "../../shared/voice";
+import { deriveVideoAnchors } from "../../shared/voice-parts";
 import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
@@ -365,7 +366,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       const name = lastMediaName(this.ctx, id);
       return { code: "media_missing", ...(name === undefined ? {} : { name }) };
     });
-    if (validateAlertName(text) || !validateAlertDocument(this, repaired.doc).valid) {
+    if (validateAlertName(text) || !validateAlertDocument(this, deriveVideoAnchors(repaired.doc)).valid) {
       this.report(changes, issues.length > 0 ? issues : [{ code: "old_format" }], { impossible: true, required });
       return null;
     }
@@ -612,11 +613,16 @@ export function requireState(ctx: HistoryContext, change: HistoryElement): State
 
 // `storedDocument` and `storedMembers` stand here so that what they return holds on to its arguments only, and to no state.
 
-/** The document of a stored alert, without its missing media if `kinds` are given. */
+/**
+ * The document of a stored alert, without its missing media if `kinds` are given and with the anchors that `tts.order` asks
+ * for. The stored text itself if neither changes anything.
+ */
 function storedDocument(ctx: HistoryContext, change: HistoryElement, kinds: ReadonlyMap<number, string | null> | null): () => string {
   return () => {
-    const doc = String(requireState(ctx, change).doc);
-    return kinds ? JSON.stringify(repairDocument(parseJson(doc), (id) => kinds.get(id) ?? null).doc) : doc;
+    const text = String(requireState(ctx, change).doc);
+    const stored = parseJson(text);
+    const doc = deriveVideoAnchors(kinds ? repairDocument(stored, (id) => kinds.get(id) ?? null).doc : stored);
+    return doc === stored ? text : JSON.stringify(doc);
   };
 }
 

@@ -6,6 +6,10 @@ import type { AlertDocument } from "./types";
  * whose example voice exists only when the stream would have something to say.
  */
 
+/** Limits of everything an alert speaks. */
+export const SPEECH_MAX_CHARACTERS = 200;
+export const SPEECH_MAX_BYTES = 400;
+
 const encoder = new TextEncoder();
 
 export interface SpeechPolicyInput {
@@ -29,14 +33,22 @@ export interface AlertSpeechInput {
   blockTerms: string[];
 }
 
-/** Text an alert speaks, or `null` when it does not speak at all: no voice, neutral, neither main nor spoken text. */
-export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null {
-  const { doc, placeholders, aiText } = input;
+/** Template an alert speaks, or `null` when it does not speak at all: no voice, neutral, neither main nor spoken text. */
+export function speechTemplate(input: AlertSpeechInput): string | null {
+  const { doc } = input;
   const main = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const spoken = typeof doc.tts.text === "string" && doc.tts.text.trim() ? doc.tts.text : null;
   if (!doc.tts.enabled || input.neutral || (!main && !spoken)) return null;
+  return input.aiText ?? input.textOverride ?? spoken ?? (main?.type === "text" ? main.text : input.phrase);
+}
+
+/** Text an alert speaks, or `null` when it does not speak at all: no voice, neutral, neither main nor spoken text. */
+export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null {
+  const { doc, placeholders, aiText } = input;
+  const template = speechTemplate(input);
+  if (template === null) return null;
   return speakPolicy({
-    template: aiText ?? input.textOverride ?? spoken ?? (main?.type === "text" ? main.text : input.phrase),
+    template,
     placeholders,
     literal: aiText !== null,
     viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)
@@ -49,13 +61,13 @@ export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null 
 export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
   const placeholders = { ...input.placeholders };
   const viewerText = capCharacters(normalizePolicyText(input.viewerText ?? [placeholders.message, placeholders.args]
-    .filter((value) => value !== null && value !== undefined).map(String).filter(Boolean).join(" ")), 200);
+    .filter((value) => value !== null && value !== undefined).map(String).filter(Boolean).join(" ")), SPEECH_MAX_CHARACTERS);
   if (!input.readUserText) {
     placeholders.message = "";
     placeholders.args = "";
   } else {
-    placeholders.message = capCharacters(normalizePolicyText(String(placeholders.message ?? "")), 200);
-    placeholders.args = capCharacters(normalizePolicyText(String(placeholders.args ?? "")), 200);
+    placeholders.message = capCharacters(normalizePolicyText(String(placeholders.message ?? "")), SPEECH_MAX_CHARACTERS);
+    placeholders.args = capCharacters(normalizePolicyText(String(placeholders.args ?? "")), SPEECH_MAX_CHARACTERS);
   }
   const hasViewerPlaceholder = !input.literal && /\{(?:message|args)\}/iu.test(input.template);
   const rendered = input.literal ? input.template : renderTemplate(input.template, placeholders);
@@ -73,24 +85,27 @@ export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
 }
 
 function validateSpoken(value: string, terms: string[]): string | null {
-  const normalized = capCharacters(normalizePolicyText(value), 200);
-  if (!normalized) return null;
-  const safe = normalized;
-  let output = "";
-  for (const character of safe) {
-    if (encoder.encode(output + character).byteLength > 400) break;
-    output += character;
-  }
-  if (output.length < safe.length) {
-    const boundary = output.lastIndexOf(" ");
-    output = boundary > 0 ? output.slice(0, boundary) : "";
-  }
-  output = normalizePolicyText(output);
+  const output = cutSpoken(value, SPEECH_MAX_CHARACTERS, SPEECH_MAX_BYTES);
   if (!output || matchesBlockTerms(output, terms) || hasUrlOrDomain(output)) return null;
   return output;
 }
 
-function renderTemplate(template: string, values: Record<string, string | number | null>): string {
+/** Cleans a text and cuts it: characters hard, bytes at the last space. A single word over the byte limit leaves nothing. */
+export function cutSpoken(value: string, characters: number, bytes: number): string {
+  const capped = capCharacters(normalizePolicyText(value), characters);
+  let output = "";
+  for (const character of capped) {
+    if (encoder.encode(output + character).byteLength > bytes) break;
+    output += character;
+  }
+  if (output.length < capped.length) {
+    const boundary = output.lastIndexOf(" ");
+    output = boundary > 0 ? output.slice(0, boundary) : "";
+  }
+  return normalizePolicyText(output);
+}
+
+export function renderTemplate(template: string, values: Record<string, string | number | null>): string {
   return template.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
     const value = values[key.toLowerCase()];
     return value === null || value === undefined ? "" : String(value);

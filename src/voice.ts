@@ -16,6 +16,8 @@ export interface VoiceBucket {
 export interface VoiceOptions {
   text: string; channelId: string; voice: string; mediaToken: string;
   timeoutMs?: number;
+  /** Gemeinsame Frist mehrerer Audios, s. `speakParts`. */
+  signal?: AbortSignal;
   env: GreetEnvironment & { GOOGLE_TTS_API_KEY?: string; GOOGLE_SA_KEY_B64?: string };
   bucket: VoiceBucket; fetcher?: typeof fetch;
 }
@@ -32,21 +34,24 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
   try {
     const cached = await options.bucket.head(key);
     if (cached && cached.size > 0) return { ...makeVoiceUrl(options, key, cached.size), cache_hit: true };
+    if (options.signal?.aborted) return null;
     const headers = new Headers({ "Content-Type": "application/json" });
     const url = new URL(GOOGLE_TTS_URL);
     if (options.env.GOOGLE_TTS_API_KEY) headers.set("X-Goog-Api-Key", options.env.GOOGLE_TTS_API_KEY);
     else {
+      // Mit gemeinsamer Frist behält die geteilte Anmeldung ihr eigenes Limit, damit das Token nutzbar bleibt.
       const token = await getGoogleAccessToken(options.env.GOOGLE_SA_KEY_B64, fetcher,
-        Math.min(2_000, timeoutMs - (Date.now() - startedAt)));
-      if (!token) return null;
+        options.signal ? 2_000 : Math.min(2_000, timeoutMs - (Date.now() - startedAt)));
+      if (!token || options.signal?.aborted) return null;
       headers.set("Authorization", `Bearer ${token}`);
     }
+    const limit = AbortSignal.timeout(Math.max(1, Math.min(timeoutMs, timeoutMs - (Date.now() - startedAt))));
     const response = await fetcher(url, {
       method: "POST", redirect: "manual", headers,
       body: JSON.stringify({
         input: { text }, voice: { languageCode: options.voice.split("-").slice(0, 2).join("-"), name: options.voice },
         audioConfig: { audioEncoding: "MP3", sampleRateHertz: 24_000, speakingRate: 1.0 }
-      }), signal: AbortSignal.timeout(Math.max(1, Math.min(timeoutMs, timeoutMs - (Date.now() - startedAt))))
+      }), signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit
     });
     if (!response.ok) return null;
     const body: unknown = await response.json();

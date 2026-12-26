@@ -61,15 +61,17 @@ async function setup() {
   const outdated = async () => (await instance.actionStatus()).overlay_socket.trim_outdated;
   const orderOutdated = async () => (await instance.actionStatus()).overlay_socket.order_outdated;
   /** Saves an alert whose first text layer carries `fields`, through the same route as the editor. */
-  const addAlert = async (fields: Record<string, unknown>) => {
+  const addAlert = async (fields: Record<string, unknown>, tts: Record<string, unknown> = {}): Promise<number> => {
     const doc = createStandardAlertDocument();
     const layer = doc.layers.find((entry) => entry.type === "text")!;
     Object.assign(layer, fields);
+    Object.assign(doc.tts, tts);
     const response = await instance.fetch(new Request("https://channel.internal/alerts", {
       method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 })
     }));
     expect(response.status, await response.clone().text()).toBe(201);
+    return (await response.json<{ id: number }>()).id;
   };
   return { stub, instance, open, hello, trimVideo, outdated, addAlert, orderOutdated };
 }
@@ -219,5 +221,48 @@ describe("overlay capability after_voice", () => {
     // The owner is still there; without it the notice would be off for the wrong reason.
     expect((await instance.actionStatus()).overlay_socket.ready).toBe(true);
     expect(await orderOutdated()).toBe(false);
+  });
+});
+
+describe("overlay capability voice_parts", () => {
+  const order = { announcement: "after", message: "after" };
+
+  it("reports a connected owner without it once an alert has an order of speech", async () => {
+    const { hello, addAlert, orderOutdated } = await setup();
+    await hello("overlay", { caps: ["trim", "after_voice"] });
+    expect(await orderOutdated()).toBe(false);
+    await addAlert({}, { order });
+    expect(await orderOutdated()).toBe(true);
+    await hello("overlay", { caps: ["trim", "after_voice", "voice_parts"] });
+    expect(await orderOutdated()).toBe(false);
+  });
+
+  it("is false without an owner", async () => {
+    const { addAlert, orderOutdated } = await setup();
+    await addAlert({}, { order });
+    expect(await orderOutdated()).toBe(false);
+  });
+
+  it("reads the field, not the texts of the alert", async () => {
+    const { hello, addAlert, orderOutdated } = await setup();
+    await hello("overlay", { caps: ["trim", "after_voice"] });
+    await addAlert({ text: 'order "order":{"announcement":"after"}' }, { text: "tts.order" });
+    expect(await orderOutdated()).toBe(false);
+  });
+
+  it("skips an unreadable alert and still finds the readable one", async () => {
+    const { hello, addAlert, instance, orderOutdated } = await setup();
+    await hello("overlay", { caps: ["trim", "after_voice"] });
+    await instance.setAlertDocRawForTest(await addAlert({}), '{"tts":{"order":{"announcement":"after"');
+    expect(await orderOutdated()).toBe(false);
+    await addAlert({}, { order });
+    expect(await orderOutdated()).toBe(true);
+  });
+
+  it("still reports a layer anchor to a page that knows only voice_parts", async () => {
+    const { hello, addAlert, orderOutdated } = await setup();
+    await addAlert({ start: "after_voice" });
+    await hello("overlay", { caps: ["voice_parts"] });
+    expect(await orderOutdated()).toBe(true);
   });
 });

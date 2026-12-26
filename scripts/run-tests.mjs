@@ -15,8 +15,8 @@ const vitest = (config, ...args) => ["node_modules/vitest/vitest.mjs", "run", "-
 const groups = {
   worker: [vitest("vitest.worker.config.ts")],
   ui: [vitest("vitest.settings.config.ts"), vitest("vitest.dashboard.config.ts", "--passWithNoTests")],
-  checks: [["scripts/test-overlay-bundle.mjs"], ["scripts/test-overlay-after-voice.mjs"], ["scripts/test-e2e-state.mjs"],
-    ["scripts/test-deploy.mjs"]]
+  checks: [["scripts/test-overlay-bundle.mjs"], ["scripts/test-overlay-after-voice.mjs"],
+    ["scripts/test-overlay-voice-parts.mjs"], ["scripts/test-e2e-state.mjs"], ["scripts/test-deploy.mjs"]]
 };
 
 const selected = process.argv.slice(2);

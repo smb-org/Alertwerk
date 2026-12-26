@@ -1,7 +1,8 @@
+import type { ResolvedScene } from "../shared/types";
 import { readAttachment } from "./helpers";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
-export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice"] as const;
+export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
 const MAX_CAPS = 8;
@@ -27,6 +28,18 @@ export function supportsTrim(socket: WebSocket | null): boolean {
   return supports(socket, "trim");
 }
 
+export function supportsVoiceParts(socket: WebSocket | null): boolean {
+  return supports(socket, "voice_parts");
+}
+
+/** Die Szene, wie die Seite sie bekommt: ohne `voice_parts` nie mit `voice_order`, dann spielt sie nur `scene.tts`. */
+export function sceneForPage(scene: ResolvedScene, socket: WebSocket): ResolvedScene {
+  if (!scene.voice_order || supportsVoiceParts(socket)) return scene;
+  const plain = { ...scene };
+  delete plain.voice_order;
+  return plain;
+}
+
 /** A connected owner without `trim` while at least one video of the channel is trimmed. */
 export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): boolean {
   if (owner === null || supportsTrim(owner)) return false;
@@ -36,11 +49,16 @@ export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): b
 }
 
 /**
- * A connected owner without `after_voice` while at least one alert has a layer that starts after the voice or ends with
- * it. Reads the layer fields, so the same words inside an alert text do not count; an unreadable document has none.
+ * A connected owner that cannot play the order of an alert: without `after_voice` while a layer starts after the voice
+ * or ends with it, or without `voice_parts` while an alert has `tts.order`. Reads the fields, so the same words inside an
+ * alert text do not count; an unreadable document has none.
  */
 export function overlayOrderOutdated(sql: SqlStorage, owner: WebSocket | null): boolean {
-  if (owner === null || supports(owner, "after_voice")) return false;
+  if (owner === null) return false;
+  if (!supportsVoiceParts(owner) && sql.exec(
+    `SELECT 1 FROM alert WHERE CASE WHEN json_valid(doc) THEN json_type(doc, '$.tts.order') = 'object' END LIMIT 1`
+  ).toArray().length > 0) return true;
+  if (supports(owner, "after_voice")) return false;
   return sql.exec(
     `SELECT 1 FROM alert, json_each(CASE WHEN json_valid(alert.doc) THEN alert.doc ELSE '{}' END, '$.layers') AS layer
      WHERE CASE WHEN layer.type = 'object' THEN json_extract(layer.value, '$.start') = 'after_voice'

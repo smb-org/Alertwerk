@@ -1,0 +1,210 @@
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { composeAlertScene, type SceneMedia } from "../../src/channel/scene-media";
+import { applySceneTrim } from "../../src/shared/scene-trim";
+import type { AlertDocument, LayerAnimation, ResolvedScene } from "../../src/shared/types";
+import { recordWebm, toneWav } from "./recorded-video";
+import { call, createAlert, registerZuschnittHooks, trimMedia, uploadMedia } from "./zuschnitt-helpers";
+
+/*
+ * Startfall der Sprachausgabe mit echten Medien: erst das Video, dann Ansage und Nachricht. Die Overlay-Seite kommt vom
+ * Worker. Nur die Zustellung ist nachgestellt, weil der Testserver nicht sprechen kann: Die Szene rechnet dieselbe
+ * Funktion wie der Server.
+ */
+
+const VOICE_MS = 2_000;
+const TAIL_MS = 2_000;
+/** So weit darf ein geplanter Zeitpunkt auf einem ausgelasteten Rechner danebenliegen (ms). */
+const SLACK_MS = 500;
+const still: LayerAnimation = { type: "none", delay_ms: 0, duration_ms: 0 };
+
+registerZuschnittHooks();
+
+interface MediaEntry { at: number; kind: "video" | "audio"; type: string; time: number }
+interface Frame { at: number; time: number; paused: boolean; ended: boolean; muted: boolean; visible: boolean; textVisible: boolean;
+  pixel: number[] }
+interface Probe { sockets: WebSocket[]; sent: Array<{ at: number; value: { t?: string; reason?: string; caps?: string[] } }>;
+  media: MediaEntry[]; frames: Frame[] }
+
+/** Öffnet das Overlay und schreibt Nachrichten, Medienereignisse und je Bild das Video samt Bildpunkt aus seiner Mitte mit. */
+async function openOverlay(page: Page): Promise<Page> {
+  const { body: { links } } = await call<{ links: { overlay: string } }>(page, "GET", "/links");
+  const overlay = await page.context().newPage();
+  await overlay.setViewportSize({ width: 960, height: 540 });
+  await overlay.addInitScript(() => {
+    const probe: Probe = { sockets: [], sent: [], media: [], frames: [] };
+    (window as unknown as { probe: Probe }).probe = probe;
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) { super(url, protocols); probe.sockets.push(this); }
+      override send(data: string): void {
+        try { probe.sent.push({ at: performance.now(), value: JSON.parse(data) as Probe["sent"][number]["value"] }); }
+        catch { /* ping und andere Klartexte */ }
+        super.send(data);
+      }
+    };
+    const types = ["playing", "pause", "ended", "error"];
+    const note = (event: Event): void => {
+      const media = event.target;
+      if (media instanceof HTMLMediaElement) probe.media.push({ at: performance.now(), type: event.type,
+        kind: media instanceof HTMLVideoElement ? "video" : "audio", time: media.currentTime });
+    };
+    // Die Stimme steht nicht im Dokument, ihre Ereignisse kommen dort nicht vorbei.
+    for (const type of types) document.addEventListener(type, note, true);
+    const watched = new WeakSet<HTMLMediaElement>();
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      if (!this.isConnected && !watched.has(this)) {
+        watched.add(this);
+        for (const type of types) this.addEventListener(type, note);
+      }
+      return play.call(this);
+    };
+    const context = Object.assign(document.createElement("canvas"), { width: 1, height: 1 })
+      .getContext("2d", { willReadFrequently: true })!;
+    const visible = (element: Element | null): boolean => element !== null && getComputedStyle(element).visibility === "visible";
+    const sample = (): void => {
+      const video = document.querySelector<HTMLVideoElement>("#canvas video");
+      if (video) {
+        context.clearRect(0, 0, 1, 1);
+        if (video.readyState >= 2) context.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1);
+        probe.frames.push({ at: performance.now(), time: video.currentTime, paused: video.paused, ended: video.ended,
+          muted: video.muted, visible: visible(video), textVisible: visible(document.querySelector('#canvas [data-layer-id="text"]')),
+          pixel: [...context.getImageData(0, 0, 1, 1).data] });
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await overlay.goto(links.overlay);
+  await expect.poll(async () => (await read(overlay)).sent.some(({ value }) => value.t === "hello")).toBe(true);
+  // Eine Geste für den Ton, wie sie OBS nicht braucht.
+  await overlay.mouse.click(5, 5);
+  return overlay;
+}
+
+const read = (overlay: Page): Promise<Omit<Probe, "sockets">> => overlay.evaluate(() => {
+  const { sent, media, frames } = (window as unknown as { probe: Probe }).probe;
+  return { sent, media, frames };
+});
+
+function startCase(mediaId: number): AlertDocument {
+  return { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+    tts: { enabled: true, provider: "google", voice: "de-DE-Neural2-B", read_user_text: true,
+      order: { announcement: "after", message: "after" } },
+    duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true },
+    layers: [
+      { id: "clip", name: "Video", type: "video", x: 10, y: 10, w: 60, h: 60, z: 0, opacity: 1, states: ["normal"],
+        enter: still, exit: still, media_id: mediaId, audio: true, loop: false, fit: "contain" },
+      { id: "text", name: "Text", type: "text", x: 10, y: 75, w: 80, h: 20, z: 1, opacity: 1, states: ["normal"],
+        enter: still, exit: still, text: "{name} ist da", role: "main", font: "Schibsted Grotesk", weight: 700, size_pct: 8,
+        color: "#ffffff", stroke: null, shadow: null, align: "center", valign: "middle", max_lines: 2, bg: null }
+    ] };
+}
+
+/** Szene und Frist, wie sie der Server für diese Seite baut. */
+function build(doc: AlertDocument, video: { id: number; url: string; ms: number }, voiceUrl: string,
+  trim: { start: number; end: number } | null = null): { scene: ResolvedScene; deadlineMs: number } {
+  const media: SceneMedia = { urls: new Map([[video.id, { url: video.url, kind: "video" }]]), available: new Set([video.id]),
+    soundUrl: null, fileDurations: new Map([[video.id, video.ms]]),
+    rows: new Map([[video.id, { r2_key: "clip", kind: "video", duration_ms: video.ms,
+      trim_start_ms: trim?.start ?? null, trim_end_ms: trim?.end ?? null }]]) };
+  const built = composeAlertScene({ storedDoc: doc, doc, choice: null, lengthState: "normal",
+    event: { type: "channel.cheer", placeholders: { name: "Testname" } }, canvas: { w: 1920, h: 1080 },
+    ttsUrl: null, ttsMs: 0, voice: { parts: [{ url: voiceUrl, ms: VOICE_MS, at: "after" }], last_at: "after" },
+    textOverride: null, aiText: null }, media);
+  return built.trim ? { scene: applySceneTrim(built.scene, built.trim), deadlineMs: built.trim.deadline_ms } : built;
+}
+
+/** Stellt den Alert zu, wartet auf `done` und liefert den Verlauf in ms ab dem Start der Uhr. */
+async function play(overlay: Page, { scene, deadlineMs }: { scene: ResolvedScene; deadlineMs: number }) {
+  await overlay.evaluate(({ scene, deadlineMs }) => {
+    const socket = (window as unknown as { probe: Probe }).probe.sockets.at(-1)!;
+    socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ t: "alert", id: "startfall",
+      delivery_id: "startfall-1", deadline_ms: deadlineMs, scene }) }));
+  }, { scene, deadlineMs });
+  const of = async (type: string) => (await read(overlay)).sent.filter(({ value }) => value.t === type);
+  await expect.poll(async () => (await of("done")).map(({ value }) => value.reason), { timeout: 20_000 }).toEqual(["ok"]);
+  const startedAt = (await of("started"))[0]!.at;
+  const { media, frames } = await read(overlay);
+  const shift = <T extends { at: number }>(entry: T): T => ({ ...entry, at: entry.at - startedAt });
+  return { doneMs: (await of("done"))[0]!.at - startedAt, media: media.map(shift), frames: frames.map(shift) };
+}
+
+const first = (media: MediaEntry[], kind: MediaEntry["kind"], type: string): number | undefined =>
+  media.find((entry) => entry.kind === kind && entry.type === type)?.at;
+
+function expectNear(actual: number | undefined, expected: number): void {
+  expect(actual).toBeGreaterThan(expected - 100);
+  expect(actual).toBeLessThan(expected + SLACK_MS);
+}
+
+for (const trimmed of [false, true]) {
+  test(`Startfall: Die Stimme spricht über dem letzten Bild des Videos${trimmed ? ", mit Zuschnitt" : ""}`, async ({ page }) => {
+    const recorded = await recordWebm(page, 2_500);
+    const video = { ...await uploadMedia(page, "startfall.webm", "video/webm", recorded.body, recorded.durationMs),
+      ms: recorded.durationMs };
+    const voice = await uploadMedia(page, "startfall.wav", "audio/wav", toneWav(VOICE_MS), VOICE_MS);
+    const trim = trimmed ? { start: 400, end: 1_900 } : null;
+    if (trim) await trimMedia(page, video.id, trim.start, trim.end);
+    const doc = startCase(video.id);
+    await createAlert(page, doc);
+    const overlay = await openOverlay(page);
+    expect((await read(overlay)).sent.find(({ value }) => value.t === "hello")!.value.caps).toContain("voice_parts");
+
+    const clipMs = trim ? trim.end - trim.start : video.ms;
+    const alert = build(doc, video, voice.url, trim);
+    expect(alert).toMatchObject({ deadlineMs: 60_000, scene: { visible_ms: clipMs + VOICE_MS + TAIL_MS, start_wait_ms: 2_000,
+      voice_order: { plan: { first_ms: clipMs } } } });
+    const { doneMs, media, frames } = await play(overlay, alert);
+
+    // Das Video läuft ganz, erst dann beginnt die Stimme.
+    const videoEndMs = first(media, "video", trim ? "pause" : "ended")!;
+    const speakMs = first(media, "audio", "playing")!;
+    const spokenMs = first(media, "audio", "ended")!;
+    expectNear(first(media, "video", "playing"), 0);
+    expectNear(videoEndMs, clipMs);
+    expect(speakMs).toBeGreaterThanOrEqual(videoEndMs);
+    expectNear(speakMs, videoEndMs);
+    expectNear(spokenMs, speakMs + VOICE_MS);
+    expectNear(doneMs, spokenMs + TAIL_MS);
+    expect(media.filter(({ type }) => type === "error")).toEqual([]);
+
+    // Danach steht das letzte Bild, sichtbar und ohne Ton, bis der Alert endet.
+    const held = frames.filter(({ at }) => at >= speakMs && at < doneMs);
+    expect(held.length).toBeGreaterThan(20);
+    expect(held.filter((frame) => !frame.visible || !frame.paused || !frame.muted)).toEqual([]);
+    const lastFrameS = (trim ? trim.end : video.ms) / 1_000;
+    expect(Math.abs(held[0]!.time - lastFrameS)).toBeLessThan(0.1);
+    expect(new Set(held.map(({ time }) => time)).size).toBe(1);
+    expect(held[0]!.pixel[3]).toBe(255);
+    expect(new Set(held.map(({ pixel }) => pixel.join())).size).toBe(1);
+    // Der Text steht vom ersten bis zum letzten Bild.
+    const all = frames.filter(({ at }) => at > 50 && at < doneMs);
+    expect(all.filter((frame) => !frame.textVisible)).toEqual([]);
+    expect(doneMs - all.at(-1)!.at).toBeLessThan(SLACK_MS);
+  });
+}
+
+test("Startfall: Fehlt die Videodatei, kommt die Stimme trotzdem", async ({ page }) => {
+  const recorded = await recordWebm(page);
+  const stored = await uploadMedia(page, "startfall.webm", "video/webm", recorded.body, recorded.durationMs);
+  const voice = await uploadMedia(page, "startfall.wav", "audio/wav", toneWav(VOICE_MS), VOICE_MS);
+  const doc = startCase(stored.id);
+  await createAlert(page, doc);
+  const overlay = await openOverlay(page);
+  const missing = overlay.waitForResponse((response) => response.url().includes("fehlt.webm"));
+  const { doneMs, media, frames } = await play(overlay,
+    build(doc, { id: stored.id, url: "/media/c/4567/fehlt.webm", ms: 8_000 }, voice.url));
+  expect((await missing).status()).toBe(404);
+
+  // Auf die geplanten 8 s wartet die Stimme nicht. Der Alert bleibt so lang wie geplant, der Text also lesbar.
+  const speakMs = first(media, "audio", "playing")!;
+  expect(speakMs).toBeLessThan(SLACK_MS);
+  expectNear(first(media, "audio", "ended"), speakMs + VOICE_MS);
+  expect(first(media, "video", "playing")).toBeUndefined();
+  expectNear(doneMs, 8_000);
+  const all = frames.filter(({ at }) => at > 50 && at < doneMs);
+  expect(all.length).toBeGreaterThan(20);
+  expect(all.filter((frame) => !frame.textVisible)).toEqual([]);
+});

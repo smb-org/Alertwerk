@@ -1,6 +1,6 @@
 {
   "a": ["abstaende", "alert-ablauf", "zuschnitt-abnahmen"],
-  "b": ["capture-settings-shots", "changes", "channel-header", "composition-editor", "topfi-overlay"],
+  "b": ["capture-settings-shots", "changes", "channel-header", "composition-editor", "stimme-nach-video", "topfi-overlay"],
   "c": ["react-shell", "rules-editor", "scene", "settings"],
   "d": ["stage", "zuschnitt-queue"]
 }
