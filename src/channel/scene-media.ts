@@ -62,6 +62,8 @@ export interface AlertSceneInput {
   canvas: CanvasSize;
   ttsUrl: string | null;
   ttsMs: number;
+  /** Sprachteile nach `tts.order`, statt `ttsUrl` und `ttsMs`. */
+  voice?: ResolveSceneOptions["voice"];
   textOverride: string | null;
   aiText: string | null;
 }
@@ -89,6 +91,7 @@ export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): Al
     choice,
     ttsUrl: input.ttsUrl,
     ttsMs: input.ttsMs,
+    voice: input.voice ?? null,
     textOverride: input.textOverride,
     aiText: input.aiText
   };

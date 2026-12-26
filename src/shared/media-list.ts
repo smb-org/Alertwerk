@@ -8,6 +8,15 @@ export const EXACT_STILL_DEFAULT_MS = 6_000;
 export const EXACT_START_WAIT_MS = 2_000;
 /** Latest end with a start reserve. `sceneSpans` (voice-order.ts) repeats the value as a literal; change both together. */
 export const EXACT_VISIBLE_MAX_MS = 56_000;
+/** The voice waits for the fixed sound, but not longer than this. */
+export const VOICE_START_MAX_MS = 4_000;
+/**
+ * Latest end of a scene with an order and no start reserve: 2 s before the deadline of 60 s. `sceneSpans`
+ * (voice-order.ts) repeats the value as a literal; change both together.
+ */
+export const VOICE_ORDER_VISIBLE_MAX_MS = 58_000;
+/** How long the overlay waits for a hanging voice or a late video. */
+export const VOICE_ORDER_WAIT_MS = 2_000;
 
 export type MediaKind = "image" | "video" | "audio";
 export type ListMediaKind = "image" | "video";
@@ -160,11 +169,13 @@ export function exactDeadlineMs(visibleMs: number): number {
  * stored file lengths (`fileMs`, the longest of the alert's media) as before trimming existed, plus the start
  * reserve; a trim never shortens it. A scene with a start reserve gets at least what an exact duration gets
  * (`visible_ms` + reserve + 2 s): the overlay counts the deadline from receipt, the regular end from the start of
- * the clock. At most 60 s. A scene with an order after the voice has a rule of its own (`voiceOrderDeadlineMs`).
+ * the clock. At most 60 s. A scene with an order after the voice has a rule of its own (`voiceOrderDeadlineMs`), one
+ * with parts of speech (`voice_order`) always gets the 60 s.
  */
 export function sceneDeadlineMs(
-  scene: Pick<ResolvedScene, "visual_ms" | "visible_ms" | "tts" | "start_wait_ms" | "after_voice" | "layers">,
+  scene: Pick<ResolvedScene, "visual_ms" | "visible_ms" | "tts" | "start_wait_ms" | "after_voice" | "voice_order" | "layers">,
   exact: boolean, fileMs: number): number {
+  if (scene.voice_order) return 60_000;
   if (scene.after_voice) return voiceOrderDeadlineMs(scene, scene.after_voice);
   if (exact) return exactDeadlineMs(scene.visible_ms);
   const wait = scene.start_wait_ms ?? 0;

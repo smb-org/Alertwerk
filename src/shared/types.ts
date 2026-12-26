@@ -348,6 +348,45 @@ export interface ResolvedScene {
   early_end?: SceneEarlyEnd;
   /** Only for a scene with layers that start after the voice or end with it. */
   after_voice?: SceneAfterVoice;
+  /**
+   * Nur mit gesprochenen Teilen nach `tts.order`, `parts` in Abspielreihenfolge. Dann fehlen `after_voice`,
+   * `end_uncertain` und `early_end`, die Ebenen „des Videos“ haben keinen Anker, und `tts` trägt den ersten Teil.
+   */
+  voice_order?: { parts: SceneVoicePart[]; plan: SceneVoicePlan };
+}
+
+export interface SceneVoicePart {
+  url: string;
+  ms: number;
+  at: VoicePosition;
+}
+
+/** Geplanter Ablauf der Sprachteile, Zeiten ab Start der Uhr. */
+export interface SceneVoicePlan {
+  /** Start des ersten Teils. */
+  first_ms: number;
+  /** So lange wartet der erste Teil auf den festen Sound. */
+  sound_wait_ms: number;
+  /** Wartezeit bei Störungen. */
+  wait_ms: number;
+  /** Letzte Stelle, die für diese Zustellung möglich ist, auch wenn dort nichts gesprochen wird. */
+  last_at: VoicePosition;
+  min_visible_ms: number;
+  /** Länge der Ebenen, die nach der Sprachausgabe starten, sonst 0. */
+  late_ms: number;
+  /** `null`, wenn die Szene kein Video zeigt. */
+  video: SceneVoiceVideo | null;
+}
+
+export interface SceneVoiceVideo {
+  /** Alle Ebenen „des Videos“; sie starten gemeinsam. */
+  layers: string[];
+  /** Die Ebenen, die das Ende bestimmen: `clip` am echten Ende (`null`: Länge unbekannt), `time` nach `ms`. */
+  ends: Array<{ id: string; ms: number | null; by: "clip" | "time" }>;
+  /** Geplante Länge. */
+  ms: number;
+  /** Nach dieser Spielzeit ist es spätestens zu Ende. */
+  cap_ms: number;
 }
 
 export interface SceneAfterVoice {

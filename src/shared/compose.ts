@@ -10,12 +10,14 @@ import type {
   TextLayer
 } from "./types";
 import {
-  certainLengths, EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId, resolveDuration
+  certainLengths, EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId, resolveDuration,
+  VOICE_ORDER_VISIBLE_MAX_MS, VOICE_ORDER_WAIT_MS, VOICE_START_MAX_MS
 } from "./media-list";
 import type { MediaChoice, MediaKind } from "./media-list";
 import type { ClipLength, MediaTrim } from "./media-trim";
 import { voiceOrderLengths, voiceTransition, type VoiceOrderLengths } from "./voice-order";
 import { voiceOrderIssue } from "./voice-parts";
+import { voicePartsTiming, withoutVideoAnchors, type SceneVoiceInput } from "./voice-parts-plan";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
@@ -48,6 +50,8 @@ export interface ResolveSceneOptions {
   earlyEnd?: SceneEarlyEnd;
   soundUrl?: string | null;
   ttsUrl?: string | null;
+  /** Sprachteile nach `tts.order`; ersetzt `ttsUrl` und `ttsMs`. Ohne Teil mit Audio hat die Szene keine Stimme. */
+  voice?: SceneVoiceInput | null;
   textOverride?: string | null;
   aiText?: string | null;
   availableMediaIds?: ReadonlySet<number>;
@@ -311,27 +315,36 @@ export function resolveScene(
   }
   layers.sort((a, b) => a.layer.z - b.layer.z || a.arrayIndex - b.arrayIndex);
 
-  const order = voice ? voiceOrderLengths({
-    doc, choice: options.choice ?? null, state, visualMs,
+  const choice = options.choice ?? null;
+  const voiceParts = resolveVoiceParts(doc, options);
+  const orderedDoc = voiceParts ? withoutVideoAnchors(doc, choice) : doc;
+  const lengthInput = {
+    doc: orderedDoc, choice, state, visualMs,
     layerIds: new Set(layers.map(({ layer }) => layer.id)),
     lengths: options.clipLengths ?? certainLengths(options.mediaDurations ?? new Map())
-  }) : null;
+  };
+  const soundMs = doc.sound_media_id === null ? 0 : options.mediaDurations?.get(doc.sound_media_id) ?? 0;
+  const order = voice ? voiceOrderLengths(lengthInput) : null;
+  const partsTiming = voiceParts ? voicePartsTiming({ ...lengthInput, exact, soundMs, voice: voiceParts }) : null;
   const resolvedLayers = layers.map(({ layer, arrayIndex }): ResolvedLayer => {
-    const { start, end } = doc.layers[arrayIndex]!;
-    if (!order) return layer;
+    const { start, end } = orderedDoc.layers[arrayIndex]!;
+    if (!order && !partsTiming) return layer;
     // An exit without an animation takes no time, whatever is stored with it; scenes without an order stay as they are.
     const exit = layer.exit.type === "none" ? { ...layer.exit, delay_ms: 0, duration_ms: 0 } : layer.exit;
     return { ...layer, exit, ...(start ? { start } : {}), ...(end ? { end } : {}) };
   });
   const immediate = resolvedLayers.filter((layer) => layer.start === undefined);
-  const timing = sceneTiming({
+  const timing: SceneTiming = voiceParts && partsTiming ? {
+    visual_ms: visualMs, voice_start_ms: partsTiming.plan.first_ms, ...partsTiming
+  } : sceneTiming({
     exact, visualMs, order,
     voiceMs: voice?.ms ?? null,
-    soundMs: doc.sound_media_id === null ? 0 : options.mediaDurations?.get(doc.sound_media_id) ?? 0,
+    soundMs,
     hasVideo: immediate.some((layer) => layer.type === "video"),
     trimmedStart: immediate.some((layer) => (layer.media?.trim?.start_ms ?? 0) > 0),
     endUncertain: options.endUncertain === true
   });
+  const spoken = voiceParts ? voiceParts.parts[0]! : voice;
   return {
     canvas: { ...canvas },
     ...(doc.frame ? { place: { scene: { ...sceneSize }, x: doc.frame.x, y: doc.frame.y, sw: doc.frame.sw } } : {}),
@@ -342,33 +355,32 @@ export function resolveScene(
     sound: doc.sound_media_id !== null && options.soundUrl
       ? { url: options.soundUrl, ...(exact ? { ms: timing.visible_ms } : {}) }
       : null,
-    tts: voice ? { url: voice.url, start_ms: timing.voice_start_ms, ms: voice.ms } : null,
+    tts: spoken ? { url: spoken.url, start_ms: timing.voice_start_ms, ms: spoken.ms } : null,
     layers: resolvedLayers,
     ...(timing.start_wait_ms !== undefined ? { start_wait_ms: timing.start_wait_ms } : {}),
     ...(timing.audio_end_ms !== undefined ? { audio_end_ms: timing.audio_end_ms } : {}),
     ...(timing.end_uncertain ? { end_uncertain: true as const } : {}),
     ...(timing.end_uncertain && options.earlyEnd
       ? { early_end: { layers: [...options.earlyEnd.layers], min_ms: options.earlyEnd.min_ms } } : {}),
-    ...(timing.after_voice ? { after_voice: timing.after_voice } : {})
+    ...(timing.after_voice ? { after_voice: timing.after_voice } : {}),
+    ...(voiceParts && partsTiming ? { voice_order: { parts: voiceParts.parts, plan: partsTiming.plan } } : {})
   };
 }
 
+/** Die Teile mit Audio, oder `null`, wenn die Szene keine hat. */
+function resolveVoiceParts(doc: AlertDocument, options: ResolveSceneOptions): SceneVoiceInput | null {
+  if (!doc.tts.enabled || !options.voice) return null;
+  const parts = options.voice.parts.filter((part) => part.url && part.ms > 0)
+    .map(({ url, ms, at }) => ({ url, ms, at }));
+  return parts.length > 0 ? { parts, last_at: options.voice.last_at } : null;
+}
+
 function resolveVoice(doc: AlertDocument, options: ResolveSceneOptions): { url: string; ms: number } | null {
-  if (!doc.tts.enabled) return null;
+  if (!doc.tts.enabled || options.voice) return null;
   if (options.ttsUrl && (options.ttsMs ?? 0) > 0) return { url: options.ttsUrl, ms: options.ttsMs! };
   // An empty URL: the example voice has times, but there is nothing to hear.
   return (options.sampleVoiceMs ?? 0) > 0 ? { url: "", ms: options.sampleVoiceMs! } : null;
 }
-
-/** The voice waits for the fixed sound, but not longer than this. */
-const VOICE_START_MAX_MS = 4_000;
-/**
- * Latest end of a scene with an order and no start reserve: 2 s before the deadline of 60 s. `sceneSpans`
- * (voice-order.ts) repeats the value as a literal; change both together.
- */
-const VOICE_ORDER_VISIBLE_MAX_MS = 58_000;
-/** How long the overlay waits for a hanging voice or a late video. */
-const VOICE_ORDER_WAIT_MS = 2_000;
 
 export interface SceneTimingInput {
   /** Exact duration ("genaue Dauer"), only with `duration.mode = "media"`. */
