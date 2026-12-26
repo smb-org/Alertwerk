@@ -1,6 +1,6 @@
 export interface ApiErrorData {
   error?: string;
-  fields?: Array<{ field?: string; code?: string }>;
+  fields?: Array<{ field?: string; code?: string; values?: string[] }>;
   [key: string]: unknown;
 }
 
@@ -91,6 +91,9 @@ export function displayError(error: unknown): string {
   };
   if (messages[code]) return messages[code]!;
   const firstField = apiError?.data?.fields?.[0];
+  if (firstField?.code === "user_not_found" && Array.isArray(firstField.values)) {
+    return `Nicht gefunden: ${firstField.values.join(", ")}.`;
+  }
   if (firstField?.code === "counter_deleted") {
     return "Diese Regel verweist auf einen gelöschten Zähler. Wähle einen bestehenden Zähler oder entferne die Aktion.";
   }

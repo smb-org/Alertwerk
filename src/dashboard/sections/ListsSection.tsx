@@ -64,6 +64,9 @@ interface ListMutationResult {
 
 const emptyTerms: string[] = [];
 const emptyLists: ListItem[] = [];
+/** Grenzen der Server-Prüfung (`src/channel/admin.ts`, `block_terms`). */
+const BLOCK_TERM_LIMIT = 100;
+const BLOCK_TERM_LENGTH = 100;
 
 export function ListsSection({ channelId, active = true, jump }: { channelId: string; active?: boolean; jump?: Jump }) {
   const queryClient = useQueryClient();
@@ -73,9 +76,16 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   const [memberCursor, setMemberCursor] = useState(0);
   const [searchInput, setSearchInput] = useState("");
   const [listName, setListName] = useState("");
-  const [memberLogins, setMemberLogins] = useState("");
+  const [memberInput, setMemberInput] = useState("");
+  const [memberBy, setMemberBy] = useState<"logins" | "user_ids">("logins");
+  const [termError, setTermError] = useState("");
   const [listState, setListState] = useState<{ text: string; error: boolean } | null>(null);
   const [memberState, setMemberState] = useState<{ text: string; error: boolean } | null>(null);
+
+  // Am Handy liegt die Speicherleiste über dem unteren Rand: Eine Meldung darf nicht darunter stehen.
+  useEffect(() => {
+    if (termError) document.getElementById("block-term-help")?.scrollIntoView?.({ block: "nearest" });
+  }, [termError]);
 
   const listsQuery = useQuery({
     queryKey: keys.lists(channelId),
@@ -218,18 +228,19 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   });
   const addMembersWrite = useWrite<{
     list: ListItem;
-    logins: string[];
+    by: "logins" | "user_ids";
+    values: string[];
   }, ListMutationResult>({
     ask: ({ list }) => unused(list.id) ? false : "save",
     channelId,
     resource: "lists",
-    fn: ({ list, logins }) => request<ListMutationResult>(channelApi(channelId, `/lists/${String(list.id)}/members`), {
-      method: "POST", body: { logins, expected_revision: list.revision, expected_record_id: list.record_id }
+    fn: ({ list, by, values }) => request<ListMutationResult>(channelApi(channelId, `/lists/${String(list.id)}/members`), {
+      method: "POST", body: { [by]: values, expected_revision: list.revision, expected_record_id: list.record_id }
     }),
     onSaved: (result, variables) => {
       updateListRevision(variables.list.id, result.revision ?? variables.list.revision + 1);
       const missing = result.not_found?.values?.length ? ` Nicht gefunden: ${result.not_found.values.join(", ")}.` : "";
-      toast(`${result.added ?? variables.logins.length} hinzugefügt.${missing}`, result.not_found?.values?.length ? "error" : "status");
+      toast(`${result.added ?? variables.values.length} hinzugefügt.${missing}`, result.not_found?.values?.length ? "error" : "status");
     }
   });
   const removeMemberWrite = useWrite<{ list: ListItem; member: Member }, ListMutationResult>({
@@ -277,15 +288,21 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
   async function addMembers(): Promise<void> {
     if (!activeList) return;
     const listAtRequest = activeList;
-    const logins = memberLogins.split(/[\s,;]+/u).map((value) => value.trim().replace(/^@/u, "")).filter(Boolean);
-    if (!logins.length) {
-      setMemberState({ text: "Gib mindestens einen Login ein.", error: true });
-      toast("Gib mindestens einen Login ein.", "error");
+    // Doppelte lehnt der Server ab, Logins unabhängig von der Schreibweise.
+    const values = [...new Map(memberInput.split(/[\s,;]+/u)
+      .map((value) => memberBy === "logins" ? value.replace(/^@/u, "") : value).filter(Boolean)
+      .map((value) => [value.toLowerCase(), value])).values()];
+    const problem = !values.length ? `Gib mindestens ${memberBy === "logins" ? "einen Login" : "eine Nutzer-ID"} ein.`
+      : memberBy === "user_ids" && !values.every((value) => /^[0-9]{1,25}$/u.test(value))
+        ? "Eine Nutzer-ID besteht nur aus Ziffern (höchstens 25)." : "";
+    if (problem) {
+      setMemberState({ text: problem, error: true });
+      toast(problem, "error");
       return;
     }
     setMemberState(null);
-    const result = await addMembersWrite.run({ list: listAtRequest, logins });
-    if (result && selectedListIdRef.current === listAtRequest.id) setMemberLogins("");
+    const result = await addMembersWrite.run({ list: listAtRequest, by: memberBy, values });
+    if (result && selectedListIdRef.current === listAtRequest.id) setMemberInput("");
   }
 
   async function removeMember(member: Member): Promise<void> {
@@ -293,16 +310,29 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     await removeMemberWrite.run({ list: activeList, member });
   }
 
+  /** Nimmt alle Begriffe oder keinen. Kommas trennen nicht: Sie dürfen Teil eines Begriffs sein. */
+  function addBlockTerms(values: string[]): boolean {
+    const known = new Set(blockTermsDraft.draft.terms.map((value) => value.toLocaleLowerCase("de-DE")));
+    const added = values.map((value) => value.trim()).filter((value) => {
+      const key = value.toLocaleLowerCase("de-DE");
+      if (!value || known.has(key)) return false;
+      known.add(key);
+      return true;
+    });
+    const free = Math.max(0, BLOCK_TERM_LIMIT - blockTermsDraft.draft.terms.length);
+    const problem = added.length > free
+      ? `Zu viele: ${String(added.length)} neue Begriffe, Platz für ${String(free)}. Nichts hinzugefügt.`
+      : added.some((value) => value.length > BLOCK_TERM_LENGTH)
+        ? `Ein Begriff darf höchstens ${String(BLOCK_TERM_LENGTH)} Zeichen haben. Nichts hinzugefügt.` : "";
+    setTermError(problem);
+    if (problem) return false;
+    if (added.length) blockTermsDraft.setDraft({ ...blockTermsDraft.draft, terms: [...blockTermsDraft.draft.terms, ...added] });
+    return true;
+  }
+
   function addBlockTerm(): void {
     const input = document.querySelector<HTMLInputElement>("[data-block-term-input]");
-    const term = input?.value.trim() ?? "";
-    if (!input || !term) return;
-    if (blockTermsDraft.draft.terms.some((value) => value.toLocaleLowerCase("de-DE") === term.toLocaleLowerCase("de-DE"))) {
-      input.value = "";
-      return;
-    }
-    blockTermsDraft.setDraft({ ...blockTermsDraft.draft, terms: [...blockTermsDraft.draft.terms, term] });
-    input.value = "";
+    if (input && addBlockTerms([input.value])) input.value = "";
   }
 
   const memberMutationPending = addMembersWrite.isPending || removeMemberWrite.isPending;
@@ -313,6 +343,7 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
 
   const isBlocklist = activeList?.name.toLowerCase() === "blocklist";
   const usedBy = activeList && rules ? rulesUsingList(rules, activeList.id) : [];
+  const termsFull = blockTermsDraft.draft.terms.length >= BLOCK_TERM_LIMIT;
   const giftsOn = serverGiftUserId !== "" || serverSuppressAnonymous;
   const giftIdValid = giftUserIdValid(blockTermsDraft.draft.giftUserId);
   const ruleLinks = usedBy.map((rule, index) => <span key={rule.id}>{index > 0 && ", "}
@@ -332,8 +363,14 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
 
   const members = <div className="mt-members">
     <form className="mt-row member-add-row" onSubmit={(event) => { event.preventDefault(); void addMembers(); }}>
-      <input data-member-logins autoComplete="off" aria-label="Logins hinzufügen" placeholder="Login hinzufügen, mehrere mit Komma"
-        value={memberLogins} onChange={(event) => setMemberLogins(event.currentTarget.value)} />
+      <div className="mt-segments" role="group" aria-label="Hinzufügen nach">
+        {(["logins", "user_ids"] as const).map((by) => <button type="button" key={by} aria-pressed={memberBy === by}
+          onClick={() => { setMemberBy(by); setMemberState(null); }}>{by === "logins" ? "Login" : "Nutzer-ID"}</button>)}
+      </div>
+      <input data-member-logins autoComplete="off" inputMode={memberBy === "logins" ? "text" : "decimal"}
+        aria-label={memberBy === "logins" ? "Logins hinzufügen" : "Nutzer-IDs hinzufügen"}
+        placeholder={`${memberBy === "logins" ? "Logins" : "Nutzer-IDs"}, mit Komma`}
+        value={memberInput} onChange={(event) => setMemberInput(event.currentTarget.value)} />
       <button type="submit" className={isBlocklist ? "btn-small" : "btn-primary"} data-member-add
         disabled={!activeList || memberMutationPending}>Hinzufügen</button>
     </form>
@@ -444,23 +481,37 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
         </p>}
         <div className={isBlocklist ? "mt-two" : undefined}>
           <div className="mt-stack">{activeList && <h3>{isBlocklist ? "Konten" : "Mitglieder"}</h3>}{members}</div>
-          <div className="mt-stack mt-terms" data-block-terms-wrap hidden={!isBlocklist}>
-            <h3>Sperrbegriffe</h3>
+          <div className="mt-stack" data-block-terms-wrap hidden={!isBlocklist}>
+            <h3>Sperrbegriffe <span className="mt-muted mt-count" data-block-term-count>
+              {String(blockTermsDraft.draft.terms.length)} von {String(BLOCK_TERM_LIMIT)}</span></h3>
             <div className="mt-row">
-              <input data-block-term-input aria-label="Sperrbegriff" disabled={!configReady} placeholder="Begriff eingeben"
+              <input data-block-term-input aria-label="Sperrbegriff" aria-describedby="block-term-help"
+                disabled={!configReady || termsFull} placeholder="Begriff eingeben" onChange={() => setTermError("")}
+                onPaste={(event) => {
+                  // Ein einzeiliges Feld würde Zeilen zu einem Wort zusammenkleben: Jede Zeile ist ein Begriff.
+                  const lines = event.clipboardData.getData("text").split(/[\r\n]+/u).map((line) => line.trim()).filter(Boolean);
+                  if (lines.length < 2) return;
+                  event.preventDefault();
+                  addBlockTerms(lines);
+                }}
                 onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addBlockTerm(); } }} />
-              <button type="button" className="btn-small" data-block-term-add disabled={!configReady}
+              <button type="button" className="btn-small" data-block-term-add disabled={!configReady || termsFull}
                 onClick={addBlockTerm}>Hinzufügen</button>
             </div>
+            <p id="block-term-help" className="mt-help mt-term-help" data-kind={termError ? "error" : "ok"}>
+              <span role="alert">{termError}</span>
+              {!termError && (termsFull
+                ? `Voll: höchstens ${String(BLOCK_TERM_LIMIT)} Begriffe. Entferne einen, um neue hinzuzufügen.`
+                : "Ein Begriff sperrt auch jeden, dessen Name ihn enthält.")}
+            </p>
             <div className="mt-chips" data-block-term-chips aria-label="Aktuelle Sperrbegriffe">
               {blockTermsDraft.draft.terms.map((term) => <span className="term-chip" key={term}>
                 <span>{term}</span>
                 <button type="button" className="term-chip-remove" aria-label={`Sperrbegriff „${term}“ entfernen`}
-                  onClick={() => blockTermsDraft.setDraft({ ...blockTermsDraft.draft,
-                    terms: blockTermsDraft.draft.terms.filter((value) => value !== term) })}>×</button>
+                  onClick={() => { setTermError(""); blockTermsDraft.setDraft({ ...blockTermsDraft.draft,
+                    terms: blockTermsDraft.draft.terms.filter((value) => value !== term) }); }}>×</button>
               </span>)}
             </div>
-            <p className="mt-help">Ein Begriff sperrt auch jeden, dessen Name ihn enthält.</p>
             <textarea className="sr-only" data-block-terms aria-hidden="true" tabIndex={-1}
               value={blockTermsDraft.draft.terms.join("\n")} onChange={(event) => {
                 blockTermsDraft.setDraft({ ...blockTermsDraft.draft,

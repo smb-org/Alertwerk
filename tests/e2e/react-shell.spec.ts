@@ -1269,7 +1269,11 @@ test.describe("long lists", () => {
       const table = boxes.pop()!;
       const card = (await page.locator(".mt-pane").boundingBox())!;
       for (const control of boxes) {
-        expect(control.bottom, `${control.selector} über der Tabelle`).toBeLessThanOrEqual(table.top);
+        // Einspaltig stehen die Konten zuerst, die Sperrbegriffe folgen unter der höhenbegrenzten Mitgliederliste.
+        if (width < 900 && control.selector.includes("block-term")) {
+          expect(control.top, `${control.selector} unter der Tabelle`).toBeGreaterThanOrEqual(table.bottom);
+          expect(table.bottom - table.top, "Mitgliederliste bleibt begrenzt").toBeLessThanOrEqual(height / 2);
+        } else expect(control.bottom, `${control.selector} über der Tabelle`).toBeLessThanOrEqual(table.top);
         expect(control.left, control.selector).toBeGreaterThanOrEqual(card.x);
         expect(control.right, control.selector).toBeLessThanOrEqual(card.x + card.width + 0.5);
       }
