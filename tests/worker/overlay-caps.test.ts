@@ -227,7 +227,9 @@ describe("overlay capability after_voice", () => {
 describe("overlay capability voice_parts", () => {
   const order = { announcement: "after", message: "after" };
 
-  it("reports a connected owner without it once an alert has an order of speech", async () => {
+  it.each([
+    order, { announcement: "before", message: "after" }, { announcement: "with", message: "after" }
+  ])("reports a connected owner without it once an alert has an order of speech: $announcement, $message", async (order) => {
     const { hello, addAlert, orderOutdated } = await setup();
     await hello("overlay", { caps: ["trim", "after_voice"] });
     expect(await orderOutdated()).toBe(false);

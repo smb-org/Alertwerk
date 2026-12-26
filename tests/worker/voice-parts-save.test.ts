@@ -8,7 +8,6 @@ import { addChannel, call, check, documentWith, element, identity, lastSeq, mana
 manageChannels();
 
 const AFTER = { announcement: "after", message: "after" };
-const UNSUPPORTED = { announcement: "before", message: "after" };
 const STALE = { start: "after_voice", end: "with_voice" };
 const STILL = { type: "none", delay_ms: 0, duration_ms: 0 };
 const SHAPE = { type: "shape", id: "flaeche", name: "Fläche", shape: "rect", fill: null, border: null, glow: null,
@@ -180,15 +179,61 @@ describe("Bestand", () => {
   });
 });
 
-describe("Noch nicht freigegebene Kombination", () => {
-  const issue = (field: string): Json => ({ error: "validation_failed", fields: [{ field, code: "voice_order_unsupported" }] });
+describe("Jede Kombination mit zwei Audios", () => {
+  /** Mit dem jeweils falschen Anker am Video und dem Anker, der daraus werden muss. */
+  const cases = [
+    ["before", "with", true], ["before", "after", true], ["with", "before", true], ["after", "before", true],
+    ["with", "after", false], ["after", "with", false]
+  ].map(([announcement, message, early]) => ({ order: { announcement, message },
+    stale: early ? { end: "with_voice" } : STALE, derived: early ? { start: "after_voice" } : {} }));
 
-  it("Speichern lehnt sie ab, der Kanal bleibt unverändert", async () => {
+  it.each(cases)("wird beim Anlegen und Ändern angenommen: $order.announcement, $order.message", async ({ order, stale, derived }) => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const expected = doc(clip, derived, order);
+    expect((await create(channel, doc(clip, stale, order))).doc).toEqual(expected);
+    expect(await storedDoc(channel)).toEqual(expected);
+    await expectRecorded(channel, "create");
+    const other = await newAlert(channel, "Anderer", clip);
+    expect((await call(channel, "PUT", `/alerts/${String(other.id)}`,
+      { name: "Anderer", doc: doc(clip, stale, order), ...identity(other) })).doc).toEqual(expected);
+    expect(await storedDoc(channel, "Anderer")).toEqual(expected);
+  });
+
+  it.each(cases)("wird beim Import angenommen: $order.announcement, $order.message", async ({ order, stale, derived }) => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const response = await admin(channel, "/import", await importFile(channel, doc(clip, stale, order)));
+    expect(response.status, await response.text()).toBe(200);
+    expect(await storedDoc(channel)).toEqual(doc(clip, derived, order));
+    await expectRecorded(channel, "import");
+  });
+
+  it.each(cases)("lässt sich zurückholen: $order.announcement, $order.message", async ({ order, stale, derived }) => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const { alert, seq } = await deleted(channel, JSON.stringify(doc(clip, stale, order)));
+    expect(element(await check(channel, [seq]), alert.record_id as string)).toMatchObject({ status: "full", issues: [] });
+    expect(await restore(channel, seq)).toMatchObject({ restored: 1 });
+    expect(await storedDoc(channel)).toEqual(doc(clip, derived, order));
+    await expectRecorded(channel, "restore");
+  });
+});
+
+describe.each([
+  ["vor, vor", { announcement: "before", message: "before" }, "voice_order_default"],
+  ["zum, zum", { announcement: "with", message: "with" }, "voice_order_default"],
+  ["eine unbekannte Stelle", { announcement: "before", message: "later" }, "voice_order"],
+  ["eine fehlende Angabe", { announcement: "before" }, "voice_order"]
+] as const)("Ungültig: %s", (_name, order, code) => {
+  const issue = (field: string): Json => ({ error: "validation_failed", fields: [{ field, code }] });
+
+  it("Speichern lehnt es ab, der Kanal bleibt unverändert", async () => {
     const channel = await addChannel();
     const clip = await video(channel, "clip.mp4");
     const alert = await newAlert(channel, "Tanz", clip);
     const before = await snapshot(channel);
-    const value = doc(clip, STALE, UNSUPPORTED);
+    const value = doc(clip, {}, order);
     for (const response of [await send(channel, "POST", "/alerts", { name: "Neu", doc: value, expected_revision: 0 }),
       await send(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Tanz", doc: value, ...identity(alert) })]) {
       expect(response.status).toBe(400);
@@ -197,9 +242,9 @@ describe("Noch nicht freigegebene Kombination", () => {
     expect(await snapshot(channel)).toEqual(before);
   });
 
-  it("Import lehnt sie ab, der Kanal bleibt unverändert", async () => {
+  it("Import lehnt es ab, der Kanal bleibt unverändert", async () => {
     const channel = await addChannel();
-    const file = await importFile(channel, doc(await video(channel, "clip.mp4"), STALE, UNSUPPORTED));
+    const file = await importFile(channel, doc(await video(channel, "clip.mp4"), {}, order));
     const index = (file.alerts as Json[]).findIndex((alert) => alert.name === "Tanz");
     const before = await snapshot(channel);
     const response = await admin(channel, "/import", file);
@@ -210,7 +255,7 @@ describe("Noch nicht freigegebene Kombination", () => {
 
   it("Zurückholen ist nicht möglich, der Kanal bleibt unverändert", async () => {
     const channel = await addChannel();
-    const { alert, seq } = await deleted(channel, JSON.stringify(doc(await video(channel, "clip.mp4"), STALE, UNSUPPORTED)));
+    const { alert, seq } = await deleted(channel, JSON.stringify(doc(await video(channel, "clip.mp4"), {}, order)));
     const before = await snapshot(channel);
     const plan = await check(channel, [seq]);
     expect(plan.applicable).toBe(false);

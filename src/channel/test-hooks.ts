@@ -728,11 +728,13 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.writeKv("block_terms", JSON.stringify(terms));
   }
 
-  async setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
+  /** `bodyIncludes`: Die Antwort gilt nur für eine Anfrage, deren Inhalt diesen Text enthält. */
+  async setFetchFixturesForTest(responses: Array<{ path?: string; bodyIncludes?: string; status?: number; body?: unknown;
     headers?: Record<string, string>; text?: string; error?: string; delayMs?: number }>): Promise<void> {
     this.requireTestMode();
     if (!Array.isArray(responses) || !responses.every((item) => isRecord(item) &&
         (item.path === undefined || typeof item.path === "string" && /^\/[a-z0-9/_-]+$/u.test(item.path)) &&
+        (item.bodyIncludes === undefined || typeof item.bodyIncludes === "string" && item.bodyIncludes !== "") &&
         (item.status === undefined || Number.isSafeInteger(item.status) && item.status >= 100 && item.status <= 599) &&
         (item.headers === undefined || isRecord(item.headers) && Object.values(item.headers).every((value) => typeof value === "string")) &&
         (item.text === undefined || typeof item.text === "string" && item.text.length <= MAX_TOPFI_RESPONSE_BYTES) &&
