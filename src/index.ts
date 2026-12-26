@@ -16,7 +16,7 @@ import { authErrorPage } from "./auth-error-page";
 import type { AllowMissing } from "./channel/config-import";
 import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
-import { fixtureFor } from "./fixtures";
+import { fixtureFor, mergeFixtureFields } from "./fixtures";
 import { serveMedia } from "./media";
 import { channelRequest } from "./channel-request";
 import { handleChangesApi } from "./changes-api";
@@ -863,23 +863,6 @@ function makeTestFixture(type: EventType, channelId: string, overrides?: Record<
     event.user_name = null;
   }
   return event;
-}
-
-function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string, unknown>): Record<string, unknown> {
-  const merged = structuredClone(base);
-  for (const [rawPath, value] of Object.entries(fields)) {
-    const path = rawPath.startsWith("twitch.") ? rawPath.slice("twitch.".length) : rawPath;
-    const segments = path.split(".");
-    if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) ||
-        ["__proto__", "prototype", "constructor"].includes(segment))) continue;
-    let target: Record<string, unknown> = merged;
-    for (const segment of segments.slice(0, -1)) {
-      if (!isRecord(target[segment])) target[segment] = {};
-      target = target[segment] as Record<string, unknown>;
-    }
-    target[segments.at(-1)!] = value;
-  }
-  return merged;
 }
 
 function randomState(): string {

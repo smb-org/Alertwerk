@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeActor } from "../../src/shared/changes";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { createSessionCookie } from "../../src/crypto";
-import { fixtureFor } from "../../src/fixtures";
+import { fixtureFor, mergeFixtureFields } from "../../src/fixtures";
+import { eventPlaceholders } from "../../src/events";
+import { concreteSubType } from "../../src/shared/subscription";
+import { fieldsForRuleEvent } from "../../src/shared/catalog";
+import { ruleTestFields, subTestPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
+import type { RuleCondition } from "../../src/shared/types";
 import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 import { uniqueTwitchId } from "./test-ids";
@@ -116,6 +121,42 @@ describe("Regelentwurf prüfen", () => {
       `/rules/${String(fallback.id)}/preview`)).fields).toContainEqual({ field: "event_type", code: "immutable" });
     expect((await fields({ draft: draft() }, "/rules/99999/preview")).status).toBe(404);
     expect((await fields({ draft: draft({ name: "x".repeat(70 * 1024) }) })).status).toBe(413);
+  });
+
+  it("füllt Monate eines Sub-Entwurfs wie Alert-Test und Vorschau", async () => {
+    const { stub } = await channel();
+    const alerts = await (await call(stub, "GET", "/alerts")).json() as { alerts: Array<{ id: number }> };
+    const cases: Array<[string, RuleCondition[], string]> = [
+      ["Erstsub", [], "1|1"],
+      ["Upgrade", [{ field: "ctx.upgrade", op: "eq", value: true }], "|1"],
+      ["Empfänger eines Geschenks", [{ field: "twitch.is_gift", op: "eq", value: true }], "|1"],
+      ["Resub", [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }], "6|1"],
+      ["Resub ab 12", [{ field: "ctx.sub_months", op: "gte", value: 12 }], "12|1"],
+      ["Resub für 3 Monate", [{ field: "twitch.duration_months", op: "eq", value: 3 }], "6|3"]
+    ];
+    const text = (values: Record<string, unknown>) => `${String(values.months)}|${String(values.duration_months)}`;
+    for (const [name, all, expected] of cases) {
+      const conditions = { v: 1 as const, all };
+      const rule = draft({ event_type: "alertwerk.sub", conditions, include_gifts: true,
+        text_override: "{months}|{duration_months}", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }] });
+      const fields = ruleTestFields({ event_type: "alertwerk.sub", conditions }, fieldsForRuleEvent("alertwerk.sub"));
+      const type = concreteSubType({ conditions });
+      const checked = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields })).json();
+      expect(checked, name).toMatchObject({ matched: true, text: expected });
+      expect(text(subTestPlaceholders(type, conditions, "Hallo")), name).toBe(expected);
+
+      const messageId = `months-${name}`;
+      expect(await stub.ingest(type, "1", messageId, Date.now(), mergeFixtureFields(fixtureFor(type, own(stub)), fields),
+        { isTest: true, fields })).toBe("accepted");
+      const payload = await runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) =>
+        state.storage.sql.exec<{ payload: string }>("SELECT payload FROM event WHERE message_id = ?", messageId).one().payload);
+      expect(text(eventPlaceholders(type, JSON.parse(payload as string) as Record<string, unknown>)), name).toBe(expected);
+
+      if (name !== "Erstsub") continue;
+      const gift = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields, as: "gift" })).json();
+      expect(gift).toMatchObject({ matched: true, text: "|" });
+    }
   });
 
   it("zählt nur echte Ereignisse des Typs, höchstens 200", async () => {

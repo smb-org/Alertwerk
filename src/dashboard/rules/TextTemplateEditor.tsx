@@ -4,6 +4,7 @@ import { concreteSubType } from "../../shared/subscription";
 import { EXPECTED_VERSIONS, eventPlaceholderNames, parseEvent } from "../../events";
 import { fixtureFor } from "../../fixtures";
 import { renderActionTemplate } from "../../actions/template";
+import { subTestPlaceholders } from "./rule-test-fields";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
   dataAttribute }: {
@@ -34,7 +35,7 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
   const previewEventType: EventType = eventType === "alertwerk.sub"
     ? concreteSubType({ conditions }) : eventType;
   const placeholders = eventPlaceholderNames(previewEventType);
-  const previewValues = samplePlaceholders(previewEventType);
+  const previewValues = samplePlaceholders(previewEventType, conditions);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
     {label && <label htmlFor={id}>{label}</label>}
@@ -58,11 +59,12 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
  * gefüllt wird. Nur der Chat trägt eine Befehlsnachricht, bei den anderen bleiben `{command}` und `{args}` leer
  * wie bei einer Nachricht ohne `!`. Die Raid-Kategorie fehlt, denn sie füllen nur Alerts.
  */
-function samplePlaceholders(type: EventType): Record<string, string | number | null> {
+function samplePlaceholders(type: EventType, conditions: Rule["conditions"]): Record<string, string | number | null> {
   const event: Record<string, unknown> = { ...fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Danke" }) };
   switch (type) {
     case "channel.raid": event.viewers = 42; break;
-    case "channel.subscribe": event.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 }; break;
+    case "channel.subscribe": case "channel.subscription.message":
+      return { ...subTestPlaceholders(type, conditions, "Danke"), name: "Mara" };
     case "channel.subscription.gift": event.total = 12; event.cumulative_total = 24; break;
     case "channel.channel_points_custom_reward_redemption.add":
       event.reward = { id: "reward", title: "Belohnung", prompt: "", cost: 50 }; break;

@@ -32,6 +32,8 @@ export interface SubUpgradeInfo {
   notice: "none" | "matched" | "timeout";
   partial_conversion?: boolean;
   conversion_kind_pending?: boolean;
+  /** Set when the viewer is known to have subscribed before, so this is not the first month. */
+  prior_sub?: boolean;
 }
 
 type SubscriptionTier = "1000" | "2000" | "3000";
@@ -95,6 +97,33 @@ export function applySubNotice(info: SubUpgradeInfo,
     else if (kind === "tier" && previousTier === "1000") updated.conversion_kind_pending = true;
   }
   return updated;
+}
+
+/** The stamp of a tested `channel.subscribe`, from the `ctx.` fields of the test; also used by the rule previews. */
+export function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
+  const kindValue = fields["ctx.upgrade_kind"];
+  // Without upgrade fields the test is a plain first sub, like most new subs on stream.
+  const defaultKind = fields["ctx.upgrade"] === true || testTier(fields["ctx.previous_tier"]) ? "tier" : "none";
+  let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
+      kindValue === "none" ? kindValue : defaultKind;
+  const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
+  const upgrade = explicitUpgrade ?? kind !== "none";
+  if (!upgrade) kind = "none";
+  else if (kind === "none") kind = "tier";
+  const previousTier = upgrade
+    ? Object.hasOwn(fields, "ctx.previous_tier")
+      ? testTier(fields["ctx.previous_tier"])
+      : "1000"
+    : null;
+  const durationValue = fields["ctx.duration_months"];
+  const durationMonths = Number.isSafeInteger(durationValue) && (durationValue as number) > 0
+    ? durationValue as number : 1;
+  return { v: 1, upgrade, kind, previous_tier: previousTier, duration_months: durationMonths,
+    known: true, notice: "matched" };
+}
+
+function testTier(value: unknown): SubscriptionTier | null {
+  return value === "1000" || value === "2000" || value === "3000" ? value : null;
 }
 
 function subscriptionTierRank(tier: string): number {
@@ -338,7 +367,7 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
     cost: numeric(reward.cost) ?? "",
     message: messageText(type, event) ?? text(event.user_input) ?? text(message.text) ?? "",
     tier: Number.isFinite(tier) ? `Stufe ${tier}` : "",
-    months: numeric(event.cumulative_months) ?? "",
+    months: type === "channel.subscribe" ? newSubMonths(event, sub) : numeric(event.cumulative_months) ?? "",
     streak: numeric(event.streak_months) ?? "",
     total: numeric(event.total) ?? "",
     goal: numeric(event.goal) ?? "",
@@ -349,8 +378,18 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
     level: numeric(event.level) ?? "",
     previous_tier: previousTier,
     upgrade_kind: typeof sub?.kind === "string" ? upgradeKinds[sub.kind] ?? "" : "",
-    duration_months: numeric(sub?.duration_months) ?? ""
+    duration_months: type === "channel.subscription.message" ? positive(event.duration_months)
+      : numeric(sub?.duration_months) ?? ""
   };
+}
+
+/**
+ * Twitch sends no month count with `channel.subscribe`, but also sends it for upgrades and for viewers who come back.
+ * A first sub is month 1; where that is known to be wrong, the placeholder stays empty instead of naming a wrong month.
+ */
+function newSubMonths(event: Record<string, unknown>, stamp: Record<string, unknown> | null): 1 | "" {
+  const upgrade = stamp?.upgrade === true || stamp?.kind === "tier" || stamp?.kind === "prime" || stamp?.kind === "gift";
+  return event.is_gift === true || upgrade || stamp?.prior_sub === true ? "" : 1;
 }
 
 /** Die Platzhalter für Aktionen (Chat, Discord, Webhook): ohne die, die nur Alerts füllen. */
@@ -387,6 +426,7 @@ export function messageText(type: EventType, event: Record<string, unknown>): st
 }
 
 function numeric(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function positive(value: unknown): number | "" { return typeof value === "number" && value > 0 ? value : ""; }
 function text(value: unknown): string | null { return typeof value === "string" ? value : null; }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

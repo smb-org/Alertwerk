@@ -315,13 +315,15 @@ describe("placeholder list per event type", () => {
   function liveFilled(type: EventType): string[] {
     // Beginnt die Nachricht mit `!`, füllt parseEvent `command` und `args` für jeden Typ mit Nachricht.
     const payload = fixtureFor(type, { message: "!hallo an alle" });
-    if (type === "channel.subscribe") {
-      payload.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 };
-    }
-    const parsed = parseEvent(type, versions[type], payload);
-    if (!parsed.ok) throw new Error(`fixture invalid: ${type}`);
-    return Object.entries(parsed.event.placeholders)
-      .filter(([key, value]) => value !== "" && value !== null && !always.includes(key)).map(([key]) => key);
+    // Ein erster Sub füllt `months`, ein Upgrade `previous_tier` und `upgrade_kind`; beides zugleich gibt es nicht.
+    const payloads = type === "channel.subscribe" ? [payload,
+      { ...payload, alertwerk_sub: { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 } }] : [payload];
+    return [...new Set(payloads.flatMap((item) => {
+      const parsed = parseEvent(type, versions[type], item);
+      if (!parsed.ok) throw new Error(`fixture invalid: ${type}`);
+      return Object.entries(parsed.event.placeholders)
+        .filter(([key, value]) => value !== "" && value !== null && !always.includes(key)).map(([key]) => key);
+    }))];
   }
 
   it.each(EVENT_TYPES)("names exactly what %s fills live", (type) => {

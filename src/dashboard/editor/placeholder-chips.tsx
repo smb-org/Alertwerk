@@ -3,7 +3,7 @@ import { placeholderNames } from "./preview";
 /** Lesbare Namen der Platzhalter; ein hier unbekannter erscheint mit seinem technischen Namen. */
 const LABELS: Record<string, string> = {
   name: "Name", event: "Ereignis", channel: "Kanal", viewers: "Zuschauer", amount: "Anzahl", category: "Kategorie", ai: "KI-Text",
-  tier: "Stufe", previous_tier: "Vorherige Stufe", upgrade_kind: "Art des Upgrades", duration_months: "Laufzeit",
+  tier: "Stufe", previous_tier: "Vorherige Stufe", upgrade_kind: "Art des Upgrades", duration_months: "Gekaufte Monate",
   total_gifted: "Insgesamt verschenkt", months: "Monate", streak: "Serie", message: "Nachricht", type: "Art", reward: "Belohnung",
   cost: "Kosten", level: "Level", total: "Stand", goal: "Ziel", progress: "Fortschritt", command: "Befehl", args: "Zusatz",
   count: "Zählerstand"

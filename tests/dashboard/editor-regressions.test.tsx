@@ -366,7 +366,8 @@ describe("composition editor regression behavior", () => {
       const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
       expect(previewType.value).toBe("channel.subscribe");
       expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="duration_months"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="months"]')).toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="streak"]')).toBeNull();
 
       releaseRules?.();
       await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)

@@ -1,8 +1,20 @@
-import type { Rule } from "../../shared/types";
+import type { EventType, Rule } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
-import type { FieldDescriptor } from "../../shared/catalog";
+import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
+import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
+import { fixtureFor, mergeFixtureFields } from "../../fixtures";
 
-export function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<string, unknown> {
+/** Die Platzhalter, die ein Test dieser Sub-Regel füllt; ein neuer Sub ist ein Erstsub oder, wenn verlangt, ein Upgrade. */
+export function subTestPlaceholders(type: EventType, conditions: Rule["conditions"],
+  message: string): Record<string, string | number | null> {
+  const fields = ruleTestFields({ event_type: "alertwerk.sub", conditions }, fieldsForRuleEvent("alertwerk.sub"));
+  const event = mergeFixtureFields(fixtureFor(type, { message }), fields);
+  if (type === "channel.subscribe") event.alertwerk_sub = subscriptionUpgradeTestStamp(fields);
+  const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
+  return parsed.ok ? parsed.event.placeholders : {};
+}
+
+export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fields: FieldDescriptor[]): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   const explicitFields = new Set<string>();
   const conditions = rule.conditions?.all ?? [];
@@ -10,9 +22,13 @@ export function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<st
     ? concreteSubType({ conditions: rule.conditions ?? { v: 1, all: [] } }) : null;
   const fixtureKind = fixtureType === "channel.subscription.message" ? "renewal" : "new";
   if (rule.event_type === "alertwerk.sub") {
-    Object.assign(values, { "ctx.sub_kind": fixtureKind, "ctx.sub_months": 1,
-      "ctx.upgrade": true, "ctx.upgrade_kind": "tier",
-      "ctx.previous_tier": "1000", "ctx.duration_months": 1 });
+    // A plain first sub, unless a condition asks about an upgrade.
+    const upgrade = conditions.some(({ field }) =>
+      field === "ctx.upgrade" || field === "ctx.upgrade_kind" || field === "ctx.previous_tier");
+    Object.assign(values, { "ctx.sub_kind": fixtureKind,
+      "ctx.sub_months": fixtureKind === "renewal" ? fixtureFor("channel.subscription.message").cumulative_months : 1,
+      "ctx.upgrade": upgrade, "ctx.upgrade_kind": upgrade ? "tier" : "none",
+      "ctx.previous_tier": upgrade ? "1000" : null, "ctx.duration_months": 1 });
   }
   for (const condition of conditions) {
     if (condition.op === "in_list" || condition.op === "not_in_list") continue;

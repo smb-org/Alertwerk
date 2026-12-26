@@ -33,8 +33,9 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
   // Über den Text verglichen: Beim Tippen wird nur neu gezeichnet, wenn sich die Szene wirklich ändert.
   const state = forRule && neutralPreview(eventType, conditions) ? "neutral" : "normal";
   const sceneText = useMemo(() => media && size
-    ? JSON.stringify(resolveEditorScene(doc, media, size, type, state, undefined, undefined, textOverride, forRule)) : null,
-  [doc, media, size, type, state, textOverride, forRule]);
+    ? JSON.stringify(resolveEditorScene(doc, media, size, type, state, undefined, undefined, textOverride, forRule, 0, false,
+      forRule ? conditions : undefined)) : null,
+  [doc, media, size, type, state, textOverride, forRule, conditions]);
   const scene = useMemo(() => sceneText === null ? null : JSON.parse(sceneText) as ResolvedScene, [sceneText]);
   const ttsActive = doc.tts.enabled;
   const canvasRef = useStaticScene(scene, ttsActive);

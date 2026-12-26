@@ -8,6 +8,7 @@ import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../sh
 import { alertSpeech } from "../../shared/speech";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
+import { subTestPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
 export interface EditorMedia {
@@ -47,7 +48,7 @@ export const eventLabels: Record<string, string> = {
 
 const examples: Record<string, string> = {
   name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
-  tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "3",
+  tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "1",
   amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
   type: "Power-up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
   progress: "75", command: "!hallo", args: "an alle", count: "12",
@@ -89,13 +90,22 @@ export function placeholderNames(type: string): string[] {
 /**
  * Example values for the placeholders. `onlyLive` is the rule preview: it fills only what the event fills live
  * (`PLACEHOLDERS_BY_EVENT`), the others stay empty. Editor, tiles and scene fill all of them (#39).
+ * With the `conditions` of a sub rule the event values are those of its test.
  */
-export function examplePlaceholdersForType(type: string, onlyLive = false): Record<string, string> {
+export function examplePlaceholdersForType(type: string, onlyLive = false,
+  conditions?: RuleConditions): Record<string, string> {
   const live = new Set<string>([...(PLACEHOLDERS_BY_EVENT[type as keyof typeof PLACEHOLDERS_BY_EVENT] ?? []),
     ...alwaysPlaceholders, "ai"]);
   const placeholders = Object.fromEntries([...allPlaceholderNames]
     .map((key) => [key, onlyLive && !live.has(key) ? "" : examples[key] ?? ""]));
   if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; placeholders.amount = "24"; }
+  // Like a test of a new sub (`fixtureFor`): the first month.
+  if (type === "channel.subscribe") placeholders.months = "1";
+  if (conditions && (type === "channel.subscribe" || type === "channel.subscription.message")) {
+    for (const [key, value] of Object.entries(subTestPlaceholders(type, conditions, examples.message!))) {
+      if (live.has(key) && key !== "name" && key !== "channel") placeholders[key] = String(value ?? "");
+    }
+  }
   return placeholders;
 }
 
@@ -104,14 +114,15 @@ export function examplePlaceholdersForType(type: string, onlyLive = false): Reco
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
+ * `ruleConditions` are the conditions of that rule; a sub rule shows a first sub or the upgrade it asks for.
  * `sampleVoiceMs` above 0 gives a document that speaks an example voice of this length.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false, sampleVoiceMs = 0, extreme = false): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoiceMs = 0, extreme = false, ruleConditions?: RuleConditions): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
-  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders);
+  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions);
   const placeholders = extreme ? { ...examplesForType, ...extremeExamples } : examplesForType;
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")

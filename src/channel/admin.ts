@@ -13,12 +13,12 @@ import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
   uncoveredLeaves
 } from "../shared/catalog";
-import { parseEvent, parsePersistedEvent } from "../events";
+import { parseEvent, parsePersistedEvent, subscriptionUpgradeTestStamp } from "../events";
 import {
   evaluate, matchesCondition, ruleNeedsRemote, validateRule,
   type DecisionTrace, type EvalEnv
 } from "../rules";
-import { fixtureFor } from "../fixtures";
+import { fixtureFor, mergeFixtureFields } from "../fixtures";
 import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
 import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
@@ -33,7 +33,7 @@ import { decryptAesGcm, encryptAesGcm } from "../crypto";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
   isRecord, parseJson, isTwitchId, numberInRange,
-  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
+  getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
 } from "./helpers";
@@ -1878,23 +1878,6 @@ function eventHistoryState(status: unknown, phase: unknown): string {
   if (typeof status !== "string") return "unknown";
   if (phase === "sent") return "sent";
   return typeof phase === "string" ? `${status}/${phase}` : status;
-}
-
-function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string, unknown>): Record<string, unknown> {
-  const merged = structuredClone(base);
-  for (const [rawPath, value] of Object.entries(fields)) {
-    const path = rawPath.startsWith("twitch.") ? rawPath.slice("twitch.".length) : rawPath;
-    const segments = path.split(".");
-    if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) ||
-        ["__proto__", "prototype", "constructor"].includes(segment))) continue;
-    let target: Record<string, unknown> = merged;
-    for (const segment of segments.slice(0, -1)) {
-      if (!isRecord(target[segment])) target[segment] = {};
-      target = target[segment] as Record<string, unknown>;
-    }
-    target[segments.at(-1)!] = value;
-  }
-  return merged;
 }
 
 interface HelixUserRecord { id: string; login: string; display_name: string }

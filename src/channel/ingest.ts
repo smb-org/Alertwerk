@@ -3,7 +3,7 @@ import {
 } from "../shared/types";
 import { fieldsForEvent } from "../shared/catalog";
 import {
-  applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, type ParsedEvent
+  applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, type ParsedEvent, subscriptionUpgradeTestStamp
 } from "../events";
 import {
   boundDecisionTrace, remoteFieldsForEvaluation, type Decision, type DecisionTrace, type EvalEnv
@@ -19,7 +19,7 @@ import type {
   EventActor, RoleSource
 } from "./types";
 import {
-  isRecord, parseJson, isTwitchId, isEventType, subscriptionUpgradeTestStamp, getEventActor,
+  isRecord, parseJson, isTwitchId, isEventType, getEventActor,
   subscriptionNoticeMatchesTier, requiresFx, isSubscriptionTier, subscriptionNoticeDeadline, asRecords,
   reboundStoredDecisionTrace, categoryFromHelix
 } from "./helpers";
@@ -28,6 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
+import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
 interface PendingEvalWork {
@@ -148,7 +149,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         const snapshot = this.readSubSnapshot();
         const prev = this.subscriptionComparisonBaseline(actor.id, firstDeliveryTs as number, now,
           subscriptionBaselineGeneration!);
-        let subStamp = detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at));
+        let subStamp = withPriorSub(this.ctx.storage.sql,
+          detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at)), null,
+          { userId: actor.id, eventAt: firstDeliveryTs as number, now, own: null });
       const storedNotice = this.ctx.storage.sql.exec<{ kind: "sub" | "prime" | "gift"; is_prime: number;
           duration_months: number | null; tier: SubscriptionTier | null; tier_key: string; received_at: number }>(
           `SELECT kind, is_prime, duration_months, tier, tier_key, received_at FROM sub_notice
@@ -218,6 +221,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         return;
       }
       if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
+      if (!isTest && type === "channel.subscription.message" && actor.id && (event.cumulative_months as number) > 1) {
+        rememberResubHint(this.ctx.storage.sql, actor.id, now);
+      }
       if (!isTest && isStreamStatus) this.recordStreamStatus(type, event, now, firstDeliveryTs as number);
       const followReason = !isTest && type === "channel.follow" ? this.recordFollowWave(now, actor.id) : null;
       const mergeBlocker = !isTest && (type === "channel.subscribe" || type === "channel.subscription.message")
@@ -480,9 +486,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       let persistedEvent = eventForParse;
       if (!isTest && deferredBySubscribe && type === "channel.subscribe" &&
           (mergeBlocker !== null || deferredEndSeq !== null)) {
-        persistedEvent = { ...eventForParse };
-        delete persistedEvent.alertwerk_sub;
-        delete persistedEvent.alertwerk_sub_notice;
+        persistedEvent = withoutSubStamp(eventForParse);
       } else if (deferredBySubscribe && type === "channel.subscribe" && subscribeNotice) {
         persistedEvent = { ...eventForParse, alertwerk_sub_notice: subscribeNotice };
       } else if (subscribeNoticeHold && subscribeNotice) {
@@ -1080,7 +1084,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
               refreshedStamp.duration_months = priorStamp.duration_months as number;
             }
           }
-          rawEvent.alertwerk_sub = refreshedStamp;
+          rawEvent.alertwerk_sub = withPriorSub(this.ctx.storage.sql, refreshedStamp, rawEvent,
+            { userId: current.user_id, eventAt: current.occurred_at, now, own: current });
           const updatedPayload = JSON.stringify(rawEvent);
           this.ctx.storage.sql.exec(
             "UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
@@ -1334,7 +1339,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         JSON.stringify(boundDecisionTrace(trace)), row.seq
       );
       this.persistTopfiIdForSelectedActions(row.seq, selectedActions, selectedTopfiId);
-      const payload = parseJson(current.payload);
+      const payload = payloadWithPriorSub(this.ctx.storage.sql, current, now);
       const storedPlan = parseJson(current.plan);
       if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload) &&
           isRecord(storedPlan) && storedPlan.notice_evidence_only === true) {

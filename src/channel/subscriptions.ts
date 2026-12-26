@@ -13,13 +13,14 @@ import {
   subscriptionNoticeDeadline, asRecords
 } from "./helpers";
 import {
-  SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
+  SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, SUB_SNAPSHOT_RETRY_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEvaluation } from "./evaluation";
+import { rememberResubHint, withPriorSub } from "./prior-sub";
 
 export const SUB_SWITCH_GRACE_MS = 10 * 60_000;
 export const SUB_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60_000;
-export const SUB_SNAPSHOT_RETRY_MS = 15 * 60_000;
+export { SUB_SNAPSHOT_RETRY_MS };
 export const SUB_SNAPSHOT_PAGES_PER_TICK = 3;
 
 interface SubSnapshotState {
@@ -54,6 +55,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
     let noticeKind: "sub" | "prime" | "gift" | null = null;
     let isPrime = false;
     let isGiftedResub = false;
+    let isLaterMonth = false;
     let durationMonths: number | null = null;
     let noticeTier: SubscriptionTier | null = null;
     if (type === "channel.subscription.end") {
@@ -74,6 +76,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
       const details = isRecord(event[noticeKey]) ? event[noticeKey] as Record<string, unknown> : null;
       isPrime = details?.is_prime === true;
       isGiftedResub = noticeType === "resub" && details?.is_gift === true;
+      isLaterMonth = noticeType === "resub" && details?.cumulative_months !== 1;
       durationMonths = (noticeType === "sub" || noticeType === "resub") &&
         Number.isSafeInteger(details?.duration_months) && (details?.duration_months as number) > 0
         ? details?.duration_months as number : null;
@@ -88,6 +91,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
         return "duplicate";
       }
       const arrivalSeq = this.nextArrivalSequence();
+      if (isLaterMonth) rememberResubHint(this.ctx.storage.sql, userId, now);
       if (type === "channel.subscription.end") {
         const heldBarrier = this.pendingSubscriptionMerge(userId, now, arrivalSeq);
         if (heldBarrier) {
@@ -225,6 +229,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
               ? priorStamp.duration_months : null };
           }
           const updatedStamp = applySubNotice(priorStamp, matchedNotice);
+          if (isLaterMonth) updatedStamp.prior_sub = true;
           const partialConversionNotice = updatedStamp.partial_conversion === true;
           const parsedPending = parsePersistedEvent(row.event_type as EventType, row.event_version, payload);
           const pendingSnapshot = isRecord(plan.ctx) ? plan.ctx as CtxSnapshot : { blocked: false };
@@ -1129,6 +1134,8 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
             row.user_id, typeof active.user_login === "string" ? active.user_login : null, active.tier, source, now,
             row.baseline_generation, row.received_at, row.source_event_at
           );
+          // The viewer has bought again. The end is the only proof of the earlier subscription and is deleted below.
+          rememberResubHint(this.ctx.storage.sql, row.user_id, now);
         } else {
           this.ctx.storage.sql.exec(
             `INSERT INTO sub_state
@@ -1227,8 +1234,9 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
           duration_months: notice.duration_months, tier: notice.tier };
       }
       if (payload.is_gift !== true) {
-        payload.alertwerk_sub = this.detectSubscribeStampAtRelease(row.user_id, payload, row.occurred_at,
-          now, notice, baselineGeneration, storedPlan.sub_family_barrier === true);
+        payload.alertwerk_sub = withPriorSub(this.ctx.storage.sql, this.detectSubscribeStampAtRelease(row.user_id,
+          payload, row.occurred_at, now, notice, baselineGeneration, storedPlan.sub_family_barrier === true),
+        payload, { userId: row.user_id, eventAt: row.occurred_at, now, own: row });
         this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'",
           JSON.stringify(payload), row.seq);
       }

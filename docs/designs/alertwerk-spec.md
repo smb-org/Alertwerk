@@ -1319,9 +1319,9 @@ Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalte
 |---|---|
 | alle | `{name}` (Anzeigename des Actors; leer bei blocked/anonym/ohne Actor), `{event}` (deutsche Phrase, siehe unten), `{channel}` (Kanal-Anzeigename) |
 | `channel.raid` | `{viewers}` und `{amount}` (`viewers`), `{category}` (Kategorie des Raiders, aus Get Channel; leer, wenn unbekannt) |
-| `channel.subscribe` | `{tier}` ("Stufe 1/2/3"), `{previous_tier}` ("Stufe 1/2/3"), `{upgrade_kind}` ("Höhere Stufe"/"Prime zu bezahlt"/"Geschenk zu bezahlt"), `{duration_months}` |
+| `channel.subscribe` | `{tier}` ("Stufe 1/2/3"), `{months}` (`1`; leer bei Upgrade, Geschenk und bekanntem früherem Sub), `{previous_tier}` ("Stufe 1/2/3"), `{upgrade_kind}` ("Höhere Stufe"/"Prime zu bezahlt"/"Geschenk zu bezahlt"), `{duration_months}` (gekaufte Monate) |
 | `channel.subscription.gift` | `{amount}` und `{total}` (`total`), `{tier}`, `{total_gifted}` (`cumulative_total`) |
-| `channel.subscription.message` | `{tier}`, `{months}` (`cumulative_months`), `{streak}`, `{message}` |
+| `channel.subscription.message` | `{tier}`, `{months}` (`cumulative_months`), `{streak}`, `{duration_months}` (gekaufte Monate), `{message}` |
 | `channel.cheer` | `{amount}` (`bits`), `{message}` |
 | `channel.bits.use` | `{amount}`, `{message}`, `{type}` (cheer/power_up/custom_power_up, deutsch) |
 | `channel.channel_points_custom_reward_redemption.add` | `{reward}`, `{cost}`, `{message}` (`user_input`) |
@@ -1330,7 +1330,9 @@ Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalte
 | `channel.chat.message` | `{command}`, `{args}`, `{message}` |
 | `alertwerk.follow_wave` | `{count}` (ignorierte Follows der Welle) |
 
-Die drei Upgrade-Platzhalter stammen aus `event.alertwerk_sub`; fehlt der Stempel, sind sie leer. Die Chat-Meldung wird nur dann bis zum Hold-Limit abgewartet, wenn eine der vier neuen Upgrade-Bedingungen genutzt wird. Eine bereits beim Ingest vorhandene frische Meldung kann auch ohne solche Regel zugeordnet werden; ohne Upgrade-Regel wird auf eine später eintreffende Meldung nicht gewartet.
+Bei `channel.subscribe` schickt Twitch keine Monatszahl, meldet damit aber auch Upgrades und Wiedereinsteiger. `{months}` ist deshalb nur dann `1`, wenn nichts dagegen spricht: Der Stempel nennt kein Upgrade, und Alertwerk kennt keinen früheren Sub des Zuschauers (`alertwerk_sub.prior_sub`, aus `sub_seen`, `sub_state` (ein nur aus dem Sub-Abgleich bekannter Stand zählt nicht, wenn dessen Lauf den Kauf selbst schon erfasst haben kann), noch wartenden Sub-Ereignissen, einer noch nicht abgeglichenen Resub-Meldung, einer noch nicht abgeglichenen Endmeldung vor dem Kauf oder einem kurzen Merker: aus einem Resub-Hinweis im Chat, einer Resub-Meldung ab dem 2. Monat oder einer abgeglichenen Endmeldung, nach der der Zuschauer schon wieder Sub ist; wartet das Ereignis auf ein anderes, bleibt der Nachweis als `alertwerk_prior_sub` im Payload; ein Nachweis, der während des Wartens eintrifft, gilt noch, bis die Entscheidung übernommen ist; der Merker steht 6 Minuten in `kv.sub_resub_hints`, höchstens 500 Zuschauer, und wirkt nur auf `{months}`). Einen früheren Sub, den Alertwerk nie gesehen hat, erkennt es nicht. Die Regelbedingung `ctx.sub_months` bleibt bei neuen Subs immer `1`. Ein Test ohne Upgrade-Felder ist ein erster Sub.
+
+`{previous_tier}`, `{upgrade_kind}` und bei neuen Subs `{duration_months}` stammen aus `event.alertwerk_sub`; fehlt der Stempel, sind sie leer. Die Chat-Meldung wird nur dann bis zum Hold-Limit abgewartet, wenn eine der vier neuen Upgrade-Bedingungen genutzt wird. Eine bereits beim Ingest vorhandene frische Meldung kann auch ohne solche Regel zugeordnet werden; ohne Upgrade-Regel wird auf eine später eintreffende Meldung nicht gewartet.
 
 **Zuschauertext** sind `{message}` und `{args}` (und ihre Quellfelder); sie gelten auch dann als Zuschauertext, wenn `read_user_text=false`: dann entfallen sie aus dem **gesprochenen** Text, werden aber in der Anzeige weiterhin als reiner Text gezeigt (7.3). `{name}` und `{category}` sind Fremdtext und unterliegen derselben Richtlinie, sobald sie gesprochen werden.
 

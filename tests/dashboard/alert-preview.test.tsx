@@ -423,3 +423,25 @@ describe("trimmed videos in previews", () => {
   });
 });
 
+
+it("shows the months of a sub rule as its test fills them", async () => {
+  const alert = sceneAlert();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    if (path.endsWith("/media")) return Response.json({ media: [] });
+    return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+  }));
+  clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 320 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 180 });
+  const rulePreview = (upgrade: boolean) => <AlertPreview channelId="preview-channel" alert={alert} eventType="alertwerk.sub"
+    conditions={{ v: 1, all: upgrade ? [{ field: "ctx.upgrade", op: "eq", value: true }] : [] }}
+    textOverride="[{months}|{upgrade_kind}]" forRule />;
+
+  const view = renderDashboard(rulePreview(false));
+  const canvas = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas]")!;
+  await waitFor(() => expect(canvas.textContent).toContain("[1|]"));
+  view.rerender(rulePreview(true));
+  await waitFor(() => expect(canvas.textContent).toContain("[|Höhere Stufe]"));
+});
