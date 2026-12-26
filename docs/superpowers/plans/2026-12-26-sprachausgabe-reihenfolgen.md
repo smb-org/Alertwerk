@@ -78,9 +78,9 @@ Am Code geprüft. Für zwei Audios ist keine Änderung nötig:
 
 **Vertrag (E7):** Auch das einzelne Audio kommt über `speakParts`, mit höchstens 4 s und nie über die übergebene Frist hinaus, einschließlich R2. Text, Zahl und Reihenfolge der Aufrufe, Adresse, Länge, `cache_hit` und Gründe bleiben im Normalfall gleich. `speak` selbst und die Hörprobe in `admin.ts` ändern sich nicht.
 
-- [ ] Rote Tests, je mit hängendem `head` und hängendem `put`: Alert ohne `tts.order` und Alert mit Reihenfolge an einer Seite ohne `voice_parts`: kein Audio, `unavailable`, Rückkehr zur Frist. Im Kanalpfad: Der Alert geht hinaus, die Bühne wird frei, der **nächste** Alert wird zugestellt.
-- [ ] `voice-scene-baseline.test.ts`, `voice.test.ts`, `after-voice-stage.test.ts`, `channel.test.ts` und `topfi.test.ts` bleiben ohne Anpassung grün; mit dieser Änderung in der Wegwerfkopie waren sie es.
-- [ ] Commit: `🐛 fix(voice): Alert nicht mehr auf hängenden Audio-Speicher warten lassen`
+- [x] Rote Tests, je mit hängendem `head` und hängendem `put`: Alert ohne `tts.order` und Alert mit Reihenfolge an einer Seite ohne `voice_parts`: kein Audio, `unavailable`, Rückkehr zur Frist. Im Kanalpfad: Der Alert geht hinaus, die Bühne wird frei, der **nächste** Alert wird zugestellt.
+- [x] `voice-scene-baseline.test.ts`, `voice.test.ts`, `after-voice-stage.test.ts`, `channel.test.ts` und `topfi.test.ts` bleiben ohne Anpassung grün; mit dieser Änderung in der Wegwerfkopie waren sie es.
+- [x] Commit: `🐛 fix(voice): Alert nicht mehr auf hängenden Audio-Speicher warten lassen`
 
 ### Task 2: Fehlenden Teil benennen, alte Diagnose ersetzen
 

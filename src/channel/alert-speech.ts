@@ -2,7 +2,7 @@ import type { ResolveSceneOptions } from "../shared/compose";
 import { alertSpeech, type AlertSpeechInput } from "../shared/speech";
 import { alertSpeechParts } from "../shared/speech-parts";
 import type { AlertDocument, VoiceOrder } from "../shared/types";
-import { speak, type VoiceOptions } from "../voice";
+import type { VoiceOptions } from "../voice";
 import { speakParts } from "../voice-parts";
 
 export interface AlertSpeechRequest extends AlertSpeechInput {
@@ -45,7 +45,8 @@ async function speakAtStart(input: AlertSpeechRequest, linkToken: string): Promi
   if (!speech.ok) return { ...SILENT, issue: "policy" };
   const named: AlertSpeech = { ...SILENT, text: speech.text, voiceName: input.doc.tts.voice };
   if (!hasSpeechService(input)) return { ...named, issue: "unconfigured" };
-  const audio = await speak({ ...speechOptions(input, linkToken), text: speech.text });
+  // Auch das einzelne Audio entsteht unter der gemeinsamen Frist: Ein hängender Speicher hält die Bühne nicht auf.
+  const [audio] = await speakParts({ ...speechOptions(input, linkToken), texts: [speech.text] });
   return audio ? { ...named, ttsUrl: audio.url, ttsMs: audio.ms, cacheHit: audio.cache_hit }
     : { ...named, issue: "unavailable" };
 }

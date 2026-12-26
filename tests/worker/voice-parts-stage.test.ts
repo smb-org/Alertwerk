@@ -153,8 +153,39 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
   const detail = async (id: string) => await request(`/events/${String((await row(id)).seq)}`, "GET", null, 200) as
     { actions: Array<{ type: string; reason: string | null }>; playback: Record<string, unknown> };
   const setDoc = (doc: AlertDocument): Promise<void> => instance.setAlertDocRawForTest(alertId, JSON.stringify(doc));
-  return { instance, mediaId, alertId, alerts, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
+  /** Ersetzt den Audio-Speicher des Kanals durch einen, bei dem `method` hängt; die Rückgabe gibt ihn frei. */
+  const hangStorage = async (method: StorageCall): Promise<() => Promise<void>> => {
+    const release: Array<() => void> = [];
+    let original: unknown;
+    await runInDurableObject(stub, (object) => {
+      const target = object as unknown as { env: Record<string, unknown> };
+      original = target.env;
+      target.env = { ...target.env, MEDIA: hangingBucket(method, release) };
+    });
+    return () => runInDurableObject(stub, (object) => {
+      (object as unknown as { env: unknown }).env = original;
+      for (const resolve of release.splice(0)) resolve();
+    });
+  };
+  return { instance, mediaId, alertId, alerts, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
     setAction, setDoc, row, render, enqueue, played, play, replay, spoken, detail };
+}
+
+type StorageCall = "head" | "put";
+
+/** `head` findet nichts, `put` gelingt; `method` bleibt offen, bis `release` abgearbeitet wird. */
+function hangingBucket(method: StorageCall, release: Array<() => void>) {
+  const hang = () => new Promise<null>((resolve) => { release.push(() => resolve(null)); });
+  return { head: method === "head" ? hang : async () => null, put: method === "put" ? hang : async () => null };
+}
+
+/** Scheitert, statt mit einem hängenden Aufruf selbst zu hängen. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`not finished after ${String(ms)} ms`)), ms);
+  });
+  try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 
 const ttsIssues = (actions: Array<{ type: string; reason: string | null }>) =>
@@ -358,6 +389,32 @@ describe("overlay page without voice_parts", () => {
   });
 });
 
+describe("audio storage that hangs with one audio at the start", () => {
+  it.each([
+    ["an alert without order", "head", CAPS, { order: undefined }],
+    ["an alert without order", "put", CAPS, { order: undefined }],
+    ["an order on a page without voice_parts", "head", OLD_CAPS, {}],
+    ["an order on a page without voice_parts", "put", OLD_CAPS, {}]
+  ] as const)("frees the stage for the next alert: %s, hanging %s", async (_name, method, caps, tts) => {
+    const test = await setup({ caps: [...caps], tts });
+    const release = await test.hangStorage(method);
+    await test.enqueue("hanging");
+    // Der Tick endet 8 s nach `now`, hier also nach 1,5 s.
+    const pending = test.instance.processQueuedAlertForTest(Date.now() - 6_500);
+    try {
+      const alert = await test.played("hanging", () => within(3_000, pending));
+      expectSilent(alert);
+      expect(ttsIssues((await test.detail("hanging")).actions)).toEqual(["unavailable"]);
+      expect(await test.render("hanging")).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: null });
+    } finally {
+      await release();
+      await pending;
+    }
+    await test.instance.setFetchFixturesForTest([audio()]);
+    expect((await test.play("next")).scene.tts).toMatchObject({ ms: SPEECH_MS });
+  });
+});
+
 describe("replay after a new overlay link", () => {
   it.each([
     ["untrimmed", false, 1], ["trimmed", true, 1], ["untrimmed, two parts", false, 2], ["trimmed, two parts", true, 2]
@@ -392,6 +449,33 @@ describe("replay after a new overlay link", () => {
     expect(mediaUrls(detail)).toHaveLength(2 + parts);
     expect(JSON.stringify(detail)).not.toMatch(/[?&]t=/u);
   });
+});
+
+describe("prepareAlertSpeech with one audio and hanging storage", () => {
+  const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+  // Der Digest läuft außerhalb der falschen Uhr.
+  const settle = () => new Promise<void>((resolve) => realSetTimeout(resolve, 20));
+
+  it.each([["head", 1_500, 1_500], ["put", 1_500, 1_500], ["head", 9_000, 4_000], ["put", 9_000, 4_000]] as const)(
+    "gives up on a hanging %s with %i ms left after %i ms", async (method, left, expected) => {
+      vi.useFakeTimers();
+      let result: unknown;
+      void prepareAlertSpeech({
+        doc: voiceDocument(1, { order: undefined }), placeholders: { name: "Testperson", message: "Hallo" }, phrase: "",
+        neutral: false, aiText: null, textOverride: null, readUserText: null, blockTerms: [], linkToken: "token",
+        channelId: "fixture-channel", env: { GOOGLE_TTS_API_KEY: "fixture-google-key" },
+        bucket: hangingBucket(method, []), deadlineAt: Date.now() + left,
+        fetcher: async () => Response.json({ audioContent: btoa("fixture-audio") })
+      }).then((value) => { result = value; });
+      await settle();
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      await settle();
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(result).toEqual({ ttsUrl: null, ttsMs: 0, voice: null, issue: "unavailable", text: "Danke Hallo",
+        voiceName: expect.any(String), cacheHit: null });
+    });
 });
 
 /** Zwei Audios stellt erst PR 2 zu; hier zählt nur, was aus ihnen wird. */
