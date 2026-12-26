@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { decryptAesGcm, encryptAesGcm, type AesGcmEnvelope } from "./crypto";
 import { isConfiguredSuperAdmin } from "./shared/auth";
 import { safeAvatarUrl } from "./channel/helpers";
+import type { ChatSlotState } from "./shared/changes";
 
 export type DirectoryChannelStatus = "invited" | "active" | "suspended";
 export type DirectoryMemberRole = "owner" | "manager";
@@ -536,6 +537,23 @@ export class DirectoryObject extends DurableObject<Env> {
     return this.ctx.storage.sql.exec<{ chat_enabled: number }>(
       "SELECT chat_enabled FROM channel WHERE broadcaster_id = ?", channelId
     ).toArray()[0]?.chat_enabled === 1;
+  }
+
+  /** What reserving a slot would find right now. Only reads, unlike `chatSlotEnabled` and `chatSlotReserved`. */
+  chatSlotState(channelId: string): ChatSlotState {
+    if (!isChannelId(channelId)) return "inactive";
+    const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus; chat_enabled: number }>(
+      "SELECT status, chat_enabled FROM channel WHERE broadcaster_id = ?", channelId
+    ).toArray()[0];
+    if (channel?.status !== "active") return "inactive";
+    if (channel.chat_enabled === 1) return "committed";
+    // A slot this channel has reserved is its own.
+    const taken = this.ctx.storage.sql.exec<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM channel c WHERE c.status = 'active' AND c.broadcaster_id <> ? AND
+       (c.chat_enabled = 1 OR EXISTS (SELECT 1 FROM chat_slot_reservation r
+         WHERE r.channel_id = c.broadcaster_id AND r.expires_at > ?))`, channelId, Date.now()
+    ).one().count;
+    return taken < MAX_CHAT_RULE_CHANNELS ? "available" : "full";
   }
 
   chatSlotReserved(channelId: string): boolean {

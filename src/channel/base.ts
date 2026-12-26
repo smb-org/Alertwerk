@@ -127,7 +127,9 @@ export abstract class ChannelBase extends DurableObject<Env> {
       always_actions: parseJson(row.always_actions) as RuleAction[],
       choices: parseJson(row.choices) as RuleChoice[], needs_remote: row.needs_remote === 1,
       tts_user_text: row.tts_user_text === null ? null : row.tts_user_text === 1,
-      updated_at: row.updated_at, revision: row.revision
+      updated_at: row.updated_at, revision: row.revision,
+      activation: row.activation_revision === row.revision && (row.activation_state === "pending" || row.activation_state === "failed")
+        ? row.activation_state : null
     };
   }
 

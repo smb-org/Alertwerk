@@ -12,7 +12,7 @@ export const CONFIG_GROUPS = {
 } as const;
 
 /** Settings with their own row in `kv`. */
-const OWN_ROW = { block_terms: "block_terms", voice: "voice_default", topfi: "topfi" } as const;
+export const OWN_ROW = { block_terms: "block_terms", voice: "voice_default", topfi: "topfi" } as const;
 
 export type SettingsGroup = keyof typeof CONFIG_GROUPS | keyof typeof OWN_ROW;
 

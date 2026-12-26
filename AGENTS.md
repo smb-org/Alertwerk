@@ -26,7 +26,11 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).
     - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
     - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge und Medien endgültig entfernen).
+    - Chat-Platz: `chat-activation.ts` (zurückgeholte Chat-Regeln vormerken, nach bestätigtem Platz einschalten, sonst aufgeben; Bedarf eines Kanals an EventSub-Typen und Chat-Platz).
     - Verweise und Revision: `references.ts` (Verweise von Regeln und Alerts), `revision.ts` (Höchststand der Revision).
+    - Abrufen: `list.ts` (Liste und Detail).
+    - Zurückholen, prüfen: `plan.ts` (Einstieg, rein lesend), `history.ts` (Verlauf lesen), `target.ts` (Zielzustand ohne Regeln), `plan-rules.ts` und `plan-variants.ts` (Regeln, Varianten, Reihenfolge), `repair.ts` (Verweise neu verbinden), `lookup.ts` (Verweisprüfung, auch beim Speichern und Importieren), `upgrade.ts` (alte Stände umwandeln), `merge.ts` (Varianten einfügen, Gewichte, neue Namen), `removal.ts` (Importiertes entfernen), `usage.ts` (wartende Ereignisse), `steps.ts` (Vertrag der Schritte).
+    - Zurückholen, anwenden: `apply.ts` (Plan neu rechnen und in einer Transaktion schreiben).
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
   - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
@@ -41,7 +45,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - Wer Konfiguration eines Kanals ändert, schreibt den Eintrag im Verlauf in derselben Transaktion (`src/channel/changes/element.ts`). Jede neue Route und jede neue öffentliche Methode des `ChannelObject` gehört in die Inventur in `tests/worker/changes-coverage.test.ts`, sonst scheitert der Test.
   - Neue `…ForTest`-Methoden stehen nur in `src/channel/test-hooks.ts`.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
-- `src/changes-api.ts`: Routen des Kanals für Papierkorb und Vorschau gelöschter Medien.
+- `src/changes-api.ts`: Routen des Kanals für Verlauf, Zurückholen (Prüfen, Anwenden mit Chat-Platz), Papierkorb und Vorschau gelöschter Medien.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
 - `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `changes.ts` (Typen, Kürzel und Fristen des Verlaufs), `voice-order.ts` (Ablauf nach der Stimme: Längen, Übergang, Fenster je Ebene; teils ins Overlay-Skript kopiert, deshalb in sich geschlossen), `speech.ts` (Wahl und Prüfung des Sprechtexts für Server und Beispielstimme), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).

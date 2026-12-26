@@ -8,7 +8,7 @@ import {
   type RuleConditions,
   type RuleEventType
 } from "../shared/types";
-import { resolveScene, validateComposition } from "../shared/compose";
+import { resolveScene } from "../shared/compose";
 import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
   uncoveredLeaves
@@ -24,17 +24,17 @@ import { isCounterName } from "../actions/counter";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
+import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS,
   persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
-  isRecord, parseJson, isTwitchId, isEventType, numberInRange, eventSubTypesChanged,
+  isRecord, parseJson, isTwitchId, isEventType, numberInRange,
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
-  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
@@ -42,19 +42,26 @@ import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
+import { listChanges, readChange } from "./changes/list";
+import { tableLookup, validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
+import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
+import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
 } from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
-import { runsOnNewerSchema } from "./changes/context";
+import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, reliableChatSlot, ruleNeeds } from "./changes/chat-activation";
+import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
+import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
+import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
-import type { ChangeActor } from "../shared/changes";
+import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
@@ -206,6 +213,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
     if (path === "/media/trash" && request.method === "GET") return apiJson({ media: listTrash(this.changeContext(), Date.now()) });
+    if (path === "/changes" && request.method === "GET") return listChanges(this.changeContext(), url.searchParams, Date.now());
+    const changeMatch = path.match(/^\/changes\/([1-9][0-9]*)$/u);
+    if (changeMatch && request.method === "GET") {
+      return readChange(this.changeContext(), Number(changeMatch[1]), url.searchParams, Date.now());
+    }
     const trashMatch = path.match(/^\/media\/([1-9][0-9]*)\/(restore|purge)$/u);
     if (trashMatch && request.method === "POST") {
       return this.changeTrash(request, Number(trashMatch[1]), trashMatch[2] as "restore" | "purge", actor!);
@@ -528,15 +540,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     const eventType = value.event_type as RuleEventType;
     const draft: Record<string, unknown> = { ...value, is_fallback: false, is_legacy_fallback: false };
+    delete draft.activation;
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
-    const referenceError = this.validateRuleReferences(eventType, conditions, value.always_actions, value.choices);
+    const referenceError = validateRuleReferences(this.references(), conditions, value.always_actions, value.choices);
     if (referenceError) return apiValidation([referenceError]);
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rule WHERE event_type = ?", eventType).one().n;
     if (count >= 100) return apiError("rule_limit", 409);
     const now = Date.now();
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const fallbackPosition = this.ctx.storage.sql.exec<{ position: number | null }>(
       `SELECT MIN(position) AS position FROM rule WHERE event_type = ?
        AND (is_fallback = 1 OR is_legacy_fallback = 1)`, eventType
@@ -563,11 +576,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
     }));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
   }
 
@@ -584,14 +593,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.event_type !== row.event_type) return apiValidation([{ field: "event_type", code: "immutable" }]);
     const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1,
       is_legacy_fallback: row.is_legacy_fallback === 1 };
+    // The dashboard sends back the rule it got. The note is the server's, and saving ends it.
+    delete draft.activation;
     const errors = validateRule(draft, row.event_type as RuleEventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
-    const referenceError = this.validateRuleReferences(row.event_type as RuleEventType, conditions, value.always_actions, value.choices);
+    const referenceError = validateRuleReferences(this.references(), conditions, value.always_actions, value.choices);
     if (referenceError) return apiValidation([referenceError]);
     if (!rollback && runsOnNewerSchema(this.changeContext()) &&
         losesReferences(ruleReferences(this.ruleFromRow(row)), ruleReferences(draft))) return apiError("delete_locked", 503);
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const nextRevision = row.revision + 1;
     const now = Date.now();
     const changes = this.changeContext();
@@ -599,7 +610,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     this.applySubscriptionCoverageChange(now, () => changeElement(changes, change, () => this.ctx.storage.sql.exec(
         `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
            priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
-           revision = ?, include_gifts = ?
+           revision = ?, include_gifts = ?, activation_state = NULL, activation_revision = NULL, activation_operation = NULL
          WHERE id = ? AND revision = ? AND record_id = ?`,
         row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
         typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
@@ -610,11 +621,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         id, row.revision, row.record_id
       )));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     return apiJson(this.readRule(id));
   }
 
@@ -630,7 +637,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (conflict) return conflict;
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
-    const beforeTypes = this.eventSubTypes();
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const now = Date.now();
     const changes = this.changeContext();
     const change = { kind: "rule", key: row.record_id, actor, now, rollback } as const;
@@ -643,11 +650,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         row.event_type, row.position);
     }));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes();
-    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
-      this.bumpChatRuleRevision();
-    }
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
@@ -683,7 +686,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", id)
           .toArray()[0]?.position;
         if (row && current !== position) this.ctx.storage.sql.exec(
-          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          `UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE id = ?`,
           position, now, id
         );
       });
@@ -692,7 +695,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?",
           legacyFallback.id).toArray()[0]?.position;
         if (current !== ids.length) this.ctx.storage.sql.exec(
-          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          `UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE id = ?`,
           ids.length, now, legacyFallback.id);
       }
       const fallback = rows.find((row) => row.is_fallback === 1);
@@ -701,7 +704,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           .toArray()[0]?.position;
         const fallbackPosition = ids.length + (legacyFallback ? 1 : 0);
         if (current !== fallbackPosition) this.ctx.storage.sql.exec(
-          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          `UPDATE rule SET position = ?, revision = revision + 1, updated_at = ?, ${KEEP_ACTIVATION} WHERE id = ?`,
           fallbackPosition, now, fallback.id);
       }
     }));
@@ -851,47 +854,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
   }
 
-  private validateRuleReferences(type: RuleEventType, conditions: RuleConditions, always: unknown, choices: unknown):
-    { field: string; code: string } | null {
-    for (const [index, condition] of conditions.all.entries()) {
-      if (condition.op === "in_list" || condition.op === "not_in_list") {
-        const listId = isRecord(condition.value) ? condition.value.list_id : null;
-        if (!Number.isSafeInteger(listId) || !this.ctx.storage.sql.exec<{ id: number }>(
-          "SELECT id FROM user_list WHERE id = ?", listId as number
-        ).toArray()[0]) return { field: `conditions.all[${index}].value.list_id`, code: "reference" };
-      }
-    }
-    const groups = [Array.isArray(always) ? always : [], ...(Array.isArray(choices) ? choices.map((item) =>
-      isRecord(item) && Array.isArray(item.actions) ? item.actions : []) : [])];
-    for (const [groupIndex, actions] of groups.entries()) for (const [actionIndex, action] of actions.entries()) {
-      if (!isRecord(action)) continue;
-      const actionPath = groupIndex === 0 ? `always_actions[${actionIndex}]`
-        : `choices[${groupIndex - 1}].actions[${actionIndex}]`;
-      const counterName = action.type === "counter" ? action.counter
-        : action.type === "ignore" ? action.count_as : null;
-      if (typeof counterName === "string" && this.counterNameIsReserved(counterName)) {
-        return { field: `${actionPath}.${action.type === "counter" ? "counter" : "count_as"}`,
-          code: "counter_deleted" };
-      }
-      const alertId = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : null;
-      if (alertId !== null && !this.ctx.storage.sql.exec<{ id: number }>(
-        "SELECT id FROM alert WHERE id = ?", alertId as number
-      ).toArray()[0]) return { field: actionPath, code: "alert_reference" };
-      if (action.type === "webhook" && (typeof action.target_id !== "string" ||
-          !this.readWebhookTargetRows().some((target) => target.id === action.target_id))) {
-        return { field: `${actionPath}.target_id`, code: "webhook_target_reference" };
-      }
-    }
-    return null;
-  }
-
   private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
     if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
-    const validation = this.validateAlertDocument(value.doc);
+    const validation = validateAlertDocument(this.references(), value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
@@ -917,7 +886,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       { revision: row.revision, record_id: row.record_id });
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
-    const validation = this.validateAlertDocument(value.doc);
+    const validation = validateAlertDocument(this.references(), value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name, id)) return apiError("alert_name_exists", 409);
@@ -957,16 +926,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         usedBy.push({ kind: "rule", id: rule.id, name: rule.name });
       }
     }
-    for (const event of this.ctx.storage.sql.exec<{ seq: number; plan: string | null; status: string }>(
-      `SELECT seq, plan, status FROM event
-       WHERE status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL`
-    ).toArray()) {
-      const plan = parseJson(event.plan);
-      if (isRecord(plan) && Array.isArray(plan.actions) && plan.actions.some((action) => isRecord(action) &&
-          (action.type === "alert" && action.alert_id === id || action.type === "topfi" && action.fallback_alert_id === id))) {
-        usedBy.push({ kind: "event", id: event.seq, name: event.status });
-      }
-    }
+    usedBy.push(...eventsUsingAlerts(this.ctx.storage, new Set([id])).map((event) => ({ ...event })));
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
     const changes = this.changeContext();
     const change = { kind: "alert", key: row.record_id, actor, now: Date.now() } as const;
@@ -982,11 +942,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?", name, exceptId).toArray().length > 0;
   }
 
-  private validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition> {
-    const mediaKinds = mediaKindsForValidation(this.ctx.storage.sql.exec<{
-      id: number; kind: string; pending_deletion: number;
-    }>("SELECT id, kind, pending_deletion FROM media").toArray());
-    return validateComposition(doc, mediaKinds);
+  private references(): ReferenceLookup {
+    return tableLookup(this.changeContext(), () => this.readWebhookTargetRows());
   }
 
   private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Response {
@@ -1318,7 +1275,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let confirmed: ChangeActor;
     try {
       // The last `await` before the transaction: the body has been read, nothing can take the role away unnoticed.
-      confirmed = await confirmActor(this.env, this.readKv("channel_id") ?? "", actor, sessionEpochOf(request),
+      confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
         action === "purge" ? ["owner", "admin"] : ["owner", "manager", "admin"]);
     } catch (error) {
       if (error instanceof AuthorizationError) return apiError(error.code, error.status);
@@ -1629,16 +1586,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private pendingEventReferencesCounter(name: string): boolean {
-    const mentions = (value: unknown): boolean => Array.isArray(value) && value.some((action) =>
-      isRecord(action) && (action.type === "counter" && action.counter === name ||
-        action.type === "ignore" && action.count_as === name));
-    const events = this.ctx.storage.sql.exec<{ plan: string | null }>(
-      "SELECT plan FROM event WHERE (fx_pending = 1 OR status = 'pending_eval') AND plan IS NOT NULL"
-    ).toArray();
-    return events.some((event) => {
-      const plan = parseJson(event.plan);
-      return isRecord(plan) && mentions(plan.actions);
-    });
+    return eventsUsingCounters(this.ctx.storage, new Set([name])).length > 0;
   }
 
   protected counterReferencesFromRules(rules: Rule[], forceRuleId?: number): string[] {
@@ -1661,10 +1609,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   protected reserveCounterName(name: string): void {
-    const stored = parseJson(this.readKv("counter_name_tombstones"));
-    const names = new Set(Array.isArray(stored) ? stored.filter(isCounterName) : []);
-    names.add(name);
-    this.writeKv("counter_name_tombstones", JSON.stringify([...names].sort()));
+    reserveCounterNames(this.changeContext(), [name]);
   }
 
   protected automaticCounterLabel(name: string): string {
@@ -1695,24 +1640,64 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
+  /** `POST /changes/restore/plan`: only reads. `chat` is what the Worker asked the `DirectoryObject` right before. */
+  async planRestore(request: unknown, chat: ChatSlotState): Promise<{ status: number; json: string; usesChatSlot: boolean }> {
+    const planned = planRestore(this.restoreContext(), request, reliableChatSlot(this.chatActivationContext(), chat), Date.now());
+    return planned.ok ? { status: 200, json: JSON.stringify(planned.plan), usesChatSlot: usesChatSlot(planned.steps) }
+      : { status: planned.status, json: JSON.stringify({ error: planned.error }), usesChatSlot: false };
+  }
+
+  /** `POST /changes/restore`. */
+  async applyRestore(input: ApplyRestoreInput): Promise<{ status: number; json: string }> {
+    const answer = await applyRestore({
+      ...this.restoreContext(), ...this.chatActivationContext(),
+      confirm: (actor, session) => confirmActor(this.env, this.directoryChannelId() ?? "", actor,
+        actor.id === session.uid ? session.epoch : null, ["owner", "manager", "admin"]),
+      sceneSize: () => this.sceneSize(),
+      bumpTopfiOverlayVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
+      notifyTopfiOverlay: () => this.notifyTopfiOverlayConfigChanged(),
+      applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
+      broadcastCounter: (name) => {
+        const counter = this.readCounter(name);
+        if (counter) this.broadcastCounter(counter);
+      },
+      broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name)
+    }, input);
+    if (answer.status === 200) await this.nextWake();
+    return { status: answer.status, json: JSON.stringify(answer.body) };
+  }
+
+  /**
+   * The slot for the restore with this id is committed, says the Worker. Switches its rules on if the directory agrees, and
+   * returns the answer to the restore as it is now; null if there is no such restore.
+   */
+  async confirmRestoredChatRules(operationId: string): Promise<string | null> {
+    const ctx = this.chatActivationContext();
+    const channelId = this.readKv("channel_id");
+    if (channelId) await confirmChatRules(ctx, this.env.DIRECTORY.getByName("directory"), channelId, operationId);
+    await this.nextWake();
+    const answer = readRestoreResponse(ctx, operationId);
+    return answer && JSON.stringify(answer);
+  }
+
+  private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {
+    return { ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
+      validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
+        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response) };
+  }
+
   private configTransferContext(): ConfigTransferContext {
     return {
-      ...this.changeContext(),
+      ...this.chatActivationContext(),
       readRules: () => this.readRules(null),
       readWebhookTargets: () => this.readWebhookTargetRows(),
       blockTerms: () => this.blockTerms(),
-      validateAlertDocument: (doc) => this.validateAlertDocument(doc),
-      validateRuleReferences: (type, conditions, always, choices) =>
-        this.validateRuleReferences(type, conditions, always, choices),
+      references: this.references(),
       prepareSettings: (value) => {
         const settings = this.prepareSettingsConfig(value);
         return settings instanceof Response ? null : settings;
       },
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
-      eventSubTypes: () => this.eventSubTypes(),
-      reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),
-      invalidateRuleCache: () => this.invalidateRuleCache(),
-      bumpChatRuleRevision: () => this.bumpChatRuleRevision(),
       broadcastCounter: (counter) => this.broadcastCounter(counter),
       broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
       wake: () => this.trackBackgroundWork(this.nextWake())
@@ -1830,40 +1815,6 @@ function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string
     target[segments.at(-1)!] = value;
   }
   return merged;
-}
-
-async function readApiJson(request: Request, maxBytes: number): Promise<
-  { ok: true; value: Record<string, unknown> } | { ok: false; status: number; error: string }
-> {
-  const contentLength = request.headers.get("content-length");
-  if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) > maxBytes)) {
-    return { ok: false, status: 413, error: "body_too_large" };
-  }
-  if (!request.body) return { ok: false, status: 400, error: "invalid_json" };
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  let value: unknown;
-  try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      totalBytes += next.value.byteLength;
-      if (totalBytes > maxBytes) {
-        try { await reader.cancel(); } catch { /* Keep the size rejection. */ }
-        return { ok: false, status: 413, error: "body_too_large" };
-      }
-      chunks.push(next.value);
-    }
-    const bytes = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
-  } catch {
-    try { await reader.cancel(); } catch { /* Body may already be closed. */ }
-    return { ok: false, status: 400, error: "invalid_json" };
-  } finally { reader.releaseLock(); }
-  return isRecord(value) ? { ok: true, value } : { ok: false, status: 400, error: "object_required" };
 }
 
 interface HelixUserRecord { id: string; login: string; display_name: string }

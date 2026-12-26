@@ -7,6 +7,7 @@ import {
 import { isRecord, parseJson, isTwitchId, readGeneration, closeSocket } from "./helpers";
 import { EVENTSUB_RECONCILE_DELAYS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
+import { CHAT_EVENT_TYPE, ruleNeeds, type ChatActivationContext } from "./changes/chat-activation";
 import { changeRefusal, tryChange } from "./changes/record";
 import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
 import type { ChangeActor } from "../shared/changes";
@@ -149,9 +150,18 @@ export abstract class ChannelEventSub extends ChannelStage {
     return result;
   }
 
+  /** `enabled` also if rules only wait for the slot, although `eventSubTypes` has nothing to subscribe to for them yet. */
   chatRuleState(): { enabled: boolean; revision: number } {
-    return { enabled: this.eventSubTypes().includes("channel.chat.message"),
+    return { enabled: ruleNeeds({ sql: this.ctx.storage.sql, eventSubTypes: () => this.eventSubTypes() }).chat,
       revision: readGeneration(this.readKv("chat_rule_revision")) };
+  }
+
+  protected chatActivationContext(): ChatActivationContext {
+    return { ...this.changeContext(), eventSubTypes: () => this.eventSubTypes(),
+      reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),
+      bumpChatRuleRevision: () => this.bumpChatRuleRevision(), invalidateRuleCache: () => this.invalidateRuleCache(),
+      chatRuleState: () => this.chatRuleState(),
+      chatSlotBlock: () => this.isSuspended() ? "channel_suspended" : this.isActivated() ? null : "channel_inactive" };
   }
 
   private async syncReconciledChatSlot(state: { enabled: boolean; revision: number }): Promise<boolean> {
@@ -744,10 +754,12 @@ export abstract class ChannelEventSub extends ChannelStage {
           readGeneration(this.readKv("eventsub_reconcile_generation"))) ||
             !this.isEventSubReconcileCurrent(reconciliation.generation)) return;
         const chatState = this.chatRuleState();
+        const isWaitingOnly = chatState.enabled && !this.eventSubTypes().includes(CHAT_EVENT_TYPE);
         const localResult = await reconcileLocalEventSubChatSlot({
           enabled: chatState.enabled,
           removeOwnedChat: () => this.removeOwnedChatEventSubSubscriptions(fetcher),
-          syncSlot: () => this.syncReconciledChatSlot(chatState),
+          // Rules that only wait for the slot have their own retries.
+          syncSlot: async () => await this.syncReconciledChatSlot(chatState) || isWaitingOnly,
           isCurrent: () => readGeneration(this.readKv("eventsub_retry_generation")) === retryGeneration &&
             this.isEventSubReconcileCurrent(reconciliation.generation)
         });
@@ -790,9 +802,11 @@ export abstract class ChannelEventSub extends ChannelStage {
       const desiredTypes = this.eventSubTypes();
       const directory = this.env.DIRECTORY.getByName("directory");
       const chatState = this.chatRuleState();
+      // In this order: a reservation that is committed in between shows up in one of the two answers.
+      const chatSlotReserved = await directory.chatSlotReserved(channelId);
       const chatSlotCommitted = await directory.chatSlotCommitted(channelId);
       let chatHasSlot = chatSlotCommitted;
-      const chatReservationPending = !chatHasSlot && await directory.chatSlotReserved(channelId);
+      const chatReservationPending = !chatHasSlot && chatSlotReserved;
       if (desiredTypes.includes("channel.chat.message") && !chatHasSlot && !chatReservationPending) {
         chatHasSlot = await directory.syncChatSlot(channelId, true, chatState.revision);
       }
@@ -834,7 +848,10 @@ export abstract class ChannelEventSub extends ChannelStage {
           !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
       if (!this.persistEventSubState(activeReconciliation.generation, result.state)) return;
       const failedTypes = [...result.failedTypes, ...(chatCapacityMissing ? ["channel.chat.message"] : [])];
-      if (!chatCapacityMissing && (chatState.enabled || chatSlotCommitted)) {
+      // Rules that only wait for the slot have their own retries; here they just keep one that is there. If nobody needs the
+      // slot any more, the directory has to learn the revision before a reservation is committed late with an older one.
+      if (!chatCapacityMissing && (desiredTypes.includes("channel.chat.message") || chatSlotCommitted ||
+          chatReservationPending && !chatState.enabled)) {
         const slotSynced = await this.syncReconciledChatSlot(chatState);
         if (!eventSubGenerationsMatch(retryGeneration, activeReconciliation.generation,
           readGeneration(this.readKv("eventsub_retry_generation")),

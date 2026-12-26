@@ -80,7 +80,9 @@ const WORKER_ROUTES: Record<string, Coverage> = {
 
 /** `src/changes-api.ts`. */
 const CHANGES_ROUTES: Record<string, Coverage> = {
-  "GET /media/trash": READS, "GET /changes/media/*": READS,
+  "GET /media/trash": READS, "GET /changes/media/*": READS, "GET /changes": READS, "GET /changes/*": READS,
+  "POST /changes/restore/plan": { not: "prüft nur, was ein Zurückholen ergäbe" },
+  "POST /changes/restore": logged("Zurückholen"),
   "POST /media/*/(restore|purge)": logged("Medium zurückholen", "Medium endgültig löschen")
 };
 
@@ -88,7 +90,7 @@ const CHANGES_ROUTES: Record<string, Coverage> = {
 const CHANNEL_ROUTES: Record<string, Coverage> = {
   "GET /alerts": READS, "GET /alerts/*": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
   "GET /events/*": READS, "GET /lists": READS, "GET /lists/*": READS, "GET /lists/*/members": READS, "GET /media": READS,
-  "GET /media/trash": READS, "GET /rules": READS, "GET /rules/counts": READS, "GET /topfi": READS, "GET /voices": READS,
+  "GET /media/trash": READS, "GET /changes": READS, "GET /changes/*": READS, "GET /rules": READS, "GET /rules/counts": READS, "GET /topfi": READS, "GET /voices": READS,
   "POST /alerts": logged("Alert anlegen"), "PUT /alerts/*": logged("Alert ändern"), "DELETE /alerts/*": logged("Alert löschen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
   "POST /rules/reorder": logged("Regeln sortieren"),
@@ -121,7 +123,9 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   setTopfiSecret: logged("Topfi-Zugang setzen"), removeTopfiSecret: logged("Topfi-Zugang entfernen"),
   importConfig: logged("Import"), setSuspended: logged("Sperren", "Freigeben", "Sperre im Alarm"),
   storeUserToken: logged("Autorisieren"), onRevocation: logged("Widerruf"), getUserAccessToken: logged("Token abgelehnt"),
-  actionStatus: READS, trashedMediaKey: READS, listWebhookTargets: READS, listCounters: READS, exportConfig: READS,
+  actionStatus: READS, trashedMediaKey: READS, planRestore: READS, applyRestore: logged("Zurückholen"),
+  confirmRestoredChatRules: { not: "Teil des Zurückholens; schaltet dessen Chat-Regeln ein, mit eigenem System-Eintrag (changes-chat.test.ts)" },
+  listWebhookTargets: READS, listCounters: READS, exportConfig: READS,
   eventStatuses: READS, eventSubTypes: READS, chatRuleState: READS, getEventSubState: READS, getEventSubSyncStatus: READS,
   oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, topfiJob: READS,
   getStageHolder: READS, checkLink: READS, mediaIsServable: READS, getLinkGenerations: READS,
@@ -417,6 +421,13 @@ const CALLS: Record<string, Call> = {
     const path = await trashedMedium(channel);
     return { method: "POST", path: `${path}/purge`, body: { trashed_at: await trashedAt(channel, path) } };
   } },
+  "Zurückholen": { action: "restore", kinds: ["alert"], origin: "restore", write: async (channel) => {
+    const alert = await newAlert(channel);
+    await call(channel, "DELETE", `/alerts/${String(alert.id)}`, identity(alert));
+    const seqs = [await lastEntry(channel)];
+    const { plan_id } = await call(channel, "POST", "/changes/restore/plan", { seqs });
+    return { method: "POST", path: "/changes/restore", body: { seqs, plan_id } };
+  } },
   "Webhook-Ziel anlegen": { action: "create", kinds: ["webhook_target"], write: async () =>
     ({ method: "POST", path: "/webhook-targets", body: WEBHOOK }) },
   "Webhook-Ziel löschen": { action: "delete", kinds: ["webhook_target"], write: async (channel) =>
@@ -649,7 +660,8 @@ describe("Wirkung", () => {
   }
 
   // Only the channel itself is suspended here, not the Directory, so that every call still reaches it.
-  const suspendedCalls = Object.entries(CALLS).filter(([name, item]) => item.write || ["Import", "Widerruf"].includes(name));
+  // Restoring needs the entries that are deleted here, so `changes-apply.test.ts` has a test of its own for it.
+  const suspendedCalls = Object.entries(CALLS).filter(([name, item]) => item.write && name !== "Zurückholen" || ["Import", "Widerruf"].includes(name));
   for (const [name, item] of suspendedCalls) {
     it(`${name}: Im gesperrten Kanal ist der Ablauf des Eintrags geplant`, async () => {
       const channel = await addChannel();

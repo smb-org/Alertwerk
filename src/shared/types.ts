@@ -104,6 +104,8 @@ export interface Rule {
   tts_user_text: boolean | null;
   updated_at: number;
   revision: number;
+  /** A restored rule for chat that is off: `pending` until the channel has its slot, `failed` if it got none. Only the server sets it. */
+  activation?: "pending" | "failed" | null;
 }
 
 export interface CtxSnapshot {

@@ -260,7 +260,7 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 
 ### 6.5 Zähler
 
-Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde.
+Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt.
 
 ### 6.6 Alte Stände nach Migrationen
 
@@ -279,6 +279,8 @@ Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicher
 - Beim ganzen Eintrag ist **„Importiertes dabei entfernen“** vorausgewählt. Sonst stünden alte und neue Fassung nebeneinander: doppelte Regeln, belegte Namen, zwei „Sonst“-Regeln, schnell mehr als 100 Alerts. Entfernt wird nur, was seit dem Import unverändert ist und von nichts Verbleibendem gebraucht wird; der Rest bleibt und wird vorher genannt. Läuft ein betroffener Alert oder wartet ein Ereignis auf ihn, kommt `409 in_use`.
 - Das Entfernte steht mit Stand im neuen Eintrag. Das Zurückholen eines Imports ist damit selbst umkehrbar.
 - Bei einem überschriebenen Zähler gilt der alte Stand plus das, was seit dem Import gezählt wurde.
+- Bei einem vom Import angelegten Zähler gilt schon eine reine Änderung an Name oder Ziel als „geändert“: Er bleibt stehen. Was Ereignisse weitergezählt haben, hält ihn dagegen nicht.
+- Wird das Zurückholen eines Imports selbst zurückgeholt, wird „Sonst“ getauscht: Das eingesetzte geht, das damals entfernte kommt zurück, solange niemand das heutige geändert hat.
 
 Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand oder geändert wurde, bleibt.
 
@@ -307,7 +309,7 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 3. Erst wenn das `DirectoryObject` den Platz festgeschrieben hat, schaltet das `ChannelObject` die Regeln **dieses Vorgangs** ein. Es verlässt sich nicht auf eine gemeldete Zusage, sondern fragt den Platz unmittelbar davor selbst ab. Eine verspätete Bestätigung kann so weder Regeln eines anderen Vorgangs noch welche ohne Platz einschalten. Das Einschalten erhöht die Revision und erscheint als System-Eintrag. Das geschieht normalerweise noch im selben Request.
 4. Klappt das nicht, versucht es der Alarm-Tick mit den Abständen des EventSub-Abgleichs erneut (5 s bis 1 h). Danach wird der Vermerk zu „kein Chat-Platz“, die Regel bleibt aus, und ein System-Eintrag nennt den Grund.
 
-Die Antwort auf das Zurückholen nennt je Chat-Regel `aktiv`, `noch nicht aktiv` oder `ausgeschaltet` mit Grund; Regelliste und Verlauf zeigen dasselbe. „Sonst“ für Chat kann nicht ausgeschaltet sein und ist deshalb ohne bestätigten Platz `nicht möglich`; der heutige Stand bleibt.
+Die Antwort auf das Zurückholen nennt je Chat-Regel `aktiv`, `noch nicht aktiv` oder `ausgeschaltet` mit Grund; Regelliste und Verlauf zeigen dasselbe. „Sonst“ für Chat kann nicht ausgeschaltet sein und ist deshalb ohne bestätigten Platz `nicht möglich`; der heutige Stand bleibt. Als bestätigt zählt der Platz nur, solange eine eingeschaltete Regel ihn braucht: War „Sonst“ die einzige Chat-Regel mit Ausgabe, ist sie nicht zurückholbar, auch wenn Plätze frei sind.
 
 ## 8 Speicher, Fristen, Datenschutz
 
@@ -376,7 +378,7 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
 | `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
 
-`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
+`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
 
 ## 10 Oberfläche
 
