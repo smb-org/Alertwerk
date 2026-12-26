@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Rule, RuleEventType } from "../../shared/types";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
@@ -13,7 +13,7 @@ function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
 export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
   loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onToggle, onDelete,
-  onMove }: {
+  onMove, newDraft }: {
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
   alerts: AlertChoice[]; lists: RuleListItem[]; counters: CounterItem[]; selectedId: number | undefined; busy: boolean;
   loading: { data: unknown; isPending: boolean; isFetching: boolean; isError: boolean; error: unknown };
@@ -23,6 +23,8 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
   onOpenSubRule: (rule: Rule) => void; onSelect: (rule: Rule) => void; onEdit: (rule: Rule) => void;
   onToggle: (rule: Rule) => Promise<void>; onDelete: (rule: Rule) => Promise<void>;
   onMove: (rule: Rule, offset: number) => Promise<void>;
+  /** Die noch nie gespeicherte Regel im Editor. */
+  newDraft?: { name: string; onOpen: () => void };
 }) {
   const onGiftTab = eventType === "channel.subscription.gift";
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
@@ -50,6 +52,8 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
     return hiddenRuleWarning(rule, ordered, eventType === "alertwerk.sub" ? giftRules : null);
   }
   const movable = rules.filter((rule) => !rule.is_fallback && !rule.is_legacy_fallback);
+  // Nur was in dieser Liste angefasst wurde, lässt sich hier ablegen, kein Inhalt von außen.
+  const dragged = useRef<number | null>(null);
   /** Gezogene Regel auf eine andere derselben Linie fallen lassen; die Pfeile bleiben der Weg ohne Maus. */
   function dropOn(target: Rule, fromId: number): void {
     const from = movable.find((rule) => rule.id === fromId);
@@ -106,6 +110,13 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
           : "Die Sub-Regeln für verschenkte Subs konnten nicht geladen werden. Die Liste zeigt nur die eigenen Regeln; die wirkliche Prüfreihenfolge kann davon abweichen."}</p>}
       {showList && onGiftTab && subLoading.isPending &&
         <p className="muted rules-message" data-inherited-status>Sub-Regeln für verschenkte Subs werden geladen …</p>}
+      {newDraft && <article className="rule-row draft-row is-selected" data-draft>
+        <span className="rule-gutter" aria-hidden="true" />
+        <div className="rule-body"><button type="button" className="rule-info" onClick={newDraft.onOpen}>
+          <span className="rule-title"><strong>{newDraft.name.trim() || "Neue Regel"}</strong></span>
+          <span className="rule-sentence"><span className="rule-conditions">nicht gespeichert</span></span>
+        </button></div>
+      </article>}
       {showList && listedRules.filter(matches).map((rule) => {
         const own = ownRulesById.get(rule.id);
         if (!own || own.event_type !== eventType) {
@@ -122,6 +133,7 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
           busy={busy}
           conditions={conditionsText(own, lists)}
           outs={branches(own, alerts, counters)}
+          draggedRef={dragged}
           onDrop={(fromId) => dropOn(own, fromId)}
           personal={tabMarksRules && !own.is_fallback && isPersonalRule(own)}
           includesGifts={eventType === "alertwerk.sub" && own.include_gifts === true}

@@ -299,6 +299,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     clearPreview();
   }
   useLayoutEffect(() => { ruleCheckGeneration.current += 1; }, [checkedRuleKey]);
+  // Zusammenfassung, Prüfen und Testen nennen dieselben Werte; ein Geschenk hat weniger davon.
+  const savedTestValues = selectedSaved ? ruleTestFields(selectedSaved, fields) : {};
+  const testValues = giftTest ? giftTestFields(savedTestValues) : savedTestValues;
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draft, ...patch });
   }
@@ -503,10 +506,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const targetAction = draftRef.current.always_actions[index];
     const targetIdentity = targetAction?.type === "counter" ? getActionIdentity(targetAction) : null;
     const targetCounter = targetAction?.type === "counter" ? targetAction.counter : undefined;
-    const targetCounterVersion = targetIdentity === null ? 0 : (counterSelectionVersions.current.get(targetIdentity) ?? 0) + 1;
-    if (targetIdentity !== null) counterSelectionVersions.current.set(targetIdentity, targetCounterVersion);
     const ok = confirmLive("save");
     if (ok !== true && !(await ok)) return;
+    // Erst ein bestätigter Versuch löst die früheren ab, ein abgebrochener nicht.
+    const targetCounterVersion = targetIdentity === null ? 0 : (counterSelectionVersions.current.get(targetIdentity) ?? 0) + 1;
+    if (targetIdentity !== null) counterSelectionVersions.current.set(targetIdentity, targetCounterVersion);
     try {
       const counter = await request<CounterItem>(api + "/counters", { method: "POST", body: { label } });
       queryClient.setQueryData<{ counters: CounterItem[] }>(keys.channel(channelId, "counters"), (current) => ({
@@ -632,7 +636,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         conditions: Array<{ field: string; matched: boolean }>; text?: string }>(
         api + "/rules/" + ruleId + "/preview", {
           method: "POST", body: { ...choice, ...(giftTest ? { as: "gift" } : {}),
-            fields: giftTest ? giftTestFields(ruleTestFields(selectedSaved, fields)) : ruleTestFields(selectedSaved, fields) }
+            fields: testValues }
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
           selectedSaved?.id !== ruleId || askedAsGift !== giftTestRef.current) return;
@@ -647,7 +651,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     } catch (error) {
       if (checkGeneration === ruleCheckGeneration.current && generation === selectionGeneration.current && currentEventType === eventType &&
           askedAsGift === giftTestRef.current) {
-        setStatus(ruleError(error));
+        // #status steht im Editor, den das Handy in der Listenansicht ausblendet; die Meldung sieht man immer.
+        const message = ruleError(error, "Die Regel konnte nicht geprüft werden.");
+        setStatus(message);
+        toast(message, "error");
       }
     }
   }
@@ -662,8 +669,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
     if (ok !== true && !(await ok)) return;
     const sentGift = giftTest;
-    const allFields = ruleTestFields(selectedSaved, catalog[eventType]);
-    const fields = sentGift ? giftTestFields(allFields) : allFields;
+    const fields = testValues;
     const incomingType = sentGift ? "channel.subscription.gift"
       : eventType === "alertwerk.sub" ? concreteSubType({ payload: fields }) : eventType;
     const body: Record<string, unknown> = {
@@ -676,7 +682,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       await request(api + "/test", { method: "POST", body });
       toast("Test gesendet.");
     } catch (error) {
-      setStatus(ruleError(error));
+      const message = ruleError(error, "Der Test konnte nicht gesendet werden.");
+      setStatus(message);
+      toast(message, "error");
     } finally {
       testInFlight.current.delete(ruleId);
       setTestingRules(new Set(testInFlight.current));
@@ -689,22 +697,30 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
 
   const subRules = subRulesQuery.data?.rules ?? noRules;
   const focusRuleId = useRef<number | null>(null);
+  const [focusRequest, requestFocus] = useReducer((count: number) => count + 1, 0);
   const [revealRequest, requestReveal] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => { if (revealRequest > 0) revealRuleEditor(); }, [revealRequest]);
   useEffect(() => {
     if (focusRuleId.current === null || view !== "line") return;
-    const target = document.querySelector<HTMLElement>(`#rules [data-rule-id='${String(focusRuleId.current)}'] .rule-info`);
+    // Am Handy ist die Liste hinter dem Editor ausgeblendet, dort bekommt dessen Kopf den Fokus.
+    const target = document.querySelector<HTMLElement>(window.matchMedia?.("(max-width: 899px)").matches ? "#rules-editor-head"
+      : `#rules [data-rule-id='${String(focusRuleId.current)}'] .rule-info`);
     if (!target) return;
     focusRuleId.current = null;
     target.focus();
-  }, [view, eventType, rules]);
+  }, [view, eventType, rules, focusRequest]);
   function openSubRule(listed: Rule): void {
     openRule(subRules.find((item) => item.id === listed.id) ?? listed);
   }
   /** Öffnet eine Regel auf ihrer Linie, auch wenn das eine andere als die gezeigte ist. */
   function openRule(rule: Rule): void {
     setPane("edit");
-    if (dirty && rule.id === selectedRule?.id && rule.event_type === eventType) { setView("line"); return; }
+    if (dirty && rule.id === selectedRule?.id && rule.event_type === eventType) {
+      setView("line");
+      focusRuleId.current = rule.id;
+      requestFocus();
+      return;
+    }
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     if (dirty) discard();
     selectionGeneration.current += 1;
@@ -721,9 +737,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setForceChoice("");
     setDraft(normalizeRuleForSentenceEditor(rule));
     focusRuleId.current = rule.id;
+    requestFocus();
   }
   function openLine(type: RuleEventType, rule?: Rule): void {
-    if (rule) { openRule(rule); return; }
+    // Der Plan zeichnet bei verschenkten Subs Kopien mit neuer Position; der Entwurf braucht die gespeicherte Regel.
+    if (rule) { openRule(allRulesQuery.data?.rules.find((item) => item.id === rule.id) ?? rule); return; }
     if (type !== eventType) switchType(type);
     setView("line");
   }
@@ -751,7 +769,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
   const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
   const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
-  const test = <RuleTestPanel summary={testSummary(selectedSaved ? ruleTestFields(selectedSaved, fields) : {}, fields)}
+  const test = <RuleTestPanel summary={testSummary(testValues, fields)} pane={pane}
+    target={selectedSaved ? "„" + (selectedSaved.is_fallback ? "Sonst" : selectedSaved.name) + "“" : "Neue Regel"}
     preview={preview} fields={fields} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
     includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
@@ -779,7 +798,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         }}
         onNewRule={() => startNewRule()} onOpenSubRule={openSubRule} onSelect={selectRule}
         onEdit={(rule) => { if (selectRule(rule)) requestReveal(); }}
-        onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule} />
+        onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule}
+        {...(creating ? { newDraft: { name: draft.name, onOpen: () => setPane("edit") } } : {})} />
       <section className="rule-editor satz-editor">
         <button type="button" className="bench-back link-plain" data-pane-back onClick={() => setPane("list")}>← Zur Liste</button>
         <div className="bench-preview" data-rule-preview-mount>
@@ -790,7 +810,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         <form id="rule-form" noValidate data-dirty={String(dirty)} onSubmit={(event) => event.preventDefault()}>
           <input id="rule-id" type="hidden" value={selectedSaved?.id ?? ""} readOnly />
           <input id="revision" type="hidden" value={draft.revision} readOnly />
-          <div className="satz-head" role="group" aria-label={editorTitle} tabIndex={-1}>
+          <div className="satz-head" id="rules-editor-head" role="group" aria-label={editorTitle} tabIndex={-1}>
             <label className="satz-rule-name"><span className="sr-only">Name der Regel</span>
               {/* Umbrechen statt abschneiden: ein Feld, das mitwächst, ohne Zeilenumbrüche anzunehmen. */}
               <textarea id="name" rows={1} maxLength={80} required value={draft.name} disabled={fallback}

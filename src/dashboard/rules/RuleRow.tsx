@@ -1,15 +1,17 @@
+import type { MutableRefObject } from "react";
 import type { Rule } from "../../shared/types";
 import { BranchMark } from "./BranchMark";
 import { RuleMenu } from "./RuleMenu";
 import { branchText, type Branch } from "./rule-line";
 
-export function RuleRow({ rule, selected, rules, busy, conditions, outs, onDrop, personal, includesGifts, warning, onSelect, onEdit, onToggle, onDelete, onMove }: {
+export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, onSelect, onEdit, onToggle, onDelete, onMove }: {
   rule: Rule;
   selected: boolean;
   rules: Rule[];
   busy: boolean;
   conditions: string;
   outs: Branch[];
+  draggedRef: MutableRefObject<number | null>;
   onDrop: (fromId: number) => void;
   personal: boolean;
   includesGifts: boolean;
@@ -29,6 +31,9 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, onDrop,
   const topfi = [...(rule.always_actions ?? []), ...(rule.choices ?? []).flatMap((choice) => choice.actions)]
     .some((action) => action.type === "topfi");
 
+  const shares = outs.filter((out) => !out.always);
+  const always = outs.find((out) => out.always);
+
   const info = (
     <button type="button" className="rule-info rule-edit" aria-label={"Regel bearbeiten: " + rule.name} onClick={onSelect}
       aria-describedby={describedBy || undefined}>
@@ -41,12 +46,13 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, onDrop,
         <span className="rule-conditions">{conditions}</span>
         {/* Mehrere Ausgänge zeigt nur die gewählte Regel einzeln; ein einzelnes Ziel bleibt rechts, ohne Höhensprung. */}
         {selected && outs.length > 1 && <span className="rule-branches">
-          {outs.slice(0, 3).map((out, at) => <span key={at}>{branchText(out)}</span>)}
-          {outs.length > 3 && <span>+{outs.length - 3} weitere</span>}
+          {shares.slice(0, 3).map((out, at) => <span key={at}>{branchText(out)}</span>)}
+          {shares.length > 3 && <span>+{shares.length - 3} weitere</span>}
+          {always && <span>{always.name}</span>}
         </span>}
       </span>
-      {(!selected || outs.length === 1) && <span className="rule-dest"><BranchMark kind={outs[0]!.kind} /><span>{outs[0]!.name}</span>
-        {outs.length > 1 && <b>+{outs.length - 1}</b>}</span>}
+      {(!selected || outs.length === 1) && <span className="rule-dest"><BranchMark kind={outs[0]!.kind} /><span>{outs[0]!.kind === "none" ? branchText(outs[0]!) : outs[0]!.name}</span>
+        {shares.length > 1 && <b>+{shares.length - 1}</b>}</span>}
       {warning && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>{warning}</span>}
     </button>
   );
@@ -68,9 +74,13 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, onDrop,
   return <article draggable={draggable} onDragStart={(event) => {
     event.dataTransfer.setData("text/plain", String(rule.id));
     event.dataTransfer.effectAllowed = "move";
-  }} onDragOver={(event) => { if (!isPinned) event.preventDefault(); }} onDrop={(event) => {
+    draggedRef.current = rule.id;
+  }} onDragEnd={() => { draggedRef.current = null; }}
+  onDragOver={(event) => { if (!isPinned && draggedRef.current !== null) event.preventDefault(); }} onDrop={(event) => {
     event.preventDefault();
-    if (!busy) onDrop(Number(event.dataTransfer.getData("text/plain")));
+    const fromId = draggedRef.current;
+    draggedRef.current = null;
+    if (!busy && fromId !== null) onDrop(fromId);
   }} className={"rule-row" + (selected ? " is-selected" : "") + (rule.enabled ? "" : " is-off") +
     (rule.is_fallback ? " fallback-row" : isLegacyFallback ? " legacy-fallback-row" : "")} data-rule-id={rule.id}>
     <button type="button" className="rule-edit" aria-label="Verschieben" disabled={isPinned || busy}

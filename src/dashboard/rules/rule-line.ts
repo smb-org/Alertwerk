@@ -106,6 +106,11 @@ export function conditionText(rule: Rule, condition: RuleCondition, lists: RuleL
   }
   const short = shortCondition(rule.event_type, condition);
   if (short !== null) return short;
+  if (condition.op === "in_list" || condition.op === "not_in_list") {
+    const listId = isRecordValue(condition.value) ? condition.value.list_id : null;
+    return descriptor.label.replace(/ \(.*\)$/u, "") + (condition.op === "in_list" ? " in " : " nicht in ") +
+      (lists.find((list) => list.id === listId)?.name ?? "Liste");
+  }
   return descriptor.type === "id" ? descriptor.label + " ausgewählt" : conditionSummary(condition, fields, lists);
 }
 
@@ -118,7 +123,11 @@ export function conditionsText(rule: Rule, lists: RuleListItem[] = []): string {
 
 export type BranchKind = "alert" | "topfi" | "counter" | "none" | "other";
 
-export interface Branch { kind: BranchKind; name: string; share: number | null }
+export interface Branch {
+  kind: BranchKind; name: string; share: number | null;
+  /** Läuft neben den Anteilen jedes Mal mit. */
+  always?: true;
+}
 
 function playbackBranch(action: RuleAction, alerts: AlertChoice[]): Omit<Branch, "share"> {
   if (action.type === "alert") return { kind: "alert", name: alerts.find((alert) => alert.id === action.alert_id)?.name ?? "Alert" };
@@ -143,11 +152,22 @@ export function branches(rule: Rule, alerts: AlertChoice[], counters: CounterIte
     return { ...playbackBranch(shown, alerts), share: rule.choices.length > 1 ? choice.weight_pct : null };
   }) : [{ ...(always ? playbackBranch(always, alerts) : { kind: "none" as const, name: "Nichts" }), share: null }];
   if (!outs.every((out) => out.kind === "none")) return outs;
-  const acts = [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)].flatMap((action): Branch[] => {
+  const actsOf = (actions: readonly RuleAction[]) => actions.flatMap((action): Branch[] => {
     const name = actionText(action, counters);
     if (name === null) return [];
     return [{ kind: action.type === "counter" || action.type === "ignore" ? "counter" : "other", name, share: null }];
   });
+  // Gewichtete Varianten ohne Wiedergabe bleiben einzeln, sonst sähe ihr Tun aus wie „jedes Mal“.
+  if (rule.choices.length > 1) {
+    const shares = rule.choices.map((choice): Branch => {
+      const acts = actsOf(choice.actions);
+      return { kind: acts[0]?.kind ?? "none", name: acts.map((act) => act.name).join(", ") || "Nichts", share: choice.weight_pct };
+    });
+    const always = actsOf(rule.always_actions);
+    return always.length === 0 ? shares : [...shares, { kind: always[0]!.kind,
+      name: "immer " + always.map((act) => act.name).join(", "), share: null, always: true }];
+  }
+  const acts = actsOf([...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)]);
   return acts.length > 0 ? acts : [{ kind: "none", name: "Nichts", share: null }];
 }
 
@@ -159,6 +179,9 @@ export const outcomes = (rule: Rule, alerts: AlertChoice[], counters: CounterIte
 
 /** Viele Ausgänge in einer Zeile: der erste und wie viele noch folgen. */
 export function destination(rule: Rule, alerts: AlertChoice[], counters: CounterItem[] = []): string {
-  const outs = outcomes(rule, alerts, counters);
-  return outs.length > 1 ? outs[0]! + ", +" + String(outs.length - 1) : outs[0]!;
+  const all = branches(rule, alerts, counters);
+  const shares = all.filter((out) => !out.always);
+  const always = all.find((out) => out.always);
+  return branchText(shares[0]!) + (shares.length > 1 ? ", +" + String(shares.length - 1) : "") +
+    (always ? ", " + always.name : "");
 }

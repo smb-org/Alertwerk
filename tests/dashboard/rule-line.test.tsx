@@ -4,7 +4,7 @@ import { LinePlan } from "../../src/dashboard/rules/LinePlan";
 import { ConditionEditor } from "../../src/dashboard/rules/ConditionEditor";
 import { SideEffectRow } from "../../src/dashboard/rules/SideEffectRow";
 import { rulePayload } from "../../src/dashboard/rules/rule-draft";
-import { conditionsText, destination, lineRules, shortCondition } from "../../src/dashboard/rules/rule-line";
+import { branches, conditionsText, destination, lineRules, shortCondition } from "../../src/dashboard/rules/rule-line";
 import type { Rule, RuleCondition } from "../../src/shared/types";
 
 afterEach(cleanup);
@@ -92,5 +92,38 @@ describe("Regel mit zehn Ausgängen", () => {
   it("wird mit allen Ausgängen und Anteilen gespeichert", () => {
     const choices = Array.from({ length: 10 }, (_item, at) => ({ weight_pct: 10, actions: [{ type: "alert" as const, alert_id: at + 1 }] }));
     expect(rulePayload(rule({ choices })).choices).toEqual(choices);
+  });
+});
+
+describe("Review-Funde Linien", () => {
+  it("7: unterscheidet „in Liste“ und „nicht in Liste“", () => {
+    const lists = [{ id: 5, name: "Stammgäste" }];
+    const text = (op: "in_list" | "not_in_list") => conditionsText(rule({ conditions: { v: 1, all: [
+      { field: "twitch.from_broadcaster_user_id", op, value: { list_id: 5 } }] } }), lists);
+    expect(text("in_list")).toBe("Raider in Stammgäste");
+    expect(text("not_in_list")).toBe("Raider nicht in Stammgäste");
+  });
+
+  it("8: zeigt Varianten ohne Wiedergabe mit Anteil und dauerhafte Aktionen getrennt", () => {
+    const counters = [{ name: "a", label: "A", value: 0, goal: null }, { name: "b", label: "B", value: 0, goal: null }];
+    const weighted = rule({ always_actions: [{ type: "counter", counter: "b", delta: 1 }], choices: [
+      { weight_pct: 90, actions: [{ type: "ignore", count_as: null }] },
+      { weight_pct: 10, actions: [{ type: "counter", counter: "a", delta: 1 }] }] });
+    expect(branches(weighted, [], counters).map((out) => [out.name, out.share])).toEqual(
+      [["Nichts", 90], ["Zähler „A“", 10], ["immer Zähler „B“", null]]);
+    expect(destination(weighted, [], counters)).toBe("Nichts 90 %, +1, immer Zähler „B“");
+  });
+
+  it("10: die Plansuche klappt treffende Arten auf und nennt die Regel", () => {
+    const cheer = rule({ id: 9, event_type: "channel.cheer", name: "Seltener Fund" });
+    render(<LinePlan rules={[cheer]} visibleEventTypes={["channel.bits.use", "channel.cheer"]} alerts={[]} lists={[]}
+      counters={[]} failed={false} onRetry={() => undefined} onOpen={() => undefined} />);
+    expect(document.querySelector('[data-line="channel.cheer"]')).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "seltener" } });
+    expect(document.querySelector('[data-line="channel.cheer"] [data-rule-stop="9"]')).not.toBeNull();
+    // Am Handy blendet CSS alle Linien ohne „has-hit“ aus.
+    expect([...document.querySelectorAll(".plan-line.has-hit")].map((line) => line.getAttribute("data-line"))).toEqual(["channel.cheer"]);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "gibtsnicht" } });
+    expect(screen.getByText("Keine Regel gefunden.")).toBeInTheDocument();
   });
 });

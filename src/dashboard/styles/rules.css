@@ -3,6 +3,7 @@
 .plan{display:grid;gap:12px;min-width:0}
 .plan-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 20px}
 .plan-head>*{margin:0}
+.plan-none{display:none}
 .plan-lines{margin:0;padding:8px 16px;list-style:none;background:var(--color-deck);border-radius:var(--r-panel)}
 .plan-line{position:relative;display:grid;grid-template-columns:240px minmax(0,1fr) 190px;align-items:stretch;column-gap:12px;height:clamp(60px,calc((100dvh - 230px) / 9),92px)}
 .plan-line::before{content:"";position:absolute;left:18px;right:181px;top:calc(50% - 3px);height:6px;border-radius:4px;background:var(--line)}
@@ -63,7 +64,11 @@
 .link-plain:hover:not(:disabled){background:var(--color-raised);color:var(--color-ink)}
 .link-plain:disabled{color:var(--color-muted);cursor:default}
 .test-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 16px;margin-left:auto}
-.test-values>summary{max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-underline-offset:4px;cursor:pointer;line-height:32px}
+.test-title{display:inline-flex;width:calc(100% - 20px);vertical-align:top}
+.test-name,.test-facts{overflow:hidden;text-overflow:ellipsis;white-space:pre;text-decoration:underline;text-underline-offset:4px}
+.test-name{flex:0 1 auto;min-width:64px}
+.test-facts{flex:none;max-width:calc(100% - 64px)}
+.test-values>summary{box-sizing:border-box;width:min(420px,calc(100vw - 32px));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-underline-offset:4px;cursor:pointer;line-height:32px}
 .test-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto;padding:14px;border:1px solid var(--color-line);border-radius:var(--r-panel);background:var(--color-raised)}
 .test-pop label:not(.property-check){display:grid;gap:4px}
 .test-pop fieldset{margin:0;padding:0;border:0}
@@ -195,9 +200,21 @@
   .plan-count{display:block;min-height:18px;padding-left:46px;overflow:hidden;color:var(--color-muted);font-size:13px;text-overflow:ellipsis;white-space:nowrap}
   .plan-search{flex:1 0 100%;margin-left:0!important}
   .plan-search input{width:100%}
+  .plan-search>span{flex:none;min-width:72px;white-space:nowrap}
+  .plan-search>span.is-zero{opacity:0}
+  /* Gesucht wird nur, was trifft; am großen Bildschirm bleibt der Plan stehen. */
+  .plan.is-searching .plan-line:not(.has-hit){display:none}
+  .plan.is-searching .plan-none{display:block;padding:12px 0;color:var(--color-muted)}
   .rules-back[data-show-plan]{padding:0 8px}
   .test-bar{flex:1 0 100%;justify-content:flex-start;margin:0 0 14px}
   .test-pop{left:0;right:auto}
+  /* Die Regel, die getestet würde, ist in der Listenansicht nicht zu sehen. */
+  .test-bar[data-pane=list]{display:none}
+  .plan.is-searching .plan-stops,.plan.is-searching .plan-end:not(.is-unfound){display:grid;grid-auto-flow:row;gap:0;padding-left:46px}
+  .plan.is-searching .plan-stops li:has(>.is-unfound),.plan.is-searching .plan-stops li:has([data-more-stops]),.plan.is-searching .plan-stops:not(:has([data-rule-stop]:not(.is-unfound))){display:none}
+  .plan.is-searching :is(.plan-stops button,.plan-end){grid-template-rows:none;height:auto;min-height:44px;padding:0}
+  .plan.is-searching :is(.plan-stops button,.plan-end)::before,.plan.is-searching .plan-spur,.plan.is-searching .plan-dest{display:none}
+  .plan.is-searching .plan-title{align-self:center;padding:0}
   .test-bar .rule-check-hint{left:0;right:auto}
   /* Eine Ebene nach der anderen. */
   .rules-line[data-pane=list]>.rule-editor{display:none}
@@ -357,3 +374,5 @@
 .fallback-row .rule-tags .chip{justify-self:center}
 .rule-row.inherited-row .rule-info:hover{color:var(--color-muted)}
 }
+/* Gelb bleibt Hauptaktion, Ort, Warnung und Fokus; Links und Aufklapper im Editor sind weiß und unterstrichen. */
+.rules-line .satz-editor .satz-variant-actions summary,.rules-line .satz-editor .satz-placeholder-chips button{color:var(--color-ink);text-decoration:underline;text-underline-offset:4px}
