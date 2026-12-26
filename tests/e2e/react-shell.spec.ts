@@ -736,8 +736,9 @@ test.describe("tab strips on narrow windows", () => {
     expect(before).toBeGreaterThan(200);
     // Das Pult ist in einem Schritt erreichbar; bis „Ereignisse“ sind es zwei, und der Klick in den Umschalter scrollt nach oben.
     await openView(page, "desk");
-    const after = await page.evaluate(() => ({ y: window.scrollY, max: document.documentElement.scrollHeight - innerHeight }));
-    expect(after.y).toBe(Math.min(before, Math.max(0, after.max)));
+    // Wird die Seite beim Nachladen kürzer, begrenzt der Browser die Position erst im nächsten Bild.
+    await expect.poll(() => page.evaluate((from) =>
+      window.scrollY - Math.min(from, Math.max(0, document.documentElement.scrollHeight - innerHeight)), before)).toBe(0);
   });
 
   for (const strip of ["events"] as const) {
