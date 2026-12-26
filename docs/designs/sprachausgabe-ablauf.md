@@ -155,6 +155,8 @@ Der Alert endet am spätesten dieser Punkte:
 
 Enden alle Ebenen mit der Sprachausgabe, zählt wie in #185 nur ihre längste Ausgangsanimation.
 
+Das echte Ende des Videos verlängert den Alert nur, solange noch ein Teil oder eine Ebene darauf wartet; sonst zählt die geplante Länge.
+
 **Eine Grenze:** Ein Alert mit dem neuen Ablauf endet spätestens **58 s nach dem Empfang**, einschließlich Startreserve und aller Wartezeiten. Was dann noch läuft, wird abgeschnitten, was noch nicht begonnen hat, entfällt. Er meldet regulär `ok`. Die harte Frist ist für solche Szenen immer 60 s, es bleiben also 2 s Abstand. Vorschau und Plan rechnen wie in #185 mit 56 s bei Startreserve, sonst 58 s.
 
 - Hinten steht meist die Nachricht. **Bei langer fester Dauer oder Höchstdauer kann es auch die Ansage treffen**, bei 58 s fester Dauer kommt „Nach dem Video“ gar nicht mehr zu Wort. Der Editor warnt davor.

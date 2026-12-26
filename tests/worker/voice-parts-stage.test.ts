@@ -11,7 +11,7 @@ import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
-interface FetchFixture { status?: number; body?: unknown; delayMs?: number }
+interface FetchFixture { path?: string; status?: number; body?: unknown; delayMs?: number }
 
 interface StageChannel {
   activate(channelId: string): Promise<boolean>;
@@ -212,6 +212,23 @@ describe("speech after the video on the stage", () => {
     const test = await setup();
     expectStartCase(await test.play("no-message", type));
     expect(await test.spoken()).toEqual(["Danke"]);
+  });
+
+  it("speaks the AI greeting as the announcement, followed by the message", async () => {
+    const test = await setup();
+    const doc = voiceDocument(test.mediaId);
+    await test.setDoc({ ...doc, ai: { enabled: true, prompt: "Begrüße" } });
+    await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key", CF_ACCOUNT_ID: "test-account",
+      AI_GATEWAY_ID: "test-gateway", AI_GATEWAY_TOKEN: "test-gateway-token", ANTHROPIC_API_KEY: "test-anthropic-key" });
+    await test.instance.setFetchFixturesForTest([
+      { path: "/v1/test-account/test-gateway/anthropic/v1/messages",
+        body: { stop_reason: "end_turn", content: [{ type: "text", text: "Willkommen im Stream" }] } },
+      audio()
+    ]);
+    expectStartCase(await test.play("greeting"));
+    expect(await test.spoken()).toEqual(["Willkommen im Stream Fixture message"]);
+    expect(await test.render("greeting")).toMatchObject({ ai_origin: "claude",
+      tts_text: "Willkommen im Stream Fixture message" });
   });
 
   it("has no block for a neutral alert and with the voice off", async () => {
