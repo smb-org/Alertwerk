@@ -1,5 +1,6 @@
 // Eine Station der Strecke. Zeichen und Linie folgen dem Zustand; der Abschnitt zur nächsten Station
 // ist nur grün, wenn beide (und, wo angegeben, der Weg selbst) erledigt sind.
+// Die Linie läuft immer durch: Was hakt, zeigt ihre Farbe, nie eine Lücke.
 import type { ComponentPropsWithoutRef } from "react";
 import { Glyph } from "../event-log/icons";
 

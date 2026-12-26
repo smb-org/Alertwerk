@@ -403,7 +403,7 @@ Reihenfolge: Kanal, Live-Block, im fremden Kanal „Zu deinem Kanal", dann Speic
 
 ### Strecke (Verbindung, Topfi)
 
-Station 28px: erledigt gefüllt in `ev-points` mit dunklem Haken, offen Ring in `danger` mit Ausrufezeichen, unbekannt leerer Ring in `line-ctl`; die Linie trägt je zur Hälfte die Farbe ihrer Nachbarn und hat eine Lücke, wenn eine Seite offen ist.
+Station 28px: erledigt gefüllt in `ev-points` mit dunklem Haken, offen Ring in `danger` mit Ausrufezeichen, unbekannt leerer Ring in `line-ctl`; die Linie trägt je zur Hälfte die Farbe ihrer Nachbarn und läuft immer ohne Lücke durch. Hakt es nur auf dem Weg zwischen zwei erledigten Stationen, trägt sie dessen Farbe.
 
 ### Regeln: Linienplan
 
