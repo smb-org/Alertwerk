@@ -916,7 +916,7 @@ describe("one of two parts is missing", () => {
 
 describe("two parts within the limits of the alarm tick", () => {
   /** Kaltes Dienstkonto, das Ereignis wartet, der Tick darf laufen. Den Live-Stand fragt er nicht ab: Diese Anfrage
-   *  geht wirklich ins Netz, und ihr Ende gibt zu beliebiger Zeit eine Verbindung an eine wartende Synthese weiter. */
+   *  zählte zum Budget des Ticks und belegte eine seiner Verbindungen. */
   async function setupTick(...answers: FetchFixture[]) {
     const test = await setupParts(NR3);
     await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: null,

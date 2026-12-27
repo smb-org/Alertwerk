@@ -16,6 +16,7 @@ import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
+import { answerHelixWithNothing } from "./network-guard";
 
 const sentId = "message-for-test";
 
@@ -112,6 +113,8 @@ type TopfiTestChannel = {
 
 async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fallback" | "retopfi" = "fallback",
   additionalActions: unknown[] = [], manualAlarms = true) {
+  // Alerts look up the avatar of the viewer.
+  answerHelixWithNothing("users");
   const channel = channelId();
   const instance = topfiChannel(channel);
   if (manualAlarms) await instance.suppressAlarmsForTest(true);
@@ -714,12 +717,6 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("keeps a connection check pending when its credentials change during the request", async () => {
-    // The second check waits for the end of the first tick, which also refreshes the live state; stream requests bypass
-    // the fetch fixtures.
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      if (!String(input).startsWith("https://api.twitch.tv/helix/streams?")) throw new Error("unexpected_request");
-      return Response.json({ data: [] });
-    }));
     const { instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
     const ready = { ready: true, reason: null, busy: false, current_job: null, budget: { available: true } };
     await instance.setFetchFixturesForTest([

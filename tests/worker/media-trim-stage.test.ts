@@ -9,6 +9,7 @@ import type { AlertDocument, ResolvedScene, VideoLayer } from "../../src/shared/
 import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
+import { answerHelixWithNothing } from "./network-guard";
 
 interface TrimChannel {
   activate(channelId: string): Promise<boolean>;
@@ -346,6 +347,8 @@ describe("one decision per delivery", () => {
   });
 
   it("delivers nothing when the owner changes while the scene is prepared", async () => {
+    // The next delivery looks up the avatar again.
+    answerHelixWithNothing("users");
     const test = await setup();
     const id = await test.video("clip", 20_000);
     await test.createAlert(mediaDocument([videoLayer(id)], { duration: exactDuration }));

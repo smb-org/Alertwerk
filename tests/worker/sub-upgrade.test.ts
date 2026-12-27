@@ -9,6 +9,7 @@ import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, holdFetchRequest } from "./test-lifecycle";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test-internal";
+import { answerHelixWithNothing } from "./network-guard";
 
 interface SubStateFixture {
   user_id: string;
@@ -3241,6 +3242,7 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("recalculates remote fields after a released subscribe becomes locally applicable", async () => {
+    answerHelixWithNothing("channels");
     const instance = channel("sub-upgrade-released-remote-fields-refresh");
     await configureSignals(instance, "71");
     const addRule = async (priority: number, name: string, conditions: Array<Record<string, unknown>>) => {
@@ -3922,6 +3924,7 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("establishes a notice hold for a cooldown deferred subscribe processed in a later batch", async () => {
+    answerHelixWithNothing("users");
     const instance = channel("sub-upgrade-later-batch-notice-hold");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
@@ -4083,6 +4086,7 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("holds a subscribe for duration evidence when its rule becomes applicable at release", async () => {
+    answerHelixWithNothing("users");
     const instance = channel("sub-upgrade-release-discovers-duration-rule");
     await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
@@ -4603,6 +4607,7 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("keeps lower-priority duration rules pending through conversion timeout", async () => {
+    answerHelixWithNothing("users");
     const instance = channel("sub-upgrade-lower-duration-timeout");
     await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
@@ -5401,6 +5406,7 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("does not replay applied subscription state when a late evidence hold expires", async () => {
+    answerHelixWithNothing("users");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-evidence-hold-expiry-state");
@@ -5533,6 +5539,7 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("applies Prime source evidence from a late notice when the held subscribe expires", async () => {
+    answerHelixWithNothing("users");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-evidence-hold-prime-expiry");

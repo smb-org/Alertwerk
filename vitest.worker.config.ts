@@ -6,6 +6,8 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        // No request of a test leaves the machine, see tests/worker/network-guard.ts.
+        outboundService: () => new Response("outbound_disabled_in_tests", { status: 599 }),
         bindings: {
           ADMIN_TOKEN: "test-admin-token-for-worker-tests-32",
           SUPER_ADMIN_IDS: "9001",
@@ -24,6 +26,7 @@ export default defineConfig({
   ],
   test: {
     include: ["tests/worker/**/*.test.ts"],
+    setupFiles: ["./tests/worker/network-guard.ts"],
     testTimeout: 15_000,
     fileParallelism: false
   }

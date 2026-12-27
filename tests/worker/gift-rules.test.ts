@@ -339,6 +339,11 @@ describe("cooldown shared by subs and gifts", () => {
     { waiting: "gift", other: "sub" }
   ] as const)("keeps a $waiting pending when a $other took the cooldown during adoption, then ends it as cooldown without an alarm loop",
     async ({ waiting: waitingKind }) => {
+    // The full tick at the end reconciles the EventSub subscriptions; Twitch is unavailable for that.
+    const guarded = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).startsWith("https://api.twitch.tv/helix/eventsub/subscriptions")
+        ? new Response(null, { status: 503 }) : guarded(input, init)));
     const { instance, channelId } = await setup(`cooldown-gap-${waitingKind}`, false);
     await silenceFallbacks(instance);
     await addRule(instance, waitingKind === "sub" ? "alertwerk.sub" : GIFT, "Wartet auf Kontoalter", { conditions: { v: 1, all: [

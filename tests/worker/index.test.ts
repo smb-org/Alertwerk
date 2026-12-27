@@ -17,6 +17,7 @@ import { CHANGE_RETENTION_MS, type ChangeActor } from "../../src/shared/changes"
 import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
+import { answerHelixWithNothing } from "./network-guard";
 
 interface DirectoryFixtureRpc {
   channelStatus(channelId: string): Promise<string | null>;
@@ -197,6 +198,10 @@ async function sendTopfiRuleTest(type: string, ruleType: string, fields?: Record
   expect(sent).toMatchObject({ id: messageId, type });
   return { event: sent.event, stored };
 }
+
+// Channel lists look up the avatars of all channels in the directory, so whether a test asks Twitch depends on the
+// tests before it.
+beforeEach(() => { answerHelixWithNothing("users"); });
 
 describe("multichannel Worker routes", () => {
   it("returns counter identifiers and display labels from GET /counters", async () => {
