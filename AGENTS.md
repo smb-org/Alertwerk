@@ -47,6 +47,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `media-update.ts`: freie Funktion für `PATCH /media/:id`, Name und Zuschnitt.
   - `overlay-caps.ts`: Fähigkeiten der Overlay-Seite aus `hello.caps`.
   - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
+  - `voice-preview.ts`: freie Funktion für `POST /voices/preview`: Textlänge wie im Stream, Grenze für neu erzeugte Hörproben.
   - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht.
 - Regeln für `src/channel*`:
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.

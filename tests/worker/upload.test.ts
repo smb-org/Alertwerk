@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import { VOICE_PREVIEWS_PER_MINUTE } from "../../src/channel/voice-preview";
 import { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT } from "../../src/media";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -199,11 +200,13 @@ describe("media upload API", () => {
       method: "POST", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
       body: JSON.stringify({ text: "Probe", voice: "de-DE-Neural2-B" })
     });
-    const responses = [];
-    for (let attempt = 0; attempt < 4; attempt += 1) responses.push(await handleRequest(makeRequest(), env));
-    expect(responses.slice(0, 3).every((response) => response.status !== 429)).toBe(true);
-    expect(responses[3]?.status).toBe(429);
-    expect(await responses[3]?.json()).toMatchObject({ error: "rate_limited" });
+    const statuses = [];
+    for (let attempt = 0; attempt < VOICE_PREVIEWS_PER_MINUTE; attempt += 1) statuses.push((await handleRequest(makeRequest(), env)).status);
+    // Without a key of the provider nothing is made, but the attempt counts.
+    expect(new Set(statuses)).toEqual(new Set([502]));
+    const limited = await handleRequest(makeRequest(), env);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({ error: "rate_limited" });
   });
 
   it("streams a valid image, returns it in the media list, and protects referenced media", async () => {
