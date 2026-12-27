@@ -18,6 +18,15 @@ export default defineConfig({
           TWITCH_CLIENT_SECRET: "test-twitch-client-secret",
           EVENTSUB_SECRET: "test-eventsub-secret-for-worker-tests",
           TOPFI_ALLOWED_ORIGINS: "https://topfi.example",
+          // Optional services stay off, whatever a local .dev.vars says. Tests that have fixtures for a service turn it
+          // on for their channel with setActionEnvironmentForTest.
+          GOOGLE_TTS_API_KEY: "",
+          GOOGLE_SA_KEY_B64: "",
+          CF_ACCOUNT_ID: "",
+          AI_GATEWAY_ID: "",
+          AI_GATEWAY_TOKEN: "",
+          ANTHROPIC_API_KEY: "",
+          DEV_MODE: "0",
           PUBLIC_BASE_URL: "https://alertwerk.test",
           TEST_MODE: "1"
         }

@@ -22,7 +22,6 @@ import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 import { createAbortAwareGate } from "../abort-aware-gate";
 import { uniqueTwitchId } from "./test-ids";
-import { answerHelixWithNothing } from "./network-guard";
 
 const workerEnv = env as unknown as WorkerEnvironment;
 let syntheticChannelSequence = 0;
@@ -7083,7 +7082,6 @@ describe("ChannelObject action execution", () => {
   });
 
   it("runs fx work after alert failure and continues side effects after an alert has expired", async () => {
-    answerHelixWithNothing("users");
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;

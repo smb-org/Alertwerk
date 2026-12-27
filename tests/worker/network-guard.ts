@@ -8,7 +8,6 @@ import { afterAll, afterEach } from "vitest";
 
 const HELIX = "https://api.twitch.tv/helix";
 const blocked: string[] = [];
-const emptyAnswers = new Set<string>();
 
 /** Fetch of the runtime, behind the guard. Only for checking that the outbound service is cut off, too. */
 export const outboundFetch = globalThis.fetch;
@@ -16,17 +15,15 @@ export const outboundFetch = globalThis.fetch;
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const url = input instanceof Request ? input.url : String(input);
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-  // Every full alarm tick may refresh the live state. Default answer: the channel is offline.
-  if (method === "GET" && url.startsWith(`${HELIX}/streams?`)) return Response.json({ data: [] });
-  if (method === "GET" && emptyAnswers.has(url.split("?")[0]!)) return Response.json({ data: [] });
+  // Two lookups run on the side and default to an empty list. Every full alarm tick may refresh the live state: the
+  // channel is offline. Alerts and channel lists look up avatars of users that are not cached yet, which depends on
+  // the order and timing of earlier tests: Twitch knows none of them.
+  if (method === "GET" && (url.startsWith(`${HELIX}/streams?`) || url.startsWith(`${HELIX}/users?`))) {
+    return Response.json({ data: [] });
+  }
   blocked.push(`${method} ${url}`);
   throw new Error(`Unerwartete Anfrage nach außen: ${method} ${url}`);
 };
-
-/** Until the end of the test, Twitch knows nothing: GET requests to these Helix paths get an empty list. */
-export function answerHelixWithNothing(...paths: Array<"users" | "channels">): void {
-  for (const path of paths) emptyAnswers.add(`${HELIX}/${path}`);
-}
 
 /** The requests blocked so far. Reading them accepts them, for tests of this guard. */
 export function takeBlockedRequests(): string[] {
@@ -41,9 +38,6 @@ function failOnBlockedRequests(): void {
 }
 
 // Hooks of setup files run after those of the test file, so requests made during its cleanup count, too.
-afterEach(() => {
-  emptyAnswers.clear();
-  failOnBlockedRequests();
-});
+afterEach(failOnBlockedRequests);
 // Requests from background work that finished after the last test.
 afterAll(failOnBlockedRequests);

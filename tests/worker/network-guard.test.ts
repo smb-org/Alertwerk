@@ -1,26 +1,25 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { answerHelixWithNothing, outboundFetch, takeBlockedRequests } from "./network-guard";
+import { outboundFetch, takeBlockedRequests } from "./network-guard";
 
-const URL_OUTSIDE = "https://api.twitch.tv/helix/users?login=someone";
+const URL_OUTSIDE = "https://api.twitch.tv/helix/channels?broadcaster_id=1";
 
 describe("network guard of the worker tests", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it("rejects and records a request inside a Durable Object, even when the caller catches the error", async () => {
     await runInDurableObject(env.CHANNEL.getByName("network-guard"), async (instance) => {
-      // Product code with its own fetch wrapper, not only a call from the test.
-      await expect((instance as unknown as { getUserByLogin(login: string): Promise<unknown> })
-        .getUserByLogin("someone")).rejects.toThrow(`Unerwartete Anfrage nach außen: GET ${URL_OUTSIDE}`);
+      // Through the fetch wrapper of the product code, not only a call from the test.
+      await expect((instance as unknown as { fetcher(url: string): Promise<Response> }).fetcher(URL_OUTSIDE))
+        .rejects.toThrow(`Unerwartete Anfrage nach außen: GET ${URL_OUTSIDE}`);
     });
     expect(takeBlockedRequests()).toEqual([`GET ${URL_OUTSIDE}`]);
   });
 
-  it("reports the channel as offline and lets a test answer for itself", async () => {
+  it("answers the side lookups with an empty list and lets a test answer for itself", async () => {
     const streams = "https://api.twitch.tv/helix/streams?user_id=1";
     expect(await (await fetch(streams)).json()).toEqual({ data: [] });
-    answerHelixWithNothing("users");
-    expect(await (await fetch(URL_OUTSIDE)).json()).toEqual({ data: [] });
+    expect(await (await fetch("https://api.twitch.tv/helix/users?id=1")).json()).toEqual({ data: [] });
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: ["own"] })));
     expect(await (await fetch(streams)).json()).toEqual({ data: ["own"] });
     vi.unstubAllGlobals();
@@ -29,7 +28,8 @@ describe("network guard of the worker tests", () => {
   });
 
   it("has no way out behind the guard either", async () => {
-    const response = await outboundFetch("https://api.twitch.tv/helix/streams?user_id=1");
+    const response = await outboundFetch("https://outbound.invalid/");
     expect(response.status).toBe(599);
+    expect(await response.text()).toBe("outbound_disabled_in_tests");
   });
 });

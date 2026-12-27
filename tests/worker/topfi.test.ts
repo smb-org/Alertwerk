@@ -16,7 +16,6 @@ import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
-import { answerHelixWithNothing } from "./network-guard";
 
 const sentId = "message-for-test";
 
@@ -113,8 +112,6 @@ type TopfiTestChannel = {
 
 async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fallback" | "retopfi" = "fallback",
   additionalActions: unknown[] = [], manualAlarms = true) {
-  // Alerts look up the avatar of the viewer.
-  answerHelixWithNothing("users");
   const channel = channelId();
   const instance = topfiChannel(channel);
   if (manualAlarms) await instance.suppressAlarmsForTest(true);
