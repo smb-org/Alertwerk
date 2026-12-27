@@ -75,6 +75,33 @@ const VERTICAL_ALIGNMENTS = new Set(["top", "middle", "bottom"]);
 const SPEAKING_STYLES = new Set(["bars", "pulse", "ring"]);
 const SHAPE_TYPES = new Set(["rect", "rounded", "pill", "circle"]);
 
+/**
+ * Layer types that show no medium, so `media_id` does nothing on them. Not "everything but image and video": a type this
+ * version does not know may well use one, and its medium must stay in use.
+ */
+const LAYERS_WITHOUT_MEDIA: ReadonlySet<unknown> = new Set(["text", "avatar", "speaking", "shape"]);
+
+export function showsNoMedia(layer: Record<string, unknown>): boolean {
+  return LAYERS_WITHOUT_MEDIA.has(layer.type);
+}
+
+/**
+ * A document without the `media_id` of layers that show no medium; the given value itself if there is none. Older
+ * documents can have one, so whatever takes a document over or hands it out runs it through here before checking it.
+ */
+export function stripInertMedia(doc: unknown): unknown {
+  if (!isRecord(doc) || !Array.isArray(doc.layers)) return doc;
+  let isChanged = false;
+  const layers = (doc.layers as unknown[]).map((layer) => {
+    if (!isRecord(layer) || !showsNoMedia(layer) || !hasOwn(layer, "media_id")) return layer;
+    isChanged = true;
+    const rest = { ...layer };
+    delete rest.media_id;
+    return rest;
+  });
+  return isChanged ? { ...doc, layers } : doc;
+}
+
 export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<number, string>): CompositionValidation {
   const errors: CompositionIssue[] = [];
   const add = (path: string, code: string): void => { errors.push({ path, code }); };
@@ -188,6 +215,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
     if (candidate.type !== "video" && candidate.type !== "image" && hasOwn(candidate, "media_list")) {
       add(`${path}.media_list`, "media_list_type");
     }
+    if (showsNoMedia(candidate) && hasOwn(candidate, "media_id")) add(`${path}.media_id`, "unexpected");
     if (candidate.type === "shape") validateShape(candidate, path, add);
     if (candidate.type === "text") {
       if (typeof candidate.text !== "string" || candidate.text.length > 200) add(`${path}.text`, "text_length");
@@ -601,7 +629,6 @@ function validateShape(
   if (!validShapeFill(candidate.fill)) add(`${path}.fill`, "fill");
   if (!validBorder(candidate.border)) add(`${path}.border`, "border");
   if (!validGlow(candidate.glow)) add(`${path}.glow`, "glow");
-  if (hasOwn(candidate, "media_id")) add(`${path}.media_id`, "unexpected");
   if (hasOwn(candidate, "fit")) add(`${path}.fit`, "unexpected");
 }
 

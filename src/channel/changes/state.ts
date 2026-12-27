@@ -1,4 +1,5 @@
 import type { ChangeElementKind } from "../../shared/changes";
+import { stripInertMedia } from "../../shared/compose";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
@@ -88,6 +89,16 @@ const DERIVED_SETTINGS = ["scene_place"];
  */
 export function statePrint(kind: ChangeElementKind, row: Record<string, unknown>): string {
   return contentPrint(elementContent(kind, row));
+}
+
+/**
+ * Like `statePrint`, but an alert counts without a `media_id` that does nothing, so a row that lost it on the way equals
+ * the state from before. Only to compare two states that were read: stored prints are of the rows as they are.
+ */
+export function effectivePrint(kind: ChangeElementKind, row: Record<string, unknown>): string {
+  const doc = kind === "alert" ? parseJson(String(row.doc)) : null;
+  const clean = stripInertMedia(doc);
+  return statePrint(kind, clean === doc ? row : { ...row, doc: JSON.stringify(clean) });
 }
 
 /**

@@ -2,19 +2,20 @@ import { MEDIA_TRASH_RETENTION_MS, type ChangeElementKind, type RestoreElement, 
   type RestoreIssueCode, type RestoreLastChange } from "../../shared/changes";
 import { validateMediaTrim } from "../../shared/media-trim";
 import { isGoogleTtsVoice } from "../../shared/voice";
+import { stripInertMedia } from "../../shared/compose";
 import { deriveVideoAnchors } from "../../shared/voice-parts";
 import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { addsUp, changesSince, isCreation, isUntouchedSince, isValueCertain, lastMediaName, lastOtherChange, latestDeletion, printBefore, storedState, takenBack, type HistoryContext,
+import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
-import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
+import { effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
   type RestoreStep } from "./steps";
 import { trashOperationId } from "./trash";
@@ -292,10 +293,26 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     this.prints[`${oldest.kind}:${oldest.key}`] = current?.print ?? null;
     const stored = storedState(this.ctx, oldest);
     if (!stored.ok) return stored.issue;
-    const same = current !== null && statePrint(oldest.kind as ChangeElementKind, stored.row) === current.print;
+    const kind = oldest.kind as ChangeElementKind;
+    const same = current !== null && effectivePrint(kind, stored.row) === effectivePrint(kind, current.row);
     return { row: stored.row, source: oldest.seq, change: oldest, current, same,
-      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) ? {}
+      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) || this.isLeftByCleanup(taken, current) ? {}
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
+  }
+
+  /**
+   * Whether `taken` led to a state that differs from today's only in a `media_id` that does nothing: a write since then
+   * left it out, which is no work that could get lost.
+   */
+  private isLeftByCleanup(taken: readonly HistoryElement[], current: ElementState): boolean {
+    const latest = taken.at(-1)!;
+    if (latest.kind !== "alert") return false;
+    const today = effectivePrint("alert", current.row);
+    return changesSince(this.ctx, latest.kind, latest.key, latest.seq).some((change) => {
+      if (change.seq <= latest.seq || change.stateVersion === null) return false;
+      const stored = storedState(this.ctx, change);
+      return stored.ok && statePrint("alert", stored.row) === latest.afterPrint && effectivePrint("alert", stored.row) === today;
+    }) && isUntouchedSince(this.ctx, taken, latest.afterPrint);
   }
 
   /** `changes` is null for a medium that something needs. Media without a state can only be taken out of the trash. */
@@ -359,7 +376,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (goal.same) return { key, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), name: text,
       source: goal.source, isKept: true, doc: storedDocument(this.ctx, goal.change, null) };
     const kinds = new Map<number, string | null>();
-    const repaired = this.askFor(`alert:${key}`, () => repairDocument(parseJson(String(row.doc)), (id) => {
+    const repaired = this.askFor(`alert:${key}`, () => repairDocument(stripInertMedia(parseJson(String(row.doc))), (id) => {
       const kind = this.provideMedia(id);
       kinds.set(id, kind);
       return kind;
@@ -469,22 +486,15 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (typeof goal === "string") return this.refuse(changes, goal, required);
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
-    const all = changesSince(this.ctx, "counter", key, 0);
-    const later = all.filter((change) => change.seq > changes[0]!.seq && !known.has(change.id));
-    const bySeq = new Map(all.map((change) => [change.seq, change]));
-    const chosen = new Set(changes.map((change) => change.seq));
-    const taken = takenBack(bySeq, chosen);
+    const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
     // The value of a missing counter is the one of its last deletion, which its creation still is a part of.
-    const done = new Set(changes.filter((change) => addsUp(change) && taken.has(change.seq) && !(current === null && isCreation(change))));
-    // Better no value than one that counts twice. The others were checked as if this one was taken back, so none of them moves it.
-    const unsure = changes.filter((change) => addsUp(change) && !isValueCertain(this.ctx, change, bySeq, chosen, taken));
-    if (unsure.some((change) => !done.has(change))) {
-      for (const change of changes) if (addsUp(change) || change.action === "set_value") done.add(change);
-    }
-    // The name a restore gave the counter can still go.
-    if (done.size > 0 && !changes.some((change) => isTaken(change) && (!done.has(change) ||
-      change.action === "restore" && printBefore(this.ctx, change) !== change.afterPrint))) {
-      return this.refuse(changes, unsure.length > 0 ? "state_lost" : "not_restorable", required);
+    const back = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later) &&
+      !(current === null && isCreation(change))));
+    // Nobody can tell whether the value of an extended change came back already, so the counter keeps its value.
+    const isUnsure = current !== null && changes.some((change) => addsUp(change) && !back.has(change) && isExtended(this.ctx, change));
+    const done = isUnsure ? new Set(changes.filter((change) => addsUp(change) || change.action === "set_value")) : back;
+    if (done.size > 0 && (!isUnsure || goal.same) && !changes.some((change) => isTaken(change) && !done.has(change))) {
+      return this.refuse(changes, isUnsure ? "state_lost" : "not_restorable", required);
     }
     const label = String(row.label).trim();
     const limitValue = row.goal as number | null;
@@ -498,7 +508,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const other = isSame || current === null || ("add" in value && value.add === 0) ? undefined
       : later.filter((change) => addsUp(change) || change.action === "set_value").at(-1);
     const overwrites = goal.overwrites ?? (other && { actor: other.actor, at: other.at });
-    return { key, element: this.report(changes, unsure.length > 0 ? [{ code: "state_lost" }] : [], { name: label, required, overwrites }), name: label,
+    return { key, element: this.report(changes, isUnsure ? [{ code: "state_lost" }] : [], { name: label, required, overwrites }), name: label,
       op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value,
       taken: [...new Set(changes.filter((change) => isTaken(change) && !done.has(change)).map((change) => change.seq))] };
   }
@@ -506,7 +516,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   /**
    * Takes the changes back from the newest on. A reset and an import had a value to go on from, so what was counted since
    * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. Every other
-   * change left the value alone, and so do those in `done`, taken back already or maybe so. A missing counter starts with
+   * change left the value alone, and so do those in `done`, whose value came back already or is to stay. A missing counter starts with
    * the value of its deletion, unless an import that is not selected created it again in between (`isRecreated`). If a
    * selected import created it after a deletion, what was counted since is added to the value of that. Null if a state is
    * lost.
@@ -520,8 +530,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     };
     const taken = changes.filter(isTaken);
     if (!exists) {
-      // Without its deletion it starts from before the last change, which then has nothing left to add.
-      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.pop()!);
+      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.at(-1)!);
       if (last === null) return null;
       value = { set: last };
     }
@@ -627,14 +636,15 @@ export function requireState(ctx: HistoryContext, change: HistoryElement): State
 // `storedDocument` and `storedMembers` stand here so that what they return holds on to its arguments only, and to no state.
 
 /**
- * The document of a stored alert, without its missing media if `kinds` are given and with the anchors that `tts.order` asks
- * for. The stored text itself if neither changes anything.
+ * The document of a stored alert, without a `media_id` that does nothing, without its missing media if `kinds` are given
+ * and with the anchors that `tts.order` asks for. The stored text itself if none of this changes anything.
  */
 function storedDocument(ctx: HistoryContext, change: HistoryElement, kinds: ReadonlyMap<number, string | null> | null): () => string {
   return () => {
     const text = String(requireState(ctx, change).doc);
     const stored = parseJson(text);
-    const doc = deriveVideoAnchors(kinds ? repairDocument(stored, (id) => kinds.get(id) ?? null).doc : stored);
+    const clean = stripInertMedia(stored);
+    const doc = deriveVideoAnchors(kinds ? repairDocument(clean, (id) => kinds.get(id) ?? null).doc : clean);
     return doc === stored ? text : JSON.stringify(doc);
   };
 }

@@ -599,6 +599,21 @@ describe("deleted=1: Mitglieder, defekte Einträge, Medien", () => {
     expect((await list(channel, "?deleted=1")).deleted_count).toBe(1);
   });
 
+  it("nennt `summary` die IDs, wird `before` nicht gebraucht", async () => {
+    const { channel, add } = await removedMember();
+    await add("71", "gast");
+    await add("72", "gast");
+    const [guests] = await sql(channel, "SELECT record_id FROM user_list WHERE system = 0");
+    const seqs: number[] = [];
+    for (const ids of [["73"], ["72"]]) {
+      const seq = await insertEntry(channel, { action: "restore" });
+      await insertElement(channel, seq, { element_kind: "list", element_key: guests!.record_id, state_version: 17, before: "{kaputt",
+        summary: JSON.stringify({ removed: ["gast"], removed_ids: ids }), after_print: "p" });
+      seqs.push(seq);
+    }
+    expect(((await list(channel, "?deleted=1")).entries as Json[]).map((entry) => entry.seq)).toEqual([seqs[0]]);
+  });
+
   it("verträgt defektes JSON in summary und before", async () => {
     const { channel } = await removedMember();
     const [guests] = await sql(channel, "SELECT record_id FROM user_list WHERE system = 0");
