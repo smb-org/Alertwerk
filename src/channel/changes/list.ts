@@ -203,8 +203,8 @@ function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
  * through the states, except for the members of lists.
  *
  * Its cost, paid by every page of the list for `deleted_count`: the index rows of all alerts, rules, lists and counters in
- * the history, one row per missing one, the media, every removal of members with its `summary` and `before`, and all
- * members of each list such a removal is from.
+ * the history, one row per missing one, the media, every removal of members with its `summary` and `before`, also by the
+ * restore of a whole list, and all members of each list such a removal is from.
  */
 function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>> {
   const found = new Map<number, Set<string>>();
@@ -236,24 +236,29 @@ function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>>
  * Entries that removed somebody who is still not on the list; for every person only the newest removal. `summary` names the
  * removed by login, which can change or pass to somebody else, so their ids come from `before`: the one place where
  * the list reads states.
+ *
+ * A restore of a whole list that took somebody off it is a protected `list` element with a print. It does not name them,
+ * but whoever was on the list then, is missing today and has no newer removal was taken off by it.
  */
 function removedMembers(ctx: ReadContext, now: number): Set<number> {
   const found = new Set<number>();
   const seen = new Set<string>();
   const present = new Map<string, Set<string>>();
   // Row by row, so only one state is in memory. A broken `summary` must not fail the query.
-  for (const row of ctx.sql.exec<{ seq: number; list: string; list_id: number; summary: string; before: string }>(
-    `SELECT element.seq AS seq, element.element_key AS list, user_list.id AS list_id, element.summary AS summary,
+  for (const row of ctx.sql.exec<{ seq: number; kind: string; list: string; list_id: number; summary: string; before: string }>(
+    `SELECT element.seq AS seq, element.element_kind AS kind, element.element_key AS list, user_list.id AS list_id, element.summary AS summary,
        element.before AS before
      FROM change_element AS element
      JOIN change_entry AS entry ON entry.seq = element.seq
      JOIN user_list ON user_list.record_id = element.element_key
-     WHERE element.element_kind = 'list_members' AND element.before IS NOT NULL AND entry.expires_at > ?
-       AND CASE WHEN json_valid(element.summary) THEN json_type(element.summary, '$.removed') END = 'array'
+     WHERE element.before IS NOT NULL AND entry.expires_at > ? AND (
+       element.element_kind = 'list_members'
+         AND CASE WHEN json_valid(element.summary) THEN json_type(element.summary, '$.removed') END = 'array'
+       OR element.element_kind = 'list' AND element.guarded = 1 AND element.after_print IS NOT NULL)
      ORDER BY element.seq DESC`, now)) {
     const state = parseJson(row.before);
     if (!isRecord(state) || !Array.isArray(state.members)) continue;
-    const removed = new Set<unknown>(readSummary(row.summary).removed as unknown[]);
+    const removed = row.kind === "list" ? null : new Set<unknown>(readSummary(row.summary).removed as unknown[]);
     let members = present.get(row.list);
     if (!members) {
       members = new Set(ctx.sql.exec<{ user_id: string }>("SELECT user_id FROM list_member WHERE list_id = ?", row.list_id)
@@ -262,7 +267,7 @@ function removedMembers(ctx: ReadContext, now: number): Set<number> {
     }
     for (const [userId, login] of state.members as StoredListMember[]) {
       const person = `${row.list}\n${userId}`;
-      if (!removed.has(login) || seen.has(person)) continue;
+      if (seen.has(person) || (removed ? !removed.has(login) : members.has(userId))) continue;
       seen.add(person);
       if (!members.has(userId)) found.add(row.seq);
     }
