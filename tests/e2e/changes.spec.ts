@@ -256,8 +256,16 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     await page.goto(`${base}#kanal/team`);
     // Die Seite hat die Mitglieder womöglich schon vorher geladen.
     await page.reload();
+    // Der Kanal ist für beide Größen derselbe, ein Eintrag aus dem anderen Fall zählt nicht.
+    const newest = async (): Promise<number> => {
+      const response = await page.context().request.get("/api/c/4567/changes?kind=member&limit=1");
+      expect(response.ok()).toBeTruthy();
+      return (await response.json() as { entries: Array<{ seq: number }> }).entries[0]?.seq ?? 0;
+    };
+    const before = await newest();
     await page.locator(".member-row", { hasText: "@e2e_manager" }).getByRole("button", { name: "Entfernen" }).click();
     await expect(page.locator("[data-manager-state]")).toHaveText("Manager entfernt.");
+    expect(await newest()).toBeGreaterThan(before);
 
     await page.goto(`${base}#changes`);
     const row = page.locator(".cl-row", { hasText: "Manager „e2e_manager“ entfernt" }).first();
