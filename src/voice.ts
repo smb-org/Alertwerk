@@ -1,4 +1,5 @@
 import type { GreetEnvironment } from "./greet";
+import { spellOrdinals } from "./ordinals";
 import { normalizePolicyText } from "./text-policy";
 
 export { speakPolicy, type SpeechPolicyInput, type SpeechPolicyResult } from "./shared/speech";
@@ -29,7 +30,9 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
     ? Math.min(4_000, Math.max(1, options.timeoutMs!)) : 4_000;
   const text = normalizePolicyText(options.text);
   if (!text || encoder.encode(text).byteLength > 400 || !options.channelId || !options.voice || !options.mediaToken) return null;
-  const digest = await sha256(`google|${options.voice}|${text}`);
+  // Die Grenze oben gilt für den ursprünglichen Text; Cache und Google sehen den gesprochenen.
+  const spoken = options.voice.startsWith("de-") ? spellOrdinals(text) : text;
+  const digest = await sha256(`google|${options.voice}|${spoken}`);
   const key = `tts/${options.channelId}/${digest}.mp3`;
   try {
     const cached = await options.bucket.head(key);
@@ -49,7 +52,7 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
     const response = await fetcher(url, {
       method: "POST", redirect: "manual", headers,
       body: JSON.stringify({
-        input: { text }, voice: { languageCode: options.voice.split("-").slice(0, 2).join("-"), name: options.voice },
+        input: { text: spoken }, voice: { languageCode: options.voice.split("-").slice(0, 2).join("-"), name: options.voice },
         audioConfig: { audioEncoding: "MP3", sampleRateHertz: 24_000, speakingRate: 1.0 }
       }), signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit
     });
