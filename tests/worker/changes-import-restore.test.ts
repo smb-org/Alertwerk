@@ -580,6 +580,17 @@ describe("Zähler nach dem Import", () => {
     expect(importedOf(await check(channel, [first, second - 1, second], without(first, second)), second).kept).toEqual([]);
   });
 
+  it("gelöscht und aus einer älteren Löschung zurückgeholt: bleibt, auch wenn das Zurückholen abgelaufen ist", async () => {
+    const { channel, first } = await counterImport();
+    const [older] = await sql(channel, "SELECT seq FROM change_element WHERE element_kind = 'counter' AND after_print IS NULL");
+    await call(channel, "DELETE", "/counters/neu");
+    await restore(channel, [older!.seq as number], {});
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+    await sql(channel, "UPDATE change_entry SET at = at - ?", 91 * 24 * 60 * 60 * 1_000);
+    await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq > ?", first);
+    expect(importedOf(await check(channel, [first], without(first)), first).kept).toEqual(kept);
+  });
+
   it("anderer Stand durch einen Import oder von Hand zurückgesetzt: bleibt", async () => {
     const { channel, body, first } = await counterImport();
     const second = await importInto(channel, { ...body, counters: [counter(9)] });
@@ -646,6 +657,61 @@ describe("Zähler nach dem Import", () => {
     await restore(channel, [dropped], { exclude: others });
     expect(await counterValue(channel, "neu")).toBe(10);
   });
+});
+
+it("ein zurückgeholter Zählerstand zählt nicht noch einmal, wenn der Eintrag davon vor dem Import abläuft", async () => {
+  const channel = await addChannel();
+  const { body, alert } = await furnish(channel);
+  const seq = await importInto(channel, body);
+  const back = (await restore(channel, [seq])).seq as number;
+  expect(await counterValue(channel, "tode")).toBe(10);
+  const pass = async (days: number): Promise<void> => {
+    await sql(channel, "UPDATE change_entry SET at = at - ?1, expires_at = expires_at - ?1", days * 24 * 60 * 60 * 1_000);
+  };
+  await pass(60);
+  const exclude = (await elements(channel, seq)).filter((item) => item.element_key !== "tode")
+    .map((item) => ({ seq, kind: item.element_kind, key: item.element_key }));
+  // Within the time entries live, the history knows that the value is back.
+  expect((await check(channel, [seq], { exclude })).elements).toMatchObject([{ key: "tode", status: "impossible", issues: [{ code: "not_restorable" }] }]);
+  // The rules the import replaced play this alert, so the import now lives as long as its deletion.
+  for (const rule of await sql(channel, "SELECT * FROM rule WHERE name IN ('Eigene', 'Zweite')")) await remove(channel, "/rules", rule);
+  await remove(channel, "/alerts", await byName(channel, "alert", "Eigener"));
+  expect(alert.name).toBe("Eigener");
+  await pass(31);
+  expect((await sql(channel, "SELECT seq FROM change_entry WHERE expires_at > ? AND seq IN (?, ?)", Date.now(), seq, back))
+    .map((entry) => entry.seq)).toEqual([seq]);
+  for (const isTrimmed of [false, true]) {
+    if (isTrimmed) await sql(channel, "DELETE FROM change_element WHERE seq = ?", back);
+    const plan = await check(channel, [seq], { exclude });
+    expect(plan).toMatchObject({ applicable: false, elements: [{ key: "tode", status: "impossible", issues: [{ code: "state_lost" }] }] });
+  }
+  // What else the import did to the counter still comes back.
+  await call(channel, "PUT", "/counters/tode", { label: "Danach", goal: null });
+  expect((await check(channel, [seq], { exclude })).elements).toMatchObject([{ key: "tode", status: "limited", issues: [{ code: "state_lost" }] }]);
+  await restore(channel, [seq], { exclude });
+  expect(await sql(channel, "SELECT label, value FROM counter WHERE name = 'tode'")).toEqual([{ label: "Tode", value: 10 }]);
+});
+
+it("ein Import mit verlängerter Frist und sein Zurückholen zusammen: der Zählerstand bleibt, der Name kommt zurück", async () => {
+  const channel = await addChannel();
+  const { body } = await furnish(channel);
+  const seq = await importInto(channel, body);
+  const back = (await restore(channel, [seq])).seq as number;
+  await call(channel, "POST", "/counters/tode/value", { value: 25, generation: Number((await sql(channel,
+    "SELECT value FROM kv WHERE key = 'counter_generation'"))[0]?.value ?? 0) });
+  const set = (await sql(channel, "SELECT MAX(seq) AS seq FROM change_entry"))[0]!.seq as number;
+  await sql(channel, "UPDATE change_entry SET at = at - ? WHERE seq = ?", 91 * 24 * 60 * 60 * 1_000, seq);
+  for (const seqs of [[seq, back], [seq, back, set]]) {
+    const chosen = (await Promise.all(seqs.map((entry) => elements(channel, entry)))).flat();
+    const exclude = chosen.filter((item) => item.element_key !== "tode")
+      .map((item) => ({ seq: item.seq, kind: item.element_kind, key: item.element_key }));
+    await call(channel, "PUT", "/counters/tode", { label: "Danach", goal: 7 });
+    expect((await check(channel, seqs, { exclude })).elements).toMatchObject([{ key: "tode", status: "limited", issues: [{ code: "state_lost" }] }]);
+    await restore(channel, seqs, { exclude });
+    expect(await sql(channel, "SELECT label, value, goal FROM counter WHERE name = 'tode'")).toEqual([{ label: "Tode", value: 25, goal: null }]);
+    // Nothing else is left to come back.
+    expect((await check(channel, seqs, { exclude })).elements).toMatchObject([{ key: "tode", status: "impossible", issues: [{ code: "state_lost" }] }]);
+  }
 });
 
 describe("„Sonst“ beim Zurückholen des Zurückholens", () => {

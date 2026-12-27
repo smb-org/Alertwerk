@@ -262,7 +262,7 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 
 ### 6.5 Zähler
 
-Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt.
+Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt. Ist eine Änderung älter als die Frist und nur durch 8.3 noch da, kann ein Zurückholen davon schon abgelaufen sein: Der Zähler behält dann seinen Stand (`state_lost`), nur der Rest kommt zurück, auch wenn weitere Änderungen mit ausgewählt sind.
 
 ### 6.6 Alte Stände nach Migrationen
 
@@ -311,7 +311,7 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 3. Erst wenn das `DirectoryObject` den Platz festgeschrieben hat, schaltet das `ChannelObject` die Regeln **dieses Vorgangs** ein. Es verlässt sich nicht auf eine gemeldete Zusage, sondern fragt den Platz unmittelbar davor selbst ab. Eine verspätete Bestätigung kann so weder Regeln eines anderen Vorgangs noch welche ohne Platz einschalten. Das Einschalten erhöht die Revision und erscheint als System-Eintrag. Das geschieht normalerweise noch im selben Request.
 4. Klappt das nicht, versucht es der Alarm-Tick mit den Abständen des EventSub-Abgleichs erneut (5 s bis 1 h). Danach wird der Vermerk zu „kein Chat-Platz“, die Regel bleibt aus, und ein System-Eintrag nennt den Grund.
 
-Die Antwort auf das Zurückholen nennt je Chat-Regel `aktiv`, `noch nicht aktiv` oder `ausgeschaltet` mit Grund; Regelliste und Verlauf zeigen dasselbe. „Sonst“ für Chat kann nicht ausgeschaltet sein und ist deshalb ohne bestätigten Platz `nicht möglich`; der heutige Stand bleibt. Als bestätigt zählt der Platz nur, solange eine eingeschaltete Regel ihn braucht: War „Sonst“ die einzige Chat-Regel mit Ausgabe, ist sie nicht zurückholbar, auch wenn Plätze frei sind.
+Die Antwort auf das Zurückholen nennt je Chat-Regel `aktiv`, `noch nicht aktiv` oder `ausgeschaltet` mit Grund; Regelliste und Verlauf zeigen dasselbe. „Sonst“ für Chat kann nicht ausgeschaltet sein und ist deshalb ohne bestätigten Platz `nicht möglich`; der heutige Stand bleibt. Als bestätigt zählt der Platz nur, solange eine eingeschaltete Regel ihn braucht: War „Sonst“ die einzige Chat-Regel mit Ausgabe, ist sie nicht zurückholbar, auch wenn Plätze frei sind. Ein „Sonst“, das nur ignoriert, braucht keinen Platz, auch nicht mit Zähler: Es ignoriert Chat still und zählt nicht mit.
 
 ## 8 Speicher, Fristen, Datenschutz
 
@@ -381,7 +381,7 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
 | `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
 
-`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
+`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen; ein Zurückholen der ganzen Liste nennt sie selbst (`summary.removed_ids`). Wird ein Eintrag der ganzen Liste zusammen mit späteren Mitglieder-Einträgen zurückgeholt, gilt der Listenstand vor diesem Eintrag. Wer danach hinzukam und wieder entfernt wurde, bleibt unter „Gelöschtes“ und lässt sich einzeln zurückholen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
 
 ## 10 Oberfläche
 
