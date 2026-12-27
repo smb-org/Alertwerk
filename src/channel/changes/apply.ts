@@ -16,7 +16,7 @@ import { ChangeLogError, changeErrorStatus, recordChange, recording, type Elemen
 import { reserveCounterNames } from "./removal";
 import { nextRestoredRevision, raiseRevisionHighWater } from "./revision";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from "./settings";
-import { readElementState, readMembersState, statePrint, type ElementState } from "./state";
+import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
   RuleOrderStep, RuleStep, SettingsStep } from "./steps";
 import { restoreMedia } from "./trash";
@@ -197,6 +197,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         writeList(ctx, step, { upsert, remove });
         // Whoever is taken off a list is as protected as with any other removal.
         isGuarded = remove.length > 0;
+        if (isGuarded) details = { ...details, removed: loginsOf(before, remove) };
         break;
       }
       case "list_members": {
@@ -262,6 +263,12 @@ function noteRemoval(ctx: ChangeContext, counter: string, sources: readonly numb
   const ledger = new CounterLedger({ sql: ctx.sql, readKv: ctx.readKv, now }, counter);
   ledger.undoAll(sources);
   return noteMoves(ctx, ledger, ledger.takeMoves(), null);
+}
+
+/** As a change of single members names them. */
+function loginsOf(list: ElementState | null, userIds: readonly string[]): string[] {
+  const ids = new Set(userIds);
+  return (list?.row.members as StoredListMember[] | undefined ?? []).filter(([id]) => ids.has(id)).map(([, login]) => login);
 }
 
 /** The elements of a plan by `kind:key`. */

@@ -607,6 +607,20 @@ describe("Einzelne Arten", () => {
     expect(await deleted()).toEqual([]);
   });
 
+  it("unter „Gelöschtes“ steht ein Zurückholen nur für die Mitglieder, die es selbst entfernt hat", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    await restore(channel, [renamed]);
+    await addMember(channel, list, "72");
+    // Goes without an entry, as while the channel runs on an older version.
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
+  });
+
   it("Zähler addiert seit dem Zurücksetzen Gezähltes, dasselbe „Auf 0“ zählt nur einmal", async () => {
     const channel = await addChannel();
     await call(channel, "POST", "/counters", { label: "Tore" });
