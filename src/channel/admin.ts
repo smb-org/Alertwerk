@@ -7,7 +7,7 @@ import {
   type RuleConditions,
   type RuleEventType
 } from "../shared/types";
-import { resolveScene } from "../shared/compose";
+import { guardedEventPhrase, resolveScene } from "../shared/compose";
 import { deriveVideoAnchors } from "../shared/voice-parts";
 import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
@@ -837,7 +837,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (alertRow) {
         const doc = parseJson(alertRow.doc) as AlertDocument;
         const scene = resolveScene(doc, "normal", {
-          type: parsed.event.type, phrase: parsed.event.phrase, placeholders: parsed.event.placeholders,
+          type: parsed.event.type, placeholders: { ...parsed.event.placeholders, event: guardedEventPhrase(parsed.event.type,
+            parsed.event.placeholders, { blocked, blockTerms: this.blockTerms() }) },
           blocked, isAnonymous: rawEvent.is_anonymous === true
         }, { textOverride: rule.text_override });
         const mainTextIds = new Set(doc.layers.filter((layer) => layer.type === "text" && layer.role === "main")
@@ -1820,7 +1821,7 @@ function eventLogSummary(type: EventType, version: string, payload: string): str
   if (type === "channel.raid") return `${String(placeholders.viewers ?? 0)} Zuschauer`;
   if (type === "channel.cheer" || type === "channel.bits.use") return amount ? `${amount} Bits` : "Bits";
   if (type === "channel.subscription.gift") {
-    return amount ? `${amount} ${placeholders.amount === 1 ? "Abo" : "Abos"}` : "Verschenkte Abos";
+    return amount ? `${amount} ${placeholders.amount === 1 ? "Sub" : "Subs"}` : "Verschenkte Subs";
   }
   if (type === "channel.subscription.message") return `${String(placeholders.months ?? "")} Monate`;
   if (type === "channel.channel_points_custom_reward_redemption.add") return `${String(placeholders.cost ?? "")} Punkte`;

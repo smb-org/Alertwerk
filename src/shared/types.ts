@@ -289,7 +289,6 @@ export interface ScenePlace {
 export interface EventRenderContext {
   type: EventType | string;
   placeholders?: Record<string, string | number | null | undefined>;
-  phrase?: string;
   avatarUrl?: string | null;
   blocked?: boolean;
   isAnonymous?: boolean;
