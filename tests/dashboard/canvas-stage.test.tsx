@@ -428,8 +428,11 @@ describe("CanvasStage with the example voice", () => {
     at(2_000);
     expect(layer("clip").style.visibility).toBe("hidden");
     expect(layer("clip").classList.contains("is-ghost")).toBe(true);
-    expect(layer("clip").querySelector(".selection-ghost")).not.toBeNull();
-    expect(layer("clip").querySelectorAll("[data-resize]")).toHaveLength(8);
+    const frame = document.querySelector<HTMLElement>('[data-selection-for="clip"]')!;
+    expect(frame.style.opacity).toBe("1");
+    expect(["left", "top", "width", "height"].map((side) => frame.style.getPropertyValue(side)))
+      .toEqual(["left", "top", "width", "height"].map((side) => layer("clip").style.getPropertyValue(side)));
+    expect(frame.querySelectorAll("[data-resize]")).toHaveLength(8);
     act(() => store.actions.setSelectedLayer("motion"));
     expect(layer("clip").classList.contains("is-ghost")).toBe(false);
     expect(layer("motion").classList.contains("is-ghost")).toBe(false);

@@ -1,7 +1,6 @@
 import "../styles/editor.css";
 import { hasDirtyDrafts, useDraftRegistry } from "../shell/drafts";
 import { useEffect, useMemo, useRef } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
 import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { overlayTiming } from "../../stage";
@@ -10,12 +9,13 @@ import { EditorIcon } from "./EditorIcon";
 import { LayerToolbar } from "./LayerToolbar";
 import { Inspector } from "./Inspector";
 import { canvasHint } from "./drag";
+import { attachEditorKeys } from "./editor-keys";
 import { LayerList } from "./LayerList";
 import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
 import type { SceneBackground } from "./SceneBackground";
 import { createPreviewPlayback, type PreviewPlayback } from "./playback";
-import { eventLabels, resolveTimedScene, type EditorMedia } from "./preview";
+import { eventLabels, NAMELESS_HINT, resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import { editorSnapshotOf, type EditorStore } from "./store";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
@@ -75,17 +75,15 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms);
     return { scene, windows: sceneWindows(scene, overlayTiming), clips: sceneVoiceTimes(scene)?.clips, media };
   }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize]);
+  // Das Profilbild zeigt ohne Namen nie etwas, sein Haken zählt hier nicht. Fehlt nur ein Medium, liegt es nicht am Haken.
+  const namelessLayers = doc?.layers.filter((layer) => layer.type !== "avatar") ?? [];
+  const nothingNameless = previewState === "neutral" && namelessLayers.length > 0 &&
+    !namelessLayers.some((layer) => layer.states.includes("neutral"));
   const playbackRef = useRef<PreviewPlayback | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
 
-  function onEditorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== "z") return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
-    const changed = event.shiftKey ? store.actions.redo() : store.actions.undo();
-    if (changed) event.preventDefault();
-  }
+  useEffect(() => editorOpen && rootRef.current ? attachEditorKeys(rootRef.current, store) : undefined, [editorOpen, store]);
 
   useEffect(() => {
     const canvas = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
@@ -107,29 +105,30 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     if (details) details.open = true;
   }, [configConflict, editorOpen]);
 
-  return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
+  return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen}>
     <div className="editor-top">
     <h1 className="sr-only">Alert bearbeiten</h1>
     <div className="editor-toolbar">
       <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>Galerie</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
         <input data-alert-name maxLength={80} value={name} title={name} onChange={(event) => store.actions.setName(event.currentTarget.value, "debounced")} /></label>
-      <label className="preview-type"><span className="sr-only">Vorschau</span><select className="preview-type-select" data-preview-type value={preview.type}
+      <span className="spacer" />
+      <label className="preview-type" title="Nur für Vorschau und Testen. Wann der Alert kommt, legst du unter Regeln fest."><span>Vorschau mit:</span><select className="preview-type-select" data-preview-type value={preview.type}
         onChange={(event) => { onPreviewTypeChange(); store.actions.setPreview({ type: event.currentTarget.value }); }}>
         {eventTypes.map((type) => <option key={type} value={type}>{eventLabels[type] ?? type}</option>)}
       </select></label>
-      <span className="spacer" />
       <div className="segmented" role="group" aria-label="Zustand">
         {(["normal", "neutral"] as const).map((state) => <button type="button" key={state} data-preview-state={state}
-          aria-pressed={preview.state === state} onClick={() => store.actions.setPreview({ state })}>{state === "normal" ? "Normal" : "Neutral"}</button>)}
+          aria-pressed={preview.state === state} title={state === "neutral" ? NAMELESS_HINT : undefined}
+          onClick={() => store.actions.setPreview({ state })}>{state === "normal" ? "Normal" : "Ohne Namen"}</button>)}
       </div>
       <label className="editor-switch" title="Vorschau mit sehr langem Namen und großen Zahlen. Wird nicht gespeichert oder gesendet.">
         <input type="checkbox" role="switch" data-preview-extreme checked={preview.extreme === true}
           onChange={(event) => store.actions.setPreview({ extreme: event.currentTarget.checked })} />Extremwerte</label>
       <span className="spacer" />
-      <button type="button" className="icon-button" data-editor-undo aria-label="Rückgängig" title="Rückgängig" disabled={!canUndo}
+      <button type="button" className="icon-button" data-editor-undo aria-label="Rückgängig" title="Rückgängig (Strg+Z)" aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo}
         onClick={() => store.actions.undo()}><EditorIcon name="undo" /></button>
-      <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen" disabled={!canRedo}
+      <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen (Strg+Umschalt+Z oder Strg+Y)" aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z" disabled={!canRedo}
         onClick={() => store.actions.redo()}><EditorIcon name="redo" /></button>
         <div className="editor-notes" data-editor-notes>
           {sceneSizeDraft && <span className="editor-canvas-note" data-scene-size-draft-hint role="status">Szenengröße noch nicht gespeichert</span>}
@@ -178,7 +177,9 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             backgroundPending={backgroundPending} onBackgroundChange={onBackgroundChange} />
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
-          savedSceneSize={savedSceneSize} background={sceneBackground} />{doc && doc.layers.length === 0 && <p className="canvas-empty" data-canvas-empty>Füge eine Ebene hinzu, um zu beginnen.</p>}</div></div>
+          savedSceneSize={savedSceneSize} background={sceneBackground} />{doc && doc.layers.length === 0 && <p className="canvas-empty" data-canvas-empty>Füge eine Ebene hinzu, um zu beginnen.</p>}
+          {nothingNameless && <p className="canvas-empty" data-canvas-nameless>
+            Für „Ohne Namen“ ist keine Ebene sichtbar. Einschalten unter „Ebene“ → „Sichtbar in“.</p>}</div></div>
         <div className="canvas-foot">
           <span data-canvas-dimensions>{doc?.frame
             ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`

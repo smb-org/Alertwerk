@@ -93,8 +93,14 @@ export function videoEdges(doc: AlertDocument, layer: CompositionLayer): VideoEd
     const start = stored.announcement === "before" ? "Nach der Ansage" : stored.message === "before" ? "Nach der Nachricht" : null;
     return { start, end: undefined, endFree: false };
   }
-  return { start: layer.start ? "Nach der Sprachausgabe" : null, end: layer.end,
+  return { start: layer.start ? "Am Sprachende" : null, end: layer.end,
     endFree: readVoiceSetting(doc).order?.announcement === "with" };
+}
+
+/** Der Teil, auf den der Start „des Videos“ wartet; ohne einen die Ansage. */
+export function videoStartPart(doc: AlertDocument): VoicePart {
+  const order = playableVoiceOrder(doc);
+  return order?.message === "before" && order.announcement !== "before" ? "message" : "announcement";
 }
 
 const SUMMARIES: Record<VoicePosition, Record<VoicePosition, string>> = {
@@ -128,6 +134,21 @@ export function voiceSummary(doc: AlertDocument): string {
 
 function mainLayer(doc: AlertDocument) {
   return doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
+}
+
+/** Der Name des Haupttexts, wenn die KI ihn ersetzt. */
+export const FALLBACK_TEXT_LABEL = "Ersatztext (falls die KI nicht antwortet)";
+
+/** Was der Schalter „Haupttext“ gerade bewirkt. Reihenfolge der Sprechtexte wie in `alertSpeech`. */
+export function mainTextHint(doc: AlertDocument): string {
+  const ai = doc.ai.enabled;
+  const others = ai ? "Regeln" : "KI und Regeln";
+  if (!doc.tts.enabled) return `Vorlesen ist aus. ${others} können diesen Text ersetzen.`;
+  if (doc.tts.text?.trim()) {
+    return `${ai ? "Antwortet die KI nicht, liest die Stimme" : "Die Stimme liest stattdessen"} den „Gesprochenen Text“ unter „Alert“. ` +
+      `${others} können beide ersetzen.`;
+  }
+  return `Diesen Text liest die Stimme vor${ai ? ", wenn die KI nicht antwortet" : ""}. ${others} können ihn ersetzen.`;
 }
 
 /** Mit `tts.order` spricht die Vorlage ohne die Nachricht, die einzeln folgt. */

@@ -11,14 +11,15 @@ import { Icon } from "./AlertOverview";
 import { EditorIcon } from "./EditorIcon";
 import { duplicateLayer, removeLayer } from "./layer-actions";
 import { MotionTiles } from "./MotionTiles";
-import type { EditorMedia } from "./preview";
-import type { EditorStore, PanelTab } from "./store";
+import { NAMELESS_HINT, type EditorMedia } from "./preview";
+import type { EditorStore, PanelTab, RevealTarget } from "./store";
 import { useTabStrip } from "../shell/tab-strip";
 import { AlertSettings } from "./AlertSettings";
-import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, type LayerEdge } from "./layer-order";
+import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, VOICE_END_HINT, type LayerEdge } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
+import { FALLBACK_TEXT_LABEL, mainTextHint, videoStartPart } from "./voice-setting";
 
 interface InspectorProps {
   usedBy?: readonly { name: string }[];
@@ -41,6 +42,23 @@ function effectIssueCopy(issue: { path: string; code: string }): string {
 }
 
 const PANEL_TABS: readonly (readonly [PanelTab, string])[] = [["layer", "Ebene"], ["alert", "Alert"]];
+
+/** Fields a way leads to, the first usable one counts: a setting may be hidden or disabled right now. */
+const REVEAL_FIELDS: Record<RevealTarget, readonly string[]> = {
+  "main-text": ["text"],
+  voice: ["tts.enabled"],
+  announcement: ["tts.order.announcement", "tts.enabled"],
+  message: ["tts.order.message", "tts.read_user_text", "tts.enabled"]
+};
+
+/** Scrolls only `scroller`: the heading to its top, but the field always into view. */
+function scrollToField(scroller: HTMLElement, field: HTMLElement, heading: HTMLElement | null): void {
+  const top = scroller.getBoundingClientRect().top;
+  if (heading) scroller.scrollTop += heading.getBoundingClientRect().top - top - 4;
+  const label = (field.closest("label") ?? field).getBoundingClientRect();
+  if (label.bottom > top + scroller.clientHeight - 8) scroller.scrollTop += label.bottom - top - scroller.clientHeight + 8;
+  else if (label.top < top + 8) scroller.scrollTop += label.top - top - 8;
+}
 
 export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus, usedBy }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
@@ -72,6 +90,23 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     const top = scrollRef.current?.scrollTop ?? 0;
     nudged.current = top === scrollTops.current[shownTab.current] ? null : top;
   }, [editorOpen, openCount]);
+  const reveal = useEditor(store, (snapshot) => snapshot.reveal);
+  const followed = useRef(reveal);
+  useEffect(() => {
+    if (followed.current === reveal) return;
+    followed.current = reveal;
+    const [root, scroller] = [rootRef.current, scrollRef.current];
+    if (!reveal || !root || !scroller) return;
+    const field = REVEAL_FIELDS[reveal.target]
+      .map((name) => root.querySelector<HTMLElement>(`[data-property="${name}"]`))
+      .find((item) => item && !item.matches(":disabled"));
+    if (!field) return;
+    // On narrow screens the panel lies below the timeline.
+    root.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    scrollToField(scroller, field, reveal.target === "main-text" ? null : root.querySelector<HTMLElement>("[data-voice-title]"));
+    field.focus({ preventScroll: true });
+    if (field instanceof HTMLTextAreaElement) field.setSelectionRange(field.value.length, field.value.length);
+  }, [reveal]);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const selectedFx = selected && (selected.type === "text" || selected.type === "shape") ? selected.fx : undefined;
   const effectChoices: readonly (readonly [string, string])[] = selected?.type === "text"
@@ -201,6 +236,10 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const tabId = (tab: PanelTab): string => `${ids}-tab-${tab}`;
   const panelId = (tab: PanelTab): string => `${ids}-panel-${tab}`;
   const orderHintId = `${ids}-order-help`;
+  const mainHintId = `${ids}-main-help`;
+  const namelessHintId = `${ids}-nameless-help`;
+  const openVoice = (target: RevealTarget) => <button type="button" className="btn-small" aria-label="Sprachausgabe öffnen"
+    onClick={(event) => { event.currentTarget.focus(); store.actions.reveal(target); }}>Öffnen</button>;
 
   const mediaLayer = selected?.type === "image" || selected?.type === "video";
   const orderField = (edge: LayerEdge, value: "after_voice" | "with_voice") => {
@@ -212,7 +251,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       disabled={locked === "video"} disabledOptions={locked === "other" ? [value] : undefined}
       onCommit={(next) => updateAnchor(edge, String(next))} />;
   };
-  const orderHint = [selected && isVideoLayer(selected) ? VIDEO_EDGE_HINT : "",
+  const orderHint = [selected && isVideoLayer(selected) ? VIDEO_EDGE_HINT : doc?.tts.enabled ? VOICE_END_HINT : "",
     doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."].filter(Boolean).join(" ");
   const order = selected && selected.type !== "speaking" && <div data-layer-order>
     <h4 className="property-group-title">Ablauf</h4>
@@ -220,7 +259,10 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       {orderField("start", "after_voice")}
       {orderField("end", "with_voice")}
     </div>
-    <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>{orderHint}</p>
+    <div className="property-hint-row">
+      <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>{orderHint}</p>
+      {doc && isVideoLayer(selected) && openVoice(videoStartPart(doc))}
+    </div>
   </div>;
 
   return <section ref={rootRef} className="editor-column editor-properties"
@@ -252,22 +294,30 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <button type="button" data-layer-action="duplicate" data-layer-action-id={selected.id} aria-label={`${selected.name} duplizieren`}
             title={`${selected.name} duplizieren`} onClick={() => duplicateLayer(store, selected.id)}><Icon name="duplicate" /></button>
           <button type="button" data-layer-action="remove" data-layer-action-id={selected.id} aria-label={`${selected.name} löschen`}
-            title={`${selected.name} löschen`} onClick={() => removeLayer(store, selected.id)}><Icon name="remove" /></button>
+            title={`${selected.name} löschen (Entf)`} aria-keyshortcuts="Delete Backspace" onClick={() => removeLayer(store, selected.id)}><Icon name="remove" /></button>
         </div>
-        <h4 className="property-group-title">Sichtbar in</h4>
-        <div className="property-check-grid" role="group" aria-label="Sichtbar in">
-          <PropertyInput label="Normal" name="state-normal" type="checkbox" value={selected.states.includes("normal")}
-            onCommit={(value) => update("state-normal", value)} />
-          <PropertyInput label="Neutral" name="state-neutral" type="checkbox" value={selected.states.includes("neutral")}
-            onCommit={(value) => update("state-neutral", value)} />
+        {/* Eine Zeile, damit „Ablauf“ auch mit den Hinweisen ohne Scrollen sichtbar bleibt. */}
+        <div className="property-states">
+          <h4 className="property-group-title">Sichtbar in</h4>
+          <div className="property-check-grid" role="group" aria-label="Sichtbar in" aria-describedby={namelessHintId}>
+            <PropertyInput label="Normal" name="state-normal" type="checkbox" value={selected.states.includes("normal")}
+              onCommit={(value) => update("state-normal", value)} />
+            <PropertyInput label="Ohne Namen" name="state-neutral" type="checkbox" value={selected.states.includes("neutral")}
+              onCommit={(value) => update("state-neutral", value)} />
+          </div>
         </div>
+        <p className="spoken-text-help property-order-help" id={namelessHintId}>{NAMELESS_HINT}</p>
         {selected.type === "text" && <>
-          <PropertyInput label="Text" name="text" value={selected.text} multiline maxLength={200} immediate
+          <PropertyInput label={selected.role === "main" && doc?.ai.enabled ? FALLBACK_TEXT_LABEL : "Text"} name="text" value={selected.text} multiline maxLength={200} immediate
             onCommit={(value) => update("text", value, "debounced")} />
           <PlaceholderChips type={previewType} onInsert={(text) => insertAtCursor(rootRef.current, '[data-property="text"]', selected.text, text,
             (value) => updateTextLayer(selected.id, value))} />
           <PropertyInput label="Haupttext" name="role-main" type="checkbox" value={selected.role === "main"}
-            onCommit={(value) => update("role-main", value)} />
+            describedBy={selected.role === "main" ? mainHintId : undefined} onCommit={(value) => update("role-main", value)} />
+          {doc && selected.role === "main" && <div className="property-hint-row">
+            <p className="spoken-text-help" id={mainHintId} data-main-text-hint>{mainTextHint(doc)}</p>
+            {!doc.tts.enabled && openVoice("voice")}
+          </div>}
         </>}
         {/* Bei Bild und Video steht der Ablauf vor der Medienliste, sonst läge er unter dem sichtbaren Bereich. */}
         {mediaLayer && order}

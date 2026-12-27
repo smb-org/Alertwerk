@@ -254,7 +254,9 @@ describe("composition editor regression behavior", () => {
 
     expect(previewType.value).toBe("alertwerk.follow_wave");
     expect(previewType.querySelector('option[value="alertwerk.follow_wave"]')?.textContent).toBe("Follow-Welle");
-    const chips = [...(query<HTMLElement>(window.document, "[data-alert-text-chips]")?.querySelectorAll<HTMLElement>("[data-placeholder]") ?? [])]
+    query<HTMLButtonElement>(window.document, "[data-alert-text-edit]")!.click();
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-editor-panel="layer"] [data-placeholder]')).not.toBeNull());
+    const chips = [...(query<HTMLElement>(window.document, '[data-editor-panel="layer"]')?.querySelectorAll<HTMLElement>("[data-placeholder]") ?? [])]
       .map((chip) => `{${chip.dataset.placeholder!}}`);
     expect(chips).toContain("{count}");
     expect(chips).not.toContain("{name}");
@@ -365,9 +367,11 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, "[data-starter-import]")!.click();
       const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
       expect(previewType.value).toBe("channel.subscribe");
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="duration_months"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="months"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="streak"]')).toBeNull();
+      query<HTMLButtonElement>(window.document, "[data-alert-text-edit]")!.click();
+      await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-editor-panel="layer"] [data-placeholder]')).not.toBeNull());
+      expect(query<HTMLButtonElement>(window.document, '[data-editor-panel="layer"] [data-placeholder="duration_months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-editor-panel="layer"] [data-placeholder="months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-editor-panel="layer"] [data-placeholder="streak"]')).toBeNull();
 
       releaseRules?.();
       await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)
@@ -573,7 +577,7 @@ describe("composition editor regression behavior", () => {
         shiftKey: { value: true }, altKey: { value: true } });
       target.dispatchEvent(pointer);
     };
-    const handle = query<HTMLElement>(window.document, '[data-layer-id="circle-frame"] [data-resize="e"]')!;
+    const handle = query<HTMLElement>(window.document, '[data-selection-for="circle-frame"] [data-resize="e"]')!;
     const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
     Object.defineProperty(stage, "getBoundingClientRect", { configurable: true,
       value: () => ({ x: 0, y: 0, left: 0, top: 0, right: 752, bottom: 188, width: 752, height: 188, toJSON: () => ({}) }) });
@@ -1977,13 +1981,17 @@ describe("composition editor regression behavior", () => {
     const { window } = await initializeEditor();
     expect(selectedRow(window)).toBe("clip");
     openTab(window, "alert");
-    const outside = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
+    const outside = query<HTMLButtonElement>(window.document, "[data-alert-back]")!;
     outside.focus();
     expect(window.document.activeElement).toBe(outside);
     const layer = query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!;
     act(() => { fireEvent.pointerDown(layer, { pointerId: 1, button: 0 }); });
     expect(activeTab(window)).toBe("Ebene");
     expect(window.document.activeElement).toBe(outside);
+    // Ein Feld wird verlassen: Danach gelten Entf und Strg+Z der Ebene, nicht seinem Text.
+    query<HTMLInputElement>(window.document, "[data-alert-name]")!.focus();
+    act(() => { fireEvent.pointerDown(query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!, { pointerId: 1, button: 0 }); });
+    expect(window.document.activeElement).toBe(window.document.body);
     await window.happyDOM.abort();
   });
 

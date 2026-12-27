@@ -1,4 +1,5 @@
 import { clampGeometry, resizeGeometry, snapGeometry, snapResizeGeometry, type Geometry, type PositionedLayer } from "../../editor";
+import { releaseFocus } from "./editor-keys";
 import type { CompositionLayer } from "../../shared/types";
 
 export interface DragLayer extends PositionedLayer {
@@ -43,15 +44,17 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
 
   const pointerDown = (event: PointerEvent): void => {
     const target = event.target as HTMLElement;
-    const element = target.closest<HTMLElement>("[data-layer-id]");
-    const layerId = element?.dataset.layerId;
-    if (!element || !layerId) return;
-    const layer = options.getLayers().find((item) => item.id === layerId);
+    const { layerId, selectionFor } = target.closest<HTMLElement>("[data-layer-id], [data-selection-for]")?.dataset ?? {};
+    // The handles lie in a frame of their own above the layers.
+    const id = selectionFor ?? layerId;
+    if (!id) return;
+    const layer = options.getLayers().find((item) => item.id === id);
     if (!layer) return;
-    options.onSelect(layerId);
+    releaseFocus(node);
+    options.onSelect(id);
     if (layer.locked) return;
     const handle = target.closest<HTMLElement>("[data-resize]")?.dataset.resize;
-    active = { pointerId: event.pointerId, layerId, action: handle ? "resize" : "move", handle: handle ?? "",
+    active = { pointerId: event.pointerId, layerId: id, action: handle ? "resize" : "move", handle: handle ?? "",
       startX: event.clientX, startY: event.clientY, original: { x: layer.x, y: layer.y, w: layer.w, h: layer.h } };
     try { node.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional in DOM test environments. */ }
     event.preventDefault();

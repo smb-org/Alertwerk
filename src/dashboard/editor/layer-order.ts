@@ -5,9 +5,12 @@ import { videoEdges } from "./voice-setting";
 export type LayerEdge = "start" | "end";
 
 export const EDGE_TEXTS: Record<LayerEdge, { side: string; free: string; anchored: string }> = {
-  start: { side: "Start", free: "Sofort", anchored: "Nach der Sprachausgabe" },
-  end: { side: "Ende", free: "Am Schluss", anchored: "Mit der Sprachausgabe" }
+  start: { side: "Start", free: "Sofort", anchored: "Am Sprachende" },
+  end: { side: "Ende", free: "Am Ende des Alerts", anchored: "Am Sprachende" }
 };
+
+/** What „Sprachende“ means, in the words of the timeline. */
+export const VOICE_END_HINT = "Sprachende: wenn die Stimme fertig ist, in der Zeitleiste die gestrichelte Linie.";
 
 /** Why a side of „das Video“ cannot be changed at the layer. */
 export const VIDEO_EDGE_HINT = "Richtet sich nach Alert → Sprachausgabe.";
