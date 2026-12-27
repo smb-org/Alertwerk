@@ -196,11 +196,52 @@ test("Ein gesperrtes Mitglied hält die Gruppe fest und der Grund steht da", asy
 test("Auf dem Handy wählt die Ebenenliste mehrere Ebenen ohne Tastatur", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await row(page, "one").click();
+  for (const button of ["[data-pick-several]", '.layer-title [data-layer-action="up"]', '.layer-title [data-layer-action="down"]']) {
+    const box = (await page.locator(button).boundingBox())!;
+    expect(Math.min(box.width, box.height), button).toBeGreaterThanOrEqual(44);
+  }
   await page.locator("[data-pick-several]").click();
+  // Eingeschaltet trägt der Knopf die Farbe der Auswahl, auch unter dem Zeiger.
+  await expect(page.locator("[data-pick-several]")).toHaveCSS("background-color", "rgb(79, 118, 112)");
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/390-mehrere-waehlen.png` });
   await row(page, "two").click();
   await row(page, "three").click();
   await row(page, "one").click();
   expect(await chosen(page)).toEqual(["two", "three"]);
   await page.locator('[data-selection-action="group"]').click();
   await expect(page.locator("[data-layer-list] [data-group]")).toHaveCount(2);
+});
+
+test("Ein Klick auf einen Balken der Zeitleiste wählt, Ziehen ändert nur die Zeit", async ({ page }) => {
+  const doc = shapes();
+  doc.layers[1]!.enter = { type: "fade", delay_ms: 500, duration_ms: 1_000 };
+  const id = await createAlert(page, doc);
+  await page.reload();
+  await openView(page, "alerts");
+  await page.locator(`[data-alert-open="${String(id)}"]`).first().click();
+  await row(page, "one").click();
+  const bar = page.locator('[data-timeline-layer="two"][data-timeline-mode="delay"]');
+  const delay = (): Promise<string> => bar.evaluate((node) => (node as HTMLElement).style.left);
+  const before = await delay();
+  for (const [modifier, expected] of [["Shift", ["one", "two"]], ["Control", ["one"]], ["Meta", ["one", "two"]]] as const) {
+    await bar.click({ modifiers: [modifier] });
+    expect(await chosen(page), modifier).toEqual(expected);
+  }
+  await page.keyboard.press("Control+g");
+  await row(page, "three").click();
+  await bar.click();
+  expect(await chosen(page)).toEqual(["one", "two"]);
+  await page.waitForTimeout(600);
+  await bar.dblclick();
+  expect(await chosen(page)).toEqual(["two"]);
+  expect(await delay()).toBe(before);
+
+  await row(page, "three").click();
+  const box = (await bar.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  expect(await chosen(page)).toEqual(["three"]);
+  expect(await delay()).not.toBe(before);
 });

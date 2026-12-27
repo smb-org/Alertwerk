@@ -1,11 +1,14 @@
 import { moveTogether, orderLayersForEditor } from "../../editor";
+import { validateComposition } from "../../shared/compose";
+import type { AlertDocument, CompositionLayer } from "../../shared/types";
 import { toast } from "../shell/toast";
 import { dissolveGroups, hasGroup, isWholeGroup, layerUnit, lockReason, newGroupId, nextSelection, setGroup, type SelectMode } from "./layer-groups";
 import { prepareLayerCopy } from "./media-selection";
 import type { EditorStore } from "./store";
 import { changeMediaLayers } from "./voice-setting";
 
-export const MAX_LAYERS = 24;
+const MAX_LAYERS = 24;
+const MAX_VIDEOS = 4;
 
 export function reorderLayer(store: EditorStore, sourceId: string, targetId: string): void {
   if (sourceId === targetId) return;
@@ -61,14 +64,19 @@ export function moveLayers(store: EditorStore, ids: readonly string[], { dx, dy 
   });
 }
 
+/** The limit of the whole document that the copies would break, or `null`. */
+function copyLimit(doc: AlertDocument, copies: readonly CompositionLayer[]): string | null {
+  if (doc.layers.length + copies.length > MAX_LAYERS) return `Maximal ${String(MAX_LAYERS)} Ebenen sind erlaubt.`;
+  const videos = (layers: readonly CompositionLayer[]): number => layers.filter((layer) => layer.type === "video").length;
+  if (videos(copies) > 0 && videos(doc.layers) + videos(copies) > MAX_VIDEOS) return `Maximal ${String(MAX_VIDEOS)} Videoebenen sind erlaubt.`;
+  const { errors } = validateComposition({ ...doc, layers: [...doc.layers, ...copies] });
+  return errors.some((issue) => issue.code === "document_too_large") ? "Der Alert wäre mit der Kopie zu groß." : null;
+}
+
 export function duplicateLayers(store: EditorStore, ids: readonly string[]): void {
   const doc = store.getSnapshot().doc;
   const originals = doc?.layers.filter((layer) => ids.includes(layer.id)).sort((a, b) => a.z - b.z) ?? [];
   if (!doc || originals.length === 0) return;
-  if (doc.layers.length + originals.length > MAX_LAYERS) {
-    toast(`Maximal ${String(MAX_LAYERS)} Ebenen sind erlaubt.${originals.length > 1 ? " Es wurde nichts dupliziert." : ""}`, "error");
-    return;
-  }
   const taken = new Set(doc.layers.map((layer) => layer.id));
   const takenGroups = new Set(doc.layers.map((layer) => layer.group));
   const groups = new Map<string, string>();
@@ -95,6 +103,11 @@ export function duplicateLayers(store: EditorStore, ids: readonly string[]): voi
     }
     return copy;
   });
+  const limit = copyLimit(doc, copies);
+  if (limit) {
+    toast(`${limit} Es wurde nichts dupliziert.`, "error");
+    return;
+  }
   store.actions.mutate((next) => changeMediaLayers(next, () => { next.layers.push(...copies); }));
   store.actions.setSelectedLayers(ids.flatMap((id) => copyIds.get(id) ?? []));
 }

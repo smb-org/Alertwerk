@@ -185,6 +185,34 @@ describe("Löschen und Duplizieren", () => {
     expect(store.getSnapshot().doc!.layers).toHaveLength(24);
   });
 
+  it("dupliziert über vier Videos oder 64 KB hinaus nichts und nennt den Grund", () => {
+    const video = (id: string, z: number): CompositionLayer => ({ ...shape(id, z, 0, 0), type: "video", media_id: 3, audio: false, loop: false,
+      fit: "cover" } as unknown as CompositionLayer);
+    const store = createEditorStore({ doc: groupedDoc([video("v", 3), video("w", 4), video("x", 5)]) });
+    duplicateLayers(store, ["b", "v", "w"]);
+    expect(store.getSnapshot().doc!.layers).toHaveLength(6);
+    expect(getToastSnapshot()?.content).toBe("Maximal 4 Videoebenen sind erlaubt. Es wurde nichts dupliziert.");
+    duplicateLayers(store, ["v"]);
+    duplicateLayers(store, ["w"]);
+    expect(store.getSnapshot().doc!.layers).toHaveLength(7);
+    duplicateLayers(store, ["b"]);
+    expect(store.getSnapshot().doc!.layers).toHaveLength(8);
+
+    const large = createEditorStore({ doc: groupedDoc([shape("d", 3, 0, 0, { name: "n".repeat(40_000) })]) });
+    duplicateLayers(large, ["d"]);
+    expect(large.getSnapshot().doc!.layers).toHaveLength(4);
+    expect(getToastSnapshot()?.content).toContain("zu groß");
+  });
+
+  it("lässt den Haupttext beim Original, auch bei einer einzelnen Kopie", () => {
+    const text = { ...shape("t", 3, 0, 0), type: "text", text: "{name}", role: "main", font: "Schibsted Grotesk", weight: 700, size_pct: 8,
+      color: "#ffffff", stroke: null, shadow: null, align: "left", valign: "middle", max_lines: 2, bg: null } as unknown as CompositionLayer;
+    const store = createEditorStore({ doc: groupedDoc([text]) });
+    duplicateLayers(store, ["t"]);
+    expect(layerOf(store, "t")).toMatchObject({ role: "main" });
+    expect(store.getSnapshot().doc!.layers.at(-1)).toMatchObject({ name: "T Kopie", role: null });
+  });
+
   it("behandelt Medien wie die einzelne Kopie", () => {
     const store = createEditorStore({ doc: groupedDoc([{ ...shape("v", 3, 0, 0), type: "video", media_id: 3, audio: true, loop: false,
       fit: "cover", media_list: { ids: [3, 4] } } as unknown as CompositionLayer]) });
@@ -284,6 +312,37 @@ describe("Ziehen auf der Bühne", () => {
     expect(chosen(store)).toEqual(["a", "c"]);
     click("c");
     expect(chosen(store)).toEqual(["c"]);
+  });
+
+  it("zählt zwei schnelle Klicks nur an derselben Stelle als Doppelklick", () => {
+    const store = createEditorStore({ doc: groupedDoc() });
+    const { click } = stage(store);
+    click("c");
+    click("c", { clientX: 60, clientY: 0 });
+    expect(chosen(store)).toEqual(["a", "c"]);
+    click("c", { clientX: 62, clientY: 1 });
+    expect(chosen(store)).toEqual(["c"]);
+  });
+
+  it("entfernt eine Gruppe mit nur einem Mitglied erst mit einer echten Bewegung, im selben Schritt", () => {
+    const doc = plainDoc();
+    doc.layers[0]!.group = "g";
+    const store = createEditorStore({ doc });
+    const { press, fire, drag } = stage(store);
+    press("a");
+    fire("pointermove", { clientX: 50, clientY: 50, altKey: true });
+    fire("pointermove", { clientX: 0, clientY: 0, altKey: true });
+    fire("pointerup", {});
+    expect(store.getSnapshot().doc).toEqual(doc);
+    expect(store.getSnapshot()).toMatchObject({ dirty: false, canUndo: false });
+    drag("a", 5, 5, { altKey: true });
+    expect(place(store, "a")).toEqual([15, 15]);
+    expect(layerOf(store, "a").group).toBeUndefined();
+    store.actions.undo();
+    expect(store.getSnapshot().doc).toEqual(doc);
+    expect(store.getSnapshot().canUndo).toBe(false);
+    store.actions.setGeometry("a", { x: 10, y: 10, w: 20, h: 10 });
+    expect(layerOf(store, "a").group).toBeUndefined();
   });
 
   it("behandelt Umschalt beim Ziehen wie bisher und erst ohne Bewegung als Auswahl", () => {

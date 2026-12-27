@@ -116,10 +116,11 @@ export function setDurationMode(doc: AlertDocument, mode: "media" | "fixed"): vo
   }
 }
 
-/** Layer for "duplicate": muted if it was audible, never a second list. */
+/** Layer for "duplicate": muted if it was audible, never a second list or a second main text; the original keeps them. */
 export function prepareLayerCopy(layer: CompositionLayer): CompositionLayer {
   const copy = structuredClone(layer);
   if (copy.type === "video") copy.audio = false;
+  if (copy.type === "text") copy.role = null;
   if (copy.type === "video" || copy.type === "image") delete copy.media_list;
   return copy;
 }

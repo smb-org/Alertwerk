@@ -185,11 +185,21 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     return true;
   }
 
+  /** At the end of a change, not on the way: a drag back to where it began is no change. */
+  function tidyGroups(): void {
+    if (!state.doc) return;
+    const doc = clone(state.doc);
+    dropSingleGroups(doc);
+    state = { ...state, doc };
+    state.dirty = isDirty(state);
+  }
+
   function commitGeometryDrag(): void {
     if (geometryDragStart === null) return;
     const before = geometryDragStart;
     geometryDragStart = null;
     if (before !== editorState(state)) {
+      tidyGroups();
       pushHistory(historyEntry(state));
       state = { ...state, canUndo: true, canRedo: false };
       publish();
@@ -201,6 +211,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     const before = transactionStart;
     transactionStart = null;
     if (before !== editorState(state)) {
+      tidyGroups();
       pushHistory(historyEntry(state));
       state = { ...state, canUndo: true, canRedo: false };
       publish();
@@ -230,7 +241,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const before = JSON.stringify(doc);
       change(doc);
       if (before === JSON.stringify(doc)) return;
-      dropSingleGroups(doc);
+      if (transactionStart === null) dropSingleGroups(doc);
       state = { ...state, doc, preview: previewFor(state.preview, doc) };
       if (historyMode === "push") pushHistory(historyEntry(state));
       else if (historyMode === "debounced") {
@@ -251,6 +262,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     setGeometries(geometries, opts = {}) {
       if (!state.doc?.layers.some((item) => geometries.has(item.id))) return;
       if (opts.transient && geometryDragStart === null) geometryDragStart = editorState(state);
+      const before = JSON.stringify(state.doc);
       const doc = clone(state.doc);
       for (const layer of doc.layers) {
         const geometry = geometries.get(layer.id);
@@ -267,6 +279,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       if (!opts.transient) {
         if (geometryDragStart !== null) commitGeometryDrag();
         else {
+          if (before !== JSON.stringify(doc)) tidyGroups();
           pushHistory(historyEntry(state));
           state.canUndo = true;
           state.canRedo = false;

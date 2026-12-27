@@ -41,6 +41,35 @@ interface ActiveDrag {
 /** Closer than this a press stays a click. */
 const DRAG_THRESHOLD_PX = 3;
 const DOUBLE_CLICK_MS = 500;
+/** How far apart the two clicks may lie; a finger never hits the same spot. */
+const DOUBLE_CLICK_PX = { mouse: 6, touch: 24 };
+
+interface Point { clientX: number; clientY: number }
+
+export function isDrag(from: Point, to: Point): boolean {
+  return Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) >= DRAG_THRESHOLD_PX;
+}
+
+export interface DoubleClicks {
+  /** Notes a click; `true` if it is the second one at the same layer and place. */
+  click: (layerId: string, event: PointerEvent) => boolean;
+  reset: () => void;
+}
+
+/** Where a click draws its target anew or the pointer is captured, the browser's own double click has no lasting target. */
+export function createDoubleClicks(): DoubleClicks {
+  let last: { layerId: string; time: number; at: Point } | null = null;
+  return {
+    click(layerId, event) {
+      const reach = event.pointerType === "touch" ? DOUBLE_CLICK_PX.touch : DOUBLE_CLICK_PX.mouse;
+      const isDouble = last !== null && last.layerId === layerId && event.timeStamp - last.time <= DOUBLE_CLICK_MS &&
+        Math.hypot(event.clientX - last.at.clientX, event.clientY - last.at.clientY) <= reach;
+      last = isDouble ? null : { layerId, time: event.timeStamp, at: { clientX: event.clientX, clientY: event.clientY } };
+      return isDouble;
+    },
+    reset() { last = null; }
+  };
+}
 
 /** The smallest box around all of the layers. */
 function boundsOf(layers: readonly Geometry[]): Geometry {
@@ -65,8 +94,7 @@ export function canvasHint(type: CompositionLayer["type"] | undefined, several =
 
 export function attachDragResize(node: HTMLElement, options: DragResizeOptions): () => void {
   let active: ActiveDrag | null = null;
-  // The canvas is drawn anew after every click, so the browser's own double click has no lasting target.
-  let lastClick: { layerId: string; time: number } | null = null;
+  const doubleClicks = createDoubleClicks();
 
   /** From here on the pointer moves the chosen layers. */
   const startMove = (drag: ActiveDrag): void => {
@@ -106,7 +134,7 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
 
   const pointerMove = (event: PointerEvent): void => {
     if (!active || active.pointerId !== event.pointerId) return;
-    if (active.phase === "pressed" && Math.hypot(event.clientX - active.startX, event.clientY - active.startY) >= DRAG_THRESHOLD_PX) startMove(active);
+    if (active.phase === "pressed" && isDrag({ clientX: active.startX, clientY: active.startY }, event)) startMove(active);
     if (active.phase !== "dragging") return;
     const rect = node.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -147,11 +175,11 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
     options.onChange(new Map(moving.map((layer, index) => [layer.id, moved[index]!])), reached);
   };
 
-  const click = ({ layerId, toggles, wasSelected }: ActiveDrag, time: number): void => {
-    const isDouble = !toggles && lastClick?.layerId === layerId && time - lastClick.time <= DOUBLE_CLICK_MS;
-    lastClick = toggles || isDouble ? null : { layerId, time };
-    if (toggles) options.onSelect(layerId, "toggle");
-    else if (isDouble) options.onSelect(layerId, "single");
+  const click = ({ layerId, toggles, wasSelected }: ActiveDrag, event: PointerEvent): void => {
+    if (toggles) {
+      doubleClicks.reset();
+      options.onSelect(layerId, "toggle");
+    } else if (doubleClicks.click(layerId, event)) options.onSelect(layerId, "single");
     else if (wasSelected) options.onSelect(layerId, "pick");
   };
 
@@ -159,8 +187,8 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
     if (!active || active.pointerId !== event.pointerId) return;
     const ended = active;
     active = null;
-    if (ended.phase === "pressed" && event.type === "pointerup") click(ended, event.timeStamp);
-    else lastClick = null;
+    if (ended.phase === "pressed" && event.type === "pointerup") click(ended, event);
+    else doubleClicks.reset();
     options.onCommit();
   };
 

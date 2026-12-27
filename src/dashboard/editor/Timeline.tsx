@@ -6,6 +6,7 @@ import { EditorIcon } from "./EditorIcon";
 import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { visibleSpan } from "./layer-state";
 import { previewSpeech, resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
+import { createDoubleClicks, isDrag } from "./drag";
 import { useEditor } from "./hooks";
 import { releaseFocus } from "./editor-keys";
 import { addsToSelection, selectLayer } from "./layer-actions";
@@ -35,6 +36,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const selectedLayerIds = useEditor(store, (snapshot) => snapshot.selectedLayerIds);
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
+  const [barClicks] = useState(createDoubleClicks);
   const milliseconds = store.getTimeSnapshot();
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
@@ -171,6 +173,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     const original = layer[field][mode === "duration" ? "duration_ms" : "delay_ms"];
     releaseFocus(timeline);
     store.actions.beginHistoryTransaction();
+    let isMoved = false;
     const updateFromPointer = (clientX: number): void => {
       const delta = axisDelta(axis, event.clientX, clientX, visibleMs);
       store.actions.mutate((next) => {
@@ -180,7 +183,11 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
         else animation.delay_ms = Math.min(5_000 - animation.duration_ms, Math.max(0, original + delta));
       }, "none");
     };
-    const move: EventListener = (raw) => { const next = raw as globalThis.PointerEvent; if (next.pointerId === event.pointerId) updateFromPointer(next.clientX); };
+    const move: EventListener = (raw) => { const next = raw as globalThis.PointerEvent;
+      if (next.pointerId !== event.pointerId) return;
+      isMoved ||= isDrag(event, next);
+      if (isMoved) updateFromPointer(next.clientX);
+    };
     const up: EventListener = (raw) => {
       const next = raw as globalThis.PointerEvent;
       if (next.pointerId !== event.pointerId) return;
@@ -188,6 +195,12 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
       timeline.removeEventListener("pointerup", up);
       timeline.removeEventListener("pointercancel", up);
       store.actions.commitHistoryTransaction();
+      if (isMoved || next.type !== "pointerup") { barClicks.reset(); return; }
+      // The capture takes the click away from the bar, so it is chosen here.
+      if (addsToSelection(next)) {
+        barClicks.reset();
+        selectLayer(store, layer.id, "toggle");
+      } else selectLayer(store, layer.id, barClicks.click(layer.id, next) ? "single" : "pick");
     };
     timeline.addEventListener("pointermove", move);
     timeline.addEventListener("pointerup", up);
@@ -297,7 +310,11 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
             style={spanStyle(axisSpan(row, visibleMs))} />
         </div>)}
         {doc?.layers.map((layer) => <div key={layer.id} className={`timeline-track${selectedLayerIds.includes(layer.id) ? " is-selected" : ""}`}
-          data-timeline-track={layer.id} onClick={(event) => selectLayer(store, layer.id, addsToSelection(event) ? "toggle" : "pick")}
+          data-timeline-track={layer.id} onClick={(event) => {
+            // A pointer on a bar has already chosen the layer when it was released; only the keyboard comes here.
+            if (event.detail > 0 && (event.target as Element).closest("[data-timeline-layer]")) return;
+            selectLayer(store, layer.id, addsToSelection(event) ? "toggle" : "pick");
+          }}
           onDoubleClick={() => selectLayer(store, layer.id, "single")}>{trackContent(layer.id, layer.name)}</div>)}
       </div>
     </div>
