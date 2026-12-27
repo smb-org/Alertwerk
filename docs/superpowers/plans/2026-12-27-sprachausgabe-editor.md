@@ -150,18 +150,18 @@ Die Felder erscheinen wie „Stimme“ nur bei eingeschalteter Sprachausgabe. Hi
 - [x] Rote Tests: Felder, Sätze und Sperren aus „Bedienung“. „Gemischt“ steht nur bei gemischtem Bestand in der Liste und ist nicht wählbar. Satz und Feldhinweis sind per `aria-describedby` verbunden.
 - [x] Rote Tests: vier Hinweise aus Spec 7 mit E6 und E7, je mit und ohne Anlass; keiner sperrt das Speichern. Der Ton-Hinweis erscheint, wenn ein gesprochener Teil „Zum Video“ steht und ein Video Ton hat.
 - [x] Rote Tests: Start am Video an Ebene und Klammer gesperrt mit Grund (E3), Ende nur bei „zum, zum“ frei. Klick, Enter und Leertaste ändern dort nichts. Die Klammer bleibt per Tab erreichbar.
-- [ ] Vorhandene Tests, die den Start eines Videos umschalten, nutzen eine andere Ebene oder die neuen Felder. Ihre Aussage bleibt.
+- [x] Vorhandene Tests, die den Start eines Videos umschalten, nutzen eine andere Ebene oder die neuen Felder. Ihre Aussage bleibt.
 - [x] Commit: `✨ feat(editor): Ansage und Nachricht vor, zum oder nach dem Video wählen`
 
 ### Task 3: Texte, Browser, Doku, Abschluss
 
 **Modell:** sonnet · **Dateien:** `src/dashboard/labels.ts`, `sections/connection-data.ts` samt Tests (`event-log`, `overlay-status`, `voice-topfi-connection`); `sprachausgabe-editor.spec.ts`, `alert-ablauf.spec.ts`; `docs/designs/` (`alertwerk-spec.md`, `sprachausgabe-ablauf.md`, `alert-ablauf.md`), `DESIGN.md`
 
-- [ ] Gründe im Event-Log: „Ansage nicht verfügbar“, „Nachricht nicht verfügbar“. `order_outdated`: „Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.“ Commit: `💄 fix(dashboard): Texte zum Ablauf der Sprachausgabe`
-- [ ] E2E: Nr. 3 abspielen, das Video beginnt nach der Ansage von vorn. Ein Alert ohne `tts.order` und ein gemischter überstehen Umbenennen und Speichern mit gleichem Dokument.
-- [ ] E2E bei 1519 × 739, 1420 × 739, 390 × 844 und 360 × 740: kein Querscrollen, nur der vorhandene Bereich im Panel scrollt, Auswahlfelder bündig, gesperrter Start ohne Scrollen sichtbar (1519), Fokusrahmen ganz zu sehen. Bilder ansehen, nicht nur messen.
-- [ ] Nachweis „OBS nicht neu laden“: ausgeliefertes Overlay-Skript aus `v0.7.0` und Branch byteweise vergleichen.
-- [ ] Doku: 7.x der Hauptspec (Eigenschaften, Timeline, Vorschau); in der Spec 7 mit E1, E3 bis E7 und E10, in 4.4 der Satz aus E9; in `alert-ablauf.md` der Verweis für den Start am Video; Zeile „Zeitleiste“ in `DESIGN.md`. Commit: `📝 docs(alerts): Bedienung des Ablaufs der Sprachausgabe beschreiben`
+- [x] Gründe im Event-Log: „Ansage nicht verfügbar“, „Nachricht nicht verfügbar“. `order_outdated`: „Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.“ Commit: `💄 fix(dashboard): Texte zum Ablauf der Sprachausgabe`
+- [x] E2E: Nr. 3 abspielen, das Video beginnt nach der Ansage von vorn. Ein Alert ohne `tts.order` und ein gemischter überstehen Umbenennen und Speichern mit gleichem Dokument.
+- [x] E2E bei 1519 × 739, 1420 × 739, 390 × 844 und 360 × 740: kein Querscrollen, nur der vorhandene Bereich im Panel scrollt, Auswahlfelder bündig, gesperrter Start ohne Scrollen sichtbar (1519), Fokusrahmen ganz zu sehen. Bilder ansehen, nicht nur messen.
+- [x] Nachweis „OBS nicht neu laden“: ausgeliefertes Overlay-Skript aus `v0.7.0` und Branch byteweise vergleichen.
+- [x] Doku: 7.x der Hauptspec (Eigenschaften, Timeline, Vorschau); in der Spec 7 mit E1, E3 bis E7 und E10, in 4.4 der Satz aus E9; in `alert-ablauf.md` der Verweis für den Start am Video; Zeile „Zeitleiste“ in `DESIGN.md`. Commit: `📝 docs(alerts): Bedienung des Ablaufs der Sprachausgabe beschreiben`
 - [ ] Gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm e2e`, `grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example` ohne neue Treffer. Danach Zweitmeinung nach den Projektregeln und PR, nicht mergen.
 
 ## Rückweg
