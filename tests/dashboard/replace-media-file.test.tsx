@@ -2,6 +2,7 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ReplaceMediaFile } from "../../src/dashboard/sections/ReplaceMediaFile";
 import { sendUpload } from "../../src/dashboard/sections/media-upload";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 vi.mock("../../src/dashboard/sections/media-upload", () => ({
@@ -15,7 +16,7 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.mocked(sendUpload).mockReset(); });
 
 function choose(): File {
-  renderDashboard(<ReplaceMediaFile channelId="1234" media={{ id: 7, name: "clip", kind: "image" }} className="x" />);
+  renderDashboard(<><ReplaceMediaFile channelId="1234" media={{ id: 7, name: "clip", kind: "image" }} className="x" /><Toasts /></>);
   const file = new File(["x"], "neu.png", { type: "image/png" });
   fireEvent.change(document.querySelector("[data-media-replace]")!, { target: { files: [file] } });
   return file;
@@ -43,5 +44,11 @@ describe("ReplaceMediaFile", () => {
     expect(document.querySelector("[data-media-trim-ask]")).toBeNull();
     expect(sendUpload).toHaveBeenCalledOnce();
     click.mockRestore();
+  });
+
+  it("nennt nach zu langem Hochladen den Grund", async () => {
+    vi.mocked(sendUpload).mockRejectedValueOnce(new Error("upload_timeout"));
+    choose();
+    expect(await screen.findByText(/Das Hochladen hat zu lange gedauert\./u)).toBeVisible();
   });
 });

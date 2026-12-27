@@ -17,6 +17,7 @@ import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
 import { acceptedTypes, readDuration, sendUpload } from "./media-upload";
+import { uploadMessages } from "./upload-messages";
 import { ReplaceMediaFile } from "./ReplaceMediaFile";
 
 interface MediaItem {
@@ -526,13 +527,9 @@ function uploadErrorMessage(error: unknown, file: File, usage: ReportedUsage | u
     code = "media_limit";
   }
   const messages: Record<string, string> = {
-    empty: "Datei ist leer.",
-    too_large: "Datei ist größer als 50 MB.",
-    upload_too_large: "Datei ist größer als 50 MB.",
-    unsupported_type: "Dateityp wird nicht unterstützt.",
+    ...uploadMessages,
     upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
     media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Gelöschte Medien zählen mit, solange sie im Papierkorb liegen.`,
-    upload_timeout: "Das Hochladen hat zu lange gedauert. Bitte erneut versuchen, am besten mit einer kleineren Datei oder einer schnelleren Verbindung.",
     media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };

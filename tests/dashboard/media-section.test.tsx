@@ -320,6 +320,24 @@ describe("Medien upload without an answer", () => {
   });
 });
 
+it("explains an upload that took too long", async () => {
+  vi.stubGlobal("XMLHttpRequest", class {
+    upload = { onprogress: null };
+    onload: (() => void) | null = null;
+    status = 408;
+    responseText = JSON.stringify({ error: "upload_timeout" });
+    open(): void {}
+    setRequestHeader(): void {}
+    send(): void { this.onload?.(); }
+  });
+  stubApi(() => Response.json({ media: [], usage: usage() }));
+  renderDashboard(<MediaSection channelId="fixture" active />);
+  await screen.findByRole("meter");
+  fireEvent.change(document.querySelector("[data-media-upload]")!,
+    { target: { files: [new File(["a"], "a.png", { type: "image/png" })] } });
+  await waitFor(() => expect(document.querySelector("[data-media-status]")).toHaveTextContent("Das Hochladen hat zu lange gedauert."));
+});
+
 describe("Medien upload without an answer and an unreliable list", () => {
   function failingUpload(): void {
     vi.stubGlobal("XMLHttpRequest", class {

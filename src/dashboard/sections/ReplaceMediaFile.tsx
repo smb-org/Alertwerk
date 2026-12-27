@@ -4,14 +4,12 @@ import { validateUpload } from "../../editor";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { acceptedTypes, readDuration, sendUpload } from "./media-upload";
+import { uploadMessages } from "./upload-messages";
 
 const kindWords: Record<string, string> = { image: "Bild", audio: "Audio", video: "Video" };
 
 const messages: Record<string, string> = {
-  empty: "Datei ist leer.",
-  too_large: "Datei ist größer als 50 MB.",
-  upload_too_large: "Datei ist größer als 50 MB.",
-  unsupported_type: "Dateityp wird nicht unterstützt.",
+  ...uploadMessages,
   media_limit: "Die Datei passt nicht mehr in die Medien dieses Kanals (höchstens 500 MB).",
   media_file_present: "Die Datei ist wieder da, es gibt nichts zu ersetzen.",
   media_changed: "Das Medium wurde inzwischen geändert oder gelöscht.",
