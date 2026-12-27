@@ -138,7 +138,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     team: <TeamSection channelId={channelId} role={channel.role} />,
     lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
-    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} canPurge={channel.role !== "manager"} />,
+    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo}
+      canPurge={channel.role !== "manager"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
   };
 

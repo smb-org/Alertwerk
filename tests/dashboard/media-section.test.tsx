@@ -5,6 +5,7 @@ import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { keys } from "../../src/dashboard/data/keys";
 import type { MediaUsage } from "../../src/shared/media-limits";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
 import { renderDashboard } from "./test-utils";
@@ -912,5 +913,113 @@ describe("Papierkorb", () => {
     expect(screen.queryByRole("button", { name: /^Papierkorb \(\d+\)$/u })).toBeNull();
     expect(usageBox()).toHaveTextContent("Lösche Medien, die du nicht brauchst.");
     expect(usageBox()).not.toHaveTextContent(/Endgültig löschen|Papierkorb/u);
+  });
+});
+
+describe("Medien usage links", () => {
+  async function openCard(used_by: unknown[]): Promise<ReturnType<typeof vi.fn>> {
+    stubApi(() => Response.json({ media: [clip({ used_by })] }));
+    const onJump = vi.fn();
+    renderDashboard(<MediaSection channelId="fixture" onJump={onJump} />);
+    await pick("Clip.mp4");
+    return onJump;
+  }
+
+  it("jumps to the alert, the scene and the Topfi settings", async () => {
+    const onJump = await openCard([
+      { kind: "alert", id: 3, name: "Sub Alerts" },
+      { kind: "scene", id: 0, name: "Szene" },
+      { kind: "topfi", id: 0, name: "Topfi" }
+    ]);
+    for (const [button, target] of [
+      ["Alert Sub Alerts öffnen", { kind: "alert", alertId: 3 }],
+      ["Szene öffnen", { kind: "view", view: "scene" }],
+      ["Topfi-Einstellungen öffnen", { kind: "view", view: "topfi" }]
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(onJump).toHaveBeenLastCalledWith(target);
+    }
+  });
+
+  it("lists an alert once per id and keeps two alerts of the same name apart", async () => {
+    const onJump = await openCard([
+      { kind: "alert", id: 3, name: "Raid", layer: "sound" },
+      { kind: "alert", id: 3, name: "Raid", layer: "Bild" },
+      { kind: "alert", id: 4, name: "Raid" }
+    ]);
+    const buttons = screen.getAllByRole("button", { name: "Alert Raid öffnen" });
+    expect(buttons).toHaveLength(2);
+    buttons.forEach((button) => fireEvent.click(button));
+    expect(onJump.mock.calls).toEqual([[{ kind: "alert", alertId: 3 }], [{ kind: "alert", alertId: 4 }]]);
+  });
+
+  it("keeps entries without a known target as text", async () => {
+    await openCard([{ kind: "rule", id: 9, name: "Unbekannt" }, { name: "Ohne Art" }]);
+    const list = screen.getByRole("list", { name: "Benutzt von" });
+    expect([...list.children].map((entry) => entry.textContent)).toEqual(["Unbekannt", "Ohne Art"]);
+    expect(list.querySelector("button")).toBeNull();
+  });
+
+  it("says when a medium is not used", async () => {
+    await openCard([]);
+    expect(screen.getByText("Nicht verwendet")).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Benutzt von" })).toBeNull();
+  });
+});
+
+describe("Medien usage link with an open alert draft", () => {
+  it("returns to the same draft and asks before another alert replaces it", { timeout: 20_000 }, async () => {
+    const none = { type: "none", delay_ms: 0, duration_ms: 0 };
+    const alert = (id: number, name: string) => ({ id, record_id: `alert-${String(id)}`, name, revision: 1, doc: {
+      v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+      tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+      duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 },
+      layers: [{ id: "a", name: "Bild", type: "image", media_id: 8, fit: "cover", x: 0, y: 0, w: 50, h: 50, z: 0,
+        opacity: 1, enter: none, exit: none, states: ["normal", "neutral"] }]
+    } });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+      ] });
+      if (path.endsWith("/alerts")) return Response.json({ alerts: [alert(41, "Raid"), alert(42, "Follow")] });
+      if (path.endsWith("/media")) return Response.json({ media: [{ id: 8, name: "Wolken", kind: "image", mime: "image/png",
+        bytes: 42, url: "/clouds", used_by: [{ kind: "alert", id: 41, name: "Raid" }, { kind: "alert", id: 42, name: "Follow" }] }] });
+      if (path.endsWith("/config")) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } },
+        block_terms: [], revision: 1 });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      if (path.endsWith("/links")) return Response.json({ links: {} });
+      return Response.json({});
+    }));
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    window.history.pushState(null, "", "/settings/1234#alerts");
+    renderDashboard(<SettingsPage channelId="1234" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
+    const nameField = () => document.querySelector<HTMLInputElement>("[data-alert-name]")!;
+    fireEvent.change(nameField(), { target: { value: "Raid neu" } });
+    const toMedia = async (): Promise<void> => {
+      fireEvent.click(document.querySelector<HTMLAnchorElement>("[data-media-open]")!);
+      await pick("Wolken");
+    };
+
+    await toMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Alert Raid öffnen" }));
+    await waitFor(() => expect(document.body.dataset.editorOpen).toBe("true"));
+    expect(nameField().value).toBe("Raid neu");
+    expect(confirm).not.toHaveBeenCalled();
+
+    await toMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Alert Follow öffnen" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(
+      "Im Alert-Editor gibt es ungespeicherte Änderungen. Alert trotzdem wechseln?"));
+    expect(document.body.dataset.editorOpen).toBe("true");
+    expect(nameField().value).toBe("Raid neu");
+
+    confirm.mockReturnValue(true);
+    await toMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Alert Follow öffnen" }));
+    await waitFor(() => expect(nameField().value).toBe("Follow"));
+    await waitFor(() => expect(document.body.dataset.editorOpen).toBe("true"));
   });
 });
