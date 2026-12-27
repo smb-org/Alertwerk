@@ -93,7 +93,7 @@ export function videoEdges(doc: AlertDocument, layer: CompositionLayer): VideoEd
     const start = stored.announcement === "before" ? "Nach der Ansage" : stored.message === "before" ? "Nach der Nachricht" : null;
     return { start, end: undefined, endFree: false };
   }
-  return { start: layer.start ? "Nach der Sprachausgabe" : null, end: layer.end,
+  return { start: layer.start ? "Am Sprachende" : null, end: layer.end,
     endFree: readVoiceSetting(doc).order?.announcement === "with" };
 }
 

@@ -28,8 +28,7 @@ function voiceDoc(mediaId: number): AlertDocument {
 }
 
 const property = (page: Page, name: string): Locator => page.locator(`[data-properties] [data-property="${name}"]`);
-const anchor = (page: Page, edge: "start" | "end"): Locator =>
-  page.locator(`button[data-timeline-anchor="${edge}"][data-timeline-anchor-layer="clip"]`);
+const shown = (page: Page, edge: "start" | "end"): Locator => property(page, edge).locator("option:checked");
 const saveState = (page: Page): Locator => page.locator("[data-page-save-state]");
 
 /** Geht mit Tab bis zum Ziel. */
@@ -71,7 +70,7 @@ test("Startfall mit der Tastatur wählen, zurücknehmen, wiederholen, speichern 
   };
   await openPanel(page, "Alert");
   await chosen("with", "with");
-  await expect(anchor(page, "end")).toHaveAttribute("aria-label", "Video, Ende: Mit der Sprachausgabe. Umschalten auf: Am Schluss");
+  await expect(shown(page, "end")).toHaveText("Am Sprachende");
   await tabTo(page, announcement);
   await page.keyboard.press("ArrowDown");
   await tabTo(page, message);
@@ -82,16 +81,12 @@ test("Startfall mit der Tastatur wählen, zurücknehmen, wiederholen, speichern 
   await expect(page.locator("[data-timeline-track^=tts]")).toHaveCount(1);
   await expect(page.locator("[data-timeline-track=tts-announcement]")).toBeVisible();
 
-  // Der Start am Video ist an der Marke und an der Ebene gesperrt, die Marke aber erreichbar.
-  const locked = "Gesperrt. Richtet sich nach Alert → Sprachausgabe.";
-  await tabTo(page, anchor(page, "start"));
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Space");
-  await expect(anchor(page, "start")).toHaveAttribute("aria-label", `Video, Start: Sofort. ${locked}`);
-  await expect(anchor(page, "end")).toHaveAttribute("aria-label", `Video, Ende: Am Schluss. ${locked}`);
+  // Der Start am Video ist an der Ebene gesperrt.
   await openPanel(page, "Ebene");
   await expect(property(page, "start")).toBeDisabled();
   await expect(property(page, "end")).toBeDisabled();
+  await expect(shown(page, "start")).toHaveText("Sofort");
+  await expect(shown(page, "end")).toHaveText("Am Ende des Alerts");
   await expect(page.locator("[data-order-hint]")).toHaveText("Richtet sich nach Alert → Sprachausgabe.");
 
   // Zwei Auswahlen sind zwei Schritte; zurück ist auch das Ende am Video wieder da.
@@ -100,7 +95,7 @@ test("Startfall mit der Tastatur wählen, zurücknehmen, wiederholen, speichern 
   await chosen("after", "with");
   await page.keyboard.press("Control+z");
   await chosen("with", "with");
-  await expect(anchor(page, "end")).toHaveAttribute("aria-label", /Ende: Mit der Sprachausgabe\. Umschalten/u);
+  await expect(shown(page, "end")).toHaveText("Am Sprachende");
   await expect(saveState(page)).toHaveText("Alle Änderungen gespeichert");
   await page.keyboard.press("Control+Shift+z");
   await page.keyboard.press("Control+Shift+z");

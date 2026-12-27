@@ -15,7 +15,7 @@ import type { EditorMedia } from "./preview";
 import type { EditorStore, PanelTab } from "./store";
 import { useTabStrip } from "../shell/tab-strip";
 import { AlertSettings } from "./AlertSettings";
-import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, type LayerEdge } from "./layer-order";
+import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, VOICE_END_HINT, type LayerEdge } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
@@ -212,7 +212,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       disabled={locked === "video"} disabledOptions={locked === "other" ? [value] : undefined}
       onCommit={(next) => updateAnchor(edge, String(next))} />;
   };
-  const orderHint = [selected && isVideoLayer(selected) ? VIDEO_EDGE_HINT : "",
+  const orderHint = [selected && isVideoLayer(selected) ? VIDEO_EDGE_HINT : doc?.tts.enabled ? VOICE_END_HINT : "",
     doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."].filter(Boolean).join(" ");
   const order = selected && selected.type !== "speaking" && <div data-layer-order>
     <h4 className="property-group-title">Ablauf</h4>

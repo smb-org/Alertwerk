@@ -10,6 +10,7 @@ import { renderDashboard } from "./test-utils";
 afterEach(cleanup);
 
 const OFF_HINT = "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr.";
+const VOICE_END_HINT = "Sprachende: wenn die Stimme fertig ist, in der Zeitleiste die gestrichelte Linie.";
 const LATE_HINT = "Zählt ab dem Ende der Sprachausgabe.";
 const VIDEO_HINT = "Die Stimme spricht über den Ton des Videos.";
 
@@ -61,10 +62,10 @@ describe("Gruppe „Ablauf“", () => {
     expect(group.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Start" })).toBe(select("start"));
     expect(screen.getByRole("combobox", { name: "Ende" })).toBe(select("end"));
-    expect(texts("start")).toEqual([["Sofort", false], ["Nach der Sprachausgabe", false]]);
-    expect(texts("end")).toEqual([["Am Schluss", false], ["Mit der Sprachausgabe", false]]);
+    expect(texts("start")).toEqual([["Sofort", false], ["Am Sprachende", false]]);
+    expect(texts("end")).toEqual([["Am Ende des Alerts", false], ["Am Sprachende", false]]);
     expect(select("start").selectedOptions[0]!.textContent).toBe("Sofort");
-    expect(select("end").selectedOptions[0]!.textContent).toBe("Am Schluss");
+    expect(select("end").selectedOptions[0]!.textContent).toBe("Am Ende des Alerts");
   });
 
   it("is missing for the speaking layer", () => {
@@ -94,12 +95,12 @@ describe("Gruppe „Ablauf“", () => {
   it("locks the matching option of the other field and changes nothing by itself", () => {
     const store = setup(makeDoc([picture]));
     choose("start", "after_voice");
-    expect(texts("end")).toEqual([["Am Schluss", false], ["Mit der Sprachausgabe", true]]);
-    expect(texts("start")).toEqual([["Sofort", false], ["Nach der Sprachausgabe", false]]);
+    expect(texts("end")).toEqual([["Am Ende des Alerts", false], ["Am Sprachende", true]]);
+    expect(texts("start")).toEqual([["Sofort", false], ["Am Sprachende", false]]);
     expect(layer(store)).not.toHaveProperty("end");
     choose("start", select("start").options[0]!.value);
     choose("end", "with_voice");
-    expect(texts("start")).toEqual([["Sofort", false], ["Nach der Sprachausgabe", true]]);
+    expect(texts("start")).toEqual([["Sofort", false], ["Am Sprachende", true]]);
     expect(layer(store)).not.toHaveProperty("start");
   });
 
@@ -113,7 +114,7 @@ describe("Gruppe „Ablauf“", () => {
     choose("start", "after_voice");
     expect(layer(store).start).toBe("after_voice");
     act(() => { store.actions.mutate((doc) => { doc.tts.enabled = true; }); });
-    expect(orderHint().textContent).toBe("");
+    expect(orderHint().textContent).toBe(VOICE_END_HINT);
     expect(select("start").getAttribute("aria-describedby")).toBe(orderHint().id);
   });
 

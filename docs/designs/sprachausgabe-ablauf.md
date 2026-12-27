@@ -45,7 +45,7 @@ Beispiel: Video 10 s mit genauer Dauer, Ansage 3 s, Nachricht 5 s, kein Sound, k
 | 8 | nach | zum | 0–10 | 10–13 | 0–5 | 15 | 15 | 2 |
 | 9 | nach | nach | 0–10 | 10–13 | 13–18 | 20 | 15 | 1 |
 
-Nr. 5 ist der heutige Standard, Nr. 1 geht heute schon über „Start: Nach der Sprachausgabe“ an der Video-Ebene, **Nr. 9 ist der Startfall**:
+Nr. 5 ist der heutige Standard, Nr. 1 geht heute schon über „Start: Am Sprachende“ an der Video-Ebene, **Nr. 9 ist der Startfall**:
 
 ```
 Video     ████████████████████
@@ -100,7 +100,7 @@ Text      ███████████████████████�
 
 Ein optionales Feld `tts.order` mit zwei Pflichtangaben, `announcement` und `message`, je `before`, `with` oder `after`. Anderes ist ungültig (`voice_order`). Keine Schemaänderung, keine Migration, das Dokument bleibt `v: 2`.
 
-**Eine Schreibweise je Ablauf:** Nr. 5 ist das fehlende Feld, Nr. 1 bleibt „Start: Nach der Sprachausgabe“ am Video. Beide sind als `tts.order` ungültig (`voice_order_default`).
+**Eine Schreibweise je Ablauf:** Nr. 5 ist das fehlende Feld, Nr. 1 bleibt „Start: Am Sprachende“ am Video. Beide sind als `tts.order` ungültig (`voice_order_default`).
 
 **Der Anker am Video ist abgeleitet:** Eine gemeinsame Funktion setzt bei gültigem `tts.order` an allen Ebenen „des Videos“ `start: "after_voice"`, wenn ein Teil davor steht, sonst entfernt sie es. `end: "with_voice"` entfernt sie dort immer.
 
@@ -135,7 +135,7 @@ Alerts ohne `tts.order` behalten Sprechtext, Kürzung und Einträge von heute.
 
 Für alle Ebenen außer „dem Video“ meint „die Sprachausgabe“ die **letzte eingestellte Stelle, die für diese Zustellung möglich ist**. Die Nachricht ist möglich, sobald ihr Vorlesen gilt, auch wenn der Zuschauer nichts geschrieben hat.
 
-| Letzte mögliche Stelle | „Nach der Sprachausgabe“ und „Mit der Sprachausgabe“ greifen |
+| Letzte mögliche Stelle | „Start: Am Sprachende“ und „Ende: Am Sprachende“ greifen |
 |---|---|
 | nach | nach dem letzten gesprochenen Teil, **frühestens am Ende des Videos** |
 | zum | nach dem letzten gesprochenen Teil, frühestens am Start des Videos |
@@ -152,7 +152,7 @@ Der Alert endet am spätesten dieser Punkte:
 - Ende des letzten Teils plus 2 s
 - Start des Videos plus seine Länge
 - Einsatz der späten Ebenen (4.3) plus deren Länge, wie in #185
-- Einsatz der Ebenen „Mit der Sprachausgabe“ (4.3) plus deren längste Ausgangsanimation
+- Einsatz der Ebenen „Ende: Am Sprachende“ (4.3) plus deren längste Ausgangsanimation
 - Mindestlänge der übrigen Ebenen, wie in #185
 
 Enden alle Ebenen mit der Sprachausgabe, zählt wie in #185 nur ihre längste Ausgangsanimation.
@@ -221,7 +221,7 @@ Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe
 - Ist das Vorlesen der Nachricht aus, bleibt ihr Feld bedienbar: „Wirkt nur, wenn die Nachricht vorgelesen wird.“ Eine Regel kann das einschalten.
 - Ohne „Video“ sind beide Felder gesperrt: „Dieser Alert hat kein Video. Die Teile werden nacheinander gesprochen.“ Gespeichertes bleibt erhalten.
 
-**Der Start „des Videos“ wird nur noch hier gesteuert (F)**, auch bei Nr. 1 und Nr. 5. An der Ebene und in der Zeitleiste ist er sichtbar, aber gesperrt: „Richtet sich nach Alert → Sprachausgabe.“ Dort steht, was gilt: „Sofort“, „Nach der Ansage“, „Nach der Nachricht“ oder bei Nr. 1 „Nach der Sprachausgabe“. Der gespeicherte Anker allein hieße auch bei „vor, nach“ „Nach der Sprachausgabe“. „Ende: Mit der Sprachausgabe“ bleibt am Video nur bei Nr. 5 wählbar. Andere Ebenen behalten beide Einstellungen.
+**Der Start „des Videos“ wird nur noch hier gesteuert (F)**, auch bei Nr. 1 und Nr. 5. An der Ebene ist er sichtbar, aber gesperrt: „Richtet sich nach Alert → Sprachausgabe.“ Dort steht, was gilt: „Sofort“, „Nach der Ansage“, „Nach der Nachricht“ oder bei Nr. 1 „Am Sprachende“. Der gespeicherte Anker allein hieße auch bei „vor, nach“ „Am Sprachende“. „Ende: Am Sprachende“ bleibt am Video nur bei Nr. 5 wählbar. Andere Ebenen behalten beide Einstellungen.
 
 **Wann der Editor den Anker am Video schreibt (F):** nur bei einer Auswahl in den beiden Feldern, bei neuen oder gewechselten Medienebenen und beim Speichern, dort erst nach dem Vergleich auf Änderungen. Sonst ist er für die Anzeige abgeleitet; Lautstärke oder Name fassen ihn im Entwurf nicht an. Eine neue Video-Ebene bei Nr. 1 übernimmt den gemeinsamen Start der vorhandenen, bei „Gemischt“ startet sie sofort.
 
@@ -247,7 +247,7 @@ Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe
 3. Ein Alert ohne `tts.order` ergibt dieselbe Szene, Frist und denselben Sprechtext wie in v0.4.0, Byte für Byte.
 4. Startfall, Video endet 1 s früher als berechnet: Ansage 9–12 s, Nachricht 12–17 s, Ende 19 s. Dasselbe Video ohne gespeicherte Länge: Zeiten wie in 2.2.
 5. Startfall, Ladefehler bei 1 s: Ansage 1–4 s, Nachricht 4–9 s, Ende 11 s. Video beginnt nie: Ansage 2–5 s, Nachricht 5–10 s, Ende 12 s. Video hängt bei 5 s: Ansage ab 12 s.
-6. Startfall mit einer Ebene „Nach der Sprachausgabe“: Sie erscheint mit Nachricht bei 18 s, ohne bei 13 s. Nr. 6: mit Nachricht bei 15 s, ohne bei 10 s, nicht schon bei 3 s. Eine Ebene „Mit der Sprachausgabe“ beginnt dort ihren Ausgang.
+6. Startfall mit einer Ebene „Start: Am Sprachende“: Sie erscheint mit Nachricht bei 18 s, ohne bei 13 s. Nr. 6: mit Nachricht bei 15 s, ohne bei 10 s, nicht schon bei 3 s. Eine Ebene „Ende: Am Sprachende“ beginnt dort ihren Ausgang.
 7. Mit 1,5 s Sound beginnt der erste Teil bei Nr. 2, 4 und 6 bei 1,5 s, mit 6 s Sound bei 4 s.
 8. Vorlage „{message}, sagt {name}“ mit 200 Zeichen Nachricht: Mit `tts.order` kommt die Ansage zuerst und vollständig, die Nachricht wird gekürzt.
 9. Gleiche Stelle ergibt eine Anfrage an Google, verschiedene ergeben zwei gleichzeitige, warmer Cache keine. Hängt R2 bei einem Teil, geht der Alert nach höchstens 4 s mit dem anderen hinaus.

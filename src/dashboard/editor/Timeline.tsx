@@ -7,10 +7,8 @@ import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { visibleSpan } from "./layer-state";
 import { resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
 import { useEditor } from "./hooks";
-import type { LayerEdge } from "./layer-order";
 import type { EditorStore } from "./store";
 import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
-import { TimelineAnchor } from "./TimelineAnchor";
 import { previewStartWaitMs } from "./video-clip";
 
 const VOICE_NAMES: Record<SampleVoiceRow["kind"], string> = { sample: "Beispielstimme", announcement: "Ansage", message: "Nachricht" };
@@ -26,7 +24,6 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
-  const pressedOnAnchor = useRef(false);
   const milliseconds = store.getTimeSnapshot();
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
   const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
@@ -116,7 +113,6 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
 
   function onTimelinePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
     const target = event.target as HTMLElement;
-    pressedOnAnchor.current = target.closest("[data-timeline-anchor]") !== null;
     const marker = target.closest<HTMLElement>("[data-timeline-playhead]");
     if (marker) {
       if (store.getSnapshot().preview.playing) store.actions.setPreview({ playing: false });
@@ -176,13 +172,6 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     event.preventDefault();
   }
 
-  /** A drag from a mark ends in a click on the track around it: it chooses nothing. */
-  function onTrackClick(layerId: string): void {
-    const fromMark = pressedOnAnchor.current;
-    pressedOnAnchor.current = false;
-    if (!fromMark) store.actions.setSelectedLayer(layerId);
-  }
-
   function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     // Like grabbing it with the pointer: whoever moves the playhead stops the playback.
@@ -193,7 +182,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     event.preventDefault();
   }
 
-  /** Visibility bar, anchor marks, animation bars and symbols of a layer; nothing for one the scene does not show. */
+  /** Visibility bar and animation bars of a layer; nothing for one the scene does not show. */
   function trackContent(layerId: string, name: string): ReactNode {
     const layer = scene?.layers.find((item) => item.id === layerId);
     const window = windows?.get(layerId);
@@ -203,14 +192,9 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     const visible = { startMs: first.startMs, endMs: last.endMs };
     const within = layer.type === "speaking" ? { startMs: 0, endMs: visibleMs } : visible;
     const bars = layerBars({ visible, within, window, enter: layer.enter, exit: layer.exit, visibleMs, axisPx });
-    // Without a voice there is nothing to anchor to; the speaking layer follows the voice anyway.
-    const stored = scene?.tts && layer.type !== "speaking" ? doc?.layers.find((item) => item.id === layerId) : undefined;
-    const mark = (edge: LayerEdge): ReactNode => stored && <TimelineAnchor store={store} layer={stored} edge={edge}
-      style={{ left: `${String(edge === "start" ? bars.visible.left : bars.visible.left + bars.visible.width)}%` }} />;
     return <>
       {spans.map((span) => <i key={span.startMs} className="timeline-visible" data-timeline-visible aria-hidden="true"
         style={spanStyle(axisSpan(span, visibleMs))} />)}
-      {mark("start")}
       {(["enter", "exit"] as const).map((field) => {
         const bar = bars[field];
         return bar && <button type="button" key={field} className={`timeline-bar timeline-${field}`}
@@ -219,9 +203,6 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
           <i className="timeline-end-handle" data-timeline-mode="duration" data-timeline-field={field} data-timeline-layer={layerId} aria-hidden="true" />
         </button>;
       })}
-      {(["start", "end"] as const).map((edge) => voiceEnd !== null && layer[edge] !== undefined &&
-        <i key={edge} className="timeline-symbol" data-timeline-symbol={edge} aria-hidden="true" style={{ left: `${String(voiceEnd)}%` }} />)}
-      {mark("end")}
     </>;
   }
 
@@ -256,7 +237,8 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
             <span>{VOICE_NAMES[row.kind]}</span><span>{length}</span></span>;
         })}
         {doc?.layers.map((layer) => <span key={layer.id} className={`timeline-row-label${selectedLayerId === layer.id ? " is-selected" : ""}`}
-          title={layer.name} data-layer-id={layer.id}><EditorIcon name={layer.type} /><span>{layer.name}</span></span>)}
+          title={layer.name} data-layer-id={layer.id}
+          onClick={() => store.actions.setSelectedLayer(layer.id)}><EditorIcon name={layer.type} /><span>{layer.name}</span></span>)}
       </div>
       <div className="timeline-track-column">
         <div className="timeline-ruler" aria-hidden="true">
@@ -274,7 +256,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
             style={spanStyle(axisSpan(row, visibleMs))} />
         </div>)}
         {doc?.layers.map((layer) => <div key={layer.id} className={`timeline-track${selectedLayerId === layer.id ? " is-selected" : ""}`}
-          data-timeline-track={layer.id} onClick={() => onTrackClick(layer.id)}>{trackContent(layer.id, layer.name)}</div>)}
+          data-timeline-track={layer.id} onClick={() => store.actions.setSelectedLayer(layer.id)}>{trackContent(layer.id, layer.name)}</div>)}
       </div>
     </div>
   </section>;

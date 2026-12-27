@@ -117,8 +117,6 @@ describe("Zeitleiste mit Beispielstimme", () => {
   const bar = (id: string, field: "enter" | "exit"): HTMLElement | null =>
     track(id).querySelector<HTMLElement>(`button[data-timeline-field="${field}"]`);
   const line = (): HTMLElement | null => document.querySelector<HTMLElement>("[data-timeline-voice-end]");
-  const anchors = (): Array<string | undefined> => [...document.querySelectorAll<HTMLElement>("[data-timeline-symbol]")]
-    .map((element) => `${element.closest<HTMLElement>("[data-timeline-track]")!.dataset.timelineTrack!}:${element.dataset.timelineSymbol!}`);
   const near = (actual: [number, number] | null, from: number, to: number, total: number): void => {
     expect(actual).not.toBeNull();
     expect(actual![0]).toBeCloseTo(from / total * 100, 5);
@@ -182,14 +180,14 @@ describe("Zeitleiste mit Beispielstimme", () => {
     expect(line()!.textContent).toBe("Sprachende");
     expect(line()!.parentElement!.parentElement!.classList.contains("timeline-track-column")).toBe(true);
     expect(line()!.classList.contains("is-label-left")).toBe(true);
-    expect(anchors()).toEqual([]);
 
     act(() => store.actions.mutate((doc) => { doc.layers.push(clip({ start: "after_voice" })); doc.layers[0]!.end = "with_voice" as never; }));
     expect(line()!.classList.contains("is-label-left")).toBe(false);
-    expect(anchors()).toEqual(["main:end", "clip:start"]);
-    for (const anchor of document.querySelectorAll<HTMLElement>("[data-timeline-symbol]")) {
-      expect(Number.parseFloat(anchor.style.left)).toBeCloseTo(6_500 / 18_500 * 100, 5);
-    }
+    // Was am Sprachende hängt, endet bzw. beginnt genau an der Linie.
+    const at = Number.parseFloat(line()!.style.left);
+    expect(at).toBeCloseTo(6_500 / 18_500 * 100, 5);
+    expect(visible("main")![1]).toBeCloseTo(at, 5);
+    expect(visible("clip")![0]).toBeCloseTo(at, 5);
   });
 
   it("shows every layer in full without a voice", () => {
@@ -207,7 +205,6 @@ describe("Zeitleiste mit Beispielstimme", () => {
       const view = renderDashboard(<Timeline store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} />);
       expect(document.querySelector('[data-timeline-track="tts"]')).toBeNull();
       expect(line()).toBeNull();
-      expect(anchors()).toEqual([]);
       for (const id of ids) near(visible(id), 0, 1, 1);
       expect(store.getSnapshot().doc).toEqual(doc);
       expect(store.getSnapshot().dirty).toBe(false);
@@ -340,7 +337,6 @@ describe("Zeitleiste mit Beispielstimme", () => {
         nearSpans([...document.querySelectorAll<HTMLElement>(".timeline-tts")].map((element) => span(element)!), spoken);
         near(visible("clip"), videoStart, end, end);
         expect(lineMs(end)).toBeCloseTo(anchor, 5);
-        expect(anchors()).toEqual(["frame:start"]);
         near(visible("frame"), anchor, end, end);
         // Die Sprechanzeige steht nur, solange ein Teil spricht. An derselben Stelle ist es ein Audio.
         nearSpans(spans("speaker"), value.announcement === value.message ? [[spoken[0]![0], spoken[1]![1]]] : spoken);
@@ -375,7 +371,7 @@ describe("Zeitleiste mit Beispielstimme", () => {
       expect(names()).toEqual(["Beispielstimme von 0,0 s bis 5,0 s"]);
     });
 
-    it("schneidet an der Grenze ab und zeigt dort weder Linie noch Rauten", () => {
+    it("schneidet an der Grenze ab und zeigt dort keine Linie", () => {
       const layers = [text(), clip(), frame({ start: "after_voice" }), speaker()];
       const fixed = (ms: number): AlertDocument["duration"] => ({ mode: "fixed", min_ms: ms, max_ms: ms });
       const long = media.map((item) => item.id === 3 ? { ...item, duration_ms: 60_000 } : item);
@@ -384,7 +380,6 @@ describe("Zeitleiste mit Beispielstimme", () => {
       expect(readout()).toContain("sichtbar 56,0 s");
       expect(labels()).toEqual([]);
       expect(line()).toBeNull();
-      expect(anchors()).toEqual([]);
       expect(spans("speaker")).toEqual([]);
       act(() => store.actions.mutate((doc) => { doc.duration = fixed(55_000); }));
       expect(names()).toEqual(["Ansage von 55,0 s bis 56,0 s"]);
@@ -399,7 +394,6 @@ describe("Zeitleiste mit Beispielstimme", () => {
       act(() => store.actions.mutate((next) => { next.tts.enabled = false; }));
       expect(labels()).toEqual([]);
       expect(line()).toBeNull();
-      expect(document.querySelector("[data-timeline-anchor]")).toBeNull();
       near(visible("clip"), 0, 1, 1);
       act(() => store.actions.mutate((next) => { next.tts.enabled = true; }));
       act(() => store.actions.setPreview({ state: "neutral" }));

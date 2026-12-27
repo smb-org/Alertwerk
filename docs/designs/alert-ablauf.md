@@ -19,7 +19,8 @@ Nicht-Ziele:
 |---|---|---|
 | „Start“ und „Ende“ je Ebene | Ein Schalter je Alert nur für Videos | Auch der Text soll mit der Stimme enden können |
 | Zwei feste Bezugspunkte | Freie Zeitleiste mit Zeiten | Passt nicht zu einer Stimme mit wechselnder Länge |
-| Marken an den Balken der Zeitleiste schalten zwischen den Ankern um | Balken frei verschieben | Feste Zeiten gegen eine Beispielstimme wären vorgetäuscht |
+| Start und Ende stehen nur an der Ebene, die Zeitleiste zeigt sie | Marken an den Balken, die umschalten | Ein stiller Schalter ohne Beschriftung war nicht zu verstehen |
+| Balken lassen sich nicht frei verschieben | freie Startzeiten | Feste Zeiten gegen eine Beispielstimme wären vorgetäuscht |
 | Start beim tatsächlichen Ende der Stimme, mit Obergrenze | Start nach berechneter Zeit | Lädt die Stimme verzögert, spräche sie sonst ins Video |
 | Ein Zeitbudget ab Empfang | Eigene Reserven je Abschnitt | Plan, Übergang und Fehlerfälle enden an derselben Grenze |
 | Kein vorzeitiges Ende (`early_end`) mit der neuen Reihenfolge | Umrechnung auf den Übergang | Ein zweiter Weg zum Ende; alte Seiten würden ihn falsch auswerten |
@@ -29,12 +30,12 @@ Nicht-Ziele:
 
 | Einstellung | Werte | Standard |
 |---|---|---|
-| Start | „Sofort“, „Nach der Sprachausgabe“ | „Sofort“ |
-| Ende | „Am Schluss“, „Mit der Sprachausgabe“ | „Am Schluss“ |
+| Start | „Sofort“, „Am Sprachende“ | „Sofort“ |
+| Ende | „Am Ende des Alerts“, „Am Sprachende“ | „Am Ende des Alerts“ |
 
 - Eine Ebene mit spätem Start ist bis dahin unsichtbar. Ein Video ist außerdem stumm und angehalten. Es läuft dann von vorn, bei einem Zuschnitt ab dessen Beginn.
 - Alle späten Ebenen starten gemeinsam.
-- Ohne Stimme starten späte Ebenen sofort, und Ebenen mit „Mit der Sprachausgabe“ bleiben bis zum Schluss. Das gilt, wenn die Stimme aus ist, ausfällt, durch die Textregeln blockiert ist oder der Alert neutral läuft.
+- Ohne Stimme starten späte Ebenen sofort, und Ebenen mit „Ende: Am Sprachende“ bleiben bis zum Schluss. Das gilt, wenn die Stimme aus ist, ausfällt, durch die Textregeln blockiert ist oder der Alert neutral läuft.
 - Bestehende Alerts laufen unverändert.
 
 Beispiel mit 1,5 s Sound, 8 s Stimme und 12 s Video:
@@ -42,8 +43,8 @@ Beispiel mit 1,5 s Sound, 8 s Stimme und 12 s Video:
 ```
 Sound     ███
 Stimme       ████████████████
-Text      ███████████████████                          Ende: Mit der Sprachausgabe
-Video                        ████████████████████████  Start: Nach der Sprachausgabe
+Text      ███████████████████                          Ende: Am Sprachende
+Video                        ████████████████████████  Start: Am Sprachende
           0  1,5            9,5                     21,5 s
 ```
 
@@ -124,7 +125,7 @@ Es gibt eine Grenze: Der Alert endet regulär spätestens 2 s vor seiner Frist, 
 
 Der Übergang richtet sich nach dem tatsächlichen Ende der Stimme. Die berechnete Zeit ist nur die Sicherung.
 
-**Abschluss der Stimme:** Jede Szene mit dem Block `after_voice` schließt die Stimme genau einmal ab, auch wenn nur Ebenen mit „Mit der Sprachausgabe“ vorkommen. Es zählt, was zuerst eintritt. Danach ist die Stimme gestoppt, spätere Rückmeldungen werden ignoriert.
+**Abschluss der Stimme:** Jede Szene mit dem Block `after_voice` schließt die Stimme genau einmal ab, auch wenn nur Ebenen mit „Ende: Am Sprachende“ vorkommen. Es zählt, was zuerst eintritt. Danach ist die Stimme gestoppt, spätere Rückmeldungen werden ignoriert.
 
 | Auslöser | Gilt als |
 |---|---|
@@ -137,7 +138,7 @@ Der Übergang richtet sich nach dem tatsächlichen Ende der Stimme. Die berechne
 **Übergang:**
 
 1. Das Overlay lädt die Stimme schon beim Empfang, damit sie pünktlich beginnt.
-2. Wurde gesprochen, beginnt mit dem Abschluss der Ausgang der Ebenen mit „Mit der Sprachausgabe“. Ist die Stimme ausgefallen, bleiben sie bis zum Schluss.
+2. Wurde gesprochen, beginnt mit dem Abschluss der Ausgang der Ebenen mit „Ende: Am Sprachende“. Ist die Stimme ausgefallen, bleiben sie bis zum Schluss.
 3. Die späten Ebenen starten, sobald die Stimme abgeschlossen ist und ihre Videos am Startpunkt bereitstehen. Darauf wartet das Overlay höchstens 2 s, nie länger als bis 2 s nach `V` und nie länger als bis 1 s vor der Grenze. Danach geht es ohne das Video weiter. Wird es später doch noch abspielbar, erscheint es und läuft von seinem Startpunkt bis zum Ende, das sich dadurch nicht verschiebt. Ein Ladefehler zählt als bereit. Ohne späte Ebenen ist der Übergang der Abschluss selbst.
 4. Erst am Übergang steht das Ende fest, immer innerhalb des Zeitbudgets:
    - gesprochen: Übergang plus `R`, aber nicht vor `A`. Enden alle Ebenen mit der Stimme (Fall 2), zählt statt `R` der längste tatsächlich gespielte Ausgang. Entfallen alle Ausgänge, endet der Alert am Übergang
@@ -191,8 +192,8 @@ Heute steht der Block „Alert-Einstellungen“ unter der Überschrift „Eigens
 Ebenenname  [ Video           ]        Text
 x % y % w % h %                        [ {name} {event}            ]
 ABLAUF                                 Jede Regel kann einen eigenen Text
-Start [ Nach der Sprachausg. ▾]        haben: Regel → „Erweitert“ →
-Ende  [ Am Schluss           ▾]        „Eigener Text“.
+Start [ Am Sprachende        ▾]        haben: Regel → „Erweitert“ →
+Ende  [ Am Ende des Alerts   ▾]        „Eigener Text“.
 ANIMATION                              Lautstärke, Sound, Dauer
 …                                      Sprachausgabe
 ```
@@ -205,7 +206,7 @@ ANIMATION                              Lautstärke, Sound, Dauer
 Verhalten der Reiter:
 
 - Ein vorhandener Alert öffnet mit „Ebene“, ein neuer mit „Alert“, wie heute der Aufklappblock.
-- Wer eine Ebene in Liste, Leinwand oder Zeitleiste anwählt, landet auf „Ebene“, auch wenn sie schon gewählt war. Der Tastaturfokus bleibt, wo er ist. Rückgängig und Wiederholen wechseln den Reiter nicht, ebenso wenig die [Marken der Zeitleiste](#anker-auf-der-zeitleiste).
+- Wer eine Ebene in Liste, Leinwand oder Zeitleiste anwählt, landet auf „Ebene“, auch wenn sie schon gewählt war. Der Tastaturfokus bleibt, wo er ist. Rückgängig und Wiederholen wechseln den Reiter nicht.
 - Ohne gewählte Ebene steht unter „Ebene“: „Keine Ebene gewählt. Links eine Ebene auswählen oder hinzufügen.“
 - Betrifft ein Prüffehler beim Speichern eine Ebene, öffnet „Ebene“ mit ihr, sonst „Alert“. Netzfehler und Konflikte lassen den Reiter stehen.
 - „Haupttext anlegen“ und das Einfügen einer Vorlage wechseln den Reiter nicht.
@@ -219,17 +220,17 @@ Tastatur, Screenreader und Platz:
 
 ### Einstellungen „Start“ und „Ende“
 
-An Video-Ebenen und der Ebene mit der Medienliste ist der Start gesperrt: Er richtet sich nach Alert → Sprachausgabe, in den Feldern wie an den Marken der Zeitleiste. Das Ende ist dort nur wählbar, wenn Ansage und Nachricht „Zum Video“ stehen ([Bedienung](sprachausgabe-ablauf.md#7-bedienung)). Das Folgende gilt für alle anderen Ebenen.
+An Video-Ebenen und der Ebene mit der Medienliste ist der Start gesperrt: Er richtet sich nach Alert → Sprachausgabe. Das Ende ist dort nur wählbar, wenn Ansage und Nachricht „Zum Video“ stehen ([Bedienung](sprachausgabe-ablauf.md#7-bedienung)). Das Folgende gilt für alle anderen Ebenen.
 
 - Zwei Auswahlfelder nebeneinander in der Gruppe „Ablauf“ direkt über „Animation“, bei Bild- und Video-Ebenen schon vor der Medienliste, damit sie bei 1519 × 739 ohne Scrollen sichtbar sind. Die Sprechanzeige hat die Gruppe nicht.
-- Ist ein Feld auf die Stimme eingestellt, ist die passende Option im anderen gesperrt. So entsteht die unsinnige Kombination nicht, und nichts stellt sich von selbst um. Für die Marken der Zeitleiste gilt dieselbe Sperre.
-- Beide Felder bleiben bei ausgeschalteter Sprachausgabe bedienbar. In einer reservierten Zeile steht dann: „Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr.“ Die Zeile ist den Feldern als Beschreibung zugeordnet.
+- Ist ein Feld auf die Stimme eingestellt, ist die passende Option im anderen gesperrt. So entsteht die unsinnige Kombination nicht, und nichts stellt sich von selbst um.
+- Beide Felder bleiben bei ausgeschalteter Sprachausgabe bedienbar. In einer reservierten Zeile steht dann: „Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr.“ Ist sie an, erklärt die Zeile das Wort: „Sprachende: wenn die Stimme fertig ist, in der Zeitleiste die gestrichelte Linie.“ Sie ist den Feldern als Beschreibung zugeordnet.
 - Bei „Feste Dauer“ und späten Ebenen steht an der Dauer: „Zählt ab dem Ende der Sprachausgabe.“
 
 ### Zeitleiste und Vorschau
 
 - Im Editor hat die Stimme eine Beispiellänge von 5 s. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt. Die Beispielstimme gibt es nur, wenn beim gewählten Vorschauereignis auch der Server etwas zu sprechen hätte. Darüber entscheidet dieselbe Funktion wie im Stream, mit den Beispielwerten, die dieses Ereignis wirklich liefert, und den gesperrten Begriffen des Kanals. Besteht der gesprochene Text nur aus `{message}` und ist „Nachricht des Zuschauers vorlesen“ aus, gibt es also keine. Eigene Texte und Vorgaben einer Regel kennt der Editor dabei nicht.
-- Die Sprachspur endet mit der Stimme, statt wie heute bis zum Schluss zu reichen. Die Balken der Ebenen liegen dort, wo sie wirklich laufen, Einzelheiten unter [Anker auf der Zeitleiste](#anker-auf-der-zeitleiste). Ziehen ändert weiter nur Verzögerung und Dauer der Animation.
+- Die Sprachspur endet mit der Stimme, statt wie heute bis zum Schluss zu reichen. Die Balken der Ebenen liegen dort, wo sie wirklich laufen, Einzelheiten unter [Ebenen auf der Zeitleiste](#ebenen-auf-der-zeitleiste). Ziehen ändert weiter nur Verzögerung und Dauer der Animation.
 - Damit zeigt die Zeitleiste auch bei bestehenden Alerts mit Stimme eine andere, richtigere Länge. Im Stream ändert sich dort nichts.
 - **Abspielen:** Die Vorschau folgt den berechneten Zeiten. Die Stimme selbst ist wie heute nicht zu hören. Späte Videos stehen bis zum Übergang still und unsichtbar, die Sprechanzeige erscheint nur während der Stimme.
 - **Ton:** Der Sound beginnt nur mit einem Durchlauf bei 0 von vorn. Startet die Wiedergabe später, beginnt er an der Stelle des Abspielkopfs, hinter seinem Ende bleibt er still. Heute startet ihn jede Änderung am Alert während der Wiedergabe neu.
@@ -239,59 +240,39 @@ An Video-Ebenen und der Ebene mit der Medienliste ist der Start gesperrt: Er ric
 - Kacheln, Szenen- und Regel-Vorschau bleiben Standbilder ohne Beispielstimme und zeigen alle Ebenen.
 - Die echte Länge prüft „Test senden“.
 
-### Anker auf der Zeitleiste
+### Ebenen auf der Zeitleiste
 
 ```
                   0      1,5                 6,5                                  18,5 s
 Beispielst… · 5,0 s      ███████████████████┊ Sprachende
-Text             [━━━━━━━━━━━━━━━━━━━━━━━━━◆┊]                                       Ende: Mit der Sprachausgabe
-Video                                      [┊◆━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━]   Start: Nach der Sprachausgabe
-Rahmen           [━━━━━━━━━━━━━━━━━━━━━━━━━━┿━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━]
+Text             ━━━━━━━━━━━━━━━━━━━━━━━━━━━┊                                        Ende: Am Sprachende
+Video                                       ┊━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━    Start: Am Sprachende
+Rahmen           ━━━━━━━━━━━━━━━━━━━━━━━━━━━┿━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-`[` ist die Startmarke, `]` die Endmarke, `◆` das Symbol für einen Anker am Sprachende.
+Die Zeitleiste zeigt Start und Ende, eingestellt werden sie nur an der Ebene. Ein Klick auf die Zeile wählt die Ebene und zeigt sie rechts unter „Ebene“, auch wenn „Alert“ offen ist.
 
 **Anzeige**
 
-- **Sichtbarkeitsbalken:** Jede Ebene, die in der gezeigten Szene vorkommt, hat genau einen Balken von ihrem Start bis zu ihrem Ende. Eingang und Ausgang liegen darauf und bleiben ziehbar. Bei „Mit der Sprachausgabe“ reicht der Balken bis zum Ende der Ausgangsanimation, also über die Linie hinaus.
+- **Sichtbarkeitsbalken:** Jede Ebene, die in der gezeigten Szene vorkommt, hat genau einen Balken von ihrem Start bis zu ihrem Ende. Eingang und Ausgang liegen darauf und bleiben ziehbar. Bei „Ende: Am Sprachende“ reicht der Balken bis zum Ende der Ausgangsanimation, also über die Linie hinaus.
 - **Linie:** Eine senkrechte, gestrichelte Linie steht am Ende der Beispielstimme und läuft über alle Spuren. Es gibt sie, sobald die Beispielstimme da ist, auch wenn keine Ebene an ihr hängt. Ihre Beschriftung „Sprachende“ steht in der Sprachspur rechts der Linie. Liegt die Linie hinter 70 % der Breite, steht sie links davon. Linie und Beschriftung nehmen keine Zeigeraktionen an.
-- **Symbol:** Hängt Start oder Ende einer Ebene an der Linie, trägt der Balken dort eine kleine Raute: beim Start rechts, beim Ende links der Linie. Sie ist reine Anzeige, ein Zug an dieser Stelle trifft den Animationsbalken darunter.
+- **Am Sprachende:** Der Balken einer solchen Ebene beginnt oder endet an der Linie. Ein eigenes Zeichen gibt es dafür nicht.
 - **Sprachspur:** Sie heißt „Beispielstimme · 5,0 s“, die Zahl ist die Länge der Beispielstimme. Wird der Platz knapp, wird nur „Beispielstimme“ gekürzt, die Sekunden bleiben lesbar. `title` nennt den vollen Namen. Der Balken trägt das `aria-label` „Beispielstimme von 1,5 s bis 6,5 s“ mit den jeweiligen Zeiten.
 - In der Anzeige über der Zeitleiste entfällt der Zusatz „TTS ab … s“, Spur und Linie sagen es genauer.
 
-**Marken**
-
-- Jeder Balken hat eine Startmarke direkt vor seinem Anfang und eine Endmarke direkt hinter seinem Ende. Sie liegen immer außerhalb des Balkens und damit nie auf einem Animationsbalken oder dessen Griff. Damit sie auch bei 0 und am Schluss Platz haben, bleibt links und rechts der Zeitachse je ein Rand von 16 px frei. Balken, Marken, Linie, Abspielkopf und die Umrechnung beim Ziehen nutzen dasselbe Rechteck: die Achse ohne die Ränder.
-- Eine Marke ist 16 px breit und so hoch wie die Spur (18 px), die Zeilenhöhe bleibt 22 px. Das liegt unter dem üblichen Zielmaß von 24 px; die Felder im Panel sind der gleichwertige größere Weg.
-- Klick, Enter oder Leertaste schaltet um: „Sofort“ ↔ „Nach der Sprachausgabe“, „Am Schluss“ ↔ „Mit der Sprachausgabe“. Ein Tastendruck schaltet genau einmal, auch wenn die Taste gehalten wird. Ein Zug an einer Marke bewirkt nichts, auch wenn er auf ihr endet; als Zug gilt eine Bewegung von mehr als 4 px. Solange ein Zug an Animationsbalken oder Leinwand läuft, schaltet keine Marke um.
-- Marken und Panel ändern dieselben Felder über denselben Store und dieselbe Funktion. Jedes Umschalten ist genau ein Schritt für Rückgängig und Wiederholen, der Standard wird auch hier nicht gespeichert.
-- Der Tastaturfokus bleibt auf der Marke, auch wenn sie an eine andere Stelle rückt. Die Reihenfolge mit Tab ist je Zeile Startmarke, Animationsbalken, Endmarke.
-- Umschalten wählt die Ebene nicht an und wechselt den Reiter nicht. So verschiebt sich außerhalb der Zeitleiste nichts.
-- **Sperre:** Hängt eine Seite schon am Sprachende, ist die Marke der anderen Seite gesperrt, wie die Option im Panel. Sie bleibt fokussierbar (`aria-disabled`), ist gedämpft gezeichnet und tut nichts.
-
-`aria-label` und `title` der Marken sind gleich, „Video“ steht für den Namen der Ebene:
-
-| Marke | Zustand | Text |
-|---|---|---|
-| Start | „Sofort“ | „Video, Start: Sofort. Umschalten auf: Nach der Sprachausgabe“ |
-| Start | „Nach der Sprachausgabe“ | „Video, Start: Nach der Sprachausgabe. Umschalten auf: Sofort“ |
-| Start | gesperrt | „Video, Start: Sofort. Gesperrt, weil die Ebene mit der Sprachausgabe endet“ |
-| Ende | „Am Schluss“ | „Video, Ende: Am Schluss. Umschalten auf: Mit der Sprachausgabe“ |
-| Ende | „Mit der Sprachausgabe“ | „Video, Ende: Mit der Sprachausgabe. Umschalten auf: Am Schluss“ |
-| Ende | gesperrt | „Video, Ende: Am Schluss. Gesperrt, weil die Ebene nach der Sprachausgabe startet“ |
+Balken, Linie, Abspielkopf und die Umrechnung beim Ziehen nutzen dasselbe Rechteck, die Achse.
 
 **Grenzfälle**
 
-- **Ohne Beispielstimme** (Sprachausgabe aus, Zustand „Neutral“ oder kein sprechbarer Text): Sprachspur, Linie, Symbole und Marken fehlen, alle Balken reichen vom Beginn bis zum Schluss. Die gespeicherten Felder bleiben erhalten und gelten wieder, sobald die Stimme da ist. Im Panel bleiben sie bedienbar.
-- **Sprechanzeige:** Ihr Balken reicht vom Beginn bis zum Ende der Beispielstimme. Sie hat weder Marken noch Symbol. Ohne Beispielstimme bleibt ihre Spur leer, denn sie ist dann nie zu sehen. Ihre Animationsbalken bleiben, wo sie heute sind.
-- **Ausgeblendete Ebene:** Das Auge in der Ebenenliste wirkt nur auf die Leinwand. Balken, Zeiten und Marken bleiben unverändert und bedienbar.
-- **Gesperrte Ebene:** Das Schloss schützt nur Lage und Größe. Marken und Animationsbalken bleiben bedienbar, wie die Felder im Panel.
+- **Ohne Beispielstimme** (Sprachausgabe aus, Zustand „Neutral“ oder kein sprechbarer Text): Sprachspur und Linie fehlen, alle Balken reichen vom Beginn bis zum Schluss. Die gespeicherten Felder bleiben erhalten und gelten wieder, sobald die Stimme da ist. Im Panel bleiben sie bedienbar.
+- **Sprechanzeige:** Ihr Balken reicht vom Beginn bis zum Ende der Beispielstimme. Ohne Beispielstimme bleibt ihre Spur leer, denn sie ist dann nie zu sehen. Ihre Animationsbalken bleiben, wo sie heute sind.
+- **Ausgeblendete Ebene:** Das Auge in der Ebenenliste wirkt nur auf die Leinwand. Balken und Zeiten bleiben unverändert.
+- **Gesperrte Ebene:** Das Schloss schützt nur Lage und Größe. Animationsbalken und die Felder im Panel bleiben bedienbar.
 - **Ebene nicht in der Szene** (im gezeigten Zustand nicht sichtbar oder ohne Medium): Die Zeile bleibt, die Spur ist leer. Einstellen lässt sich die Ebene im Panel.
 - **Kurze Balken:** Ein Animationsbalken ist mindestens 8 px breit und liegt immer innerhalb seines Sichtbarkeitsbalkens; was darüber hinausragt, wird nur in der Anzeige gekappt oder hineingerückt. Ist der Sichtbarkeitsbalken selbst schmaler als 8 px, ist der Animationsbalken so breit wie er. Der Griff für die Dauer nimmt höchstens die halbe Breite ein. Genaue Werte stehen im Panel.
 - **Eingang und Ausgang übereinander:** Überdecken sich die gezeichneten Balken einer Ebene, teilen sie sich die Spurhöhe: Eingang oben, Ausgang unten, je 9 px. So bleiben Verzögerung und Dauer von beiden greifbar. Sonst nutzen sie wie heute die volle Höhe.
-- **Marken nah beieinander:** Zwischen Start- und Endmarke einer Ebene liegt immer der Balken, sie überdecken sich also nie. Über einer Marke liegt höchstens der 2 px breite Abspielkopf; der Rest der Marke bleibt klickbar.
-- **360 px Breite:** Die Ränder und die Größe der Marken bleiben gleich, die Achse wird schmaler. Es gibt kein waagerechtes Scrollen, die Zeilen scrollen wie heute senkrecht.
-- **Während der Wiedergabe:** Marken bleiben bedienbar. Die Wiedergabe läuft mit den neuen Zeiten weiter, wie bei jeder Änderung im Panel. Ein unveränderter Sound spielt an seiner Stelle weiter. Verschiebt sich der Start eines Videos, springt es an die Stelle, die zum Abspielkopf gehört, oder wartet still an seinem Startpunkt. Endet die Szene jetzt vor dem Abspielkopf, beginnt sie samt Sound neu bei 0. Im Stillstand rückt der Kopf dann ans neue Ende.
+- **360 px Breite:** Die Achse wird schmaler. Es gibt kein waagerechtes Scrollen, die Zeilen scrollen wie heute senkrecht.
+- **Während der Wiedergabe:** „Start“ und „Ende“ bleiben bedienbar. Die Wiedergabe läuft mit den neuen Zeiten weiter, wie bei jeder Änderung im Panel. Ein unveränderter Sound spielt an seiner Stelle weiter. Verschiebt sich der Start eines Videos, springt es an die Stelle, die zum Abspielkopf gehört, oder wartet still an seinem Startpunkt. Endet die Szene jetzt vor dem Abspielkopf, beginnt sie samt Sound neu bei 0. Im Stillstand rückt der Kopf dann ans neue Ende.
 
 ## Teststrategie
 
@@ -355,13 +336,13 @@ Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und 
 - [x] Alert-Einstellungen stehen nur unter „Alert“. Der Standard wird nicht gespeichert und erzeugt keine Änderung.
 - [x] Zeitleiste, Abspielen, Vorspulen und Schleife zeigen dieselbe Reihenfolge. Ein wiederholtes 3-s-Video ohne Zuschnitt steht 5 s nach seinem Start überall bei 2 s.
 - [x] Das 1-s-Video mit 4 s Ausblendung beginnt sie auch in Zeitleiste und Vorschau erst am Übergang.
-- [x] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, Symbol nur an verankerten Seiten, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie und keine Marken, die gespeicherten Felder bleiben.
-- [x] Marken: Umschalten per Klick, Enter und Leertaste, Rückgängig und Wiederholen in je einem Schritt, Panel und Zeitleiste zeigen denselben Wert, `aria-label` in allen sechs Fällen.
-- [x] Bei 360 px liegen Balken, Marken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
+- [x] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, verankerte Seiten liegen an ihr, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie, die gespeicherten Felder bleiben.
+- [x] Eine Auswahl bei „Start“ oder „Ende“ ist genau ein Schritt für Rückgängig und Wiederholen, der Balken folgt ihr.
+- [x] Bei 360 px liegen Balken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
 - [x] Eine Änderung während der Wiedergabe startet den Sound nicht neu, Videos stehen danach passend zum Abspielkopf.
 - [x] Keine Beispielstimme, wenn beim Vorschauereignis nichts gesprochen würde.
-- [x] Die widersprüchliche Kombination ist in Panel und Zeitleiste gesperrt.
-- [x] Ziehen von Verzögerung und Dauer geht unverändert, auch direkt neben einer Marke und bei deckungsgleichen Balken; Ziehen an einer Marke ändert nichts, auch wenn es auf ihr endet. Umschalten während eines Zugs ist wirkungslos. Zeilenhöhe, Reiter und gewählte Ebene bleiben beim Umschalten gleich.
+- [x] Die widersprüchliche Kombination ist im Panel gesperrt.
+- [x] Ziehen von Verzögerung und Dauer geht auch bei deckungsgleichen Balken.
 - [x] 1519 × 739 px und 360 px Breite: ein Scrollbereich im Panel, kein waagerechtes Scrollen.
 
 ## Risiken

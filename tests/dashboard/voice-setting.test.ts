@@ -214,7 +214,7 @@ describe("Start und Ende am Video", () => {
     expect(start({ announcement: "after", message: "before" }, {}).start).toBe("Nach der Nachricht");
     expect(start({ announcement: "with", message: "after" }, { ...late })).toEqual({ start: null, end: undefined, endFree: false });
     expect(start({ announcement: "with", message: "after" }, { ...leaving }).end).toBeUndefined();
-    expect(start(undefined, late)).toEqual({ start: "Nach der Sprachausgabe", end: undefined, endFree: false });
+    expect(start(undefined, late)).toEqual({ start: "Am Sprachende", end: undefined, endFree: false });
     expect(start(undefined, leaving)).toEqual({ start: null, end: "with_voice", endFree: true });
     const mixed = makeDoc([video("a", leaving), video("b", late)]);
     expect(videoEdges(mixed, layerOf(mixed, "a"))).toEqual({ start: null, end: "with_voice", endFree: false });

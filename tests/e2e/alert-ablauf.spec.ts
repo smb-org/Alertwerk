@@ -158,8 +158,10 @@ async function addLayer(page: Page, type: "text" | "video"): Promise<void> {
 
 const property = (page: Page, name: string): Locator => page.locator(`[data-properties] [data-property="${name}"]`);
 const panelTab = (page: Page, name: "Ebene" | "Alert"): Locator => page.getByRole("tab", { name, exact: true });
-const anchor = (page: Page, layer: string, edge: "start" | "end"): Locator =>
-  page.locator(`button[data-timeline-anchor="${edge}"][data-timeline-anchor-layer="${layer}"]`);
+const selectLayer = (page: Page, layer: string): Promise<void> =>
+  page.locator(`[data-layer-list] [data-layer-id="${layer}"] .layer-select`).click();
+/** Was an „Start“ oder „Ende“ der gewählten Ebene steht. */
+const shown = (page: Page, edge: "start" | "end"): Locator => property(page, edge).locator("option:checked");
 /** Ansage und Nachricht an dieselbe Stelle: zwei Schritte, dazwischen gilt kurz ein anderer Ablauf. */
 async function voiceOrder(page: Page, position: "before" | "with"): Promise<void> {
   await panelTab(page, "Alert").click();
@@ -184,7 +186,7 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
 }
 
-test("Start und Ende aus Panel und Zeitleiste überstehen Speichern und Neuladen", async ({ page }) => {
+test("Start und Ende aus dem Panel überstehen Speichern und Neuladen", async ({ page }) => {
   await page.setViewportSize({ width: 1519, height: 739 });
   const sound = await uploadTone(page, 1_500);
   const video = await uploadVideo(page);
@@ -202,19 +204,18 @@ test("Start und Ende aus Panel und Zeitleiste überstehen Speichern und Neuladen
   await property(page, "sound_media_id").selectOption(String(sound.id));
   await property(page, "tts.enabled").check();
   await panelTab(page, "Ebene").click();
-  // Eines der beiden Felder im Panel …
+  // Das Ende des Textes an seiner Ebene …
   await property(page, "end").selectOption("with_voice");
   await addLayer(page, "video");
   await page.locator(`[data-properties] [data-media-option="${String(video.id)}"]`).check();
   const others = page.locator(`[data-properties] [data-media-option]:checked:not([data-media-option="${String(video.id)}"])`);
   while (await others.count() > 0) await others.first().uncheck();
-  // … der Start des Videos unter „Alert“, die Marke der Zeitleiste zeigt ihn.
+  // … der Start des Videos unter „Alert“, seine Ebene zeigt ihn.
   await panelTab(page, "Alert").click();
   await property(page, "tts.order.announcement").selectOption("before");
   await property(page, "tts.order.message").selectOption("before");
   await panelTab(page, "Ebene").click();
-  const videoStart = page.locator('button[data-timeline-anchor="start"]').last();
-  await expect(videoStart).toHaveAttribute("aria-label", /Start: Nach der Sprachausgabe\./u);
+  await expect(shown(page, "start")).toHaveText("Am Sprachende");
   await expect(property(page, "start")).toHaveValue("after_voice");
   await save(page);
 
@@ -233,8 +234,8 @@ test("Start und Ende aus Panel und Zeitleiste überstehen Speichern und Neuladen
   await page.locator(`[data-layer-list] [data-layer-id="${clip.id}"] .layer-select`).click();
   await expect(property(page, "start")).toHaveValue("after_voice");
   await expect(property(page, "end")).toHaveValue("");
-  await expect(anchor(page, text.id, "end")).toHaveAttribute("aria-label", /Ende: Mit der Sprachausgabe\./u);
-  await expect(anchor(page, clip.id, "start")).toHaveAttribute("aria-label", /Start: Nach der Sprachausgabe\./u);
+  await expect(shown(page, "start")).toHaveText("Am Sprachende");
+  await expect(shown(page, "end")).toHaveText("Am Ende des Alerts");
 
   // 1,5 s Sound, 5 s Beispielstimme, dann das Video in voller Länge.
   const voiceEndMs = 6_500;
@@ -262,14 +263,14 @@ test("Start und Ende aus Panel und Zeitleiste überstehen Speichern und Neuladen
   await expect.poll(() => canvasLayer(page, clip.id).locator("video").evaluate((element) => (element as HTMLVideoElement).currentTime))
     .toBeCloseTo(1, 1);
 
-  // Ein weiteres Umschalten ist genau ein Schritt, Panel und Marke folgen ihm.
+  // Eine weitere Auswahl ist genau ein Schritt, der Balken folgt ihr.
   await page.locator(`[data-layer-list] [data-layer-id="${text.id}"] .layer-select`).click();
-  await anchor(page, text.id, "end").click();
-  await expect(property(page, "end")).toHaveValue("");
+  await property(page, "end").selectOption("");
+  expect((await visibleBar(page, text.id)).end).toBeCloseTo(100, 1);
   await expect(page.locator("[data-page-save-state]")).not.toHaveText("Alle Änderungen gespeichert");
   await page.locator("[data-editor-undo]").click();
   await expect(property(page, "end")).toHaveValue("with_voice");
-  await expect(anchor(page, text.id, "end")).toHaveAttribute("aria-label", /Ende: Mit der Sprachausgabe\./u);
+  expect((await visibleBar(page, text.id)).end).toBeCloseTo(textBar.end, 1);
   await expect(page.locator("[data-editor-undo]")).toBeDisabled();
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 });
@@ -322,7 +323,8 @@ test("Umschalten während der Wiedergabe: Sound läuft ohne Sprung weiter, Video
   await watchPreview(page);
   await openAlert(page, name);
   // Das Ende des Texts an seiner Marke, den Start des Videos unter „Alert“ setzen, speichern und neu laden.
-  await anchor(page, "text", "end").click();
+  await selectLayer(page, "text");
+  await property(page, "end").selectOption("with_voice");
   await voiceOrder(page, "before");
   await save(page);
   await openAlert(page, name);
@@ -341,7 +343,7 @@ test("Umschalten während der Wiedergabe: Sound läuft ohne Sprung weiter, Video
   expect(before.videoTime).toBeLessThan(0.1);
 
   await voiceOrder(page, "with");
-  await expect(anchor(page, "clip", "start")).toHaveAttribute("aria-label", /Start: Sofort\./u);
+  expect((await visibleBar(page, "clip")).start).toBe(0);
   // Der Ton spielt dasselbe Element an seiner Stelle weiter, das Video läuft von der Stelle des Abspielkopfs.
   await expect.poll(async () => (await lastSample(page)).playhead).toBeGreaterThan(before.playhead + 1_500);
   const { samples, seeks } = await previewProbe(page);
@@ -570,10 +572,15 @@ for (const size of [{ width: 1519, height: 739 }, { width: 1420, height: 739 }, 
         if (tab === "Ebene" && size.width === 1519) expect(measured.orderBelow, label).toBeLessThanOrEqual(0);
       }
     }
-    for (const [layer, edge, other] of [["text", "end", /Ende: Am Schluss\./u],
-      ["text", "start", /Start: Nach der Sprachausgabe\./u]] as const) {
-      await anchor(page, layer, edge).click();
-      await expect(anchor(page, layer, edge)).toHaveAttribute("aria-label", other);
+    await selectLayer(page, "text");
+    for (const [edge, value, text] of [["end", "", "Am Ende des Alerts"], ["start", "after_voice", "Am Sprachende"]] as const) {
+      await property(page, edge).selectOption(value);
+      await expect(shown(page, edge)).toHaveText(text);
     }
+    // Der Klick auf die Zeile führt auch aus „Alert“ zur Ebene.
+    await panelTab(page, "Alert").click();
+    await page.locator('[data-timeline-track="clip"]').click();
+    await expect(panelTab(page, "Ebene")).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toHaveAttribute("data-layer-id", "clip");
   });
 }

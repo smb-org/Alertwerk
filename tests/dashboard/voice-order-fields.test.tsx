@@ -157,7 +157,7 @@ describe("Start und Ende am Video", () => {
     ["Sofort", {}, after], ["Sofort", { start: "after_voice" }, after],
     ["Nach der Ansage", {}, { announcement: "before", message: "after" }],
     ["Nach der Nachricht", { start: "after_voice" }, { announcement: "after", message: "before" }],
-    ["Nach der Sprachausgabe", { start: "after_voice" }, undefined], ["Sofort", {}, undefined]
+    ["Am Sprachende", { start: "after_voice" }, undefined], ["Sofort", {}, undefined]
   ] as const)("zeigt gesperrt „%s“ (%o, %o)", (label, patch, order) => {
     const store = open([video("v", patch), text()], order);
     const stored = store.getSnapshot().doc;
@@ -170,11 +170,11 @@ describe("Start und Ende am Video", () => {
 
   it("gibt das Ende nur bei „zum, zum“ frei", () => {
     const store = open([video("v", { end: "with_voice" }), text()]);
-    expect([select("end").disabled, shown("end")]).toEqual([false, "Mit der Sprachausgabe"]);
+    expect([select("end").disabled, shown("end")]).toEqual([false, "Am Sprachende"]);
     choose(select("end"), "");
     expect(store.getSnapshot().doc!.layers[0]).not.toHaveProperty("end");
     choose(announcement(), "after");
-    expect([select("end").disabled, shown("end")]).toEqual([true, "Am Schluss"]);
+    expect([select("end").disabled, shown("end")]).toEqual([true, "Am Ende des Alerts"]);
   });
 
   it("bleibt auch ohne Sprachausgabe gesperrt, andere Ebenen behalten beides", () => {
