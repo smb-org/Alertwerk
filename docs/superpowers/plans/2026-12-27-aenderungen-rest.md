@@ -65,9 +65,9 @@
 ### Task 4: Spec und Abschluss
 
 - Modify: `docs/designs/aenderungsverlauf.md`, `docs/designs/alertwerk-spec.md`, `AGENTS.md`.
-- [ ] Spec 4, 7, 10, 12 und K24: direkter Eintrag, keine Outbox, kein Schema 8, kein Eintrag für die Kanalanlage, kein Hinweis „Rollen unvollständig“. Wörtlich: „Scheitert die Aufzeichnung einer Rollenänderung, gilt sie trotzdem; der Eintrag fehlt dann.“
-- [ ] Einschränkungen nennen: Lücke bei einem Störfall und während eines Rückfalls; die Vorschau alter Stände zeigt die heutigen Medien.
-- [ ] Spec 1, 6.1, 9, 10, 12 und K3: ein Alert je Löschvorgang über `DELETE /alerts/<id>` mit Ersatz je Regel. Es entfallen die Routen `alerts/delete` und `alerts/delete/plan`, die Mehrfachauswahl, Topfi ohne Ersatz-Alert, das Neuverteilen der Gewichte und in K3 das gemeinsame Löschen von 30 Alerts. Das gemeinsame Zurückholen bleibt.
+- [x] Spec 4, 7, 10, 12 und K24: direkter Eintrag, keine Outbox, kein Schema 8, kein Eintrag für die Kanalanlage, kein Hinweis „Rollen unvollständig“. Wörtlich: „Scheitert die Aufzeichnung einer Rollenänderung, gilt sie trotzdem; der Eintrag fehlt dann.“
+- [x] Einschränkungen nennen: Lücke bei einem Störfall und während eines Rückfalls; die Vorschau alter Stände zeigt die heutigen Medien.
+- [x] Spec 1, 6.1, 9, 10, 12 und K3: ein Alert je Löschvorgang über `DELETE /alerts/<id>` mit Ersatz je Regel. Es entfallen die Routen `alerts/delete` und `alerts/delete/plan`, die Mehrfachauswahl, Topfi ohne Ersatz-Alert, das Neuverteilen der Gewichte und in K3 das gemeinsame Löschen von 30 Alerts. Das gemeinsame Zurückholen bleibt.
 - [ ] Gates grün, unabhängige Prüfung des Branches, PR mit `Closes #180`; er nennt, was weggelassen ist.
 
 **Nach dem Release:** einen Manager hinzufügen und entfernen; beide Einträge stehen mit Person unter „Änderungen“. OBS muss nicht neu geladen werden.

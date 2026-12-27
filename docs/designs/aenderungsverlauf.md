@@ -16,7 +16,7 @@ Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(V)** Vorschlag, mit de
 
 - Jede Änderung an der Konfiguration ist nachlesbar: wann, wer, welches Element, was. **(N: Audit-Log)**
 - Einzelne Elemente lassen sich auf den Stand vor einer Änderung bringen, gelöschte wiederherstellen **(N)**, auch mehrere zusammen **(V)**.
-- Alerts lassen sich in einem Schritt löschen und aus ihren Regeln entfernen, mit Warnung vorher und einem gemeinsamen Rückweg. **(N)**
+- Ein Alert lässt sich in einem Schritt löschen und aus seinen Regeln entfernen oder dort ersetzen, mit allen betroffenen Regeln vorher und einem gemeinsamen Rückweg. **(N)**
 - Was nicht vollständig zurückkommt, steht vor dem Bestätigen da, mit Grund.
 
 **Nicht-Ziele**
@@ -40,7 +40,7 @@ Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(V)** Vorschlag, mit de
 - `event` enthält nur Twitch-Ereignisse, dazu Tests und Wiederholungen. Eine Konfigurationsänderung hinterlässt nirgends einen Eintrag.
 - PUT überschreibt und DELETE löscht Regeln, Alerts und Listen endgültig (`src/channel/admin.ts`). Listenmitglieder und Cooldowns fallen per `ON DELETE CASCADE` mit.
 - `POST /admin/c/<id>/import` ersetzt Regeln (auch „Sonst“), Alerts, Listen, Zähler, Einstellungen und Stimme in einem Zug, ohne Sicherung. Das ist der größte einzelne Verlustweg. Importierte Datensätze bekommen neue `record_id`, Revision 1 und wieder niedrige IDs; ein alter Tab kann damit unbemerkt einen fremden Datensatz überschreiben.
-- Alerts, Listen und Medien lassen sich nur löschen, wenn nichts mehr auf sie verweist (`409 in_use`). **Folge für den Anlassfall:** Vor dem Alert wurde immer schon die Regel gelöscht oder geändert. Alerts allein zurückzuholen genügt nie. Deshalb gibt es den gemeinsamen Löschschritt (Abschnitt 6.1).
+- Alerts, Listen und Medien lassen sich nur löschen, wenn nichts mehr auf sie verweist (`409 in_use`). **Folge für den Anlassfall:** Vor dem Alert wurde immer schon die Regel gelöscht oder geändert. Alerts allein zurückzuholen genügt nie. Deshalb stellt das Löschen eines Alerts seine Regeln im selben Schritt um (Abschnitt 6.1).
 - `alert.id`, `rule.id` und `user_list.id` sind `INTEGER PRIMARY KEY` **ohne** `AUTOINCREMENT`: SQLite vergibt die höchste gelöschte ID neu. Eindeutig ist nur `record_id`. `revision` zählt je Datensatz hoch, ihr Höchststand geht mit dem Löschen verloren. `media.id` hat `AUTOINCREMENT` und wird nie neu vergeben.
 - `deleteMediaObject` (`src/media.ts`) entfernt das R2-Objekt sofort, im Request. `media.pending_deletion = 1` blendet ein Medium schon heute überall aus (Liste, Validierung, Medienwahl), zählt es aber weiter zum Kontingent.
 - `handleMediaGate` (`src/index.ts`) prüft Overlay-Link oder Session, aber nicht den Medienstatus. Heute beendet erst das Löschen in R2 den Zugriff.
@@ -113,7 +113,7 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 
 ### 3.3 Module (F)
 
-Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem Kontext (`sql`, `transactionSync`, `readKv`, `writeKv`): Aufzeichnen, Lesen, Import sichern, gemeinsames Löschen, Zurückholen, Aufräumen. `admin.ts` ruft sie nur auf. Codes, Fristen und Antworttypen stehen in `src/shared/`, damit Server und Dashboard dasselbe Vokabular nutzen.
+Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem Kontext (`sql`, `transactionSync`, `readKv`, `writeKv`): Aufzeichnen, Lesen, Import sichern, Zurückholen, Aufräumen. `admin.ts` ruft sie nur auf. Codes, Fristen und Antworttypen stehen in `src/shared/`, damit Server und Dashboard dasselbe Vokabular nutzen.
 
 ## 4 Umfang
 
@@ -122,7 +122,7 @@ Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem 
 | Schreibende Aktion | Protokoll | Zurückholbar | Geschwärzt oder weggelassen |
 |---|---|---|---|
 | Alert ändern, löschen | ja | ja | – |
-| Alerts löschen und aus den Regeln entfernen (6.1) | ja, **ein** Eintrag je Vorgang **(N)** | ja, alles zusammen oder einzelne Elemente daraus | – |
+| Alert löschen und seine Regeln umstellen (6.1) | ja, **ein** Eintrag je Vorgang **(N)** | ja, alles zusammen oder einzelne Elemente daraus | – |
 | Alert, Regel, Liste, Zähler anlegen | ja | nein, reguläres Löschen genügt | – |
 | Regel ändern (auch Schalter), löschen | ja | ja | – (Webhook-Aktionen enthalten nur `target_id` und Text) |
 | Regeln sortieren | ja, ein Eintrag je Ereignistyp | ja, Reihenfolge | – |
@@ -143,8 +143,9 @@ Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem 
 | Medium endgültig löschen (von Hand oder nach Frist) | ja | nein | R2-Schlüssel |
 | Webhook-Ziel anlegen, löschen | ja | nein **(F)** | Die URL ist das Geheimnis (Token im Pfad): Eintrag nur mit Name und Host, auch nicht verschlüsselt |
 | Overlay- oder Goal-Link neu erzeugen | ja | nein | Link und Token; Eintrag nur mit der Rolle |
-| Manager hinzufügen, entfernen | ja | nein | – |
-| Kanal anlegen, sperren, freigeben | ja | nein | – |
+| Manager hinzufügen, entfernen | ja, direkt nach der Änderung (7) | nein | – |
+| Kanal sperren, freigeben | ja | nein | – |
+| Kanal anlegen | nein, wer wann angelegt hat, steht in `channel` | – | – |
 | Twitch autorisieren; Autorisierung verloren | ja, Verlust als System | nein | Tokens, Scopes |
 | Migration ändert Regeln oder Einstellungen | ja, ein Sammeleintrag als System | nein | – |
 | Profilbild und Anzeigedaten von Twitch nachladen, Konfiguration exportieren | nein, keine Konfigurationsänderung | – | – |
@@ -172,34 +173,26 @@ Das Dokument eines Alerts, eine Regel und die Sperrbegriffe sehen im Verlauf die
 - Login und Rolle werden **beim Eintrag** festgehalten. Nach Entzug der Rolle, Umbenennung oder Löschung des Kontos bleibt die Zeile lesbar; nachgeschlagen wird nichts. Das Session-Login kann bis zu 24 Stunden alt sein, maßgeblich für den Filter ist die ID.
 - Muss der Worker eine Chat-Regel zurücknehmen, weil kein Chat-Platz frei ist, tragen Anlegen bzw. Ändern und Rücknahme dieselbe Person, die Rücknahme mit `origin = rollback`. Sie zählt nicht als „gelöscht“ und hebt keinen Stand auf, denn verworfen wird nur die eben abgelehnte Fassung. Dadurch kann sie nie an einem vollen Verlauf scheitern. **(F)**
 
-**Zeitpunkt der Prüfung (F):** Gemeinsames Löschen, Zurückholen (auch aus der Mediathek), endgültiges Löschen, Hochladen und Ersetzen einer fehlenden Datei prüfen die Berechtigung ein zweites Mal: Das `ChannelObject` fragt `authorize()` beim `DirectoryObject` ab (Session-Epoche, Kanalstatus, Rolle), als letztes `await` vor seiner Transaktion, also nach dem Lesen des Bodys, dem Speichern der Datei und allen Reservierungen. Der Eintrag trägt die dabei gelieferte Rolle. Ohne Berechtigung kommt `403`, ohne Antwort `503`; geändert ist dann nichts. Beim Admin-Token entfällt die Abfrage, es hat keine Rolle.
+**Zeitpunkt der Prüfung (F):** Zurückholen (auch aus der Mediathek), endgültiges Löschen, Hochladen und Ersetzen einer fehlenden Datei prüfen die Berechtigung ein zweites Mal: Das `ChannelObject` fragt `authorize()` beim `DirectoryObject` ab (Session-Epoche, Kanalstatus, Rolle), als letztes `await` vor seiner Transaktion, also nach dem Lesen des Bodys, dem Speichern der Datei und allen Reservierungen. Der Eintrag trägt die dabei gelieferte Rolle. Ohne Berechtigung kommt `403`, ohne Antwort `503`; geändert ist dann nichts. Beim Admin-Token entfällt die Abfrage, es hat keine Rolle. `POST /members` prüft im Worker nach der Abfrage bei Twitch Sitzung und Rolle erneut und antwortet dann wie am Anfang der Route (`401`, `404`, `403`).
 
 **Restfenster:** Zwei Durable Objects teilen keine Transaktion. Wird die Rolle genau zwischen der Antwort und dem Festschreiben entzogen, geht dieser eine Vorgang noch durch. Das Fenster ist kurz, aber nicht null. Löschen und Zurückholen bleiben danach umkehrbar, ein endgültiges Löschen nicht; dieses dürfen nur Besitzer und Super-Admin.
 
 ## 6 Löschen und Zurückholen
 
-Beides läuft gleich: **Prüfen** ändert nichts und liefert das Ergebnis samt `plan_id`, einem Hash über Auswahl, Ergebnis und die aktuellen Stände der betroffenen Elemente. **Anwenden** rechnet dasselbe noch einmal. Weicht die `plan_id` ab, kommt `409 plan_changed` mit dem neuen Ergebnis, und nichts ist geändert. Sonst passiert alles in **einer** Transaktion mit **einem** Eintrag. Schlägt etwas fehl, bleibt alles, wie es war.
+Zurückholen läuft immer gleich: **Prüfen** ändert nichts und liefert das Ergebnis samt `plan_id`, einem Hash über Auswahl, Ergebnis und die aktuellen Stände der betroffenen Elemente. **Anwenden** rechnet dasselbe noch einmal. Weicht die `plan_id` ab, kommt `409 plan_changed` mit dem neuen Ergebnis, und nichts ist geändert. Sonst passiert alles in **einer** Transaktion mit **einem** Eintrag. Schlägt etwas fehl, bleibt alles, wie es war.
 
-### 6.1 Alerts löschen und aus den Regeln entfernen (N)
+### 6.1 Einen Alert löschen und seine Regeln umstellen (N)
 
-Der Schritt ersetzt im Dashboard das bisherige Löschen eines Alerts, für einen wie für mehrere. Mehrere ausgewählte Alerts sind ein Vorgang.
-
-**Warnung vorher**, je Regel:
-
-- welche Varianten entfallen, samt ihren Zusatzaktionen, und welche Gewichte danach gelten;
-- „spielt danach nichts mehr“, wenn keine Variante mit Alert oder Topfi übrig bleibt. Diese Regeln stehen oben;
-- „ohne Ersatz-Alert“, wenn der Alert nur als Ersatz für Topfi eingetragen ist.
-
-**Was mit den Regeln geschieht (F)**
+`DELETE /alerts/<id>`, je Vorgang ein Alert. Vor dem Bestätigen nennt der Dialog jede Regel, die ihn verwendet, und lässt wählen, was dort stattdessen spielt: eine Wahl für alle, mit Ausnahmen je Regel. Der Aufruf nennt genau diese Regeln mit `record_id` und Revision; hat sich die Verwendung geändert, kommt `409 usage_changed`, und nichts ist geändert.
 
 | Fall | Verhalten |
 |---|---|
-| Andere Varianten bleiben | Die Variante entfällt ganz. Die übrigen Gewichte wachsen im selben Verhältnis auf zusammen 100, ganzzahlig gerundet; standen alle auf 0, wird gleichmäßig verteilt |
-| Der letzte Alert entfällt | Die Regel bleibt an ihrem Platz und eingeschaltet **(N)**. Sind alle Varianten betroffen, bleiben sie mit Gewicht und Zusatzaktionen stehen; eine leere bekommt „Ignorieren“. Das ist schon heute eine gültige Regel, dafür ändert sich an `validateRule` nichts. Gelöscht oder ausgeschaltet wird nichts: Sonst fiele das Ereignis an die nächste Regel und spielte dort unerwartet einen anderen Alert. Das passt auch für „Sonst“, das weder gelöscht noch ausgeschaltet werden kann |
-| Ersatz-Alert für Topfi | nur der Verweis entfällt. Heute ist er Pflicht (`validateAction`), Schritt 3 macht ihn optional: Fehlt er und kann Topfi nicht spielen, endet das Ereignis ohne Alert, mit Grund im Event-Log |
-| Alert läuft gerade oder ein wartendes Ereignis braucht ihn | `409 in_use` für den ganzen Vorgang; die Prüfung nennt den Alert |
+| Ersatz gewählt | Er tritt an die Stelle des Alerts, auch als Ersatz-Alert für Topfi. Varianten, Gewichte und Zusatzaktionen bleiben |
+| „Nichts abspielen“ | Nur die Alert-Aktion entfällt. Eine Variante ohne jede Aktion bekommt „Ignorieren“. Die Regel bleibt an ihrem Platz und eingeschaltet **(N)**: Sonst fiele das Ereignis an die nächste Regel und spielte dort unerwartet einen anderen Alert |
+| Ersatz-Alert für Topfi | Ein Ersatz ist Pflicht |
+| Alert läuft gerade oder ein wartendes Ereignis braucht ihn | `409 in_use` für den ganzen Vorgang |
 
-Medien der Alerts bleiben in der Mediathek. `DELETE /alerts/<id>` bleibt für offene ältere Tabs, lehnt bei Verwendung weiter mit `in_use` ab und erzeugt denselben Eintrag mit einem Alert.
+Alert und geänderte Regeln stehen in **einem** Eintrag und kommen gemeinsam zurück. Medien des Alerts bleiben in der Mediathek. Ohne `rules` lehnt der Aufruf bei Verwendung mit `in_use` ab.
 
 ### 6.2 Zurückholen: Ablauf und Identität
 
@@ -248,7 +241,7 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 | Element (außer Regeln, 6.3) inzwischen geändert | Hinweis mit Person und Zeit der letzten Änderung; Zurücksetzen überschreibt nach Bestätigung, der überschriebene Stand steht im Verlauf |
 | Element nach einer Änderung gelöscht | „Zurücksetzen“ auf den älteren Stand legt es mit diesem Stand neu an |
 | „Sonst“-Regel, und der Ereignistyp hat inzwischen eine andere (nur nach einem Import) | `nicht möglich`, solange die andere bleibt; je Ereignistyp gibt es nur eine |
-| Verwiesener Alert fehlt endgültig | Die Aktion entfällt, die Variante bleibt mit ihrem Gewicht und spielt dann nichts; die Einschränkung nennt den Alert. Fehlt nur der Ersatz-Alert einer Topfi-Aktion, entfällt bis Schritt 3 ebenfalls die ganze Aktion, danach nur der Verweis. Ist die Regel danach ungültig (keine Aktion mehr): `nicht möglich` |
+| Verwiesener Alert fehlt endgültig | Die Aktion entfällt, die Variante bleibt mit ihrem Gewicht und spielt dann nichts; die Einschränkung nennt den Alert. Fehlt nur der Ersatz-Alert einer Topfi-Aktion, entfällt ebenfalls die ganze Aktion, weil er Pflicht ist. Ist die Regel danach ungültig (keine Aktion mehr): `nicht möglich` |
 | Verwiesene Liste fehlt endgültig | Regel kommt **ausgeschaltet** und ohne diese Bedingung zurück. Eingeschaltet träfe sie auf zu viele Personen zu. Für eine bestehende „Sonst“-Regel gilt das nie, sie hat keine Bedingungen |
 | Webhook-Ziel fehlt | Aktion entfällt, Einschränkung nennt sie; URL neu eintragen und Aktion ergänzen |
 | Medium endgültig gelöscht | Aus einer Medienliste entfällt der Eintrag, die übrigen bleiben; ist sie leer, entfällt die Ebene. Eine Ebene mit nur diesem Medium entfällt, ein Sound wird leer. Die Einschränkung nennt jedes fehlende Medium |
@@ -300,7 +293,7 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 
 **Verwaiste Uploads:** Bricht ein Upload nach dem Put in R2 ab, nennt seine Reservierung die Datei weiter, denn `reservation_id` ist der letzte Teil des R2-Schlüssels. Der Alarm löscht sie 60 min nach der Reservierung (`src/channel/media-upload.ts`, Spec Abschnitt 10.1). Einen Eintrag im Verlauf gibt es dafür nicht, denn es gab nie ein Medium. Der Verlauf selbst bringt kaum neue Gründe für einen Abbruch: Die Person wird vor dem Put geprüft und danach erneut (Abschnitt 5), der Eintrag enthält keinen Stand, und die Obergrenze aus 8.3 lehnt nie einen Upload ab. Übrig bleiben Speicherfehler, an denen auch die Medienzeile scheitern würde.
 
-**Rollen und Kanalanlage (`DirectoryObject`):** Mitgliedschaft und eine Zeile in `change_outbox` entstehen dort in einer Transaktion. Danach übergibt der Worker die Zeile an das `ChannelObject`, das sie anhand ihrer ID höchstens einmal einträgt, mit der ursprünglichen Zeit; erst dann wird sie gelöscht. Scheitert die Übergabe, gilt die Rollenänderung trotzdem. Jeder Aufruf des Verlaufs holt offene Zeilen zuerst nach. Gelingt das nicht, zeigt er „Rollen-Änderungen fehlen gerade“ statt still unvollständig zu sein. Sortiert wird nach `at`, dann `seq`.
+**Rollen (`DirectoryObject`):** Das `DirectoryObject` ändert die Mitgliedschaft. Danach ruft der Worker im selben Request das `ChannelObject`, das den Eintrag schreibt: Art `member`, Schlüssel Twitch-ID, Name Login, Aktion `create` oder `delete`, in `summary` die Rolle, ohne Stand. Ändert sich keine Mitgliedschaft, entsteht keiner. Scheitert die Aufzeichnung einer Rollenänderung, gilt sie trotzdem; der Eintrag fehlt dann. Status und Antwort bleiben gleich, geloggt wird nur ein Code. Nachgeholt wird nichts, und der Verlauf zeigt keinen Hinweis darauf. Die Lücke entsteht nur bei einem Störfall zwischen beiden Objekten. Während eines Rückfalls auf eine Fassung ohne diesen Aufruf fehlen Rollenänderungen ebenfalls; vorhandene Einträge zeigt sie als „Element“ ohne „Zurückholen“.
 
 **Sperren und Freigeben:** Der Eintrag entsteht im `ChannelObject` mit dem Schritt, der dort den Zustand umlegt. Wiederholt der Alarm eine unterbrochene Sperre, entsteht kein zweiter.
 
@@ -375,8 +368,8 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `GET /changes/media/<id>` | Vorschau aus dem Papierkorb, `no-store` |
 | `GET /media/trash` | Papierkorb mit Name, Größe, Löschzeit, Person und Frist |
 | `POST /media/<id>/restore` | einzelnes Medium zurückholen |
-| `POST /alerts/delete/plan` | gemeinsames Löschen prüfen; Eingabe sind 1 bis 100 Alerts mit `record_id` und Revision |
-| `POST /alerts/delete` | gemeinsam löschen mit `plan_id` |
+| `GET /alerts/<id>/usage` | Regeln und wartende Ereignisse, die den Alert verwenden |
+| `DELETE /alerts/<id>` | einen Alert löschen, mit `rules` samt Ersatz je Regel (6.1) |
 | `POST /changes/restore/plan` | Prüfen; Eingabe sind höchstens 200 Einträge, abgewählte Elemente und die Auswahl je Regel aus 6.3 |
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
 | `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
@@ -402,11 +395,11 @@ Wer hat wann was geändert. Einträge bleiben 90 Tage, gelöschte Medien 30 Tage
 └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Ansicht „Alle“:** gleiche Zeile ohne Haken. „Ansehen“ bei jedem Eintrag, daneben in beiden Ansichten „Zurücksetzen“ (Änderung) oder „Zurückholen“ (Löschung), wenn es einen Rückweg gibt. Ein gemeinsames Löschen ist eine Zeile: „3 Alerts gelöscht, 2 Regeln angepasst“. Aufeinanderfolgende Tage trennt eine Datumszeile. Zeiten in Mono, voller Zeitpunkt im `title`.
+**Ansicht „Alle“:** gleiche Zeile ohne Haken. „Ansehen“ bei jedem Eintrag, daneben in beiden Ansichten „Zurücksetzen“ (Änderung) oder „Zurückholen“ (Löschung), wenn es einen Rückweg gibt. Ein Löschen mit Umstellen ist eine Zeile: „1 Alert gelöscht, 2 Regeln angepasst“. Aufeinanderfolgende Tage trennt eine Datumszeile. Zeiten in Mono, voller Zeitpunkt im `title`.
 
 **„Ansehen“ und „Zurückholen prüfen“** ersetzen die Liste durch eine eigene Ansicht mit „← Änderungen“; Filter, Auswahl und Scrollposition bleiben beim Zurückgehen erhalten. Bewusst kein Dialog: Der Inhalt kann lang sein und würde dort doppelt scrollen.
 
-- *Ansehen:* geänderte Felder als „vorher → nachher“ in Worten, bei Regeln der Regelsatz, bei Alerts zusätzlich die Vorschau beider Stände mit der vorhandenen Alert-Vorschau.
+- *Ansehen:* geänderte Felder als „vorher → nachher“ in Worten, bei Regeln der Regelsatz, bei Alerts zusätzlich die Vorschau beider Stände mit der vorhandenen Alert-Vorschau. Ein Hinweis je Vergleich sagt, dass sie die heutigen Medien zeigt: Eine inzwischen geänderte Datei oder ein anderer Zuschnitt sieht damit anders aus als damals. Bei Team-Einträgen steht statt Einzelheiten, dass Rollen hier nicht zurückkommen.
 - *Prüfen:*
 
 ```
@@ -433,7 +426,6 @@ Nur „n zurückholen“ ist gefüllt in Bernstein. Danach Toast „82 Elemente 
 | Leer | „Noch keine Änderungen. Der Verlauf beginnt mit dem Einbau dieser Funktion.“ |
 | Filter ohne Treffer | „Keine passenden Änderungen.“ mit „Filter zurücksetzen“; bei „Gelöschtes“: „Nichts gelöscht.“ |
 | Fehler | Zeile an fester Stelle über der Liste mit „Erneut laden“; bereits Geladenes bleibt stehen |
-| Rollen unvollständig | dieselbe Zeile: „Rollen-Änderungen fehlen gerade.“ |
 | `plan_changed` | Prüfansicht zeigt das neue Ergebnis und „Inzwischen geändert, bitte noch einmal prüfen.“ |
 | Viele Einträge | 50 je Seite, „Ältere laden“ hängt an. „Alle auswählen“ im Kartenkopf wählt bis zu 200 passende Einträge, auch nicht geladene, und nennt die Zahl |
 
@@ -441,21 +433,7 @@ Nur „n zurückholen“ ist gefüllt in Bernstein. Danach Toast „82 Elemente 
 
 **Unter 1280 px** wird der Bereich zum weiteren Reiter, unter 600 px steht jede Zeile zweizeilig: Element und Aktion oben, Zeit und Person darunter, Knöpfe rechts.
 
-**Alerts löschen:** Die Alert-Liste bekommt „Mehrere auswählen“. „Löschen“ ersetzt die Liste durch die Warnung; das bisherige `confirm` entfällt.
-
-```
-← Alerts
-3 Alerts löschen
-Wird aus 2 Regeln entfernt. 90 Tage unter „Änderungen“ zurückholbar.
-
-Spielt danach nichts mehr
-  „Raid ab 50“   Variante „Tanz“ (100 %) entfällt, die Chat-Nachricht bleibt
-Ändert sich
-  „Sub“          „Konfetti“ (20 %) und „Regen“ (30 %) entfallen; „Standard“ 50 % → 100 %
-[reservierte Fehlerzeile]                 [Abbrechen] [Löschen und aus 2 Regeln entfernen]
-```
-
-Regeln, die nichts mehr spielen, tragen in der Regelliste den Hinweis „Spielt nichts“.
+**Alert löschen:** ein Dialog je Alert (6.1) mit jeder betroffenen Regel und dem Satz, dass der Alert 90 Tage unter „Änderungen“ zurückholbar ist und seine Medien bleiben. Eine Mehrfachauswahl gibt es nicht.
 
 **An anderen Stellen**
 
@@ -469,16 +447,16 @@ Bedienung per Tastatur, Fokus und Kontrast nach DESIGN.md. Beim Umsetzen DESIGN.
 
 1. **Anlassfall:** Ein Kanal hat 30 Alerts mit je eigenem Video, Ton, Animation und Dauer. 20 hängen an eigenen Regeln, 10 als Varianten an einer weiteren. Ein Manager löscht die 20 Regeln, nimmt die 10 Varianten einzeln heraus (an die Stelle der letzten tritt „Ignorieren“, weil eine Regel ohne Aktion nicht speicherbar ist), löscht alle 30 Alerts und alle 30 Videos. Zusätzlich füllen gewöhnliche Änderungen den Verlauf, bis die Bereinigung bei 100 MB greift. Der Besitzer wählt unter „Gelöschtes“ alles aus und bestätigt. Danach sind alle Alert-Dokumente, Regeln (Bedingungen, Gewichte, Positionen) und Medien (Name, Zuschnitt) inhaltsgleich mit vorher, abgesehen von `id`, `revision` und `updated_at`. Ein Test-Ereignis je Regel spielt den richtigen Alert mit abspielbarem Video.
 2. Wie 1, aber zwischen Löschen und Zurückholen entstehen fünf neue Alerts, die alte IDs belegen. Keine Regel zeigt auf einen falschen Alert, die neuen bleiben unverändert.
-3. **Gemeinsamer Schritt:** Dieselben 30 Alerts werden in einem Vorgang gelöscht. Vorher ist jede betroffene Regel genannt und jede, die nichts mehr spielt. Es entsteht ein Eintrag, und ein Klick bringt Alerts und Regeln inhaltsgleich zurück. Bricht der Vorgang an beliebiger Stelle ab, ist nichts geändert.
+3. **Löschen mit Umstellen:** Ein Alert, den mehrere Regeln verwenden, wird gelöscht. Vorher ist jede betroffene Regel genannt. Es entsteht ein Eintrag, und ein Klick bringt Alert und Regeln inhaltsgleich zurück. Bricht der Vorgang an beliebiger Stelle ab, ist nichts geändert.
 4. Eine Regel hat denselben Alert in zwei Varianten mit verschiedenem Gewicht und verschiedenen Zusatzaktionen. Beide werden nacheinander entfernt, dann der Alert gelöscht: Beide kommen zurück. Wurden vor dem Entfernen die Zusatzaktionen geändert, muss der Nutzer die Fassung wählen.
-5. Wurde eine Regel nach dem gemeinsamen Löschen geändert, bleibt diese Arbeit beim Einfügen erhalten, und die Gewichte ergeben 100.
+5. Wurde eine Regel nach dem Löschen geändert, bleibt diese Arbeit beim Einfügen erhalten, und die Gewichte ergeben 100.
 6. Ein Editor, der seit einer beliebigen früheren Revision offen ist, bekommt nach Löschen, Bereinigen und Zurückholen immer einen Konflikt, auch wenn aus einem älteren Eintrag zurückgeholt wurde.
 7. Varianten werden an Tag 0 entfernt, der Alert an Tag 80 gelöscht: An Tag 160 kommen Alert und Varianten zurück.
 8. **Rückfall:** Upgrade auf Schritt 1, Rollback auf Schritt 0, Löschversuche an Medium, Alert und Regel, Versuch, einen Alert aus einer Regel zu entfernen, erneutes Upgrade. Das Medium steht mit seiner ursprünglichen Löschzeit und unbekannter Person unter „Gelöschtes“ und ist über den normalen Weg abspielbar zurückholbar, auch wenn kein Alert darauf verweist. Alert, Regel und Verweis sind noch da.
-9. **Abbrüche** nach dem R2-Put, vor und nach dem SQLite-Commit sowie vor und nach dem Festschreiben im `DirectoryObject` hinterlassen weder eine Änderung ohne Eintrag noch einen Eintrag ohne Änderung, noch eine als aktiv gezeigte Regel ohne Chat-Platz. Verwaiste R2-Dateien entstehen nicht häufiger als ohne Verlauf.
+9. **Abbrüche** nach dem R2-Put, vor und nach dem SQLite-Commit sowie vor und nach dem Festschreiben im `DirectoryObject` hinterlassen weder eine Änderung ohne Eintrag noch einen Eintrag ohne Änderung, noch eine als aktiv gezeigte Regel ohne Chat-Platz. Verwaiste R2-Dateien entstehen nicht häufiger als ohne Verlauf. Ausgenommen ist die Rollenänderung (24).
 10. Scheitert der Chat-Platz endgültig, ist die Regel ausgeschaltet, sichtbar begründet und im Verlauf vermerkt.
 11. Ein Medium im Papierkorb liefert über einen gültigen Overlay-Link und über `/media/…` mit Session `404`, nach dem Zurückholen wieder das Video. Die Vorschau im Verlauf verlangt Session und Rolle.
-12. Wird die Rolle entzogen, während der Body gelesen oder ein Chat-Platz reserviert wird, ändern Löschen, Zurückholen und endgültiges Löschen nichts.
+12. Wird die Rolle entzogen, während der Body gelesen oder ein Chat-Platz reserviert wird, ändern Zurückholen und endgültiges Löschen nichts.
 13. Wie 1, 31 Tage später: Alerts und Regeln kommen zurück, jedes fehlende Video ist vor dem Bestätigen benannt. Nach 91 Tagen ist nichts mehr sichtbar, und die R2-Objekte sind weg.
 14. Jede Zeile der Umfangstabelle mit „ja“ erzeugt genau einen Eintrag mit richtiger Person, Rolle und Aktion. Eine Route ohne Zuordnung lässt den Test scheitern.
 15. Ein vom Client gesetzter `x-alertwerk-*`-Header ändert die Person auf keinem Weg, auch nicht bei Regeln und Upload.
@@ -490,7 +468,7 @@ Bedienung per Tastatur, Fokus und Kontrast nach DESIGN.md. Beim Umsetzen DESIGN.
 21. Belegter Name, volle Höchstzahl, fehlende Liste und fehlendes Webhook-Ziel verhalten sich wie in 6.4.
 22. Während ein Alert läuft, bricht Zurückholen ihn nicht ab, und das Overlay bleibt verbunden.
 23. Ein Stand aus jeder früheren Schemaversion mit Verlauf lässt sich nach der Migration zurückholen.
-24. Scheitert die Übergabe einer Rollenänderung, gilt sie trotzdem und steht nach dem nächsten Öffnen des Verlaufs genau einmal darin.
+24. Scheitert die Aufzeichnung einer Rollenänderung, gilt sie trotzdem; der Eintrag fehlt dann. Sonst steht sie genau einmal im Verlauf.
 25. Medien im Papierkorb zählen zum Kontingent und erscheinen nicht in Mediathek, Editor oder Medienwahl. Ein R2-Fehler beim endgültigen Löschen wird später erfolgreich wiederholt.
 26. Über 100 MB verlieren nur gewöhnliche Änderungen ihren Stand, nie Löschungen oder Regelstände mit entfernten Varianten. Reicht der Platz nicht, wird das Löschen abgelehnt, nie aber die Rücknahme einer Chat-Regel.
 27. Bei 1519 × 739 px gibt es genau eine Bildlaufleiste, kein Element klebt zusätzlich, und Laden oder Fehler verschieben nichts.
@@ -506,8 +484,8 @@ Jeder Schritt ist ein eigener PR und für sich nutzbar. Alle gehören zu Issue #
 | 0 | **Rückfallstand:** Beide Durable Objects starten auch auf der nächsten Schemaversion (`ChannelObject` 17, `DirectoryObject` 8), ohne zu migrieren. Auf ihr gilt dann: Medien löschen legt in den Papierkorb, der Abruf prüft den Status, endgültig gelöscht wird nichts; Löschen von Alerts, Regeln, Listen und Zählern ist gesperrt (`503`), ebenso jedes Speichern, das einer Regel einen Verweis auf Alert, Ersatz-Alert, Liste oder Zähler oder einem Alert ein Medium nimmt, und der ganze Import. Der Höchststand der Revision wird ab hier geführt, auch beim Import. Muss in Produktion laufen, bevor Schritt 1 dorthin kommt | Schritt 1 lässt sich zurücknehmen, ohne Kanäle lahmzulegen oder Gelöschtes zu verlieren |
 | 1 | **Schutz:** Person durchreichen, Verlaufstabellen, Papierkorb samt Abrufprüfung, Fristen und Aufräumen; Papierkorb in der Mediathek mit Zurückholen und vorzeitigem Leeren; Aufzeichnen für alles im `ChannelObject`, auch den Import | Nichts geht mehr endgültig verloren, gelöschte Medien sind schon zurückholbar, für den Rest fehlt noch der Knopf |
 | 2 | **Zurückholen:** Prüfen, Anwenden, Chat-Platz, Bereich „Änderungen“ mit beiden Ansichten, Mehrfachauswahl, einfache Felderliste in „Ansehen“, Import zurückholen | Kriterium 1 erfüllt |
-| 3 | **Gemeinsames Löschen** mit Warnung und Mehrfachauswahl, Topfi ohne Ersatz-Alert, „Rückgängig“ im Toast | Kriterium 3 erfüllt |
-| 4 | **Rest:** Rollen über die Outbox, Filter nach Person und Zeitraum, Vorschau beider Stände | Voller Umfang |
+| 3 | **Löschen mit Umstellen** im Dialog je Alert, „Rückgängig“ im Toast | Kriterium 3 erfüllt |
+| 4 | **Rest:** Rollen im Verlauf, Filter nach Person und Zeitraum, Vorschau beider Stände | Voller Umfang |
 
 Schritt 1 muss nicht auf Schritt 2 warten. Auf dem bisherigen Schema verhält sich Schritt 0 beim Löschen wie heute. Nach einem Rollback schreibt er Änderungen ohne Verlauf; überschriebene Stände aus dieser Zeit fehlen. Beim Zurückholen fällt eine solche Änderung über `after_print` trotzdem auf.
 
@@ -523,12 +501,12 @@ Schritt 1 muss nicht auf Schritt 2 warten. Auf dem bisherigen Schema verhält si
 2. Verweise über `record_id`; Revisionen steigen kanalweit gesichert und werden nie wiederverwendet.
 3. Löschen und Zurückholen immer mit Prüfung, dann in einer Transaktion.
 4. Verliert eine Regel ihren letzten Alert, bleibt sie eingeschaltet stehen und spielt nichts; vom Nutzer bestätigt.
-5. Gewichte werden im selben Verhältnis angepasst; in geänderte Regeln werden Varianten eingefügt statt sie zu überschreiben.
+5. Beim Einfügen werden Gewichte im selben Verhältnis angepasst; in geänderte Regeln werden Varianten eingefügt statt sie zu überschreiben.
 6. Regelstände mit entfernten Varianten sind wie Löschungen geschützt und leben so lange wie der Alert-Stand.
 7. Obergrenze 100 MB; Löschungen werden eher abgelehnt als ungeschützt ausgeführt.
 8. Chat-Regeln bleiben aus, bis ihr Platz bestätigt ist; Regeln mit fehlender Liste kommen ausgeschaltet zurück.
 9. Zähler sind zurückholbar (Erweiterung), Webhook-Ziele nicht.
-10. Ohne Person und ohne Eintrag keine Änderung; vor Löschen und Zurückholen wird die Rolle erneut geprüft.
+10. Ohne Person und ohne Eintrag keine Änderung; vor Zurückholen und endgültigem Löschen wird die Rolle erneut geprüft.
 11. Der Rückfallstand sperrt auf dem neuen Schema das Löschen von Konfiguration und das Entfernen von Verweisen; dort gelöschte Medien werden später ohne Person nacherfasst.
 12. Super-Admins erscheinen mit Login; Aufräumen läuft auch in gesperrten Kanälen.
 13. Eigene Ansichten statt Dialoge, wegen der Regel gegen doppeltes Scrollen.
