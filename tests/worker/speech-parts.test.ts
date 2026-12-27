@@ -47,6 +47,21 @@ describe("alertSpeechParts", () => {
       expect(spoken("{message}", "Hallo", {}, order("with", "after")).parts).toEqual([{ at: "after", text: "Hallo" }]);
     });
 
+    it("spricht einen Befehl aus der Vorlage nur einmal", () => {
+      const say = (main: string, message: string, command: string, args: string, at = afterAfter) =>
+        spoken(main, message, { placeholders: { message, command, args } }, at);
+      expect(say("{command}", "!sr song", "!sr", "song").text).toBe("!sr song");
+      expect(say("{command}", "!sr song", "!sr", "song", order("before", "after")).parts)
+        .toEqual([{ at: "before", text: "!sr" }, { at: "after", text: "song" }]);
+      expect(say("{command}", "!sr", "!sr", "").parts).toEqual([{ at: "after", text: "!sr" }]);
+      // Die Ansage nimmt Nachricht und Zusatz aus der Vorlage, also kommt nur der Rest dazu.
+      expect(say("{command} {args}", "!sr song", "!sr", "song").text).toBe("!sr song");
+      expect(say("{command} {message}", "!sr song", "!sr", "song").text).toBe("!sr song");
+      // Ohne erkannten Befehl und ohne {command} spricht wie bisher die ganze Nachricht.
+      expect(say("Neu {command}", "Moin", "", "").text).toBe("Neu Moin");
+      expect(say("Neu", "!sr song", "!sr", "song").text).toBe("Neu !sr song");
+    });
+
     it("wählt die Vorlage in der heutigen Rangfolge", () => {
       const withText = doc("Haupttext", { text: "Gesprochen" });
       expect(spoken("Haupttext", null).text).toBe("Haupttext");

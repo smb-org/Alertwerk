@@ -67,6 +67,34 @@ describe("alertSpeech", () => {
       .toEqual({ ok: true, text: "song: !sr song" });
   });
 
+  it("speaks a command that the template already names only once", () => {
+    const command = { name: "Ada", message: "!sr song", command: "!sr", args: "song" };
+    const say = (template: string, placeholders: Record<string, string> = command, blockTerms: string[] = []) =>
+      speakPolicy({ template, placeholders, readUserText: true, blockTerms });
+    expect(say("{command}")).toEqual({ ok: true, text: "!sr song" });
+    expect(say("{COMMAND} bitte")).toEqual({ ok: true, text: "!sr bitte song" });
+    // Ohne Rest hinter dem Befehl wird nichts angehängt.
+    expect(say("{command}", { message: "!sr", command: "!sr", args: "" })).toEqual({ ok: true, text: "!sr" });
+    // Ohne erkannten Befehl bleibt die Nachricht das Einzige, was der Zuschauer sagt.
+    expect(say("{name} {command}", { name: "Ada", message: "Moin", command: "", args: "" }))
+      .toEqual({ ok: true, text: "Ada Moin" });
+    // Vorlagen mit Nachricht oder Zusatz sprechen wie bisher, ebenso ein wörtlicher Text.
+    expect(say("{command} {args}")).toEqual({ ok: true, text: "!sr song" });
+    expect(say("{command} {message}")).toEqual({ ok: true, text: "!sr !sr song" });
+    expect(speakPolicy({ template: "{command}", placeholders: command, literal: true, readUserText: true, blockTerms: [] }))
+      .toEqual({ ok: true, text: "{command} !sr song" });
+  });
+
+  it("checks blocked terms of a command on everything it says, with and without the viewer text", () => {
+    const placeholders = { message: "!sr song", command: "!sr", args: "song" };
+    const say = (template: string, blockTerms: string[]) =>
+      speakPolicy({ template, placeholders, readUserText: true, blockTerms });
+    // Über der Naht zwischen Befehl und Zusatz: ohne den Zusatz.
+    expect(say("{command}", ["sr song"])).toEqual({ ok: true, text: "!sr" });
+    // Ein gesperrter Befehl rutscht auch beim Rückfall nicht durch.
+    expect(say("{command}", ["!sr"])).toEqual({ ok: false, reason: "policy" });
+  });
+
   it("appends whichever of message and additional text is filled", () => {
     const filled: Record<string, string>[] = [{ name: "Ada", message: "", args: "Moin" }, { name: "Ada", args: "Moin" },
       { name: "Ada", message: "Moin" }];
