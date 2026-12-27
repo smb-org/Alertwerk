@@ -626,6 +626,20 @@ describe("Einzelne Arten", () => {
     expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
   });
 
+  it("haben zwei auf der Liste denselben Login, steht nur unter „Gelöschtes“, wer wirklich entfernt wurde", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    await sql(channel, "UPDATE list_member SET login = 'g71' WHERE user_id = '72'");
+    await restore(channel, [renamed]);
+    await sql(channel, "INSERT INTO list_member (user_id, list_id, login, display_name, added_at) SELECT '72', list_id, login, display_name, added_at FROM list_member WHERE user_id = '71'");
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
+  });
+
   it("Zähler addiert seit dem Zurücksetzen Gezähltes, dasselbe „Auf 0“ zählt nur einmal", async () => {
     const channel = await addChannel();
     await call(channel, "POST", "/counters", { label: "Tore" });

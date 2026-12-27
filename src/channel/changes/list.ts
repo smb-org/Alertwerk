@@ -235,7 +235,7 @@ function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>>
 /**
  * Entries that removed somebody who is still not on the list; for every person only the newest removal. `summary` names the
  * removed by login, which can change or pass to somebody else, so their ids come from `before`: the one place where
- * the list reads states.
+ * the list reads states. A restore of a whole list names the ids itself, because there two people can have the same login.
  */
 function removedMembers(ctx: ReadContext, now: number): Set<number> {
   const found = new Set<number>();
@@ -253,7 +253,9 @@ function removedMembers(ctx: ReadContext, now: number): Set<number> {
      ORDER BY element.seq DESC`, now)) {
     const state = parseJson(row.before);
     if (!isRecord(state) || !Array.isArray(state.members)) continue;
-    const removed = new Set<unknown>(readSummary(row.summary).removed as unknown[]);
+    const summary = readSummary(row.summary);
+    const ids = Array.isArray(summary.removed_ids) ? new Set<unknown>(summary.removed_ids) : null;
+    const logins = new Set<unknown>(summary.removed as unknown[]);
     let members = present.get(row.list);
     if (!members) {
       members = new Set(ctx.sql.exec<{ user_id: string }>("SELECT user_id FROM list_member WHERE list_id = ?", row.list_id)
@@ -262,7 +264,7 @@ function removedMembers(ctx: ReadContext, now: number): Set<number> {
     }
     for (const [userId, login] of state.members as StoredListMember[]) {
       const person = `${row.list}\n${userId}`;
-      if (!removed.has(login) || seen.has(person)) continue;
+      if (!(ids ? ids.has(userId) : logins.has(login)) || seen.has(person)) continue;
       seen.add(person);
       if (!members.has(userId)) found.add(row.seq);
     }

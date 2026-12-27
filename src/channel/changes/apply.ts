@@ -196,8 +196,8 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         writeList(ctx, step, { upsert, remove });
         // Whoever is taken off a list is as protected as with any other removal.
         isGuarded = remove.length > 0;
-        // Logins to show, as for a change of single members.
-        if (isGuarded) details = { ...details, removed: loginsOf(before, remove) };
+        // Logins to show, as for a change of single members. They can be the same, so the ids tell who it was.
+        if (isGuarded) details = { ...details, removed: loginsOf(before, remove), removed_ids: remove };
         break;
       }
       case "list_members": {
