@@ -729,6 +729,60 @@ test("Testen spielt im Overlay den geöffneten Alert ohne passende Regel", async
   await overlay.close();
 });
 
+test("Zweite Textfarbe: Editor, Test und Wiederholen zeigen dasselbe, auch nach dem Speichern", async ({ page }) => {
+  const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
+  const name = uniqueName("Zwei Farben");
+  await createAlert(page);
+  await page.locator("[data-alert-name]").fill(name);
+  await addLayer(page, "text");
+  await property("text").fill("{name} subt im {months}. Monat: {message}");
+  await page.locator("[data-preview-type]").selectOption("channel.subscription.message");
+  await expect(property("value_color")).toHaveCount(0);
+  await property("value_color.enabled").check();
+  await property("value_color").fill("#55e5b3");
+  await property("value_color").press("Tab");
+  /** Gefärbte Stücke der gewählten Ebene; der feste Text davor und dahinter steht ohne eigene Farbe da. */
+  const colored = (root: Locator) => root.locator(".aw-layer > span > span").evaluateAll((spans) =>
+    spans.map((span) => [span.textContent, getComputedStyle(span).color]));
+  const mint = "rgb(85, 229, 179)";
+  const canvas = page.locator("[data-canvas]");
+  await expect.poll(async () => (await colored(canvas)).map(([, color]) => color)).toEqual([mint, mint]);
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+
+  const overlayUrl = await page.evaluate(async () =>
+    (await (await fetch("/api/c/4567/links")).json() as { links: { overlay: string } }).links.overlay);
+  const overlay = await page.context().newPage();
+  await overlay.goto(overlayUrl);
+  await page.waitForTimeout(200);
+  await expect(page.locator("[data-editor-test-send]")).toBeEnabled();
+  await page.locator("[data-editor-test-send]").click();
+  await expect(overlay.locator("#canvas")).toContainText(" subt im ");
+  const shown = await colored(overlay.locator("#canvas"));
+  expect(shown).toEqual([[expect.any(String), mint], [expect.stringMatching(/^\d+$/u), mint]]);
+  const fullText = await overlay.locator("#canvas .aw-layer > span").first().textContent();
+  expect(fullText!.startsWith(`${shown[0]![0]!} subt im ${shown[1]![0]!}. Monat: `)).toBe(true);
+  await expect(overlay.locator("#canvas .aw-layer")).toHaveCount(0, { timeout: 20_000 });
+
+  const replayed = await page.evaluate(async () => {
+    const { events } = await (await fetch("/api/c/4567/events")).json() as { events: Array<{ seq: number }> };
+    const response = await fetch(`/api/c/4567/events/${String(Math.max(...events.map((event) => event.seq)))}/replay`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    return response.status;
+  });
+  expect(replayed).toBeLessThan(300);
+  await expect(overlay.locator("#canvas .aw-layer")).toHaveCount(1);
+  expect(await colored(overlay.locator("#canvas"))).toEqual(shown);
+  await overlay.close();
+
+  await reopenEditor(page);
+  await page.locator("[data-alert-list] .alert-tile").filter({ hasText: name }).locator("[data-alert-open]").click();
+  await expect(property("value_color")).toHaveValue("#55e5b3");
+  await property("value_color.enabled").uncheck();
+  await expect(property("value_color")).toHaveCount(0);
+  await expect(canvas.locator(".aw-layer > span > span")).toHaveCount(0);
+});
+
 test("unsaved new alerts are protected when changing alerts or leaving the editor", async ({ page }) => {
   const dialogs: string[] = [];
   page.on("dialog", async (dialog) => {

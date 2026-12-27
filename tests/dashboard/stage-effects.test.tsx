@@ -342,6 +342,76 @@ describe("stage text effects", () => {
     }
   });
 
+  /** „Anna 12 b“ mit eigener Farbe für Name und Zahl. */
+  function coloredScene(fx?: NonNullable<ResolvedLayer["fx"]>): ResolvedScene {
+    const scene = textScene("Anna 12 b", fx ?? { type: "split", duration_ms: 400, direction: "forward" });
+    if (!fx) delete scene.layers[0]!.fx;
+    scene.layers[0]!.inserted = { color: "#e9a23b", ranges: [[0, 4], [5, 7]] };
+    return scene;
+  }
+  const coloredText = (root: Element | null | undefined): string[] =>
+    [...root?.querySelectorAll<HTMLElement>("span") ?? []].filter((span) => span.style.color === "#e9a23b")
+      .map((span) => span.textContent ?? "");
+
+  it("colors inserted values and keeps viewer text as text", async () => {
+    const window = new Window();
+    const canvas = browserDocument(window).createElement("div");
+    const scene = coloredScene();
+    scene.layers[0]!.text = "<b>x</b> ist da";
+    scene.layers[0]!.inserted!.ranges = [[0, 8]];
+    renderScene(canvas as unknown as HTMLElement, scene);
+    const text = canvas.querySelector('[data-layer-id="title"] > span');
+    expect(text?.textContent).toBe("<b>x</b> ist da");
+    expect(text?.querySelector("b")).toBeNull();
+    expect(coloredText(text)).toEqual(["<b>x</b>"]);
+    await window.happyDOM.abort();
+  });
+
+  it.each(["split", "decrypt", "wave"] as const)("keeps both colors during and after %s", async (type) => {
+    const window = new Window();
+    enableTextMeasurements(window);
+    const canvas = browserDocument(window).createElement("div");
+    const rendered = renderScene(canvas as unknown as HTMLElement, coloredScene(type === "wave"
+      ? { type, amplitude_em: 0.1, period_ms: 1000, direction: "forward" } : { type, duration_ms: 400, direction: "forward" }),
+    { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+    try {
+      rendered.seekEffects(100);
+      const layer = canvas.querySelector<HTMLElement>('[data-layer-id="title"]')!;
+      expect(layer.dataset.fxFallback).toBeUndefined();
+      expect([...layer.querySelectorAll<HTMLElement>("[data-fx-glyph]")].map((glyph) => glyph.style.color))
+        .toEqual([...Array<string>(6).fill("#e9a23b"), "inherit"]);
+      if (type === "wave") return;
+      rendered.seekEffects(400);
+      const text = layer.querySelector(":scope > span");
+      expect(layer.querySelector("[data-fx-type]")).toBeNull();
+      expect(text?.textContent).toBe("Anna 12 b");
+      expect(coloredText(text)).toEqual(["Anna", "12"]);
+    } finally {
+      rendered.disposeEffects();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("keeps the color of values behind the animated part of a long text", async () => {
+    const window = new Window();
+    enableTextMeasurements(window);
+    const canvas = browserDocument(window).createElement("div");
+    const scene = coloredScene({ type: "split", duration_ms: 400, direction: "forward" });
+    scene.layers[0]!.text = `${"a".repeat(45)}Annalena im 12. Monat`;
+    scene.layers[0]!.inserted!.ranges = [[45, 53], [57, 59]];
+    const rendered = renderScene(canvas as unknown as HTMLElement, scene, { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+    try {
+      const layer = canvas.querySelector<HTMLElement>('[data-layer-id="title"]')!;
+      expect(layer.dataset.fxFallback).toBeUndefined();
+      const rest = layer.querySelector(":scope > span")?.lastElementChild;
+      expect(rest?.textContent).toBe("alena im 12. Monat");
+      expect(coloredText(rest)).toEqual(["alena", "12"]);
+    } finally {
+      rendered.disposeEffects();
+      await window.happyDOM.abort();
+    }
+  });
+
   it("restores native text when Decrypt completes", async () => {
     const window = new Window();
     enableTextMeasurements(window);
