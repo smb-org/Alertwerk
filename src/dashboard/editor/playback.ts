@@ -2,13 +2,14 @@ import { fileLength } from "../../shared/media-trim";
 import type { ResolvedScene } from "../../shared/types";
 import type { LayerWindow } from "../../shared/voice-order";
 import type { VoiceClipEnd } from "../../shared/voice-parts-plan";
-import type { EditorMedia } from "./preview";
+import type { EditorMedia, PreviewSpeech } from "./preview";
+import { createPreviewVoice, type PreviewVoiceService } from "./preview-voice";
 import type { EditorStore } from "./store";
 import { clipEndOf, clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
 
 /**
- * Sound and videos of the playing preview. The timeline drives the clock; this follows it: videos start with their
- * layer, the sound with the round, and a change of the document moves only what it concerns.
+ * Sound, voice and videos of the playing preview. The timeline drives the clock; this follows it: videos start with their
+ * layer, the sound with the round, the voice where the scene speaks, and a change of the document moves only what it concerns.
  */
 
 export interface PlaybackInput {
@@ -18,6 +19,7 @@ export interface PlaybackInput {
   /** `clips` aus `sceneVoiceTimes`, wenn die Szene Sprachteile hat. */
   clips?: ReadonlyMap<string, VoiceClipEnd>;
   media: readonly EditorMedia[];
+  speech: PreviewSpeech;
 }
 
 export interface PreviewPlayback {
@@ -29,16 +31,22 @@ export interface PreviewPlayback {
 /** A sound starting closer than this to its beginning starts at 0; a seek would only delay it. */
 const SOUND_SEEK_MIN_MS = 50;
 
-export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): PreviewPlayback {
+/** Without `voiceService` the voice stays silent. */
+export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, voiceService?: PreviewVoiceService): PreviewPlayback {
   const view = canvas.ownerDocument.defaultView ?? window;
   let input: PlaybackInput | null = null;
   /** The clock runs; `false` while stopped and while waiting for the start. */
   let running = false;
+  /** Playing, also while it waits for the start. */
+  let active = false;
   let lastMs = 0;
   let sound: { element: HTMLAudioElement; url: string } | null = null;
   let soundTimer: number | undefined;
   let repeatTimer: number | undefined;
   let cancelWait: (() => void) | undefined;
+  const voice = voiceService && createPreviewVoice(store, voiceService, canvas.ownerDocument, () => {
+    if (input && store.getSnapshot().preview.waiting) hold(input);
+  });
   /** Start, clip and state of each video as last seen; a missing entry is a new element. */
   let placed = new Map<HTMLVideoElement, { startMs: number | null; holdMs: number | null; clip: string; started: boolean; ended: boolean }>();
 
@@ -118,8 +126,9 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
     const { visible_ms: visibleMs } = current.scene;
     if (!store.getSnapshot().preview.loop || visibleMs <= 0) return;
     repeatTimer = view.setTimeout(() => {
-      if (previewStartWaitMs(current.scene) !== null) {
+      if (previewStartWaitMs(current.scene) !== null || voice?.needsPrepare(current.speech)) {
         dropSound();
+        voice?.silence();
         store.actions.setPreview({ waiting: true });
         store.actions.setPreviewTime(0);
         return;
@@ -135,10 +144,14 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
     lastMs = store.getTimeSnapshot();
     syncVideos(current, true, false);
     syncSound(current, true);
+    voice?.sync(current.speech, current.scene.volume, true);
     scheduleRepeat(current);
   }
 
-  /** Clock and sound start when every immediate video stands at its place, at the latest after the start reserve. */
+  /**
+   * Clock and sound start when the voice is there or fails to come and then every immediate video stands at its place,
+   * at the latest after the start reserve. With the voice at hand the scene has its real lengths before it starts.
+   */
   function hold(current: PlaybackInput): void {
     halt();
     if (store.getTimeSnapshot() >= current.scene.visible_ms) store.actions.setPreviewTime(0);
@@ -148,9 +161,12 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
       video.pause();
       if (playable(video)) place(video, layerLocalMs(layerWindowOf(video, current.windows), now, clipEndOf(video, current.clips)), current.media);
     }
+    // Die geholte Stimme ergibt eine neue Szene, die über `update` wieder hierher kommt.
+    if (voice?.prepare(current.speech)) return;
     // Welche Videos warten, sagt ihr Fenster: Eines hinter einem Teil davor hat in der Szene keinen Anker.
-    cancelWait = waitForVideoStart(all.filter((video) => layerWindowOf(video, current.windows)?.startMs === 0),
-      previewStartWaitMs(current.scene) ?? 0, () => store.actions.setPreview({ waiting: false }), view);
+    const waitMs = previewStartWaitMs(current.scene);
+    cancelWait = waitForVideoStart(waitMs === null ? [] : all.filter((video) => layerWindowOf(video, current.windows)?.startMs === 0),
+      waitMs ?? 0, () => store.actions.setPreview({ waiting: false }), view);
   }
 
   function halt(): void {
@@ -159,12 +175,15 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
     cancelWait = undefined;
     view.clearTimeout(repeatTimer);
     dropSound();
+    voice?.silence();
     placed = new Map();
   }
 
   function stop(): void {
-    const wasActive = running || cancelWait !== undefined;
+    const wasActive = active;
+    active = false;
     halt();
+    if (wasActive) voice?.end();
     if (wasActive) for (const video of videos()) video.pause();
   }
 
@@ -177,6 +196,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
     else {
       lastMs = now;
       syncVideos(input, false, false);
+      voice?.sync(input.speech, input.scene.volume, false);
     }
   });
 
@@ -185,6 +205,8 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
       input = next;
       const { preview } = store.getSnapshot();
       if (!input || !preview.playing) { stop(); return; }
+      active = true;
+      voice?.follow(input.speech);
       if (preview.waiting) { hold(input); return; }
       if (!running) {
         halt();
@@ -195,11 +217,13 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
       lastMs = store.getTimeSnapshot();
       syncVideos(input, false, true);
       syncSound(input, false);
+      voice?.sync(input.speech, input.scene.volume, false);
       scheduleRepeat(input);
     },
     dispose() {
       unsubscribe();
       stop();
+      voice?.dispose();
     }
   };
 }

@@ -229,16 +229,16 @@ An Video-Ebenen und der Ebene mit der Medienliste ist der Start gesperrt: Er ric
 
 ### Zeitleiste und Vorschau
 
-- Im Editor hat die Stimme eine Beispiellänge von 5 s. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt. Die Beispielstimme gibt es nur, wenn beim gewählten Vorschauereignis auch der Server etwas zu sprechen hätte. Darüber entscheidet dieselbe Funktion wie im Stream, mit den Beispielwerten, die dieses Ereignis wirklich liefert, und den gesperrten Begriffen des Kanals. Besteht der gesprochene Text nur aus `{message}` und ist „Nachricht des Zuschauers vorlesen“ aus, gibt es also keine. Eigene Texte und Vorgaben einer Regel kennt der Editor dabei nicht.
+- Im Editor hat die Stimme eine Beispiellänge von 5 s, bis sie zum ersten Mal mit Ton abgespielt wurde; dann gilt ihre echte Länge. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt. Die Beispielstimme gibt es nur, wenn beim gewählten Vorschauereignis auch der Server etwas zu sprechen hätte. Darüber entscheidet dieselbe Funktion wie im Stream, mit den Beispielwerten, die dieses Ereignis wirklich liefert, und den gesperrten Begriffen des Kanals. Besteht der gesprochene Text nur aus `{message}` und ist „Nachricht des Zuschauers vorlesen“ aus, gibt es also keine. Eigene Texte und Vorgaben einer Regel kennt der Editor dabei nicht.
 - Die Sprachspur endet mit der Stimme, statt wie heute bis zum Schluss zu reichen. Die Balken der Ebenen liegen dort, wo sie wirklich laufen, Einzelheiten unter [Ebenen auf der Zeitleiste](#ebenen-auf-der-zeitleiste). Ziehen ändert weiter nur Verzögerung und Dauer der Animation.
 - Damit zeigt die Zeitleiste auch bei bestehenden Alerts mit Stimme eine andere, richtigere Länge. Im Stream ändert sich dort nichts.
-- **Abspielen:** Die Vorschau folgt den berechneten Zeiten. Die Stimme selbst ist wie heute nicht zu hören. Späte Videos stehen bis zum Übergang still und unsichtbar, die Sprechanzeige erscheint nur während der Stimme.
+- **Abspielen:** Die Vorschau folgt den berechneten Zeiten. Mit eingeschaltetem Ton ist die Stimme zu hören, der Start wartet auf sie. Späte Videos stehen bis zum Übergang still und unsichtbar, die Sprechanzeige erscheint nur während der Stimme.
 - **Ton:** Der Sound beginnt nur mit einem Durchlauf bei 0 von vorn. Startet die Wiedergabe später, beginnt er an der Stelle des Abspielkopfs, hinter seinem Ende bleibt er still. Heute startet ihn jede Änderung am Alert während der Wiedergabe neu.
 - **Vorspulen:** Der Abspielkopf zeigt den Zustand an dieser Stelle. Die Stelle im Video folgt aus der Zeit seit dem Start der Ebene, der Länge des Ausschnitts und „Video wiederholen“, auch ohne Zuschnitt. Heute rechnet `clipTimeSeconds` die Wiederholung nur bei zugeschnittenen Videos ein. Abspielen, Vorspulen und Schleife zeigen so dasselbe Bild.
 - **Schleife:** Jeder Durchlauf beginnt mit dem Anfangszustand, späte Videos wieder am Startpunkt.
 - **Bearbeiten:** Steht der Kopf bei 0 und läuft nichts, zeigt die Leinwand alle Ebenen. An anderen Stellen behält eine gewählte, gerade unsichtbare Ebene ihren Umriss.
 - Kacheln, Szenen- und Regel-Vorschau bleiben Standbilder ohne Beispielstimme und zeigen alle Ebenen.
-- Die echte Länge prüft „Test senden“.
+- Die echte Länge zeigt das Abspielen mit Ton, für den Beispieltext des Vorschauereignisses.
 
 ### Ebenen auf der Zeitleiste
 
@@ -258,7 +258,7 @@ Die Zeitleiste zeigt Start und Ende, eingestellt werden sie nur an der Ebene. Ei
 - **Linie:** Eine senkrechte, gestrichelte Linie steht am Ende der Beispielstimme und läuft über alle Spuren. Es gibt sie, sobald die Beispielstimme da ist, auch wenn keine Ebene an ihr hängt. Ihre Beschriftung „Sprachende“ steht in der Sprachspur rechts der Linie. Liegt die Linie hinter 70 % der Breite, steht sie links davon. Linie und Beschriftung nehmen keine Zeigeraktionen an.
 - **Videoende:** Kommt ein Video vor dem Ende seines Balkens zur Ruhe, ist der Rest des Balkens schwächer, und `title` und `aria-label` nennen, von wann bis wann das letzte Bild steht. Ein Video, dessen Ebene vorher geht, zählt bis dahin mit. Kommen alle gezeigten Videos zur Ruhe, steht am Ende des letzten eine gestrichelte Linie, beschriftet mit „Videoende“ in dessen Zeile. Keine Linie gibt es, wenn ein Video bis zum Schluss läuft, wiederholt wird oder seine Länge unbekannt ist und seine Ebene bis dahin bleibt. Es zählt der Ausschnitt, in der Medienliste der gezeigte Eintrag.
 - **Am Sprachende:** Der Balken einer solchen Ebene beginnt oder endet an der Linie. Ein eigenes Zeichen gibt es dafür nicht.
-- **Sprachspur:** Sie heißt „Beispielstimme · 5,0 s“, die Zahl ist die Länge der Beispielstimme. Wird der Platz knapp, wird nur „Beispielstimme“ gekürzt, die Sekunden bleiben lesbar. `title` nennt den vollen Namen. Der Balken trägt das `aria-label` „Beispielstimme von 1,5 s bis 6,5 s“ mit den jeweiligen Zeiten.
+- **Sprachspur:** Sie heißt „Beispielstimme · 5,0 s“, die Zahl ist die Länge der Beispielstimme, nach dem Abspielen mit Ton die echte. Wird der Platz knapp, wird nur „Beispielstimme“ gekürzt, die Sekunden bleiben lesbar. `title` nennt den vollen Namen. Der Balken trägt das `aria-label` „Beispielstimme von 1,5 s bis 6,5 s“ mit den jeweiligen Zeiten.
 - In der Anzeige über der Zeitleiste entfällt der Zusatz „TTS ab … s“, Spur und Linie sagen es genauer.
 
 Balken, Linie, Abspielkopf und die Umrechnung beim Ziehen nutzen dasselbe Rechteck, die Achse.
@@ -352,5 +352,5 @@ Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und 
 |---|---|
 | Der Übergang greift in die Wiedergabe aller Alerts ein | nur mit dem Block `after_voice` wirksam, Vergleichstest für Szenen ohne ihn |
 | Nach dem Deploy wirkt die Einstellung in OBS nicht | Hinweis über `hello.caps` zum Neuladen der Quelle |
-| Die Zeitleiste wirkt, als stünden die Zeiten fest | Spur heißt „Beispielstimme“, kein Versatz, die echte Länge prüft „Test senden“ |
+| Die Zeitleiste wirkt, als stünden die Zeiten fest | Spur heißt „Beispielstimme“, kein Versatz, die echte Länge zeigt das Abspielen mit Ton |
 | Eine kurze Lücke zwischen Stimme und Video, wenn das Video noch lädt | Laden während der Stimme, höchstens 2 s Wartezeit |

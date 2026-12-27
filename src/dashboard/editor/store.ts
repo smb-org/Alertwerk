@@ -1,5 +1,6 @@
 import { BoundedHistory, clampGeometry, type Geometry } from "../../editor";
 import type { AlertDocument, RenderState } from "../../shared/types";
+import type { VoiceAudio, VoiceAudios } from "./preview";
 
 export interface EditorAlertIdentity {
   id: number | null;
@@ -40,13 +41,17 @@ export interface EditorSnapshot {
   boxDirty: boolean;
   zoom: string;
   /**
-   * `waiting`: playing, but clock and sound hold until the videos at its start are ready (at most the start reserve
-   * of the scene, see `previewStartWaitMs`); always `false` while not playing.
+   * `waiting`: playing, but clock and sound hold until the voice is there (`preview-voice.ts`) and the videos at its
+   * start are ready (at most the start reserve of the scene, see `previewStartWaitMs`); always `false` while not playing.
    */
   preview: { playing: boolean; waiting: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
     media: { layerId: string; mediaId: number } | null;
     /** Nur Vorschau: sehr lange Namen und große Zahlen. */
-    extreme?: boolean };
+    extreme?: boolean;
+    /** `waiting`, weil die Stimme noch geholt wird. */
+    loadingVoice?: boolean };
+  /** Beim Abspielen geholte Stimmen; sie bleiben, bis die Seite verlassen wird. */
+  voiceAudios: VoiceAudios;
   canUndo: boolean;
   canRedo: boolean;
   hiddenLayers: ReadonlySet<string>;
@@ -97,6 +102,8 @@ export interface EditorStore {
     setZoom: (zoom: string) => void;
     setPreview: (preview: Partial<EditorSnapshot["preview"]>) => void;
     setPreviewTime: (milliseconds: number) => void;
+    /** `null` vergisst eine Stimme, deren Datei sich nicht laden ließ. */
+    setVoiceAudio: (key: string, audio: VoiceAudio | null) => void;
     setOverlayUrl: (url: string) => void;
     setConflict: (kind: "box" | "editor", visible: boolean, revision?: number) => void;
     setEditorOpen: (open: boolean) => void;
@@ -335,11 +342,17 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     setPreview(preview) {
       const next = { ...state.preview, ...preview };
       if (!next.playing) next.waiting = false;
+      if (!next.waiting) delete next.loadingVoice;
       update({ preview: next });
     },
     setPreviewTime(milliseconds) {
       timeSnapshot = milliseconds;
       for (const listener of timeListeners) listener();
+    },
+    setVoiceAudio(key, audio) {
+      const voiceAudios = new Map(state.voiceAudios);
+      if (audio) voiceAudios.set(key, audio); else voiceAudios.delete(key);
+      update({ voiceAudios });
     },
     setOverlayUrl(overlayUrl) { update({ overlayUrl }); },
     setConflict(kind, visible, revision) {
@@ -425,6 +438,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     savedSnapshot: editorSnapshotOf(doc, name), dirty: false,
     box, boxDirty: false, zoom: "100",
     preview: { playing: false, waiting: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
+    voiceAudios: new Map(),
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
     configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false, overlayUrl: ""
   };

@@ -327,6 +327,8 @@
 .timeline-head .icon-toggle:has(input:focus-visible){outline:2px solid var(--color-signal);outline-offset:2px}
 .timeline-head [data-preview-sound] svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .timeline-readout{margin-left:auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--color-muted);font-size:12px;font-variant-numeric:tabular-nums}
+.timeline-voice-status{margin-left:auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--color-muted);font-size:12px}
+.timeline-voice-status:not(:empty)+.timeline-readout{display:none}
 .timeline-list{position:relative;display:grid;grid-template-columns:136px minmax(0,1fr);align-content:start;gap:0;scrollbar-gutter:stable;overscroll-behavior:contain}
 .timeline-label-column,.timeline-track-column{display:grid;grid-auto-rows:22px;align-content:start;min-width:0}
 .timeline-track-column{position:relative;margin:0 4px 0 8px}

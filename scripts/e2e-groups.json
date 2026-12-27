@@ -2,5 +2,5 @@
   "a": ["abstaende", "alert-ablauf", "canvas-handles", "zuschnitt-abnahmen"],
   "b": ["capture-settings-shots", "changes", "channel-header", "composition-editor", "editor-shortcuts", "stimme-nach-video", "topfi-overlay"],
   "c": ["react-shell", "rules-editor", "scene", "settings"],
-  "d": ["sprachausgabe-editor", "stage", "zuschnitt-queue"]
+  "d": ["sprachausgabe-editor", "stage", "stimme-im-editor", "zuschnitt-queue"]
 }
