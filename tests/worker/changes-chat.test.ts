@@ -237,6 +237,50 @@ describe("Chat-Platz beim Zurückholen", () => {
   });
 });
 
+describe("„Sonst“ für Chat, das nur ignoriert", () => {
+  const values = { name: "Sonst", event_type: CHAT, cooldown_s: 5 };
+  const COUNTED = { weight_pct: 100, actions: [{ type: "ignore", count_as: "tore" }] };
+
+  async function withoutSlot(): Promise<{ channel: Channel; fallback: Json }> {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await occupy();
+    return { channel, fallback: (await sql(channel, "SELECT * FROM rule WHERE event_type = ? AND is_fallback = 1", CHAT))[0]! };
+  }
+  const put = (channel: Channel, rule: Json, choices: Json[], more: Json = {}): Promise<Response> =>
+    send(channel, "PUT", `/rules/${String(rule.id)}`, { ...ruleBody(choices, { ...values, ...more }), ...identity(rule) });
+
+  it("lässt sich mit Zähler ohne freien Platz speichern, mit einer Ausgabe nicht", async () => {
+    const { channel, fallback } = await withoutSlot();
+    const saved = await save(channel, fallback, [COUNTED], { ...values, always_actions: COUNTED.actions });
+    expect([await reserved(channel), await committed(channel)]).toEqual([false, false]);
+    expect(await channel.rpc.eventSubTypes!()).not.toContain(CHAT);
+    const refused = await put(channel, saved, [HELLO], { always_actions: COUNTED.actions });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ fields: [{ field: "choices[0].actions[0]", code: "chat_capacity" }] });
+  });
+
+  it("jede andere Regel mit Zähler braucht den Platz, auch wenn die Anfrage sie „Sonst“ nennt", async () => {
+    const { channel } = await withoutSlot();
+    const rule = await newRule(channel, [IGNORE], { ...values, name: "Zählt" });
+    const refused = await put(channel, rule, [COUNTED], { name: "Zählt", is_fallback: true });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ fields: [{ field: "choices[0].actions[0]", code: "chat_capacity" }] });
+  });
+
+  it("kommt mit Zähler ohne freien Platz zurück", async () => {
+    const { channel, fallback } = await withoutSlot();
+    // Past the route, so that only the restore is asked.
+    await sql(channel, "UPDATE rule SET choices = ? WHERE id = ?", JSON.stringify([COUNTED]), fallback.id as number);
+    const { seq } = await save(channel, fallback, [IGNORE], values);
+    const plan = await check(channel, [seq as number]);
+    expect(plan).toMatchObject({ applicable: true, needs_chat_slot: false, elements: [{ key: fallback.record_id, status: "full" }] });
+    expect((await restore(channel, seq as number)).chat_rules).toMatchObject([{ record_id: fallback.record_id, state: "active" }]);
+    expect(JSON.parse((await stored(channel, fallback)).choices as string)).toEqual([COUNTED]);
+    expect([await reserved(channel), await retries(channel)]).toEqual([false, []]);
+  });
+});
+
 describe("Wettlauf mit dem Abgleich", () => {
   it("committed beim Prüfen, dann freigegeben und vergeben: nichts geändert, neuer Plan", async () => {
     const channel = await addChannel();

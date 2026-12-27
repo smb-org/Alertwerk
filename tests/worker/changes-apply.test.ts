@@ -5,7 +5,7 @@ import type { ChangeContext } from "../../src/channel/changes/context";
 import { DirectoryObject } from "../../src/directory";
 import { fixtureFor } from "../../src/fixtures";
 import { handleRequest } from "../../src/index";
-import { CHANGE_STATE_LIMIT_BYTES, MEDIA_TRASH_RETENTION_MS } from "../../src/shared/changes";
+import { CHANGE_RETENTION_MS, CHANGE_STATE_LIMIT_BYTES, MEDIA_TRASH_RETENTION_MS } from "../../src/shared/changes";
 import { GOOGLE_TTS_VOICES } from "../../src/shared/voice";
 import { addChannel, addManager, call, chat, check, directory, identity, IGNORE, insertElement, insertEntry, lastSeq,
   manageChannels, merge, newAlert, newRule, openOverlay, person, planned, play, remove, ruleBody, save, send, snapshot, sql,
@@ -52,6 +52,18 @@ const counterValue = async (channel: Channel, name = "tore"): Promise<number> =>
 const count = async (channel: Channel, value: number): Promise<void> => {
   await sql(channel, "UPDATE counter SET value = ? WHERE name = 'tore'", value);
 };
+/** Resets a new counter „Tore“ from 40 and returns the entry. */
+async function resetCounter(channel: Channel): Promise<number> {
+  await call(channel, "POST", "/counters", { label: "Tore" });
+  await count(channel, 40);
+  await call(channel, "POST", "/counters/tore/reset");
+  return lastSeq(channel);
+}
+/** Everything until now gets older than the time entries live; of that only `seqs` are gone, the others were extended. */
+async function expireAll(channel: Channel, seqs: number[]): Promise<void> {
+  await sql(channel, "UPDATE change_entry SET at = at - ? WHERE seq <= ?", CHANGE_RETENTION_MS, Math.max(...seqs));
+  await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq IN (SELECT value FROM json_each(?))", JSON.stringify(seqs));
+}
 /** Rows without what may differ after a restore. */
 const content = (item: Json): Json =>
   Object.fromEntries(Object.entries(item).filter(([key]) => !["id", "revision", "updated_at"].includes(key)));
@@ -575,6 +587,59 @@ describe("Einzelne Arten", () => {
     expect(back.restored).toBe(1);
   });
 
+  it("von der Liste genommene Mitglieder stehen unter „Gelöschtes“ und kommen von dort zurück", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    const added = await lastSeq(channel);
+    const members = async (): Promise<unknown[]> =>
+      (await sql(channel, "SELECT user_id FROM list_member ORDER BY user_id")).map((member) => member.user_id);
+    const deleted = async (query = ""): Promise<unknown[]> =>
+      ((await call(channel, "GET", `/changes?deleted=1${query}`)).entries as Json[]).map((entry) => entry.seq);
+
+    // Once as a change of the whole list, once as one of its members.
+    for (const taken of [renamed, added]) {
+      expect(await deleted()).toEqual([]);
+      const { seq } = await restore(channel, [taken]);
+      expect(await members()).toEqual(["71"]);
+      expect([await deleted(), await deleted("&kind=list_members"), await deleted("&kind=rule")]).toEqual([[seq], [seq], []]);
+      await restore(channel, [seq as number]);
+      expect(await members()).toEqual(["71", "72"]);
+    }
+    expect(await deleted()).toEqual([]);
+  });
+
+  it("unter „Gelöschtes“ steht ein Zurückholen nur für die Mitglieder, die es selbst entfernt hat", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    await restore(channel, [renamed]);
+    await addMember(channel, list, "72");
+    // Goes without an entry, as while the channel runs on an older version.
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
+  });
+
+  it("haben zwei auf der Liste denselben Login, steht nur unter „Gelöschtes“, wer wirklich entfernt wurde", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    await sql(channel, "UPDATE list_member SET login = 'g71' WHERE user_id = '72'");
+    await restore(channel, [renamed]);
+    await sql(channel, "INSERT INTO list_member (user_id, list_id, login, display_name, added_at) SELECT '72', list_id, login, display_name, added_at FROM list_member WHERE user_id = '71'");
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
+  });
+
   it("Zähler addiert seit dem Zurücksetzen Gezähltes, dasselbe „Auf 0“ zählt nur einmal", async () => {
     const channel = await addChannel();
     await call(channel, "POST", "/counters", { label: "Tore" });
@@ -601,6 +666,227 @@ describe("Einzelne Arten", () => {
     expect(await counterValue(channel)).toBe(6);
     await restore(channel, seqs);
     expect(await counterValue(channel)).toBe(46);
+  });
+
+  it("über den Umweg einer Rücknahme zählt eine Rücksetzung auch nicht noch einmal", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 40);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const first = (await restore(channel, [reset])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    const third = (await restore(channel, [reset])).seq as number;
+    expect(await counterValue(channel)).toBe(40);
+    // The first one would be in force again, and with it the reset taken back twice.
+    expect((await check(channel, [second])).elements).toMatchObject([{ status: "impossible", issues: [{ code: "state_lost" }] }]);
+    await restore(channel, [third]);
+    expect(await counterValue(channel)).toBe(0);
+    await restore(channel, [second]);
+    expect(await counterValue(channel)).toBe(40);
+  });
+
+  it("ist die Rücksetzung abgelaufen, bewegt ihre Rücknahme den Stand nicht mehr, der Name kommt trotzdem zurück", async () => {
+    const channel = await addChannel();
+    const reset = await resetCounter(channel);
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const first = (await restore(channel, [reset, await lastSeq(channel)])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    await restore(channel, [reset]);
+    await call(channel, "PUT", "/counters/tore", { label: "Siege", goal: null });
+    await expireAll(channel, [reset, first]);
+    const plan = await check(channel, [second]);
+    expect(plan.elements).toMatchObject([{ status: "limited", issues: [{ code: "state_lost" }] }]);
+    await restore(channel, [second]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 40 });
+  });
+
+  it("eine Umbenennung, die schon anders zurückgenommen ist, hält den Stand nicht auf", async () => {
+    const channel = await addChannel();
+    const reset = await resetCounter(channel);
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const renamed = await lastSeq(channel);
+    const first = (await restore(channel, [reset, renamed])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Punkte", value: 0 });
+    await restore(channel, [renamed]);
+    await restore(channel, [second]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 40 });
+    // The other way round, only the name is left to come back.
+    const third = (await restore(channel, [first])).seq as number;
+    await restore(channel, [reset]);
+    await call(channel, "PUT", "/counters/tore", { label: "Siege", goal: null });
+    await restore(channel, [third]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 40 });
+  });
+
+  it("ist von zwei zusammen zurückgenommenen Rücksetzungen eine schon zurück, bleibt der Stand", async () => {
+    const channel = await addChannel();
+    const early = await resetCounter(channel);
+    await count(channel, 7);
+    await call(channel, "POST", "/counters/tore/reset");
+    const late = await lastSeq(channel);
+    const both = (await restore(channel, [early, late])).seq as number;
+    expect(await counterValue(channel)).toBe(47);
+    const undone = (await restore(channel, [both])).seq as number;
+    await restore(channel, [early]);
+    expect(await counterValue(channel)).toBe(40);
+    expect((await check(channel, [undone])).elements).toMatchObject([{ status: "impossible", issues: [{ code: "state_lost" }] }]);
+    await restore(channel, [late]);
+    expect(await counterValue(channel)).toBe(47);
+  });
+
+  it("ein ersetzter Wert kommt über den Umweg einer Rücknahme auch nicht noch einmal", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 5);
+    await call(channel, "POST", "/counters/tore/reset");
+    const set = await lastSeq(channel);
+    await sql(channel, "UPDATE change_entry SET action = 'set_value' WHERE seq = ?", set);
+    await count(channel, 100);
+    const first = (await restore(channel, [set])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    expect(await counterValue(channel)).toBe(100);
+    await restore(channel, [set]);
+    expect(await counterValue(channel)).toBe(5);
+    expect((await check(channel, [second])).applicable).toBe(false);
+  });
+
+  it("ein gelöschter Zähler, dessen Löschung abgelaufen ist, bekommt den Stand vor dem Zurücksetzen nur einmal", async () => {
+    const channel = await addChannel();
+    const reset = await resetCounter(channel);
+    await call(channel, "DELETE", "/counters/tore");
+    await sql(channel, "DELETE FROM change_entry WHERE seq > ?", reset);
+    await restore(channel, [reset]);
+    expect(await counterValue(channel)).toBe(40);
+  });
+
+  // Resets, values set by hand, renames, restores and restores of restores. As long as nothing is old and everything is taken
+  // back only once, the value is what was counted minus every reset in force. Whatever happens, it never is more than counted.
+  it.each([1, 2, 3, 25, 29, 38, 82, 97].flatMap((seed) => [[seed, "einfach"], [seed, "verschränkt, mit Ablauf"]] as const))(
+    "zufällige Rücknahmen, Folge %i: %s", async (seed, mode) => {
+      const channel = await addChannel();
+      await call(channel, "POST", "/counters", { label: "Tore" });
+      const isSimple = mode === "einfach";
+      let state = seed * 7_919;
+      const random = (below: number): number => {
+        state = (state * 48_271) % 2_147_483_647;
+        return state % below;
+      };
+      const resets = new Map<number, { amount: number; taken: boolean }>();
+      /** For every restore the resets it took back (true) or put in force again (false). */
+      const effects = new Map<number, Map<number, boolean>>();
+      const undone = new Set<number>();
+      const live: number[] = [];
+      const log: string[] = [];
+      let counted = 0;
+      const expected = (): number => counted - [...resets.values()].reduce((sum, { amount, taken }) => sum + (taken ? 0 : amount), 0);
+      const isFresh = (seq: number): boolean => resets.has(seq) ? !resets.get(seq)!.taken
+        : !undone.has(seq) && [...effects.get(seq) ?? []].every(([reset, taken]) => resets.get(reset)!.taken === taken);
+      for (let round = 0; round < 40; round += 1) {
+        const kind = random(isSimple ? 6 : 9);
+        const choice = isSimple ? live.filter(isFresh) : live;
+        if (kind === 0) {
+          const more = 1 + random(1_000);
+          counted += more;
+          await sql(channel, "UPDATE counter SET value = value + ?", more);
+        } else if (kind === 1 || kind === 6) {
+          const amount = await counterValue(channel);
+          await call(channel, "POST", "/counters/tore/reset");
+          const seq = await lastSeq(channel);
+          resets.set(seq, { amount, taken: false });
+          live.push(seq);
+          if (kind === 6) await sql(channel, "UPDATE change_entry SET action = 'set_value' WHERE seq = ?", seq);
+          log.push(`${kind === 6 ? "set" : "reset"} ${String(seq)}`);
+        } else if (kind === 2) {
+          await call(channel, "PUT", "/counters/tore", { label: `Tore ${String(round)}`, goal: null });
+          const seq = await lastSeq(channel);
+          effects.set(seq, new Map());
+          if (!isSimple) live.push(seq);
+        } else if (kind === 7 && live.length > 0) {
+          const gone = live.splice(0, 1 + random(live.length)).filter((seq, index, all) => index === all.length - 1 || random(2) === 0);
+          await expireAll(channel, gone);
+          log.push(`expire ${gone.join(" ")}`);
+        } else if (choice.length > 0) {
+          const seqs = isSimple ? [choice[random(choice.length)]!]
+            : [...new Set([0, 1, 2].slice(random(3)).map(() => choice[random(choice.length)]!))].sort((a, b) => a - b);
+          const { plan_id, applicable } = await check(channel, seqs);
+          log.push(`${applicable ? "restore" : "refused"} ${seqs.join(" ")}`);
+          if (!applicable) {
+            if (isSimple) expect(resets.get(seqs[0]!)?.amount ?? 0, log.join("; ")).toBe(0);
+            continue;
+          }
+          const { seq } = await call(channel, "POST", "/changes/restore", { seqs, plan_id }) as { seq: number };
+          const effect = new Map<number, boolean>(resets.has(seqs[0]!) ? [[seqs[0]!, true]]
+            : [...effects.get(seqs[0]!) ?? []].map(([reset, taken]) => [reset, !taken]));
+          for (const [reset, taken] of effect) resets.get(reset)!.taken = taken;
+          effects.set(seq, effect);
+          undone.add(seqs[0]!);
+          live.push(seq);
+        }
+        const value = await counterValue(channel);
+        if (isSimple) expect(value, log.join("; ")).toBe(expected());
+        else expect(value, log.join("; ")).toBeLessThanOrEqual(counted);
+      }
+    });
+
+  it("ein gesetzter Stand kommt über gemeinsame und einzelne Rücknahmen nicht wieder", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const seqs = [await lastSeq(channel)];
+    await call(channel, "POST", "/counters/tore/value", { value: 50, generation: 0 });
+    seqs.push(await lastSeq(channel));
+    await call(channel, "POST", "/counters/tore/reset");
+    seqs.push(await lastSeq(channel));
+    const first = (await restore(channel, seqs)).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    expect(await counterValue(channel)).toBe(0);
+    await restore(channel, [seqs[1]!]);
+    await restore(channel, [second]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 0 });
+  });
+
+  it("eine Rücksetzung bringt keinen Stand zurück, der schon durch den älteren ersetzt ist", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 5);
+    await call(channel, "POST", "/counters/tore/value", { value: 100, generation: 0 });
+    const set = await lastSeq(channel);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    await restore(channel, [set]);
+    expect(await counterValue(channel)).toBe(5);
+    expect((await check(channel, [reset])).applicable).toBe(false);
+  });
+
+  it("das Setzen vom größten auf den kleinsten Stand lässt sich hin und zurück holen", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, Number.MAX_SAFE_INTEGER);
+    await call(channel, "POST", "/counters/tore/value", { value: Number.MIN_SAFE_INTEGER, generation: 0 });
+    const first = (await restore(channel, [await lastSeq(channel)])).seq as number;
+    expect(await counterValue(channel)).toBe(Number.MAX_SAFE_INTEGER);
+    const second = (await restore(channel, [first])).seq as number;
+    expect(await counterValue(channel)).toBe(Number.MIN_SAFE_INTEGER);
+    await restore(channel, [second]);
+    expect(await counterValue(channel)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("mit seiner Rücknahme zusammen gewählt bleibt eine Rücksetzung zurückgenommen", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 40);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const first = (await restore(channel, [reset])).seq as number;
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const all = [reset, first, await lastSeq(channel)];
+    const both = (await restore(channel, all)).seq as number;
+    expect(await counterValue(channel)).toBe(40);
+    await restore(channel, [both]);
+    expect(await counterValue(channel)).toBe(40);
+    expect((await check(channel, [reset])).applicable).toBe(false);
   });
 
   it("eine schon zurückgenommene Rücksetzung zählt nicht als noch einmal zurückgenommen", async () => {

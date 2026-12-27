@@ -203,8 +203,8 @@ function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
  * through the states, except for the members of lists.
  *
  * Its cost, paid by every page of the list for `deleted_count`: the index rows of all alerts, rules, lists and counters in
- * the history, one row per missing one, the media, every removal of members with its `summary` and `before`, and all
- * members of each list such a removal is from.
+ * the history, one row per missing one, the media, every removal of members with its `summary` and `before`, also by the
+ * restore of a whole list, and all members of each list such a removal is from.
  */
 function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>> {
   const found = new Map<number, Set<string>>();
@@ -235,7 +235,7 @@ function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>>
 /**
  * Entries that removed somebody who is still not on the list; for every person only the newest removal. `summary` names the
  * removed by login, which can change or pass to somebody else, so their ids come from `before`: the one place where
- * the list reads states.
+ * the list reads states. A restore of a whole list names the ids itself, because there two people can have the same login.
  */
 function removedMembers(ctx: ReadContext, now: number): Set<number> {
   const found = new Set<number>();
@@ -248,12 +248,14 @@ function removedMembers(ctx: ReadContext, now: number): Set<number> {
      FROM change_element AS element
      JOIN change_entry AS entry ON entry.seq = element.seq
      JOIN user_list ON user_list.record_id = element.element_key
-     WHERE element.element_kind = 'list_members' AND element.before IS NOT NULL AND entry.expires_at > ?
+     WHERE element.element_kind IN ('list', 'list_members') AND element.before IS NOT NULL AND entry.expires_at > ?
        AND CASE WHEN json_valid(element.summary) THEN json_type(element.summary, '$.removed') END = 'array'
      ORDER BY element.seq DESC`, now)) {
     const state = parseJson(row.before);
     if (!isRecord(state) || !Array.isArray(state.members)) continue;
-    const removed = new Set<unknown>(readSummary(row.summary).removed as unknown[]);
+    const summary = readSummary(row.summary);
+    const ids = Array.isArray(summary.removed_ids) ? new Set<unknown>(summary.removed_ids) : null;
+    const logins = new Set<unknown>(summary.removed as unknown[]);
     let members = present.get(row.list);
     if (!members) {
       members = new Set(ctx.sql.exec<{ user_id: string }>("SELECT user_id FROM list_member WHERE list_id = ?", row.list_id)
@@ -262,7 +264,7 @@ function removedMembers(ctx: ReadContext, now: number): Set<number> {
     }
     for (const [userId, login] of state.members as StoredListMember[]) {
       const person = `${row.list}\n${userId}`;
-      if (!removed.has(login) || seen.has(person)) continue;
+      if (!(ids ? ids.has(userId) : logins.has(login)) || seen.has(person)) continue;
       seen.add(person);
       if (!members.has(userId)) found.add(row.seq);
     }

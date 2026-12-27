@@ -172,7 +172,7 @@ Das Dokument eines Alerts, eine Regel und die Sperrbegriffe sehen im Verlauf die
 - Login und Rolle werden **beim Eintrag** festgehalten. Nach Entzug der Rolle, Umbenennung oder Löschung des Kontos bleibt die Zeile lesbar; nachgeschlagen wird nichts. Das Session-Login kann bis zu 24 Stunden alt sein, maßgeblich für den Filter ist die ID.
 - Muss der Worker eine Chat-Regel zurücknehmen, weil kein Chat-Platz frei ist, tragen Anlegen bzw. Ändern und Rücknahme dieselbe Person, die Rücknahme mit `origin = rollback`. Sie zählt nicht als „gelöscht“ und hebt keinen Stand auf, denn verworfen wird nur die eben abgelehnte Fassung. Dadurch kann sie nie an einem vollen Verlauf scheitern. **(F)**
 
-**Zeitpunkt der Prüfung (F):** Gemeinsames Löschen, Zurückholen (auch aus der Mediathek) und endgültiges Löschen prüfen die Berechtigung ein zweites Mal: Das `ChannelObject` fragt `authorize()` beim `DirectoryObject` ab (Session-Epoche, Kanalstatus, Rolle), als letztes `await` vor seiner Transaktion, also nach dem Lesen des Bodys und allen Reservierungen. Der Eintrag trägt die dabei gelieferte Rolle. Ohne Berechtigung kommt `403`, ohne Antwort `503`; geändert ist dann nichts. Beim Admin-Token entfällt die Abfrage, es hat keine Rolle.
+**Zeitpunkt der Prüfung (F):** Gemeinsames Löschen, Zurückholen (auch aus der Mediathek), endgültiges Löschen, Hochladen und Ersetzen einer fehlenden Datei prüfen die Berechtigung ein zweites Mal: Das `ChannelObject` fragt `authorize()` beim `DirectoryObject` ab (Session-Epoche, Kanalstatus, Rolle), als letztes `await` vor seiner Transaktion, also nach dem Lesen des Bodys, dem Speichern der Datei und allen Reservierungen. Der Eintrag trägt die dabei gelieferte Rolle. Ohne Berechtigung kommt `403`, ohne Antwort `503`; geändert ist dann nichts. Beim Admin-Token entfällt die Abfrage, es hat keine Rolle.
 
 **Restfenster:** Zwei Durable Objects teilen keine Transaktion. Wird die Rolle genau zwischen der Antwort und dem Festschreiben entzogen, geht dieser eine Vorgang noch durch. Das Fenster ist kurz, aber nicht null. Löschen und Zurückholen bleiben danach umkehrbar, ein endgültiges Löschen nicht; dieses dürfen nur Besitzer und Super-Admin.
 
@@ -262,7 +262,7 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 
 ### 6.5 Zähler
 
-Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt.
+Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt. Steht nicht sicher fest, ob ein Stand schon zurück ist, bleibt der Zähler, wie er ist, und nur der Rest kommt zurück: wenn die Änderung oder eine, auf die sie sich bezieht, älter als die Frist und nur durch 8.3 noch da ist, wenn eine davon fehlt oder wenn ein Stand sonst doppelt zählte. Den Stand setzt man dann von Hand.
 
 ### 6.6 Alte Stände nach Migrationen
 
@@ -295,10 +295,10 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 | Vorgang | Teilfehler |
 |---|---|
 | Löschen | keiner möglich, R2 ist nicht beteiligt. `503 media_delete_failed` entfällt |
-| Hochladen | wie heute: erst R2, dann Zeile **und Eintrag** in einer Transaktion; scheitert sie, wird das Objekt gelöscht. Siehe unten |
+| Hochladen | erst R2, dann Zeile **und Eintrag** in einer Transaktion; scheitert sie, löscht der Alarm die Datei später. Siehe unten |
 | Endgültig löschen | siehe 3.2; hängt nur in einer eigenen Aufgabe neben dem Alarm-Tick am Netz (8.4), höchstens 5 Dateien je Lauf |
 
-**Verwaiste Uploads, außerhalb des Umfangs:** Bricht ein Upload nach dem R2-Put ab oder scheitert danach auch das Löschen, bleibt schon heute eine Datei ohne Zeile zurück (`persistMediaMetadata`, `src/media.ts`). Das gehört in ein eigenes Issue (#183): R2-Schlüssel vor dem Put in der Reservierung festhalten und danach abgleichen. Der Verlauf fügt dem Weg keinen neuen erwartbaren Fehler hinzu: Person und Vorbedingungen werden **vor** dem Put geprüft, der Eintrag enthält keinen Stand, und die Obergrenze aus 8.3 lehnt nie einen Upload ab. Übrig bleiben Speicherfehler, an denen auch die Medienzeile scheitern würde.
+**Verwaiste Uploads:** Bricht ein Upload nach dem Put in R2 ab, nennt seine Reservierung die Datei weiter, denn `reservation_id` ist der letzte Teil des R2-Schlüssels. Der Alarm löscht sie 60 min nach der Reservierung (`src/channel/media-upload.ts`, Spec Abschnitt 10.1). Einen Eintrag im Verlauf gibt es dafür nicht, denn es gab nie ein Medium. Der Verlauf selbst bringt kaum neue Gründe für einen Abbruch: Die Person wird vor dem Put geprüft und danach erneut (Abschnitt 5), der Eintrag enthält keinen Stand, und die Obergrenze aus 8.3 lehnt nie einen Upload ab. Übrig bleiben Speicherfehler, an denen auch die Medienzeile scheitern würde.
 
 **Rollen und Kanalanlage (`DirectoryObject`):** Mitgliedschaft und eine Zeile in `change_outbox` entstehen dort in einer Transaktion. Danach übergibt der Worker die Zeile an das `ChannelObject`, das sie anhand ihrer ID höchstens einmal einträgt, mit der ursprünglichen Zeit; erst dann wird sie gelöscht. Scheitert die Übergabe, gilt die Rollenänderung trotzdem. Jeder Aufruf des Verlaufs holt offene Zeilen zuerst nach. Gelingt das nicht, zeigt er „Rollen-Änderungen fehlen gerade“ statt still unvollständig zu sein. Sortiert wird nach `at`, dann `seq`.
 
@@ -311,7 +311,7 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 3. Erst wenn das `DirectoryObject` den Platz festgeschrieben hat, schaltet das `ChannelObject` die Regeln **dieses Vorgangs** ein. Es verlässt sich nicht auf eine gemeldete Zusage, sondern fragt den Platz unmittelbar davor selbst ab. Eine verspätete Bestätigung kann so weder Regeln eines anderen Vorgangs noch welche ohne Platz einschalten. Das Einschalten erhöht die Revision und erscheint als System-Eintrag. Das geschieht normalerweise noch im selben Request.
 4. Klappt das nicht, versucht es der Alarm-Tick mit den Abständen des EventSub-Abgleichs erneut (5 s bis 1 h). Danach wird der Vermerk zu „kein Chat-Platz“, die Regel bleibt aus, und ein System-Eintrag nennt den Grund.
 
-Die Antwort auf das Zurückholen nennt je Chat-Regel `aktiv`, `noch nicht aktiv` oder `ausgeschaltet` mit Grund; Regelliste und Verlauf zeigen dasselbe. „Sonst“ für Chat kann nicht ausgeschaltet sein und ist deshalb ohne bestätigten Platz `nicht möglich`; der heutige Stand bleibt. Als bestätigt zählt der Platz nur, solange eine eingeschaltete Regel ihn braucht: War „Sonst“ die einzige Chat-Regel mit Ausgabe, ist sie nicht zurückholbar, auch wenn Plätze frei sind.
+Die Antwort auf das Zurückholen nennt je Chat-Regel `aktiv`, `noch nicht aktiv` oder `ausgeschaltet` mit Grund; Regelliste und Verlauf zeigen dasselbe. „Sonst“ für Chat kann nicht ausgeschaltet sein und ist deshalb ohne bestätigten Platz `nicht möglich`; der heutige Stand bleibt. Als bestätigt zählt der Platz nur, solange eine eingeschaltete Regel ihn braucht: War „Sonst“ die einzige Chat-Regel mit Ausgabe, ist sie nicht zurückholbar, auch wenn Plätze frei sind. Ein „Sonst“, das nur ignoriert, braucht keinen Platz, auch nicht mit Zähler: Es ignoriert Chat still und zählt nicht mit.
 
 ## 8 Speicher, Fristen, Datenschutz
 

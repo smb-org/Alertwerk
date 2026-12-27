@@ -124,15 +124,15 @@ export function replayErrorMessage(error: unknown): string {
 
 /** Zusammenfassungen des Servers, die nur die Ereignisart wiederholen. */
 const restatingSummaries = new Set(["–", "folgt jetzt", "hat abonniert", "bekommt einen Shoutout", "gibt dir einen Shoutout",
-  "Verschenkte Abos", "Chatnachricht"]);
+  "Verschenkte Subs", "Chatnachricht"]);
 
 /** Was die Zusammenfassung über die Ereignisart hinaus sagt, für die Zeile „Art · …“; sonst leer. */
 export function summaryExtra(type: unknown, summary: unknown): string {
   const label = eventTypeLabel(type);
   const text = typeof summary === "string" ? summary.trim() : "";
   if (text === label || text === type || restatingSummaries.has(text)) return "";
-  const tier = /^hat abonniert \((\d+)\)$/u.exec(text)?.[1];
+  const tier = /^hat abonniert \(([^)]+)\)$/u.exec(text)?.[1];
   if (tier) return enumValueLabels[tier] ?? tier;
-  if (type === "channel.subscription.gift") return text.replace(/ Abos?$/u, "");
+  if (type === "channel.subscription.gift") return text.replace(/ Subs?$/u, "");
   return text.endsWith(` ${label}`) ? text.slice(0, -label.length - 1) : text;
 }

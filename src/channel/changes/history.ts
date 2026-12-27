@@ -1,6 +1,6 @@
 import type { ChangeActor, ChangeElementKind, RestoreIssueCode, RestoreLastChange, RestoreRequest, RestoreRuleMode,
   RestoreVersionKey } from "../../shared/changes";
-import { RESTORE_ENTRY_LIMIT } from "../../shared/changes";
+import { CHANGE_RETENTION_MS, RESTORE_ENTRY_LIMIT } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { statePrint } from "./state";
@@ -114,10 +114,51 @@ function sourcesOf(change: HistoryElement): unknown[] {
   return Array.isArray(change.summary.source_seqs) ? change.summary.source_seqs as unknown[] : [change.sourceSeq];
 }
 
-/** Whether one of the `later` changes took this one back and was not taken back itself. */
-export function isTakenBack(seq: number, later: readonly HistoryElement[]): boolean {
-  return later.some((change) => change.seq > seq && change.action === "restore" && sourcesOf(change).includes(seq) &&
-    !isTakenBack(change.seq, later));
+/**
+ * How many restores in force took each change of one counter back, in one pass from the newest on: whoever took a restore
+ * back is newer. `known` are all its changes, the oldest first, and `chosen` ones are not in force. A restore that put a set
+ * value back replaced whatever came in between, so that counts as taken back too. A source that is gone could have been one.
+ */
+export function takenBack(known: ReadonlyMap<number, HistoryElement>, chosen: ReadonlySet<number>): Map<number, number> {
+  const taken = new Map<number, number>();
+  const take = (seq: number): void => { taken.set(seq, (taken.get(seq) ?? 0) + 1); };
+  let replaced = Infinity;
+  for (const change of [...known.values()].reverse()) {
+    if (change.seq > replaced) take(change.seq);
+    if (change.action !== "restore" || chosen.has(change.seq) || taken.has(change.seq)) continue;
+    for (const seq of sourcesOf(change) as number[]) {
+      take(seq);
+      if ((known.get(seq)?.action ?? "set_value") === "set_value") replaced = Math.min(replaced, seq);
+    }
+  }
+  return taken;
+}
+
+/**
+ * Whether the history tells for sure what taking this change back does to the value of its counter. Every restore is newer
+ * than what it took back and lives at least as long as any entry, so nothing is missing about a change within that time. An
+ * older one was extended, and what became of it can have expired. For a restore everything it goes back to has to be as it
+ * left it: `taken` is from `takenBack`, and the `chosen` changes are taken back too and checked on their own.
+ */
+export function isValueCertain(ctx: HistoryContext, change: HistoryElement, known: ReadonlyMap<number, HistoryElement>,
+  chosen: ReadonlySet<number>, taken: ReadonlyMap<number, number>): boolean {
+  const open = [{ change, isTaken: true }];
+  const seen = new Map<number, boolean>();
+  for (const { change: parent, isTaken } of open) {
+    if (parent.at + CHANGE_RETENTION_MS <= ctx.now) return false;
+    if (parent.action !== "restore") continue;
+    for (const seq of sourcesOf(parent) as number[]) {
+      const source = known.get(seq);
+      if (!source) return false;
+      if (chosen.has(seq) || !(addsUp(source) || source.action === "set_value")) continue;
+      // A value that was set can be put back again and again.
+      if (parent === change && source.action === "set_value") continue;
+      if ((taken.get(seq) ?? 0) !== (isTaken ? 0 : 1) || (seen.get(seq) ?? !isTaken) === isTaken) return false;
+      if (!seen.has(seq)) open.push({ change: source, isTaken: !isTaken });
+      seen.set(seq, !isTaken);
+    }
+  }
+  return true;
 }
 
 /**
@@ -126,12 +167,16 @@ export function isTakenBack(seq: number, later: readonly HistoryElement[]): bool
  * restore took back again does not count.
  */
 export function hasOtherValue(ctx: HistoryContext, creation: HistoryElement, known: readonly HistoryElement[], inForce: readonly number[]): boolean {
+  // Whatever restored it since can have expired.
+  if (creation.at + CHANGE_RETENTION_MS <= ctx.now) return true;
   const ids = new Set(known.map((change) => change.id));
-  const later = changesSince(ctx, "counter", creation.key, creation.seq).filter((change) => !ids.has(change.id));
+  const all = changesSince(ctx, "counter", creation.key, 0);
+  const later = all.filter((change) => change.seq > creation.seq && !ids.has(change.id));
+  const taken = takenBack(new Map(all.map((change) => [change.seq, change])), new Set(known.map((change) => change.seq)));
   const isUndoing = (change: HistoryElement): boolean => change.action === "restore" &&
     sourcesOf(change).every((seq) => typeof seq === "number" && seq > creation.seq);
   if (later.some((change) => (change.stateVersion === null || change.action === "set_value" || addsUp(change)) &&
-    !isUndoing(change) && !isTakenBack(change.seq, later))) return true;
+    !isUndoing(change) && !taken.has(change.seq))) return true;
   // An import with the same counter leaves no entry for it.
   const last = known.filter(isCreation).at(-1) ?? creation;
   return inForce.some((seq) => seq > last.seq);

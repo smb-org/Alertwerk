@@ -2,6 +2,7 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ReplaceMediaFile } from "../../src/dashboard/sections/ReplaceMediaFile";
 import { sendUpload } from "../../src/dashboard/sections/media-upload";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 vi.mock("../../src/dashboard/sections/media-upload", () => ({
@@ -15,7 +16,7 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.mocked(sendUpload).mockReset(); });
 
 function choose(): File {
-  renderDashboard(<ReplaceMediaFile channelId="1234" media={{ id: 7, name: "clip", kind: "image" }} className="x" />);
+  renderDashboard(<><ReplaceMediaFile channelId="1234" media={{ id: 7, name: "clip", kind: "image" }} className="x" /><Toasts /></>);
   const file = new File(["x"], "neu.png", { type: "image/png" });
   fireEvent.change(document.querySelector("[data-media-replace]")!, { target: { files: [file] } });
   return file;
@@ -43,5 +44,15 @@ describe("ReplaceMediaFile", () => {
     expect(document.querySelector("[data-media-trim-ask]")).toBeNull();
     expect(sendUpload).toHaveBeenCalledOnce();
     click.mockRestore();
+  });
+
+  it.each([
+    ["upload_timeout", /Das Hochladen hat zu lange gedauert\./u],
+    ["forbidden", /Du darfst in diesem Kanal keine Medien hochladen\./u],
+    ["authorization_unavailable", /Die Berechtigung ließ sich gerade nicht prüfen\./u]
+  ])("nennt nach %s den Grund", async (code, expected) => {
+    vi.mocked(sendUpload).mockRejectedValueOnce(new Error(code));
+    choose();
+    expect(await screen.findByText(expected)).toBeVisible();
   });
 });

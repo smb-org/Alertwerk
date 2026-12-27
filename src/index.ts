@@ -23,7 +23,7 @@ import { handleChangesApi } from "./changes-api";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
-import { ruleCanHaveChatOutput } from "./shared/chat-output";
+import { isChatOutput, ruleCanHaveChatOutput } from "./shared/chat-output";
 import {
   channelIdForEvent,
   EVENTSUB_DEFINITIONS,
@@ -894,8 +894,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env)) return errorResponse("invalid_request", 403);
     const channel = env.CHANNEL.getByName(channelId);
-    // Only replacing asks the directory again after the body; the epoch is for that.
-    return channel.fetch(channelRequest(channelPath, request, { actor, ...(mediaFile ? { sessionEpoch: session.epoch } : {}) }));
+    // Both ask the directory again after the body; the epoch is for that.
+    return channel.fetch(channelRequest(channelPath, request, { actor, sessionEpoch: session.epoch }));
   }
 
   if (channelPath === "/status" && request.method === "GET") {
@@ -1281,13 +1281,14 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const creatingChatRule = request.method === "POST" && body.event_type === "channel.chat.message";
     const updatingChatRule = request.method === "PUT" && body.event_type === "channel.chat.message";
     const chatRuleMutation = creatingChatRule || updatingChatRule;
-    const intendsChatOutput = chatRuleMutation && body.enabled !== false && ruleCanHaveChatOutput(body);
+    const previousChatRule = updatingChatRule ? await readChatRule(channel, channelPath) : null;
+    const isFallback = previousChatRule?.is_fallback === true;
+    const intendsChatOutput = chatRuleMutation && body.enabled !== false && ruleCanHaveChatOutput(body, isFallback);
     const store = directory(env);
     if (intendsChatOutput && channelStatus !== "active") return errorResponse("channel_not_active", 409);
     const reservationId = intendsChatOutput ? crypto.randomUUID() : null;
-    const previousChatRule = updatingChatRule ? await readChatRule(channel, channelPath) : null;
     if (reservationId && !await store.reserveChatSlot(channelId, reservationId)) {
-      return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body), code: "chat_capacity" }] },
+      return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body, isFallback), code: "chat_capacity" }] },
         { status: 409, headers: noStoreHeaders() });
     }
     const response = await channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { json: parsed.value, actor }));
@@ -1311,7 +1312,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
             : !await store.chatSlotCommitted(channelId) || await store.syncChatSlot(channelId, false, afterRollback.revision);
           await store.cancelChatSlotReservation(channelId, reservationId);
           if (!synced) return errorResponse("chat_capacity_reconcile_failed", 503);
-          return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body),
+          return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body, isFallback),
             code: "chat_capacity" }] }, { status: 409, headers: noStoreHeaders() });
         }
         return errorResponse("chat_capacity_reconcile_failed", 503);
@@ -1322,19 +1323,15 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor, sessionEpoch: session.epoch }));
 }
 
-function chatOutputField(value: Record<string, unknown>): string {
+function chatOutputField(value: Record<string, unknown>, isFallback: boolean): string {
   if (Array.isArray(value.always_actions)) {
-    const index = value.always_actions.findIndex((action) => isRecord(action) &&
-      ["alert", "topfi", "chat_reply", "webhook", "obs_scene", "counter"].includes(String(action.type)) ||
-      isRecord(action) && action.type === "ignore" && typeof action.count_as === "string");
+    const index = value.always_actions.findIndex((action) => isChatOutput(action, isFallback));
     if (index >= 0) return `always_actions[${index}]`;
   }
   if (Array.isArray(value.choices)) {
     for (const [choiceIndex, choice] of value.choices.entries()) {
       if (!isRecord(choice) || !Array.isArray(choice.actions)) continue;
-      const actionIndex = choice.actions.findIndex((action) => isRecord(action) &&
-        ["alert", "topfi", "chat_reply", "webhook", "obs_scene", "counter"].includes(String(action.type)) ||
-        isRecord(action) && action.type === "ignore" && typeof action.count_as === "string");
+      const actionIndex = choice.actions.findIndex((action) => isChatOutput(action, isFallback));
       if (actionIndex >= 0) return `choices[${choiceIndex}].actions[${actionIndex}]`;
     }
   }

@@ -7,7 +7,7 @@ import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { addsUp, changesSince, isCreation, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
+import { addsUp, changesSince, isCreation, isUntouchedSince, isValueCertain, lastMediaName, lastOtherChange, latestDeletion, printBefore, storedState, takenBack, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
@@ -469,12 +469,22 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (typeof goal === "string") return this.refuse(changes, goal, required);
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
-    const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
+    const all = changesSince(this.ctx, "counter", key, 0);
+    const later = all.filter((change) => change.seq > changes[0]!.seq && !known.has(change.id));
+    const bySeq = new Map(all.map((change) => [change.seq, change]));
+    const chosen = new Set(changes.map((change) => change.seq));
+    const taken = takenBack(bySeq, chosen);
     // The value of a missing counter is the one of its last deletion, which its creation still is a part of.
-    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later) &&
-      !(current === null && isCreation(change))));
-    if (done.size > 0 && !changes.some((change) => isTaken(change) && !done.has(change))) {
-      return this.refuse(changes, "not_restorable", required);
+    const done = new Set(changes.filter((change) => addsUp(change) && taken.has(change.seq) && !(current === null && isCreation(change))));
+    // Better no value than one that counts twice. The others were checked as if this one was taken back, so none of them moves it.
+    const unsure = changes.filter((change) => addsUp(change) && !isValueCertain(this.ctx, change, bySeq, chosen, taken));
+    if (unsure.some((change) => !done.has(change))) {
+      for (const change of changes) if (addsUp(change) || change.action === "set_value") done.add(change);
+    }
+    // The name a restore gave the counter can still go.
+    if (done.size > 0 && !changes.some((change) => isTaken(change) && (!done.has(change) ||
+      change.action === "restore" && printBefore(this.ctx, change) !== change.afterPrint))) {
+      return this.refuse(changes, unsure.length > 0 ? "state_lost" : "not_restorable", required);
     }
     const label = String(row.label).trim();
     const limitValue = row.goal as number | null;
@@ -488,7 +498,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const other = isSame || current === null || ("add" in value && value.add === 0) ? undefined
       : later.filter((change) => addsUp(change) || change.action === "set_value").at(-1);
     const overwrites = goal.overwrites ?? (other && { actor: other.actor, at: other.at });
-    return { key, element: this.report(changes, [], { name: label, required, overwrites }), name: label,
+    return { key, element: this.report(changes, unsure.length > 0 ? [{ code: "state_lost" }] : [], { name: label, required, overwrites }), name: label,
       op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value,
       taken: [...new Set(changes.filter((change) => isTaken(change) && !done.has(change)).map((change) => change.seq))] };
   }
@@ -496,7 +506,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   /**
    * Takes the changes back from the newest on. A reset and an import had a value to go on from, so what was counted since
    * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. Every other
-   * change left the value alone, and so do those in `done`, which were taken back already. A missing counter starts with
+   * change left the value alone, and so do those in `done`, taken back already or maybe so. A missing counter starts with
    * the value of its deletion, unless an import that is not selected created it again in between (`isRecreated`). If a
    * selected import created it after a deletion, what was counted since is added to the value of that. Null if a state is
    * lost.
@@ -510,7 +520,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     };
     const taken = changes.filter(isTaken);
     if (!exists) {
-      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.at(-1)!);
+      // Without its deletion it starts from before the last change, which then has nothing left to add.
+      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.pop()!);
       if (last === null) return null;
       value = { set: last };
     }

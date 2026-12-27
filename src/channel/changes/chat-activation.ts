@@ -49,9 +49,10 @@ export function pendingChatRules(ctx: Pick<ChangeContext, "sql">, operationId?: 
 }
 
 /** Whether a rule needs the slot once it is on. */
-export function needsChatSlot(columns: Pick<RuleColumns, "event_type" | "enabled" | "always_actions" | "choices">): boolean {
+export function needsChatSlot(columns: Pick<RuleColumns, "event_type" | "enabled" | "is_fallback" | "always_actions" | "choices">): boolean {
   return columns.event_type === CHAT_EVENT_TYPE && columns.enabled === 1 &&
-    ruleCanHaveChatOutput({ always_actions: parseJson(columns.always_actions), choices: parseJson(columns.choices) });
+    ruleCanHaveChatOutput({ always_actions: parseJson(columns.always_actions), choices: parseJson(columns.choices) },
+      columns.is_fallback === 1);
 }
 
 /**
