@@ -5,6 +5,7 @@ import { validateComposition } from "../../shared/compose";
 import { defaultLayerFx } from "../../shared/effects";
 import type { ShapeFx, TextFx } from "../../shared/effects";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
+import { isVideoLayer } from "../../shared/voice-parts";
 import { useEditor } from "./hooks";
 import { Icon } from "./AlertOverview";
 import { EditorIcon } from "./EditorIcon";
@@ -14,7 +15,7 @@ import type { EditorMedia } from "./preview";
 import type { EditorStore, PanelTab } from "./store";
 import { useTabStrip } from "../shell/tab-strip";
 import { AlertSettings } from "./AlertSettings";
-import { anchorLocked, setLayerAnchor, type LayerEdge } from "./layer-order";
+import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, type LayerEdge } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
@@ -151,7 +152,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   function updateAnchor(edge: LayerEdge, value: string): void {
     store.actions.mutate((next) => {
       const layer = next.layers.find((item) => item.id === selectedLayerId);
-      if (layer) setLayerAnchor(layer, edge, value !== "");
+      if (layer) setLayerAnchor(next, layer, edge, value !== "");
     });
   }
 
@@ -202,20 +203,24 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const orderHintId = `${ids}-order-help`;
 
   const mediaLayer = selected?.type === "image" || selected?.type === "video";
+  const orderField = (edge: LayerEdge, value: "after_voice" | "with_voice") => {
+    if (!doc || !selected) return null;
+    const { anchored, label, locked } = layerEdgeState(doc, selected, edge);
+    const texts = EDGE_TEXTS[edge];
+    return <PropertyInput label={texts.side} name={edge} value={anchored ? value : ""} describedBy={orderHintId}
+      options={[["", texts.free], [value, anchored ? label : texts.anchored]]}
+      disabled={locked === "video"} disabledOptions={locked === "other" ? [value] : undefined}
+      onCommit={(next) => updateAnchor(edge, String(next))} />;
+  };
+  const orderHint = [selected && isVideoLayer(selected) ? VIDEO_EDGE_HINT : "",
+    doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."].filter(Boolean).join(" ");
   const order = selected && selected.type !== "speaking" && <div data-layer-order>
     <h4 className="property-group-title">Ablauf</h4>
     <div className="property-order-grid">
-      <PropertyInput label="Start" name="start" value={selected.start ?? ""} describedBy={orderHintId}
-        options={[["", "Sofort"], ["after_voice", "Nach der Sprachausgabe"]]}
-        disabledOptions={anchorLocked(selected, "start") ? ["after_voice"] : undefined}
-        onCommit={(value) => updateAnchor("start", String(value))} />
-      <PropertyInput label="Ende" name="end" value={selected.end ?? ""} describedBy={orderHintId}
-        options={[["", "Am Schluss"], ["with_voice", "Mit der Sprachausgabe"]]}
-        disabledOptions={anchorLocked(selected, "end") ? ["with_voice"] : undefined}
-        onCommit={(value) => updateAnchor("end", String(value))} />
+      {orderField("start", "after_voice")}
+      {orderField("end", "with_voice")}
     </div>
-    <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>
-      {doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."}</p>
+    <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>{orderHint}</p>
   </div>;
 
   return <section ref={rootRef} className="editor-column editor-properties"

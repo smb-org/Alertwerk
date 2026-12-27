@@ -200,7 +200,7 @@ ANIMATION                              Lautstärke, Sound, Dauer
 - „Alert“ enthält Text, KI-Text, Lautstärke, Sound, Dauer und Sprachausgabe. „Bilder und GIFs zeigen“ steht heute bei Medien-Ebenen in der Medienliste und zieht ebenfalls dorthin.
 - Der Hinweis zum eigenen Text sagt auch, dass er angezeigten und gesprochenen Text ersetzt.
 - In der Regel unter „Erweitert“ steht statt des Verweises auf die „Alert-Einstellungen“: „Ob der Alert spricht, stellst du im Alert-Editor im Reiter „Alert“ ein.“
-- „Die Stimme spricht über den Ton des Videos.“ erscheint nur noch, wenn das hörbare Video sofort startet.
+- „Die Stimme spricht über den Ton des Videos.“ erscheint nur, wenn ein Teil zum hörbaren Video spricht ([Bedienung](sprachausgabe-ablauf.md#7-bedienung)).
 
 Verhalten der Reiter:
 
@@ -218,6 +218,8 @@ Tastatur, Screenreader und Platz:
 - Bei 1519 × 739 px sollen Reiter und „Ablauf“ ohne Scrollen zu sehen sein, das ist am gebauten Stand zu prüfen. Die Breiten 300 px (Panel) und 360 px (Handy) funktionieren ohne waagerechtes Scrollen.
 
 ### Einstellungen „Start“ und „Ende“
+
+An Video-Ebenen und der Ebene mit der Medienliste ist der Start gesperrt: Er richtet sich nach Alert → Sprachausgabe, in den Feldern wie an den Marken der Zeitleiste. Das Ende ist dort nur wählbar, wenn Ansage und Nachricht „Zum Video“ stehen ([Bedienung](sprachausgabe-ablauf.md#7-bedienung)). Das Folgende gilt für alle anderen Ebenen.
 
 - Zwei Auswahlfelder nebeneinander in der Gruppe „Ablauf“ direkt über „Animation“, bei Bild- und Video-Ebenen schon vor der Medienliste, damit sie bei 1519 × 739 ohne Scrollen sichtbar sind. Die Sprechanzeige hat die Gruppe nicht.
 - Ist ein Feld auf die Stimme eingestellt, ist die passende Option im anderen gesperrt. So entsteht die unsinnige Kombination nicht, und nichts stellt sich von selbst um. Für die Marken der Zeitleiste gilt dieselbe Sperre.

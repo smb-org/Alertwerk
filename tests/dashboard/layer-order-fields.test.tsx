@@ -17,6 +17,8 @@ const none = { type: "none", delay_ms: 0, duration_ms: 0 } as const;
 const common = { x: 10, y: 10, w: 40, h: 20, opacity: 1, enter: none, exit: none, states: ["normal", "neutral"] as ("normal" | "neutral")[] };
 const video: CompositionLayer = { ...common, id: "v", name: "Clip", z: 1, type: "video", media_id: 3, audio: true,
   loop: false, fit: "cover" };
+/** Eine Ebene, deren Start und Ende an ihr selbst wählbar sind; am Video entscheidet die Einstellung des Alerts. */
+const picture: CompositionLayer = { ...common, id: "v", name: "Bild", z: 1, type: "image", media_id: 1, fit: "cover" };
 const speaking: CompositionLayer = { ...common, id: "s", name: "Sprecher", z: 2, type: "speaking", style: "bars", color: "#ffffff" };
 
 function makeDoc(layers: CompositionLayer[] = [video, speaking], options: { tts?: boolean; fixed?: boolean } = {}): AlertDocument {
@@ -74,7 +76,7 @@ describe("Gruppe „Ablauf“", () => {
 
   it.each([["start", "after_voice"], ["end", "with_voice"]] as const)(
     "stores %s as %s and removes the key for the default, with undo", (key, value) => {
-      const store = setup();
+      const store = setup(makeDoc([picture]));
       const fallback = select(key).value;
       choose(key, value);
       expect(layer(store)[key]).toBe(value);
@@ -90,7 +92,7 @@ describe("Gruppe „Ablauf“", () => {
     });
 
   it("locks the matching option of the other field and changes nothing by itself", () => {
-    const store = setup();
+    const store = setup(makeDoc([picture]));
     choose("start", "after_voice");
     expect(texts("end")).toEqual([["Am Schluss", false], ["Mit der Sprachausgabe", true]]);
     expect(texts("start")).toEqual([["Sofort", false], ["Nach der Sprachausgabe", false]]);
@@ -102,7 +104,7 @@ describe("Gruppe „Ablauf“", () => {
   });
 
   it("stays usable with the voice off and describes both fields by the reserved line", () => {
-    const store = setup(makeDoc([video], { tts: false }));
+    const store = setup(makeDoc([picture], { tts: false }));
     expect(orderHint().textContent).toBe(OFF_HINT);
     for (const name of ["start", "end"] as const) {
       expect(select(name).disabled).toBe(false);
@@ -157,23 +159,24 @@ describe("Hinweise unter „Alert“", () => {
 
 describe("layer-order", () => {
   it("setLayerAnchor writes, removes and refuses", () => {
+    const doc = makeDoc([picture, speaking]);
     for (const [edge, value, other] of [["start", "after_voice", "end"], ["end", "with_voice", "start"]] as const) {
-      const target = structuredClone(video);
+      const target = structuredClone(picture);
       expect(isAnchored(target, edge)).toBe(false);
-      setLayerAnchor(target, edge, true);
+      setLayerAnchor(doc, target, edge, true);
       expect(target[edge]).toBe(value);
       expect(isAnchored(target, edge)).toBe(true);
       expect(anchorLocked(target, other)).toBe(true);
       expect(anchorLocked(target, edge)).toBe(false);
       const locked = structuredClone(target);
-      setLayerAnchor(target, other, true);
-      setLayerAnchor(target, other, false);
+      setLayerAnchor(doc, target, other, true);
+      setLayerAnchor(doc, target, other, false);
       expect(target).toEqual(locked);
-      setLayerAnchor(target, edge, false);
-      expect(target).toEqual(video);
+      setLayerAnchor(doc, target, edge, false);
+      expect(target).toEqual(picture);
       expect(target).not.toHaveProperty(edge);
       const voice = structuredClone(speaking);
-      setLayerAnchor(voice, edge, true);
+      setLayerAnchor(doc, voice, edge, true);
       expect(voice).toEqual(speaking);
       expect(voice).not.toHaveProperty(edge);
     }

@@ -1,6 +1,7 @@
 import { orderLayersForEditor } from "../../editor";
 import { prepareLayerCopy } from "./media-selection";
 import type { EditorStore } from "./store";
+import { changeMediaLayers } from "./voice-setting";
 
 export function reorderLayer(store: EditorStore, sourceId: string, targetId: string): void {
   if (sourceId === targetId) return;
@@ -28,7 +29,7 @@ export function duplicateLayer(store: EditorStore, layerId: string): void {
   duplicate.x += 2;
   duplicate.y += 2;
   duplicate.z = Math.max(...doc.layers.map((layer) => layer.z), -1) + 1;
-  store.actions.mutate((next) => { next.layers.push(duplicate); });
+  store.actions.mutate((next) => changeMediaLayers(next, () => { next.layers.push(duplicate); }));
   store.actions.setSelectedLayer(id);
 }
 

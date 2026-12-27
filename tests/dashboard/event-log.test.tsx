@@ -456,7 +456,9 @@ describe("Event-Log", () => {
         playback: { scene: {} }, history: [], actions: [
           { type: "tts", state: "failed", reason: "unconfigured", at: event.received_at },
           { type: "tts", state: "failed", reason: "policy", at: event.received_at },
-          { type: "tts", state: "failed", reason: "unavailable", at: event.received_at }
+          { type: "tts", state: "failed", reason: "unavailable", at: event.received_at },
+          { type: "tts", state: "failed", reason: "announcement_unavailable", at: event.received_at },
+          { type: "tts", state: "failed", reason: "message_unavailable", at: event.received_at }
         ] });
       return Response.json({});
     });
@@ -468,6 +470,8 @@ describe("Event-Log", () => {
     expect(detail).toContain("Nicht konfiguriert");
     expect(detail).toContain("Durch Richtlinie blockiert");
     expect(detail).toContain("Nicht verfügbar");
+    expect(detail).toContain("Ansage nicht verfügbar");
+    expect(detail).toContain("Nachricht nicht verfügbar");
     expect(detail).toContain("Weitere Information (safe_unmapped_reason)");
   });
 

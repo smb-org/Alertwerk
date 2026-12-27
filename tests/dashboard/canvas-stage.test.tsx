@@ -463,4 +463,43 @@ describe("CanvasStage with the example voice", () => {
     act(() => store.actions.setPreview({ type: "channel.raid" }));
     expect(shown()).toEqual(["motion", "clip"]);
   });
+
+  describe("with parts of speech", () => {
+    const orderDoc = (announcement: "before" | "with" | "after", message: "before" | "with" | "after"): AlertDocument => ({ ...voiceDoc,
+      tts: { ...voiceDoc.tts, read_user_text: true, order: { announcement, message } },
+      duration: { mode: "fixed", min_ms: 6_000, max_ms: 6_000 },
+      layers: [{ ...text, enter: none, exit: none }, speaker, { ...clip, exit: none, start: undefined, opacity: 1 }] as AlertDocument["layers"] });
+
+    it("shows the speaking layer during every part and not in between", () => {
+      const { store, shown, at } = stage(orderDoc("with", "after"));
+      act(() => store.actions.setPreview({ type: "channel.subscription.message" }));
+      // Ansage 0 bis 2 s, Video 0 bis 1 s, Nachricht 2 bis 5 s; mit „vor“ davor liegt das Video dazwischen.
+      at(1_900); expect(shown()).toContain("speaker");
+      at(4_900); expect(shown()).toContain("speaker");
+      at(5_000); expect(shown()).toEqual(["motion", "clip"]);
+      act(() => store.actions.mutate((doc) => { doc.tts.order = { announcement: "before", message: "after" }; }));
+      at(1_900); expect(shown()).toEqual(["motion", "speaker"]);
+      at(2_500); expect(shown()).toEqual(["motion", "clip"]);
+      at(3_100); expect(shown()).toEqual(["motion", "speaker", "clip"]);
+      at(6_000); expect(shown()).toEqual(["motion", "clip"]);
+      at(0); expect(shown()).toEqual(["motion", "speaker", "clip"]);
+    });
+
+    it("drives the effects by the real window of a layer", () => {
+      const panel = { ...speaker, id: "glow", type: "shape" as const, shape: "rounded" as const, radius_pct: 8, fill: { color: "#17181b" },
+        border: null, glow: null, w: 40, h: 30, start: "after_voice" as const,
+        fx: { type: "aurora" as const, color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6_000, direction: "forward" as const } };
+      vi.stubGlobal("CSS", { supports: () => true });
+      try {
+        const doc = orderDoc("with", "after");
+        doc.layers.push(panel as unknown as AlertDocument["layers"][number]);
+        const { store, layer, at } = stage(doc);
+        act(() => store.actions.setPreview({ type: "channel.subscription.message" }));
+        const phase = () => Number(layer("glow").querySelector<HTMLElement>("[data-fx-sheet]")?.dataset.fxPhase);
+        // Einsatz bei 5 s: Der Effekt beginnt dort, nicht am Start der Szene.
+        at(5_000); expect(phase()).toBe(0);
+        at(6_500); expect(phase()).toBeCloseTo(0.25, 4);
+      } finally { vi.unstubAllGlobals(); }
+    });
+  });
 });

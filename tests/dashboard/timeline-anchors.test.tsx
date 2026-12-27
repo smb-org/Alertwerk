@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlertEditor } from "../../src/dashboard/editor/AlertEditor";
 import type { EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
+import { setVoicePosition } from "../../src/dashboard/editor/voice-setting";
 import type { AlertDocument, CompositionLayer, LayerAnimation } from "../../src/shared/types";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
@@ -12,13 +13,17 @@ const main = (patch: Partial<CompositionLayer> = {}): CompositionLayer => ({ ...
 const base = { x: 0, y: 0, w: 50, h: 50, z: 0, opacity: 1, states: ["normal" as const], enter: none, exit: none };
 const video = (patch: Partial<CompositionLayer> = {}): CompositionLayer => ({ ...base, id: "clip", name: "Video", type: "video",
   media_id: 20, audio: false, loop: false, fit: "contain", ...patch } as CompositionLayer);
+/** Eine Ebene, deren Start und Ende an ihr selbst wählbar sind; am Video entscheidet die Einstellung des Alerts. */
+const still = (patch: Partial<CompositionLayer> = {}): CompositionLayer => ({ ...base, id: "clip", name: "Bild", type: "image",
+  media_id: 21, fit: "contain", ...patch } as CompositionLayer);
 const media: EditorMedia[] = [
+  { id: 21, kind: "image", name: "bild", mime: "image/png", bytes: 1, duration_ms: null, url: "/m/21" },
   { id: 20, kind: "video", name: "lang", mime: "video/webm", bytes: 1, duration_ms: 20_000, url: "/m/20" },
   { id: 9, kind: "audio", name: "Ton", mime: "audio/wav", bytes: 1, duration_ms: 4_000, url: "/m/9" }
 ];
 
 /** Stimme von 0 bis 5 s; späte Ebenen laufen danach 8 s. */
-function alertDoc(layers: CompositionLayer[] = [main(), video()], patch: Partial<AlertDocument> = {}): AlertDocument {
+function alertDoc(layers: CompositionLayer[] = [main(), still()], patch: Partial<AlertDocument> = {}): AlertDocument {
   const { doc } = sceneAlert();
   return { ...doc, tts: { ...doc.tts, enabled: true }, duration: { mode: "fixed", min_ms: 8_000, max_ms: 8_000 }, layers, ...patch };
 }
@@ -66,6 +71,45 @@ const select = (name: "start" | "end"): HTMLSelectElement =>
 const fade = (duration_ms: number): LayerAnimation => ({ type: "fade", delay_ms: 0, duration_ms });
 const bar = (id: string, field: "enter" | "exit"): HTMLElement =>
   document.querySelector<HTMLElement>(`button[data-timeline-layer="${id}"][data-timeline-field="${field}"]`)!;
+
+describe("Marken am Video", () => {
+  const press = (button: HTMLButtonElement): void => {
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    expect(button.disabled).toBe(false);
+    expect(button.tabIndex).toBe(0);
+    for (const key of ["Enter", " "]) act(() => { fireEvent.keyDown(button, { key }); fireEvent.keyUp(button, { key }); });
+    click(button);
+  };
+  const HINT = "Gesperrt. Richtet sich nach Alert → Sprachausgabe.";
+
+  it.each([
+    ["Sofort", {}, undefined], ["Nach der Sprachausgabe", { start: "after_voice" }, undefined],
+    ["Sofort", { start: "after_voice" }, { announcement: "after", message: "after" }],
+    ["Nach der Ansage", {}, { announcement: "before", message: "after" }],
+    ["Nach der Nachricht", {}, { announcement: "with", message: "before" }]
+  ] as const)("sperrt den Start „%s“ (%o, %o) mit Grund", (label, patch, order) => {
+    const doc = alertDoc([main(), video(patch as Partial<CompositionLayer>)]);
+    const store = editor({ ...doc, tts: { ...doc.tts, ...(order ? { order } : {}) } });
+    const before = store.getSnapshot().doc;
+    const start = mark("clip", "start")!;
+    expect(start.getAttribute("aria-disabled")).toBe("true");
+    expect(start.title).toBe(`Video, Start: ${label}. ${HINT}`);
+    expect(start.getAttribute("aria-label")).toBe(start.title);
+    press(start);
+    expect(store.getSnapshot().doc).toBe(before);
+    const end = mark("clip", "end")!;
+    if (order || "start" in patch) {
+      expect(end.title).toBe(`Video, Ende: Am Schluss. ${HINT}`);
+      press(end);
+      expect(store.getSnapshot().doc).toBe(before);
+    } else {
+      expect(end.hasAttribute("aria-disabled")).toBe(false);
+      click(end);
+      expect(layerOf(store, "clip").end).toBe("with_voice");
+    }
+  });
+});
 
 describe("Anker-Marken", () => {
   it("toggles start and end by click", () => {
@@ -116,7 +160,7 @@ describe("Anker-Marken", () => {
   });
 
   it("ignores anchors while a drag is open", () => {
-    const store = editor(alertDoc([main(), video({ exit: fade(400) })]));
+    const store = editor(alertDoc([main(), still({ exit: fade(400) })]));
     const list = document.querySelector<HTMLElement>("[data-timeline]")!;
     const start = mark("clip", "start")!;
     start.focus();
@@ -225,8 +269,8 @@ describe("Anker-Marken", () => {
   });
 
   it("locks the contradictory anchor in both directions", () => {
-    const store = editor(alertDoc([main(), video({ end: "with_voice" }), video({ id: "spaet", name: "Spät", start: "after_voice" })]));
-    const cases = [[mark("clip", "start")!, "Video, Start: Sofort. Gesperrt, weil die Ebene mit der Sprachausgabe endet"],
+    const store = editor(alertDoc([main(), still({ end: "with_voice" }), still({ id: "spaet", name: "Spät", start: "after_voice" })]));
+    const cases = [[mark("clip", "start")!, "Bild, Start: Sofort. Gesperrt, weil die Ebene mit der Sprachausgabe endet"],
       [mark("spaet", "end")!, "Spät, Ende: Am Schluss. Gesperrt, weil die Ebene nach der Sprachausgabe startet"]] as const;
     const before = store.getSnapshot().doc;
     for (const [button, text] of cases) {
@@ -261,15 +305,15 @@ describe("Anker-Marken", () => {
       expect(button.title).toBe(button.getAttribute("aria-label"));
       return button.title;
     };
-    expect(text("start")).toBe("Video, Start: Sofort. Umschalten auf: Nach der Sprachausgabe");
-    expect(text("end")).toBe("Video, Ende: Am Schluss. Umschalten auf: Mit der Sprachausgabe");
+    expect(text("start")).toBe("Bild, Start: Sofort. Umschalten auf: Nach der Sprachausgabe");
+    expect(text("end")).toBe("Bild, Ende: Am Schluss. Umschalten auf: Mit der Sprachausgabe");
     click(mark("clip", "start"));
-    expect(text("start")).toBe("Video, Start: Nach der Sprachausgabe. Umschalten auf: Sofort");
-    expect(text("end")).toBe("Video, Ende: Am Schluss. Gesperrt, weil die Ebene nach der Sprachausgabe startet");
+    expect(text("start")).toBe("Bild, Start: Nach der Sprachausgabe. Umschalten auf: Sofort");
+    expect(text("end")).toBe("Bild, Ende: Am Schluss. Gesperrt, weil die Ebene nach der Sprachausgabe startet");
     click(mark("clip", "start"));
     click(mark("clip", "end"));
-    expect(text("end")).toBe("Video, Ende: Mit der Sprachausgabe. Umschalten auf: Am Schluss");
-    expect(text("start")).toBe("Video, Start: Sofort. Gesperrt, weil die Ebene mit der Sprachausgabe endet");
+    expect(text("end")).toBe("Bild, Ende: Mit der Sprachausgabe. Umschalten auf: Am Schluss");
+    expect(text("start")).toBe("Bild, Start: Sofort. Gesperrt, weil die Ebene mit der Sprachausgabe endet");
   });
 
   it("keeps tab and selection when toggling", () => {
@@ -318,7 +362,7 @@ describe("Anker-Marken", () => {
   });
 
   it("moves the resting playhead to the new end", () => {
-    const store = editor(alertDoc([main(), video({ start: "after_voice" })]));
+    const store = editor(alertDoc([main(), still({ start: "after_voice" })]));
     act(() => store.actions.setPreviewTime(13_000));
     click(mark("clip", "start"));
     expect(store.getTimeSnapshot()).toBe(8_000);
@@ -331,6 +375,10 @@ describe("Anker-Marken", () => {
   it("keeps playing with the new times", async () => {
     const store = editor(alertDoc([main(), video()], { sound_media_id: 9 }));
     act(() => store.actions.setPreview({ sound: true }));
+    const position = (at: "before" | "with") => act(() => store.actions.mutate((next) => {
+      setVoicePosition(next, "announcement", at);
+      setVoicePosition(next, "message", at);
+    }));
     const frame = (time: number) => act(() => { for (const callback of frames.splice(0)) callback(time); });
     const clip = (): HTMLVideoElement => document.querySelector<HTMLVideoElement>('[data-canvas] [data-layer-id="clip"] video')!;
     click(document.querySelector("[data-editor-play]"));
@@ -339,24 +387,24 @@ describe("Anker-Marken", () => {
     const seeks = vi.fn();
     Object.defineProperty(sound, "currentTime", { configurable: true, get: () => 2, set: seeks });
     // Der Start rückt hinter den Abspielkopf: still am Startpunkt.
-    click(mark("clip", "start"));
+    position("before");
     expect(clip().currentTime).toBe(0);
     expect(playing.has(clip())).toBe(false);
     frame(2_100); frame(8_100);
     const at = store.getTimeSnapshot();
     expect(at).toBeGreaterThan(5_000);
     // Und zurück: an die Stelle, die zum Abspielkopf gehört.
-    click(mark("clip", "start"));
+    position("with");
     expect(clip().currentTime).toBeCloseTo(at / 1_000, 5);
     expect(playing.has(clip())).toBe(true);
     expect(started.filter((element) => element.tagName === "AUDIO")).toEqual([sound]);
     expect(seeks).not.toHaveBeenCalled();
 
     // Die Szene endet jetzt vor dem Abspielkopf: alles beginnt bei 0.
-    click(mark("clip", "start"));
+    position("before");
     frame(8_200); frame(14_000);
     expect(store.getTimeSnapshot()).toBeGreaterThan(8_000);
-    click(mark("clip", "start"));
+    position("with");
     expect(store.getTimeSnapshot()).toBe(0);
     expect(clip().currentTime).toBe(0);
     // Das Video ist in happy-dom nie bereit: Die Wartezeit von 0 ms läuft ab.

@@ -5,6 +5,7 @@ import {
 import type { AlertDocument, CompositionLayer, ImageLayer, VideoLayer } from "../../shared/types";
 import { isAnchored } from "./layer-order";
 import type { EditorMedia } from "./preview";
+import { changeMediaLayers, readVoiceSetting } from "./voice-setting";
 
 type MediaLayer = VideoLayer | ImageLayer;
 
@@ -28,9 +29,11 @@ export function hasAudibleVideo(doc: AlertDocument, exceptLayerId?: string): boo
   return doc.layers.some((layer) => layer.type === "video" && layer.id !== exceptLayerId && layer.audio);
 }
 
-/** A video with sound that starts with the alert plays under the voice. */
+/** A spoken part runs „Zum Video“ and a video has sound; with mixed starts a video with sound that starts at once. */
 export function speaksOverVideo(doc: AlertDocument): boolean {
-  return doc.layers.some((layer) => layer.type === "video" && layer.audio && !isAnchored(layer, "start"));
+  const { order } = readVoiceSetting(doc);
+  if (!order) return doc.layers.some((layer) => layer.type === "video" && layer.audio && !isAnchored(layer, "start"));
+  return hasAudibleVideo(doc) && (order.announcement === "with" || (doc.tts.read_user_text && order.message === "with"));
 }
 
 function setType(doc: AlertDocument, layer: MediaLayer, type: ListMediaKind): void {
@@ -53,7 +56,8 @@ function setType(doc: AlertDocument, layer: MediaLayer, type: ListMediaKind): vo
  * - none: `media_id` 0, no list (saving is blocked until something is chosen)
  * - exactly one existing image or video: plain `media_id`, no list
  * - otherwise: a list; entries that no longer exist stay until unticked but decide neither type nor `media_id`
- * Audio entries are dropped. A second list in the same alert is refused (the call changes nothing).
+ * Audio entries are dropped. A second list in the same alert is refused (the call changes nothing). The start of the
+ * layer follows `changeMediaLayers`.
  */
 export function setLayerMedia(doc: AlertDocument, layerId: string, ids: readonly number[], media: readonly EditorMedia[]): void {
   const layer = doc.layers.find((item) => item.id === layerId);
@@ -62,8 +66,15 @@ export function setLayerMedia(doc: AlertDocument, layerId: string, ids: readonly
   const unique = [...new Set(ids)].filter((id) => !audio.has(id)).slice(0, MEDIA_LIST_MAX);
   const kinds = new Map<number, MediaKind>();
   for (const item of media) if (item.kind === "image" || item.kind === "video") kinds.set(item.id, item.kind);
-  const hadList = layer.media_list !== undefined;
+  const single = unique.length === 1 && kinds.has(unique[0]!);
+  if (unique.length > 0 && !single && otherListLayer(doc, layerId)) return;
+  changeMediaLayers(doc, () => applyMedia(doc, layerId, unique, kinds));
+}
 
+function applyMedia(doc: AlertDocument, layerId: string, unique: number[], kinds: ReadonlyMap<number, MediaKind>): void {
+  const layer = doc.layers.find((item) => item.id === layerId);
+  if (!isMediaLayer(layer)) return;
+  const hadList = layer.media_list !== undefined;
   if (unique.length === 0) {
     layer.media_id = 0;
     delete layer.media_list;
@@ -75,7 +86,6 @@ export function setLayerMedia(doc: AlertDocument, layerId: string, ids: readonly
     setType(doc, layer, kinds.get(unique[0]!) as ListMediaKind);
     return;
   }
-  if (otherListLayer(doc, layerId)) return;
   layer.media_list = { ids: unique };
   const primary = primaryMediaId(unique, kinds);
   if (primary !== null) {

@@ -3,8 +3,12 @@ import {
   EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, longestExitMs, VOICE_ORDER_VISIBLE_MAX_MS, VOICE_ORDER_WAIT_MS,
   VOICE_START_MAX_MS, type MediaChoice
 } from "./media-list";
-import type { AlertDocument, CompositionLayer, SceneVoicePart, SceneVoicePlan, SceneVoiceVideo, VoicePosition } from "./types";
-import { groupLength, voiceOrderLengths, type VoiceOrderInput } from "./voice-order";
+import type {
+  AlertDocument, CompositionLayer, LayerAnimation, ResolvedScene, SceneVoicePart, SceneVoicePlan, SceneVoiceVideo, VoicePosition
+} from "./types";
+import {
+  groupLength, leavingWindow, sceneSpans, voiceOrderLengths, type LayerWindow, type overlayTiming, type VoiceOrderInput
+} from "./voice-order";
 import { isVideoLayer } from "./voice-parts";
 import { voicePartsEnd, voicePartsNext, type VoicePartsState } from "./voice-parts-run";
 
@@ -13,6 +17,42 @@ export interface SceneVoiceInput {
   parts: SceneVoicePart[];
   last_at: VoicePosition;
 }
+
+/** Beispielteile des Editors: Stelle und Länge, aber nichts zu hören. */
+export interface SceneSampleVoice {
+  parts: Array<Pick<SceneVoicePart, "at" | "ms">>;
+  last_at: VoicePosition;
+}
+
+/** Abschnitt in ms ab Start der Uhr. */
+export interface VoiceSpan {
+  startMs: number;
+  endMs: number;
+}
+
+/** Wann ein Video zur Ruhe kommt, wie `dropClip` und `endVideo` im Overlay. */
+export interface VoiceClipEnd {
+  /** Ab hier steht sein Bild und es ist stumm; `null`: Es wiederholt sich und hält nie an. */
+  holdMs: number | null;
+  /** Ab hier ist es stumm. */
+  silentMs: number;
+}
+
+/** Geplante Zeiten eines Ablaufs, noch ohne die Grenze der Szene. */
+export interface VoicePartsSchedule {
+  /** In Abspielreihenfolge. */
+  parts: VoiceSpan[];
+  /** `null`, wenn die Szene kein Video zeigt. */
+  video: VoiceSpan | null;
+  /** Einsatz der anderen Ebenen. */
+  anchorMs: number;
+  /** Den Ebenen nach der Sprachausgabe bleibt bis zur Grenze noch genug Zeit. */
+  playLate: boolean;
+  /** Je Video-Ebene; ein Bild aus der Medienliste fehlt hier. */
+  clips: Map<string, VoiceClipEnd>;
+}
+
+type ScheduleLayer = Pick<CompositionLayer, "id" | "type" | "start"> & { loop?: boolean };
 
 export interface VoicePartsTimingInput extends VoiceOrderInput {
   /** Dokument mit angewandter Medienwahl und ohne Anker am Video (`withoutVideoAnchors`). */
@@ -66,23 +106,23 @@ export function voicePartsTiming(input: VoicePartsTimingInput): VoicePartsTiming
     late_ms: lengths?.late ? lengths.rest_ms : 0,
     video: sceneVideo(input, layers)
   };
-  const played = playPlan(plan, voice.parts);
-  plan.first_ms = played.firstMs;
-
   // Ein Teil davor hält die Videos zurück; dann wartet der Start der Uhr auf keines.
   const reserve = voice.parts.every((part) => part.at !== "before") && layers.some((layer) => layer.type === "video");
+  const limitMs = reserve ? EXACT_VISIBLE_MAX_MS : VOICE_ORDER_VISIBLE_MAX_MS;
+  const schedule = voicePartsSchedule({ plan, parts: voice.parts, layers, limitMs });
+  plan.first_ms = schedule.parts[0]?.startMs ?? 0;
   const leaving = layers.filter((layer) => layer.end === "with_voice");
   const { endMs } = voicePartsEnd({
-    spokenEndMs: played.spokenEndMs,
-    videoEndMs: played.videoEndMs,
-    anchorMs: played.anchorMs,
+    spokenEndMs: schedule.parts.at(-1)?.endMs ?? 0,
+    videoEndMs: schedule.video?.endMs ?? 0,
+    anchorMs: schedule.anchorMs,
     lateMs: plan.late_ms,
     hasLate: lengths?.late === true,
     minVisibleMs: plan.min_visible_ms,
     visualMs,
     leaveExitMs: longestExitMs(leaving),
     allLeave: leaving.length > 0 && layers.every((layer) => layer.end === "with_voice" || layer.type === "speaking"),
-    limitMs: reserve ? EXACT_VISIBLE_MAX_MS : VOICE_ORDER_VISIBLE_MAX_MS
+    limitMs
   });
   return {
     plan,
@@ -118,15 +158,20 @@ function sceneVideo(input: VoicePartsTimingInput, layers: CompositionLayer[]): S
 }
 
 /** Spielt den Ablauf mit geplanten Enden durch, nach denselben Schritten wie das Overlay. */
-function playPlan(plan: SceneVoicePlan, parts: SceneVoicePart[]): {
-  firstMs: number; spokenEndMs: number; videoEndMs: number; anchorMs: number;
-} {
+export function voicePartsSchedule({ plan, parts, layers, limitMs }: {
+  plan: SceneVoicePlan;
+  /** In Abspielreihenfolge. */
+  parts: ReadonlyArray<Pick<SceneVoicePart, "at" | "ms">>;
+  /** Ebenen der Szene. */
+  layers: readonly ScheduleLayer[];
+  /** Spätestes Ende der Szene. */
+  limitMs: number;
+}): VoicePartsSchedule {
   const state: VoicePartsState = {
     plan, videoStartedMs: null, videoEndedMs: null,
     parts: parts.map(({ at }) => ({ at, state: "waiting", endedMs: null, heard: false }))
   };
-  let firstMs: number | null = null;
-  let spokenEndMs = 0;
+  const spans: VoiceSpan[] = [];
   // Jede Runde startet das Video oder erledigt einen Teil, die letzte liefert den Einsatz.
   for (let round = 0; round < parts.length + 2; round += 1) {
     const { startVideoMs, speak, anchorMs } = voicePartsNext(state);
@@ -134,12 +179,99 @@ function playPlan(plan: SceneVoicePlan, parts: SceneVoicePart[]): {
       state.videoStartedMs = startVideoMs;
       state.videoEndedMs = startVideoMs + plan.video.ms;
     } else if (speak) {
-      firstMs ??= speak.atMs;
-      spokenEndMs = speak.atMs + parts[speak.index]!.ms;
-      Object.assign(state.parts[speak.index]!, { state: "done", endedMs: spokenEndMs, heard: true });
+      const span = { startMs: speak.atMs, endMs: speak.atMs + parts[speak.index]!.ms };
+      spans.push(span);
+      Object.assign(state.parts[speak.index]!, { state: "done", endedMs: span.endMs, heard: true });
     } else if (anchorMs !== null) {
-      return { firstMs: firstMs ?? 0, spokenEndMs, videoEndMs: state.videoEndedMs ?? 0, anchorMs };
+      const { videoStartedMs: startMs, videoEndedMs: endMs } = state;
+      const video = startMs === null || endMs === null ? null : { startMs, endMs };
+      const { playLate } = voicePartsEnd({ anchorMs, limitMs, hasLate: layers.some((layer) => layer.start === "after_voice"),
+        spokenEndMs: spans.at(-1)?.endMs ?? null, videoEndMs: endMs ?? 0, lateMs: plan.late_ms,
+        minVisibleMs: plan.min_visible_ms, visualMs: 0, leaveExitMs: 0, allLeave: false });
+      return { parts: spans, video, anchorMs, playLate, clips: clipEnds(plan, video, layers) };
     }
   }
   throw new Error("voice parts never settle");
+}
+
+/** Ein Video, dessen Länge der Plan nicht nennt, läuft bis zum Ende seiner Datei, höchstens bis zum gemeinsamen Ende. */
+function clipEnds(plan: SceneVoicePlan, video: VoiceSpan | null, layers: readonly ScheduleLayer[]): Map<string, VoiceClipEnd> {
+  const clips = new Map<string, VoiceClipEnd>();
+  if (!plan.video || !video) return clips;
+  for (const layer of layers) {
+    if (layer.type !== "video" || !plan.video.layers.includes(layer.id)) continue;
+    if (layer.loop) { clips.set(layer.id, { holdMs: null, silentMs: video.endMs }); continue; }
+    const ownMs = plan.video.ends.find((end) => end.id === layer.id)?.ms ?? plan.video.ms;
+    const holdMs = Math.min(video.endMs, video.startMs + ownMs);
+    clips.set(layer.id, { holdMs, silentMs: holdMs });
+  }
+  return clips;
+}
+
+type TimedScene = Pick<ResolvedScene, "visible_ms" | "start_wait_ms" | "voice_order" | "layers">;
+
+/** Zeiten einer aufgelösten Szene, an ihrem Ende abgeschnitten. */
+export interface SceneVoiceTimes extends Omit<VoicePartsSchedule, "parts" | "anchorMs"> {
+  /** `null` für einen Teil, der erst hinter dem Ende begänne und deshalb entfällt. */
+  parts: Array<VoiceSpan | null>;
+  /** `null`, wenn der Einsatz an der Grenze liegt oder dahinter. */
+  anchorMs: number | null;
+}
+
+/** Zeiten des Ablaufs einer Szene mit Sprachteilen, sonst `null`. Gerechnet wird mit der vorsichtigen Grenze (56 oder 58 s). */
+export function sceneVoiceTimes(scene: TimedScene): SceneVoiceTimes | null {
+  if (!scene.voice_order) return null;
+  const { plan, parts } = scene.voice_order;
+  const limitMs = scene.start_wait_ms === undefined ? VOICE_ORDER_VISIBLE_MAX_MS : EXACT_VISIBLE_MAX_MS;
+  const schedule = voicePartsSchedule({ plan, parts, layers: scene.layers, limitMs });
+  return {
+    ...schedule,
+    parts: schedule.parts.map((span) => cutSpan(span, scene.visible_ms)),
+    anchorMs: schedule.anchorMs < limitMs ? schedule.anchorMs : null
+  };
+}
+
+function cutSpan({ startMs, endMs }: VoiceSpan, untilMs: number): VoiceSpan | null {
+  return startMs < untilMs ? { startMs, endMs: Math.min(endMs, untilMs) } : null;
+}
+
+/**
+ * Abschnitte einzelner Stücke in Abspielreihenfolge: Stücke an derselben Stelle liegen nacheinander im selben Teil.
+ * `null` für ein Stück, das entfällt.
+ */
+export function samplePieceSpans(scene: TimedScene, pieces: ReadonlyArray<Pick<SceneVoicePart, "at" | "ms">>): Array<VoiceSpan | null> {
+  const times = sceneVoiceTimes(scene);
+  const usedMs = new Map<VoicePosition, number>();
+  return pieces.map(({ at, ms }) => {
+    const offsetMs = usedMs.get(at) ?? 0;
+    usedMs.set(at, offsetMs + ms);
+    const part = times?.parts[scene.voice_order!.parts.findIndex((item) => item.at === at)];
+    return part ? cutSpan({ startMs: part.startMs + offsetMs, endMs: part.startMs + offsetMs + ms }, part.endMs) : null;
+  });
+}
+
+/**
+ * Geplantes Fenster jeder Ebene, wie `playVoiceParts` im Overlay sie öffnet; `null` für eine Ebene, die entfällt. Szenen
+ * ohne Sprachteile rechnet `sceneSpans`.
+ */
+export function sceneWindows(scene: TimedScene & Pick<ResolvedScene, "after_voice">,
+  timing: typeof overlayTiming): Map<string, LayerWindow | null> {
+  const times = sceneVoiceTimes(scene);
+  if (!times) return sceneSpans(scene, timing);
+  const { visible_ms: visibleMs, layers } = scene;
+  const videoIds = new Set(scene.voice_order!.plan.video?.layers);
+  const anchorMs = Math.min(times.anchorMs ?? visibleMs, visibleMs);
+  const isLate = (layer: ResolvedScene["layers"][number]) => layer.start === "after_voice";
+  const leaves = (layer: ResolvedScene["layers"][number]) => layer.end === "with_voice";
+  const staying = layers.filter((layer) => isLate(layer) ? times.playLate : !leaves(layer));
+  const spokenEndMs = Math.max(0, ...times.parts.map((part) => part?.endMs ?? visibleMs));
+  const notBeforeMs = layers.some((layer) => isLate(layer) || leaves(layer)) ? Math.max(spokenEndMs, anchorMs) : spokenEndMs;
+  const exits: LayerAnimation[] = staying.map((layer) => layer.exit);
+  const { exitStartMs } = timing(visibleMs, exits, notBeforeMs);
+  return new Map(layers.map((layer): [string, LayerWindow | null] => {
+    if (leaves(layer)) return [layer.id, leavingWindow(layer, anchorMs, visibleMs)];
+    if (isLate(layer) && !times.playLate) return [layer.id, null];
+    const startMs = isLate(layer) ? anchorMs : videoIds.has(layer.id) ? times.video?.startMs ?? 0 : 0;
+    return [layer.id, startMs < visibleMs ? { startMs, exitStartMs, endMs: visibleMs } : null];
+  }));
 }

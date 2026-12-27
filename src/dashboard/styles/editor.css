@@ -239,7 +239,9 @@
 .property-secondary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 .property-animation-grid{grid-template-columns:minmax(0,1fr)}
 .property-order-grid,.alert-property-grid,.alert-voice-row{grid-template-columns:repeat(2,minmax(0,1fr))}
-.alert-voice-row{display:grid;gap:8px}
+/* Bricht eine Beschriftung um, bleiben die Auswahlfelder unten bündig. */
+.alert-voice-row{display:grid;align-items:end;gap:8px}
+.alert-voice-summary{min-height:28px}
 .property-animation-group{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-content:start;gap:0 8px}
 .property-animation-group>:is(h4,.motion-tiles){grid-column:1/-1}
 .property-animation-group>h4{margin:0 0 4px;font-size:12px;font-weight:600}
@@ -332,7 +334,7 @@
 .timeline-markers{position:absolute;inset:18px 0 0;pointer-events:none}
 .timeline-marker{position:absolute;top:0;bottom:0;width:1px;background:var(--color-signal)}
 .timeline-playhead{position:absolute;z-index:5;top:0;bottom:0;width:2px;min-height:0;padding:0;border:0;border-radius:0;background:var(--color-ink);transform:translateX(-50%);pointer-events:auto;cursor:ew-resize}
-.timeline-voice-label{display:flex}
+.timeline-voice-label{display:flex;gap:0;padding-right:0}
 .timeline-voice-label>:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .timeline-voice-label>:last-child{flex:none;white-space:pre}
 .timeline-voice-end{position:absolute;z-index:3;top:0;bottom:0;width:0;border-left:1px dashed var(--color-ev-points);transform:translateX(-50%);pointer-events:none}
@@ -380,7 +382,7 @@
 .layer-column .layer-menu-popover{top:120px}
 .editor-properties-tabs button,.layer-insert button{min-height:44px}
 .timeline-panel{padding:8px}
-.timeline-list{grid-template-columns:96px minmax(0,1fr)}
+.timeline-list{grid-template-columns:100px minmax(0,1fr)}
 .timeline-head .icon-toggle{width:40px;height:40px;min-height:40px}
 .timeline-panel{grid-template-rows:40px minmax(0,1fr)}
 }

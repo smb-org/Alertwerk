@@ -35,8 +35,8 @@ export interface EditorSnapshot {
   boxDirty: boolean;
   zoom: string;
   /**
-   * `waiting`: playing, but clock and sound hold until every trimmed video stands at its start (at most the start
-   * reserve of the scene); always `false` while not playing.
+   * `waiting`: playing, but clock and sound hold until the videos at its start are ready (at most the start reserve
+   * of the scene, see `previewStartWaitMs`); always `false` while not playing.
    */
   preview: { playing: boolean; waiting: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
     media: { layerId: string; mediaId: number } | null;

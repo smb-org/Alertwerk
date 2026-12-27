@@ -1,5 +1,6 @@
 import type { ResolvedLayer, ResolvedScene } from "../../shared/types";
-import type { LayerWindow } from "../../shared/voice-order";
+import { entranceDropped, type LayerWindow } from "../../shared/voice-order";
+import { sceneVoiceTimes } from "../../shared/voice-parts-plan";
 import { overlayAnimationStyle } from "../../stage";
 
 /** Time a layer is to be seen, in scene time. */
@@ -15,26 +16,31 @@ export interface LayerState {
   opacity: number;
 }
 
-/** The speaking layer shows during the voice, every other layer during its window; `null` when it never shows. */
-export function visibleSpan(scene: Pick<ResolvedScene, "tts" | "visible_ms">, layer: Pick<ResolvedLayer, "type">,
-  window: LayerWindow | null): VisibleSpan | null {
+/**
+ * The speaking layer shows during the voice, once per part of speech; every other layer during its window. Empty when
+ * it never shows.
+ */
+export function visibleSpan(scene: ResolvedScene, layer: Pick<ResolvedLayer, "type">, window: LayerWindow | null): VisibleSpan[] {
   if (layer.type === "speaking") {
-    return scene.tts ? { startMs: scene.tts.start_ms, endMs: Math.min(scene.visible_ms, scene.tts.start_ms + scene.tts.ms) } : null;
+    const times = sceneVoiceTimes(scene);
+    if (times) return times.parts.filter((part) => part !== null);
+    return scene.tts ? [{ startMs: scene.tts.start_ms, endMs: Math.min(scene.visible_ms, scene.tts.start_ms + scene.tts.ms) }] : [];
   }
-  return window ? { startMs: window.startMs, endMs: window.endMs ?? scene.visible_ms } : null;
+  return window ? [{ startMs: window.startMs, endMs: window.endMs ?? scene.visible_ms }] : [];
 }
 
 /** State of a layer at scene time `ms`, by the rules the overlay animates with. The end of the scene still shows it. */
-export function layerStateAt(scene: Pick<ResolvedScene, "tts" | "visible_ms">, layer: ResolvedLayer,
+export function layerStateAt(scene: ResolvedScene, layer: ResolvedLayer,
   window: LayerWindow | null, ms: number): LayerState {
   const hidden: LayerState = { visible: false, transform: "none", opacity: layer.opacity };
-  const span = visibleSpan(scene, layer, window);
-  if (!span || !window || ms < span.startMs || (ms >= span.endMs && span.endMs < scene.visible_ms)) return hidden;
+  const shown = visibleSpan(scene, layer, window)
+    .some((span) => ms >= span.startMs && (ms < span.endMs || span.endMs >= scene.visible_ms));
+  if (!window || !shown) return hidden;
   const { enter, exit } = layer;
   const exitStartMs = window.exitStartMs ?? scene.visible_ms;
   // An entrance that still waits when the voice ends does not come any more. A layer that waits for a fade or slide in
   // is then gone at once, like on the overlay.
-  const dropped = layer.end === "with_voice" && enter.type !== "none" && window.startMs + enter.delay_ms >= exitStartMs;
+  const dropped = layer.end === "with_voice" && entranceDropped(enter, window.startMs, exitStartMs);
   if (dropped && ms >= exitStartMs && enter.type !== "scale") return hidden;
   if (exit.type !== "none" && ms >= exitStartMs + exit.delay_ms) {
     const progress = clamp01((ms - exitStartMs - exit.delay_ms) / Math.max(1, exit.duration_ms));

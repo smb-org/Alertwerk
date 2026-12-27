@@ -19,7 +19,7 @@ import type { MediaChoice, MediaKind } from "./media-list";
 import type { ClipLength, MediaTrim } from "./media-trim";
 import { voiceOrderLengths, voiceTransition, type VoiceOrderLengths } from "./voice-order";
 import { voiceOrderIssue } from "./voice-parts";
-import { voicePartsTiming, withoutVideoAnchors, type SceneVoiceInput } from "./voice-parts-plan";
+import { voicePartsTiming, withoutVideoAnchors, type SceneSampleVoice, type SceneVoiceInput } from "./voice-parts-plan";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
@@ -38,6 +38,8 @@ export interface ResolveSceneOptions {
   ttsMs?: number;
   /** Editor only: length of an example voice, used when the document speaks and no real voice is given. */
   sampleVoiceMs?: number;
+  /** Nur im Editor: Beispielteile nach `tts.order`, statt `sampleVoiceMs`. Eine Stimme aus `voice` geht vor. */
+  sampleVoice?: SceneSampleVoice | null;
   mediaDurations?: ReadonlyMap<number, number>;
   /** Clip lengths for the order after the voice; without them `mediaDurations` count as certain. */
   clipLengths?: ReadonlyMap<number, ClipLength>;
@@ -398,17 +400,20 @@ export function resolveScene(
   };
 }
 
-/** Die Teile mit Audio in Abspielreihenfolge, oder `null`, wenn die Szene keine hat. */
+/** Die Teile mit Audio (im Editor die Beispielteile) in Abspielreihenfolge, oder `null`, wenn die Szene keine hat. */
 function resolveVoiceParts(doc: AlertDocument, options: ResolveSceneOptions): SceneVoiceInput | null {
-  if (!doc.tts.enabled || !options.voice) return null;
-  const parts = options.voice.parts.filter((part) => part.url && part.ms > 0)
+  // Beispielteile haben Zeiten, aber wie die Beispielstimme eine leere Adresse.
+  const voice = options.voice ? { ...options.voice, parts: options.voice.parts.filter((part) => part.url) }
+    : options.sampleVoice ? { ...options.sampleVoice, parts: options.sampleVoice.parts.map((part) => ({ ...part, url: "" })) } : null;
+  if (!doc.tts.enabled || !voice) return null;
+  const parts = voice.parts.filter((part) => part.ms > 0)
     .map(({ url, ms, at }) => ({ url, ms, at }))
     .sort((a, b) => VOICE_POSITIONS.indexOf(a.at) - VOICE_POSITIONS.indexOf(b.at));
-  return parts.length > 0 ? { parts, last_at: options.voice.last_at } : null;
+  return parts.length > 0 ? { parts, last_at: voice.last_at } : null;
 }
 
 function resolveVoice(doc: AlertDocument, options: ResolveSceneOptions): { url: string; ms: number } | null {
-  if (!doc.tts.enabled || options.voice) return null;
+  if (!doc.tts.enabled || options.voice || options.sampleVoice) return null;
   if (options.ttsUrl && (options.ttsMs ?? 0) > 0) return { url: options.ttsUrl, ms: options.ttsMs! };
   // An empty URL: the example voice has times, but there is nothing to hear.
   return (options.sampleVoiceMs ?? 0) > 0 ? { url: "", ms: options.sampleVoiceMs! } : null;

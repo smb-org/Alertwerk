@@ -1,24 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { composeAlertScene, readSceneMedia, type AlertScene, type AlertSceneInput } from "../../src/channel/scene-media";
+import { resolveEditorScene, type EditorMedia } from "../../src/dashboard/editor/preview";
 import { applyMediaChoice, certainLengths, type MediaChoice } from "../../src/shared/media-list";
+import { applySceneTrim } from "../../src/shared/scene-trim";
 import type {
   AlertDocument, CompositionLayer, ImageLayer, LayerAnimation, ResolvedScene, SceneVoicePart, SceneVoicePlan, VideoLayer,
   VoicePosition
 } from "../../src/shared/types";
-import { voicePartsTiming } from "../../src/shared/voice-parts-plan";
+import { overlayTiming, sceneSpans } from "../../src/shared/voice-order";
+import {
+  samplePieceSpans, sceneVoiceTimes, sceneWindows, voicePartsTiming, type SceneSampleVoice
+} from "../../src/shared/voice-parts-plan";
 import {
   voicePartsEnd, voicePartsNext, type VoicePartsEndInput, type VoicePartsState
 } from "../../src/shared/voice-parts-run";
+import { VOICE_ORDER_TIMES } from "../fixtures/voice-order-times";
 
 const PICTURE = 1, UNKNOWN = 2, MISSING = 3, LOOP_CLIP = 4;
-const V3 = 13, V10 = 20, V20 = 30, S1_5 = 41, S6 = 46;
+const V3 = 13, V6 = 16, V10 = 20, V20 = 30, S1_5 = 41, S6 = 46, TRIMMED = 62;
 const rows = new Map<number, { r2_key: string; kind: "image" | "video" | "audio"; duration_ms: number | null;
-  trim_start_ms: null; trim_end_ms: null }>(([
+  trim_start_ms: number | null; trim_end_ms: number | null }>(([
   [PICTURE, "image", null], [UNKNOWN, "video", null], [LOOP_CLIP, "video", 2_000],
-  [V3, "video", 3_000], [V10, "video", 10_000], [V20, "video", 20_000],
+  [V3, "video", 3_000], [V6, "video", 6_000], [V10, "video", 10_000], [V20, "video", 20_000],
   [S1_5, "audio", 1_500], [S6, "audio", 6_000]
 ] as const).map(([id, kind, duration_ms]) =>
   [id, { r2_key: `parts/${id}`, kind, duration_ms, trim_start_ms: null, trim_end_ms: null }] as const));
+rows.set(TRIMMED, { r2_key: "parts/trimmed", kind: "video", duration_ms: 12_000, trim_start_ms: 2_000, trim_end_ms: 8_000 });
 
 const none: LayerAnimation = { type: "none", delay_ms: 0, duration_ms: 0 };
 const fade = (ms: number): LayerAnimation => ({ type: "fade", delay_ms: 0, duration_ms: ms });
@@ -54,11 +61,15 @@ interface Setup {
 /** Startfall ohne Nachricht, wenn nichts anderes angegeben ist. */
 const AFTER = { parts: [part("after", 3_000)], last_at: "after" as const };
 
-function compose(setup: Setup): AlertScene {
-  const layers = setup.layers ?? [text("title"), video("clip", V10)];
-  const storedDoc: AlertDocument = { v: 2, volume: 1, sound_media_id: setup.soundId ?? null, ai: { enabled: false, prompt: "" },
+function documentOf(setup: Setup): AlertDocument {
+  return { v: 2, volume: 1, sound_media_id: setup.soundId ?? null, ai: { enabled: false, prompt: "" },
     tts: { enabled: true, provider: "google", voice: "v", read_user_text: true, ...(setup.order ? { order: setup.order } : {}) },
-    duration: setup.duration ?? exact, layers };
+    duration: setup.duration ?? exact, layers: setup.layers ?? [text("title"), video("clip", V10)] };
+}
+
+function compose(setup: Setup): AlertScene {
+  const storedDoc = documentOf(setup);
+  const { layers } = storedDoc;
   const list = layers.find((layer) => "media_list" in layer);
   const choice: MediaChoice | null = list && setup.chosen !== undefined
     ? { layer_id: list.id, media_id: setup.chosen, kind: rows.get(setup.chosen)!.kind as "image" | "video" } : null;
@@ -94,17 +105,11 @@ function run(plan: SceneVoicePlan, parts: SceneVoicePart[]) {
 type Row = [nr: number, announcement: VoicePosition, message: VoicePosition, videoMs: number, spoken: Array<[number, number]>,
   end: number, videoWithout: number, spokenWithout: [number, number], endWithout: number];
 /** Tabelle 2.2 in Sekunden. Teile gleicher Stelle sind ein Audio. */
-const TABLE: Row[] = [
-  [1, "before", "before", 8, [[0, 8]], 18, 3, [0, 3], 13],
-  [2, "before", "with", 3, [[0, 3], [3, 8]], 13, 3, [0, 3], 13],
-  [3, "before", "after", 3, [[0, 3], [13, 18]], 20, 3, [0, 3], 13],
-  [4, "with", "before", 5, [[0, 5], [5, 8]], 15, 0, [0, 3], 10],
-  [5, "with", "with", 0, [[0, 8]], 10, 0, [0, 3], 10],
-  [6, "with", "after", 0, [[0, 3], [10, 15]], 17, 0, [0, 3], 10],
-  [7, "after", "before", 5, [[0, 5], [15, 18]], 20, 0, [10, 13], 15],
-  [8, "after", "with", 0, [[0, 5], [10, 13]], 15, 0, [10, 13], 15],
-  [9, "after", "after", 0, [[10, 18]], 20, 0, [10, 13], 15]
-];
+const TABLE = VOICE_ORDER_TIMES.map(({ nr, announcement, message, withMessage, withoutMessage }): Row => {
+  const spans = [withMessage.announcement, withMessage.message].sort((a, b) => a[0] - b[0]);
+  return [nr, announcement, message, withMessage.video[0], announcement === message ? [[spans[0]![0], spans[1]![1]]] : spans,
+    withMessage.end, withoutMessage.video[0], withoutMessage.announcement, withoutMessage.end];
+});
 const RANK = { before: 0, with: 1, after: 2 };
 
 /** Teile in Abspielreihenfolge und die letzte mögliche Stelle; die Nachricht wird vorgelesen. */
@@ -455,5 +460,154 @@ describe("voicePartsEnd", () => {
 
   it("ends with the longest exit when every layer leaves", () => {
     expect(end({ allLeave: true, leaveExitMs: 500 }).endMs).toBe(18_500);
+  });
+});
+
+/** Was der Editor zeigt: dieselben Längen, aber Beispielteile ohne Adresse. */
+function editorScene(setup: Setup & { voice: { parts: SceneVoicePart[]; last_at: VoicePosition } }): ResolvedScene {
+  const media = [...rows].map(([id, item]): EditorMedia => ({ id, kind: item.kind, name: String(id), mime: "", bytes: 1, url: `/m/${id}`,
+    duration_ms: item.duration_ms, trim_start_ms: item.trim_start_ms, trim_end_ms: item.trim_end_ms }));
+  const doc = documentOf(setup);
+  const list = doc.layers.find((layer) => "media_list" in layer);
+  const sample: SceneSampleVoice = { parts: setup.voice.parts.map(({ at, ms }) => ({ at, ms })), last_at: setup.voice.last_at };
+  return resolveEditorScene(doc, media, { w: 1920, h: 1080 }, "channel.raid", "normal", undefined,
+    list && setup.chosen !== undefined ? { layerId: list.id, mediaId: setup.chosen } : undefined, null, false, sample);
+}
+
+describe("times of a scene with parts of speech", () => {
+  const ms = ([from, to]: [number, number]) => ({ startMs: from * 1_000, endMs: to * 1_000 });
+  const anchored = () => [video("clip", V10), text("title"), text("thanks", late), text("leaving", withVoice)];
+
+  it.each(VOICE_ORDER_TIMES.flatMap((row) => [true, false].map((withMessage) =>
+    [`Nr. ${String(row.nr)} ${withMessage ? "with" : "without"} a message`, row, withMessage] as const)))("%s", (_name, row, withMessage) => {
+    const expected = withMessage ? row.withMessage : row.withoutMessage;
+    const voice = voiceOf(row.announcement, row.message, withMessage);
+    for (const scene of [sceneOf({ voice }), editorScene({ voice })]) {
+      expect(scene.visible_ms).toBe(expected.end * 1_000);
+      const times = sceneVoiceTimes(scene)!;
+      const spans = [expected.announcement, ...(withMessage ? [row.withMessage.message] : [])].sort((a, b) => a[0] - b[0]).map(ms);
+      const joined = withMessage && row.announcement === row.message;
+      expect(times.parts).toEqual(joined ? [{ startMs: spans[0]!.startMs, endMs: spans[1]!.endMs }] : spans);
+      expect(times.video).toEqual(ms(expected.video));
+      expect(times.anchorMs).toBe(expected.anchor * 1_000);
+      expect(times.clips.get("clip")).toEqual({ holdMs: expected.video[1] * 1_000, silentMs: expected.video[1] * 1_000 });
+      const all = { startMs: 0, exitStartMs: expected.end * 1_000, endMs: expected.end * 1_000 };
+      expect([...sceneWindows(scene, overlayTiming)]).toEqual([["title", all], ["clip", { ...all, startMs: expected.video[0] * 1_000 }]]);
+    }
+    // Andere Ebenen setzen am Einsatz ein oder gehen dort.
+    const scene = editorScene({ voice, layers: anchored() });
+    const windows = sceneWindows(scene, overlayTiming);
+    const anchorMs = expected.anchor * 1_000;
+    expect(windows.get("thanks")).toEqual({ startMs: anchorMs, exitStartMs: scene.visible_ms, endMs: scene.visible_ms });
+    expect(windows.get("leaving")).toEqual({ startMs: 0, exitStartMs: anchorMs, endMs: anchorMs });
+    expect(windows.get("title")!.startMs).toBe(0);
+  });
+
+  it.each(VOICE_ORDER_TIMES)("splits a joined part where the message begins: Nr. $nr", ({ announcement, message, withMessage }) => {
+    const scene = sceneOf({ voice: voiceOf(announcement, message) });
+    const pieces = [{ at: announcement, ms: 3_000 }, { at: message, ms: 5_000 }];
+    const messageFirst = RANK[message] < RANK[announcement];
+    expect(samplePieceSpans(scene, messageFirst ? [...pieces].reverse() : pieces))
+      .toEqual((messageFirst ? [withMessage.message, withMessage.announcement] : [withMessage.announcement, withMessage.message]).map(ms));
+  });
+
+  it("sets the anchor by the last possible position, not by the last part (Nr. 6 without a message)", () => {
+    const [announcement] = voiceOf("with", "after", false).parts;
+    const read = sceneOf({ voice: { parts: [announcement!], last_at: "after" } });
+    const silent = sceneOf({ voice: { parts: [announcement!], last_at: "with" } });
+    expect([sceneVoiceTimes(read)!.anchorMs, sceneVoiceTimes(silent)!.anchorMs]).toEqual([10_000, 3_000]);
+  });
+
+  const media: AlertDocument["duration"] = { mode: "media", min_ms: 6_000, max_ms: 30_000 };
+  const list = (patch: Partial<VideoLayer> = {}) => video("clip", V10, { media_list: { ids: [V3, V10, PICTURE] }, ...patch });
+  const setups: Array<[string, Setup]> = [
+    ["a picture from the list", { layers: [text("title"), list(), video("other", V20)], chosen: PICTURE }],
+    ["a video from the list", { layers: [text("title"), list()], chosen: V3, duration: media }],
+    ["a repeated video", { layers: [text("title"), video("clip", LOOP_CLIP, { loop: true })] }],
+    ["a sound of 1.5 s", { soundId: S1_5 }],
+    ["a sound of 6 s", { soundId: S6 }],
+    ["a fixed duration", { duration: fixed(8_000) }],
+    ["a trimmed video", { layers: [text("title"), video("clip", TRIMMED)] }],
+    ["a trimmed video and a sound", { layers: [text("title"), video("clip", TRIMMED), text("thanks", late)], soundId: S1_5, duration: media }],
+    ["anchored layers", { layers: [...anchored(), speaking] }],
+    ["no video", { layers: [text("title"), text("thanks", late)] }],
+    ["a video of unknown length", { layers: [text("title"), video("clip", UNKNOWN)] }]
+  ];
+  it.each(setups)("are the same in the editor and on the server with %s", (_name, setup) => {
+    const seen = (scene: ResolvedScene) => ({ visual_ms: scene.visual_ms, visible_ms: scene.visible_ms,
+      start_wait_ms: scene.start_wait_ms, audio_end_ms: scene.audio_end_ms, sound: scene.sound?.ms, tts: [scene.tts!.start_ms, scene.tts!.ms],
+      plan: scene.voice_order!.plan, parts: scene.voice_order!.parts.map(({ at, ms: length }) => [at, length]),
+      layers: scene.layers.map(({ id, type, start, end, exit }) => ({ id, type, start, end, exit })),
+      windows: [...sceneWindows(scene, overlayTiming)], times: sceneVoiceTimes(scene) });
+    for (const { announcement, message } of VOICE_ORDER_TIMES) for (const withMessage of [true, false]) {
+      const voice = voiceOf(announcement, message, withMessage);
+      const order = { announcement, message };
+      const built = compose({ ...setup, voice, order });
+      const editor = editorScene({ ...setup, voice, order });
+      expect(seen(editor)).toEqual(seen(built.trim ? applySceneTrim(built.scene, built.trim) : built.scene));
+      expect(editor.voice_order!.parts.every(({ url }) => url === "")).toBe(true);
+    }
+  });
+
+  it("begins the common exit neither before the last part nor before the anchor", () => {
+    const layers = (exitMs: number) => [video("clip", V10), text("title", { exit: fade(exitMs) })];
+    const exitOf = (setup: Setup) => sceneWindows(sceneOf(setup), overlayTiming).get("title")!.exitStartMs;
+    expect(exitOf({ layers: layers(1_000), voice: voiceOf("with", "after") })).toBe(16_000);
+    expect(exitOf({ layers: layers(5_000), voice: voiceOf("with", "after") })).toBe(15_000);
+    // Nr. 6 ohne Nachricht: Der Einsatz (10 s) zählt nur, wenn eine Ebene an ihm hängt.
+    expect(exitOf({ layers: layers(5_000), voice: voiceOf("with", "after", false) })).toBe(5_000);
+    expect(exitOf({ layers: [...layers(5_000), text("leaving", withVoice)], voice: voiceOf("with", "after", false) })).toBe(10_000);
+  });
+
+  it("ends a layer at the anchor when its entrance has not begun by then", () => {
+    const leaving = (enter: LayerAnimation) => sceneWindows(sceneOf({ voice: voiceOf("with", "after"),
+      layers: [video("clip", V10), text("title"), text("leaving", { ...withVoice, enter, exit: fade(1_000) })] }), overlayTiming).get("leaving");
+    const slide = (delay_ms: number): LayerAnimation => ({ type: "slide", from: "left", delay_ms, duration_ms: 300 });
+    const [cut, whole] = [15_000, 16_000].map((endMs) => ({ startMs: 0, exitStartMs: 15_000, endMs }));
+    expect([leaving({ ...fade(300), delay_ms: 15_000 }), leaving(slide(20_000))]).toEqual([cut, cut]);
+    // Ein begonnener Eingang läuft in den Ausgang, und „Skalieren“ ist schon vorher zu sehen.
+    expect([leaving({ ...fade(300), delay_ms: 14_900 }), leaving({ type: "scale", delay_ms: 20_000, duration_ms: 300 })]).toEqual([whole, whole]);
+  });
+
+  it("stops every video at its own end and mutes a repeated one at the common end", () => {
+    const clips = (setup: Setup) => Object.fromEntries(sceneVoiceTimes(sceneOf({ voice: voiceOf("after", "after"), ...setup }))!.clips);
+    const at = (holdMs: number | null, silentMs: number) => ({ holdMs, silentMs });
+    expect(clips({ layers: [video("short", V6), video("long", V10)] })).toEqual({ short: at(6_000, 6_000), long: at(10_000, 10_000) });
+    expect(clips({ layers: [video("short", V6, { loop: true }), video("long", V10)] }))
+      .toEqual({ short: at(null, 10_000), long: at(10_000, 10_000) });
+    expect(clips({ layers: [list(), video("again", V3, { loop: true }), video("long", V20)], chosen: PICTURE }))
+      .toEqual({ again: at(null, 6_000), long: at(6_000, 6_000) });
+    expect(clips({ layers: [video("clip", V20)], duration: fixed(8_000) })).toEqual({ clip: at(8_000, 8_000) });
+    // Nach einem Teil davor zählt alles ab dem Start des Videos.
+    expect(clips({ layers: [video("clip", V10)], voice: voiceOf("before", "after") })).toEqual({ clip: at(13_000, 13_000) });
+  });
+
+  it("cuts a part at the limit and drops what would begin behind it", () => {
+    const layers = [video("clip", UNKNOWN), text("thanks", late), text("title")];
+    const voice = (length: number) => ({ parts: [part("after", length)], last_at: "after" as const });
+    const behind = sceneOf({ layers, duration: fixed(57_000), voice: voice(2_000) });
+    expect(behind.visible_ms).toBe(56_000);
+    expect(sceneVoiceTimes(behind)).toMatchObject({ parts: [null], anchorMs: null, playLate: false });
+    expect(sceneWindows(behind, overlayTiming).get("thanks")).toBeNull();
+    expect(samplePieceSpans(behind, [{ at: "after", ms: 2_000 }])).toEqual([null]);
+
+    const cut = sceneOf({ layers, duration: fixed(53_000), voice: voice(5_000) });
+    expect(sceneVoiceTimes(cut)).toMatchObject({ parts: [{ startMs: 53_000, endMs: 56_000 }], anchorMs: null });
+    expect(samplePieceSpans(cut, [{ at: "after", ms: 2_000 }, { at: "after", ms: 3_000 }]))
+      .toEqual([{ startMs: 53_000, endMs: 55_000 }, { startMs: 55_000, endMs: 56_000 }]);
+
+    // Einsatz knapp vor der Grenze: Er steht noch da, die späte Ebene hat keine Sekunde mehr.
+    const close = sceneOf({ layers, duration: fixed(53_500), voice: voice(2_000) });
+    expect(sceneVoiceTimes(close)).toMatchObject({ anchorMs: 55_500, playLate: false });
+    expect(sceneWindows(close, overlayTiming).get("thanks")).toBeNull();
+  });
+
+  it("leaves every other scene to sceneSpans", () => {
+    for (const layers of [[video("clip", V10, late), text("title", withVoice)], [text("title"), video("clip", V10)]]) {
+      const doc = documentOf({ layers });
+      const scene = resolveEditorScene(doc, [], { w: 1920, h: 1080 }, "channel.raid", "normal", undefined, undefined, null, false, 5_000);
+      expect(sceneVoiceTimes(scene)).toBeNull();
+      expect([...sceneWindows(scene, overlayTiming)]).toEqual([...sceneSpans(scene, overlayTiming)]);
+    }
   });
 });

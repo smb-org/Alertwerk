@@ -37,6 +37,7 @@ export const reasonLabels: Record<string, string> = {
   no_rule: "Keine passende Regel", no_fallback: "Kein Rückfall-Alert verfügbar", blocked: "Durch Sperrliste blockiert",
   cooldown: "Cooldown aktiv", pending_eval: "Prüfung ausstehend", remote_eval_expired: "Prüfung abgelaufen",
   policy: "Durch Richtlinie blockiert", unavailable: "Nicht verfügbar", unconfigured: "Nicht konfiguriert",
+  announcement_unavailable: "Ansage nicht verfügbar", message_unavailable: "Nachricht nicht verfügbar",
   malformed_event: "Ereignisdaten ungültig", gift_recipient: "Geschenk-Empfänger", platform_gift: "Twitch-Geschenk", anonymous_gift: "Anonymes Geschenk",
   alert_test: "Alert-Test", merged_user: "Mitgliedschaftsereignisse zusammengeführt", replay: "Wiedergabe",
   not_authorized: "Twitch muss neu autorisiert werden.", replay_scene_unavailable: "Keine gespeicherte Szene vorhanden",

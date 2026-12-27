@@ -56,7 +56,7 @@ export function overlayState(socket: ConnectionStatus["overlay_socket"], failed:
 const TRIM_OUTDATED_HINT =
   "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
 const ORDER_OUTDATED_HINT =
-  "Die Overlay-Seite in OBS kennt den Ablauf nach der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu, bis dahin starten alle Ebenen mit dem Alert.";
+  "Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.";
 
 /** Texte an der Overlay-Zeile in "Verbindung und Status" und im Hinweis am Kopf, einer je Grund. Nur bei verbundenem Overlay; ein älterer Worker meldet die Felder nicht. */
 export function overlayOutdatedHints(socket: ConnectionStatus["overlay_socket"], failed: boolean): string[] {
@@ -67,7 +67,7 @@ export function overlayOutdatedHints(socket: ConnectionStatus["overlay_socket"],
   ];
 }
 
-/** Die Overlay-Seite in OBS kennt den Zuschnitt oder den Ablauf nach der Sprachausgabe nicht. */
+/** Die Overlay-Seite in OBS kennt den Zuschnitt oder den eingestellten Ablauf der Sprachausgabe nicht. */
 export function overlayOutdated(socket: ConnectionStatus["overlay_socket"], failed: boolean): boolean {
   return overlayOutdatedHints(socket, failed).length > 0;
 }

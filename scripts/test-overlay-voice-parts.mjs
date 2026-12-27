@@ -17,12 +17,13 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const bundle = await esbuild.build({
   stdin: { resolveDir: root, loader: "ts", contents: `
     export { composeAlertScene, readSceneMedia } from "./src/channel/scene-media";
-    export { applySceneTrim, parseSceneTrim } from "./src/shared/scene-trim";` },
+    export { applySceneTrim, parseSceneTrim } from "./src/shared/scene-trim";
+    export { sceneVoiceTimes } from "./src/shared/voice-parts-plan";` },
   bundle: true, format: "iife", globalName: "Scenes", platform: "browser", target: "es2022", write: false
 });
 const sceneContext = { URL, TextEncoder, crypto: globalThis.crypto };
 runInNewContext(bundle.outputFiles[0].text, sceneContext);
-const { composeAlertScene, readSceneMedia, applySceneTrim, parseSceneTrim } = sceneContext.Scenes;
+const { composeAlertScene, readSceneMedia, applySceneTrim, parseSceneTrim, sceneVoiceTimes } = sceneContext.Scenes;
 
 const STEP_MS = 100;
 const URLS = { announcement: "/media/announcement.mp3", message: "/media/message.mp3" };
@@ -415,6 +416,58 @@ await play("limit of 58 s", compose({ duration: fixed(55_000), layers: [text("ti
   { end: 58_000, parts: [s(55, 58), null] }, { videos: { clip: { length: 55_000 } } });
 await play("used start reserve counts", compose({ duration: fixed(52_000), layers: [text("title"), video("clip", 11)] }),
   { end: 58_000, parts: [s(53.5, 56.5), s(56.5, 58)] }, { videos: { clip: { readyAt: 1_500, length: 52_000 } } });
+
+// --- Zeitplan der Vorschau --------------------------------------------------------------------------------------------
+/**
+ * Vergleicht die Seite mit `sceneVoiceTimes`, wonach Zeitleiste und Vorschau des Editors gehen: Sprechzeiten, Start des
+ * Videos und je Video, wann es anhält und wann sein Ton endet.
+ */
+async function matchesPreview(name, sent, options = {}) {
+  const times = sceneVoiceTimes(sent.scene);
+  const page = await play(name, sent, { end: sent.scene.visible_ms,
+    parts: [...times.parts].map((span) => span && [span.startMs, span.endMs]) }, options);
+  assert.deepEqual([...times.clips.keys()], Object.keys(page.clips), `${name}: every video has times`);
+  for (const [id, { holdMs, silentMs }] of times.clips) {
+    const clip = page.clips[id];
+    const { startMs } = times.video;
+    assert.deepEqual(plays(clip), [startMs], `${name}: start of ${id}`);
+    assert.equal(calls(clip, "muted").find((entry) => entry.at > startMs && entry.value)?.at, silentMs, `${name}: sound of ${id}`);
+    assert.equal(calls(clip, "muted").findLast((entry) => entry.at <= startMs).value, false, `${name}: ${id} is heard from its start`);
+    assert.equal(calls(clip, "pause").find((entry) => entry.at > startMs).at, holdMs ?? sent.scene.visible_ms, `${name}: ${id} stops`);
+  }
+  return times;
+}
+{
+  // Ein wiederholtes 6-s-Video neben einem 10-s-Video ist bis Sekunde 10 zu hören, nicht bis 6.
+  const both = await matchesPreview("repeated video beside a longer one",
+    compose({ layers: [video("clip", 6, { loop: true }), video("other", 10)] }));
+  assert.deepEqual({ ...both.clips.get("clip") }, { holdMs: null, silentMs: 10_000 });
+  await matchesPreview("short video beside a longer one", compose({ layers: [video("clip", 6), video("other", 10)] }),
+    { videos: { clip: { length: 6_000 } } });
+  const picture = await matchesPreview("picture beside a repeated and a longer video",
+    compose({ choice: { layer_id: "entry", media_id: 21, kind: "image" },
+      layers: [image("entry", 21), video("clip", 10, { loop: true }), video("other", 20)] }), { videos: { other: { length: 20_000 } } });
+  assert.deepEqual([...picture.clips].map(([id, end]) => [id, end.holdMs, end.silentMs]), [["clip", null, 6_000], ["other", 6_000, 6_000]]);
+  await matchesPreview("video longer than a fixed duration", compose({ duration: fixed(8_000), layers: [text("title"), video("clip", 20)] }),
+    { videos: { clip: { length: null } }, events: { 7_900: ({ clips }) => { clips.clip.element.currentTime = 8; } } });
+  await matchesPreview("video between the parts", compose({ order: ["before", "after"] }));
+}
+{
+  // Die Vorschau rechnet mit voll verbrauchter Startreserve (56 s). Ist das Video sofort bereit, spielt die Seite 2 s mehr.
+  const last = (fixedMs, announcementMs) => compose({ duration: fixed(fixedMs), withMessage: false, announcementMs,
+    layers: [text("title"), video("clip", 11)] });
+  const previewed = ({ scene }) => [scene.visible_ms, ...[...sceneVoiceTimes(scene).parts].map((span) => span && [span.startMs, span.endMs])];
+  const behind = last(57_000, 2_000);
+  assert.deepEqual(previewed(behind), [56_000, null]);
+  const audios = { [URLS.announcement]: 2_000 };
+  await play("part behind the limit, reserve left", behind, { end: 58_000, parts: [s(57, 58)] }, { videos: { clip: { length: 57_000 } }, audios });
+  await play("part behind the limit, reserve used", behind, { end: 58_000, parts: [null] },
+    { videos: { clip: { readyAt: 2_000, length: 57_000 } }, audios });
+  const cut = last(54_000, 3_000);
+  assert.deepEqual(previewed(cut), [56_000, s(54, 56)]);
+  // Ab Empfang gezählt, die Uhr beginnt bei 2 s.
+  await play("part cut at the limit", cut, { end: 58_000, parts: [s(56, 58)] }, { videos: { clip: { readyAt: 2_000, length: 54_000 } } });
+}
 
 // --- 4.5: Störungen --------------------------------------------------------------------------------------------------
 const failures = [];

@@ -557,15 +557,15 @@ test("canvas zoom, exit window, and the example voice follow the resolved timing
   // Ohne sprechbaren Text gibt es keine Beispielstimme.
   await expect(tts).toHaveCount(0);
   await page.locator('[data-properties] [data-property="role-main"]').check();
-  // 0,6 s Sound, 5 s Beispielstimme und 2 s Nachlauf: zusammen 7,6 s.
-  await expect(tts).toHaveAttribute("aria-label", "Beispielstimme von 0,6 s bis 5,6 s");
-  await expect(page.locator("[data-timeline-readout]")).toHaveText(/· sichtbar 7,6 s$/u);
-  await expect(tts).toHaveAttribute("style", /left:\s*7\.89\d*%;\s*width:\s*65\.78\d*%/u);
+  // Ein neuer Alert spricht Ansage und Nachricht getrennt. 0,6 s Sound und 2 s Ansage liegen in der Mindestlänge von 6 s.
+  await expect(tts).toHaveAttribute("aria-label", "Ansage von 0,6 s bis 2,6 s");
+  await expect(page.locator("[data-timeline-readout]")).toHaveText(/· sichtbar 6,0 s$/u);
+  await expect(tts).toHaveAttribute("style", /left:\s*10%;\s*width:\s*33\.33\d*%/u);
   const exit = page.locator('[data-timeline-field="exit"][data-timeline-mode="delay"]');
   await expect(exit).toHaveAttribute("style", /left:\s*(?!0(?:\.0+)?%)/u);
   await page.locator("[data-canvas-zoom]").selectOption("75");
   await expect(page.locator("[data-canvas-zoom]")).toHaveValue("75");
-  await expect(tts).toHaveAttribute("style", /left:\s*7\.89/u);
+  await expect(tts).toHaveAttribute("style", /left:\s*10%/u);
 });
 
 test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geometry", async ({ page }) => {
@@ -1630,21 +1630,18 @@ test("„Ablauf“ is in view without scrolling at 1519 x 739, also with the ext
   }
 });
 
-/** Ein Alert mit Stimme, einem Text bis zu ihrem Ende und einem 1-s-Video danach; geöffnet im Editor. */
+/** Ein Alert mit Stimme, einem Text bis zu ihrem Ende und einem Bild danach, das 1 s steht; geöffnet im Editor. */
 async function openVoiceAlert(page: Page, clip: { enter: number; exit: number }): Promise<void> {
-  const recorded = await recordWebm(page);
   const name = uniqueName("Ablauf");
-  const mediaId = await page.evaluate(async ({ base64, durationMs, alertName, enter, exit }) => {
+  const mediaId = await page.evaluate(async ({ alertName, enter, exit }) => {
     const checked = async (response: Response): Promise<Response> => {
       if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
       return response;
     };
     const json = { "content-type": "application/json" };
     const media = await (await checked(await fetch("/api/c/4567/media", { method: "POST",
-      body: Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)),
-      headers: { "content-type": "video/webm", "x-aw-name": "e2e-ablauf.webm", "x-aw-duration-ms": String(durationMs) } }))).json() as { id: number };
-    await checked(await fetch(`/api/c/4567/media/${String(media.id)}`, { method: "PATCH", headers: json,
-      body: JSON.stringify({ trim_start_ms: null, trim_end_ms: 1_000 }) }));
+      body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      headers: { "content-type": "image/png", "x-aw-name": "e2e-ablauf.png" } }))).json() as { id: number };
     const none = { type: "none", delay_ms: 0, duration_ms: 0 };
     const fade = (ms: number) => ms > 0 ? { type: "fade", delay_ms: 0, duration_ms: ms } : none;
     await checked(await fetch("/api/c/4567/alerts", { method: "POST", headers: json, body: JSON.stringify({ name: alertName, expected_revision: 0,
@@ -1652,18 +1649,18 @@ async function openVoiceAlert(page: Page, clip: { enter: number; exit: number })
         tts: { enabled: true, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
         duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true },
         layers: [
-          { id: "clip", name: "Video", type: "video", x: 10, y: 10, w: 60, h: 60, z: 0, opacity: 1, states: ["normal"],
-            enter: fade(enter), exit: fade(exit), media_id: media.id, audio: false, loop: false, fit: "contain", start: "after_voice" },
+          { id: "clip", name: "Bild", type: "image", x: 10, y: 10, w: 60, h: 60, z: 0, opacity: 1, states: ["normal"],
+            enter: fade(enter), exit: fade(exit), media_id: media.id, fit: "contain", start: "after_voice" },
           { id: "text", name: "Text", type: "text", x: 10, y: 75, w: 80, h: 20, z: 1, opacity: 1, states: ["normal"], enter: none, exit: none,
             text: "{name} ist da", role: "main", font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null,
             shadow: null, align: "center", valign: "middle", max_lines: 2, bg: null, end: "with_voice" }] } }) }));
     return media.id;
-  }, { base64: recorded.body.toString("base64"), durationMs: recorded.durationMs, alertName: name, ...clip });
+  }, { alertName: name, ...clip });
   uploadedMediaByPage.set(page, [mediaId]);
   await reopenEditor(page);
   await page.locator("[data-alert-list] .alert-tile").filter({ hasText: name }).locator("[data-alert-open]").click();
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
-  // 5 s Beispielstimme und danach 1 s Video.
+  // 5 s Beispielstimme und danach 1 s Bild.
   await expect(page.locator("[data-timeline-readout]")).toContainText("sichtbar 6,0 s");
 }
 

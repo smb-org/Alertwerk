@@ -1,8 +1,9 @@
-import { useId, useRef } from "react";
-import type { CanvasSize } from "../../shared/types";
+import { useId, useMemo, useRef } from "react";
+import type { AlertDocument, CanvasSize, VoicePosition } from "../../shared/types";
 import { EXACT_MAX_MS, EXACT_MIN_MS } from "../../shared/media-list";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
-import { resolveEditorScene, sampleTextForTemplate } from "./preview";
+import { isVideoLayer, playableVoiceOrder } from "../../shared/voice-parts";
+import { resolveEditorScene, resolveTimedScene, sampleTextForTemplate } from "./preview";
 import type { EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
@@ -11,6 +12,9 @@ import { setDurationChoice, speaksOverVideo, type DurationChoice } from "./media
 import { isAnchored } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { PropertyInput } from "./PropertyInput";
+import {
+  hidesMainText, isVoiceCut, readVoiceSetting, removesMessageFromText, setVoicePosition, voiceMayBeCut, voiceSummary
+} from "./voice-setting";
 
 interface AlertSettingsProps {
   store: EditorStore;
@@ -29,8 +33,10 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
   if (!doc) return null;
 
   const documentValue = doc;
-  // A fixed duration counts anew for the layers that start after the voice.
-  const countsFromVoiceEnd = doc.duration.mode === "fixed" && doc.layers.some((layer) => isAnchored(layer, "start"));
+  // A fixed duration counts anew for the layers that start after the voice. With `tts.order` a video is none of them.
+  const ordered = playableVoiceOrder(doc) !== null;
+  const countsFromVoiceEnd = doc.duration.mode === "fixed" &&
+    doc.layers.some((layer) => isAnchored(layer, "start") && !(ordered && isVideoLayer(layer)));
   const exactMedia = doc.duration.exact === true && doc.duration.mode === "media";
   const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const mainTextValue = mainText?.type === "text" ? mainText.text : "";
@@ -138,17 +144,13 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
     <div className="alert-voice-settings">
       <PropertyInput label="Text vorlesen (Google)" name="tts.enabled" type="checkbox" value={doc.tts.enabled}
         onCommit={(value) => update("tts.enabled", value)} />
-      {doc.tts.enabled && speaksOverVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
-        Die Stimme spricht über den Ton des Videos.</p>}
       {doc.tts.enabled && <>
-        {/* Die rechte Zelle ist für den Start der Sprachausgabe frei (#208). */}
-        <div className="alert-voice-row">
         <PropertyInput label="Stimme" name="tts.voice" value={doc.tts.voice}
           options={voices.map((voice) => [voice, voiceLabels[voice] ?? voice] as [string, string])}
           onCommit={(value) => update("tts.voice", value)} />
-        </div>
         <PropertyInput label="Nachricht des Zuschauers vorlesen" name="tts.read_user_text" type="checkbox" value={doc.tts.read_user_text}
           onCommit={(value) => update("tts.read_user_text", value)} />
+        <VoiceOrderFields store={store} doc={doc} media={media} savedSceneSize={savedSceneSize} />
         <PropertyInput label="Gesprochener Text (optional)" name="tts.text" value={doc.tts.text ?? ""} multiline maxLength={200}
           placeholder="Leer = der angezeigte Text wird vorgelesen"
           onCommit={(value) => update("tts.text", value, "debounced")} />
@@ -165,6 +167,46 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
         : <ul>{usedBy.map((entry, index) => <li key={index}>{entry.name}</li>)}</ul>}
     </div>
   </div>;
+}
+
+const VOICE_POSITIONS: ReadonlyArray<readonly [VoicePosition, string]> =
+  [["before", "Vor dem Video"], ["with", "Zum Video"], ["after", "Nach dem Video"]];
+
+/** Wann Ansage und Nachricht sprechen. Satz und Hinweise stehen darunter, damit die Felder an ihrem Platz bleiben. */
+function VoiceOrderFields({ store, doc, media, savedSceneSize }: Pick<AlertSettingsProps, "store" | "media" | "savedSceneSize"> & {
+  doc: AlertDocument;
+}) {
+  const preview = useEditor(store, (snapshot) => snapshot.preview);
+  const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const { type, state, media: previewMedia, extreme } = preview;
+  const tooLong = useMemo(() => voiceMayBeCut(doc, media, savedSceneSize) || (playableVoiceOrder(doc) !== null &&
+    isVoiceCut(resolveTimedScene(doc, media, savedSceneSize, { type, state, media: previewMedia, extreme }, blockTerms))),
+  [blockTerms, doc, extreme, media, previewMedia, savedSceneSize, state, type]);
+  const summaryId = useId();
+  const readHintId = useId();
+  const { order, hasVideo } = readVoiceSetting(doc);
+  const messageUnread = hasVideo && !doc.tts.read_user_text;
+  const options = order ? VOICE_POSITIONS : [["mixed", "Gemischt"] as const, ...VOICE_POSITIONS];
+  const field = (part: "announcement" | "message", label: string, describedBy: string) =>
+    <PropertyInput label={label} name={`tts.order.${part}`} value={order?.[part] ?? "mixed"} options={options}
+      disabledOptions={["mixed"]} disabled={!hasVideo} describedBy={describedBy}
+      onCommit={(value) => store.actions.mutate((next) => setVoicePosition(next, part, value as VoicePosition))} />;
+  return <>
+    <div className="alert-voice-row">
+      {field("announcement", "Ansage", summaryId)}
+      {field("message", "Nachricht des Zuschauers", messageUnread ? `${summaryId} ${readHintId}` : summaryId)}
+    </div>
+    <p className="spoken-text-help alert-voice-summary" id={summaryId} data-voice-summary>{voiceSummary(doc)}</p>
+    {messageUnread && <p className="spoken-text-help" id={readHintId}>Nachricht: Wirkt nur, wenn die Nachricht vorgelesen wird.</p>}
+    {tooLong && <p className="spoken-text-help" data-voice-length-hint>
+      Dieser Alert kann zu lang werden. Dann wird die Sprachausgabe am Ende abgeschnitten.</p>}
+    {removesMessageFromText(doc) && <p className="spoken-text-help">
+      Die Nachricht wird aus dem gesprochenen Text herausgenommen und einzeln vorgelesen.</p>}
+    {hidesMainText(doc) && <p className="spoken-text-help">
+      Der Haupttext ist nicht die ganze Zeit zu sehen, weil seine Ebene an der Sprachausgabe hängt.</p>}
+    {speaksOverVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
+      Die Stimme spricht über den Ton des Videos.</p>}
+  </>;
 }
 
 /** The "Bilder und GIFs zeigen" field; shown while the alert lasts „Genau wie das Medium“. */

@@ -159,7 +159,7 @@ Enden alle Ebenen mit der Sprachausgabe, zählt wie in #185 nur ihre längste Au
 
 Das echte Ende des Videos verlängert den Alert nur, solange noch ein Teil oder eine Ebene darauf wartet; sonst zählt die geplante Länge.
 
-**Eine Grenze:** Ein Alert mit dem neuen Ablauf endet spätestens **58 s nach dem Empfang**, einschließlich Startreserve und aller Wartezeiten. Was dann noch läuft, wird abgeschnitten, was noch nicht begonnen hat, entfällt. Er meldet regulär `ok`. Die harte Frist ist für solche Szenen immer 60 s, es bleiben also 2 s Abstand. Vorschau und Plan rechnen wie in #185 mit 56 s bei Startreserve, sonst 58 s.
+**Eine Grenze:** Ein Alert mit dem neuen Ablauf endet spätestens **58 s nach dem Empfang**, einschließlich Startreserve und aller Wartezeiten. Was dann noch läuft, wird abgeschnitten, was noch nicht begonnen hat, entfällt. Er meldet regulär `ok`. Die harte Frist ist für solche Szenen immer 60 s, es bleiben also 2 s Abstand. Vorschau und Plan rechnen wie in #185 mit 56 s bei Startreserve, sonst 58 s. Zeitleiste und Vorschau zeigen diese vorsichtige Planung: Ein Balken wird dort abgeschnitten, ein Teil dahinter entfällt samt Zeile. Das Overlay kann bis zu 2 s mehr spielen, wenn das Video sofort bereit ist; der Editor baut die Reserve nicht nach.
 
 - Hinten steht meist die Nachricht. **Bei langer fester Dauer oder Höchstdauer kann es auch die Ansage treffen**, bei 58 s fester Dauer kommt „Nach dem Video“ gar nicht mehr zu Wort. Der Editor warnt davor.
 - Mit genauer Dauer reicht der Platz: höchstens 30 s Video, grob 15 s Sprache für 200 Zeichen **(U, Schätzung)** und die Wartezeiten.
@@ -215,25 +215,30 @@ Folgt auf ein ausgefallenes Video noch ein Teil „nach“, erscheint es auch sp
 
 Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe:
 
-- Zwei Auswahlfelder nebeneinander: **„Ansage“** und **„Nachricht des Zuschauers“**, je „Vor dem Video“, „Zum Video“, „Nach dem Video“. Der Editor hält neben „Stimme“ nur **eine** Zelle frei, gebraucht wird eine eigene Zeile.
-- Ein Satz darunter fasst zusammen: „Erst das Video, dann die Ansage, dann die Nachricht.“
+- Zwei Auswahlfelder nebeneinander in einer eigenen Zeile: **„Ansage“** und **„Nachricht des Zuschauers“**, je „Vor dem Video“, „Zum Video“, „Nach dem Video“.
+- Ein Satz darunter fasst zusammen: „Erst das Video, dann die Ansage, dann die Nachricht.“ Hinweise stehen unter Feldern und Satz, damit sich die Felder beim Bedienen nicht verschieben.
+- Neue Alerts starten mit Video, dann Ansage, dann Nachricht (beide „Nach dem Video“). Bestehende Alerts bleiben unverändert **(N)**.
 - Ist das Vorlesen der Nachricht aus, bleibt ihr Feld bedienbar: „Wirkt nur, wenn die Nachricht vorgelesen wird.“ Eine Regel kann das einschalten.
 - Ohne „Video“ sind beide Felder gesperrt: „Dieser Alert hat kein Video. Die Teile werden nacheinander gesprochen.“ Gespeichertes bleibt erhalten.
 
-**Der Start „des Videos“ wird nur noch hier gesteuert (F)**, auch bei Nr. 1 und Nr. 5. An der Ebene und in der Zeitleiste ist er sichtbar, aber gesperrt: „Richtet sich nach Alert → Sprachausgabe.“ „Ende: Mit der Sprachausgabe“ bleibt am Video nur bei Nr. 5 wählbar. Andere Ebenen behalten beide Einstellungen.
+**Der Start „des Videos“ wird nur noch hier gesteuert (F)**, auch bei Nr. 1 und Nr. 5. An der Ebene und in der Zeitleiste ist er sichtbar, aber gesperrt: „Richtet sich nach Alert → Sprachausgabe.“ Dort steht, was gilt: „Sofort“, „Nach der Ansage“, „Nach der Nachricht“ oder bei Nr. 1 „Nach der Sprachausgabe“. Der gespeicherte Anker allein hieße auch bei „vor, nach“ „Nach der Sprachausgabe“. „Ende: Mit der Sprachausgabe“ bleibt am Video nur bei Nr. 5 wählbar. Andere Ebenen behalten beide Einstellungen.
+
+**Wann der Editor den Anker am Video schreibt (F):** nur bei einer Auswahl in den beiden Feldern, bei neuen oder gewechselten Medienebenen und beim Speichern, dort erst nach dem Vergleich auf Änderungen. Sonst ist er für die Anzeige abgeleitet; Lautstärke oder Name fassen ihn im Entwurf nicht an. Eine neue Video-Ebene bei Nr. 1 übernimmt den gemeinsamen Start der vorhandenen, bei „Gemischt“ startet sie sofort.
 
 **Bestand:** Starten alle Ebenen „des Videos“ sofort, steht „Zum Video“ da, starten alle nach der Stimme, „Vor dem Video“. Starten sie verschieden, zeigen beide Felder „Gemischt“ mit „Die Videos starten zu verschiedenen Zeiten.“ Das bleibt so, auch beim Speichern anderer Änderungen. Erst eine bewusste Auswahl gleicht sie an; das andere Feld steht danach auf „Zum Video“. Jede Auswahl ist ein Schritt für Rückgängig.
 
-**Zeitleiste und Vorschau:** Die Beispielstimme bleibt zusammen 5 s. Mit gespeichertem Ablauf zeigt sie zwei beschriftete Balken, Ansage 2 s und Nachricht 3 s; ohne Nachricht im Vorschauereignis nur die Ansage. Die Linie „Sprachende“ steht dort, wo andere Ebenen einsetzen (4.3). Abspielen und Vorspulen nutzen dieselbe Rechnung wie das Overlay.
+**Zeitleiste und Vorschau:** Die Beispielstimme bleibt zusammen 5 s. Mit gültigem `tts.order` zeigt sie zwei Zeilen mit je einem Balken, „Ansage · 2,0 s“ und „Nachricht · 3,0 s“; auf schmalen Achsen passte die Beschriftung nicht in den Balken. Nur gesprochene Teile haben eine Zeile. Ob die Nachricht möglich ist, entscheidet die Vorleseeinstellung des Alerts, auch wenn das Vorschauereignis keine Nachricht hat; dann steht nur die Ansage da. Alerts ohne `tts.order` (auch Nr. 1 und Nr. 5) behalten „Beispielstimme · 5,0 s“, denn im Stream ist es ein gemeinsames Audio. Die Linie „Sprachende“ steht dort, wo andere Ebenen einsetzen (4.3). Abspielen und Vorspulen nutzen dieselbe Rechnung wie das Overlay. Auch die Startreserve gilt: Startet das Video sofort, hält die Vorschau die Uhr an, bis es bereit ist, höchstens 2 s.
 
 **Hinweise,** keiner sperrt das Speichern:
 
 | Anlass | Text |
 |---|---|
-| Video, Sound und lange Sprache passen nicht in die Grenze | „Dieser Alert kann zu lang werden. Dann wird die Sprachausgabe am Ende abgeschnitten.“ |
-| `tts.order` gesetzt, Vorlage enthält `{message}` oder `{args}` | „Die Nachricht wird aus dem gesprochenen Text herausgenommen und einzeln vorgelesen.“ |
+| Video, Sound und lange Sprache passen nicht in die Grenze (nur mit `tts.order`) | „Dieser Alert kann zu lang werden. Dann wird die Sprachausgabe am Ende abgeschnitten.“ |
+| `tts.order` gesetzt, die Nachricht wird vorgelesen, Vorlage enthält `{message}` oder `{args}` | „Die Nachricht wird aus dem gesprochenen Text herausgenommen und einzeln vorgelesen.“ |
 | Haupttext hängt an der Sprachausgabe | „Der Haupttext ist nicht die ganze Zeit zu sehen, weil seine Ebene an der Sprachausgabe hängt.“ |
-| Ein Teil „Zum Video“, das Video hat Ton | „Die Stimme spricht über den Ton des Videos.“ (heute vorhanden, richtet sich künftig nach der Stelle) |
+| Ein Teil „Zum Video“, das Video hat Ton | „Die Stimme spricht über den Ton des Videos.“ |
+
+„Kann zu lang werden“ rechnet mit 15 s Sprache (Schätzung aus 4.4) auf dem letzten eingestellten Teil, jedem Eintrag der Medienliste und dem Sound des Alerts. Der Hinweis erscheint, sobald die Sprache bei einem Eintrag abgeschnitten wird; der längste allein genügt nicht, weil mit einem Video die Startreserve abgeht. Er hängt nicht am Vorschauereignis und erscheint auch, wenn schon die Beispielstimme abgeschnitten wird. Ohne `tts.order` wird keine Sprache abgeschnitten.
 
 ## 8 Abnahmekriterien
 

@@ -121,6 +121,24 @@ export interface LayerWindow {
   endMs: number | null;
 }
 
+/**
+ * Whether the entrance of a layer still waits when the layer leaves with the voice. It does not come any more then, like
+ * in `leaveWithVoice` of the overlay.
+ */
+export function entranceDropped(enter: LayerAnimation, startMs: number, leaveMs: number): boolean {
+  return enter.type !== "none" && startMs + enter.delay_ms >= leaveMs;
+}
+
+/**
+ * Window of a layer that ends with the voice. One that still waits to fade or slide in is gone at once, without an exit;
+ * one that scales in is already to be seen and leaves with its exit.
+ */
+export function leavingWindow({ enter, exit }: Pick<CompositionLayer, "enter" | "exit">, leaveMs: number, visibleMs: number): LayerWindow {
+  const unseen = enter.type !== "scale" && entranceDropped(enter, 0, leaveMs);
+  const exitEndMs = leaveMs + (unseen ? 0 : exit.delay_ms + exit.duration_ms);
+  return { startMs: 0, exitStartMs: leaveMs, endMs: Math.min(visibleMs, exitEndMs) };
+}
+
 /** Planned window of every layer by id; `null` for a late layer that drops out because no time is left for it. */
 export function sceneSpans(
   scene: Pick<ResolvedScene, "visible_ms" | "start_wait_ms" | "after_voice" | "layers">,
@@ -142,10 +160,8 @@ export function sceneSpans(
   }
   const { exitStartMs } = timing(scene.visible_ms, exits, transitionMs);
   for (const layer of scene.layers) {
-    if (order && layer.end === "with_voice") {
-      const exitEndMs = transitionMs + layer.exit.delay_ms + layer.exit.duration_ms;
-      spans.set(layer.id, { startMs: 0, exitStartMs: transitionMs, endMs: Math.min(scene.visible_ms, exitEndMs) });
-    } else if (order && layer.start === "after_voice") {
+    if (order && layer.end === "with_voice") spans.set(layer.id, leavingWindow(layer, transitionMs, scene.visible_ms));
+    else if (order && layer.start === "after_voice") {
       spans.set(layer.id, playLate ? { startMs: transitionMs, exitStartMs, endMs: scene.visible_ms } : null);
     } else spans.set(layer.id, { startMs: 0, exitStartMs, endMs: scene.visible_ms });
   }

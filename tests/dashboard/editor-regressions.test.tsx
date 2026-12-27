@@ -810,8 +810,8 @@ describe("composition editor regression behavior", () => {
   });
 
   it("applies a reloaded alert although a field was set anew in the meantime", async () => {
-    const alert = fixtureAlert();
-    alert.doc.layers[0] = { start: "after_voice", ...alert.doc.layers[0]! } as AlertDocument["layers"][number];
+    const alert = followWaveAlert();
+    alert.doc.layers[1] = { start: "after_voice", ...alert.doc.layers[1]! } as AlertDocument["layers"][number];
     let finishReload!: (response: Response) => void;
     let reading = false;
     const { window } = await initializeEditor((path, method) => {
@@ -829,11 +829,71 @@ describe("composition editor regression behavior", () => {
     await vi.waitFor(() => expect(reload()).toBeDefined());
     act(() => { fireEvent.click(reload() as unknown as Element); });
     await vi.waitFor(() => expect(reading).toBe(true));
+    query<HTMLButtonElement>(window.document, '[data-layer-list] [data-layer-id="count"] .layer-select')!.click();
     changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="start"]', "");
     changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="start"]', "after_voice");
     finishReload(Response.json({ ...alert, name: "Server name", revision: 2 }));
     await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Server name"));
     await window.happyDOM.abort();
+  });
+
+  describe("Start des Videos beim Speichern", () => {
+    const orderAlert = (patch: (doc: AlertDocument) => void): AlertRow => {
+      const alert = fixtureAlert();
+      alert.doc.tts.enabled = true;
+      patch(alert.doc);
+      return alert;
+    };
+    const stale = () => orderAlert((doc) => {
+      doc.tts.order = { announcement: "after", message: "after" };
+      doc.layers[0]!.start = "after_voice";
+    });
+    const open = async (alert: AlertRow) => {
+      const sent: AlertRow[] = [];
+      const { window } = await initializeEditor((_path, method, body) => {
+        if (method !== "PUT") return Response.json({});
+        const saved = { ...alert, ...JSON.parse(body!) as Pick<AlertRow, "name" | "doc">, revision: 2 };
+        sent.push(saved);
+        return Response.json(saved);
+      }, undefined, [alert]);
+      return { window, sent, dirty: () => query<HTMLElement>(window.document, "[data-page-save]")?.dataset.editorDirty };
+    };
+
+    it("öffnet einen alten Anker unverändert, zeigt den wirksamen Start und sendet ohne Änderung nichts", async () => {
+      const { window, sent, dirty } = await open(stale());
+      const start = query<HTMLSelectElement>(window.document, '[data-properties] [data-property="start"]');
+      expect(start.selectedOptions[0]!.textContent).toBe("Sofort");
+      expect(dirty()).not.toBe("true");
+      save(window);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(sent).toEqual([]);
+      await window.happyDOM.abort();
+    });
+
+    it("sendet nach dem Umbenennen den abgeleiteten Start und ist danach gespeichert", async () => {
+      const { window, sent, dirty } = await open(stale());
+      changeValue<HTMLInputElement>(window, "[data-alert-name]", "Neuer Name");
+      expect(dirty()).toBe("true");
+      save(window);
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]!.doc.tts.order).toEqual({ announcement: "after", message: "after" });
+      expect(sent[0]!.doc.layers[0]).not.toHaveProperty("start");
+      await vi.waitFor(() => expect(dirty()).toBe("false"));
+      await window.happyDOM.abort();
+    });
+
+    it("lässt gemischte Starts beim Umbenennen und Speichern gleich", async () => {
+      const mixed = orderAlert((doc) => {
+        doc.layers.push({ ...structuredClone(doc.layers[0]!), id: "late", name: "Spät", start: "after_voice" } as AlertDocument["layers"][number]);
+      });
+      const { window, sent, dirty } = await open(mixed);
+      changeValue<HTMLInputElement>(window, "[data-alert-name]", "Neuer Name");
+      save(window);
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]!.doc).toEqual(mixed.doc);
+      await vi.waitFor(() => expect(dirty()).toBe("false"));
+      await window.happyDOM.abort();
+    });
   });
 
   it("forces Alert-Box conflict reloads to fetch the latest server version", async () => {
