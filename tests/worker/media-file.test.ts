@@ -14,6 +14,7 @@ type Rpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
 interface DirectoryRpc {
   removeMember(channelId: string, userId: string): Promise<boolean>;
+  bumpEpoch(userId: string): Promise<unknown>;
   touchUser(userId: string, login: string): Promise<{ epoch: number }>;
   storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
   addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
@@ -372,6 +373,30 @@ describe.each(["Upload", "Ersatz"] as const)("Reservierung nennt die Datei: %s",
     });
   }
 
+  for (const [loss, status, error, lose] of [
+    ["Rolle entzogen", 403, "forbidden", (channel, by) => directory().removeMember(channel.id, by.id)],
+    ["Session widerrufen", 403, "forbidden", (_channel, by) => directory().bumpEpoch(by.id)],
+    ["Kanal gesperrt", 403, "forbidden", (channel) => directory().setStatus(channel.id, "suspended")],
+    ["Verzeichnis nicht erreichbar", 503, "authorization_unavailable", async () => {
+      vi.spyOn(env.DIRECTORY, "getByName").mockImplementationOnce(() => { throw new Error("directory_down"); });
+    }]
+  ] as Array<[string, number, string, (channel: Person, by: Person) => Promise<unknown>]>) {
+    it(`während der Übertragung ${loss}: weder Medienzeile noch Eintrag, Datei vorgemerkt`, async () => {
+      const { channel, send } = await setup();
+      const manager = await person();
+      await directory().addMember(channel.id, manager.id, "mod", "manager", channel.id);
+      const before = [await ownMedia(channel), await entryCount(channel)];
+      const remove = vi.spyOn(env.MEDIA, "delete");
+      afterPut(() => lose(channel, manager));
+      const response = await send({}, manager);
+      expect([response.status, await errorOf(response)]).toEqual([status, error]);
+      expect([await ownMedia(channel), await entryCount(channel)]).toEqual(before);
+      expect(await abandoned(channel)).toHaveLength(1);
+      expect(await abandoned(channel)).toEqual(await objects(channel));
+      expect(remove).not.toHaveBeenCalled();
+    });
+  }
+
   it("ein angehaltener Put endet mit 408 und ist vorgemerkt, auch wenn er danach noch fertig wird", async () => {
     const { channel, send } = await setup();
     const before = await ownMedia(channel);
@@ -408,24 +433,17 @@ describe("Reservierungen und Kontingent", () => {
     expect((await upload(channel, { path: "/media" })).status).toBe(413);
   });
 
-  it("Ersatz: entzogenes Recht und unerwartete Ausnahme merken vor", async () => {
+  it("Ersatz: eine unerwartete Ausnahme merkt vor", async () => {
     const channel = await addChannel();
     const id = (await medium(channel)).id as number;
-    const manager = await person();
-    await directory().addMember(channel.id, manager.id, "mod", "manager", channel.id);
     const remove = vi.spyOn(env.MEDIA, "delete");
-    afterPut(() => directory().removeMember(channel.id, manager.id));
-    const refused = await replace(channel, id, {}, manager);
-    expect([refused.status, await errorOf(refused)]).toEqual([403, "forbidden"]);
-    expect(await abandoned(channel)).toHaveLength(1);
-
     // Das Lesen der Zeile nach dem Put wirft.
     afterPut(() => sql(channel, "ALTER TABLE media RENAME TO media_weg"));
     const failed = await replace(channel, id).catch(() => null);
     expect(failed?.ok ?? false).toBe(false);
     await sql(channel, "ALTER TABLE media_weg RENAME TO media");
-    expect(await abandoned(channel)).toHaveLength(2);
-    expect(await abandoned(channel)).toEqual((await objects(channel)).sort());
+    expect(await abandoned(channel)).toHaveLength(1);
+    expect(await abandoned(channel)).toEqual(await objects(channel));
     expect(remove).not.toHaveBeenCalled();
   });
 

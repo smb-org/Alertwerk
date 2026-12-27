@@ -1250,6 +1250,15 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const changes = this.changeContext();
     return runUpload({ env: this.env, changes, channelId, request,
       wake: () => this.trackBackgroundWork(this.nextWake()) }, async (media, save) => {
+      let confirmed: ChangeActor;
+      try {
+        // The last `await` before the transaction: nothing can take the role away unnoticed.
+        confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
+          ["owner", "manager", "admin"]);
+      } catch (error) {
+        if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+        throw error;
+      }
       const refused = save(() => {
         const now = Date.now();
         const { id } = this.ctx.storage.sql.exec<{ id: number }>(
@@ -1257,7 +1266,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
            VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
           media.key, media.kind, media.mime, media.bytes, media.durationMs, media.name, now
         ).one();
-        recordUpload(changes, id, actor, now);
+        recordUpload(changes, id, confirmed, now);
       });
       if (refused) return refused;
       const row = this.ctx.storage.sql.exec<{

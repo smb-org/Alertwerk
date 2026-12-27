@@ -83,7 +83,7 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 
 **Altreste:** Dateien aus der Zeit davor, Reste nach einem Rückfall und ein Put nach dem letzten Löschen haben keine Reservierung und werden nicht erfasst. Zu finden wären sie alle durch Abgleich der R2-Liste mit den Medienzeilen, mit Mindestalter und Zeilen, die **nach** der Liste gelesen werden. Sie sind nicht öffentlich abrufbar (`isServableMedia`) und kosten nur Speicher; in Produktion wurde keiner beobachtet. Das ist eine eigene Arbeit und beginnt mit reinem Zählen.
 
-**Nicht in diesem PR:** `createMedia` prüft die Rolle vor dem Commit nicht erneut, anders als der Ersatz. Das bleibt so und ist eine eigene Arbeit; der Vertrag von „Abschließen“ lässt sie ohne Umbau zu.
+**Rolle vor dem Commit:** Auch `createMedia` bestätigt die Person nach dem Put mit `confirmActor`, wie der Ersatz: als letztes `await` vor der Transaktion, mit denselben Fehlercodes (`403 forbidden`, `503 authorization_unavailable`). Wer während der Übertragung Rolle oder Session verliert, oder wenn der Kanal gesperrt wird, legt weder Medium noch Eintrag an; die Datei wird als abgebrochen vorgemerkt.
 
 ## Global Constraints
 
@@ -93,7 +93,7 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 
 ## Reihenfolge
 
-1 → 2 → 3 → 4, nacheinander. 1 und 2 gehören in denselben PR: Ohne 2 blieben Reservierungen liegen. Je Task: Test rot sehen, umsetzen, grün, `pnpm typecheck`, `pnpm lint`, Commit.
+1 → 2 → 2b → 3 → 4, nacheinander. 1 und 2 gehören in denselben PR: Ohne 2 blieben Reservierungen liegen. Je Task: Test rot sehen, umsetzen, grün, `pnpm typecheck`, `pnpm lint`, Commit.
 
 ### Task 1: Reservierung nennt die Datei
 
@@ -114,6 +114,13 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 - [x] Test Daueralarm: gesperrter Kanal, das Papierkorb-Löschen hängt, inzwischen wird ein Rest fällig. Der nächste Alarm liegt 1 h später, nach dem Ende der Aufgabe sofort. Dasselbe im aktiven Kanal, und umgekehrt mit hängendem Rest und fälligem Papierkorb.
 - [x] Tests: gesperrter Kanal bekommt einen Alarm und räumt auf; höhere Schemaversion löscht nichts und plant nichts; Zeile einer älteren Version verschwindet folgenlos.
 - [x] Umsetzen. Commit: `🐛 fix(media): Reste abgebrochener Uploads aufräumen`
+
+### Task 2b: Rolle beim Hochladen erneut prüfen
+
+**Files:** `src/channel/admin.ts` (`createMedia`), `src/index.ts` (Session-Epoche auch beim Upload weiterreichen), `src/dashboard/sections/upload-messages.ts`, `docs/designs/aenderungsverlauf.md` (Abschnitt 5). Tests: `media-file.test.ts`, `index.test.ts`, Dashboard-Tests zu beiden Wegen.
+
+- [x] Tests, für Upload und Ersatz: Rolle entzogen, Session widerrufen, Kanal gesperrt, Verzeichnis nicht erreichbar, je nach dem Put. Weder Medienzeile noch Eintrag, Datei vorgemerkt.
+- [x] Umsetzen. Commit: `🐛 fix(media): Berechtigung nach dem Hochladen erneut prüfen`
 
 ### Task 3: Doku
 

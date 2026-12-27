@@ -46,9 +46,13 @@ describe("ReplaceMediaFile", () => {
     click.mockRestore();
   });
 
-  it("nennt nach zu langem Hochladen den Grund", async () => {
-    vi.mocked(sendUpload).mockRejectedValueOnce(new Error("upload_timeout"));
+  it.each([
+    ["upload_timeout", /Das Hochladen hat zu lange gedauert\./u],
+    ["forbidden", /Du darfst in diesem Kanal keine Medien hochladen\./u],
+    ["authorization_unavailable", /Die Berechtigung ließ sich gerade nicht prüfen\./u]
+  ])("nennt nach %s den Grund", async (code, expected) => {
+    vi.mocked(sendUpload).mockRejectedValueOnce(new Error(code));
     choose();
-    expect(await screen.findByText(/Das Hochladen hat zu lange gedauert\./u)).toBeVisible();
+    expect(await screen.findByText(expected)).toBeVisible();
   });
 });
