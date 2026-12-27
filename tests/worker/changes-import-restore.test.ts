@@ -692,6 +692,28 @@ it("ein zurückgeholter Zählerstand zählt nicht noch einmal, wenn der Eintrag 
   expect(await sql(channel, "SELECT label, value FROM counter WHERE name = 'tode'")).toEqual([{ label: "Tode", value: 10 }]);
 });
 
+it("ein Import mit verlängerter Frist und sein Zurückholen zusammen: der Zählerstand bleibt, der Name kommt zurück", async () => {
+  const channel = await addChannel();
+  const { body } = await furnish(channel);
+  const seq = await importInto(channel, body);
+  const back = (await restore(channel, [seq])).seq as number;
+  await call(channel, "POST", "/counters/tode/value", { value: 25, generation: Number((await sql(channel,
+    "SELECT value FROM kv WHERE key = 'counter_generation'"))[0]?.value ?? 0) });
+  const set = (await sql(channel, "SELECT MAX(seq) AS seq FROM change_entry"))[0]!.seq as number;
+  await sql(channel, "UPDATE change_entry SET at = at - ? WHERE seq = ?", 91 * 24 * 60 * 60 * 1_000, seq);
+  for (const seqs of [[seq, back], [seq, back, set]]) {
+    const chosen = (await Promise.all(seqs.map((entry) => elements(channel, entry)))).flat();
+    const exclude = chosen.filter((item) => item.element_key !== "tode")
+      .map((item) => ({ seq: item.seq, kind: item.element_kind, key: item.element_key }));
+    await call(channel, "PUT", "/counters/tode", { label: "Danach", goal: 7 });
+    expect((await check(channel, seqs, { exclude })).elements).toMatchObject([{ key: "tode", status: "limited", issues: [{ code: "state_lost" }] }]);
+    await restore(channel, seqs, { exclude });
+    expect(await sql(channel, "SELECT label, value, goal FROM counter WHERE name = 'tode'")).toEqual([{ label: "Tode", value: 25, goal: null }]);
+    // Nothing else is left to come back.
+    expect((await check(channel, seqs, { exclude })).elements).toMatchObject([{ key: "tode", status: "impossible", issues: [{ code: "state_lost" }] }]);
+  }
+});
+
 describe("„Sonst“ beim Zurückholen des Zurückholens", () => {
   const FALLBACK = "SELECT record_id, name, choices, position FROM rule WHERE event_type = 'channel.follow' AND is_fallback = 1";
 
