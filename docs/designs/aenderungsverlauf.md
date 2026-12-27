@@ -295,10 +295,10 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 | Vorgang | Teilfehler |
 |---|---|
 | Löschen | keiner möglich, R2 ist nicht beteiligt. `503 media_delete_failed` entfällt |
-| Hochladen | wie heute: erst R2, dann Zeile **und Eintrag** in einer Transaktion; scheitert sie, wird das Objekt gelöscht. Siehe unten |
+| Hochladen | erst R2, dann Zeile **und Eintrag** in einer Transaktion; scheitert sie, löscht der Alarm die Datei später. Siehe unten |
 | Endgültig löschen | siehe 3.2; hängt nur in einer eigenen Aufgabe neben dem Alarm-Tick am Netz (8.4), höchstens 5 Dateien je Lauf |
 
-**Verwaiste Uploads, außerhalb des Umfangs:** Bricht ein Upload nach dem R2-Put ab oder scheitert danach auch das Löschen, bleibt schon heute eine Datei ohne Zeile zurück (`persistMediaMetadata`, `src/media.ts`). Das gehört in ein eigenes Issue (#183): R2-Schlüssel vor dem Put in der Reservierung festhalten und danach abgleichen. Der Verlauf fügt dem Weg keinen neuen erwartbaren Fehler hinzu: Person und Vorbedingungen werden **vor** dem Put geprüft, der Eintrag enthält keinen Stand, und die Obergrenze aus 8.3 lehnt nie einen Upload ab. Übrig bleiben Speicherfehler, an denen auch die Medienzeile scheitern würde.
+**Verwaiste Uploads:** Bricht ein Upload nach dem Put in R2 ab, nennt seine Reservierung die Datei weiter, denn `reservation_id` ist der letzte Teil des R2-Schlüssels. Der Alarm löscht sie 60 min nach der Reservierung (`src/channel/media-upload.ts`, Spec Abschnitt 10.1). Einen Eintrag im Verlauf gibt es dafür nicht, denn es gab nie ein Medium. Der Verlauf selbst bringt kaum neue Gründe für einen Abbruch: Die Person wird vor dem Put geprüft und danach erneut (Abschnitt 5), der Eintrag enthält keinen Stand, und die Obergrenze aus 8.3 lehnt nie einen Upload ab. Übrig bleiben Speicherfehler, an denen auch die Medienzeile scheitern würde.
 
 **Rollen und Kanalanlage (`DirectoryObject`):** Mitgliedschaft und eine Zeile in `change_outbox` entstehen dort in einer Transaktion. Danach übergibt der Worker die Zeile an das `ChannelObject`, das sie anhand ihrer ID höchstens einmal einträgt, mit der ursprünglichen Zeit; erst dann wird sie gelöscht. Scheitert die Übergabe, gilt die Rollenänderung trotzdem. Jeder Aufruf des Verlaufs holt offene Zeilen zuerst nach. Gelingt das nicht, zeigt er „Rollen-Änderungen fehlen gerade“ statt still unvollständig zu sein. Sortiert wird nach `at`, dann `seq`.
 

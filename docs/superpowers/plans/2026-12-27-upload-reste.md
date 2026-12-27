@@ -124,8 +124,8 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 
 ### Task 3: Doku
 
-- [ ] Spec (`docs/designs/alertwerk-spec.md`): Upload-Absatz, `kv`-Tabelle (`upload_cleanup_retry_at`), Rückfall. `docs/designs/aenderungsverlauf.md`: Absatz „Verwaiste Uploads“. `AGENTS.md`: Landkarte um das neue Modul ergänzen.
-- [ ] Commit: `📝 docs(media): Aufräumen abgebrochener Uploads beschreiben`
+- [x] Spec (`docs/designs/alertwerk-spec.md`): Upload-Absatz, `kv`-Tabelle (`upload_cleanup_retry_at`), Rückfall. `docs/designs/aenderungsverlauf.md`: Absatz „Verwaiste Uploads“. `AGENTS.md`: Landkarte um das neue Modul ergänzen.
+- [x] Commit: `📝 docs(media): Aufräumen abgebrochener Uploads beschreiben`
 
 ### Task 4: Abschluss
 
