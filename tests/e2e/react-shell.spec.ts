@@ -239,10 +239,16 @@ test.describe("rule card header on phones", () => {
       expect(count).toBeGreaterThan(3);
       for (let index = 0; index < count; index++) {
         await tabs.nth(index).click();
-        const card = await box(page.locator(".rules-list"));
-        const title = await box(page.locator(".rules-count"));
-        const template = await box(page.locator("[data-rule-template]"));
-        const add = await box(page.locator("[data-new-rule]"));
+        // Die Zahl der Regeln kommt mit den Daten und bricht den Kopf um. Danach alles in einem Schritt messen.
+        await expect(page.locator(".rules-count")).not.toBeEmpty();
+        const { card, title, template, add } = await page.evaluate(() => {
+          const rect = (selector: string) => {
+            const { x, y, width, height } = document.querySelector(selector)!.getBoundingClientRect();
+            return { x, y, width, height };
+          };
+          return { card: rect(".rules-list"), title: rect(".rules-count"), template: rect("[data-rule-template]"),
+            add: rect("[data-new-rule]") };
+        });
         const name = await tabs.nth(index).evaluate((element) => element.firstChild?.textContent);
         expect(title.height, name ?? "").toBeLessThanOrEqual(21);
         expect(Math.abs(template.y - add.y), name ?? "").toBeLessThanOrEqual(1);
