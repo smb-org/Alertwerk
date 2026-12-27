@@ -4,9 +4,9 @@
 const WEAK_N = new Set(["im", "am", "vom", "zum", "zur", "beim", "dem", "den", "des", "diesem", "diesen", "jedem",
   "jeden", "einem", "einen", "meinem", "meinen", "deinem", "deinen", "seinem", "seinen", "ihrem", "ihren",
   "unserem", "unseren", "eurem", "euren"]);
-const WEAK_E = new Set(["die", "das", "ins", "der"]);
-/** Nach diesen steht „der“ im Dativ oder Genitiv. */
-const BEFORE_DATIVE_DER = /(?<![\p{L}\p{N}_-])(?:in|an|auf|aus|bei|mit|nach|seit|von|vor|zu|während|ab|über|unter|hinter|neben|zwischen)\s+$/iu;
+const WEAK_E = new Set(["das", "ins"]);
+/** Nur nach diesen steht bei „der“ die Endung fest. „die“ fehlt: „die 50. Danke“ ist ein Satzende, im Plural endet es auf „-en“. */
+const BEFORE_DATIVE_DER = /(?<![\p{L}\p{N}_-])(?:in|an|auf|aus|bei|mit|nach|seit|von|vor|zu|ab|über|unter|hinter|neben|zwischen)\s+$/iu;
 /** Wort, Zahl von 1 bis 999, Punkt; dahinter muss ein Buchstabe folgen. */
 const CANDIDATE = /(?<![\p{L}\p{N}_-])(\p{L}+)(\s+)([1-9]\d{0,2})\.(?=\s+\p{L})/gu;
 
@@ -18,10 +18,9 @@ const UP_TO_19 = ["", "erste", "zweite", "dritte", "vierte", "fünfte", "sechste
 export function spellOrdinals(text: string): string {
   return text.replace(CANDIDATE, (match, word: string, space: string, digits: string, offset: number) => {
     const key = word.toLowerCase();
-    let ending: "" | "n";
-    if (WEAK_N.has(key)) ending = "n";
-    else if (!WEAK_E.has(key)) return match;
-    else ending = key === "der" && BEFORE_DATIVE_DER.test(text.slice(0, offset)) ? "n" : "";
+    const isDative = WEAK_N.has(key) || (key === "der" && BEFORE_DATIVE_DER.test(text.slice(0, offset)));
+    if (!isDative && !WEAK_E.has(key)) return match;
+    const ending = isDative ? "n" : "";
     return `${word}${space}${ordinal(Number(digits))}${ending}`;
   });
 }

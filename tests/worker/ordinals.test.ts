@@ -18,11 +18,11 @@ describe("spellOrdinals", () => {
     expect(spellOrdinals(`${word} 6. Monat`)).toBe(`${word} sechsten Monat`);
   });
 
-  it.each(["die", "das", "ins", "der"])("uses -e after %s", (word) => {
+  it.each(["das", "ins"])("uses -e after %s", (word) => {
     expect(spellOrdinals(`${word} 6. Monat`)).toBe(`${word} sechste Monat`);
   });
 
-  it.each(["in", "an", "auf", "aus", "bei", "mit", "nach", "seit", "von", "vor", "zu", "während", "ab",
+  it.each(["in", "an", "auf", "aus", "bei", "mit", "nach", "seit", "von", "vor", "zu", "ab",
     "über", "unter", "hinter", "neben", "zwischen"])("uses -en after %s der", (preposition) => {
     expect(spellOrdinals(`${preposition} der 3. Runde`)).toBe(`${preposition} der dritten Runde`);
   });
@@ -30,7 +30,7 @@ describe("spellOrdinals", () => {
   it("ignores the case of the inflecting words and keeps them as written", () => {
     expect(spellOrdinals("Im 1. Monat")).toBe("Im ersten Monat");
     expect(spellOrdinals("Mit Der 2. Runde")).toBe("Mit Der zweiten Runde");
-    expect(spellOrdinals("DER 2. Versuch")).toBe("DER zweite Versuch");
+    expect(spellOrdinals("DAS 2. Mal")).toBe("DAS zweite Mal");
   });
 
   it("replaces every match", () => {
@@ -40,6 +40,7 @@ describe("spellOrdinals", () => {
   });
 
   it.each([
+    "Wir haben jetzt die 50. Danke euch!", "Zum Start der 2. Runde", "die 1. beiden Wochen",
     "Stufe 3. Danke", "Mara subt 6. Monat", "Adam 3. Versuch", "Team_im 3. Versuch", "Wir sind 3. Danke",
     "im 6 Monaten", "im 6.Monat", "im 0. Monat", "im 06. Monat", "im 1000. Monat", "im 1.000. Monat",
     "zum 1.000 Mal", "im 3.5 Liter", "am 24. 12.", "am 24.12.", "am 24. 12. 2026", "im 6.", "im 6. 7",
