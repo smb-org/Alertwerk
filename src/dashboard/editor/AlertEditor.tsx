@@ -19,7 +19,7 @@ import { eventLabels, resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import { editorSnapshotOf, type EditorStore } from "./store";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
-import { closeDetailsOnEscape } from "../shell/close-details";
+import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
 
 interface AlertEditorProps {
   store: EditorStore;
@@ -165,6 +165,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             const summary = details.querySelector("summary");
             if (details.open && summary) details.style.setProperty("--box-settings-top", `${summary.getBoundingClientRect().bottom + 6}px`);
           }}><summary className="float-trigger">Alert-Box</summary><div className="editor-box-summary float" data-box-settings-slot>
+            <CloseButton />
             <h3 className="float-title">Alert-Box der Szene</h3>
             <span data-editor-box-summary>Szene · {sceneWidth} × {sceneHeight}</span>
             <button type="button" className="btn-small" data-open-scene-box onClick={onOpenScene}>In Szene ändern</button>

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useSavedSceneSize } from "../data/scene-size";
+import { CloseButton } from "./close-details";
 import { overlayOutdated, overlayOutdatedHints, overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
 import { copyText } from "./clipboard";
 import { Icon } from "./icons";
@@ -105,6 +106,7 @@ function OverlayWarning({ channelId, onOpenConnection, outdatedHints = [] }: Ove
       <Icon name="warning" size={18} /><span className="status-text">{outdated ? "Overlay veraltet" : "Overlay getrennt"}</span></button>
     {open && <div ref={popoverRef} id={popoverId} className="overlay-popover float" role="group"
       aria-label={outdated ? "Overlay veraltet" : "Overlay verbinden"} data-overlay-popover tabIndex={-1}>
+      <CloseButton onClose={() => { setOpen(false); chipRef.current?.focus({ preventScroll: true }); }} />
       <h3 className="float-title">{outdated ? "Overlay veraltet" : "Overlay verbinden"}</h3>
       {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : <>
         <OverlayUrlAction channelId={channelId} onActionReplaced={() => {

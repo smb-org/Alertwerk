@@ -492,7 +492,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
     saveInFlight.current = true;
     setManualSavePending(true);
-    toast("Speichere …");
+    toast("Speichere …", "hint");
     savingToastRef.current = getToastSnapshot();
     try {
       const saved = await alertSaveWrite.run({ id: submitted.alert.id, recordId: submitted.alert.recordId,
@@ -561,7 +561,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
     sceneSaveInFlight.current = true;
     setSceneSavePending(true);
-    toast("Speichere …");
+    toast("Speichere …", "hint");
     try {
       await configWrite.run({ kind: "box", w: current.box.w, h: current.box.h, preset: current.box.preset,
         revision: current.box.revision, baseline: { w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset } }, confirmed);

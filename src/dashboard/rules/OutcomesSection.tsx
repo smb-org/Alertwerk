@@ -8,10 +8,11 @@ import { isPlaybackAction } from "./rule-preview";
 import { Icon } from "../shell/icons";
 import { playbackColor } from "./rule-summary";
 import type { ActionDraft, AlertChoice, CounterItem, WebhookTarget } from "./rule-types";
+import { toast } from "../shell/toast";
 
 export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weightsValid, alerts, counters, targets, sceneNames,
   customCounterDeltaActions, setCustomCounterDeltaActions, setCounterDeltaMode, customSceneModes, setCustomSceneModes,
-  updateDraft, updateAction, setStatus }: {
+  updateDraft, updateAction }: {
   draft: Rule; eventType: RuleEventType; ruleId: number | undefined; supportsTopfi: boolean; weightsValid: boolean;
   alerts: AlertChoice[]; counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[];
   customCounterDeltaActions: ReadonlySet<RuleAction>;
@@ -20,7 +21,6 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
   customSceneModes: ReadonlySet<string>; setCustomSceneModes: Dispatch<SetStateAction<ReadonlySet<string>>>;
   updateDraft: (patch: Partial<Rule>) => void;
   updateAction: (list: "choices", index: number, action: ActionDraft, choiceIndex: number) => void;
-  setStatus: (status: string) => void;
 }) {
   const dragBoundary = useRef<number | null>(null);
 
@@ -74,7 +74,7 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
     const hasPlayback = choice.actions.some(isPlaybackAction);
     const sideEffectCount = choice.actions.filter((action) => !isPlaybackAction(action)).length;
     if (!hasPlayback && sideEffectCount > 8) {
-      setStatus("Diese Variante nutzt alle acht Zusatzaktionen. Entferne zuerst eine Zusatzaktion.");
+      toast("Diese Variante nutzt alle acht Zusatzaktionen. Entferne zuerst eine Zusatzaktion.", "hint");
       return;
     }
     const playback: RuleAction = type === "topfi"
@@ -86,7 +86,7 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
   function addChoiceSideEffect(choiceIndex: number): void {
     const choice = draft.choices[choiceIndex]!;
     if (choice.actions.filter((action) => !isPlaybackAction(action)).length >= 8) {
-      setStatus("Diese Variante nutzt alle acht Zusatzaktionen. Entferne zuerst eine Zusatzaktion.");
+      toast("Diese Variante nutzt alle acht Zusatzaktionen. Entferne zuerst eine Zusatzaktion.", "hint");
       return;
     }
     updateChoice(choiceIndex, { actions: [...choice.actions, makeSideEffect("counter", counters, targets, sceneNames)] });

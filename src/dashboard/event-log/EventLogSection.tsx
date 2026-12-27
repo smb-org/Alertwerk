@@ -16,6 +16,7 @@ import { RuleLinks } from "../search/RuleLinks";
 import type { JumpTarget } from "../shell/jump";
 import "../styles/events.css";
 import "../styles/search.css";
+import { CloseButton } from "../shell/close-details";
 
 type JsonRecord = Record<string, unknown>;
 type EventRow = JsonRecord & { seq: number };
@@ -254,7 +255,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
       <label><span className="sr-only">Quelle</span><select name="origin" data-log-origin defaultValue="all">
         <option value="all">Echt und Test</option><option value="real">Echt</option><option value="test">Test</option>
       </select></label>
-      <div className="event-log-period" data-log-period-wrap
+      <div className="event-log-period" data-log-period-wrap data-window-scope
         onKeyDown={(event) => {
           if (event.key !== "Escape" || !customRangeOpen) return;
           event.stopPropagation();
@@ -269,9 +270,16 @@ export function EventLogSection({ channelId, active = false, request: eventReque
           <option value="today">Heute</option><option value="24h">24 Stunden</option><option value="7d">7 Tage</option>
           <option value="custom">Eigener Zeitraum</option>
         </select></label>
-        <details className="event-log-custom-range" data-log-custom-range open={customRangeOpen}>
+        <details className="event-log-custom-range" data-log-custom-range open={customRangeOpen}
+          // Der Klick daneben schließt am DOM, der Zustand zieht hier nach.
+          onToggle={(event) => setCustomRangeOpen(event.currentTarget.open)}>
           <summary>Eigener Zeitraum</summary>
           <div className="event-log-custom-fields float">
+            {/* Erst der Fokus (er würde wieder öffnen), dann schließen. */}
+            <CloseButton onClose={() => {
+              formRef.current?.querySelector<HTMLElement>("[data-log-period]")?.focus();
+              setCustomRangeOpen(false);
+            }} />
             <h3 className="float-title">Zeitraum wählen</h3>
             <label>Von<input name="from" type="datetime-local" data-log-from onBlur={applyFilters} /></label>
             <label>Bis<input name="to" type="datetime-local" data-log-to onBlur={applyFilters} /></label>

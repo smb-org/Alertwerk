@@ -27,6 +27,8 @@ function openKind(type: string): void {
   if (line !== type) fireEvent.click(document.querySelector(`[data-kind="${type}"]`) as HTMLButtonElement);
 }
 
+const verdict = () => document.querySelector("[data-rule-verdict]")?.textContent;
+
 describe("gift rule helpers", () => {
   it("names the sub-only conditions with their catalog labels", () => {
     const rule = makeRule({ conditions: [
@@ -333,11 +335,11 @@ describe("testing a sub rule as a gift", () => {
     await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
     fireEvent.click(asChoice("gift")!);
     fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
-    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Regel passt auf das Testereignis."));
+    await vi.waitFor(() => expect(verdict()).toContain("würde greifen"));
     expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(1);
     fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-toggle") as HTMLButtonElement);
     await vi.waitFor(() => expect(asChoice("gift")).toBeNull());
-    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(verdict()).toBeUndefined();
     expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(0);
   });
 
@@ -369,7 +371,7 @@ describe("testing a sub rule as a gift", () => {
     fireEvent.click(asChoice("gift")!);
     await vi.waitFor(() => expect(document.querySelector("[data-rule-check]")).toBeEnabled());
     fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
-    await vi.waitFor(() => expect(document.getElementById("status")?.textContent)
+    await vi.waitFor(() => expect(document.querySelector("[data-toast]")?.textContent)
       .toBe("Der Haken für verschenkte Subs ist nicht gespeichert. Speichere die Regel und prüfe erneut."));
   });
 
@@ -404,10 +406,10 @@ describe("testing a sub rule as a gift", () => {
     fireEvent.click(asChoice("gift")!);
     release();
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(verdict()).toBeUndefined();
     expect(document.querySelector("[data-rule-check]")).toBeEnabled();
     fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
-    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Regel passt auf das Testereignis."));
+    await vi.waitFor(() => expect(verdict()).toContain("würde greifen"));
   });
 
   it("drops a late preview error after choosing Als Geschenk", async () => {
@@ -426,7 +428,7 @@ describe("testing a sub rule as a gift", () => {
     fireEvent.click(asChoice("gift")!);
     release();
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(verdict()).toBeUndefined();
   });
 
   it("drops a late gift preview when the choice falls back to Als Sub", async () => {
@@ -448,7 +450,7 @@ describe("testing a sub rule as a gift", () => {
     await vi.waitFor(() => expect(asChoice("gift")).toBeNull());
     release();
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(verdict()).toBeUndefined();
     expect(document.querySelector("[data-rule-check]")).toBeEnabled();
   });
 });

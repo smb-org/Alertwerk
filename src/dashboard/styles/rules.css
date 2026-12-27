@@ -50,11 +50,14 @@
 .tab-icon{display:inline-flex;margin-right:6px;vertical-align:-3px}
 .line-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-top:10px;margin-bottom:12px}
 .line-title>h1{margin:0}
+/* Am großen Bildschirm bleibt die Testzeile unter dem Kanalkopf stehen; unten ist Platz für ihren Hinweis. */
+@media(min-width:900px){.line-title{position:sticky;top:var(--header-height);z-index:19;margin:2px 0 -8px;padding:8px 0 20px;background:var(--color-ground);box-shadow:0 12px 10px -4px var(--color-ground)}
+  /* Was beim Tabben nach oben rollt, landet nicht hinter der Testzeile. */
+  .app-shell .rules-line .rule-editor :is(a,button,input,select,textarea,summary){scroll-margin-top:96px}}
 .kind-switch{display:flex;flex-wrap:wrap;gap:4px}
 .kind-switch>button{height:32px;min-height:32px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--color-muted)}
 .kind-switch>button[aria-pressed=true]{background:var(--color-picked);color:var(--color-ink)}
 .rules-line .satz-pause-row .satz-segmented{padding:0;border:0;background:transparent}
-.rules-line .satz-save-row{justify-content:flex-start}
 .test-bar [data-rule-test-send][data-quiet]{border-color:var(--color-line);background:transparent;color:var(--color-ink)}
 .wave{margin-top:6px;font-size:13px}
 .wave p{margin:0;min-height:20px}
@@ -314,7 +317,6 @@
 .rule-editor{min-width:0;padding:20px}
 .condition{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) 32px;gap:8px;align-items:end}
 .condition button{width:32px;padding:0;font-size:16px;color:var(--color-muted)}
-.editor-error{min-height:20px;font-size:12px;color:var(--color-danger)}
 .condition-result{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--color-line);font-size:13px}
 .condition-result small{display:block;color:var(--color-muted);overflow-wrap:anywhere}
 .condition-result strong{display:flex;gap:4px;align-self:start;white-space:nowrap;font-weight:600}

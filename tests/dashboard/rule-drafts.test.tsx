@@ -195,7 +195,7 @@ describe("Entwürfe je Regel", () => {
       ? Response.json({ error: "internal_error" }, { status: 500 }) : serve(input, init));
     await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
     fireEvent.click(find("[data-rule-check]"));
-    await vi.waitFor(() => expect(find("#status").textContent).toBe("Die Regel konnte nicht geprüft werden."));
+    await vi.waitFor(() => expect(find("[data-toast]").textContent).toBe("Die Regel konnte nicht geprüft werden."));
   });
 
   it("verlangt für den Entwurf einer neuen Regel einen Namen", async () => {
@@ -203,7 +203,7 @@ describe("Entwürfe je Regel", () => {
     fireEvent.click(find("[data-new-rule]"));
     await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
     fireEvent.click(find("[data-rule-check]"));
-    expect(find("#status").textContent).toContain("Namen");
+    expect(find("[data-toast]").textContent).toContain("Namen");
     expect(previews).toHaveLength(0);
   });
 
@@ -216,7 +216,7 @@ describe("Entwürfe je Regel", () => {
     await vi.waitFor(() => expect(find("#rules [data-rule-id='1'] .rule-info").textContent).toContain("anderswo"));
     select(1);
     expect(name().value).toBe("Eins neu");
-    expect(find("#status").textContent).toContain("inzwischen geändert");
+    expect(find("[data-toast]").textContent).toContain("inzwischen geändert");
     fireEvent.click(find("[data-page-discard]"));
     expect(name().value).toBe("Eins anderswo");
   });
@@ -255,7 +255,7 @@ describe("Entwürfe je Regel", () => {
 
   it("sagt das Gesamtergebnis in einem Satz und nennt, was ungeprüft bleibt", () => {
     const base = { conditions: [{ field: "a", matched: true }, { field: "b", matched: false }], matched: false,
-      rule: rule(1, "a", { cooldown_s: 60 }) as unknown as Rule, silent: false, below: true, draft: true, text: "" };
+      rule: rule(1, "a", { cooldown_s: 60 }) as unknown as Rule, silent: false, delegated: false, below: true, draft: true, text: "" };
     expect(verdictText(base)).toEqual({ verdict: "Diese Regel würde nicht greifen: 1 von 2 Bedingungen passt nicht.",
       open: "Nicht mitgeprüft: Regeln darüber und Cooldown." });
     const passes = { ...base, matched: true, below: false, rule: rule(1, "a") as unknown as Rule };

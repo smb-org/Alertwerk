@@ -409,7 +409,7 @@ describe("EventSub result toast", () => {
 
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    expect(await screen.findByText(/einige EventSub-Abos/)).toHaveAttribute("data-kind", "error");
+    expect((await screen.findByText(/einige EventSub-Abos/)).closest("[data-toast]")).toHaveAttribute("data-kind", "error");
     expect(document.querySelector("[data-toast]")).toHaveAttribute("aria-live", "assertive");
     expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/1234?keep=1");
     expect(window.location.search).toBe("?keep=1");

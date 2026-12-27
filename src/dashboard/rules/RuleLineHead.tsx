@@ -13,11 +13,12 @@ export function RuleLineHead({ channelId, active, eventType, visibleEventTypes, 
   counts: Record<string, number> | undefined; onSwitch: (next: RuleEventType) => void; onShowPlan: () => void;
   test: ReactNode;
 }) {
-  return <div className="panel-head rules-line">
-    <div className="rules-tabs">
+  return <>
+    <div className="panel-head rules-line"><div className="rules-tabs">
       <button type="button" className="rules-back" data-show-plan onClick={onShowPlan}>Linienplan</button>
       <EventTabs eventType={eventType} visibleEventTypes={visibleEventTypes} counts={counts} onSwitch={onSwitch} />
-    </div>
+    </div></div>
+    {/* Eigene Zeile neben dem Kopf, damit „Testen“ beim Rollen stehen bleibt. */}
     <div className="line-title">
       <h1 className="panel-title" data-panel-heading="rules">Linie {familyOf(eventType).label}</h1>
       <KindSwitch eventType={eventType} visibleEventTypes={visibleEventTypes} onSwitch={onSwitch} />
@@ -25,7 +26,7 @@ export function RuleLineHead({ channelId, active, eventType, visibleEventTypes, 
     </div>
     <p className="panel-intro sr-only">Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“.</p>
     {eventType === "alertwerk.follow_wave" && <FollowWave channelId={channelId} active={active} />}
-  </div>;
+  </>;
 }
 
 /** Schwelle und Zeitfenster nur lesend; eingestellt werden sie unter „Kanal“. */

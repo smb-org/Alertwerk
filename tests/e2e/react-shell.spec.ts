@@ -1,6 +1,6 @@
 import { openLine, openView } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
 import { createStandardAlertDocument } from "../../src/composition-presets";
@@ -1532,3 +1532,78 @@ test("event log keeps the older button above the phone navigation", async ({ pag
     expect(row.y + row.height, `${String(width)}x${String(height)}`).toBeLessThanOrEqual(floor);
   }
 });
+
+test("every floating window closes on a click beside it and nothing jumps", async ({ page }) => {
+
+  // Eine freie Stelle: kein Bedienelement, kein Fenster und nichts, was zum offenen Fenster gehört.
+  const beside = () => page.evaluate(() => {
+    for (let y = innerHeight - 90; y > 70; y -= 23) {
+      for (let x = 120; x < innerWidth - 10; x += 37) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && !hit.closest("a,button,input,select,textarea,summary,label,dialog,.float,[data-window-scope]," +
+          ".rule-template-control,.channel-switch,.channel-header,[data-scene-stage],.canvas-stage-area,.rule-row,.alert-tile,tr")) {
+          return { x, y };
+        }
+      }
+    }
+    throw new Error("no free spot");
+  });
+  async function check(name: string, open: () => Promise<unknown>, floating: Locator): Promise<void> {
+    await open();
+    await expect(floating, name).toBeVisible();
+    const trigger = page.locator("main:visible, body").first();
+    const before = { box: await trigger.boundingBox(), scroll: await page.evaluate(() => scrollY) };
+    const spot = await beside();
+    await page.mouse.click(spot.x, spot.y);
+    await expect(floating, name).toBeHidden();
+    expect({ box: await trigger.boundingBox(), scroll: await page.evaluate(() => scrollY) }, name).toEqual(before);
+  }
+
+  // Das Zeilenmenü gibt es nur bei eigenen Regeln.
+  await page.locator("[data-new-rule]").click();
+  await page.locator("#name").fill("Fenster");
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-toast]")).toContainText("Regel gespeichert.");
+  const values = page.locator(".test-pop");
+  await check("test values", () => page.locator(".test-values>summary").click(), values);
+  await check("test result", () => page.locator("[data-rule-check]").click(), values);
+  // „Nur prüfen“ und das Fenster selbst lassen es offen, der Schließen-Knopf gibt den Fokus zurück.
+  await page.locator("[data-rule-check]").click();
+  await expect(page.locator("[data-rule-verdict]")).toBeFocused();
+  await page.locator("[data-rule-check]").click();
+  await values.locator("[data-rule-results]").click();
+  await expect(page.locator("[data-rule-verdict]")).toBeVisible();
+  await values.getByRole("button", { name: "Schließen" }).click();
+  await expect(values).toBeHidden();
+  await expect(page.locator("[data-rule-check]")).toBeFocused();
+
+  await check("rule menu", () => page.locator("#rules .rule-menu>summary").first().click(),
+    page.locator("#rules .rule-menu .float").first());
+  await check("templates", () => page.locator("[data-rule-template]").click(), page.locator("[data-rule-template-menu]"));
+  await check("channel menu", () => page.locator("[data-channel-identity]").click(), page.locator(".channel-menu"));
+  await check("overlay", () => page.locator("[data-overlay-warning]").click(), page.locator("[data-overlay-popover]"));
+  await check("rail", () => page.locator('.rail [data-place="live"]').hover(), page.locator(".rail-menu"));
+
+  await openView(page, "scene");
+  await check("scene help", () => page.locator("[data-scene-help]>summary").click(), page.locator(".scene-help-popover"));
+
+  await openView(page, "event-log");
+  await check("custom range", () => page.locator("[data-log-period]").selectOption("custom"),
+    page.locator(".event-log-custom-fields"));
+
+  await openView(page, "alerts");
+  await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
+  await check("frame", () => page.locator("[data-frame-settings]>summary").click(), page.locator(".frame-settings-popover"));
+  await check("alert box", () => page.locator(".box-settings-editor>summary").click(), page.locator(".editor-box-summary"));
+  await check("blocks", () => page.locator(".layer-add-menu summary").click(), page.locator(".layer-menu-popover"));
+  await page.locator("[data-layer-list] [data-layer-id]").first().click();
+  await check("align", () => page.locator(".toolbar-align>summary").click(), page.locator(".toolbar-align .float"));
+
+  await page.evaluate(async () => {
+    const { rules } = await (await fetch("/api/c/4567/rules?event_type=channel.raid")).json() as
+      { rules: Array<{ id: number; name: string; record_id: string; revision: number }> };
+    for (const rule of rules.filter((item) => item.name === "Fenster")) {
+      await fetch(`/api/c/4567/rules/${String(rule.id)}`, { method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id }) });
+    }
+  });});

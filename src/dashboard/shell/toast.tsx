@@ -33,16 +33,19 @@ export function clearToastIf(expected: ToastSnapshot | null): void {
   if (expected !== null && current === expected) clearToast();
 }
 
-type Toast = ((text: string, kind?: "status" | "error") => void) & {
+/** Erfolg, Hinweis oder Fehler. Rot ist nur der Fehler; ein Hinweis bleibt länger stehen. */
+type ToastKind = "status" | "hint" | "error";
+
+type Toast = ((text: string, kind?: ToastKind) => void) & {
   sticky: (content: ReactNode, kind?: string) => void;
   /** Eine Meldung mit Knopf, etwa „Rückgängig“; sie bleibt länger stehen. */
   action: (content: ReactNode) => void;
 };
 
 export const toast: Toast = Object.assign(
-  (text: string, kind: "status" | "error" = "status") => {
+  (text: string, kind: ToastKind = "status") => {
     setToast({ content: text, kind, role: kind === "error" ? "alert" : "status",
-      live: kind === "error" ? "assertive" : "polite" }, false);
+      live: kind === "error" ? "assertive" : "polite" }, false, kind === "hint" ? ACTION_MS : undefined);
   },
   { sticky: (content: ReactNode, kind = "error") => setToast({ content, kind, role: "alert", live: "assertive" }, true),
     action: (content: ReactNode) => setToast({ content, kind: "status", role: "status", live: "polite", action: true }, false, ACTION_MS) }

@@ -48,5 +48,5 @@ export async function reportTest(channelId: string, sent: TestAccepted | undefin
     } catch { /* Die nächste Runde fragt wieder. */ }
   }
   // Eine Meldung mit „Rückgängig“ wird nicht verdrängt.
-  if (run === latest && !getToastSnapshot()?.action) toast(outcome ?? "Noch keine Rückmeldung.");
+  if (run === latest && !getToastSnapshot()?.action) toast(outcome ?? "Noch keine Rückmeldung.", outcome ? "status" : "hint");
 }

@@ -293,13 +293,11 @@ body {
 .satz-gift-warning{color:var(--color-ink)}
 .test-as{min-width:0;margin:0;padding:0;border:0}
 .test-as legend{padding:0;color:var(--color-muted);font-size:12px}
-.satz-save-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:2px;padding-top:14px;border-top:1px solid var(--color-line)}
 .satz-save-status{min-height:18px;color:var(--color-muted);font-size:13px}
 .satz-save-status:not(:empty)::before{display:inline-block;width:7px;height:7px;margin-right:8px;border-radius:50%;background:var(--color-signal);content:"";vertical-align:1px}
 .satz-save-actions{display:flex;align-items:center;gap:8px}
 .satz-save-actions button{height:36px;min-height:36px}
 .satz-save-actions .satz-primary{background:var(--color-signal);border-color:var(--color-signal);color:var(--color-ground);font-weight:700}
-.satz-editor .editor-error{min-height:20px}
 @media(max-width:700px){
   .rule-editor.satz-editor{padding:16px 14px}
   .satz-head{flex-wrap:wrap;gap:6px 10px}
@@ -334,7 +332,6 @@ body {
   .satz-segmented{max-width:100%;overflow-x:auto}
   .satz-segmented button{padding-inline:9px}
   .satz-custom-pause{flex:1 1 auto}
-  .satz-save-row{align-items:flex-start}
   .satz-save-actions{width:100%;justify-content:flex-end}
 }
 

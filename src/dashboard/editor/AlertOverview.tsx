@@ -14,7 +14,7 @@ import "../styles/gallery.css";
 import "../styles/scene.css";
 import { copyText } from "../shell/clipboard";
 import { topfiWidgetStatusLabel, type TopfiWidgetStatus } from "./topfi-status";
-import { closeDetailsOnEscape } from "../shell/close-details";
+import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
 
 interface AlertOverviewProps {
   store: EditorStore;
@@ -226,6 +226,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
             <details className="scene-help" data-scene-help onKeyDown={closeDetailsOnEscape}>
               <summary className="float-trigger" aria-label="Hilfe zur Szenenplatzierung">?</summary>
               <div className="scene-help-popover float">
+                <CloseButton />
                 <h3 className="float-title">Platzieren</h3>
                 <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
                 <p>Doppelklick öffnet den Alert-Editor. „Öffnen“ tut dasselbe.</p>

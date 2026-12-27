@@ -16,6 +16,7 @@ const icons = {
     <circle cx="12" cy="17" r="1.2" fill="currentColor" stroke="none" /></>,
   changes: <>{tone("M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16Z")}<circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>,
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5h.01" /></>,
   mixed: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><circle cx="17" cy="7.5" r="3.8" /><path d="M7.5 13 11 20H4ZM13.5 13.5h7v7h-7Z" /></>,
   trash: <path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9L17.5 7M10 10.5v5.5M14 10.5v5.5" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></>,

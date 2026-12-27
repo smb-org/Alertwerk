@@ -133,7 +133,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
       foreignChannelName={foreign ? identity.name : null}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
-    connection: <ConnectionSection channelId={channelId} role={channel.role} />,
+    connection: <ConnectionSection channelId={channelId} role={channel.role}
+      neverAuthorized={channel.status === "invited"} foreign={foreign} />,
     team: <TeamSection channelId={channelId} role={channel.role} />,
     lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
