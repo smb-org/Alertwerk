@@ -137,7 +137,7 @@ Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen
 
 - **`eventSubTypes()` nimmt `channel.chat.message` auch auf, wenn ein Widget mit `needs_chat` existiert.** Mehr braucht es nicht: `ruleNeeds`, Abgleich, Revision und Freigabe des Platzes hängen alle an dieser einen Funktion. Wer ein Widget anlegt, löscht, importiert oder zurückholt, ruft danach `followRuleNeeds` wie die Regelwege.
 - Der heutige Inhalt der Funktion bleibt als Regel-Teil für sich bestehen, und **Migration 12 ruft nur ihn**. Sonst fragte ein neuer Kanal die Tabelle `widget` ab, bevor Migration 18 sie anlegt, und startete nicht.
-- **Bedarf besteht, solange das Widget existiert**, nicht nur während einer Runde. Sonst käme der Command zum Einblenden nie an.
+- **Bedarf besteht, solange das Widget existiert (N)**, nicht nur während einer Runde. Sonst käme der Command zum Einblenden nie an.
 - **Fällt die letzte Chat-Regel weg**, bleiben Abo und Platz, weil das Widget sie braucht. Fällt das letzte Widget weg und es gibt keine Chat-Regel, gibt der Abgleich beides zurück.
 - Eine Chat-Regel und ein Widget teilen sich den einen Platz des Kanals. D15 bleibt bei zwei Kanälen.
 
@@ -228,7 +228,7 @@ Der Abgriff sitzt in `ingest` **vor** der Stelle, an der Chat ohne Regel verworf
 
 Je Nachricht zählt das erste Wort, das kein Füllwort ist; je Person, Wort und Runde einmal **(N)**. Im Einzelnen **(F)**:
 
-- **Ganze Nachricht zählt nicht:** vom Konto des Streamers (es sendet auch Alertwerks eigene Chat-Antworten und die Texte des Stream Decks), von einem Login aus `ignored_logins`, von einer blockierten Person, aus einem fremden Kanal im geteilten Chat (`source_broadcaster_user_id` gesetzt und ungleich dem eigenen Kanal), oder wenn der Text mit `!`, `/` oder `.` beginnt (`startsWithChatCommand`).
+- **Ganze Nachricht zählt nicht:** vom Konto des Streamers **(N)** (es sendet auch Alertwerks eigene Chat-Antworten und die Texte des Stream Decks), von einem Login aus `ignored_logins`, von einer blockierten Person, aus einem fremden Kanal im geteilten Chat (`source_broadcaster_user_id` gesetzt und ungleich dem eigenen Kanal), oder wenn der Text mit `!`, `/` oder `.` beginnt (`startsWithChatCommand`).
 - **Zerlegung:** Die Fragmente werden der Reihe nach gelesen. `mention` (auch das `@Name` am Anfang einer Antwort), `cheermote` und `gif` werden übersprungen. Ein `emote` ist ein Kandidat mit dem Schlüssel seiner `emote.id`. Ein `text` wird an Leerraum getrennt.
 - **Wort säubern:** NFKC, Steuerzeichen entfernen, Satzzeichen am Anfang und Ende abschneiden; Bindestrich und Apostroph im Wort bleiben („geht's“, „e-sport“). Umlaute und ß bleiben, wie sie sind. **Zahlen sind Wörter**: „1“, „2“, „3“ sind der Hauptfall. Bleibt nichts übrig, aber das Token enthält ein Emoji, zählt das erste Emoji.
 - **Übersprungen** wie ein Füllwort: Links (`hasUrlOrDomain`), Wörter über 25 Zeichen, Füllwörter. Nach zehn betrachteten Kandidaten zählt die Nachricht nicht.
@@ -246,7 +246,7 @@ Je Nachricht zählt das erste Wort, das kein Füllwort ist; je Person, Wort und 
 | Personen je Runde | 3 000 | neue Personen zählen nicht mehr |
 | Wörter je Person | 10 | weitere neue Wörter dieser Person zählen nicht |
 | Verschiedene Wörter | 500 | neue Wörter zählen nicht, bekannte weiter |
-| Dauer | `auto_hide_min`, sonst 6 Stunden | Runde endet, Widget blendet aus |
+| Dauer | `auto_hide_min`, sonst 6 Stunden (N) | Runde endet, Widget blendet aus |
 
 Erreicht eine Runde eine Mengengrenze, sagt das Pult „Obergrenze erreicht“.
 
@@ -256,7 +256,7 @@ Erreicht eine Runde eine Mengengrenze, sagt das Pult „Obergrenze erreicht“.
 
 **Was gespeichert wird:** Twitch-IDs, Wörter, Zähler. Keine Namen, keine Logins, kein Nachrichtentext. Ein gesalzener Hash statt der ID wurde verworfen: Der Raum der IDs ist so klein, dass er nur den Anschein von Schutz gäbe. Der Schutz ist das Löschen.
 
-**Was „gelöscht“ heißt:** Nach dem Ausblenden steht nichts mehr von der Runde im Datenbestand des Kanals, und Alertwerk hat keinen Weg, es zurückzuholen. Cloudflare kann die Datenbank eines Objekts aber auf jeden Zeitpunkt der letzten 30 Tage zurücksetzen (3). Wer Zugriff auf das Cloudflare-Konto hat, käme so an einen Zwischenstand. Das lässt sich nur vermeiden, indem die Runde gar nicht gespeichert wird; dann ginge sie bei jedem Neustart des Objekts verloren. Dieser Entwurf speichert und benennt die Grenze. Die Zusage in #266 („nichts mehr gespeichert“) gilt in diesem Sinn.
+**Was „gelöscht“ heißt:** Nach dem Ausblenden steht nichts mehr von der Runde im Datenbestand des Kanals, und Alertwerk hat keinen Weg, es zurückzuholen. Cloudflare kann die Datenbank eines Objekts aber auf jeden Zeitpunkt der letzten 30 Tage zurücksetzen (3). Wer Zugriff auf das Cloudflare-Konto hat, käme so an einen Zwischenstand. Das lässt sich nur vermeiden, indem die Runde gar nicht gespeichert wird; dann ginge sie bei jedem Neustart des Objekts verloren. Entschieden ist: Der Stand wird gespeichert, die Grenze ist benannt. Die Zusage in #266 („nichts mehr gespeichert“) gilt in diesem Sinn.
 
 **Löschen:**
 
@@ -407,10 +407,10 @@ Alles mit **(F)** ist eine Festlegung dieses Entwurfs. Die mit der größten Wir
 
 1. **Eingeblendet heißt: Zeile in `widget_live`.** Ausblenden und Löschen des Rundenstands sind derselbe Schritt.
 2. **Chat-Bedarf über `eventSubTypes()`**, kein eigener Weg zum Verzeichnis, keine Reservierung und kein dauerhafter Versuch. Ohne Platz existiert das Widget, zählt aber nicht, sagt das und bietet „Erneut versuchen“.
-3. **Ein Hot-Words-Widget belegt den Chat-Platz, solange es existiert**, nicht nur in der Runde.
+3. **Ein Hot-Words-Widget belegt den Chat-Platz, solange es existiert**, nicht nur in der Runde. Vom Nutzer bestätigt (N).
 4. **Zwischenstand alle 5 s in einer Zeile**, mit Ergänzung von Regel 11. Gespeichert werden Twitch-IDs ohne Namen. „Gelöscht“ meint den Datenbestand des Kanals, nicht Cloudflares 30-Tage-Fenster.
-5. **Sicherheitsgrenze von 6 Stunden**, auch wenn das automatische Aus abgeschaltet ist. Wer Hot Words länger stehen lassen will, muss neu einblenden.
-6. **Nachrichten vom Konto des Streamers zählen nicht.**
+5. **Sicherheitsgrenze von 6 Stunden**, auch wenn das automatische Aus abgeschaltet ist. Wer Hot Words länger stehen lassen will, muss neu einblenden. Vom Nutzer bestätigt (N).
+6. **Nachrichten vom Konto des Streamers zählen nicht.** Vom Nutzer bestätigt (N).
 7. **Bots über eine Login-Liste**, vorbelegt nur mit `fossabot` (N); verglichen wird der Login, weil es keine Erkennung gibt.
 8. **Sperrliste sind die vorhandenen Sperrbegriffe des Kanals**, als Teilwort verglichen wie überall. Ein kurzer Sperrbegriff trifft damit auch längere Wörter, die ihn enthalten.
 9. **Unbekannte Zusätze nach `!hotwords` tun nichts.**
