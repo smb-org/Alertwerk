@@ -1,3 +1,5 @@
+import { stripInertMedia } from "../shared/compose";
+import { layerMedia } from "./changes/references";
 import { isRecord } from "./helpers";
 
 /** Format of the channel export (`GET /admin/c/<id>/export`) and the matching import. */
@@ -17,12 +19,8 @@ function isPositiveInteger(value: unknown): value is number {
 
 /** Media ids a single layer points to: its own id and every entry of its media list. */
 function layerMediaIds(layer: Record<string, unknown>): number[] {
-  const ids: number[] = [];
-  if (isPositiveInteger(layer.media_id)) ids.push(layer.media_id);
-  if (isRecord(layer.media_list) && Array.isArray(layer.media_list.ids)) {
-    for (const id of layer.media_list.ids) if (isPositiveInteger(id)) ids.push(id);
-  }
-  return ids;
+  const { own, listed } = layerMedia(layer);
+  return [own, ...listed].filter(isPositiveInteger);
 }
 
 /** All media ids a composition document refers to (sound and layers). */
@@ -37,11 +35,12 @@ export function docMediaIds(doc: unknown): number[] {
 
 /**
  * Rewrites the media ids of a composition document with `map` (export id to target id).
- * A reference without a target is cleared: the sound becomes `null`, a layer with such a media is dropped.
+ * A reference without a target is cleared: the sound becomes `null`, a layer with such a media is dropped. A `media_id`
+ * that does nothing is left out first, so it cannot cost its layer.
  */
 export function remapDocMedia(doc: unknown, map: ReadonlyMap<number, number>): unknown {
   if (!isRecord(doc)) return doc;
-  const out = structuredClone(doc);
+  const out = structuredClone(stripInertMedia(doc) as Record<string, unknown>);
   if (isPositiveInteger(out.sound_media_id)) out.sound_media_id = map.get(out.sound_media_id) ?? null;
   if (Array.isArray(out.layers)) {
     out.layers = out.layers.flatMap((layer: unknown) => {

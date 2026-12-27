@@ -154,14 +154,3 @@ export function summaryWithMedia(summary: string, render: unknown): string {
   if (!played) return summary;
   return summary === "" ? played.name : `${summary} · ${played.name}`;
 }
-
-/** Media ids in the list of an alert document, in list order. */
-export function listedMediaIds(doc: unknown): number[] {
-  const layers = isRecord(doc) && Array.isArray(doc.layers) ? doc.layers : [];
-  const ids: number[] = [];
-  for (const layer of layers) {
-    const list = isRecord(layer) && isRecord(layer.media_list) ? layer.media_list.ids : null;
-    if (Array.isArray(list)) for (const id of list) if (Number.isSafeInteger(id)) ids.push(id as number);
-  }
-  return ids;
-}

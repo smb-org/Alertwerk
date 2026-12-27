@@ -1,3 +1,4 @@
+import { showsNoMedia } from "../../shared/compose";
 import { isRecord } from "../helpers";
 
 export type ReferenceKind = "alert" | "fallback_alert" | "list" | "counter" | "media";
@@ -54,6 +55,16 @@ export function webhookTargets(always: unknown, choices: unknown): string[] {
 }
 
 /**
+ * The media one layer of an alert uses: `own` is its `media_id`, `listed` the entries of its media list. Nothing for a
+ * layer that shows no medium. Every count of media goes through here, so all of them agree.
+ */
+export function layerMedia(layer: Record<string, unknown>): { own: unknown; listed: unknown[] } {
+  if (showsNoMedia(layer)) return { own: undefined, listed: [] };
+  const list = isRecord(layer.media_list) && Array.isArray(layer.media_list.ids) ? layer.media_list.ids as unknown[] : [];
+  return { own: layer.media_id, listed: list };
+}
+
+/**
  * The media of an alert document from sound, layers and media list. Null if the document or its list of layers is
  * unreadable. A single unreadable layer is skipped.
  */
@@ -63,10 +74,10 @@ export function alertReferences(doc: unknown): ReferenceCounts | null {
   counts.add("media", doc.sound_media_id);
   for (const layer of doc.layers as unknown[]) {
     if (!isRecord(layer)) continue;
-    const listed: unknown[] = isRecord(layer.media_list) && Array.isArray(layer.media_list.ids) ? layer.media_list.ids : [];
+    const { own, listed } = layerMedia(layer);
     for (const id of listed) counts.add("media", id);
     // With a list, `media_id` only repeats one of its entries and changes with their order.
-    if (!listed.includes(layer.media_id)) counts.add("media", layer.media_id);
+    if (!listed.includes(own)) counts.add("media", own);
   }
   return counts;
 }
