@@ -1,4 +1,5 @@
 import { clampGeometry, resizeGeometry, snapGeometry, snapResizeGeometry, type Geometry, type PositionedLayer } from "../../editor";
+import { leaveField } from "./editor-keys";
 import type { CompositionLayer } from "../../shared/types";
 
 export interface DragLayer extends PositionedLayer {
@@ -49,6 +50,7 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
     if (!id) return;
     const layer = options.getLayers().find((item) => item.id === id);
     if (!layer) return;
+    leaveField(node.ownerDocument);
     options.onSelect(id);
     if (layer.locked) return;
     const handle = target.closest<HTMLElement>("[data-resize]")?.dataset.resize;

@@ -1981,13 +1981,17 @@ describe("composition editor regression behavior", () => {
     const { window } = await initializeEditor();
     expect(selectedRow(window)).toBe("clip");
     openTab(window, "alert");
-    const outside = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
+    const outside = query<HTMLButtonElement>(window.document, "[data-alert-back]")!;
     outside.focus();
     expect(window.document.activeElement).toBe(outside);
     const layer = query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!;
     act(() => { fireEvent.pointerDown(layer, { pointerId: 1, button: 0 }); });
     expect(activeTab(window)).toBe("Ebene");
     expect(window.document.activeElement).toBe(outside);
+    // Ein Feld wird verlassen: Danach gelten Entf und Strg+Z der Ebene, nicht seinem Text.
+    query<HTMLInputElement>(window.document, "[data-alert-name]")!.focus();
+    act(() => { fireEvent.pointerDown(query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!, { pointerId: 1, button: 0 }); });
+    expect(window.document.activeElement).toBe(window.document.body);
     await window.happyDOM.abort();
   });
 

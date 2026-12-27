@@ -294,7 +294,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <button type="button" data-layer-action="duplicate" data-layer-action-id={selected.id} aria-label={`${selected.name} duplizieren`}
             title={`${selected.name} duplizieren`} onClick={() => duplicateLayer(store, selected.id)}><Icon name="duplicate" /></button>
           <button type="button" data-layer-action="remove" data-layer-action-id={selected.id} aria-label={`${selected.name} löschen`}
-            title={`${selected.name} löschen`} onClick={() => removeLayer(store, selected.id)}><Icon name="remove" /></button>
+            title={`${selected.name} löschen (Entf)`} aria-keyshortcuts="Delete Backspace" onClick={() => removeLayer(store, selected.id)}><Icon name="remove" /></button>
         </div>
         {/* Eine Zeile, damit „Ablauf“ auch mit den Hinweisen ohne Scrollen sichtbar bleibt. */}
         <div className="property-states">

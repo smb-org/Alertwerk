@@ -162,8 +162,10 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     if (!result) return false;
     if (direction === "undo") { historyBack -= 1; historyForward += 1; }
     else { historyBack += 1; historyForward -= 1; }
+    // One layer that comes back is the one meant.
+    const back = result.doc?.layers.filter((layer) => !state.doc?.layers.some((item) => item.id === layer.id)) ?? [];
     state = { ...state, doc: result.doc, name: result.name, preview: previewFor(state.preview, result.doc),
-      selectedLayerId: result.doc?.layers.find((layer) => layer.id === state.selectedLayerId)?.id ?? result.doc?.layers[0]?.id ?? null };
+      selectedLayerId: (back.length === 1 ? back[0]!.id : null) ?? result.doc?.layers.find((layer) => layer.id === state.selectedLayerId)?.id ?? result.doc?.layers[0]?.id ?? null };
     state.dirty = isDirty(state);
     state.canUndo = historyBack > 0;
     state.canRedo = historyForward > 0;

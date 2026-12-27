@@ -1,7 +1,6 @@
 import "../styles/editor.css";
 import { hasDirtyDrafts, useDraftRegistry } from "../shell/drafts";
 import { useEffect, useMemo, useRef } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
 import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { overlayTiming } from "../../stage";
@@ -10,6 +9,7 @@ import { EditorIcon } from "./EditorIcon";
 import { LayerToolbar } from "./LayerToolbar";
 import { Inspector } from "./Inspector";
 import { canvasHint } from "./drag";
+import { attachEditorKeys } from "./editor-keys";
 import { LayerList } from "./LayerList";
 import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
@@ -83,13 +83,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const rootRef = useRef<HTMLDivElement>(null);
   const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
 
-  function onEditorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== "z") return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
-    const changed = event.shiftKey ? store.actions.redo() : store.actions.undo();
-    if (changed) event.preventDefault();
-  }
+  useEffect(() => editorOpen && rootRef.current ? attachEditorKeys(rootRef.current.ownerDocument, store) : undefined, [editorOpen, store]);
 
   useEffect(() => {
     const canvas = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
@@ -111,7 +105,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     if (details) details.open = true;
   }, [configConflict, editorOpen]);
 
-  return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
+  return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen}>
     <div className="editor-top">
     <h1 className="sr-only">Alert bearbeiten</h1>
     <div className="editor-toolbar">
@@ -132,9 +126,9 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         <input type="checkbox" role="switch" data-preview-extreme checked={preview.extreme === true}
           onChange={(event) => store.actions.setPreview({ extreme: event.currentTarget.checked })} />Extremwerte</label>
       <span className="spacer" />
-      <button type="button" className="icon-button" data-editor-undo aria-label="Rückgängig" title="Rückgängig" disabled={!canUndo}
+      <button type="button" className="icon-button" data-editor-undo aria-label="Rückgängig" title="Rückgängig (Strg+Z)" aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo}
         onClick={() => store.actions.undo()}><EditorIcon name="undo" /></button>
-      <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen" disabled={!canRedo}
+      <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen (Strg+Umschalt+Z oder Strg+Y)" aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z" disabled={!canRedo}
         onClick={() => store.actions.redo()}><EditorIcon name="redo" /></button>
         <div className="editor-notes" data-editor-notes>
           {sceneSizeDraft && <span className="editor-canvas-note" data-scene-size-draft-hint role="status">Szenengröße noch nicht gespeichert</span>}
