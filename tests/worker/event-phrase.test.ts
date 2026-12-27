@@ -15,7 +15,7 @@ const samples: Record<EventType, { fields: Record<string, unknown>; sentence: st
   "channel.subscription.gift": { fields: { total: 100 }, sentence: "verschenkt 100 Subs" },
   "channel.subscription.message": { fields: { cumulative_months: 6 }, sentence: "ist seit 6 Monaten dabei" },
   "channel.cheer": { fields: { bits: 100 }, sentence: "schenkt 100 Bits" },
-  "channel.bits.use": { fields: { bits: 100, type: "cheer" }, sentence: "nutzt 100 Bits" },
+  "channel.bits.use": { fields: { bits: 100, type: "power_up" }, sentence: "nutzt Bits für ein Power-up" },
   "channel.channel_points_custom_reward_redemption.add": {
     fields: { reward: { id: "reward", title: "Hydrate", prompt: "", cost: 500 } }, sentence: "löst Hydrate ein" },
   "channel.shoutout.create": { fields: {}, sentence: "bekommt einen Shoutout" },
@@ -49,7 +49,8 @@ describe("{event} in Vorschau und Stream", () => {
     ["channel.subscription.message", { cumulative_months: 1 }, "ist seit einem Monat dabei"],
     ["channel.cheer", { bits: 1 }, "schenkt 1 Bit"],
     ["channel.bits.use", { bits: 1, type: "cheer" }, "nutzt 1 Bit"],
-    ["channel.bits.use", { type: "power_up" }, "nutzt Bits für ein Power-up"],
+    ["channel.bits.use", { bits: 100, type: "cheer" }, "nutzt 100 Bits"],
+    ["channel.bits.use", { type: "custom_power_up" }, "nutzt Bits für ein Power-up"],
     ["alertwerk.follow_wave", { count: 1 }, "1 neuer Follower"],
     ["channel.subscription.message", { cumulative_months: 0 }, "hat erneut abonniert"],
     ["channel.chat.message", { message: { text: "Hallo", fragments: [] } }, "schreibt im Chat"]
@@ -78,6 +79,14 @@ describe("{event} in Vorschau und Stream", () => {
   it("setzt Platzhalter in Fremdtext nicht noch einmal ein", () => {
     expect(parsed("channel.chat.message", { message: { text: "!{message} geheim", fragments: [] } }).placeholders.event)
       .toBe("schreibt !{message}");
+  });
+
+  it.each([
+    ["!<b>x\u200b\u0007", "schreibt !bx"],
+    ["!<@123>", "schreibt !@123"],
+    ["!<>", "schreibt im Chat"]
+  ])("setzt den Befehl %j bereinigt ein", (command, sentence) => {
+    expect(guardedEventPhrase("channel.chat.message", { command }, { blocked: false, blockTerms: [] })).toBe(sentence);
   });
 
   it("lässt den Befehl weg, wenn er nicht gezeigt werden darf", () => {

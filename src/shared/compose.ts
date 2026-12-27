@@ -1,4 +1,4 @@
-import { isSafeMessage } from "../text-policy";
+import { isSafeMessage, normalizePolicyText } from "../text-policy";
 import type {
   AlertDocument,
   CanvasSize,
@@ -534,13 +534,15 @@ export function eventPhrase(type: string, values: Record<string, string | number
 }
 
 /**
- * `{event}` für alles, was den Kanal verlässt. Der Befehl ist Zuschauertext: Bei blockiertem Zuschauer, einem
- * Sperrbegriff oder einer Adresse darin heißt es „schreibt im Chat“.
+ * `{event}` für alles, was den Kanal verlässt. Der Befehl ist Zuschauertext und steht nur bereinigt im Satz: Bei
+ * blockiertem Zuschauer, einem Sperrbegriff oder einer Adresse darin, oder wenn nach dem Bereinigen nur „!“ bleibt,
+ * heißt es „schreibt im Chat“.
  */
 export function guardedEventPhrase(type: string, values: Record<string, string | number | null | undefined>,
   { blocked, blockTerms }: { blocked: boolean; blockTerms: string[] }): string {
-  const command = String(values.command ?? "");
-  return eventPhrase(type, blocked || !isSafeMessage(command, blockTerms) ? { ...values, command: "" } : values);
+  const command = normalizePolicyText(String(values.command ?? ""));
+  const shown = !blocked && command !== "!" && isSafeMessage(command, blockTerms);
+  return eventPhrase(type, { ...values, command: shown ? command : "" });
 }
 
 function validateAnimation(value: unknown, path: string, add: (path: string, code: string) => void): void {

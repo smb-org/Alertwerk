@@ -5880,6 +5880,62 @@ describe("scene configuration and frame-aware alerts", () => {
     });
   }
 
+  it("gives the AI announcement of a chat alert the event phrase without the command", async () => {
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as {
+      alerts: Array<{ id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown> }> };
+    const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+    const doc = structuredClone(selected.doc);
+    doc.ai = { enabled: true, prompt: "Sag an" };
+    doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: true };
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    const ruleId = await setFallbackActions(instance, "channel.chat.message", [{ type: "alert", alert_id: selected.id }]);
+    await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key", CF_ACCOUNT_ID: "fixture-account",
+      AI_GATEWAY_ID: "fixture-gateway", AI_GATEWAY_TOKEN: "fixture-token", ANTHROPIC_API_KEY: "fixture-key" });
+    await instance.setFetchFixturesForTest([
+      { body: { stop_reason: "end_turn", content: [{ type: "text", text: "Jemand schreibt" }] } },
+      { body: { audioContent: btoa("fixture-mp3") } }
+    ]);
+    expect(await instance.ingest("channel.chat.message", "1", "chat-command-ai", Date.now(),
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-command", message: "!hallo du" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const call = (await instance.fetchCallsForTest()).find((entry) => entry.url.includes("anthropic"))!;
+    const request = JSON.parse(call.body) as { messages: Array<{ content: string }> };
+    expect(request.messages[0]!.content).toContain('"event":"schreibt im Chat"');
+    overlay.close();
+  });
+
+  it("cleans the command of {event} in webhooks like {command} and never pings", async () => {
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
+    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/1/fake-token", testActor);
+    await instance.setFetchFixturesForTest([{ status: 200, body: {} }]);
+    await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, "channel.chat.message", "1",
+      "command-webhook", fixtureFor("channel.chat.message",
+        { broadcasterId: channelId, actorId: "viewer-fixture", message: "!<@123>\u200b@everyone" }),
+      [{ type: "webhook", target_id: target.targetId, template: "{event} | {command}" }]);
+    expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body)).toEqual({
+      content: "schreibt !@123@everyone | !@123@everyone", allowed_mentions: { parse: [] } });
+  });
+
   it("keeps a blocked command out of {event} in chat replies", async () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);

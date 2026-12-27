@@ -1350,7 +1350,7 @@ Bei `channel.subscribe` schickt Twitch keine Monatszahl, meldet damit aber auch 
 - hype_train.begin: "Hype Train gestartet"; progress: "Hype Train Level {level}" (ohne: "Hype Train läuft"); end: "Hype Train beendet bei Level {level}" (ohne: "Hype Train beendet")
 - chat: "schreibt {command}" (ohne: "schreibt im Chat"); test: "testet Alertwerk"; follow_wave: "{count} neue Follower" (1: "1 neuer Follower"; ohne: "neue Follower")
 
-Der Befehl ist Zuschauertext. "schreibt im Chat" gilt auch bei blockiertem Zuschauer und wenn der Befehl einen Sperrbegriff oder eine Adresse enthält (Overlay, Chat, Webhook, KI). Die Stimme nennt ihn in `{event}` nie. Die Zusammenfassung im Event-Log zählt Geschenke als "1 Sub" / "5 Subs".
+Der Befehl ist Zuschauertext. "schreibt im Chat" gilt auch bei blockiertem Zuschauer und wenn der Befehl einen Sperrbegriff oder eine Adresse enthält (Overlay, Chat, Webhook, KI). In `{event}` steht er bereinigt wie jeder Zuschauertext; die Stimme und die KI-Ansage bekommen den Satz ohne ihn. Die Zusammenfassung im Event-Log zählt Geschenke als "1 Sub" / "5 Subs".
 
 ### 7.3 Neutraler Render und Sprechtext-Richtlinie
 

@@ -737,9 +737,9 @@ export abstract class ChannelStage extends ChannelTopfi {
     const actionEnv = this.actionEnvironment();
     let aiText: string | null = null;
     if (doc.ai.enabled && mainTemplate && !neutral && Date.now() < deadlineAt) {
-      const aiPlaceholders = { ...placeholders };
+      // Die Ansage wird gesprochen: Der Satz kommt ohne den Befehl zur KI, wie zur Stimme.
+      const aiPlaceholders: Record<string, string | number | null> = { ...spokenPlaceholders };
       if (!(planUserText ?? doc.tts.read_user_text)) {
-        aiPlaceholders.event = parsedEvent.event.phrase;
         delete aiPlaceholders.message;
         delete aiPlaceholders.args;
       }
