@@ -57,6 +57,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedType = useEditor(store, (snapshot) => snapshot.doc?.layers.find((layer) => layer.id === snapshot.selectedLayerId)?.type);
+  const hasSeveral = useEditor(store, (snapshot) => snapshot.selectedLayerIds.length > 1);
   const sceneWidth = savedSceneSize.w;
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
@@ -190,7 +191,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
           <span data-canvas-dimensions>{doc?.frame
             ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
             : `Rahmen Vollbild · Szene ${sceneWidth} × ${sceneHeight}`}</span>
-          <p className="canvas-hint" title={canvasHint(selectedType)}>{canvasHint(selectedType)}</p>
+          <p className="canvas-hint" title={canvasHint(selectedType, hasSeveral)}>{canvasHint(selectedType, hasSeveral)}</p>
         </div>
       </section>
       <Inspector usedBy={usedBy} store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}

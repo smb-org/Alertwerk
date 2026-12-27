@@ -1,5 +1,6 @@
 import { BoundedHistory, clampGeometry, type Geometry } from "../../editor";
 import type { AlertDocument, RenderState } from "../../shared/types";
+import { dropSingleGroups, layerUnit } from "./layer-groups";
 import type { VoiceAudio, VoiceAudios } from "./preview";
 
 export interface EditorAlertIdentity {
@@ -28,6 +29,9 @@ export type RevealTarget = "main-text" | "voice" | "announcement" | "message";
 export interface EditorSnapshot {
   doc: AlertDocument | null;
   name: string;
+  /** All chosen layers; the one chosen last comes last. */
+  selectedLayerIds: readonly string[];
+  /** The chosen layer if it is the only one, otherwise `null`. */
   selectedLayerId: string | null;
   panelTab: PanelTab;
   /** The last way to a field; the inspector follows every new object once. */
@@ -86,6 +90,8 @@ export interface EditorStore {
   actions: {
     mutate: (change: (doc: AlertDocument) => void, history?: "push" | "debounced" | "none") => void;
     setGeometry: (layerId: string, geometry: Geometry, options?: { transient?: boolean }) => void;
+    /** Several layers at once, in one step. */
+    setGeometries: (geometries: ReadonlyMap<string, Geometry>, options?: { transient?: boolean }) => void;
     commitGeometryDrag: () => void;
     beginHistoryTransaction: () => void;
     commitHistoryTransaction: () => void;
@@ -93,6 +99,7 @@ export interface EditorStore {
     setName: (name: string, history?: "push" | "debounced" | "none") => void;
     /** Shows the layer tab, also for the layer that is already chosen; `keepTab` is for choices nobody made by hand. */
     setSelectedLayer: (id: string | null, options?: { keepTab?: boolean }) => void;
+    setSelectedLayers: (ids: readonly string[]) => void;
     setPanelTab: (tab: PanelTab) => void;
     /** Opens the tab of a field, scrolls to it and focuses it; changes nothing in the document. */
     reveal: (target: RevealTarget) => void;
@@ -169,10 +176,8 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     if (!result) return false;
     if (direction === "undo") { historyBack -= 1; historyForward += 1; }
     else { historyBack += 1; historyForward -= 1; }
-    // One layer that comes back is the one meant.
-    const back = result.doc?.layers.filter((layer) => !state.doc?.layers.some((item) => item.id === layer.id)) ?? [];
     state = { ...state, doc: result.doc, name: result.name, preview: previewFor(state.preview, result.doc),
-      selectedLayerId: (back.length === 1 ? back[0]!.id : null) ?? result.doc?.layers.find((layer) => layer.id === state.selectedLayerId)?.id ?? result.doc?.layers[0]?.id ?? null };
+      ...selection(selectionAfterStep(state, result.doc)) };
     state.dirty = isDirty(state);
     state.canUndo = historyBack > 0;
     state.canRedo = historyForward > 0;
@@ -180,11 +185,21 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     return true;
   }
 
+  /** At the end of a change, not on the way: a drag back to where it began is no change. */
+  function tidyGroups(): void {
+    if (!state.doc) return;
+    const doc = clone(state.doc);
+    dropSingleGroups(doc);
+    state = { ...state, doc };
+    state.dirty = isDirty(state);
+  }
+
   function commitGeometryDrag(): void {
     if (geometryDragStart === null) return;
     const before = geometryDragStart;
     geometryDragStart = null;
     if (before !== editorState(state)) {
+      tidyGroups();
       pushHistory(historyEntry(state));
       state = { ...state, canUndo: true, canRedo: false };
       publish();
@@ -196,6 +211,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     const before = transactionStart;
     transactionStart = null;
     if (before !== editorState(state)) {
+      tidyGroups();
       pushHistory(historyEntry(state));
       state = { ...state, canUndo: true, canRedo: false };
       publish();
@@ -225,6 +241,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const before = JSON.stringify(doc);
       change(doc);
       if (before === JSON.stringify(doc)) return;
+      if (transactionStart === null) dropSingleGroups(doc);
       state = { ...state, doc, preview: previewFor(state.preview, doc) };
       if (historyMode === "push") pushHistory(historyEntry(state));
       else if (historyMode === "debounced") {
@@ -241,15 +258,16 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       if (historyMode === "push") state.canRedo = false;
       publish();
     },
-    setGeometry(layerId, geometry, opts = {}) {
-      if (!state.doc) return;
-      const layer = state.doc.layers.find((item) => item.id === layerId);
-      if (!layer) return;
+    setGeometry(layerId, geometry, opts) { actions.setGeometries(new Map([[layerId, geometry]]), opts); },
+    setGeometries(geometries, opts = {}) {
+      if (!state.doc?.layers.some((item) => geometries.has(item.id))) return;
       if (opts.transient && geometryDragStart === null) geometryDragStart = editorState(state);
+      const before = JSON.stringify(state.doc);
       const doc = clone(state.doc);
-      const target = doc.layers.find((item) => item.id === layerId);
-      if (!target) return;
-      Object.assign(target, clampGeometry(geometry));
+      for (const layer of doc.layers) {
+        const geometry = geometries.get(layer.id);
+        if (geometry) Object.assign(layer, clampGeometry(geometry));
+      }
       state = { ...state, doc };
       state.dirty = isDirty(state);
       state.canUndo = historyBack > 0;
@@ -261,6 +279,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       if (!opts.transient) {
         if (geometryDragStart !== null) commitGeometryDrag();
         else {
+          if (before !== JSON.stringify(doc)) tidyGroups();
           pushHistory(historyEntry(state));
           state.canUndo = true;
           state.canRedo = false;
@@ -276,7 +295,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       geometryDragStart = null;
       transactionStart = null;
       const clonedDoc = doc ? clone(doc) : null;
-      state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
+      state = { ...state, doc: clonedDoc, name, ...selection(firstSelection(clonedDoc)),
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
         panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
         reveal: null,
@@ -313,12 +332,13 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       }
       publish();
     },
-    setSelectedLayer(id, options) { update({ selectedLayerId: id, ...(options?.keepTab ? {} : { panelTab: "layer" }) }); },
+    setSelectedLayer(id, options) { update({ ...selection(id === null ? [] : [id]), ...(options?.keepTab ? {} : { panelTab: "layer" }) }); },
+    setSelectedLayers(ids) { update({ ...selection(ids), panelTab: "layer" }); },
     setPanelTab(panelTab) { update({ panelTab }); },
     reveal(target) {
       if (target !== "main-text") { update({ panelTab: "alert", reveal: { target } }); return; }
       const main = state.doc?.layers.find((layer) => layer.type === "text" && layer.role === "main");
-      if (main) update({ selectedLayerId: main.id, panelTab: "layer", reveal: { target } });
+      if (main) update({ ...selection([main.id]), panelTab: "layer", reveal: { target } });
     },
     setBox(box) { update({ box: { ...state.box, ...box } }); },
     setBoxSaved(box, options = {}) {
@@ -431,7 +451,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   const doc = options.doc ? clone(options.doc) : null;
   const name = options.name ?? "Neuer Alert";
   const state: EditorSnapshot = {
-    doc, name, selectedLayerId: doc?.layers.find((layer) => layer.id === "panel")?.id ?? doc?.layers[0]?.id ?? null,
+    doc, name, ...selection(firstSelection(doc)),
     panelTab: "layer", reveal: null,
     openCount: 0,
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
@@ -445,6 +465,30 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   state.dirty = isDirty(state);
   state.boxDirty = isBoxDirty(box);
   return state;
+}
+
+function selection(ids: readonly string[]): Pick<EditorSnapshot, "selectedLayerIds" | "selectedLayerId"> {
+  return { selectedLayerIds: ids, selectedLayerId: ids.length === 1 ? ids[0]! : null };
+}
+
+/** What is chosen when an alert opens; a group as a whole, so that the first drag does not take it apart. */
+function firstSelection(doc: AlertDocument | null): string[] {
+  const layer = doc?.layers.find((item) => item.id === "panel") ?? doc?.layers[0];
+  return doc && layer ? layerUnit(doc, layer.id) : [];
+}
+
+/** After undo or redo: the layers that came back, otherwise what is left of the selection. */
+function selectionAfterStep(state: EditorSnapshot, doc: AlertDocument | null): readonly string[] {
+  if (!doc) return [];
+  const before = new Map(state.doc?.layers.map((layer) => [layer.id, layer]));
+  const back = doc.layers.filter((layer) => !before.has(layer.id)).map((layer) => layer.id);
+  // Other layers went at the same time: the whole content was exchanged, nobody chose all of it.
+  const exchanged = [...before.keys()].some((id) => !doc.layers.some((layer) => layer.id === id));
+  if (back.length === 1 || (back.length > 1 && !exchanged)) return back;
+  // A layer that is in another group than before is chosen with it.
+  const left = state.selectedLayerIds.filter((id) => doc.layers.some((layer) => layer.id === id))
+    .flatMap((id) => doc.layers.find((layer) => layer.id === id)!.group === before.get(id)?.group ? [id] : layerUnit(doc, id));
+  return left.length > 0 ? [...new Set(left)] : firstSelection(doc);
 }
 
 /** The preview choice dies with its layer, so a new layer with the same ID never inherits it. */

@@ -184,6 +184,8 @@ export interface LayerBase {
   start?: "after_voice";
   /** Absent: the layer stays to the end of the scene. Never on the speaking layer, never together with `start`. */
   end?: "with_voice";
+  /** Editor only: layers with the same name belong together. Never part of the scene. */
+  group?: string;
 }
 
 export interface VideoLayer extends LayerBase {

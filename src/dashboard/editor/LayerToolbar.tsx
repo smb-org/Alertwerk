@@ -2,6 +2,7 @@ import type { CompositionLayer } from "../../shared/types";
 import { Icon } from "./AlertOverview";
 import { EditorIcon, type EditorIconName } from "./EditorIcon";
 import { useEditor } from "./hooks";
+import { selectionTitle } from "./layer-groups";
 import { selectedMediaIds } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
@@ -45,6 +46,9 @@ export function LayerToolbar({ store, media }: { store: EditorStore; media: read
   const hidden = useEditor(store, (snapshot) => layer !== null && snapshot.hiddenLayers.has(layer.id));
   const locked = useEditor(store, (snapshot) => layer !== null && snapshot.lockedLayers.has(layer.id));
   const previewMedia = useEditor(store, (snapshot) => snapshot.preview.media);
+  const several = useEditor(store, (snapshot) => snapshot.doc && snapshot.selectedLayerIds.length > 1
+    ? selectionTitle(snapshot.doc, snapshot.selectedLayerIds) : null);
+  if (several) return <div className="layer-toolbar"><span className="layer-toolbar-empty" data-toolbar-selection>{several}</span></div>;
   if (!layer) return <div className="layer-toolbar"><span className="layer-toolbar-empty">Ebene wählen, um sie zu bearbeiten.</span></div>;
 
   const layerId = layer.id;

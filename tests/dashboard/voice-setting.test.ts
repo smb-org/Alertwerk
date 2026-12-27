@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { newAlertDocument } from "../../src/dashboard/editor/AlertsSection";
-import { duplicateLayer } from "../../src/dashboard/editor/layer-actions";
+import { duplicateLayers } from "../../src/dashboard/editor/layer-actions";
 import { setLayerMedia, speaksOverVideo } from "../../src/dashboard/editor/media-selection";
 import type { EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
@@ -137,7 +137,7 @@ describe("Medienebenen", () => {
     valid(doc);
 
     const store = createEditorStore({ doc: makeDoc(layers, order) });
-    duplicateLayer(store, "a");
+    duplicateLayers(store, ["a"]);
     expect(store.getSnapshot().doc!.layers.at(-1)!.start).toBe(start);
     valid(store.getSnapshot().doc!);
 

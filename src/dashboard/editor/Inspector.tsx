@@ -9,7 +9,7 @@ import { isVideoLayer } from "../../shared/voice-parts";
 import { useEditor } from "./hooks";
 import { Icon } from "./AlertOverview";
 import { EditorIcon } from "./EditorIcon";
-import { duplicateLayer, removeLayer } from "./layer-actions";
+import { duplicateLayers, removeLayers } from "./layer-actions";
 import { MotionTiles } from "./MotionTiles";
 import { NAMELESS_HINT, type EditorMedia } from "./preview";
 import type { EditorStore, PanelTab, RevealTarget } from "./store";
@@ -18,6 +18,7 @@ import { AlertSettings } from "./AlertSettings";
 import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, VOICE_END_HINT, type LayerEdge } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { MediaChecklist } from "./MediaChecklist";
+import { SelectionPanel } from "./SelectionPanel";
 import { PropertyInput } from "./PropertyInput";
 import { FALLBACK_TEXT_LABEL, mainTextHint, videoStartPart } from "./voice-setting";
 
@@ -66,6 +67,7 @@ function scrollToField(scroller: HTMLElement, field: HTMLElement, heading: HTMLE
 export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus, usedBy }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
+  const hasSeveral = useEditor(store, (snapshot) => snapshot.selectedLayerIds.length > 1);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
   const panelTab = useEditor(store, (snapshot) => snapshot.panelTab);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
@@ -294,15 +296,16 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       }}>
       <div className="editor-properties-panel" data-editor-panel="layer" role="tabpanel" id={panelId("layer")} hidden={panelTab !== "layer"}
         {...(selected ? { "aria-label": selected.name } : { "aria-labelledby": tabId("layer"), tabIndex: 0 })}>
-      {doc && !selected && <p className="muted">Keine Ebene gewählt. Links eine Ebene auswählen oder hinzufügen.</p>}
+      {hasSeveral && <SelectionPanel store={store} />}
+      {doc && !selected && !hasSeveral && <p className="muted">Keine Ebene gewählt. Links eine Ebene auswählen oder hinzufügen.</p>}
       {selected && <>
         <div className="layer-inspector-head">
           <span className="layer-inspector-icon" aria-hidden="true"><EditorIcon name={selected.type} /></span>
         <PropertyInput label="Ebenenname" name="name" value={selected.name} onCommit={(value) => update("name", value)} />
           <button type="button" data-layer-action="duplicate" data-layer-action-id={selected.id} aria-label={`${selected.name} duplizieren`}
-            title={`${selected.name} duplizieren`} onClick={() => duplicateLayer(store, selected.id)}><Icon name="duplicate" /></button>
+            title={`${selected.name} duplizieren`} onClick={() => duplicateLayers(store, [selected.id])}><Icon name="duplicate" /></button>
           <button type="button" data-layer-action="remove" data-layer-action-id={selected.id} aria-label={`${selected.name} löschen`}
-            title={`${selected.name} löschen (Entf)`} aria-keyshortcuts="Delete Backspace" onClick={() => removeLayer(store, selected.id)}><Icon name="remove" /></button>
+            title={`${selected.name} löschen (Entf)`} aria-keyshortcuts="Delete Backspace" onClick={() => removeLayers(store, [selected.id])}><Icon name="remove" /></button>
         </div>
         {/* Eine Zeile, damit „Ablauf“ auch mit den Hinweisen ohne Scrollen sichtbar bleibt. */}
         <div className="property-states">

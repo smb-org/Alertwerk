@@ -178,6 +178,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
       if (!inRange(candidate[property], minimum, 150)) add(`${path}.${property}`, "geometry");
     }
     if (!Number.isInteger(candidate.z)) add(`${path}.z`, "integer");
+    if (hasOwn(candidate, "group") && (typeof candidate.group !== "string" || !ID_PATTERN.test(candidate.group))) add(`${path}.group`, "group");
     if (!inRange(candidate.opacity, 0, 1)) add(`${path}.opacity`, "range");
     validateAnimation(candidate.enter, `${path}.enter`, add);
     validateAnimation(candidate.exit, `${path}.exit`, add);

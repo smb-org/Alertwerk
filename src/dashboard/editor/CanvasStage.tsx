@@ -7,6 +7,7 @@ import { layerStateAt } from "./layer-state";
 import { resolveTimedScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
+import { refuseLocked, selectLayer } from "./layer-actions";
 import type { EditorStore } from "./store";
 import { clipEndOf, layerEnded, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
 
@@ -35,8 +36,8 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
     let scene: ResolvedScene | null = null;
     let windows = new Map<string, LayerWindow | null>();
     let clips: ReadonlyMap<string, VoiceClipEnd> | undefined;
-    /** Outline and handles of the selected layer: above all layers, so that none covers them. */
-    let selectionFrame: HTMLElement | null = null;
+    /** Outlines of the selected layers, with handles if it is only one: above all layers, so that none covers them. */
+    const selectionFrames = new Map<string, HTMLElement>();
     /** Start and end of each video it was last drawn with. */
     const drawnTimes = new WeakMap<HTMLVideoElement, string>();
 
@@ -66,7 +67,8 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         element.style.visibility = ghost || !state.visible ? "hidden" : type === "speaking" ? "visible" : "";
         element.style.transform = ghost ? "none" : state.transform;
         element.style.opacity = ghost ? "1" : String(state.opacity);
-        if (selectionFrame?.dataset.selectionFor === geometry.id) {
+        const selectionFrame = selectionFrames.get(geometry.id);
+        if (selectionFrame) {
           selectionFrame.style.transform = element.style.transform;
           // While playing the outline fades with its layer; otherwise it stays, also of a layer that is hard to see.
           selectionFrame.style.opacity = preview.playing ? element.style.opacity : "1";
@@ -80,7 +82,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
 
     const draw = (): void => {
       const current = store.getSnapshot();
-      if (!current.doc) { rendered?.disposeEffects(); rendered = null; scene = null; selectionFrame = null; stage.replaceChildren(); selection.replaceChildren(); return; }
+      if (!current.doc) { rendered?.disposeEffects(); rendered = null; scene = null; selectionFrames.clear(); stage.replaceChildren(); selection.replaceChildren(); return; }
       const renderSceneSize = { w: sceneWidth, h: sceneHeight };
       const canvasSize = current.doc.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : renderSceneSize;
       const frameBackground = sceneBackgroundStyle(background, media, current.doc.frame, renderSceneSize);
@@ -128,22 +130,24 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       rendered = renderScene(stage, scene, { canvasHeight: frame.offsetHeight || canvasSize.h,
         muted: !current.preview.sound, ttsActive: true, autoplay: false, holdLate: true,
         hiddenLayerIds: current.hiddenLayers }, RENDER_SCENE_EFFECTS);
-      selectionFrame = null;
+      selectionFrames.clear();
       for (const result of rendered.layers) {
         const layer = current.doc.layers.find((item) => item.id === result.geometry.id);
         if (!layer) continue;
         result.element.classList.add("editor-layer");
-        result.element.classList.toggle("is-selected", current.selectedLayerId === layer.id);
+        const isSelected = current.selectedLayerIds.includes(layer.id);
+        result.element.classList.toggle("is-selected", isSelected);
         result.element.classList.toggle("is-locked", current.lockedLayers.has(layer.id));
         result.element.classList.toggle("is-invalid", current.invalidLayerIds.has(layer.id));
-        if (current.selectedLayerId === layer.id) {
+        if (isSelected) {
           const { left, top, width, height } = result.element.style;
-          selectionFrame = stage.ownerDocument.createElement("div");
+          const selectionFrame = stage.ownerDocument.createElement("div");
           selectionFrame.className = "selection-frame";
           selectionFrame.classList.toggle("is-invalid", current.invalidLayerIds.has(layer.id));
           selectionFrame.dataset.selectionFor = layer.id;
           Object.assign(selectionFrame.style, { left, top, width, height });
-          for (const handle of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
+          selectionFrames.set(layer.id, selectionFrame);
+          for (const handle of current.selectedLayerId === layer.id ? ["nw", "n", "ne", "e", "se", "s", "sw", "w"] : []) {
             const button = stage.ownerDocument.createElement("button");
             button.type = "button";
             button.className = `resize-handle resize-${handle}`;
@@ -153,7 +157,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
           }
         }
       }
-      selection.replaceChildren(...selectionFrame ? [selectionFrame] : []);
+      selection.replaceChildren(...selectionFrames.values());
       const guides = stage.ownerDocument.createElement("div");
       guides.className = "canvas-guides";
       guides.dataset.guides = "true";
@@ -186,14 +190,21 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         const current = store.getSnapshot();
         return current.doc?.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : { w: sceneWidth, h: sceneHeight };
       },
-      onSelect: (id) => store.actions.setSelectedLayer(id),
-      onChange: (id, geometry, display, nextGuides) => {
-        store.actions.setGeometry(id, geometry, { transient: true });
-        const element = [...stage.querySelectorAll<HTMLElement>("[data-layer-id]")].find((candidate) => candidate.dataset.layerId === id);
-        for (const box of [element, selectionFrame]) if (box) Object.assign(box.style, { left: `${String(display.x)}%`, top: `${String(display.y)}%`,
-          width: `${String(display.w)}%`, height: `${String(display.h)}%` });
+      getSelection: () => store.getSnapshot().selectedLayerIds,
+      onSelect: (id, mode) => selectLayer(store, id, mode),
+      onLocked: (ids) => { refuseLocked(store, ids); },
+      onChange: (geometries, nextGuides) => {
+        store.actions.setGeometries(geometries, { transient: true });
+        for (const element of stage.querySelectorAll<HTMLElement>("[data-layer-id]")) {
+          const id = element.dataset.layerId!;
+          const geometry = geometries.get(id);
+          if (!geometry) continue;
+          for (const box of [element, selectionFrames.get(id)]) if (box) Object.assign(box.style, { left: `${String(geometry.x)}%`, top: `${String(geometry.y)}%`,
+            width: `${String(geometry.w)}%`, height: `${String(geometry.h)}%` });
+        }
         const selected = stage.ownerDocument.querySelector<HTMLElement>("[data-properties]");
-        const layer = store.getSnapshot().doc?.layers.find((item) => item.id === id);
+        const { doc, selectedLayerId } = store.getSnapshot();
+        const layer = doc?.layers.find((item) => item.id === selectedLayerId);
         for (const input of selected?.querySelectorAll<HTMLInputElement>("[data-property]") ?? []) {
           const key = input.dataset.property;
           if (layer && (key === "x" || key === "y" || key === "w" || key === "h")) input.value = String(layer[key]);

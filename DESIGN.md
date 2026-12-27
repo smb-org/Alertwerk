@@ -441,6 +441,7 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 - Galerie mit Vorschaubildern; Editor mit Ebenen links, Bühne mitte, Eigenschaften rechts, Zeitleiste unten.
 - Zeitleiste: Ein- und Ausgänge liegen als Balken auf dem Sichtbarkeitsbalken der Ebene, die Sprachausgabe ist eine grüne Spur, mit eingestelltem Ablauf je eine für Ansage und Nachricht, mit gestrichelter Linie am Sprachende. Hängt eine Ebene am Sprachende, beginnt oder endet ihr Balken an dieser Linie; eingestellt wird das nur unter „Ebene“ → „Ablauf“. Ein Klick auf die Zeile wählt die Ebene, ein Klick auf eine Zeile der Sprachausgabe öffnet ihr Feld unter „Alert“ → „Sprachausgabe“. Kommt das Video vor dem Ende des Alerts zur Ruhe, steht dort eine zweite gestrichelte Linie „Videoende“, und der Rest seines Balkens ist schwächer: Dort steht das letzte Bild.
 - Die rechte Spalte hat die Reiter „Ebene“ und „Alert“; sie stehen über ihrem einzigen Scrollbereich.
+- Mehrere gewählte Ebenen haben je einen gelben Rahmen ohne Anfasser. Zusammengehörige Ebenen nennt die Ebenenliste in der zweiten Zeile („Gruppe 1“), ohne Farbe oder Streifen.
 - Anfasser der Ebene behalten einen gelben Rahmen (Fokus und Griff). Auge und Schloss sind Editorzustände, nicht Teil des Alerts.
 - **Szene:** ganzer Bildschirm im Zielformat mit Seitenspalte 320px (Liste, X/Y/Breite als Zahlen neben dem Ziehen). Andere Alerts stehen stark abgeblendet. Hinweise haben eine feste 40px-Zeile.
 
