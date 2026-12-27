@@ -52,6 +52,13 @@ const counterValue = async (channel: Channel, name = "tore"): Promise<number> =>
 const count = async (channel: Channel, value: number): Promise<void> => {
   await sql(channel, "UPDATE counter SET value = ? WHERE name = 'tore'", value);
 };
+/** Resets a new counter „Tore“ from 40 and returns the entry. */
+async function resetCounter(channel: Channel): Promise<number> {
+  await call(channel, "POST", "/counters", { label: "Tore" });
+  await count(channel, 40);
+  await call(channel, "POST", "/counters/tore/reset");
+  return lastSeq(channel);
+}
 /** Rows without what may differ after a restore. */
 const content = (item: Json): Json =>
   Object.fromEntries(Object.entries(item).filter(([key]) => !["id", "revision", "updated_at"].includes(key)));
@@ -672,6 +679,141 @@ describe("Einzelne Arten", () => {
     expect(await counterValue(channel)).toBe(0);
     await restore(channel, [second]);
     expect(await counterValue(channel)).toBe(40);
+  });
+
+  it("auch nicht, wenn die Rücksetzung selbst schon abgelaufen ist", async () => {
+    const channel = await addChannel();
+    const reset = await resetCounter(channel);
+    const first = (await restore(channel, [reset])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    await restore(channel, [reset]);
+    await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq IN (?, ?)", reset, first);
+    expect((await check(channel, [second])).elements).toMatchObject([{ status: "impossible", issues: [{ code: "not_restorable" }] }]);
+    expect(await counterValue(channel)).toBe(40);
+  });
+
+  it("eine Umbenennung, die schon anders zurückgenommen ist, hält den Stand nicht auf", async () => {
+    const channel = await addChannel();
+    const reset = await resetCounter(channel);
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const renamed = await lastSeq(channel);
+    const first = (await restore(channel, [reset, renamed])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Punkte", value: 0 });
+    await restore(channel, [renamed]);
+    await restore(channel, [second]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 40 });
+    // The other way round, only the name is left to come back.
+    const third = (await restore(channel, [first])).seq as number;
+    await restore(channel, [reset]);
+    await call(channel, "PUT", "/counters/tore", { label: "Siege", goal: null });
+    await restore(channel, [third]);
+    expect(await one(channel, "SELECT label, value FROM counter WHERE name = 'tore'")).toEqual({ label: "Tore", value: 40 });
+  });
+
+  it("von zwei zusammen zurückgenommenen Rücksetzungen kommt nur zurück, was noch fehlt", async () => {
+    const channel = await addChannel();
+    const early = await resetCounter(channel);
+    await count(channel, 7);
+    await call(channel, "POST", "/counters/tore/reset");
+    const late = await lastSeq(channel);
+    const both = (await restore(channel, [early, late])).seq as number;
+    expect(await counterValue(channel)).toBe(47);
+    const undone = (await restore(channel, [both])).seq as number;
+    await restore(channel, [early]);
+    expect(await counterValue(channel)).toBe(40);
+    await restore(channel, [undone]);
+    expect(await counterValue(channel)).toBe(47);
+    expect((await check(channel, [early, late])).applicable).toBe(false);
+  });
+
+  it("ein ersetzter Wert kommt über den Umweg einer Rücknahme auch nicht noch einmal", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 5);
+    await call(channel, "POST", "/counters/tore/reset");
+    const set = await lastSeq(channel);
+    await sql(channel, "UPDATE change_entry SET action = 'set_value' WHERE seq = ?", set);
+    await count(channel, 100);
+    const first = (await restore(channel, [set])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    expect(await counterValue(channel)).toBe(100);
+    await restore(channel, [set]);
+    expect(await counterValue(channel)).toBe(5);
+    expect((await check(channel, [second])).applicable).toBe(false);
+  });
+
+  it("ein gelöschter Zähler, dessen Löschung abgelaufen ist, bekommt den Stand vor dem Zurücksetzen nur einmal", async () => {
+    const channel = await addChannel();
+    const reset = await resetCounter(channel);
+    await call(channel, "DELETE", "/counters/tore");
+    await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq > ?", reset);
+    await restore(channel, [reset]);
+    expect(await counterValue(channel)).toBe(40);
+  });
+
+  // What was counted, minus every reset in force, however restores are nested and in whatever order entries expire.
+  it.each([1, 2, 3, 4, 5, 6])("verschränkte Rücknahmen mit Ablauf in beliebiger Reihenfolge, Folge %i", async (seed) => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    let state = seed * 7_919;
+    const random = (below: number): number => {
+      state = (state * 48_271) % 2_147_483_647;
+      return state % below;
+    };
+    const amounts = new Map<number, number>();
+    const taken = new Set<number>();
+    /** For every restore the resets it took back (true) or put in force again (false). */
+    const effects = new Map<number, Map<number, boolean>>();
+    const live: number[] = [];
+    const log: string[] = [];
+    let counted = 0;
+    const expected = (): number => counted - [...amounts].reduce((sum, [seq, amount]) => sum + (taken.has(seq) ? 0 : amount), 0);
+    const flip = (seq: number, isTaken: boolean, effect: Map<number, boolean>): void => {
+      if (taken.has(seq) === isTaken) return;
+      if (isTaken) taken.add(seq); else taken.delete(seq);
+      if (!effect.delete(seq)) effect.set(seq, isTaken);
+    };
+    for (let round = 0; round < 45; round += 1) {
+      const kind = random(7);
+      if (kind === 0) {
+        const more = 1 + random(1_000);
+        counted += more;
+        await sql(channel, "UPDATE counter SET value = value + ?", more);
+      } else if (kind === 1) {
+        const amount = expected();
+        await call(channel, "POST", "/counters/tore/reset");
+        const seq = await lastSeq(channel);
+        amounts.set(seq, amount);
+        live.push(seq);
+        log.push(`reset ${String(seq)}`);
+      } else if (kind === 2 && live.length > 0) {
+        const [seq] = live.splice(random(live.length), 1);
+        await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq = ?", seq!);
+        log.push(`expire ${String(seq)}`);
+      } else if (live.length > 0) {
+        const seqs = [...new Set([0, 1, 2].slice(random(3)).map(() => live[random(live.length)]!))].sort((a, b) => a - b);
+        const { plan_id, applicable } = await check(channel, seqs);
+        log.push(`${applicable ? "restore" : "refused"} ${seqs.join(" ")}`);
+        const effect = new Map<number, boolean>();
+        const before = new Set(taken);
+        for (const seq of [...seqs].reverse()) {
+          if (amounts.has(seq)) flip(seq, true, effect);
+          else for (const [reset, isTaken] of effects.get(seq)!) flip(reset, !isTaken, effect);
+        }
+        if (!applicable) {
+          // Refused only if the value would stay as it is.
+          expect([...effect].reduce((sum, [seq, isTaken]) => sum + (isTaken ? 1 : -1) * amounts.get(seq)!, 0), log.join("; ")).toBe(0);
+          taken.clear();
+          for (const seq of before) taken.add(seq);
+        } else {
+          const { seq } = await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+          effects.set(seq as number, effect);
+          live.push(seq as number);
+        }
+      }
+      expect(await counterValue(channel), log.join("; ")).toBe(expected());
+    }
   });
 
   it("mit seiner Rücknahme zusammen gewählt bleibt eine Rücksetzung zurückgenommen", async () => {

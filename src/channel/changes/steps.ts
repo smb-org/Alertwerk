@@ -1,3 +1,4 @@
+import type { CounterMove } from "./counter-ledger";
 import type { StoredListMember } from "./state";
 
 /**
@@ -49,6 +50,9 @@ export interface CounterStep extends Step {
   goal: number | null;
   value: CounterValue;
   source_seqs: number[];
+  /** What it does to the sources of the value. What the value moves beyond that belongs to the source `rest`, 0 for none. */
+  moves: CounterMove[];
+  rest: number;
 }
 
 /** Members: `upsert` are written with all their values, `remove` are taken off by user id. An `insert` has no `remove`. */

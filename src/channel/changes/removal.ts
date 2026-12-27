@@ -2,7 +2,8 @@ import type { KeptImport } from "../../shared/changes";
 import { isCounterName } from "../../actions/counter";
 import { parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
-import { hasOtherValue, importsInForce, isCreation, isUntouchedSince, storedState, type HistoryContext,
+import { hasOtherValue } from "./counter-ledger";
+import { importsInForce, isCreation, isUntouchedSince, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { references } from "./repair";
 import { readElementState, statePrint, type ElementState, type StoredListMember } from "./state";

@@ -8,8 +8,8 @@ import { AuthorizationError, type CheckedSession } from "./authorize";
 import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, reliableChatSlot, ruleNeeds,
   scheduleChatSlot, type RuleNeeds, type RuleNeedsContext } from "./chat-activation";
 import { forgetMediaDue, runsOnNewerSchema, type ChangeContext } from "./context";
+import { CounterLedger, noteMoves, type CounterNote } from "./counter-ledger";
 import { elementChange, membersChange } from "./element";
-import { changesSince } from "./history";
 import { planRestore, type PlannedRestore, type RestoreContext } from "./plan";
 import { canonicalJson } from "./print";
 import { ChangeLogError, changeErrorStatus, recordChange, recording, type ElementChange } from "./record";
@@ -19,7 +19,6 @@ import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from 
 import { readElementState, readMembersState, statePrint, type ElementState } from "./state";
 import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
   RuleOrderStep, RuleStep, SettingsStep } from "./steps";
-import { markTakenBack } from "./taken-back";
 import { restoreMedia } from "./trash";
 import { eventsUsingAlerts, eventsUsingCounters } from "./usage";
 
@@ -206,12 +205,16 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         reviseList(ctx, step.id);
         break;
       }
-      case "counter":
+      case "counter": {
+        // Read before the counter is written, and before this restore has its element.
+        const ledger = recording(() => new CounterLedger({ sql: ctx.sql, readKv: ctx.readKv, now }, step.key));
         writeCounter(ctx, step, now);
+        const { value } = ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one();
+        const total = before ? value - Number(before.row.value) : null;
         // Nobody could tell otherwise that a reset was taken back already.
-        details = { ...noteTakenBack(ctx, step.key, step.source_seqs, now), source_seqs: step.source_seqs,
-          value: ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one().value };
+        details = { ...recording(() => noteMoves(ctx, ledger, step.moves, total, step.rest)), source_seqs: step.source_seqs, value };
         break;
+      }
       case "alert": writeAlert(ctx, step, now); break;
       case "rule": {
         const { columns } = step;
@@ -250,12 +253,15 @@ function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_se
     ctx.sql.exec(`DELETE FROM ${TABLES[kind]} WHERE record_id = ?`, key);
   }
   const element = recording(() => elementChange(kind, key, before, null));
-  const marks = kind === "counter" ? noteTakenBack(ctx, key, sources, now) : {};
-  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}), ...marks } };
+  const moves = kind === "counter" ? recording(() => noteRemoval(ctx, key, sources, now)) : {};
+  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}), ...moves } };
 }
 
-function noteTakenBack(ctx: ChangeContext, counter: string, sources: readonly number[], now: number): ReturnType<typeof markTakenBack> {
-  return recording(() => markTakenBack(ctx, changesSince({ sql: ctx.sql, readKv: ctx.readKv, now }, "counter", counter, 0), sources));
+/** Whatever gave a counter its value is taken back with it. */
+function noteRemoval(ctx: ChangeContext, counter: string, sources: readonly number[], now: number): CounterNote {
+  const ledger = new CounterLedger({ sql: ctx.sql, readKv: ctx.readKv, now }, counter);
+  ledger.undoAll(sources);
+  return noteMoves(ctx, ledger, ledger.takeMoves(), null);
 }
 
 /** The elements of a plan by `kind:key`. */

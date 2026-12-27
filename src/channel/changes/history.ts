@@ -4,7 +4,6 @@ import { RESTORE_ENTRY_LIMIT } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { statePrint } from "./state";
-import { sourcesOf, takenBackWithout } from "./taken-back";
 import { upgradeState, type StateRow } from "./upgrade";
 
 // What a restore needs to know of the history. Nothing here writes, and what has expired is not found.
@@ -108,25 +107,6 @@ export function isCreation(change: HistoryElement): boolean {
 export function addsUp(change: HistoryElement): boolean {
   return change.afterPrint !== null && (change.action === "reset" ||
     (change.action !== "set_value" && typeof change.summary.value === "number"));
-}
-
-/**
- * Whether anybody else gave a counter its value after `creation`: created it again, set it or reset it. Its print does not
- * tell, and its key is only its name. `known` are the changes that are taken back, `inForce` is from `importsInForce`. What a
- * restore took back again does not count.
- */
-export function hasOtherValue(ctx: HistoryContext, creation: HistoryElement, known: readonly HistoryElement[], inForce: readonly number[]): boolean {
-  const ids = new Set(known.map((change) => change.id));
-  const others = changesSince(ctx, "counter", creation.key, 0).filter((change) => !ids.has(change.id));
-  const later = others.filter((change) => change.seq > creation.seq);
-  const isTakenBack = takenBackWithout(known, others);
-  const isUndoing = (change: HistoryElement): boolean => change.action === "restore" &&
-    sourcesOf(change).every((seq) => typeof seq === "number" && seq > creation.seq);
-  if (later.some((change) => (change.stateVersion === null || change.action === "set_value" || addsUp(change)) &&
-    !isUndoing(change) && !isTakenBack(change))) return true;
-  // An import with the same counter leaves no entry for it.
-  const last = known.filter(isCreation).at(-1) ?? creation;
-  return inForce.some((seq) => seq > last.seq);
 }
 
 /**
