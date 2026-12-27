@@ -7,8 +7,7 @@ import {
   type RuleConditions,
   type RuleEventType
 } from "../shared/types";
-import { resolveScene } from "../shared/compose";
-import { stripInertMedia } from "../shared/compose";
+import { guardedEventPhrase, resolveScene, stripInertMedia } from "../shared/compose";
 import { deriveVideoAnchors } from "../shared/voice-parts";
 import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
@@ -26,8 +25,6 @@ import { changeCounterValue, type CounterChange, type CounterValueResult } from 
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS,
-  persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
@@ -50,6 +47,7 @@ import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
+import { runUpload } from "./media-upload";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
@@ -838,7 +836,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (alertRow) {
         const doc = parseJson(alertRow.doc) as AlertDocument;
         const scene = resolveScene(doc, "normal", {
-          type: parsed.event.type, phrase: parsed.event.phrase, placeholders: parsed.event.placeholders,
+          type: parsed.event.type, placeholders: { ...parsed.event.placeholders, event: guardedEventPhrase(parsed.event.type,
+            parsed.event.placeholders, { blocked, blockTerms: this.blockTerms() }) },
           blocked, isAnonymous: rawEvent.is_anonymous === true
         }, { textOverride: rule.text_override });
         const mainTextIds = new Set(doc.layers.filter((layer) => layer.type === "text" && layer.role === "main")
@@ -1221,6 +1220,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async replaceFile(request: Request, id: number, actor: ChangeActor): Promise<Response> {
     const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
       channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
+      wake: () => this.trackBackgroundWork(this.nextWake()),
       usedBy: () => this.mediaReferences().get(id) ?? [] });
     if (response.ok) await this.nextWake();
     return response;
@@ -1248,54 +1248,33 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async createMedia(request: Request, actor: ChangeActor): Promise<Response> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
-    let reservationId: string | null = null;
-    try {
-      const result = await storeMediaUpload(request, this.env, channelId, (bytes) => {
-        const id = crypto.randomUUID();
-        if (!this.reserveMediaQuota(id, bytes)) return false;
-        reservationId = id;
-        return true;
+    const changes = this.changeContext();
+    return runUpload({ env: this.env, changes, channelId, request,
+      wake: () => this.trackBackgroundWork(this.nextWake()) }, async (media, save) => {
+      let confirmed: ChangeActor;
+      try {
+        // The last `await` before the transaction: nothing can take the role away unnoticed.
+        confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
+          ["owner", "manager", "admin"]);
+      } catch (error) {
+        if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+        throw error;
+      }
+      const refused = save(() => {
+        const now = Date.now();
+        const { id } = this.ctx.storage.sql.exec<{ id: number }>(
+          `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
+          media.key, media.kind, media.mime, media.bytes, media.durationMs, media.name, now
+        ).one();
+        recordUpload(changes, id, confirmed, now);
       });
-      if (!result.ok) return apiError(result.error, result.status);
-      const persisted = await persistMediaMetadata(result.media, this.env.MEDIA, () => {
-        this.ctx.storage.transactionSync(() => {
-          const now = Date.now();
-          const { id } = this.ctx.storage.sql.exec<{ id: number }>(
-            `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
-             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
-            result.media.key, result.media.kind, result.media.mime, result.media.bytes, result.media.durationMs,
-            result.media.name, now
-          ).one();
-          recordUpload(this.changeContext(), id, actor, now);
-          if (reservationId) this.ctx.storage.sql.exec(
-            "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-        });
-        reservationId = null;
-      });
-      if (!persisted) return apiError("media_metadata_failed", 500);
+      if (refused) return refused;
       const row = this.ctx.storage.sql.exec<{
         id: number; kind: string; mime: string; bytes: number; duration_ms: number | null; name: string; created_at: number;
-      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", result.media.key).one();
+      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", media.key).one();
       return apiJson({ ...row, trim_start_ms: null, trim_end_ms: null,
-        url: `/media/${encodeURIComponent(result.media.key)}`, used_by: [] }, 201);
-    } finally {
-      if (reservationId) this.ctx.storage.sql.exec(
-        "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-    }
-  }
-
-  private reserveMediaQuota(reservationId: string, bytes: number): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const now = Date.now();
-      this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-      const usage = readMediaUsage(this.ctx.storage.sql, now);
-      const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
-      if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;
-      this.ctx.storage.sql.exec(
-        "INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES (?, ?, ?)",
-        reservationId, bytes, now);
-      return true;
+        url: `/media/${encodeURIComponent(media.key)}`, used_by: [] }, 201);
     });
   }
 
@@ -1825,7 +1804,7 @@ function eventLogSummary(type: EventType, version: string, payload: string): str
   if (type === "channel.raid") return `${String(placeholders.viewers ?? 0)} Zuschauer`;
   if (type === "channel.cheer" || type === "channel.bits.use") return amount ? `${amount} Bits` : "Bits";
   if (type === "channel.subscription.gift") {
-    return amount ? `${amount} ${placeholders.amount === 1 ? "Abo" : "Abos"}` : "Verschenkte Abos";
+    return amount ? `${amount} ${placeholders.amount === 1 ? "Sub" : "Subs"}` : "Verschenkte Subs";
   }
   if (type === "channel.subscription.message") return `${String(placeholders.months ?? "")} Monate`;
   if (type === "channel.channel_points_custom_reward_redemption.add") return `${String(placeholders.cost ?? "")} Punkte`;

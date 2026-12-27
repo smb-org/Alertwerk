@@ -1,3 +1,4 @@
+import { isSafeMessage, normalizePolicyText } from "../text-policy";
 import type {
   AlertDocument,
   CanvasSize,
@@ -274,10 +275,10 @@ export function resolveScene(
     placeholders.name = placeholders.name ?? "";
   }
   placeholders.channel = placeholders.channel ?? "";
-  const eventTemplate = event.phrase ?? placeholders.event ?? eventPhrase(event.type, placeholders);
-  placeholders.event = renderTemplate(eventTemplate, placeholders);
+  // Ein mitgegebener Satz ist schon fertig und geprüft; im neutralen Zustand entsteht er neu ohne Zuschauertext.
+  placeholders.event = (state === "normal" && placeholders.event) || eventPhrase(event.type, placeholders);
 
-  const visualMs = options.visualMs ?? resolveDuration(doc, options.mediaDurations);
+  const visualMs = options.visualMs ?? resolveDuration(doc, state, options.mediaDurations);
   const voice = resolveVoice(doc, options);
   const exact = doc.duration.exact === true && doc.duration.mode === "media";
   const hasViewerText = state === "neutral";
@@ -518,31 +519,58 @@ export function renderTemplate(template: string, values: Record<string, string>)
     .replace(/\s+/gu, " ").trim();
 }
 
-export function eventPhrase(type: string, values: Record<string, string>): string {
-  const amount = Number(values.amount ?? values.viewers ?? 0);
-  const months = Number(values.months ?? 0);
-  const level = values.level ?? "";
-  const eventType = values.type ?? "";
+/**
+ * Der Satz von `{event}`, gemeinsam für Stream, Vorschau und Aktionen. Das Ergebnis ist fertig: Es wird nicht noch
+ * einmal als Vorlage gelesen, denn Belohnung und Befehl sind Fremdtext. Fehlt ein Wert, kommt der Satz ohne ihn aus.
+ */
+export function eventPhrase(type: string, values: Record<string, string | number | null | undefined>): string {
+  const value = (key: string): string => String(values[key] ?? "").replace(/\s+/gu, " ").trim();
+  const amount = value("amount");
+  const viewers = value("viewers") || amount;
+  const months = value("months");
+  const level = value("level");
+  const count = value("count");
+  const bits = `${amount} ${Number(amount) === 1 ? "Bit" : "Bits"}`;
   switch (type) {
-    case "channel.raid": return `raidet mit {viewers} Zuschauer${amount === 1 ? "" : "n"}`;
+    case "channel.raid":
+      return viewers ? `raidet mit ${viewers} Zuschauer${Number(viewers) === 1 ? "" : "n"}` : "raidet";
     case "channel.follow": return "folgt jetzt";
-    case "channel.subscribe": return values.tier ? `hat abonniert (${values.tier})` : "hat abonniert";
-    case "channel.subscription.gift": return amount === 1 ? "verschenkt einen Sub" : "verschenkt {amount} Subs";
-    case "channel.subscription.message": return months === 1 ? "ist seit einem Monat dabei" : "ist seit {months} Monaten dabei";
-    case "channel.cheer": return "schenkt {amount} Bits";
+    case "channel.subscribe": return value("tier") ? `hat abonniert (${value("tier")})` : "hat abonniert";
+    case "channel.subscription.gift":
+      if (!amount) return "verschenkt Subs";
+      return Number(amount) === 1 ? "verschenkt einen Sub" : `verschenkt ${amount} Subs`;
+    case "channel.subscription.message":
+      if (!(Number(months) > 0)) return "hat erneut abonniert";
+      return Number(months) === 1 ? "ist seit einem Monat dabei" : `ist seit ${months} Monaten dabei`;
+    case "channel.cheer": return amount ? `schenkt ${bits}` : "schenkt Bits";
     case "channel.bits.use":
-      return eventType === "power_up" || eventType === "custom_power_up" ? "nutzt Bits für ein Power-up" : "nutzt {amount} Bits";
-    case "channel.channel_points_custom_reward_redemption.add": return "löst {reward} ein";
+      if (value("type") === "power_up" || value("type") === "custom_power_up") return "nutzt Bits für ein Power-up";
+      return amount ? `nutzt ${bits}` : "nutzt Bits";
+    case "channel.channel_points_custom_reward_redemption.add": return `löst ${value("reward") || "eine Belohnung"} ein`;
     case "channel.shoutout.create": return "bekommt einen Shoutout";
     case "channel.shoutout.receive": return "gibt dir einen Shoutout";
     case "channel.hype_train.begin": return "Hype Train gestartet";
-    case "channel.hype_train.progress": return `Hype Train Level ${level}`;
-    case "channel.hype_train.end": return `Hype Train beendet bei Level ${level}`;
-    case "channel.chat.message": return "schreibt {command}";
+    case "channel.hype_train.progress": return level ? `Hype Train Level ${level}` : "Hype Train läuft";
+    case "channel.hype_train.end": return level ? `Hype Train beendet bei Level ${level}` : "Hype Train beendet";
+    case "channel.chat.message": return value("command") ? `schreibt ${value("command")}` : "schreibt im Chat";
     case "alertwerk.test": return "testet Alertwerk";
-    case "alertwerk.follow_wave": return "{count} neue Follower";
+    case "alertwerk.follow_wave":
+      if (!count) return "neue Follower";
+      return Number(count) === 1 ? "1 neuer Follower" : `${count} neue Follower`;
     default: return "";
   }
+}
+
+/**
+ * `{event}` für alles, was den Kanal verlässt. Der Befehl ist Zuschauertext und steht nur bereinigt im Satz: Bei
+ * blockiertem Zuschauer, einem Sperrbegriff oder einer Adresse darin, oder wenn nach dem Bereinigen nur „!“ bleibt,
+ * heißt es „schreibt im Chat“.
+ */
+export function guardedEventPhrase(type: string, values: Record<string, string | number | null | undefined>,
+  { blocked, blockTerms }: { blocked: boolean; blockTerms: string[] }): string {
+  const command = normalizePolicyText(String(values.command ?? ""));
+  const shown = !blocked && command !== "!" && isSafeMessage(command, blockTerms);
+  return eventPhrase(type, { ...values, command: shown ? command : "" });
 }
 
 function validateAnimation(value: unknown, path: string, add: (path: string, code: string) => void): void {

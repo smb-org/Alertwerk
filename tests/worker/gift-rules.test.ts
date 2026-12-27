@@ -339,6 +339,11 @@ describe("cooldown shared by subs and gifts", () => {
     { waiting: "gift", other: "sub" }
   ] as const)("keeps a $waiting pending when a $other took the cooldown during adoption, then ends it as cooldown without an alarm loop",
     async ({ waiting: waitingKind }) => {
+    // The full tick at the end reconciles the EventSub subscriptions; Twitch is unavailable for that.
+    const guarded = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).startsWith("https://api.twitch.tv/helix/eventsub/subscriptions")
+        ? new Response(null, { status: 503 }) : guarded(input, init)));
     const { instance, channelId } = await setup(`cooldown-gap-${waitingKind}`, false);
     await silenceFallbacks(instance);
     await addRule(instance, waitingKind === "sub" ? "alertwerk.sub" : GIFT, "Wartet auf Kontoalter", { conditions: { v: 1, all: [
@@ -507,7 +512,7 @@ describe("rule preview as a gift", () => {
     expect(body.matched).toBe(true);
     expect(body.text).toContain("3");
     expect(body.text).not.toContain("9");
-    expect(String(body.text)).toMatch(/Abos/u);
+    expect(String(body.text)).toMatch(/Subs/u);
   });
 
   it("shows a sub-only condition as not met and does not match", async () => {
@@ -564,7 +569,7 @@ describe("rule preview as a gift", () => {
     const plain = await (await preview(instance, rule.id, {})).json() as Record<string, unknown>;
     const asSub = await (await preview(instance, rule.id, { as: "sub" })).json() as Record<string, unknown>;
     expect(stable(asSub)).toEqual(stable(plain));
-    expect(plain.text).not.toMatch(/Abo/u);
+    expect(plain.text).not.toMatch(/Subs?\b/u);
   });
 
   it("plays the flagged sub rule for a test gift", async () => {
@@ -578,23 +583,23 @@ describe("rule preview as a gift", () => {
 });
 
 describe("singular for one gifted sub", () => {
-  it("says 1 Abo in the phrase for one, and Abos for five or an unknown amount", () => {
+  it("says einen Sub in the phrase for one, and Subs for five or an unknown amount", () => {
     const phrase = (patch: Record<string, unknown>) => {
       const parsed = parseEvent(GIFT, "1", { ...fixtureFor(GIFT, { broadcasterId: "1", actorId: "2" }), ...patch });
       if (!parsed.ok) throw new Error("parse_failed");
       return parsed.event.placeholders.event;
     };
-    expect(phrase({ total: 1 })).toBe("verschenkt 1 Abo");
-    expect(phrase({ total: 5 })).toBe("verschenkt 5 Abos");
-    expect(phrase({ total: 0 })).toBe("verschenkt 0 Abos");
+    expect(phrase({ total: 1 })).toBe("verschenkt einen Sub");
+    expect(phrase({ total: 5 })).toBe("verschenkt 5 Subs");
+    expect(phrase({ total: 0 })).toBe("verschenkt 0 Subs");
   });
 
-  it("writes 1 Abo and 5 Abos into the event log summary", async () => {
+  it("writes 1 Sub and 5 Subs into the event log summary", async () => {
     const { instance, channelId } = await setup("summary");
     await send(instance, GIFT, gift(channelId, "7971", { total: 1 }));
     await send(instance, GIFT, gift(channelId, "7972", { total: 5 }));
     const log = await (await call(instance, "GET", `/events?type=${GIFT}&limit=10`)).json() as
       { events: Array<{ summary: string }> };
-    expect(log.events.map((item) => item.summary).sort()).toEqual(["1 Abo", "5 Abos"]);
+    expect(log.events.map((item) => item.summary).sort()).toEqual(["1 Sub", "5 Subs"]);
   });
 });

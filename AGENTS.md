@@ -37,6 +37,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
   - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
+  - `media-upload.ts`: freie Funktionen für Reservierungen von Uploads (reservieren, abschließen, freigeben, Abbruch vormerken), gemeinsamer Ablauf von Hochladen und Ersetzen sowie Löschen der Reste im Alarm; einzige Stelle, die `media_upload_reservation` liest oder schreibt.
   - `prior-sub.ts`: freie Funktionen dazu, ob Alertwerk einen früheren Sub eines Zuschauers kennt, samt kurzem Merker für Resub-Hinweise aus dem Chat, Resub-Meldungen und abgeglichene Endmeldungen (`kv`).
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
   - `counter-value.ts`: freie Funktionen zum Setzen und relativen Ändern eines Zählerwerts.

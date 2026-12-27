@@ -81,11 +81,15 @@ export function applyMediaChoice(doc: AlertDocument, choice: MediaChoice | null)
   return { ...doc, layers };
 }
 
-/** Visible length in ms without `exact`: fixed, or the longest video between the shortest and the longest duration. */
-export function resolveDuration(doc: AlertDocument, mediaDurations?: ReadonlyMap<number, number>): number {
+/**
+ * Visible length in ms without `exact`: fixed, or the longest video that `state` shows, between the shortest and the
+ * longest duration.
+ */
+export function resolveDuration(doc: AlertDocument, state: RenderState,
+  mediaDurations?: ReadonlyMap<number, number>): number {
   if (doc.duration.mode === "fixed") return doc.duration.min_ms;
   const longestVideo = doc.layers
-    .filter((layer) => layer.type === "video")
+    .filter((layer): layer is VideoLayer => layer.type === "video" && layer.states.includes(state))
     .map((layer) => mediaDurations?.get(layer.media_id) ?? doc.duration.min_ms)
     .reduce((longest, duration) => Math.max(longest, duration), doc.duration.min_ms);
   return Math.min(doc.duration.max_ms, Math.max(doc.duration.min_ms, longestVideo));
