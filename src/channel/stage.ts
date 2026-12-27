@@ -3,6 +3,7 @@ import { applyMediaChoice, type MediaChoice } from "../shared/media-list";
 import { applySceneTrim, parseSceneTrim } from "../shared/scene-trim";
 import { playableVoiceOrder, withoutVoiceOrder } from "../shared/voice-parts";
 import { parsePersistedEvent } from "../events";
+import { guardedEventPhrase } from "../shared/compose";
 import { capChatReply, renderSafeChatReply } from "../actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "../actions/counter";
 import { obsSceneMessage } from "../actions/obs_scene";
@@ -308,7 +309,8 @@ export abstract class ChannelStage extends ChannelTopfi {
       return;
     }
     const blocked = row.blocked === 1;
-    const placeholders = parsed.event.placeholders;
+    const placeholders = { ...parsed.event.placeholders, event: guardedEventPhrase(row.event_type,
+      parsed.event.placeholders, { blocked, blockTerms: this.blockTerms() }) };
     const maxChars = Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200;
     let replyText: string | null = null;
     if (action.mode === "fixed" && typeof action.text === "string") {
@@ -325,8 +327,7 @@ export abstract class ChannelStage extends ChannelTopfi {
           prompt: action.prompt,
           fallbackText: typeof action.fallback_text === "string" ? action.fallback_text : "",
           maxChars: Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200,
-          data: { event: parsed.event.placeholders.event ?? parsed.event.phrase,
-            ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {}) },
+          data: { ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {}) },
           blockTerms: terms,
           blocked,
           timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
@@ -399,8 +400,11 @@ export abstract class ChannelStage extends ChannelTopfi {
       this.saveFxAction(row.seq, index, { state: "failed", error: "event_payload_invalid" });
       return;
     }
-    const content = renderDiscordWebhookTemplate(action.template, parsed.event.placeholders, row.blocked === 1,
-      this.blockTerms());
+    const blocked = row.blocked === 1;
+    const terms = this.blockTerms();
+    const content = renderDiscordWebhookTemplate(action.template, { ...parsed.event.placeholders,
+      event: guardedEventPhrase(row.event_type, parsed.event.placeholders, { blocked, blockTerms: terms }) },
+    blocked, terms);
     if (!content) {
       this.saveFxAction(row.seq, index, { state: "failed", error: "webhook_policy" });
       return;
@@ -722,6 +726,10 @@ export abstract class ChannelStage extends ChannelTopfi {
     const canvas = this.sceneSize();
     const placeholders = { ...parsedEvent.event.placeholders };
     if (row.event_type === "channel.raid") placeholders.category = raidCategory;
+    placeholders.event = guardedEventPhrase(row.event_type, placeholders,
+      { blocked: neutral, blockTerms: this.blockTerms() });
+    // Die Stimme nennt in `{event}` nie den Befehl: ohne `read_user_text` bliebe er sonst hörbar, mit ihm doppelt.
+    const spokenPlaceholders = { ...placeholders, event: parsedEvent.event.phrase };
     const planTextOverride = typeof planValue?.text_override === "string" ? planValue.text_override : null;
     const mainTemplate = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
     const fallbackText = planTextOverride ?? (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
@@ -729,13 +737,14 @@ export abstract class ChannelStage extends ChannelTopfi {
     const actionEnv = this.actionEnvironment();
     let aiText: string | null = null;
     if (doc.ai.enabled && mainTemplate && !neutral && Date.now() < deadlineAt) {
-      const aiPlaceholders = { ...placeholders };
+      // Die Ansage wird gesprochen: Der Satz kommt ohne den Befehl zur KI, wie zur Stimme.
+      const aiPlaceholders: Record<string, string | number | null> = { ...spokenPlaceholders };
       if (!(planUserText ?? doc.tts.read_user_text)) {
         delete aiPlaceholders.message;
         delete aiPlaceholders.args;
       }
       const greeting = await greet({
-        prompt: doc.ai.prompt, fallbackText, data: { event: parsedEvent.event.phrase, ...aiPlaceholders },
+        prompt: doc.ai.prompt, fallbackText, data: aiPlaceholders,
         blockTerms: this.blockTerms(), blocked: false,
         timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
       }, actionEnv, fetcher);
@@ -743,14 +752,14 @@ export abstract class ChannelStage extends ChannelTopfi {
       if (greeting.kind === "claude") aiText = greeting.text;
     }
     const speech = await prepareAlertSpeech({
-      doc, placeholders, phrase: parsedEvent.event.phrase, neutral, aiText, textOverride: planTextOverride,
+      doc, placeholders: spokenPlaceholders, phrase: parsedEvent.event.phrase, neutral, aiText, textOverride: planTextOverride,
       readUserText: planUserText, blockTerms: this.blockTerms(), linkToken,
       channelId: this.readKv("channel_id") ?? "", env: actionEnv, bucket: this.env.MEDIA, deadlineAt, fetcher
     });
     return {
       input: {
         storedDoc, doc, choice, lengthState: neutral ? "neutral" : "normal",
-        event: { type: row.event_type, phrase: parsedEvent.event.phrase, placeholders, avatarUrl,
+        event: { type: row.event_type, placeholders, avatarUrl,
           blocked: row.blocked === 1, isAnonymous },
         canvas, ttsUrl: speech.ttsUrl, ttsMs: speech.ttsMs, voice: speech.voice, textOverride: planTextOverride, aiText
       },

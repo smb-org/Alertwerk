@@ -1,5 +1,6 @@
 import { EVENT_TYPES, type EventType } from "./shared/types";
 import { ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT, fieldsForEvent } from "./shared/catalog";
+import { eventPhrase } from "./shared/compose";
 
 export interface EventActor {
   id: string | null;
@@ -14,6 +15,7 @@ export interface ParsedEvent {
   version: string;
   raw: Record<string, unknown>;
   actor: EventActor | null;
+  /** Satz des Ereignisses ohne Zuschauertext, für die Stimme. */
   phrase: string;
   placeholders: Record<string, string | number | null>;
   derived: Record<string, unknown>;
@@ -168,25 +170,6 @@ const REQUIRED_FIELDS: Partial<Record<EventType, string[]>> = {
   "alertwerk.follow_wave": ["count", "started_at", "ended_at"]
 };
 
-const PHRASES: Partial<Record<EventType, string>> = {
-  "channel.raid": "raided mit {viewers} Zuschauern",
-  "channel.follow": "folgt jetzt",
-  "channel.subscribe": "hat abonniert",
-  "channel.subscription.gift": "verschenkt {amount} Abos",
-  "channel.subscription.message": "hat erneut abonniert",
-  "channel.cheer": "cheert mit {amount} Bits",
-  "channel.bits.use": "nutzt ein Power-up",
-  "channel.channel_points_custom_reward_redemption.add": "löst {reward} ein",
-  "channel.shoutout.create": "bekommt einen Shoutout",
-  "channel.shoutout.receive": "gibt dir einen Shoutout",
-  "channel.hype_train.begin": "startet einen Hype Train",
-  "channel.hype_train.progress": "Hype Train erreicht Level {level}",
-  "channel.hype_train.end": "beendet einen Hype Train",
-  "channel.chat.message": "schreibt im Chat",
-  "alertwerk.test": "testet Alertwerk",
-  "alertwerk.follow_wave": "{count} neue Follower"
-};
-
 export function parseEvent(type: EventType, version: string, value: unknown): ParseEventResult {
   if (!EVENT_TYPES.includes(type) || version !== EXPECTED_VERSIONS[type]) {
     return { ok: false, field: "type" };
@@ -238,16 +221,12 @@ export function parseEvent(type: EventType, version: string, value: unknown): Pa
       (type === "channel.shoutout.create"
         ? text(value.broadcaster_user_name) : "");
   placeholders.channel = channelName;
-  const phrase = type === "channel.subscription.gift" && placeholders.amount === 1
-    ? "verschenkt {amount} Abo" : PHRASES[type] ?? "";
-  placeholders.event = phrase.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
-    const placeholder = placeholders[key.toLowerCase()];
-    return placeholder === null || placeholder === undefined ? "" : String(placeholder);
-  }).replace(/\s+/gu, " ").trim();
   const message = messageText(type, value);
   const commandMatch = typeof message === "string" ? message.match(/^\s*(![^\s]+)(?:\s+([\s\S]*))?$/u) : null;
   placeholders.command = commandMatch?.[1] ?? "";
   placeholders.args = commandMatch?.[2]?.trim() ?? "";
+  placeholders.event = eventPhrase(type, placeholders);
+  const phrase = eventPhrase(type, { ...placeholders, command: "" });
   return {
     ok: true,
     event: {
