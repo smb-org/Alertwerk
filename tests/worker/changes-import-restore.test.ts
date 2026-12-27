@@ -669,6 +669,10 @@ it("ein zurückgeholter Zählerstand zählt nicht noch einmal, wenn der Eintrag 
     await sql(channel, "UPDATE change_entry SET at = at - ?1, expires_at = expires_at - ?1", days * 24 * 60 * 60 * 1_000);
   };
   await pass(60);
+  const exclude = (await elements(channel, seq)).filter((item) => item.element_key !== "tode")
+    .map((item) => ({ seq, kind: item.element_kind, key: item.element_key }));
+  // Within the time entries live, the history knows that the value is back.
+  expect((await check(channel, [seq], { exclude })).elements).toMatchObject([{ key: "tode", status: "impossible", issues: [{ code: "not_restorable" }] }]);
   // The rules the import replaced play this alert, so the import now lives as long as its deletion.
   for (const rule of await sql(channel, "SELECT * FROM rule WHERE name IN ('Eigene', 'Zweite')")) await remove(channel, "/rules", rule);
   await remove(channel, "/alerts", await byName(channel, "alert", "Eigener"));
@@ -676,13 +680,16 @@ it("ein zurückgeholter Zählerstand zählt nicht noch einmal, wenn der Eintrag 
   await pass(31);
   expect((await sql(channel, "SELECT seq FROM change_entry WHERE expires_at > ? AND seq IN (?, ?)", Date.now(), seq, back))
     .map((entry) => entry.seq)).toEqual([seq]);
-  const exclude = (await elements(channel, seq)).filter((item) => item.element_key !== "tode")
-    .map((item) => ({ seq, kind: item.element_kind, key: item.element_key }));
   for (const isTrimmed of [false, true]) {
     if (isTrimmed) await sql(channel, "DELETE FROM change_element WHERE seq = ?", back);
     const plan = await check(channel, [seq], { exclude });
-    expect(plan).toMatchObject({ applicable: false, elements: [{ key: "tode", status: "impossible" }] });
+    expect(plan).toMatchObject({ applicable: false, elements: [{ key: "tode", status: "impossible", issues: [{ code: "state_lost" }] }] });
   }
+  // What else the import did to the counter still comes back.
+  await call(channel, "PUT", "/counters/tode", { label: "Danach", goal: null });
+  expect((await check(channel, [seq], { exclude })).elements).toMatchObject([{ key: "tode", status: "limited", issues: [{ code: "state_lost" }] }]);
+  await restore(channel, [seq], { exclude });
+  expect(await sql(channel, "SELECT label, value FROM counter WHERE name = 'tode'")).toEqual([{ label: "Tode", value: 10 }]);
 });
 
 describe("„Sonst“ beim Zurückholen des Zurückholens", () => {

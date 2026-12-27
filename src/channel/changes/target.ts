@@ -8,7 +8,7 @@ import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { addsUp, changesSince, isCreation, isUntouchedSince, isValueCertain, lastMediaName, lastOtherChange, latestDeletion, printBefore, storedState, takenBack, type HistoryContext,
+import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
@@ -486,21 +486,14 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (typeof goal === "string") return this.refuse(changes, goal, required);
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
-    const all = changesSince(this.ctx, "counter", key, 0);
-    const later = all.filter((change) => change.seq > changes[0]!.seq && !known.has(change.id));
-    const bySeq = new Map(all.map((change) => [change.seq, change]));
-    const chosen = new Set(changes.map((change) => change.seq));
-    const taken = takenBack(bySeq, chosen);
+    const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
     // The value of a missing counter is the one of its last deletion, which its creation still is a part of.
-    const done = new Set(changes.filter((change) => addsUp(change) && taken.has(change.seq) && !(current === null && isCreation(change))));
-    // Better no value than one that counts twice. The others were checked as if this one was taken back, so none of them moves it.
-    const unsure = changes.filter((change) => addsUp(change) && !isValueCertain(this.ctx, change, bySeq, chosen, taken));
-    if (unsure.some((change) => !done.has(change))) {
-      for (const change of changes) if (addsUp(change) || change.action === "set_value") done.add(change);
-    }
-    // The name a restore gave the counter can still go.
-    if (done.size > 0 && !changes.some((change) => isTaken(change) && (!done.has(change) ||
-      change.action === "restore" && printBefore(this.ctx, change) !== change.afterPrint))) {
+    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later) &&
+      !(current === null && isCreation(change))));
+    // Nobody can tell whether the value of an extended change came back already, so only the rest of it does.
+    const unsure = current === null ? [] : changes.filter((change) => addsUp(change) && !done.has(change) && isExtended(this.ctx, change));
+    for (const change of unsure) done.add(change);
+    if (done.size > 0 && (unsure.length === 0 || goal.same) && !changes.some((change) => isTaken(change) && !done.has(change))) {
       return this.refuse(changes, unsure.length > 0 ? "state_lost" : "not_restorable", required);
     }
     const label = String(row.label).trim();
@@ -537,8 +530,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     };
     const taken = changes.filter(isTaken);
     if (!exists) {
-      // Without its deletion it starts from before the last change, which then has nothing left to add.
-      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.pop()!);
+      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.at(-1)!);
       if (last === null) return null;
       value = { set: last };
     }
