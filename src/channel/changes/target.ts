@@ -300,7 +300,6 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
   }
 
-  /** `changes` is null for a medium that something needs. Media without a state can only be taken out of the trash. */
   /**
    * Whether `taken` led to a state that differs from today's only in a `media_id` that does nothing: a write since then
    * left it out, which is no work that could get lost.
@@ -316,6 +315,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     }) && isUntouchedSince(this.ctx, taken, latest.afterPrint);
   }
 
+  /** `changes` is null for a medium that something needs. Media without a state can only be taken out of the trash. */
   private planMedia(key: string, changes: readonly HistoryElement[] | null): void {
     const id = Number(key);
     const row = this.ctx.sql.exec<{ id: number; name: string; kind: string; duration_ms: number | null; trim_start_ms: number | null;
