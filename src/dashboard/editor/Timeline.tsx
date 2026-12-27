@@ -8,6 +8,7 @@ import { visibleSpan } from "./layer-state";
 import { previewSpeech, resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
 import { useEditor } from "./hooks";
 import { releaseFocus } from "./editor-keys";
+import { addsToSelection, selectLayer } from "./layer-actions";
 import type { EditorStore, RevealTarget } from "./store";
 import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
 import { previewStartWaitMs } from "./video-clip";
@@ -31,7 +32,7 @@ interface TimelineProps {
 
 export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
-  const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
+  const selectedLayerIds = useEditor(store, (snapshot) => snapshot.selectedLayerIds);
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
   const milliseconds = store.getTimeSnapshot();
@@ -273,9 +274,10 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
               store.actions.reveal(VOICE_SETTINGS[row.kind].target);
             }}><span>{VOICE_NAMES[row.kind]}</span><span>{length}</span></button>;
         })}
-        {doc?.layers.map((layer) => <span key={layer.id} className={`timeline-row-label${selectedLayerId === layer.id ? " is-selected" : ""}`}
+        {doc?.layers.map((layer) => <span key={layer.id} className={`timeline-row-label${selectedLayerIds.includes(layer.id) ? " is-selected" : ""}`}
           title={layer.name} data-layer-id={layer.id}
-          onClick={() => store.actions.setSelectedLayer(layer.id)}><EditorIcon name={layer.type} /><span>{layer.name}</span></span>)}
+          onClick={(event) => selectLayer(store, layer.id, addsToSelection(event) ? "toggle" : "pick")}
+          onDoubleClick={() => selectLayer(store, layer.id, "single")}><EditorIcon name={layer.type} /><span>{layer.name}</span></span>)}
       </div>
       <div className="timeline-track-column">
         <div className="timeline-ruler" aria-hidden="true">
@@ -294,8 +296,9 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
           <i className="timeline-tts" role="img" aria-label={`${VOICE_NAMES[row.kind]} von ${formatSeconds(row.startMs)} s bis ${formatSeconds(row.endMs)} s`}
             style={spanStyle(axisSpan(row, visibleMs))} />
         </div>)}
-        {doc?.layers.map((layer) => <div key={layer.id} className={`timeline-track${selectedLayerId === layer.id ? " is-selected" : ""}`}
-          data-timeline-track={layer.id} onClick={() => store.actions.setSelectedLayer(layer.id)}>{trackContent(layer.id, layer.name)}</div>)}
+        {doc?.layers.map((layer) => <div key={layer.id} className={`timeline-track${selectedLayerIds.includes(layer.id) ? " is-selected" : ""}`}
+          data-timeline-track={layer.id} onClick={(event) => selectLayer(store, layer.id, addsToSelection(event) ? "toggle" : "pick")}
+          onDoubleClick={() => selectLayer(store, layer.id, "single")}>{trackContent(layer.id, layer.name)}</div>)}
       </div>
     </div>
   </section>;

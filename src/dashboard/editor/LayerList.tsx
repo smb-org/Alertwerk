@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { clampGeometry, orderLayersForEditor } from "../../editor";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import { orderLayersForEditor } from "../../editor";
 import { EditorIcon } from "./EditorIcon";
-import { reorderLayer } from "./layer-actions";
+import { addsToSelection, affectedLayers, arrowStep, moveLayers, reorderLayer, selectLayer } from "./layer-actions";
+import { groupNumbers } from "./layer-groups";
 import { COMPOSITION_PRESETS, STARTER_COMPOSITIONS } from "../../composition-presets";
 import type { CanvasSize, CompositionLayer, RenderState } from "../../shared/types";
 import { EFFECT_CATALOGUE, validateLayerFx } from "../../shared/effects";
@@ -31,6 +33,8 @@ const INSERT = [["text", "Text"], ["image", "Bild"], ["video", "Video"], ["avata
 export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }: LayerListProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
+  const selectedLayerIds = useEditor(store, (snapshot) => snapshot.selectedLayerIds);
+  const openCount = useEditor(store, (snapshot) => snapshot.openCount);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const hiddenLayers = useEditor(store, (snapshot) => snapshot.hiddenLayers);
   const lockedLayers = useEditor(store, (snapshot) => snapshot.lockedLayers);
@@ -38,9 +42,15 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
   const menuRef = useRef<HTMLDetailsElement>(null);
   const [editingLayer, setEditingLayer] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  /** Every click adds a layer or takes it out: the way without a keyboard. On for the alert with this `openCount`. */
+  const [severalFor, setSeveralFor] = useState<number | null>(null);
+  const picksSeveral = severalFor === openCount;
   const ordered = useMemo(() => orderLayersForEditor(doc?.layers ?? []), [doc?.layers]);
   // Every keystroke clones the document; only another order is a reason to scroll again.
   const orderKey = ordered.map((layer) => layer.id).join(" ");
+  const groups = useMemo(() => doc ? groupNumbers(doc) : new Map<string, number>(), [doc]);
+  // The layer chosen last is the one to bring into view.
+  const shownLayerId = selectedLayerIds.at(-1);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
 
   useEffect(() => {
@@ -53,16 +63,16 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
   }, []);
 
   useEffect(() => {
-    if (!editorOpen || !selectedLayerId) return;
+    if (!editorOpen || !shownLayerId) return;
     const list = listRef.current;
-    const row = list?.querySelector<HTMLElement>(`.layer-row[data-layer-id="${CSS.escape(selectedLayerId)}"]`);
+    const row = list?.querySelector<HTMLElement>(`.layer-row[data-layer-id="${CSS.escape(shownLayerId)}"]`);
     // Only the list scrolls; `scrollIntoView` would take the page with it.
     if (list && row) requestAnimationFrame(() => {
       const outer = list.getBoundingClientRect();
       const inner = row.getBoundingClientRect();
       list.scrollTop += Math.min(0, inner.top - outer.top) + Math.max(0, inner.bottom - outer.bottom);
     });
-  }, [editorOpen, orderKey, selectedLayerId]);
+  }, [editorOpen, orderKey, shownLayerId]);
 
   function addLayer(type: CompositionLayer["type"]): void {
     if (!doc) return;
@@ -153,6 +163,32 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
     if (target) reorderLayer(store, selected.id, target.id);
   }
 
+  function choose(event: ReactMouseEvent, layer: CompositionLayer): void {
+    // `detail` is 0 for a click by keyboard, which has no double click for the single layer of a group.
+    const byKeyboard = event.detail === 0 && layer.group !== undefined;
+    selectLayer(store, layer.id, picksSeveral || addsToSelection(event) ? "toggle" : byKeyboard ? "switch" : "pick");
+  }
+
+  /** The second click goes into the group; at a layer that is chosen alone it renames. */
+  function onDoubleClick(event: ReactMouseEvent, layer: CompositionLayer): void {
+    if (picksSeveral || addsToSelection(event)) return;
+    if (selectedLayerId !== layer.id) { selectLayer(store, layer.id, "single"); return; }
+    setRenameValue(layer.name);
+    setEditingLayer(layer.id);
+  }
+
+  function onRowKeyDown(event: ReactKeyboardEvent, layer: CompositionLayer): void {
+    if ((event.key === "Enter" || event.key === " ") && addsToSelection(event)) {
+      event.preventDefault();
+      if (!event.repeat) selectLayer(store, layer.id, "toggle");
+      return;
+    }
+    const step = arrowStep(event);
+    if (!step) return;
+    event.preventDefault();
+    moveLayers(store, affectedLayers(store, layer.id), step);
+  }
+
   function rename(layerId: string): void {
     const value = renameValue.trim();
     if (value) store.actions.mutate((next) => {
@@ -203,6 +239,8 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
       </details></div>
       </div>
       <div className="layer-title"><h3>Ebenen</h3>
+        <button type="button" data-pick-several aria-pressed={picksSeveral} aria-label="Mehrere wählen"
+          title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => setSeveralFor(picksSeveral ? null : openCount)}><EditorIcon name="several" /></button>
         {(["up", "down"] as const).map((direction) => {
           const label = `${selected?.name ?? "Ebene"} nach ${direction === "up" ? "oben" : "unten"}`;
           return <button type="button" key={direction} data-layer-action={direction} data-layer-action-id={selected?.id}
@@ -217,10 +255,13 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
             layer.type === "avatar" ? ` · ${{ square: "Quadrat", circle: "Kreis", rounded: "Abgerundet" }[layer.shape]}` :
               layer.type === "shape" ? ` · ${layer.fill && "gradient" in layer.fill ? "Verlauf" : "Fläche"}` : "";
           // Die zweite Zeile steht nur da, wenn sie mehr sagt als der Name.
-          const second = layer.name === kindLabels[layer.type] ? detail.replace(" · ", "") : `${kindLabels[layer.type]}${detail}`;
+          const plain = layer.name === kindLabels[layer.type] ? detail.replace(" · ", "") : `${kindLabels[layer.type]}${detail}`;
+          const group = layer.group === undefined ? "" : `Gruppe ${String(groups.get(layer.group))}`;
+          const second = [group, plain].filter(Boolean).join(" · ");
+          const isSelected = selectedLayerIds.includes(layer.id);
           const hidden = hiddenLayers.has(layer.id);
           const locked = lockedLayers.has(layer.id);
-          return <div className={`layer-row${selectedLayerId === layer.id ? " is-selected" : ""}`} data-layer-id={layer.id} key={layer.id}
+          return <div className={`layer-row${isSelected ? " is-selected" : ""}`} data-layer-id={layer.id} data-group={layer.group} key={layer.id}
             onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
               event.preventDefault(); const source = event.dataTransfer?.getData("text/plain"); if (source) reorderLayer(store, source, layer.id);
             }}>
@@ -233,25 +274,12 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
               onChange={(event) => setRenameValue(event.currentTarget.value)} onBlur={() => rename(layer.id)}
               onKeyDown={(event) => { if (event.key === "Enter") rename(layer.id); if (event.key === "Escape") setEditingLayer(null); }} /> :
               <button type="button" className="layer-select" data-layer-action="select" data-layer-action-id={layer.id}
-                data-kind={`${kindLabels[layer.type]}${detail}`} data-second={second || undefined} title={`${layer.name} · ${kindLabels[layer.type]}${detail}`}
-                aria-label={`${layer.name}, ${kindLabels[layer.type]}${detail}`} aria-pressed={selectedLayerId === layer.id}
+                data-kind={`${kindLabels[layer.type]}${detail}`} data-second={second || undefined} title={`${layer.name} · ${kindLabels[layer.type]}${detail}${group && ` · ${group}, Doppelklick oder zweimal Eingabe wählt nur diese Ebene`}`}
+                aria-label={`${layer.name}, ${kindLabels[layer.type]}${detail}${group && `, ${group}`}`} aria-pressed={isSelected}
                 data-z={selectedLayerId === layer.id ? String(layer.z).padStart(2, "0") : undefined}
-                onClick={() => store.actions.setSelectedLayer(layer.id)} onDoubleClick={() => { setRenameValue(layer.name); setEditingLayer(layer.id); }}
-                onKeyDown={(event) => {
-                  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-                  if (locked) return;
-                  const step = event.shiftKey ? 5 : 0.5;
-                  store.actions.mutate((next) => {
-                    const target = next.layers.find((item) => item.id === layer.id);
-                    if (!target) return;
-                    if (event.key === "ArrowLeft") target.x -= step;
-                    else if (event.key === "ArrowRight") target.x += step;
-                    else if (event.key === "ArrowUp") target.y -= step;
-                    else target.y += step;
-                    Object.assign(target, clampGeometry(target));
-                  });
-                  event.preventDefault();
-                }}>{layer.name}</button>}
+                onClick={(event) => choose(event, layer)} onDoubleClick={(event) => onDoubleClick(event, layer)}
+                onKeyDown={(event) => onRowKeyDown(event, layer)}
+                onKeyUp={(event) => { if (event.key === " " && addsToSelection(event)) event.preventDefault(); }}>{layer.name}</button>}
             <button type="button" data-layer-action="visibility" data-layer-action-id={layer.id}
               aria-label={`${layer.name} ${hidden ? "anzeigen" : "ausblenden"}`} title={`${layer.name} ${hidden ? "anzeigen" : "ausblenden"}`}
               aria-pressed={!hidden} onClick={() => store.actions.toggleHiddenLayer(layer.id)}><Icon name={hidden ? "eyeOff" : "eye"} /></button>

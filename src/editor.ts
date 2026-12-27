@@ -291,6 +291,20 @@ export function snapResizeGeometry(
   return { geometry: { x: clean(geometry.x), y: clean(geometry.y), w: clean(geometry.w), h: clean(geometry.h) }, guides };
 }
 
+/**
+ * Moves the layers by the same offset. At the edge of the allowed range the common offset ends, never a single layer, so
+ * the distances between them stay.
+ */
+export function moveTogether(layers: readonly Geometry[], dx: number, dy: number): Geometry[] {
+  const limit = (offset: number, positions: number[]): number => positions.length === 0 ? 0 :
+    Math.min(Math.max(0, 150 - Math.max(...positions)), Math.max(Math.min(0, -50 - Math.min(...positions)), offset));
+  const x = limit(dx, layers.map((layer) => layer.x));
+  const y = limit(dy, layers.map((layer) => layer.y));
+  // Only the noise of the addition goes: rounding harder would change the distances.
+  const clean = (value: number): number => Number(value.toFixed(9));
+  return layers.map((layer) => ({ x: clean(layer.x + x), y: clean(layer.y + y), w: layer.w, h: layer.h }));
+}
+
 export function clampGeometry(geometry: Geometry): Geometry {
   const clamp = (value: number, minimum: number, maximum: number, fallback: number): number =>
     Math.min(maximum, Math.max(minimum, Number.isFinite(value) ? value : fallback));

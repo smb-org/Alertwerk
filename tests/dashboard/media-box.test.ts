@@ -81,7 +81,8 @@ describe("attachDragResize", () => {
     const layer: DragLayer = { id: "a", type, ...own };
     const detach = attachDragResize(node, {
       getLayers: () => [layer, ...others], getCanvasSize: () => ({ w: 1920, h: 1080 }),
-      onSelect: () => undefined, onChange: (_id, geometry) => { result = geometry; }, onCommit: () => undefined
+      getSelection: () => ["a"], onSelect: () => undefined, onLocked: () => undefined,
+      onChange: (geometries) => { result = geometries.get("a")!; }, onCommit: () => undefined
     });
     const fire = (name: string, init: PointerEventInit, target: Element): void => {
       const event = new MouseEvent(name, { bubbles: true, cancelable: true, ...init });
