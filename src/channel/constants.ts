@@ -15,6 +15,8 @@ export const ALERT_LIMIT = 100;
 export const USER_LIST_LIMIT = 100;
 export const LIST_MEMBER_LIMIT = 5_000;
 export const CLEANUP_INTERVAL_MS = 60 * 60_000;
+/** How long one run of a cleanup may wait for R2, over all its files. */
+export const R2_CLEANUP_DURATION_MS = 8_000;
 export const TOKEN_REVALIDATION_INTERVAL_MS = 60 * 60_000;
 export const LIVE_STATE_REFRESH_MS = 10 * 60_000;
 export const EVENTSUB_RECONCILE_DELAYS = [5_000, 30_000, 120_000, 600_000, 3_600_000] as const;

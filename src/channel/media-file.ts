@@ -70,6 +70,8 @@ interface FileReplacement {
   id: number;
   actor: ChangeActor;
   request: Request;
+  /** See `UploadInput`. */
+  wake: () => void;
   usedBy: () => unknown[];
 }
 
@@ -95,7 +97,7 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
     return apiError("media_kind_mismatch", 400);
   }
 
-  return runUpload({ env, changes, channelId, request, replacedBytes: row.bytes }, async (media, save) => {
+  return runUpload({ env, changes, channelId, request, replacedBytes: row.bytes, wake: input.wake }, async (media, save) => {
     let confirmed: ChangeActor;
     try {
       // The last `await` before the transaction: nothing can take the role away unnoticed.

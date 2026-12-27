@@ -1,16 +1,24 @@
-import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, MEDIA_UPLOAD_MAX_MS, storeMediaUpload,
-  type StoredUpload } from "../media";
+import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, MEDIA_UPLOAD_MAX_MS, mediaUploadKey,
+  storeMediaUpload, type StoredUpload } from "../media";
 import { MAX_CHANNEL_MEDIA_BYTES } from "../shared/media-limits";
+import { canCleanUp, settleBefore } from "./changes/cleanup";
 import type { ChangeContext } from "./changes/context";
 import { ChangeLogError } from "./changes/record";
-import { apiError } from "./helpers";
+import { CLEANUP_INTERVAL_MS, R2_CLEANUP_DURATION_MS } from "./constants";
+import { apiError, isTwitchId } from "./helpers";
 import { readMediaUsage } from "./media-usage";
 
 /**
  * The only place that reads or writes `media_upload_reservation`. A reservation names its file: `reservation_id` is the
  * last part of the key in R2 (`mediaUploadKey`). It is there before the put and goes with the row of the medium, so no
- * file is ever without one of the two. `bytes = 0` always means given up. Nothing here deletes a file.
+ * file is ever without one of the two. `bytes = 0` always means given up. Only `cleanUpUploads`
+ * deletes files, called by the alarm.
  */
+
+/** When leftovers are tried again after an error or an interruption. */
+const CLEANUP_RETRY_KEY = "upload_cleanup_retry_at";
+/** R2 takes them in one call. */
+const CLEANUP_LIMIT = 100;
 
 /** The reservation is gone, given up or too old, so its file may be deleted at any time and must not get a row. */
 export class UploadExpiredError extends Error {
@@ -55,7 +63,7 @@ export function commitUpload(ctx: Pick<ChangeContext, "sql">, id: string, now: n
   if (!isCommitted) throw new UploadExpiredError();
 }
 
-/** Only while no put has begun: afterwards the reservation is what still names the file. */
+/** Only while there is no file without a row: before the put or after its deletion. Otherwise only this still names it. */
 export function releaseUpload(ctx: Pick<ChangeContext, "sql">, id: string): void {
   ctx.sql.exec("DELETE FROM media_upload_reservation WHERE reservation_id = ?", id);
 }
@@ -72,6 +80,11 @@ export interface UploadInput {
   request: Request;
   /** Size of the file that is replaced; leave it out for a new medium. */
   replacedBytes?: number;
+  /**
+   * Plans the next alarm. Called right after the reservation without an `await` in between, so that both are stored
+   * together: from then on the file is cleaned up even if the object dies, and also in a suspended channel.
+   */
+  wake(): void;
 }
 
 /**
@@ -84,7 +97,7 @@ export type SaveUpload = (write: () => void) => Response | null;
  * Reserves, stores the file and lets `finish` save it. However this ends, also with an exception, a file that is not saved
  * stays named by its reservation.
  */
-export async function runUpload({ env, changes, channelId, request, replacedBytes }: UploadInput,
+export async function runUpload({ env, changes, channelId, request, replacedBytes, wake }: UploadInput,
   finish: (media: StoredUpload, save: SaveUpload) => Promise<Response>): Promise<Response> {
   let reservationId: string | null = null;
   let hasPutStarted = false;
@@ -93,6 +106,7 @@ export async function runUpload({ env, changes, channelId, request, replacedByte
       reserve: (id, bytes, now) => {
         if (!reserveUpload(changes, id, bytes, now, replacedBytes)) return false;
         reservationId = id;
+        wake();
         return true;
       },
       putStarted: () => { hasPutStarted = true; }
@@ -120,4 +134,60 @@ export async function runUpload({ env, changes, channelId, request, replacedByte
 function settleUpload(ctx: ChangeContext, id: string, hasPutStarted: boolean): void {
   try { if (hasPutStarted) abandonUpload(ctx, id); else releaseUpload(ctx, id); }
   catch (error) { console.error(`media_upload_settle_failed: ${error instanceof Error ? error.name : "unknown"}`); }
+}
+
+/**
+ * When leftovers of uploads have to be cleaned up next, possibly in the past; null if there are none. While files are being
+ * deleted (`isPurging`), the end of that run plans again, see `nextChangeDueAt`.
+ */
+export function nextUploadCleanupAt(ctx: ChangeContext, now: number, isPurging = false): number | null {
+  if (!canCleanUp(ctx) || channelOf(ctx) === null) return null;
+  const oldest = ctx.sql.exec<{ at: number | null }>("SELECT MIN(created_at) AS at FROM media_upload_reservation").one().at;
+  if (oldest === null) return null;
+  const dueAt = Math.max(oldest + MEDIA_RESERVATION_TTL_MS, Number(ctx.readKv(CLEANUP_RETRY_KEY)) || 0);
+  return isPurging ? Math.max(dueAt, now + CLEANUP_INTERVAL_MS) : dueAt;
+}
+
+/** Whether `cleanUpUploads` has something to do. */
+export function isUploadCleanupDue(ctx: ChangeContext, now: number): boolean {
+  const dueAt = nextUploadCleanupAt(ctx, now);
+  return dueAt !== null && dueAt <= now;
+}
+
+/**
+ * Deletes the files of uploads that never became a medium, the oldest first, and then their reservations. By then no upload
+ * can still save its file, see `commitUpload`. A file with a row of a medium stays, whatever state that is in. What fails
+ * is tried again every hour, and so is what an interruption leaves behind: that is noted before anything else.
+ */
+export async function cleanUpUploads(ctx: ChangeContext, bucket: { delete(keys: string[]): Promise<unknown> }, now: number,
+  deadlineAt = Date.now() + R2_CLEANUP_DURATION_MS): Promise<void> {
+  const channelId = channelOf(ctx);
+  if (channelId === null || !isUploadCleanupDue(ctx, now)) return;
+  ctx.writeKv(CLEANUP_RETRY_KEY, String(now + CLEANUP_INTERVAL_MS));
+  try {
+    const leftovers: Array<{ id: string; key: string }> = [];
+    ctx.transaction(() => {
+      const due = ctx.sql.exec<{ id: string }>(`SELECT reservation_id AS id FROM media_upload_reservation
+        WHERE created_at <= ? ORDER BY created_at, reservation_id LIMIT ?`, now - MEDIA_RESERVATION_TTL_MS, CLEANUP_LIMIT).toArray();
+      for (const { id } of due) {
+        const key = mediaUploadKey(channelId, id);
+        if (ctx.sql.exec("SELECT 1 FROM media WHERE r2_key = ?", key).toArray().length > 0) releaseUpload(ctx, id);
+        else leftovers.push({ id, key });
+      }
+    });
+    if (leftovers.length > 0) await settleBefore(bucket.delete(leftovers.map(({ key }) => key)), deadlineAt);
+    ctx.transaction(() => {
+      for (const { id } of leftovers) releaseUpload(ctx, id);
+      ctx.writeKv(CLEANUP_RETRY_KEY, "0");
+    });
+  } catch (error) {
+    // Without the message: it may name the key of a file.
+    console.error(`upload_cleanup_failed: ${error instanceof Error ? error.name : "unknown"}`);
+  }
+}
+
+/** Without its channel no file can be named. Every upload needs one, so there is nothing to clean up either. */
+function channelOf(ctx: ChangeContext): string | null {
+  const channelId = ctx.readKv("channel_id");
+  return isTwitchId(channelId) ? channelId : null;
 }

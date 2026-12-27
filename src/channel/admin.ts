@@ -1219,6 +1219,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async replaceFile(request: Request, id: number, actor: ChangeActor): Promise<Response> {
     const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
       channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
+      wake: () => this.trackBackgroundWork(this.nextWake()),
       usedBy: () => this.mediaReferences().get(id) ?? [] });
     if (response.ok) await this.nextWake();
     return response;
@@ -1247,7 +1248,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const channelId = this.readKv("channel_id");
     if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
     const changes = this.changeContext();
-    return runUpload({ env: this.env, changes, channelId, request }, async (media, save) => {
+    return runUpload({ env: this.env, changes, channelId, request,
+      wake: () => this.trackBackgroundWork(this.nextWake()) }, async (media, save) => {
       const refused = save(() => {
         const now = Date.now();
         const { id } = this.ctx.storage.sql.exec<{ id: number }>(

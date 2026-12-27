@@ -436,7 +436,7 @@ describe("Reservierungen und Kontingent", () => {
         const changes = (instance as { changeContext(): ChangeContext }).changeContext();
         const request = new Request("https://channel.internal/media", { method: "POST", body: PNG.slice(), headers: {
           "content-type": "image/png", "content-length": String(PNG.byteLength), "x-aw-name": "bild.png" } });
-        return runUpload({ env: testEnv, changes, channelId: channel.id, request }, async (_media, save) => {
+        return runUpload({ env: testEnv, changes, channelId: channel.id, request, wake: () => undefined }, async (_media, save) => {
           if (isSaved) expect(save(() => undefined)).toBeNull();
           throw new Error("unerwartet");
         }).then(() => "ok", (error: Error) => error.message);

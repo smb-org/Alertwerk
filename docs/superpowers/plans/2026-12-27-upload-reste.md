@@ -109,11 +109,11 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 
 **Files:** `src/channel/media-upload.ts`, `src/channel/changes/cleanup.ts` (`canCleanUp` und die Frist für R2 gemeinsam nutzen), `src/channel.ts` (`cleanUpChanges`, `nextWake`), `src/channel/constants.ts`. Test: `tests/worker/media-upload.test.ts` (neu).
 
-- [ ] Tests: Rest nach 60 min weg, nach 59 min noch da. Datei mit Medienzeile bleibt, auch im Papierkorb. R2 scheitert zweimal, dann gelingt es: je Stunde ein Versuch, kein Alarm in Dauerschleife. Hängendes R2 hält weder Tick noch Papierkorb auf. 101 Reste brauchen zwei Läufe.
-- [ ] Tests: Neustart nach dem Put (L1) und ein Put, der erst nach dem Abbruch fertig wird (L2); beide Dateien löscht der Alarm nach 60 min.
-- [ ] Test Daueralarm: gesperrter Kanal, das Papierkorb-Löschen hängt, inzwischen wird ein Rest fällig. Der nächste Alarm liegt 1 h später, nach dem Ende der Aufgabe sofort. Dasselbe im aktiven Kanal, und umgekehrt mit hängendem Rest und fälligem Papierkorb.
-- [ ] Tests: gesperrter Kanal bekommt einen Alarm und räumt auf; höhere Schemaversion löscht nichts und plant nichts; Zeile einer älteren Version verschwindet folgenlos.
-- [ ] Umsetzen. Commit: `🐛 fix(media): Reste abgebrochener Uploads aufräumen`
+- [x] Tests: Rest nach 60 min weg, nach 59 min noch da. Datei mit Medienzeile bleibt, auch im Papierkorb. R2 scheitert zweimal, dann gelingt es: je Stunde ein Versuch, kein Alarm in Dauerschleife. Hängendes R2 hält weder Tick noch Papierkorb auf. 101 Reste brauchen zwei Läufe.
+- [x] Tests: Neustart nach dem Put (L1) und ein Put, der erst nach dem Abbruch fertig wird (L2); beide Dateien löscht der Alarm nach 60 min.
+- [x] Test Daueralarm: gesperrter Kanal, das Papierkorb-Löschen hängt, inzwischen wird ein Rest fällig. Der nächste Alarm liegt 1 h später, nach dem Ende der Aufgabe sofort. Dasselbe im aktiven Kanal, und umgekehrt mit hängendem Rest und fälligem Papierkorb.
+- [x] Tests: gesperrter Kanal bekommt einen Alarm und räumt auf; höhere Schemaversion löscht nichts und plant nichts; Zeile einer älteren Version verschwindet folgenlos.
+- [x] Umsetzen. Commit: `🐛 fix(media): Reste abgebrochener Uploads aufräumen`
 
 ### Task 3: Doku
 
