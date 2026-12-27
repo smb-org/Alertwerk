@@ -134,6 +134,42 @@ describe("voice policy and synthesis", () => {
     expect(keys[0]).not.toBe(keys[2]);
   });
 
+  it("sends spelled-out ordinals to German voices and derives the cache key from them", async () => {
+    const sent: string[] = [];
+    const keys: string[] = [];
+    const bucket = { head: vi.fn(async (key: string) => { keys.push(key); return null; }), put: vi.fn(async () => undefined) };
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push((JSON.parse(String(init?.body)) as { input: { text: string } }).input.text);
+      return Response.json({ audioContent: btoa("audio") });
+    });
+    const base = { channelId: "fixture-channel", voice: "de-DE-Neural2-B", mediaToken: "media-token",
+      env: { GOOGLE_TTS_API_KEY: "test-api-key" }, bucket, fetcher };
+    const keyFor = async (voice: string, text: string): Promise<string> => {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`google|${voice}|${text}`));
+      return `tts/fixture-channel/${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}.mp3`;
+    };
+
+    await speak({ ...base, text: "Mara subt im 6. Monat" });
+    await speak({ ...base, text: "Stufe 3. Danke" });
+    await speak({ ...base, voice: "en-US-Neural2-A", text: "Mara subt im 6. Monat" });
+
+    expect(sent).toEqual(["Mara subt im sechsten Monat", "Stufe 3. Danke", "Mara subt im 6. Monat"]);
+    expect(keys).toEqual([
+      await keyFor(base.voice, "Mara subt im sechsten Monat"),
+      await keyFor(base.voice, "Stufe 3. Danke"),
+      await keyFor("en-US-Neural2-A", "Mara subt im 6. Monat")
+    ]);
+  });
+
+  it("applies the byte limit to the original text, not to the spelled-out one", async () => {
+    const bucket = { head: vi.fn(async () => null), put: vi.fn(async () => undefined) };
+    const fetcher = vi.fn(async () => Response.json({ audioContent: btoa("audio") }));
+    const text = "im 999. Mal ".repeat(33).trim();
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(400);
+    await expect(speak({ text, channelId: "fixture-channel", voice: "de-DE-Neural2-B", mediaToken: "media-token",
+      env: { GOOGLE_TTS_API_KEY: "test-api-key" }, bucket, fetcher })).resolves.not.toBeNull();
+  });
+
   it.each([429, 503])("returns no voice for Google HTTP %i without throwing", async (status) => {
     const bucket = { head: vi.fn(async () => null), put: vi.fn() };
     await expect(speak({ text: "Hallo", channelId: "fixture-channel", voice: "de-DE-Neural2-B",
