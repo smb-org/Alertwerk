@@ -203,8 +203,8 @@ function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
  * through the states, except for the members of lists.
  *
  * Its cost, paid by every page of the list for `deleted_count`: the index rows of all alerts, rules, lists and counters in
- * the history, one row per missing one, the media, every removal of members with its `summary` and `before`, and all
- * members of each list such a removal is from.
+ * the history, one row per missing one, the media, every removal of members with its `summary`, also by the restore of
+ * a whole list, its `before` if `summary` does not name the ids, and all members of each list such a removal is from.
  */
 function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>> {
   const found = new Map<number, Set<string>>();
@@ -235,39 +235,45 @@ function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>>
 /**
  * Entries that removed somebody who is still not on the list; for every person only the newest removal. `summary` names the
  * removed by login, which can change or pass to somebody else, so their ids come from `before`: the one place where
- * the list reads states.
+ * the list reads states. A restore of a whole list names the ids itself (`removed_ids`), so its `before` is not read.
  */
 function removedMembers(ctx: ReadContext, now: number): Set<number> {
   const found = new Set<number>();
   const seen = new Set<string>();
   const present = new Map<string, Set<string>>();
   // Row by row, so only one state is in memory. A broken `summary` must not fail the query.
-  for (const row of ctx.sql.exec<{ seq: number; list: string; list_id: number; summary: string; before: string }>(
+  for (const row of ctx.sql.exec<{ seq: number; list: string; list_id: number; summary: string; before: string | null }>(
     `SELECT element.seq AS seq, element.element_key AS list, user_list.id AS list_id, element.summary AS summary,
-       element.before AS before
+       CASE WHEN json_type(element.summary, '$.removed_ids') = 'array' THEN NULL ELSE element.before END AS before
      FROM change_element AS element
      JOIN change_entry AS entry ON entry.seq = element.seq
      JOIN user_list ON user_list.record_id = element.element_key
-     WHERE element.element_kind = 'list_members' AND element.before IS NOT NULL AND entry.expires_at > ?
+     WHERE element.element_kind IN ('list', 'list_members') AND element.before IS NOT NULL AND entry.expires_at > ?
        AND CASE WHEN json_valid(element.summary) THEN json_type(element.summary, '$.removed') END = 'array'
      ORDER BY element.seq DESC`, now)) {
-    const state = parseJson(row.before);
-    if (!isRecord(state) || !Array.isArray(state.members)) continue;
-    const removed = new Set<unknown>(readSummary(row.summary).removed as unknown[]);
+    const removed = removedIds(readSummary(row.summary), row.before);
     let members = present.get(row.list);
     if (!members) {
       members = new Set(ctx.sql.exec<{ user_id: string }>("SELECT user_id FROM list_member WHERE list_id = ?", row.list_id)
         .toArray().map((member) => member.user_id));
       present.set(row.list, members);
     }
-    for (const [userId, login] of state.members as StoredListMember[]) {
+    for (const userId of removed) {
       const person = `${row.list}\n${userId}`;
-      if (!removed.has(login) || seen.has(person)) continue;
+      if (seen.has(person)) continue;
       seen.add(person);
       if (!members.has(userId)) found.add(row.seq);
     }
   }
   return found;
+}
+
+function removedIds(summary: Record<string, unknown>, before: string | null): string[] {
+  if (Array.isArray(summary.removed_ids)) return summary.removed_ids.map(String);
+  const state = parseJson(before);
+  if (!isRecord(state) || !Array.isArray(state.members)) return [];
+  const logins = new Set(summary.removed as unknown[]);
+  return (state.members as StoredListMember[]).filter(([, login]) => logins.has(login)).map(([id]) => id);
 }
 
 /** A state and whether it is known; a known state can be that there is nothing. */

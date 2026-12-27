@@ -15,7 +15,7 @@ import { ChangeLogError, changeErrorStatus, recordChange, recording, type Elemen
 import { reserveCounterNames } from "./removal";
 import { nextRestoredRevision, raiseRevisionHighWater } from "./revision";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from "./settings";
-import { readElementState, readMembersState, statePrint, type ElementState } from "./state";
+import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
   RuleOrderStep, RuleStep, SettingsStep } from "./steps";
 import { restoreMedia } from "./trash";
@@ -196,6 +196,8 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         writeList(ctx, step, { upsert, remove });
         // Whoever is taken off a list is as protected as with any other removal.
         isGuarded = remove.length > 0;
+        // Logins to show, as for a change of single members. They can be the same, so the ids tell who it was.
+        if (isGuarded) details = { ...details, removed: loginsOf(before, remove), removed_ids: remove };
         break;
       }
       case "list_members": {
@@ -248,6 +250,11 @@ function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_se
   }
   const element = recording(() => elementChange(kind, key, before, null));
   return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}) } };
+}
+
+function loginsOf(list: ElementState | null, userIds: readonly string[]): string[] {
+  const ids = new Set(userIds);
+  return (list?.row.members as StoredListMember[] | undefined ?? []).filter(([id]) => ids.has(id)).map(([, login]) => login);
 }
 
 /** The elements of a plan by `kind:key`. */

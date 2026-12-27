@@ -2,8 +2,8 @@ import type { ChatSlotState, RelatedRule, RestoreElement, RestoreIssue, RestoreI
   RestoreRuleMode } from "../../shared/changes";
 import { RULE_EVENT_TYPES, type RuleConditions, type RuleEventType } from "../../shared/types";
 import { ruleNeedsRemote, validateRule } from "../../rules";
-import { ruleCanHaveChatOutput } from "../../shared/chat-output";
 import { parseJson } from "../helpers";
+import { needsChatSlot } from "./chat-activation";
 import { changesSince, isUntouchedSince, lastOtherChange, latestDeletion, printBefore, ruleLosses, storedState, type HistoryElement } from "./history";
 import { validateRuleReferences } from "./lookup";
 import { canonicalJson } from "./print";
@@ -15,8 +15,6 @@ import { IdSpace, limit, removedIds, requireState, selected, type RestoreContext
 import type { StateRow } from "./upgrade";
 
 const RULE_LIMIT = 100;
-/** Event type of the rules that need a slot. */
-const CHAT = "channel.chat.message";
 
 /** A rule that will be written. `deletedAt` and `position` tell where a missing one was. */
 interface PlannedRule {
@@ -232,7 +230,7 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
   const { issues } = connected;
   const columns = ruleColumns(connected.row);
   let needsSlot = false;
-  if (columns.event_type === CHAT && columns.enabled === 1 && ruleCanHaveChatOutput(ruleDraft(columns))) {
+  if (needsChatSlot(columns)) {
     result.usesChat = true;
     if (planning.chat !== "committed" && columns.is_fallback === 1) {
       target.report(sources, [...issues, { code: "chat_slot_full" }], { impossible: true, name });

@@ -575,6 +575,59 @@ describe("Einzelne Arten", () => {
     expect(back.restored).toBe(1);
   });
 
+  it("von der Liste genommene Mitglieder stehen unter „Gelöschtes“ und kommen von dort zurück", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    const added = await lastSeq(channel);
+    const members = async (): Promise<unknown[]> =>
+      (await sql(channel, "SELECT user_id FROM list_member ORDER BY user_id")).map((member) => member.user_id);
+    const deleted = async (query = ""): Promise<unknown[]> =>
+      ((await call(channel, "GET", `/changes?deleted=1${query}`)).entries as Json[]).map((entry) => entry.seq);
+
+    // Once as a change of the whole list, once as one of its members.
+    for (const taken of [renamed, added]) {
+      expect(await deleted()).toEqual([]);
+      const { seq } = await restore(channel, [taken]);
+      expect(await members()).toEqual(["71"]);
+      expect([await deleted(), await deleted("&kind=list_members"), await deleted("&kind=rule")]).toEqual([[seq], [seq], []]);
+      await restore(channel, [seq as number]);
+      expect(await members()).toEqual(["71", "72"]);
+    }
+    expect(await deleted()).toEqual([]);
+  });
+
+  it("unter „Gelöschtes“ steht ein Zurückholen nur für die Mitglieder, die es selbst entfernt hat", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    await restore(channel, [renamed]);
+    await addMember(channel, list, "72");
+    // Goes without an entry, as while the channel runs on an older version.
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
+  });
+
+  it("haben zwei auf der Liste denselben Login, steht nur unter „Gelöschtes“, wer wirklich entfernt wurde", async () => {
+    const channel = await addChannel();
+    const list = await newList(channel);
+    await addMember(channel, list, "71");
+    await call(channel, "PUT", `/lists/${String(list.id)}`, { name: "Freunde", ...identity(await row(channel, "user_list", list)) });
+    const renamed = await lastSeq(channel);
+    await addMember(channel, list, "72");
+    await sql(channel, "UPDATE list_member SET login = 'g71' WHERE user_id = '72'");
+    await restore(channel, [renamed]);
+    await sql(channel, "INSERT INTO list_member (user_id, list_id, login, display_name, added_at) SELECT '72', list_id, login, display_name, added_at FROM list_member WHERE user_id = '71'");
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect((await call(channel, "GET", "/changes?deleted=1")).entries).toEqual([]);
+  });
+
   it("Zähler addiert seit dem Zurücksetzen Gezähltes, dasselbe „Auf 0“ zählt nur einmal", async () => {
     const channel = await addChannel();
     await call(channel, "POST", "/counters", { label: "Tore" });

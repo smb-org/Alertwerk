@@ -1,6 +1,6 @@
 import type { ChangeActor, ChangeElementKind, RestoreIssueCode, RestoreLastChange, RestoreRequest, RestoreRuleMode,
   RestoreVersionKey } from "../../shared/changes";
-import { RESTORE_ENTRY_LIMIT } from "../../shared/changes";
+import { CHANGE_RETENTION_MS, RESTORE_ENTRY_LIMIT } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { statePrint } from "./state";
@@ -114,6 +114,9 @@ function sourcesOf(change: HistoryElement): unknown[] {
   return Array.isArray(change.summary.source_seqs) ? change.summary.source_seqs as unknown[] : [change.sourceSeq];
 }
 
+/** Such a change is only still there because it was extended. A restore that took it back can have expired before it. */
+export function isExtended(ctx: HistoryContext, change: HistoryElement): boolean { return change.at + CHANGE_RETENTION_MS <= ctx.now; }
+
 /** Whether one of the `later` changes took this one back and was not taken back itself. */
 export function isTakenBack(seq: number, later: readonly HistoryElement[]): boolean {
   return later.some((change) => change.seq > seq && change.action === "restore" && sourcesOf(change).includes(seq) &&
@@ -126,6 +129,7 @@ export function isTakenBack(seq: number, later: readonly HistoryElement[]): bool
  * restore took back again does not count.
  */
 export function hasOtherValue(ctx: HistoryContext, creation: HistoryElement, known: readonly HistoryElement[], inForce: readonly number[]): boolean {
+  if (isExtended(ctx, creation)) return true;
   const ids = new Set(known.map((change) => change.id));
   const later = changesSince(ctx, "counter", creation.key, creation.seq).filter((change) => !ids.has(change.id));
   const isUndoing = (change: HistoryElement): boolean => change.action === "restore" &&
