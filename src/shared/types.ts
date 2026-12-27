@@ -1,3 +1,4 @@
+import type { TextRange } from "./inserted-text";
 import type { LayerFx, ShapeFx, TextFx } from "./effects";
 import type { MediaTrim } from "./media-trim";
 
@@ -210,6 +211,8 @@ export interface TextLayer extends LayerBase {
   weight: number;
   size_pct: number;
   color: string;
+  /** Farbe für das, was Platzhalter einsetzen, außer Nachricht und KI-Text. Ohne das Feld gilt überall `color`. */
+  value_color?: string;
   stroke: { color: string; width_pct: number } | null;
   shadow: { color: string; blur_pct: number; dx_pct: number; dy_pct: number } | null;
   align: "left" | "center" | "right";
@@ -312,6 +315,8 @@ export interface ResolvedLayer {
   /** `trim` only on a video layer, and only in the scene for an overlay page that can trim. */
   media?: { url: string; kind: "image" | "video"; trim?: MediaTrim } | null;
   text?: string;
+  /** Eingesetzte Werte in `text` mit eigener Farbe. Ältere Overlay-Seiten lesen das Feld nicht und zeigen `text` einfarbig. */
+  inserted?: { color: string; ranges: TextRange[] };
   style?: Pick<TextLayer, "font" | "weight" | "size_pct" | "color" | "stroke" | "shadow" | "align" | "valign" | "max_lines" | "bg">;
   avatar_url?: string;
   shape?: AvatarLayer["shape"] | ShapeLayer["shape"];

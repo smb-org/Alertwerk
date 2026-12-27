@@ -32,6 +32,9 @@ interface InspectorProps {
   mediaStatus?: "ready" | "loading" | "error";
 }
 
+const VALUE_COLORS = ["#e9a23b", "#ece9e2"];
+const VALUE_COLOR_HINT = "Gilt für alles, was Platzhalter einsetzen. Nachricht und KI-Text behalten die Schriftfarbe.";
+
 function effectIssueCopy(issue: { path: string; code: string }): string {
   if (issue.code === "unsupported") return "Dieser Effekt ist für diese Ebene nicht verfügbar.";
   const field = issue.path.split(".").at(-1);
@@ -145,6 +148,10 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       } else if (layer && key.startsWith("ring.") && layer.type === "avatar") {
         layer.ring ??= { color: "#e9a23b", width_pct: 0.6 };
         assign(layer.ring, key.slice(5), value);
+      } else if (key === "value_color.enabled" && layer?.type === "text") {
+        // Nie gleich die Schriftfarbe, sonst bliebe das Einschalten ohne sichtbare Wirkung.
+        if (value) layer.value_color = VALUE_COLORS.find((color) => !layer.color.toLowerCase().startsWith(color))!;
+        else delete layer.value_color;
       } else if (layer && key === "stroke.enabled" && layer.type === "text") {
         layer.stroke = value ? { color: "#17181b", width_pct: 0.2 } : null;
       } else if (layer && key.startsWith("stroke.") && layer.type === "text") {
@@ -238,6 +245,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const orderHintId = `${ids}-order-help`;
   const mainHintId = `${ids}-main-help`;
   const namelessHintId = `${ids}-nameless-help`;
+  const valueColorHintId = `${ids}-value-color-help`;
   const openVoice = (target: RevealTarget) => <button type="button" className="btn-small" aria-label="Sprachausgabe öffnen"
     onClick={(event) => { event.currentTarget.focus(); store.actions.reveal(target); }}>Öffnen</button>;
 
@@ -384,6 +392,11 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <PropertyInput label="Schriftgröße (% der Höhe)" name="size_pct" value={selected.size_pct} type="number" step="0.1" min={1} max={50}
             onCommit={(value) => update("size_pct", value)} />
           <PropertyInput label="Schriftfarbe" name="color" value={selected.color} onCommit={(value) => update("color", value)} />
+          <PropertyInput label="Name, Monate usw. in eigener Farbe" name="value_color.enabled" type="checkbox" value={selected.value_color !== undefined}
+            describedBy={valueColorHintId} onCommit={(value) => update("value_color.enabled", value)} />
+          <p className="spoken-text-help" id={valueColorHintId}>{VALUE_COLOR_HINT}</p>
+          {selected.value_color !== undefined && <PropertyInput label="Farbe für Eingesetztes" name="value_color" value={selected.value_color}
+            onCommit={(value) => update("value_color", value)} />}
           <h4 className="property-group-title">Kontur</h4>
           <PropertyInput label="Kontur aktivieren" name="stroke.enabled" type="checkbox" value={selected.stroke !== null} onCommit={(value) => update("stroke.enabled", value)} />
           {selected.stroke && <>

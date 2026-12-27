@@ -21,6 +21,7 @@ import { voiceOrderLengths, voiceTransition, type VoiceOrderLengths } from "./vo
 import { voiceOrderIssue } from "./voice-parts";
 import { voicePartsTiming, withoutVideoAnchors, type SceneSampleVoice, type SceneVoiceInput } from "./voice-parts-plan";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
+import { fillTemplate } from "./inserted-text";
 
 export interface CompositionIssue {
   path: string;
@@ -232,6 +233,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
       }
       if (!inRange(candidate.size_pct, 1, 50)) add(`${path}.size_pct`, "range");
       if (!isColor(candidate.color)) add(`${path}.color`, "color");
+      if (hasOwn(candidate, "value_color") && !isColor(candidate.value_color)) add(`${path}.value_color`, "color");
       if (!validStroke(candidate.stroke)) add(`${path}.stroke`, "stroke");
       if (!validShadow(candidate.shadow)) add(`${path}.shadow`, "shadow");
       if (!isStringMember(candidate.align, ALIGNMENTS)) add(`${path}.align`, "align");
@@ -339,7 +341,11 @@ export function resolveScene(
       if (state === "normal" && layer.role === "main" && doc.ai.enabled && options.aiText != null) {
         resolved.text = options.aiText;
       } else {
-        resolved.text = renderTemplate(template, placeholders);
+        const { text, inserted } = fillTemplate(template, placeholders);
+        resolved.text = text;
+        if (layer.value_color !== undefined && inserted.length > 0) {
+          resolved.inserted = { color: layer.value_color, ranges: inserted };
+        }
       }
       resolved.style = textStyle(layer);
     }
@@ -520,8 +526,7 @@ export function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]>
 }
 
 export function renderTemplate(template: string, values: Record<string, string>): string {
-  return template.replace(/\{([a-z_]+)\}/giu, (_match, name: string) => values[name] ?? "")
-    .replace(/\s+/gu, " ").trim();
+  return fillTemplate(template, values).text;
 }
 
 /**
