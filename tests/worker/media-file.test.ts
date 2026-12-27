@@ -14,7 +14,7 @@ type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-ex
 type Rpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
 interface DirectoryRpc {
-  removeMember(channelId: string, userId: string): Promise<boolean>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
   bumpEpoch(userId: string): Promise<unknown>;
   touchUser(userId: string, login: string): Promise<{ epoch: number }>;
   storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;

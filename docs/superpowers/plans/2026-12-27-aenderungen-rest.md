@@ -46,12 +46,12 @@
 ### Task 2: Aufruf im Worker
 
 - Modify: `src/directory.ts` (`removeMember` liefert den Login der gelöschten Zeile oder `null`), `src/index.ts` (`POST /members`, `DELETE /members/<id>`, beide RPC-Typen). Test: `tests/worker/changes-members.test.ts`, `directory.test.ts`, `changes-coverage.test.ts`.
-- [ ] Der Aufruf steht nach der erfolgreichen Änderung in `try/catch`; auch eine abgelehnte Aufzeichnung (`ok: false`) wird geloggt.
-- [ ] `POST /members` ruft `authorize()` nach der Helix-Antwort noch einmal auf. Hat sich die Rolle geändert: `404`, keine Mitgliedschaft, kein Eintrag. Test über den injizierten `resolveHelixLogin`, der dabei die Rolle entzieht.
-- [ ] Der Aufruf am `ChannelObject` wirft: `201` bzw. `204`, die Rolle gilt, kein Eintrag.
-- [ ] Entfernen und wieder hinzufügen ergibt zwei Einträge in dieser Reihenfolge.
-- [ ] Gesperrter Kanal: Ein Super-Admin entfernt einen Manager; der Eintrag steht da, und sein Ablauf ist im Alarm geplant.
-- [ ] Inventur: beide Routen und die neue Methode sind „protokolliert“; Manager bekommen `403` ohne Eintrag. `POST /admin/channels` und `ensureSeeded` werden „bewusst nicht“ (wer wann angelegt hat, steht in `channel`). Die Zuordnung `later` entfällt.
+- [x] Der Aufruf steht nach der erfolgreichen Änderung in `try/catch`; auch eine abgelehnte Aufzeichnung (`ok: false`) wird geloggt.
+- [x] `POST /members` ruft `authorize()` nach der Helix-Antwort noch einmal auf. Hat sich die Rolle geändert: `401`, `404` oder `403` wie am Anfang der Route, keine Mitgliedschaft, kein Eintrag. Test über den injizierten `resolveHelixLogin`, der dabei die Rolle entzieht.
+- [x] Der Aufruf am `ChannelObject` wirft: `201` bzw. `204`, die Rolle gilt, kein Eintrag.
+- [x] Entfernen und wieder hinzufügen ergibt zwei Einträge in dieser Reihenfolge.
+- [x] Gesperrter Kanal: Ein Super-Admin entfernt einen Manager; der Eintrag steht da, und sein Ablauf ist im Alarm geplant.
+- [x] Inventur: beide Routen und die neue Methode sind „protokolliert“; Manager bekommen `403` ohne Eintrag. `POST /admin/channels` und `ensureSeeded` werden „bewusst nicht“ (wer wann angelegt hat, steht in `channel`). Die Zuordnung `later` entfällt.
 
 ### Task 3: Oberfläche
 

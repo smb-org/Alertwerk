@@ -16,7 +16,7 @@ interface DirectoryRpc {
   setStatus(channelId: string, status: "suspended"): Promise<{ ok: boolean }>;
   allChannels(): Promise<Array<{ channelId: string; status: string }>>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<unknown>;
-  removeMember(channelId: string, userId: string): Promise<boolean>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
 }
 
 interface Person { id: string; login: string; cookie: string }

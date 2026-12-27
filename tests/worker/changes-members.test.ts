@@ -17,6 +17,7 @@ interface DirectoryRpc {
   addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<{ ok: boolean }>;
   setStatus(channelId: string, status: "suspended"): Promise<{ ok: boolean }>;
   allChannels(): Promise<Array<{ channelId: string; status: string }>>;
+  bumpEpoch(userId: string): Promise<number>;
 }
 
 interface Person { id: string; login: string; cookie: string }
@@ -75,6 +76,13 @@ const memberEntries = (channel: Channel): Promise<Json[]> => sql(channel,
 
 const actorOf = (by: Person, role: "owner" | "manager" | "admin" = "owner"): ChangeActor =>
   ({ kind: "user", id: by.id, login: by.login, role });
+
+/** Changes the role in the directory directly: no route takes the owner's away. */
+const setRole = (channel: Channel, by: Person, role: "manager" | null): Promise<void> =>
+  runInDurableObject(env.DIRECTORY.getByName("directory"), (_instance: unknown, state: DurableObjectState) => {
+    if (role) state.storage.sql.exec("UPDATE member SET role = ? WHERE channel_id = ? AND user_id = ?", role, channel.id, by.id);
+    else state.storage.sql.exec("DELETE FROM member WHERE channel_id = ? AND user_id = ?", channel.id, by.id);
+  });
 
 async function suspendActiveChannels(): Promise<void> {
   for (const channel of await directory().allChannels()) {
@@ -155,5 +163,135 @@ describe("Eintrag im ChannelObject", () => {
     expect(((await call(channel, "GET", "/lists")).lists as Json[]).map((item) => item.name)).toContain("Gäste");
     expect(await members()).toEqual(before);
     expect(await memberEntries(channel)).toHaveLength(1);
+  });
+});
+
+describe("POST und DELETE /members", () => {
+  interface Helix { id: string; login: string; displayName: string }
+
+  const newUser = (): Helix => {
+    sequence += 1;
+    const login = `neu_${String(sequence)}`;
+    return { id: uniqueTwitchId(), login, displayName: login };
+  };
+
+  /** The owner or another person adds `user`, whom the resolver knows without Twitch. */
+  function add(channel: Channel, user: Helix, options: { by?: Person; environment?: WorkerEnvironment;
+    meanwhile?: () => Promise<unknown> } = {}): Promise<Response> {
+    const by = options.by ?? channel;
+    return handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/members`, { method: "POST",
+      headers: { cookie: by.cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ login: user.login }) }), options.environment ?? testEnv,
+    async () => { await options.meanwhile?.(); return user; });
+  }
+
+  function remove(channel: Channel, user: Helix, options: { by?: Person; environment?: WorkerEnvironment } = {}):
+    Promise<Response> {
+    const by = options.by ?? channel;
+    return handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/members/${user.id}`, { method: "DELETE",
+      headers: { cookie: by.cookie, origin: "https://alertwerk.test", "content-type": "application/json" } }),
+    options.environment ?? testEnv);
+  }
+
+  const members = async (channel: Channel, by: Person = channel): Promise<string[]> =>
+    ((await call(channel, "GET", "/members", undefined, by)).members as Json[]).map((member) => member.login as string);
+
+  /** The Worker's environment, in which recording a member change goes wrong. */
+  function broken(record: () => Promise<unknown>): WorkerEnvironment {
+    return { ...testEnv, CHANNEL: { getByName: (name: string) => {
+      const real = env.CHANNEL.getByName(name) as unknown as Rpc & { fetch(request: Request): Promise<Response> };
+      return new Proxy({}, { get: (_target, method: string) => method === "recordMemberChange" ? record :
+        method === "fetch" ? (request: Request) => real.fetch(request) : (...args: unknown[]) => real[method]!(...args) });
+    } } } as unknown as WorkerEnvironment;
+  }
+
+  const superAdmin = (): Promise<Person> => person("9001", "super_admin");
+
+  it("zeichnet Hinzufügen, Entfernen und erneutes Hinzufügen in dieser Reihenfolge auf", async () => {
+    const channel = await addChannel();
+    const user = newUser();
+    expect((await add(channel, user)).status).toBe(201);
+    expect((await remove(channel, user)).status).toBe(204);
+    expect((await add(channel, user)).status).toBe(201);
+    const entry = (action: string): Json => ({ action, actor_kind: "user", actor_id: channel.id,
+      actor_login: channel.login, actor_role: "owner", element_key: user.id, element_name: user.login,
+      summary: JSON.stringify({ role: "manager" }) });
+    expect(await memberEntries(channel)).toMatchObject([entry("create"), entry("delete"), entry("create")]);
+  });
+
+  it("schreibt ohne geänderte Mitgliedschaft nichts", async () => {
+    const channel = await addChannel();
+    const user = newUser();
+    expect((await add(channel, user)).status).toBe(201);
+    const again = await add(channel, user);
+    expect([again.status, await again.json()]).toEqual([409, { error: "member_exists" }]);
+    expect((await remove(channel, newUser())).status).toBe(404);
+    // Der Besitzer ist kein Manager und bleibt.
+    expect((await remove(channel, { id: channel.id, login: channel.login, displayName: channel.login })).status).toBe(404);
+    expect(await memberEntries(channel)).toHaveLength(1);
+  });
+
+  it("zeigt Managern die Einträge, aber nicht die Mitglieder", async () => {
+    const channel = await addChannel();
+    const manager = newUser();
+    await add(channel, manager);
+    const by = await person(manager.id, manager.login);
+    expect((await send(channel, "GET", "/members", undefined, by)).status).toBe(403);
+    expect((await call(channel, "GET", "/changes?kind=member", undefined, by)).entries).toHaveLength(1);
+    expect((await add(channel, newUser(), { by })).status).toBe(403);
+    expect((await remove(channel, manager, { by })).status).toBe(403);
+    expect(await memberEntries(channel)).toHaveLength(1);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["wirft", async () => { throw new Error("unreachable"); }],
+    ["ablehnt", async () => ({ ok: false, error: "change_log_failed" })]
+  ])("lässt die Rolle gelten, wenn die Aufzeichnung %s, und loggt nur einen Code", async (_, record) => {
+    const channel = await addChannel();
+    const user = newUser();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const environment = broken(record);
+    const added = await add(channel, user, { environment });
+    expect([added.status, await added.json()]).toEqual([201, { user_id: user.id, login: user.login, role: "manager" }]);
+    expect(await members(channel)).toContain(user.login);
+    expect((await remove(channel, user, { environment })).status).toBe(204);
+    expect(await members(channel)).not.toContain(user.login);
+    expect(await memberEntries(channel)).toEqual([]);
+    const lines = logged.mock.calls.map((args) => args.join(" "));
+    expect(lines).toEqual(["member_change_not_recorded: create", "member_change_not_recorded: delete"]);
+  });
+
+  it.each<[string, number, unknown, (channel: Channel, by: Person) => Promise<unknown>]>([
+    ["die Sitzung beendet", 401, { error: "unauthorized" }, (_channel, by) => directory().bumpEpoch(by.id)],
+    ["den Zugriff entzogen", 404, null, (channel, by) => setRole(channel, by, null)],
+    ["die Rolle auf Manager gesetzt", 403, { error: "forbidden" }, (channel, by) => setRole(channel, by, "manager")]
+  ])("vergibt keine Rolle, wenn die Helix-Abfrage %s hat", async (_, status, body, change) => {
+    const channel = await addChannel();
+    const user = newUser();
+    const response = await add(channel, user, { meanwhile: () => change(channel, channel) });
+    expect(response.status).toBe(status);
+    expect(body === null ? await response.text() : await response.json()).toEqual(body ?? "");
+    await runInDurableObject(env.DIRECTORY.getByName("directory"), (_instance: unknown, state: DurableObjectState) => {
+      expect(state.storage.sql.exec("SELECT 1 FROM member WHERE channel_id = ? AND user_id = ?", channel.id, user.id)
+        .toArray()).toEqual([]);
+    });
+    expect(await memberEntries(channel)).toEqual([]);
+  });
+
+  it("zeichnet im gesperrten Kanal das Entfernen durch einen Super-Admin auf und plant den Ablauf", async () => {
+    const channel = await addChannel();
+    const user = newUser();
+    await add(channel, user);
+    await sql(channel, "DELETE FROM change_entry");
+    await sql(channel, "DELETE FROM change_element");
+    await directory().setStatus(channel.id, "suspended");
+    await sql(channel, `INSERT OR REPLACE INTO kv (key, value) VALUES ('admin', '{"suspended":true}')`);
+    await channel.rpc.suppressAlarmsForTest!(false);
+    await channel.rpc.deleteAlarmForTest!();
+    const chief = await superAdmin();
+    expect((await remove(channel, user, { by: chief })).status).toBe(204);
+    const [entry] = await sql(channel, "SELECT expires_at, actor_role FROM change_entry") as [Json];
+    expect(entry.actor_role).toBe("admin");
+    await vi.waitFor(async () => expect(await channel.rpc.getAlarmForTest!()).toBe(entry.expires_at));
   });
 });
