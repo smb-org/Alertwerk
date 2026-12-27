@@ -84,6 +84,14 @@ function inChannel<T>(channel: Channel, run: (state: DurableObjectState, instanc
 const sql = (channel: Channel, query: string, ...bindings: SqlStorageValue[]): Promise<Json[]> =>
   inChannel(channel, (state) => state.storage.sql.exec(query, ...bindings).toArray());
 
+/** The upload was given up: its reservation names the only file and holds no quota. */
+async function expectAbandoned(channel: Channel): Promise<void> {
+  const [file, ...others] = await files(channel);
+  expect(others).toEqual([]);
+  expect(await sql(channel, "SELECT reservation_id, bytes FROM media_upload_reservation"))
+    .toEqual([{ reservation_id: file!.split("/").at(-1), bytes: 0 }]);
+}
+
 const files = async (channel: Channel): Promise<string[]> =>
   (await env.MEDIA.list({ prefix: `c/${channel.id}/` })).objects.map((object) => object.key);
 
@@ -159,7 +167,7 @@ describe("Medien im Verlauf", () => {
     expect(JSON.stringify(entries)).not.toContain(key!.split("/").at(-1));
   });
 
-  it("Hochladen ohne Eintrag gibt es nicht: Der Fehler heißt wie überall, Datei, Zeile und Reservierung sind weg", async () => {
+  it("Hochladen ohne Eintrag gibt es nicht: Der Fehler heißt wie überall, keine Zeile, die Datei ist zum Löschen vorgemerkt", async () => {
     const channel = await addChannel();
     await breakTable(channel, "change_element");
     const response = await upload(channel);
@@ -167,8 +175,7 @@ describe("Medien im Verlauf", () => {
     expect(await response.json()).toEqual({ error: "change_log_failed" });
     await repair(channel);
     expect(await sql(channel, "SELECT id FROM media WHERE r2_key LIKE 'c/%'")).toEqual([]);
-    expect(await sql(channel, "SELECT * FROM media_upload_reservation")).toEqual([]);
-    expect(await files(channel)).toEqual([]);
+    await expectAbandoned(channel);
   });
 
   it("scheitert die Medienzeile selbst, bleibt es bei media_metadata_failed", async () => {
@@ -178,7 +185,7 @@ describe("Medien im Verlauf", () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "media_metadata_failed" });
     await repair(channel);
-    expect(await files(channel)).toEqual([]);
+    await expectAbandoned(channel);
   });
 
   it("Ändern ohne Eintrag gibt es nicht", async () => {
@@ -261,7 +268,7 @@ describe("Medien im Verlauf", () => {
   });
 
   for (const [table, moment] of [["media", "vor der Medienzeile"], ["change_element", "beim Eintrag"]] as const) {
-    it(`Abbruch nach dem Put ${moment}: weder Zeile noch Eintrag noch Datei`, async () => {
+    it(`Abbruch nach dem Put ${moment}: weder Zeile noch Eintrag, die Datei ist vorgemerkt`, async () => {
       const channel = await addChannel();
       await clearHistory(channel);
       await breakTable(channel, table);
@@ -269,8 +276,7 @@ describe("Medien im Verlauf", () => {
       await repair(channel);
       expect(await sql(channel, "SELECT * FROM media WHERE r2_key NOT LIKE 'default/%'")).toEqual([]);
       expect(await history(channel)).toEqual([]);
-      expect(await files(channel)).toEqual([]);
-      expect(await sql(channel, "SELECT * FROM media_upload_reservation")).toEqual([]);
+      await expectAbandoned(channel);
     });
   }
 

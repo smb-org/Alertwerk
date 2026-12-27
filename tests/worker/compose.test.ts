@@ -406,17 +406,17 @@ describe("alert composition", () => {
     expect(serialized).not.toContain("private message");
   });
 
-  it("clears private placeholders before expanding the neutral event phrase", () => {
-    const scene = resolveScene(doc, "normal", {
-      type: "channel.cheer",
+  it("drops the command from the event phrase of a blocked viewer", () => {
+    const scene = resolveScene({ ...doc, layers: doc.layers.map((layer) => layer.id === "neutral" && layer.type === "text"
+      ? { ...layer, text: "{name} {event}" } : layer) }, "normal", {
+      type: "channel.chat.message",
       blocked: true,
-      phrase: "Danke {name}: {message} {args}",
-      placeholders: { name: "Blocked Name", message: "Private Message", args: "Private Args" }
+      placeholders: { name: "Blocked Name", command: "!geheim", event: "schreibt !geheim" }
     });
 
+    expect(scene.layers.find((layer) => layer.id === "neutral")?.text).toBe("schreibt im Chat");
+    expect(JSON.stringify(scene)).not.toContain("geheim");
     expect(JSON.stringify(scene)).not.toContain("Blocked Name");
-    expect(JSON.stringify(scene)).not.toContain("Private Message");
-    expect(JSON.stringify(scene)).not.toContain("Private Args");
   });
 
   it("rejects array values for enum fields", () => {

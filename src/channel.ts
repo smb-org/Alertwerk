@@ -30,6 +30,7 @@ import { dropExpiredResubHints } from "./channel/prior-sub";
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
 import { nextChatSlotAt, retryChatRules } from "./channel/changes/chat-activation";
 import { isMediaPurgeDue, nextChangeDueAt, purgeDueMedia, trimDueChanges } from "./channel/changes/cleanup";
+import { cleanUpUploads, isUploadCleanupDue, nextUploadCleanupAt } from "./channel/media-upload";
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { recordFallbackTrash } from "./channel/changes/trash";
@@ -92,6 +93,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
 export class ChannelObject extends ChannelTestHooks {
   protected readonly appTokenOnly: boolean;
   private readonly handledWebSocketCloses = new WeakSet<WebSocket>();
+  /** Deletes files from R2, of media and of uploads. Only one runs at a time. */
   private mediaPurgeTask: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -226,14 +228,22 @@ export class ChannelObject extends ChannelTestHooks {
   }
 
   /**
-   * Removes what has expired from the history and the trash. Files are deleted in a task of their own, because the next
-   * alarm, which may have an alert to send, waits for the end of this one, and R2 cannot be cancelled.
+   * Removes what has expired from the history and the trash, and what uploads left behind. Files are deleted in a task of
+   * their own, because the next alarm, which may have an alert to send, waits for the end of this one, and R2 cannot be
+   * cancelled.
    */
   private cleanUpChanges(now: number): void {
     const changes = this.changeContext();
     trimDueChanges(changes, now);
-    if (this.mediaPurgeTask || !isMediaPurgeDue(changes, now)) return;
-    const task = purgeDueMedia(changes, this.env.MEDIA, now).catch(() => undefined).finally(async () => {
+    if (this.mediaPurgeTask) return;
+    const isPurgeDue = isMediaPurgeDue(changes, now);
+    const areUploadsDue = isUploadCleanupDue(changes, now);
+    if (!isPurgeDue && !areUploadsDue) return;
+    // Side by side, each with its own deadline, so neither waits for the other.
+    const task = Promise.allSettled([
+      isPurgeDue ? purgeDueMedia(changes, this.env.MEDIA, now) : undefined,
+      areUploadsDue ? cleanUpUploads(changes, this.env.MEDIA, now) : undefined
+    ]).then(async () => {
       this.mediaPurgeTask = null;
       await this.nextWake();
     });
@@ -735,11 +745,13 @@ export class ChannelObject extends ChannelTestHooks {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const changeDueAt = nextChangeDueAt(this.changeContext(), now, this.mediaPurgeTask !== null) ?? Number.POSITIVE_INFINITY;
+    const isPurging = this.mediaPurgeTask !== null;
+    const changeDueAt = Math.min(nextChangeDueAt(this.changeContext(), now, isPurging) ?? Number.POSITIVE_INFINITY,
+      nextUploadCleanupAt(this.changeContext(), now, isPurging) ?? Number.POSITIVE_INFINITY);
     const chatSlotAt = nextChatSlotAt(this.changeContext()) ?? Number.POSITIVE_INFINITY;
     if (this.isSuspended()) {
-      // Nothing but unfinished work of the suspension, what expires in the history and the trash, and rules that wait for a
-      // slot they cannot get any more.
+      // Nothing but unfinished work of the suspension, what expires in the history and the trash, leftovers of uploads,
+      // and rules that wait for a slot they cannot get any more.
       const next = Math.min(changeDueAt, chatSlotAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
         : this.hasPendingEpochInvalidation() ? now + CLEANUP_INTERVAL_MS : Number.POSITIVE_INFINITY);
       if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(now, next));

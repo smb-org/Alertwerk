@@ -894,8 +894,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env)) return errorResponse("invalid_request", 403);
     const channel = env.CHANNEL.getByName(channelId);
-    // Only replacing asks the directory again after the body; the epoch is for that.
-    return channel.fetch(channelRequest(channelPath, request, { actor, ...(mediaFile ? { sessionEpoch: session.epoch } : {}) }));
+    // Both ask the directory again after the body; the epoch is for that.
+    return channel.fetch(channelRequest(channelPath, request, { actor, sessionEpoch: session.epoch }));
   }
 
   if (channelPath === "/status" && request.method === "GET") {

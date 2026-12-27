@@ -3241,6 +3241,11 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("recalculates remote fields after a released subscribe becomes locally applicable", async () => {
+    // Once the fixture below is used up, further category lookups find nothing.
+    const guarded = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).startsWith("https://api.twitch.tv/helix/channels?")
+        ? Response.json({ data: [] }) : guarded(input, init)));
     const instance = channel("sub-upgrade-released-remote-fields-refresh");
     await configureSignals(instance, "71");
     const addRule = async (priority: number, name: string, conditions: Array<Record<string, unknown>>) => {
