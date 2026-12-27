@@ -11,7 +11,7 @@ import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 type Socket = { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean } | undefined;
-const ORDER_HINT = "Die Overlay-Seite in OBS kennt den Ablauf nach der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu, bis dahin starten alle Ebenen mit dem Alert.";
+const ORDER_HINT = "Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.";
 
 interface Call { path: string; signal: AbortSignal | null | undefined }
 
