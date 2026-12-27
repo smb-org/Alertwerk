@@ -15,7 +15,7 @@ import { restoredName } from "./merge";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
-import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
+import { effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
   type RestoreStep } from "./steps";
 import { trashOperationId } from "./trash";
@@ -293,13 +293,29 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     this.prints[`${oldest.kind}:${oldest.key}`] = current?.print ?? null;
     const stored = storedState(this.ctx, oldest);
     if (!stored.ok) return stored.issue;
-    const same = current !== null && statePrint(oldest.kind as ChangeElementKind, stored.row) === current.print;
+    const kind = oldest.kind as ChangeElementKind;
+    const same = current !== null && effectivePrint(kind, stored.row) === effectivePrint(kind, current.row);
     return { row: stored.row, source: oldest.seq, change: oldest, current, same,
-      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) ? {}
+      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) || this.isLeftByCleanup(taken, current) ? {}
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
   }
 
   /** `changes` is null for a medium that something needs. Media without a state can only be taken out of the trash. */
+  /**
+   * Whether `taken` led to a state that differs from today's only in a `media_id` that does nothing: a write since then
+   * left it out, which is no work that could get lost.
+   */
+  private isLeftByCleanup(taken: readonly HistoryElement[], current: ElementState): boolean {
+    const latest = taken.at(-1)!;
+    if (latest.kind !== "alert") return false;
+    const today = effectivePrint("alert", current.row);
+    return changesSince(this.ctx, latest.kind, latest.key, latest.seq).some((change) => {
+      if (change.seq <= latest.seq || change.stateVersion === null) return false;
+      const stored = storedState(this.ctx, change);
+      return stored.ok && statePrint("alert", stored.row) === latest.afterPrint && effectivePrint("alert", stored.row) === today;
+    }) && isUntouchedSince(this.ctx, taken, latest.afterPrint);
+  }
+
   private planMedia(key: string, changes: readonly HistoryElement[] | null): void {
     const id = Number(key);
     const row = this.ctx.sql.exec<{ id: number; name: string; kind: string; duration_ms: number | null; trim_start_ms: number | null;

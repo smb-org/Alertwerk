@@ -1,7 +1,9 @@
+import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { readElementState } from "../../src/channel/changes/state";
 import { validateComposition } from "../../src/shared/compose";
 import { handleRequest } from "../../src/index";
-import { addChannel, call, check, documentWith, element, identity, lastSeq, manageChannels, newAlert, sql, testEnv,
+import { addChannel, call, check, documentWith, element, identity, lastSeq, manageChannels, newAlert, planned, sql, testEnv,
   video, type Channel, type Json } from "./restore-fixtures";
 
 manageChannels();
@@ -119,5 +121,53 @@ describe("media_id on layers without media", () => {
     await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: plan.plan_id });
     expect((await sql(channel, "SELECT name FROM alert WHERE id = ?", alert.id as number))[0]!.name).toBe("Alt");
     expect(await rawDoc(channel, alert.id)).toEqual(cleanDoc());
+  });
+
+  /** Renames an alert and takes that back: the row is then the old state without the field. */
+  async function renameAndRestore(channel: Channel, alert: Json): Promise<number> {
+    const current = await call(channel, "GET", `/alerts/${String(alert.id)}`);
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Umbenannt", doc: current.doc, ...identity(current) });
+    const seq = await lastSeq(channel);
+    const plan = await check(channel, [seq]);
+    await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: plan.plan_id });
+    return seq;
+  }
+
+  it("has nothing to do when the same change is taken back a second time", async () => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const alert = await legacyAlert(channel, "Alt", clip);
+    const seq = await renameAndRestore(channel, alert);
+    const plan = await check(channel, [seq]);
+    expect(element(plan, alert.record_id as string).overwrites).toBeUndefined();
+    expect((await planned(channel, { seqs: [seq] })).steps).toEqual([]);
+  });
+
+  it("does not take the left out field for newer work on an older change", async () => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const alert = await newAlert(channel, "Erst", null);
+    const one = await call(channel, "GET", `/alerts/${String(alert.id)}`);
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Alt", doc: cleanDoc(), ...identity(one) });
+    const older = await lastSeq(channel);
+    // As a change from before the check left it: the row and the print of the entry with the field.
+    await channel.rpc.setAlertDocRawForTest!(alert.id, JSON.stringify(staleDoc(clip)));
+    const print = await runInDurableObject(env.CHANNEL.getByName(channel.id), (_instance: unknown, state: DurableObjectState) =>
+      readElementState({ sql: state.storage.sql, readKv: () => null }, "alert", alert.record_id as string)!.print);
+    await sql(channel, "UPDATE change_element SET after_print = ? WHERE seq = ?", print, older);
+    await renameAndRestore(channel, alert);
+    const plan = await check(channel, [older]);
+    expect(element(plan, alert.record_id as string).overwrites).toBeUndefined();
+  });
+
+  it("still warns about newer work", async () => {
+    const channel = await addChannel();
+    const clip = await video(channel, "clip.mp4");
+    const alert = await legacyAlert(channel, "Alt", clip);
+    const seq = await renameAndRestore(channel, alert);
+    const current = await call(channel, "GET", `/alerts/${String(alert.id)}`);
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Neuer", doc: current.doc, ...identity(current) });
+    const plan = await check(channel, [seq]);
+    expect(element(plan, alert.record_id as string).overwrites).toBeDefined();
   });
 });
