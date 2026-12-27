@@ -83,7 +83,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const rootRef = useRef<HTMLDivElement>(null);
   const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
 
-  useEffect(() => editorOpen && rootRef.current ? attachEditorKeys(rootRef.current.ownerDocument, store) : undefined, [editorOpen, store]);
+  useEffect(() => editorOpen && rootRef.current ? attachEditorKeys(rootRef.current, store) : undefined, [editorOpen, store]);
 
   useEffect(() => {
     const canvas = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");

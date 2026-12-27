@@ -106,3 +106,44 @@ test("Strg+Z wirkt auch mit dem Fokus auf einem Schalter und lässt Textfeldern 
   await page.keyboard.press("Control+z");
   await expect(rows(page)).toHaveCount(1);
 });
+
+test("Während eines Zugs auf der Bühne lassen die Tasten den Alert in Ruhe", async ({ page }) => {
+  const layer = page.locator('[data-canvas] [data-layer-id="low"]');
+  const drag = async (dx: number): Promise<void> => {
+    const box = (await layer.boundingBox())!;
+    await page.mouse.move(box.x + 30, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 30 + dx, box.y + 20, { steps: 4 });
+  };
+  await drag(25);
+  await page.mouse.up();
+  const first = await property(page, "x").inputValue();
+  await drag(25);
+  for (const key of ["Control+z", "Control+y", "Delete"]) await page.keyboard.press(key);
+  await expect(rows(page)).toHaveCount(2);
+  await page.mouse.up();
+  // Der Zug ist ein Schritt, der davor steht noch.
+  await expect(property(page, "x")).not.toHaveValue(first);
+  await page.keyboard.press("Control+z");
+  await expect(property(page, "x")).toHaveValue(first);
+  await page.keyboard.press("Control+z");
+  await expect(property(page, "x")).toHaveValue("10");
+  await page.keyboard.press("Control+y");
+  await expect(property(page, "x")).toHaveValue(first);
+});
+
+test("Entf gehört einem offenen Fenster im Kopf, bis wieder in den Editor geklickt wird", async ({ page }) => {
+  await page.locator('[data-canvas] [data-layer-id="low"]').click();
+  await page.locator("[data-channel-identity]").click();
+  await expect(page.getByRole("group", { name: "Kanäle", exact: true })).toBeVisible();
+  await page.keyboard.press("Delete");
+  await expect(rows(page)).toHaveCount(2);
+
+  // Das Fenster „Overlay getrennt“ bleibt beim Klick auf die Bühne offen; dann gilt die Ebene.
+  await page.locator("[data-overlay-warning]").click();
+  await page.keyboard.press("Delete");
+  await expect(rows(page)).toHaveCount(2);
+  await page.locator('[data-canvas] [data-layer-id="low"]').click();
+  await page.keyboard.press("Delete");
+  await expect(rows(page)).toHaveCount(1);
+});

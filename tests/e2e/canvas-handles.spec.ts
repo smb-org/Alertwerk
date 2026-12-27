@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { AlertDocument } from "../../src/shared/types";
+import type { AlertDocument, LayerAnimation } from "../../src/shared/types";
 import { openView } from "./navigation";
 import { recordWebm } from "./recorded-video";
 import { createAlert, registerZuschnittHooks, uploadMedia } from "./zuschnitt-helpers";
@@ -13,13 +13,13 @@ const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
 const slide = { type: "slide" as const, from: "bottom" as const, delay_ms: 0, duration_ms: 2_000 };
 
 /** Der Text liegt über dem ganzen unteren Rand des Videos. */
-function coveredDoc(mediaId: number): AlertDocument {
+function coveredDoc(mediaId: number, enter: LayerAnimation): AlertDocument {
   const base = { opacity: 1, exit: still, states: ["normal" as const] };
   return { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
     tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
     duration: { mode: "media", min_ms: 4_000, max_ms: 30_000 },
     layers: [
-      { ...base, enter: slide, id: "clip", name: "Video", type: "video", x: 20, y: 10, w: 50, h: 50, z: 0, media_id: mediaId, audio: false,
+      { ...base, enter, id: "clip", name: "Video", type: "video", x: 20, y: 10, w: 50, h: 50, z: 0, media_id: mediaId, audio: false,
         loop: true, fit: "cover" },
       { ...base, enter: still, id: "text", name: "Text", type: "text", x: 5, y: 45, w: 90, h: 30, z: 900, text: "{name} ist da", role: "main",
         font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null, shadow: null, align: "center",
@@ -46,11 +46,11 @@ async function dragHandle(page: Page, handle: string, dx: number, dy: number): P
   await page.keyboard.up("Alt");
 }
 
-async function openCovered(page: Page): Promise<void> {
+async function openCovered(page: Page, enter: LayerAnimation = slide): Promise<void> {
   await page.setViewportSize({ width: 1519, height: 739 });
   const recorded = await recordWebm(page);
   const media = await uploadMedia(page, "griffe.webm", "video/webm", recorded.body, recorded.durationMs);
-  const id = await createAlert(page, coveredDoc(media.id));
+  const id = await createAlert(page, coveredDoc(media.id, enter));
   await page.reload();
   await openView(page, "alerts");
   await page.locator(`[data-alert-open="${String(id)}"]`).first().click();
@@ -118,4 +118,24 @@ test("Die Ebenenliste zeigt nach Klick und Umschalt höchstens einen Rahmen, mit
   await page.keyboard.press("Shift+Tab");
   await expect(button).toBeFocused();
   expect(await rings()).toHaveLength(1);
+});
+
+test("Eine gewählte Ebene lässt sich verschieben, auch wenn sie am Abspielkopf noch nicht zu sehen ist", async ({ page }) => {
+  await openCovered(page, { type: "fade", delay_ms: 2_000, duration_ms: 200 });
+  await select(page, "clip");
+  await page.locator("[data-timeline-playhead]").focus();
+  await page.keyboard.press("Shift+ArrowRight");
+  const layer = page.locator('[data-canvas] [data-layer-id="clip"]');
+  await expect(layer).toHaveCSS("visibility", "hidden");
+  const before = Number(await property(page, "x").inputValue());
+  const box = (await layer.boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 40, { steps: 4 });
+  await page.mouse.up();
+  expect(Number(await property(page, "x").inputValue())).toBeGreaterThan(before + 1);
+  // Eine sichtbare Ebene darüber bekommt ihren Klick weiter selbst.
+  const text = (await page.locator('[data-canvas] [data-layer-id="text"]').boundingBox())!;
+  await page.mouse.click(text.x + text.width / 2, text.y + 12);
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toHaveAttribute("data-layer-id", "text");
 });

@@ -224,6 +224,15 @@ describe("Videoende in der Zeitleiste", () => {
     expect(lineS()).toBeNull();
     near(rest("w")![0], 3);
   });
+
+  it("zählt ein Video mit, dessen Ebene vor dem Ende des Alerts geht", () => {
+    // v ruht bei 3 s; w liefe 7 s, geht aber mit der Stimme bei 5 s.
+    setup(makeDoc([video({ media_id: 4 }), video({ id: "w", name: "Zweites", end: "with_voice" }), text(), image({ start: "after_voice" })]));
+    near(rest("v")![0], 3);
+    expect(rest("w")).toBeNull();
+    near(lineS(), 5);
+    expect(document.querySelectorAll('[data-timeline-track="w"] [data-timeline-video-end-label]')).toHaveLength(1);
+  });
 });
 
 describe("Wege zur Sprachausgabe", () => {

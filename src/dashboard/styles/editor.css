@@ -223,6 +223,8 @@
 .canvas-stage .snap-guide{pointer-events:none}
 .canvas-stage .aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center;pointer-events:auto;touch-action:none;cursor:move}
 .canvas-stage .aw-layer.is-invalid{outline:1.5px solid var(--color-danger);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-danger) 25%,transparent)}
+/* Die gewählte Ebene ist gerade nicht zu sehen: Ihre Fläche bleibt greifbar, an ihrer Stelle in der Reihenfolge. */
+.canvas-stage .aw-layer.is-ghost::after{content:"";position:absolute;inset:0;visibility:visible}
 .canvas-stage .aw-layer.is-locked{cursor:not-allowed}
 .canvas-foot{display:flex;align-items:center;gap:16px;min-width:0;padding:0 12px;color:var(--color-muted);font-size:12px;white-space:nowrap}
 /* Der Hinweis hat Vorrang und bleibt ganz lesbar; im engen Fall kürzt die Maßangabe. */

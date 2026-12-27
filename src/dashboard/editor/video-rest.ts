@@ -7,8 +7,11 @@ import type { EditorMedia } from "./preview";
 export interface VideoRests {
   /** Je Video-Ebene, die vor ihrem Ende stehen bleibt: ab wann ihr letztes Bild steht, in Szenenzeit. */
   layers: ReadonlyMap<string, number>;
-  /** Ab hier läuft kein Video mehr; `null`, wenn eines weiterläuft oder sein Ende nicht sicher ist. */
-  endMs: number | null;
+  /**
+   * Ab hier läuft kein Video mehr, und welche Ebene das letzte war: Es steht, oder seine Ebene ist vorher gegangen.
+   * `null`, wenn keines steht, eines weiterläuft oder sein Ende nicht sicher ist.
+   */
+  end: { layerId: string; ms: number } | null;
 }
 
 /**
@@ -19,14 +22,19 @@ export function videoRests(scene: Pick<ResolvedScene, "layers" | "visible_ms">, 
   clips: ReadonlyMap<string, VoiceClipEnd> | undefined, media: readonly EditorMedia[]): VideoRests {
   const layers = new Map<string, number>();
   let running = false;
+  let end: VideoRests["end"] = null;
   for (const layer of scene.layers) {
     const window = windows.get(layer.id);
     if (layer.type !== "video" || !window) continue;
     const restMs = restOf(layer, window, clips?.get(layer.id), media);
-    if (restMs !== null && restMs < (window.endMs ?? scene.visible_ms)) layers.set(layer.id, restMs);
-    else running = true;
+    const goneMs = window.endMs ?? scene.visible_ms;
+    const rests = restMs !== null && restMs < goneMs;
+    if (rests) layers.set(layer.id, restMs);
+    const ms = rests ? restMs : goneMs;
+    if (ms >= scene.visible_ms) running = true;
+    else if (end === null || ms > end.ms) end = { layerId: layer.id, ms };
   }
-  return { layers, endMs: running || layers.size === 0 ? null : Math.max(...layers.values()) };
+  return { layers, end: running || layers.size === 0 ? null : end };
 }
 
 function restOf(layer: ResolvedLayer, window: LayerWindow, clip: VoiceClipEnd | undefined, media: readonly EditorMedia[]): number | null {

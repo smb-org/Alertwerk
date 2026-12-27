@@ -7,6 +7,7 @@ import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { visibleSpan } from "./layer-state";
 import { resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
 import { useEditor } from "./hooks";
+import { releaseFocus } from "./editor-keys";
 import type { EditorStore, RevealTarget } from "./store";
 import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
 import { previewStartWaitMs } from "./video-clip";
@@ -50,9 +51,9 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const voiceEnd = anchorMs === null ? null : axisPercent(anchorMs, visibleMs);
   const [axisPx, setAxisPx] = useState(0);
   const rests = useMemo(() => scene && windows ? videoRests(scene, windows, voiceTimes?.clips, media) : null, [media, scene, voiceTimes, windows]);
-  const videoEnd = rests?.endMs == null ? null : axisPercent(rests.endMs, visibleMs);
+  const videoEnd = rests?.end ? axisPercent(rests.end.ms, visibleMs) : null;
   // Das Wort steht einmal, in der Zeile des Videos, das zuletzt zur Ruhe kommt.
-  const videoEndLayer = rests && [...rests.layers].find(([, ms]) => ms === rests.endMs)?.[0];
+  const videoEndLayer = rests?.end?.layerId;
   const labelSide = (percent: number): string =>
     percent > 70 || (axisPx > 0 && (100 - percent) / 100 * axisPx < LINE_LABEL_PX) ? " is-label-left" : "";
 
@@ -161,6 +162,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     const durationHandle = target.closest(".timeline-end-handle") !== null;
     const mode = durationHandle ? "duration" : "delay";
     const original = layer[field][mode === "duration" ? "duration_ms" : "delay_ms"];
+    releaseFocus(timeline);
     store.actions.beginHistoryTransaction();
     const updateFromPointer = (clientX: number): void => {
       const delta = axisDelta(axis, event.clientX, clientX, visibleMs);
