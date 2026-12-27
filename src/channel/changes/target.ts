@@ -2,6 +2,7 @@ import { MEDIA_TRASH_RETENTION_MS, type ChangeElementKind, type RestoreElement, 
   type RestoreIssueCode, type RestoreLastChange } from "../../shared/changes";
 import { validateMediaTrim } from "../../shared/media-trim";
 import { isGoogleTtsVoice } from "../../shared/voice";
+import { stripInertMedia } from "../../shared/compose";
 import { deriveVideoAnchors } from "../../shared/voice-parts";
 import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
@@ -14,7 +15,7 @@ import { restoredName } from "./merge";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
-import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
+import { effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
   type RestoreStep } from "./steps";
 import { trashOperationId } from "./trash";
@@ -292,10 +293,26 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     this.prints[`${oldest.kind}:${oldest.key}`] = current?.print ?? null;
     const stored = storedState(this.ctx, oldest);
     if (!stored.ok) return stored.issue;
-    const same = current !== null && statePrint(oldest.kind as ChangeElementKind, stored.row) === current.print;
+    const kind = oldest.kind as ChangeElementKind;
+    const same = current !== null && effectivePrint(kind, stored.row) === effectivePrint(kind, current.row);
     return { row: stored.row, source: oldest.seq, change: oldest, current, same,
-      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) ? {}
+      ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) || this.isLeftByCleanup(taken, current) ? {}
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
+  }
+
+  /**
+   * Whether `taken` led to a state that differs from today's only in a `media_id` that does nothing: a write since then
+   * left it out, which is no work that could get lost.
+   */
+  private isLeftByCleanup(taken: readonly HistoryElement[], current: ElementState): boolean {
+    const latest = taken.at(-1)!;
+    if (latest.kind !== "alert") return false;
+    const today = effectivePrint("alert", current.row);
+    return changesSince(this.ctx, latest.kind, latest.key, latest.seq).some((change) => {
+      if (change.seq <= latest.seq || change.stateVersion === null) return false;
+      const stored = storedState(this.ctx, change);
+      return stored.ok && statePrint("alert", stored.row) === latest.afterPrint && effectivePrint("alert", stored.row) === today;
+    }) && isUntouchedSince(this.ctx, taken, latest.afterPrint);
   }
 
   /** `changes` is null for a medium that something needs. Media without a state can only be taken out of the trash. */
@@ -359,7 +376,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (goal.same) return { key, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), name: text,
       source: goal.source, isKept: true, doc: storedDocument(this.ctx, goal.change, null) };
     const kinds = new Map<number, string | null>();
-    const repaired = this.askFor(`alert:${key}`, () => repairDocument(parseJson(String(row.doc)), (id) => {
+    const repaired = this.askFor(`alert:${key}`, () => repairDocument(stripInertMedia(parseJson(String(row.doc))), (id) => {
       const kind = this.provideMedia(id);
       kinds.set(id, kind);
       return kind;
@@ -616,14 +633,15 @@ export function requireState(ctx: HistoryContext, change: HistoryElement): State
 // `storedDocument` and `storedMembers` stand here so that what they return holds on to its arguments only, and to no state.
 
 /**
- * The document of a stored alert, without its missing media if `kinds` are given and with the anchors that `tts.order` asks
- * for. The stored text itself if neither changes anything.
+ * The document of a stored alert, without a `media_id` that does nothing, without its missing media if `kinds` are given
+ * and with the anchors that `tts.order` asks for. The stored text itself if none of this changes anything.
  */
 function storedDocument(ctx: HistoryContext, change: HistoryElement, kinds: ReadonlyMap<number, string | null> | null): () => string {
   return () => {
     const text = String(requireState(ctx, change).doc);
     const stored = parseJson(text);
-    const doc = deriveVideoAnchors(kinds ? repairDocument(stored, (id) => kinds.get(id) ?? null).doc : stored);
+    const clean = stripInertMedia(stored);
+    const doc = deriveVideoAnchors(kinds ? repairDocument(clean, (id) => kinds.get(id) ?? null).doc : clean);
     return doc === stored ? text : JSON.stringify(doc);
   };
 }
