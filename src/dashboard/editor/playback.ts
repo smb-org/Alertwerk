@@ -133,9 +133,10 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
         store.actions.setPreviewTime(0);
         return;
       }
-      // Set beforehand, so that the time below does not count as a round of its own.
-      lastMs = 0;
+      // The time below is not followed on its own: `startRound` starts everything exactly once.
+      running = false;
       store.actions.setPreviewTime(0);
+      running = true;
       startRound(current);
     }, Math.max(1, visibleMs - store.getTimeSnapshot()));
   }
@@ -187,6 +188,15 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
     if (wasActive) for (const video of videos()) video.pause();
   }
 
+  // Runs within the click on play or on the sound switch, the only time the browser lets a later sound through.
+  let wasAudible = false;
+  const unsubscribeStore = store.subscribe(() => {
+    const { preview } = store.getSnapshot();
+    const audible = preview.playing && preview.sound;
+    if (audible && !wasAudible && input?.speech.parts.length) voice?.unlock();
+    wasAudible = audible;
+  });
+
   const unsubscribe = store.subscribeTime(() => {
     const { preview } = store.getSnapshot();
     if (!running || !input || !preview.playing || preview.waiting) return;
@@ -222,6 +232,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
     },
     dispose() {
       unsubscribe();
+      unsubscribeStore();
       stop();
       voice?.dispose();
     }

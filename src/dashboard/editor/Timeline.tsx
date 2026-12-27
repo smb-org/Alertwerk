@@ -243,7 +243,8 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
         if (preview.playing) store.actions.setPreview({ playing: false });
         else {
           if (store.getTimeSnapshot() >= visibleMs) store.actions.setPreviewTime(0);
-          store.actions.setPreview({ playing: true, waiting: waitsForStart });
+          // Auch eine schon geholte Stimme muss erst spielbar sein.
+          store.actions.setPreview({ playing: true, waiting: waitsForStart || (preview.sound && Boolean(speech?.parts.length)) });
         }
       }}><EditorIcon name={preview.playing ? "stop" : "play"} /><span className="sr-only">{preview.playing ? "Stoppen" : "Abspielen"}</span></button>
       <label className="icon-toggle" title="Schleife"><input type="checkbox" data-preview-loop checked={preview.loop}

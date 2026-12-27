@@ -287,7 +287,8 @@ async function watchPreview(page: Page): Promise<void> {
     const sounds: HTMLAudioElement[] = [];
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
-      if (this instanceof HTMLAudioElement && !sounds.includes(this)) {
+      // Ein Element ohne Datei gibt der Klick nur für die Stimme frei.
+      if (this instanceof HTMLAudioElement && this.src && !sounds.includes(this)) {
         sounds.push(this);
         this.addEventListener("seeking", () => { probe.seeks += 1; });
       }

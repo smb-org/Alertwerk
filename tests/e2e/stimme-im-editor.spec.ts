@@ -61,7 +61,7 @@ async function mockVoice(page: Page, answer: () => Promise<string | null> = () =
     (window as unknown as { spoken: unknown[] }).spoken = spoken;
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
-      if (this instanceof HTMLAudioElement) {
+      if (this instanceof HTMLAudioElement && this.src) {
         spoken.push({ text: decodeURIComponent(this.src.split("/").at(-1)!.replace(/\.mp3$/u, "")), time: this.currentTime, volume: this.volume,
           playhead: Number(document.querySelector("[data-timeline-playhead]")!.getAttribute("aria-valuenow")) });
       }

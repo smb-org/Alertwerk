@@ -5,10 +5,11 @@ import {
 } from "../../shared/media-list";
 import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
-import { alertSpeech, type AlertSpeechInput } from "../../shared/speech";
+import { alertSpeech, speechTemplate, type AlertSpeechInput } from "../../shared/speech";
 import { alertSpeechParts, alertSpeechTexts, type SpeechText } from "../../shared/speech-parts";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
+import { normalizePolicyText } from "../../text-policy";
 import { playableVoiceOrder } from "../../shared/voice-parts";
 import { samplePieceSpans, sceneVoiceTimes, type SceneSampleVoice, type VoiceSpan } from "../../shared/voice-parts-plan";
 import { subTestPlaceholders } from "../rules/rule-test-fields";
@@ -273,6 +274,16 @@ export interface PreviewSpeech {
   rejected: boolean;
 }
 
+/** Der Text ist von sich aus leer; ohne `tts.order` meldet `alertSpeech` auch das als Verstoß. */
+function saysNothing(input: AlertSpeechInput): boolean {
+  const { placeholders, doc } = input;
+  const viewer = input.readUserText ?? doc.tts.read_user_text
+    ? { message: String(placeholders.message ?? ""), args: String(placeholders.args ?? "") } : { message: "", args: "" };
+  const template = speechTemplate(input) ?? "";
+  const text = input.aiText === null ? renderTemplate(template, { ...placeholders, ...viewer }) : template;
+  return normalizePolicyText(`${text} ${viewer.message} ${viewer.args}`) === "";
+}
+
 /** Was beim Abspielen zu sprechen ist und wann, zu einer Szene aus `resolveTimedScene` mit denselben Eingaben. */
 export function previewSpeech(scene: ResolvedScene, doc: AlertDocument, input: EditorVoiceInput): PreviewSpeech {
   const order = playableVoiceOrder(doc);
@@ -283,7 +294,7 @@ export function previewSpeech(scene: ResolvedScene, doc: AlertDocument, input: E
   const spans = scene.voice_order ? sceneVoiceTimes(scene)?.parts
     : scene.tts ? [{ startMs: scene.tts.start_ms, endMs: scene.tts.start_ms + scene.tts.ms }] : undefined;
   const { voice } = doc.tts;
-  return { rejected: (ordered ?? single)?.ok === false, parts: texts.map((text, index) => {
+  return { rejected: (ordered ?? single)?.ok === false && !saysNothing(speechInput), parts: texts.map((text, index) => {
     const key = voiceKey(voice, text);
     return { key, text, voice, span: spans?.[index] ?? null, audio: input.audios?.get(key) ?? null };
   }) };

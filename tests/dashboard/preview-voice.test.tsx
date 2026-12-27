@@ -45,6 +45,13 @@ describe("Sprechtext der Vorschau", () => {
     expect(texts(voiceDoc({ announcement: "before", message: "after" }), { blockTerms: ["zusammen"] })).toEqual(["Mara ist da!"]);
   });
 
+  it("behandelt einen leeren Sprechtext als „nichts zu sagen“", () => {
+    const onlyMessage = { text: "{message}", read_user_text: false };
+    expect(speech(voiceDoc(undefined, onlyMessage))).toEqual({ parts: [], rejected: false });
+    expect(speech(voiceDoc({ announcement: "before", message: "after" }, onlyMessage))).toEqual({ parts: [], rejected: false });
+    expect(speech(voiceDoc(undefined, { ...onlyMessage, read_user_text: true }), { blockTerms: ["zusammen"] })).toEqual({ parts: [], rejected: true });
+  });
+
   it("spricht mit „Extremwerte“, was zu sehen ist, höchstens 200 Zeichen", () => {
     const [text] = texts(voiceDoc(), { extreme: true });
     expect(text).toMatch(/^Superlanger_Anzeigename_X ist da! Eine sehr lange Nachricht/u);
@@ -69,9 +76,14 @@ describe("Stimme beim Abspielen", () => {
   let started: Array<{ url: string; at: number; volume: number }> = [];
   let calls: Array<{ text: string; voice: string; reply: (status: number, body: unknown) => Promise<void> }> = [];
   let now = 0;
+  let released: HTMLMediaElement[] = [];
+  let loaded = new Map<string, HTMLMediaElement>();
+  /** Dateien, die noch laden. */
+  let slow = new Set<string>();
+  let refuse: string | null = null;
 
   beforeEach(() => {
-    frames = []; playing = new Set(); started = []; calls = []; now = 0;
+    frames = []; playing = new Set(); started = []; calls = []; now = 0; slow = new Set(); refuse = null; released = []; loaded = new Map();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
     vi.stubGlobal("cancelAnimationFrame", () => { frames = []; });
@@ -85,9 +97,18 @@ describe("Stimme beim Abspielen", () => {
       } });
     }));
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      const url = this.getAttribute("src");
+      // Ohne Datei: nur die Freigabe im Klick.
+      if (!url) { released.push(this); return Promise.reject(new DOMException("", "AbortError")); }
+      if (refuse) return Promise.reject(new DOMException("", refuse));
       playing.add(this);
-      started.push({ url: this.getAttribute("src")!, at: this.currentTime, volume: this.volume });
+      started.push({ url, at: this.currentTime, volume: this.volume });
       return Promise.resolve();
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (this: HTMLMediaElement) { loaded.set(this.getAttribute("src")!, this); });
+    vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockImplementation(function (this: HTMLMediaElement) {
+      const url = this.getAttribute("src");
+      return url && !slow.has(url) ? 4 : 0;
     });
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) { playing.delete(this); });
   });
@@ -289,5 +310,100 @@ describe("Stimme beim Abspielen", () => {
     expect(getToastSnapshot()?.content).toBe("Stimme fehlt in der Vorschau: Sie ließ sich nicht laden.");
     toggle(); toggle();
     expect(calls).toHaveLength(2);
+  });
+
+  it("wartet, bis die Dateien spielbar sind, auch bei schon geholten Stimmen", async () => {
+    const { store, toggle } = editor();
+    slow = new Set(["/tts/a", "/tts/b"]);
+    const ready = (url: string): void => act(() => { slow.delete(url); loaded.get(url)!.dispatchEvent(new Event("canplay")); });
+    toggle();
+    await answerBoth();
+    expect(store.getSnapshot().preview).toMatchObject({ waiting: true, loadingVoice: true });
+    ready("/tts/a");
+    expect(store.getSnapshot().preview.waiting).toBe(true);
+    ready("/tts/b");
+    expect(store.getSnapshot().preview.waiting).toBe(false);
+    expect(heard()).toEqual(["/tts/a"]);
+    toggle();
+    slow.add("/tts/a");
+    toggle();
+    expect(store.getSnapshot().preview.waiting).toBe(true);
+    ready("/tts/a");
+    expect(heard()).toEqual(["/tts/a", "/tts/a"]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("zählt Holen und Laden in einer Frist und startet dann ohne den fehlenden Teil", async () => {
+    const { store, toggle, run } = editor();
+    slow = new Set(["/tts/a"]);
+    toggle();
+    act(() => { vi.advanceTimersByTime(4_000); });
+    await answerBoth();
+    act(() => { vi.advanceTimersByTime(VOICE_WAIT_MS - 4_001); });
+    expect(store.getSnapshot().preview.waiting).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
+    expect(getToastSnapshot()?.content).toBe("Stimme fehlt in der Vorschau: Sie braucht gerade zu lange.");
+    expect(heard()).toEqual([]);
+    run(1_100);
+    expect(heard()).toEqual(["/tts/b"]);
+  });
+
+  it("gibt die Audioelemente im Klick auf Abspielen oder Ton frei und verwendet sie wieder", async () => {
+    const { store, toggle } = editor(undefined, { sound: false });
+    toggle();
+    expect(released).toHaveLength(0);
+    act(() => {
+      store.actions.setPreview({ sound: true });
+      // Noch im selben Aufruf, nicht erst in einem Effekt.
+      expect(released).toHaveLength(2);
+    });
+    toggle(); toggle();
+    await answerBoth();
+    expect(released).toHaveLength(2);
+    expect([...loaded.values()].every((element) => released.includes(element))).toBe(true);
+  });
+
+  it("meldet eine Ablehnung des Browsers, aber keinen Abbruch", async () => {
+    const { toggle } = editor();
+    refuse = "AbortError";
+    toggle();
+    await answerBoth();
+    expect(getToastSnapshot()).toBeNull();
+    toggle();
+    refuse = "NotAllowedError";
+    toggle();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(getToastSnapshot()?.content).toBe("Stimme fehlt in der Vorschau: Der Browser hat sie blockiert. Klick noch einmal auf „Abspielen“.");
+    // Der nächste Klick gibt beide Elemente erneut frei.
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    toggle();
+    play.mockClear();
+    refuse = null;
+    toggle();
+    expect(new Set(play.mock.contexts).size).toBe(2);
+    expect(audible()).toEqual(["/tts/a"]);
+  });
+
+  it("meldet einen Ladefehler nach dem Anhalten nicht, holt die Stimme aber neu", async () => {
+    const { toggle } = editor(voiceDoc());
+    slow = new Set(["/tts/a"]);
+    toggle();
+    await calls[0]!.reply(200, audio("/tts/a", 1_000));
+    toggle();
+    act(() => { loaded.get("/tts/a")!.dispatchEvent(new Event("error")); });
+    expect(getToastSnapshot()).toBeNull();
+    toggle();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("startet die erste Ansage beim Schleifenwechsel nur einmal", async () => {
+    const { toggle, run } = editor(undefined, { loop: true });
+    toggle();
+    await answerBoth();
+    run(1_100);
+    expect(heard()).toEqual(["/tts/a", "/tts/b"]);
+    act(() => { vi.advanceTimersByTime(4_600); });
+    expect(heard()).toEqual(["/tts/a", "/tts/b", "/tts/a"]);
   });
 });
