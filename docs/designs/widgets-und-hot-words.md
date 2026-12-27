@@ -2,7 +2,7 @@
 
 Entwurf für das Widget-Fundament (#265) und Hot Words als erstes Widget (#266), beide unter dem Epic #264. Er ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 5.3, 7.6, 9.1, 11) und beschreibt Verhalten und Verträge, keinen Code.
 
-Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Bestand. Aussagen zum Ist-Zustand sind am Code belegt, Stand 27.12.2026.
+Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Bestand. Aussagen zum Ist-Zustand sind am Code belegt, Stand 28.12.2026.
 
 ## 1 Anlass und Ziel
 
@@ -21,7 +21,7 @@ Alles, was Alertwerk im Overlay zeigt, hängt heute an einem Alert oder ist wie 
 
 **Chat-Eingang (`src/channel/ingest.ts`, `src/channel/evaluation.ts`)**
 
-- `ingest` prüft der Reihe nach: Form, Sperre des Kanals (`suspended`), Abo (`unsubscribed`), `seen_id` (dauerhaft, `message_id` und `seen_at`, wird nach Frist aufgeräumt). Für Chat folgt `hasEnabledChatRule()`: ohne aktivierte Chat-Regel endet der Aufruf mit `silent`, vor jeder weiteren Arbeit. Erst danach kommen `rememberChatDelivery` (Dubletten **nur im Speicher**), `parseEvent`, `isBlockedActor` und `chatSpamGuard`.
+- `ingest` prüft der Reihe nach: Form, Sperre des Kanals (`suspended`), Abo (`unsubscribed`), `seen_id` (dauerhaft, `message_id` und `seen_at`, nach einer Stunde aufgeräumt). Für Chat folgt `hasEnabledChatRule()`: ohne aktivierte Chat-Regel endet der Aufruf mit `silent`, vor jeder weiteren Arbeit. Erst danach kommen `rememberChatDelivery` (Dubletten **nur im Speicher**), `parseEvent`, `isBlockedActor` und `chatSpamGuard`. Die Transaktion der Regelauswertung prüft `seen_id` erneut und trägt die `message_id` ein.
 - `chatSpamGuard` verwirft Nachrichten über 500 Zeichen und fremde `message_type` und lässt je Person eine Nachricht je Sekunde durch. Seine Tabelle (`chatChatterAt`) fasst 500 Personen und gehört den Regeln.
 - `isBlockedActor` liest die Liste `blocklist` (SQL) und prüft Login und Anzeigename gegen die Sperrbegriffe (`kv.block_terms`, `matchesBlockTerms` in `src/text-policy.ts`, Vergleich als Teilwort).
 - Rollen aus dem Chat liefert `getChatBadgeRoles` (`src/events.ts`): `moderator` und `lead_mod` zählen als Mod. **Eine Bot-Erkennung gibt es nicht.**
@@ -31,8 +31,8 @@ Alles, was Alertwerk im Overlay zeigt, hängt heute an einem Alert oder ist wie 
 
 - Den Bedarf eines Kanals bestimmt allein `eventSubTypes()`: `channel.chat.message` steht darin, sobald eine aktivierte Chat-Regel etwas auslösen kann. `ruleNeeds` und `chatRuleState` leiten daraus den Bedarf am Chat-Platz ab, `followRuleNeeds` stößt nach einer Änderung Abgleich und neue Revision an.
 - Das Verzeichnis vergibt höchstens zwei Plätze (`MAX_CHAT_RULE_CHANNELS`). Beim Speichern einer Regel reserviert der Worker den Platz vorab und lehnt sonst mit `chat_capacity` ab (`src/index.ts`). Der Abgleich kennt außerdem den Fall „Bedarf ohne Platz“: Er lässt das Chat-Abo weg, meldet den Typ in `failedTypes` und versucht es fünfmal (`EVENTSUB_RECONCILE_DELAYS`, 5 s bis 1 h). Danach steht der Stand auf `failed`, und **niemand weckt den Kanal, wenn später ein Platz frei wird**. So kommen heute importierte Chat-Regeln an (`config-import.ts` ruft nur `followRuleNeeds`); „Verbindung“ zeigt „Nicht eingerichtet: …“ und hat einen Knopf für den Abgleich (`POST /subscriptions/reconcile`).
-- Migration 12 ruft `eventSubTypes()` auf (`src/channel.ts`), also bevor spätere Tabellen existieren.
-- Lokal und in Tests gibt es keine Abos; der Stand heißt dann `skipped_local`.
+- Migration 12 ruft `eventSubTypes()` auf (`src/channel.ts`), zweimal direkt und über `applySubscriptionCoverageChange` (`requiredSubscriptionCoverageTypes`) noch einmal, also bevor spätere Tabellen existieren. Jeder neue Kanal durchläuft sie.
+- Ohne öffentliche Adresse (lokal, E2E) gibt es keine Abos; der Stand heißt dann `skipped_local`. Den Stand des Abgleichs liest `getEventSubSyncStatus()` (`kv.eventsub_sync_status`), ein geplanter weiterer Versuch steht in `kv.eventsub_reconcile_retry`.
 - Zurückgeholte Chat-Regeln kommen ausgeschaltet und warten mit eigenem Merker auf den Platz.
 
 **Overlay (`src/stage.ts`, `src/channel/stage.ts`, `src/channel.ts`)**
@@ -46,10 +46,10 @@ Alles, was Alertwerk im Overlay zeigt, hängt heute an einem Alert oder ist wie 
 
 **Verlauf, Export, Schema**
 
-- Elementarten des Verlaufs stehen in `ChangeElementKind` (`src/shared/changes.ts`), zurückholbar sind die in `RESTORABLE` (`changes/plan.ts`, `changes/list.ts`). Der Papierkorb gilt nur für Medien.
-- Der Import ersetzt Regeln, Alerts, Listen und Zähler vollständig und lehnt unbekannte Schlüssel ab (`unknown_key`, `config-import.ts`).
+- Elementarten des Verlaufs stehen in `ChangeElementKind` (`src/shared/changes.ts`), zurückholbar sind die in `RESTORABLE` (`changes/plan.ts`, `changes/list.ts`). Was ein zurückgenommener Import wieder entfernt, steht in `IMPORTED_KINDS` (`changes/removal.ts`). Der Papierkorb gilt nur für Medien.
+- Der Import ersetzt Regeln, Alerts, Listen und Zähler vollständig und lehnt unbekannte Schlüssel ab (`unknown_key`, `config-import.ts`). Alerts, Regeln und Listen tragen `record_id` und `revision`; Ändern und Löschen verlangen beide (`revision_conflict`, `record_identity_conflict`), und eine Revision kehrt nie wieder (`changes/revision.ts`).
 - `kindInfo` im Dashboard (`src/dashboard/changes/texts.ts`) ist ein vollständiges `Record` über `ChangeElementKind`; für unbekannte Arten liefert `kindOf` „Element“.
-- Schema 17. Eine neue Version ist nur rückholbar, wenn vorher ein Stand lief, der sie duldet (`SCHEMA_TOLERATED_VERSION`).
+- Schema 17. Ein älterer Stand startet auf einem neueren Schema nicht (`SCHEMA_TOLERATED_VERSION`).
 - Das Dashboard hat sechs Orte (`src/dashboard/shell/views.ts`), Rollen sind `owner`, `manager` und `admin`.
 - SQLite im Durable Object lässt sich laut Cloudflare auf jeden Zeitpunkt der letzten 30 Tage zurücksetzen ([SQLite Storage API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)). Alertwerk nutzt das nirgends.
 
@@ -73,7 +73,7 @@ Alles, was Alertwerk im Overlay zeigt, hängt heute an einem Alert oder ist wie 
 
 ### 5.1 Datenmodell (F)
 
-Migration 18, drei neue Tabellen, nichts Bestehendes ändert sich.
+Migration 18, drei neue Tabellen, nichts Bestehendes ändert sich. **Einen Rückfallstand gibt es nicht (N):** Nach dem Release mit Migration 18 startet ein älterer Stand auf diesem Schema nicht mehr, bei Fehlern geht es nach vorn. Das ist bewusst so, weil noch kein Kanal in Benutzung ist, und gilt nur, solange das so ist.
 
 ```
 widget       id, record_id UNIQUE, kind, name UNIQUE, settings (JSON mit v), revision, updated_at
@@ -86,6 +86,7 @@ widget_live  widget_id PRIMARY KEY, shown_at, hide_at, saved_at, data (JSON oder
 - **Eingeblendet ist ein Widget genau dann, wenn es eine Zeile in `widget_live` hat.** `data` trägt den Laufzeitstand der Art. Ausblenden ist ein `DELETE`: Sichtbarkeit und Laufzeitstand verschwinden zusammen, ein Zwischenzustand ist nicht möglich.
 - `hide_at` ist immer gesetzt: das eingestellte automatische Aus, sonst die Sicherheitsgrenze der Art (6.4).
 - Höchstens 20 Widgets je Kanal. Eine Art kann sich auf ein Exemplar beschränken (`single`).
+- **Identität wie bei Alerts:** Ändern und Löschen verlangen `expected_revision` und `expected_record_id`. Ein gelöschtes, importiertes oder zurückgeholtes Widget bekommt eine Revision, die es im Kanal noch nie gab. Eine offene, veraltete Seite trifft so nie ein Ersatz-Widget, auch wenn es dieselbe `id` trägt.
 
 ### 5.2 Arten (F)
 
@@ -98,7 +99,7 @@ widget_live  widget_id PRIMARY KEY, shown_at, hide_at, saved_at, data (JSON oder
 | `needs_chat` | die Art braucht `channel.chat.message` |
 | `size` | eigene Breite und Höhe in Pixeln |
 | `sample` | Beispieldaten für die Szene im Dashboard |
-| `available` | ob die Art sich anlegen lässt (10) |
+| `available` | ob die Art sich anlegen lässt (10). Gilt für **jeden** Weg, der anlegt: API, Import, Zurückholen |
 | `safety_ms` | späteste Zeit bis zum automatischen Ausblenden |
 
 Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen mit schmalem Kontext, nicht in der Klassenkette. Eine Art kann drei Stellen besetzen: `start(settings)` liefert den Laufzeitstand beim Einblenden, `chat(state, message)` verarbeitet eine Chat-Nachricht, `view(state, settings)` liefert, was das Overlay bekommt. Jede Art hat **eine** Zeichenfunktion in `src/shared/`, in sich geschlossen und ins Overlay-Skript kopiert wie `voice-parts-run.ts`. Das Dashboard zeichnet mit ihr in der Szene die Beispieldaten. **Eine neue Art ist ein Eintrag im Vokabular, ein Modul auf dem Server und eine Zeichenfunktion**, ohne Schema- oder Protokolländerung.
@@ -122,21 +123,22 @@ Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen
 - `show` legt die Zeile in `widget_live` an und beginnt immer neu, auch wenn das Widget schon zu sehen ist. `hide` löscht sie. Beides ruft `nextWake()`.
 - **Das automatische Aus läuft über `nextWake()`**: `MIN(hide_at)` ist eine weitere Weckzeit. Es ist persistierte Arbeit und muss auch feuern, wenn der Chat schweigt und das Objekt schläft. Ein zweiter Weg zum Alarm entsteht nicht.
 - **Ein- und Ausblenden steht nicht im Verlauf.** Es ist Betrieb, keine Konfiguration: Es gibt nichts zurückzuholen, der Auslöser ist oft ein Mod im Chat und keine angemeldete Person, und ein Stream-Deck-Knopf würde den Verlauf füllen.
-- **Sperre:** Die Transaktion, die den Kanal sperrt, leert `widget_live`. Sockets schließt die Sperre ohnehin.
+- **Sperre:** Die Transaktion, die den Kanal sperrt (in `completeSuspensionCleanup`), leert `widget_live`. Sockets schließt die Sperre ohnehin.
 - **Löschen eines Widgets** blendet es in derselben Transaktion aus.
 
 ### 5.5 Verlauf, Export, Import (F)
 
 - Neue Elementart `widget`, Schlüssel `record_id`. Ihr Stand umfasst Name, Art, Einstellungen und alle Plätze. Anlegen, Ändern, Verschieben und Löschen schreiben je einen Eintrag in derselben Transaktion (`changes/element.ts`). Die Art kommt in `RESTORABLE` und in `kindInfo` des Dashboards; ein gelöschtes Widget kommt über „Änderungen“ zurück wie ein Alert, der Papierkorb bleibt den Medien vorbehalten.
 - Widgets verweisen in dieser Fassung auf nichts (keine Medien, Alerts oder Listen), `references.ts` bleibt unberührt.
-- **Export:** neuer Schlüssel `widgets` mit Name, Art, Einstellungen und Plätzen, nie mit Laufzeitstand. Er fehlt ganz, wenn der Kanal kein Widget hat, damit solche Dateien weiter in einen älteren Stand passen. `EXPORT_VERSION` bleibt 1.
-- **Import:** Enthält die Datei `widgets`, ersetzt sie alle Widgets des Kanals, wie bei Alerts; eingeblendete werden dabei ausgeblendet. Fehlt der Schlüssel, bleiben die vorhandenen stehen. Zwei Widgets einer `single`-Art in einer Datei sind ein Formfehler.
+- **Export:** neuer Schlüssel `widgets` mit Name, Art, Einstellungen und Plätzen, nie mit Laufzeitstand. Er fehlt ganz, wenn der Kanal kein Widget hat. `EXPORT_VERSION` bleibt 1.
+- **Import:** ersetzt alle Widgets des Kanals, wie Alerts und Zähler; ein fehlender Schlüssel `widgets` heißt „keine“. Eingeblendete werden dabei ausgeblendet. Zwei Widgets einer `single`-Art oder eine Art, die sich nicht anlegen lässt, sind ein Formfehler, bevor irgendetwas geändert ist.
+- **Import zurücknehmen:** Ein importiertes Widget, das seither niemand geändert hat, verschwindet mit; ein geändertes bleibt und wird genannt, wie bei Alerts. Das ersetzte Widget kommt zurück. Grenze (20) und `single` gelten für den Zustand danach: Passt es nicht, ist der Schritt „nicht möglich“ (`limit_reached`).
 - **Inventur** (`tests/worker/changes-coverage.test.ts`): die schreibenden Routen als `logged`, `show` und `hide` mit Grund „Betrieb, keine Konfiguration“.
 
 ### 5.6 Chat-Bedarf eines Widgets (F)
 
 - **`eventSubTypes()` nimmt `channel.chat.message` auch auf, wenn ein Widget mit `needs_chat` existiert.** Mehr braucht es nicht: `ruleNeeds`, Abgleich, Revision und Freigabe des Platzes hängen alle an dieser einen Funktion. Wer ein Widget anlegt, löscht, importiert oder zurückholt, ruft danach `followRuleNeeds` wie die Regelwege.
-- Der heutige Inhalt der Funktion bleibt als Regel-Teil für sich bestehen, und **Migration 12 ruft nur ihn**. Sonst fragte ein neuer Kanal die Tabelle `widget` ab, bevor Migration 18 sie anlegt, und startete nicht.
+- **Vor Migration 18 gibt es keinen Widget-Bedarf:** Solange das gespeicherte Schema unter 18 liegt, fragt die Ergänzung die Tabelle `widget` nicht ab. Das deckt Migration 12 auf allen drei Wegen (3), ohne sie anzufassen. Sonst startete kein neuer Kanal.
 - **Bedarf besteht, solange das Widget existiert (N)**, nicht nur während einer Runde. Sonst käme der Command zum Einblenden nie an.
 - **Fällt die letzte Chat-Regel weg**, bleiben Abo und Platz, weil das Widget sie braucht. Fällt das letzte Widget weg und es gibt keine Chat-Regel, gibt der Abgleich beides zurück.
 - Eine Chat-Regel und ein Widget teilen sich den einen Platz des Kanals. D15 bleibt bei zwei Kanälen.
@@ -144,9 +146,9 @@ Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen
 **Kein Platz frei**
 
 - Beim Anlegen im Dashboard fragt der Worker vorher `chatSlotState`. Bei `full` legt er nichts an und antwortet 409 `chat_capacity`. Text: „Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.“
-- Kommt ein Widget über **Import oder Zurückholen**, oder verliert es das Rennen zweier Kanäle, existiert es ohne Abo; die Prüfansicht beim Zurückholen nennt das (`chat_slot_full`), verweigert aber nichts. Der vorhandene Abgleich versucht es fünfmal binnen gut einer Stunde und gibt dann auf. **Einen dauerhaften Versuch gibt es nicht.** Er bräuchte einen neuen Wartezustand im Abgleich oder eine Nachricht des Verzeichnisses an wartende Kanäle; für höchstens drei Kanäle lohnt das nicht. Stattdessen sagen „Widgets“ und Pult „Kein Chat-Platz frei“ und bieten „Erneut versuchen“, das den vorhandenen Abgleich auslöst (`POST /subscriptions/reconcile`).
+- Kommt ein Widget über **Import oder Zurückholen**, oder verliert es das Rennen zweier Kanäle, existiert es ohne Abo. Der vorhandene Abgleich versucht es fünfmal binnen gut einer Stunde und gibt dann auf. **Einen dauerhaften Versuch gibt es nicht.** Er bräuchte einen neuen Wartezustand im Abgleich oder eine Nachricht des Verzeichnisses an wartende Kanäle; für höchstens drei Kanäle lohnt das nicht. Stattdessen sagen „Widgets“ und Pult „Kein Chat-Platz frei“ und bieten „Erneut versuchen“, das den vorhandenen Abgleich auslöst (`POST /subscriptions/reconcile`).
 
-**Zustand `chat` eines Widgets.** Er richtet sich nach dem Abo, nicht nur nach dem Platz. Der erste zutreffende Fall gilt:
+**Zustand `chat` eines Widgets.** Er folgt allein aus dem, was der Kanal gespeichert hat, nie aus einer Frage ans Verzeichnis im Moment der Anzeige: Sonst spränge „kein Platz“ auf „Fehler“, sobald ein anderer Kanal seinen Platz freigibt. Dafür hält der Abgleich fest, wenn ihm der Platz fehlte (`chatSlotMissing` im Stand des Abgleichs). Der erste zutreffende Fall gilt:
 
 | `chat` | Wann | Anzeige | `show` |
 |---|---|---|---|
@@ -154,11 +156,11 @@ Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen
 | `unauthorized` | Kanal nicht autorisiert oder inaktiv | „Kanal ist nicht autorisiert“ | nein |
 | `local` | Abgleich steht auf `skipped_local` | „Ohne Twitch-Abo (lokal)“ | ja |
 | `ok` | das Chat-Abo ist bei Twitch aktiv (`enabledTypesById`) | „Chat verbunden“ | ja |
-| `pending` | Bedarf gemeldet, Abgleich läuft oder versucht es noch | „Chat wird eingerichtet …“ | nein |
-| `no_slot` | Abgleich aufgegeben und das Verzeichnis meldet `full` | „Kein Chat-Platz frei“, „Erneut versuchen“ | nein |
-| `error` | Abgleich aufgegeben aus anderem Grund, etwa Widerruf | „Chat-Abo fehlgeschlagen“, „Erneut versuchen“, Verweis auf „Verbindung“ | nein |
+| `pending` | ein weiterer Versuch ist geplant (`eventsub_reconcile_retry`) | „Chat wird eingerichtet …“ | nein |
+| `no_slot` | kein Versuch geplant, und dem letzten Abgleich fehlte der Platz | „Kein Chat-Platz frei“, „Erneut versuchen“ | nein |
+| `error` | alles Übrige: aufgegeben aus anderem Grund, etwa Widerruf, oder Twitch hat das Abo nach allen Versuchen nicht bestätigt (`partial`) | „Chat-Abo fehlgeschlagen“, „Erneut versuchen“, Verweis auf „Verbindung“ | nein |
 
-`local` macht E2E und lokale Entwicklung möglich: Einblenden geht, Nachrichten speist dort eine `…ForTest`-Methode in den Abgriff.
+`show` in der Tabelle meint das **Einblenden**. Ausblenden geht in jedem Zustand. `local` macht E2E und lokale Entwicklung möglich: Einblenden geht, Nachrichten speist dort eine `…ForTest`-Methode in den Abgriff.
 
 ### 5.7 API und Rollen (F)
 
@@ -166,10 +168,10 @@ Unter `/api/c/:id`, alle für `owner`, `manager` und `admin` wie Alerts. Wer im 
 
 | Route | Vertrag |
 |---|---|
-| `GET /widgets` | Liste mit `settings`, `place`, `live:{shown_at, hide_at}\|null`, `chat` (5.6), `overlay_outdated` |
+| `GET /widgets` | Liste mit `record_id`, `revision`, `settings`, `place`, `live:{shown_at, hide_at}\|null`, `chat` (5.6), `overlay_outdated` |
 | `POST /widgets` | `{kind, name, settings?}` → 201. Fehler: `widget_kind_taken`, `widget_kind_unavailable`, `widget_limit`, `chat_capacity`, `validation_failed` |
-| `PUT /widgets/:id` | `{name?, settings?, place?:{x,y,sw}, expected_revision}` → 200, bei fremder Änderung 409 `conflict` |
-| `DELETE /widgets/:id` | blendet aus und löscht |
+| `PUT /widgets/:id` | `{name?, settings?, place?:{x,y,sw}, expected_revision, expected_record_id}` → 200, sonst 409 `revision_conflict` oder `record_identity_conflict` |
+| `DELETE /widgets/:id` | `{expected_revision, expected_record_id}`; blendet aus und löscht |
 | `POST /widgets/:id/show` | beginnt neu. Fehler: `chat_unavailable`, `channel_suspended` |
 | `POST /widgets/:id/hide` | immer 204, auch wenn nichts zu sehen war |
 
@@ -177,7 +179,7 @@ Unter `/api/c/:id`, alle für `owner`, `manager` und `admin` wie Alerts. Wer im 
 
 - **Siebter Ort „Widgets“** zwischen „Alerts“ und „Material“. `DESIGN.md` nennt heute sechs Orte und wird nachgezogen.
 - **Szene** (`#alerts/szene`): Widgets erscheinen in der Seitenspalte neben Alerts und Topfi, mit Ziehen und Zahlenfeldern für X, Y und Breite. Auf der Bühne stehen sie mit den Beispieldaten ihrer Art, gezeichnet von derselben Funktion wie im Overlay.
-- **Pult:** Zeile „Widgets“ mit einem Schalter je Widget und seinem Zustand in Worten. Einblenden wirkt sofort in den Stream und geht deshalb durch die Live-Rückfrage, Ausblenden nicht.
+- **Pult:** Zeile „Widgets“ mit einem Schalter je Widget und seinem Zustand in Worten. Einblenden wirkt sofort in den Stream und geht deshalb durch die Live-Rückfrage, Ausblenden nicht. Ein Zustand `chat`, der das Einblenden sperrt, sperrt nie das Ausblenden.
 - **Probe im echten Overlay:** Einen eigenen Probemodus mit Beispieldaten gibt es nicht. Wer den Platz in OBS sehen will, blendet ein: Die leere Fläche mit Name und Hinweiszeile steht sofort (6.8).
 
 ```
@@ -212,16 +214,15 @@ Füllwörter werden immer übersprungen, einen Schalter dafür gibt es nicht. De
 
 ### 6.2 Einhängen in den Chat-Eingang (F)
 
-Der Abgriff sitzt in `ingest` **vor** der Stelle, an der Chat ohne Regel verworfen wird, und nach der Dublettenprüfung:
+Der Abgriff sitzt in `ingest` unmittelbar **vor** der Stelle, an der Chat ohne Regel verworfen wird. Alles davor und danach bleibt, wie es ist:
 
 1. Form, Sperre, Abo und `seen_id` wie heute.
-2. Will weder eine Regel noch ein Widget Chat: `silent`, wie heute.
-3. `rememberChatDelivery`; eine Dublette endet hier.
-4. Will ein Widget Chat: **Abgriff** mit dem rohen Ereignis. Er ist synchron, ohne Netzwerk, fängt eigene Fehler ab und verändert das Ereignis nicht.
-5. Ohne aktivierte Chat-Regel: `silent`. Sonst läuft alles Weitere unverändert.
+2. Will ein Widget Chat: **Abgriff** mit dem rohen Ereignis. Er ist synchron, ohne Netzwerk, fängt eigene Fehler ab und verändert das Ereignis nicht.
+3. Ohne aktivierte Chat-Regel: `silent`, wie heute. Sonst `rememberChatDelivery` und alles Weitere unverändert.
 
 - Der Abgriff ruft weder `chatSpamGuard` noch `trackChatMessage` noch `consumeChatActionCapacity`. Tabellen, Statistik und Grenzen der Regeln bleiben unberührt. Die Sekundensperre je Person wäre für das Zählen auch falsch: Sie soll Regeln schonen, hier schützt „je Person und Wort einmal“.
-- Außerhalb einer Runde prüft der Abgriff nur, ob die Nachricht mit `!hotwords` beginnt. Ob ein Widget Chat will, steht in einem Merker im Speicher, der wie der Regel-Cache bei jeder Änderung verfällt.
+- Außerhalb einer Runde prüft der Abgriff nur, ob die Nachricht mit `!hotwords` beginnt. Ob ein Widget Chat will, steht in einem Merker im Speicher neben dem Regel-Cache, der mit ihm verfällt (`invalidateRuleCache`).
+- **Doppelt zugestellte Nachrichten** braucht der Abgriff nicht eigens zu erkennen: Gezählt wird je Person und Wort ohnehin einmal, und Commands haben einen eigenen Schlüssel (6.7).
 - **Blockierte Personen** (`isBlockedActor`) zählen nicht. Die Prüfung liest SQL und läuft deshalb erst, wenn die Nachricht sonst zählen würde.
 
 ### 6.3 Was zählt
@@ -250,13 +251,13 @@ Je Nachricht zählt das erste Wort, das kein Füllwort ist; je Person, Wort und 
 
 Erreicht eine Runde eine Mengengrenze, sagt das Pult „Obergrenze erreicht“.
 
-**Zwischenstand:** Das Objekt kann mitten in der Runde aus dem Speicher fallen (Deploy, Störung, Schlaf bei stillem Chat). Deshalb steht der ganze Stand als ein JSON in `widget_live.data`, **höchstens einmal je 5 Sekunden und nur, wenn sich etwas geändert hat**. Geschrieben wird im Abgriff selbst, sobald der letzte Stand älter als 5 s ist. Für den Rest nach der letzten Nachricht sorgt ein Zeitgeber im Speicher (6.5). Nach einem Ausfall fehlen höchstens 5 s; weil Personen und Zähler im selben Stand stehen, zählt niemand doppelt. Der größte Stand liegt bei etwa 250 KB (geschätzt) und damit weit unter der Zeilengrenze von 2 MB, die Cloudflare für SQLite im Durable Object nennt **(U)**; üblich sind wenige KB.
+**Zwischenstand:** Das Objekt kann mitten in der Runde aus dem Speicher fallen (Deploy, Störung, Schlaf bei stillem Chat). Deshalb steht der ganze Stand als ein JSON in `widget_live.data`, **höchstens einmal je 5 Sekunden und nur, wenn sich etwas geändert hat**. Es schreibt allein der Zeitgeber im Speicher (6.5), spätestens 5 s nach der ersten ungesicherten Zählung, auch wenn danach niemand mehr schreibt. Nach einem Ausfall fehlen höchstens 5 s; weil Personen und Zähler im selben Stand stehen, zählt niemand doppelt. Der größte Stand liegt bei etwa 250 KB (geschätzt) und damit weit unter der Zeilengrenze von 2 MB, die Cloudflare für SQLite im Durable Object nennt **(U)**; üblich sind wenige KB.
 
 **Regel 11 der Spec (Schreibdisziplin) wird ergänzt:** Chat ohne passende Regel schreibt weiter nichts, mit einer Ausnahme: Während einer Runde schreibt er höchstens eine Zeile je 5 s. Außerhalb einer Runde bleibt es bei null.
 
 **Was gespeichert wird:** Twitch-IDs, Wörter, Zähler. Keine Namen, keine Logins, kein Nachrichtentext. Ein gesalzener Hash statt der ID wurde verworfen: Der Raum der IDs ist so klein, dass er nur den Anschein von Schutz gäbe. Der Schutz ist das Löschen.
 
-**Was „gelöscht“ heißt:** Nach dem Ausblenden steht nichts mehr von der Runde im Datenbestand des Kanals, und Alertwerk hat keinen Weg, es zurückzuholen. Cloudflare kann die Datenbank eines Objekts aber auf jeden Zeitpunkt der letzten 30 Tage zurücksetzen (3). Wer Zugriff auf das Cloudflare-Konto hat, käme so an einen Zwischenstand. Das lässt sich nur vermeiden, indem die Runde gar nicht gespeichert wird; dann ginge sie bei jedem Neustart des Objekts verloren. Entschieden ist: Der Stand wird gespeichert, die Grenze ist benannt. Die Zusage in #266 („nichts mehr gespeichert“) gilt in diesem Sinn.
+**Was „gelöscht“ heißt:** Nach dem Ausblenden steht nichts mehr im Datenbestand des Kanals, was **Hot Words** von der Runde gespeichert hat, und Alertwerk hat keinen Weg, es zurückzuholen. Hot Words schreibt nur an zwei Stellen: den Stand in `widget_live.data` und je angenommenem Command einen Schlüssel in `seen_id`, der weder Person noch Wort enthält und nach einer Stunde verfällt. Was eine Chat-Regel zur selben Nachricht im Ereignisprotokoll ablegt, gehört der Regel und bleibt nach deren Fristen. Cloudflare kann die Datenbank eines Objekts aber auf jeden Zeitpunkt der letzten 30 Tage zurücksetzen (3). Wer Zugriff auf das Cloudflare-Konto hat, käme so an einen Zwischenstand. Das lässt sich nur vermeiden, indem die Runde gar nicht gespeichert wird; dann ginge sie bei jedem Neustart des Objekts verloren. Entschieden ist: Der Stand wird gespeichert, die Grenze ist benannt. Die Zusage in #266 („nichts mehr gespeichert“) gilt in diesem Sinn.
 
 **Löschen:**
 
@@ -273,8 +274,8 @@ Weil `hide_at` immer gesetzt und Teil der Zeile ist, bleibt auch nach einem Abst
 ### 6.5 Live-Aktualisierung (F)
 
 - Nach einer Zählung, die die sichtbare Rangliste ändert, geht `widget_data` hinaus, **höchstens einmal je Sekunde**. Verglichen wird die fertige Liste; ändert sich nur ein Wort unterhalb der Anzeige, geht nichts hinaus.
-- Fällt die letzte Änderung in die Sperrsekunde, sendet ein **Zeitgeber im Speicher** (`setTimeout`, höchstens 1 s) den Rest. Derselbe Zeitgeber schreibt den letzten Zwischenstand, spätestens 5 s nach der ersten ungesicherten Änderung. Er läuft nicht über den Alarm: Jede Alarmzeit kostet einen Aufruf und nach Cloudflares Abrechnung eine Schreibzeile **(U)**, und geht der Zeitgeber bei einem Ausfall verloren, heilt das nächste `hello` den Stand.
-- Dass ein ausstehender Zeitgeber das Objekt bis zum Ablauf wach hält, ist anzunehmen, aber **(U)** und in PR 2 zu prüfen. Trägt die Annahme nicht, schreibt der Abgriff zusätzlich bei jeder Änderung, die länger als 5 s ungesichert wäre; verloren ginge dann höchstens die letzte Sekunde der Anzeige.
+- Fällt die letzte Änderung in die Sperrsekunde, sendet ein **Zeitgeber im Speicher** (`setTimeout`, höchstens 1 s) den Rest. Derselbe Zeitgeber schreibt den Zwischenstand (6.4). Er läuft nicht über den Alarm: Jede Alarmzeit kostet einen Aufruf und nach Cloudflares Abrechnung eine Schreibzeile **(U)**, und geht der Zeitgeber bei einem Ausfall verloren, heilt das nächste `hello` den Stand.
+- Ein ausstehender Zeitgeber hält das Objekt im Speicher: Laut Cloudflare verhindern anstehende `setTimeout` sowohl den Ruhezustand als auch das Entfernen aus dem Speicher ([Lifecycle of a Durable Object](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)). Der Zeitgeber steht nie länger als 5 s; nach dem Ausblenden ist er gelöscht.
 - `data` für das Overlay: `{persons, rows:[{label, emote_id|null, n}]}`, höchstens `entries` Zeilen, nur Wörter ab `min_persons`. Sortiert nach Anzahl, bei Gleichstand das früher gezählte Wort zuerst, damit Zeilen nicht flattern.
 
 ### 6.6 Emotes (F)
@@ -288,9 +289,9 @@ Weil `hide_at` immer gesetzt und Teil der Zeile ist, bleibt auch nach einem Abst
 
 - `!hotwords` schaltet um, `!hotwords stop` blendet aus **(N)**. Groß- und Kleinschreibung ist egal. Jeder andere Zusatz wird **übergangen** **(F)**, damit `!hotwords 1 2 3` und `!hotwords weg` (#267) später keine alte Bedeutung brechen.
 - **Wer darf:** der Streamer (`chatter_user_id` gleich Kanal-ID, das ist verlässlich), bei `operators: mods` auch, wer nach `getChatBadgeRoles` Mod ist **(N)**. Nachrichten aus einem fremden Kanal im geteilten Chat bedienen nie **(F)**.
-- **Jeder angenommene Command wirkt genau einmal:** Die Transaktion, die ein- oder ausblendet, schreibt die `message_id` in `seen_id`. Stellt Twitch dieselbe Nachricht nach einem Neustart des Objekts erneut zu, endet sie an der vorhandenen Prüfung als `duplicate`. Abgelehnte und gesperrte Commands schreiben nichts.
+- **Jeder angenommene Command wirkt genau einmal:** Die Transaktion, die ein- oder ausblendet, schreibt `w:<message_id>` in `seen_id`. Diesen Schlüssel liest und schreibt nur der Abgriff; die Regeln sehen ihn nicht und behalten ihren eigenen Eintrag unter der bloßen `message_id`. Stellt Twitch die Nachricht erneut zu, auch nach einem Neustart oder nach einem Abbruch zwischen Umschalten und Regelauswertung, schaltet sie nicht noch einmal um, und eine Regel läuft, falls sie noch nicht gelaufen ist. Abgelehnte und gesperrte Commands schreiben nichts.
 - **3-Sekunden-Sperre:** Ein zweites `!hotwords` innerhalb von 3 s nach dem letzten Umschalten zählt nicht. Nach dem Einblenden trägt `shown_at` die Sperre, nach dem Ausblenden ein Wert im Speicher. `!hotwords stop` ist nie gesperrt.
-- **Neben Chat-Regeln (F):** Der Abgriff verbraucht die Nachricht nicht. Hat der Kanal eine Regel auf `!hotwords`, läuft sie zusätzlich und mit ihren eigenen Grenzen.
+- **Neben Chat-Regeln (F):** Der Abgriff verbraucht keine Nachricht. Chat-Regeln laufen neben Hot Words unverändert und mit ihren eigenen Grenzen, auch eine Regel, die auf `!hotwords` passt.
 
 ### 6.8 Aussehen (F)
 
@@ -315,7 +316,7 @@ Fläche in `deck` mit 12 px Radius, Schrift des Overlays. Der Balken des ersten 
 | Mehrere Overlay-Seiten offen | alle zeigen die Widgets; Alerts spielt wie heute die Seite mit dem jüngsten `hello` |
 | Kanal wird gesperrt oder der Overlay-Link erneuert, OBS bleibt offen | Die Seite leert die Widget-Schicht beim Schließen des Sockets |
 | Overlay verliert die Verbindung für lange Zeit | Die Anzeige bleibt stehen, höchstens bis `hide_at` |
-| Twitch stellt einen Command nach einem Neustart des Objekts erneut zu | `duplicate` über `seen_id`, kein zweites Umschalten |
+| Twitch stellt einen Command erneut zu, auch nach einem Neustart des Objekts | kein zweites Umschalten (eigener Schlüssel in `seen_id`) |
 | Alert oder Topfi spielt | läuft unverändert, das Widget bleibt darunter sichtbar |
 | Deploy in der Runde | Sockets trennen, Stand höchstens 5 s alt, Anzeige nach dem Reconnect wieder da |
 | Chat-Abo fällt in der Runde weg (Widerruf, Platz verloren) | Die Runde bleibt stehen und zählt nicht weiter; das Pult zeigt den Zustand `chat` |
@@ -324,8 +325,8 @@ Fläche in `deck` mit 12 px Radius, Schrift des Overlays. Der Balken des ersten 
 | Sperrbegriff in der Runde ergänzt | gilt für neue Nachrichten und beim Erzeugen der Anzeige: Das Wort verschwindet sofort |
 | Dieselbe Person schreibt „Ja“, „ja!“ und „JA“ | ein Zähler, einmal |
 | Nachricht nur aus Füllwörtern, Links oder Erwähnungen | zählt nicht |
-| Twitch stellt eine Nachricht doppelt zu | `rememberChatDelivery` fängt sie vor dem Abgriff ab |
-| Rückfall auf den Rückfallstand (PR 0) | Er leert `widget_live` bei jedem Start eines Objekts, falls die Tabelle existiert: Laufende Runden enden, nichts taucht nach dem erneuten Upgrade wieder auf. Ein Objekt, das im Rückfall nie startet, behält seinen Zwischenstand bis dahin; dann greift `hide_at`. Widgets melden im Rückfall keinen Chat-Bedarf, aber nichts stößt den Abgleich an: **Nach einem Rückfall löst der Betreiber je Kanal mit Widget den Abgleich unter „Verbindung“ aus**, sonst bleiben ein nur vom Widget gebrauchtes Abo und sein Platz stehen (Kosten, keine Fehlfunktion). Einträge der Art `widget` zeigt der Verlauf dort als „Element“, ohne Zurückholen |
+| Twitch stellt eine Nachricht doppelt zu | Sie zählt einmal, weil je Person und Wort einmal gilt. Beginnt dazwischen eine neue Runde, kann sie dort einmal zählen |
+| Fehler nach dem Release | Es geht nach vorn, einen Rückfallstand gibt es nicht (5.1) |
 | Kanal nicht autorisiert oder inaktiv | Widgets lassen sich einstellen und platzieren; `chat` ist `unauthorized`, `show` einer Chat-Art antwortet `chat_unavailable` |
 
 ## 8 Kosten
@@ -340,6 +341,7 @@ In der Rechenweise von 11.1 und 11.3 der Spec.
 | Lesezeilen | je gezählter Nachricht eine Prüfung der Blockliste; bei 5 000 Nachrichten in Runden rund 10 000 von 5 Mio. |
 | WebSocket | nur ausgehend, höchstens eine Nachricht je Sekunde und Seite; eingehende gibt es nicht, also keine gewichteten DO-Requests |
 | Alarm | einer je Runde für `hide_at` |
+| Laufzeit | In einer Runde hält der Zeitgeber das Objekt bis höchstens 5 s nach der letzten Zählung wach; ohne Runde ändert sich nichts |
 | CPU | Zerlegen einer Nachricht und gelegentlich ein JSON bis 250 KB, weit unter den Grenzen; im deployten Worker gegenmessen **(U)** |
 | Subrequests, R2, Twitch-Abos | keine zusätzlichen; das eine Chat-Abo zählt nicht doppelt |
 
@@ -351,38 +353,40 @@ Der Betreiber sollte wissen: Ein Hot-Words-Widget auf einem Kanal ohne Chat-Rege
 
 1. Anlegen, Ändern, Verschieben und Löschen schreiben je einen Eintrag; Zurückholen stellt Einstellungen und Platz wieder her.
 2. `show` und `hide` schreiben keinen Eintrag; die Inventur kennt alle neuen Routen.
-3. Nach `hello` mit `widgets` kommt der volle Stand, ohne die Fähigkeit nichts; `overlay_outdated` stimmt. Ein Kanal mit leerer Datenbank startet und durchläuft alle Migrationen; ebenso das Upgrade von Schema 17.
+3. Nach `hello` mit `widgets` kommt der volle Stand, ohne die Fähigkeit nichts; `overlay_outdated` stimmt. Ein Kanal mit leerer Datenbank startet und durchläuft alle Migrationen.
 4. Zwei Overlay-Sockets bekommen beide `widgets` und `widget_data`.
 5. Ein laufender Alert und ein Topfi-Auftrag ändern Zustand und Fristen nicht, wenn ein Widget ein- oder ausgeblendet wird.
-6. `hide_at` weckt das Objekt und blendet aus; die Sperre des Kanals leert `widget_live`. Der Rückfallstand startet auf Schema 18, leert eine gefüllte `widget_live` und stört sich nicht an fehlenden Tabellen.
-7. Export ohne Widgets hat keinen Schlüssel `widgets`; Export und Import mit Widget ergeben denselben Stand, ohne Laufzeitdaten. Import mit `widgets` ersetzt alle und blendet aus, Import ohne den Schlüssel lässt sie stehen.
+6. `hide_at` weckt das Objekt und blendet aus; die Sperre des Kanals leert `widget_live`.
+7. Export ohne Widgets hat keinen Schlüssel `widgets`; Export und Import mit Widget ergeben denselben Stand, ohne Laufzeitdaten. Jeder Import ersetzt alle Widgets und blendet aus. Eine Art, die sich nicht anlegen lässt, lehnt er ab, bevor etwas geändert ist.
 8. Rollen: `owner`, `manager`, `admin` dürfen, Fremde bekommen 403 oder 404 wie bei Alerts.
+9. Import zurücknehmen: Das importierte Widget geht, das ersetzte kommt zurück; ein seither geändertes bleibt, dann ist das alte „nicht möglich“.
+10. Eine veraltete Seite ändert und löscht nach Löschen, Import und Zurückholen nichts: `PUT` und `DELETE` mit alter Revision oder alter `record_id` ergeben 409.
 
 **Chat-Bedarf**
 
-9. Widget ohne Chat-Regel: `eventSubTypes()` enthält Chat, der Platz wird belegt. Letzte Chat-Regel weg: Abo bleibt. Widget weg: Abo und Platz gehen zurück.
-10. Zwei Kanäle belegen die Plätze: Anlegen im dritten ergibt `chat_capacity`, nichts ist gespeichert. Import im dritten legt das Widget an, `chat` ist erst `pending`, nach dem letzten Versuch `no_slot`, `show` ergibt `chat_unavailable`. Wird **danach** ein Platz frei, bleibt es bei `no_slot`, bis „Erneut versuchen“ den Abgleich auslöst; dann `ok`. Die Zustände `unauthorized`, `local` und `error` je einmal.
-11. Ohne Widget ist die Reihenfolge in `ingest` für Chat unverändert (bestehende Tests bleiben grün, kein neuer Zugriff).
+11. Widget ohne Chat-Regel: `eventSubTypes()` enthält Chat, der Platz wird belegt. Letzte Chat-Regel weg: Abo bleibt. Widget weg: Abo und Platz gehen zurück.
+12. Zwei Kanäle belegen die Plätze: Anlegen im dritten ergibt `chat_capacity`, nichts ist gespeichert. Import im dritten legt das Widget an, `chat` ist erst `pending`, nach dem letzten Versuch `no_slot`, `show` ergibt `chat_unavailable`. Wird **danach** ein Platz frei, bleibt es bei `no_slot`, bis „Erneut versuchen“ den Abgleich auslöst; dann `ok`. Die Zustände `unauthorized`, `local` und `error` je einmal, `error` auch für `partial` ohne geplanten Versuch.
+13. Ohne Widget ist die Reihenfolge in `ingest` für Chat unverändert (bestehende Tests bleiben grün, kein neuer Zugriff).
 
 **Hot Words**
 
-12. Tabelle für die Zerlegung: Satzzeichen, Zahlen, Umlaute, Emoji, Emote-Fragment, Antwort mit Erwähnung, Link vorn, nur Füllwörter, Command, überlanges Wort, Sperrbegriff ohne Nachrücken.
-13. Dieselbe Person, dasselbe Wort in drei Schreibweisen: Zähler 1. Zwei Personen: Wort erscheint. `min_persons` 3: erscheint nicht.
-14. Ein neues Widget hat `ignored_logins` gleich `fossabot`. Streamer-Konto, `ignored_logins`, blockierte Person und fremder Kanal im geteilten Chat zählen nicht.
-15. `!hotwords` vom Zuschauer: nichts. Vom Mod bei `operators: broadcaster`: nichts. Vom Streamer: an, zweites nach 1 s: nichts, nach 4 s: aus. `!hotwords stop` immer aus. `!hotwords 1 2 3`: nichts.
-16. Command ohne Chat-Regel wirkt; mit einer Regel auf `!hotwords` laufen beide, und `chatSpamGuard`, `trackChatMessage` und das Minutenlimit sind vom Abgriff unberührt (Zähler vorher und nachher gleich).
-17. Außerhalb einer Runde schreiben 100 Nachrichten keine Zeile. In einer Runde von 12 s mit Dauerchat höchstens drei Zwischenstände.
-18. Objekt mitten in der Runde neu erzeugen: Stand höchstens 5 s alt, niemand zählt doppelt. Mit abgelaufenem `hide_at`: Zeile weg, nichts geladen. Dieselbe `message_id` eines angenommenen `!hotwords` und eines `!hotwords stop` nach dem Neustart erneut zustellen: `duplicate`, der Zustand bleibt.
-19. Nach `hide` enthält `widget_live` keine Zeile, und keine Tabelle enthält eine ID oder ein Wort der Runde.
-20. Grenzen: Person 3 001, elftes Wort einer Person und Wort 501 zählen nicht.
-21. Drosselung: 50 Zählungen in einer Sekunde ergeben höchstens zwei `widget_data`; eine Änderung unterhalb der Anzeige keine.
+14. Tabelle für die Zerlegung: Satzzeichen, Zahlen, Umlaute, Emoji, Emote-Fragment, Antwort mit Erwähnung, Link vorn, nur Füllwörter, Command, überlanges Wort, Sperrbegriff ohne Nachrücken.
+15. Dieselbe Person, dasselbe Wort in drei Schreibweisen: Zähler 1. Zwei Personen: Wort erscheint. `min_persons` 3: erscheint nicht.
+16. Ein neues Widget hat `ignored_logins` gleich `fossabot`. Streamer-Konto, `ignored_logins`, blockierte Person und fremder Kanal im geteilten Chat zählen nicht.
+17. `!hotwords` vom Zuschauer: nichts. Vom Mod bei `operators: broadcaster`: nichts. Vom Streamer: an, zweites nach 1 s: nichts, nach 4 s: aus. `!hotwords stop` immer aus. `!hotwords 1 2 3`: nichts.
+18. Command ohne Chat-Regel wirkt. Chat-Regeln laufen neben Hot Words wie zuvor, auch eine auf `!hotwords`: `chatSpamGuard`, `trackChatMessage` und das Minutenlimit sind vom Abgriff unberührt (Zähler vorher und nachher gleich).
+19. Außerhalb einer Runde schreiben 100 Nachrichten keine Zeile. In einer Runde von 12 s mit Dauerchat höchstens drei Zwischenstände.
+20. Objekt mitten in der Runde neu erzeugen: Stand höchstens 5 s alt, niemand zählt doppelt. Mit abgelaufenem `hide_at`: Zeile weg, nichts geladen. Dieselbe `message_id` eines angenommenen `!hotwords` und eines `!hotwords stop` erneut zustellen, auch nach einem Neustart und nach einem Abbruch der Regelauswertung: Der Zustand bleibt, eine Regel läuft genau einmal.
+21. Nach `hide` enthält `widget_live` keine Zeile, und nichts, was Hot Words geschrieben hat, enthält eine ID oder ein Wort der Runde. Der Eintrag, den eine Chat-Regel zur selben Nachricht abgelegt hat, bleibt.
+22. Grenzen: Person 3 001, elftes Wort einer Person und Wort 501 zählen nicht.
+23. Drosselung: 50 Zählungen in einer Sekunde ergeben höchstens zwei `widget_data`; eine Änderung unterhalb der Anzeige keine. Ohne weitere Nachricht sendet der Zeitgeber den Rest binnen 1 s und schreibt den Stand binnen 5 s.
 
 **Dashboard und E2E**
 
-22. Widget anlegen, in der Szene verschieben (dort mit Beispieldaten), im Pult einblenden: Die Overlay-Seite zeigt es; nach Neuladen der Seite wieder. Läuft mit `chat: local`.
-23. Kein Chat-Platz: Die Meldung steht am Ort, „Einblenden“ ist gesperrt und sagt warum.
-24. Bei 1519 × 739 px rollt „Widgets“ nur an einer Stelle, nichts klebt.
-25. Overlay-Seite mit eingeblendetem Widget: Schließen mit `channel_suspended` und mit `link_rotated` leert die Schicht; ohne Verbindung verschwindet das Widget bei `hide_at`.
+24. Widget anlegen, in der Szene verschieben (dort mit Beispieldaten), im Pult einblenden: Die Overlay-Seite zeigt es; nach Neuladen der Seite wieder. Läuft mit `chat: local`.
+25. Kein Chat-Platz: Die Meldung steht am Ort, „Einblenden“ ist gesperrt und sagt warum. Ein eingeblendetes Widget lässt sich in jedem Zustand ausblenden.
+26. Bei 1519 × 739 px rollt „Widgets“ nur an einer Stelle, nichts klebt.
+27. Overlay-Seite mit eingeblendetem Widget: Schließen mit `channel_suspended` und mit `link_rotated` leert die Schicht; ohne Verbindung verschwindet das Widget bei `hide_at`.
 
 Neue E2E-Specs kommen in genau eine Gruppe in `scripts/e2e-groups.json`.
 
@@ -390,16 +394,15 @@ Neue E2E-Specs kommen in genau eine Gruppe in `scripts/e2e-groups.json`.
 
 | PR | Inhalt | Wirkung ohne Bedienung |
 |---|---|---|
-| 0 | **Rückfallstand:** duldet Schema 18 und leert beim Start `widget_live`, falls die Tabelle existiert. Sonst nichts | keine |
-| 1 | Fundament auf dem Server und im Overlay: Migration 18, Vokabular, API, Verlauf (mit `kindInfo` im Dashboard), Export und Import, `widgets` im Protokoll, Schicht und Aufräumen im Overlay, `hide_at` in `nextWake()`, Sperre, Inventur. Die Art `hot_words` ist bekannt, aber `available: false`: Außerhalb von `TEST_MODE` lässt sich kein Widget anlegen | keine |
-| 2 | Hot Words auf dem Server und im Overlay: Chat-Bedarf mit getrenntem Regel-Teil für Migration 12, Zustand `chat`, Abgriff, Zerlegung, Runde mit Zwischenstand, Command mit `seen_id`, Zeichenfunktion mit Emotes. Die Art wird `available` | über die API nutzbar |
+| 1 | Fundament auf dem Server und im Overlay: Migration 18 (Version und Duldung 18), Vokabular, API, Verlauf mit Zurückholen (mit `kindInfo` im Dashboard), Export, Import und dessen Rücknahme, `widgets` im Protokoll, Schicht und Aufräumen im Overlay, `hide_at` in `nextWake()`, Sperre, Inventur. Die Art `hot_words` ist bekannt, aber `available: false`: Außerhalb von `TEST_MODE` entsteht auf keinem Weg ein Widget | keine |
+| 2 | Hot Words auf dem Server und im Overlay: Chat-Bedarf, Zustand `chat`, Abgriff, Zerlegung, Runde mit Zwischenstand, Command mit eigenem Schlüssel in `seen_id`, Zeichenfunktion mit Emotes. Die Art wird `available` | über die API nutzbar |
 | 3 | Dashboard: Ort „Widgets“ mit den Einstellungen, Szene mit Beispieldaten, Pult, Hinweise | macht alles zugänglich |
 
 - **Ein Widget lässt sich erst anlegen, wenn der Chat-Weg steht (PR 2).** So gibt es nie ein Widget, das seinen Bedarf nicht gemeldet hat, und ein Versionsübergang für Bestandsdaten entfällt.
-- Die PRs dürfen gestapelt vorbereitet werden. **Merge, Release und Test in OBS macht ein Mensch, der Reihe nach.** PR 0 ist veröffentlicht, bevor PR 1 gemergt wird.
+- Die PRs dürfen gestapelt vorbereitet werden. **Merge, Release und Test in OBS macht ein Mensch, der Reihe nach.** Das Repo mergt per Squash: Nach jedem Merge wird der nächste Branch neu auf `main` aufgesetzt, die Basis umzustellen reicht nicht. PR 1 bringt diesen Entwurf und die Pläne mit nach `main`.
 - Nach PR 2 folgt ein echter Test in OBS, bevor PR 3 gemergt wird: Widget über die API in der Browser-Konsole des angemeldeten Dashboards anlegen und einblenden, OBS-Quelle neu laden, im Chat `!hotwords` und ein paar Wörter schreiben.
 - Jeder PR ist für sich lauffähig und besteht die vier Prüfbefehle. Unter `src/dashboard` ändert PR 1 nur `changes/texts.ts`, PR 2 nichts.
-- Jeder PR zieht die Spec nach: 2.3 Nr. 11, 3.1, 5.3, 7.6, 9, 9.1, 11.3; PR 3 dazu `DESIGN.md`, PR 1 die Landkarte in `AGENTS.md`. Die Hinweise zum Rückfall (Abgleich je Kanal) kommen in `README.md`.
+- Jeder PR zieht die Spec nach: 2.3 Nr. 11, 3.1, 5.3, 7.6, 9, 9.1, 11.3; PR 3 dazu `DESIGN.md`, PR 1 die Landkarte in `AGENTS.md`.
 
 ## 11 Entscheidungen des Autors
 
@@ -417,8 +420,9 @@ Alles mit **(F)** ist eine Festlegung dieses Entwurfs. Die mit der größten Wir
 10. **Ein- und Ausblenden steht nicht im Verlauf**; Einblenden im Pult fragt bei laufendem Stream nach.
 11. **Widgets gehen an alle Overlay-Seiten** und liegen unter den Alerts. Wer die Alerts spielt, bleibt wie heute.
 12. **Festes Aussehen**, statische Emotes, ein Name, kein Probemodus im Overlay.
-13. **Angenommene Commands stehen in `seen_id`**, die Overlay-Seite räumt bei Sperre, neuem Link und `hide_at` selbst auf.
-14. **Anlegbar erst ab PR 2**; nach einem Rückfall löst der Betreiber den Abgleich von Hand aus.
+13. **Angenommene Commands stehen unter eigenem Schlüssel in `seen_id`**, die Overlay-Seite räumt bei Sperre, neuem Link und `hide_at` selbst auf.
+14. **Anlegbar erst ab PR 2**, auf jedem Weg. **Kein Rückfallstand (N):** Solange kein Kanal in Benutzung ist, geht es bei Fehlern nach vorn.
+15. **Der Import ersetzt auch Widgets immer**, und der Zustand `chat` kommt nur aus dem Bestand des Kanals.
 
 ## 12 Ausblick
 
