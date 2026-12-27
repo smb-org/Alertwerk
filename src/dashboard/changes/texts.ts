@@ -27,7 +27,8 @@ export const kindInfo: Record<ChangeElementKind, { one: string; many: string; ic
   link: { one: "Overlay-Link", many: "Overlay-Links", icon: "obs" },
   channel: { one: "Kanal", many: "Kanäle", icon: "channel" },
   oauth: { one: "Twitch-Autorisierung", many: "Twitch-Autorisierungen", icon: "lock" },
-  migration: { one: "Umstellung", many: "Umstellungen", icon: "layers" }
+  migration: { one: "Umstellung", many: "Umstellungen", icon: "layers" },
+  member: { one: "Manager", many: "Team", icon: "channel" }
 };
 
 export const kindOf = (kind: string) => kindInfo[kind as ChangeElementKind] ?? { one: "Element", many: "Elemente", icon: "unknown" as IconName };
@@ -53,6 +54,7 @@ export const elementName = (element: { kind: string; name: string; summary?: Rec
 function single(element: ChangeListElement, action: string): string {
   const verb = verbs[action] ?? "geändert";
   const name = elementName(element);
+  if (element.kind === "member") return `${kindOf(element.kind).one} „${name}“ ${action === "create" ? "hinzugefügt" : "entfernt"}`;
   if (element.kind === "settings") return `Einstellung „${name}“ ${verb}`;
   if (element.kind === "link" || element.kind === "oauth") return `${kindOf(element.kind).one} ${verb}`;
   if (element.kind === "topfi_secret") return action === "update" ? "Topfi-Zugang gespeichert" : `Topfi-Zugang ${verb}`;
@@ -96,9 +98,9 @@ export const actorRole = (actor: ChangeActor): string =>
 
 export const actorText = (actor: ChangeActor): string => [actorName(actor), actorRole(actor)].filter(Boolean).join(" · ");
 
-/** Zugriff, Kanal und alles vom System ist nur Protokoll. */
+/** Zugriff, Kanal, Team und alles vom System ist nur Protokoll. */
 export const isLogOnly = (entry: ChangeListEntry): boolean => entry.actor.kind === "system" ||
-  entry.elements.length > 0 && entry.elements.every((item) => ["link", "channel", "oauth", "migration"].includes(item.kind));
+  entry.elements.length > 0 && entry.elements.every((item) => ["link", "channel", "oauth", "migration", "member"].includes(item.kind));
 
 /** Nur ein Hinweis des Servers, ob es einen Rückweg gibt; das prüft erst der Plan. */
 export const canRestore = (entry: ChangeListEntry): boolean => entry.restorable && !isLogOnly(entry) && entry.origin !== "rollback";

@@ -25,7 +25,7 @@ interface DirectoryRpc {
     Promise<{ ok: boolean; error?: string }>;
   addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
     addedAt?: number): Promise<boolean>;
-  removeMember(channelId: string, userId: string): Promise<boolean>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
   isOwner(userId: string, epoch: number, channelId: string): Promise<boolean>;
   claimChatSlot(channelId: string): Promise<boolean>;
@@ -165,7 +165,8 @@ describe("DirectoryObject", () => {
     expect(await store.channelsFor("1002", 0)).toMatchObject([{ channelId: "2001", role: "manager", status: "active" }]);
     expect(await store.bumpEpoch("1002")).toBe(1);
     expect(await store.authorize("1002", 0, "2001")).toBeNull();
-    expect(await store.removeMember("2001", "1002")).toBe(true);
+    expect(await store.removeMember("2001", "1002")).toBe("manager");
+    expect(await store.removeMember("2001", "1002")).toBeNull();
     expect(await store.authorize("1002", 1, "2001")).toBeNull();
     expect(await store.setStatus("2001", "suspended")).toEqual({ ok: true });
     expect(await store.authorize("2001", 0, "2001")).toBeNull();

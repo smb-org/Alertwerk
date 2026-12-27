@@ -43,6 +43,7 @@ import type { ChangeActor, ChangeActorRole } from "./shared/changes";
 import { EVENT_TYPES, type EventType } from "./shared/types";
 import { EVENT_VERSIONS, type SuspensionResult } from "./channel";
 import type { LastDelegation } from "./channel/last-delegation";
+import type { MemberChange } from "./channel/changes/members";
 import { IMPORT_MAX_BYTES } from "./channel/config-transfer";
 
 export { ChannelObject } from "./channel";
@@ -83,7 +84,7 @@ interface DirectoryRpc {
   invalidateIdentityToken(userId: string, generation: number): Promise<number>;
   bumpEpochOnce(userId: string, operationId: string): Promise<number>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<boolean>;
-  removeMember(channelId: string, userId: string): Promise<boolean>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
   membersFor(channelId: string): Promise<Array<{ userId: string; login: string; role: "owner" | "manager"; addedAt: number }>>;
   claimChatSlot(channelId: string): Promise<boolean>;
   releaseChatSlot(channelId: string): Promise<boolean>;
@@ -132,6 +133,7 @@ interface ChannelRpc {
   addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string; error?: string }>;
   deleteWebhookTarget(id: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
+  recordMemberChange(change: MemberChange, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
@@ -250,6 +252,8 @@ export async function handleRequest(
       const activated = await activateChannel(env, channelId);
       if (!activated.ok) return errorResponse(activated.error, 500);
     }
+    // A manager to remove, without asking Twitch for the login.
+    if (url.searchParams.has("manager")) await store.addMember(channelId, "4568", "e2e_manager", "manager", channelId);
     const now = Math.floor(Date.now() / 1_000);
     const cookie = await createSessionCookie(env.SESSION_KEY, {
       uid: channelId, login, epoch: user.epoch, exp: now + 24 * 60 * 60
@@ -1073,12 +1077,20 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!isHelixUser(resolved) || resolved.login.toLowerCase() !== parsed.value.login.toLowerCase()) {
       return errorResponse("invalid_helix_response", 502);
     }
-    if (!await directory(env).addMember(channelId, resolved.id, resolved.login.toLowerCase(), "manager", session.uid)) {
+    // Asked again, because the lookup takes a while: what was checked at the start may no longer hold.
+    const current = await currentSession(request, env);
+    if (!current) return errorResponse("unauthorized", 401);
+    const granted = await directory(env).authorize(current.uid, current.epoch, channelId);
+    if (!granted) return new Response(null, { status: 404, headers: noStoreHeaders() });
+    if (granted !== "owner" && granted !== "admin") return errorResponse("forbidden", 403);
+    if (!await directory(env).addMember(channelId, resolved.id, resolved.login.toLowerCase(), "manager", current.uid)) {
       const channel = (await directory(env).allChannels()).find((row) => row.channelId === channelId);
       return channel && channel.status !== "suspended"
         ? errorResponse("member_exists", 409)
         : errorResponse("channel_not_active", 409);
     }
+    await recordMemberChange(env, channelId, { action: "create", userId: resolved.id, login: resolved.login.toLowerCase(),
+      role: "manager" }, userActor(current, granted));
     return Response.json({ user_id: resolved.id, login: resolved.login.toLowerCase(), role: "manager" }, {
       status: 201, headers: noStoreHeaders()
     });
@@ -1088,9 +1100,11 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (removeMemberMatch && request.method === "DELETE") {
     if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    return await directory(env).removeMember(channelId, removeMemberMatch[1]!)
-      ? new Response(null, { status: 204, headers: noStoreHeaders() })
-      : errorResponse("member_not_found", 404);
+    const userId = removeMemberMatch[1]!;
+    const login = await directory(env).removeMember(channelId, userId);
+    if (login === null) return errorResponse("member_not_found", 404);
+    await recordMemberChange(env, channelId, { action: "delete", userId, login, role: "manager" }, actor);
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
   if (channelPath === "/topfi/secrets" && (request.method === "PUT" || request.method === "DELETE")) {
@@ -1462,6 +1476,15 @@ async function adminRequest(request: Request, env: WorkerEnvironment): Promise<A
   if (!isStrongSecret(env.ADMIN_TOKEN)) return { unconfigured: true };
   if (await bearerMatches(request.headers.get("authorization"), env.ADMIN_TOKEN)) return { session: null };
   return null;
+}
+
+/** The role has changed already, so a missing entry changes nothing about the answer. Logs no person. */
+async function recordMemberChange(env: WorkerEnvironment, channelId: string, change: MemberChange,
+  actor: ChangeActor): Promise<void> {
+  try {
+    if ((await env.CHANNEL.getByName(channelId).recordMemberChange(change, actor)).ok) return;
+  } catch { /* Logged below, like a refusal. */ }
+  console.error(`member_change_not_recorded: ${change.action}`);
 }
 
 /** Whoever a checked session belongs to; `role` comes from the directory, never from the client. */

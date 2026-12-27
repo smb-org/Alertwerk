@@ -240,11 +240,11 @@ describe("Berechtigung und Zustand des Kanals", () => {
     const seqs = [await remove(channel, "/alerts", await newAlert(channel, "Tanz"))];
     const { plan_id } = await check(channel, seqs);
     const before = await snapshot(channel);
-    const members = directory() as unknown as { removeMember(channelId: string, userId: string): Promise<boolean> };
+    const members = directory() as unknown as { removeMember(channelId: string, userId: string): Promise<string | null> };
     let revoked = false;
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        revoked = await members.removeMember(channel.id, manager.id);
+        revoked = await members.removeMember(channel.id, manager.id) !== null;
         controller.enqueue(new TextEncoder().encode(JSON.stringify({ seqs, plan_id })));
         controller.close();
       }

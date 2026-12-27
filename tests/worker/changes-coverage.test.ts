@@ -30,8 +30,8 @@ interface DirectoryRpc {
   allChannels(): Promise<Array<{ channelId: string; status: string }>>;
 }
 
-/** `logged` names the calls that prove it. `later`: the entry comes with step 4 of the concept. `not`: why there is none. */
-type Coverage = { logged: string[] } | { later: string } | { not: string };
+/** `logged` names the calls that prove it. `not`: why there is none. */
+type Coverage = { logged: string[] } | { not: string };
 
 const READS: Coverage = { not: "liest nur" };
 const CHECK: Coverage = { not: "gemeinsame Prüfung, keine eigene Route" };
@@ -40,8 +40,7 @@ const EVENT: Coverage = { not: "Ereignis, steht im Event-Log" };
 const TOPFI_CHECK: Coverage = { not: "prüft die Verbindung zu Topfi, ändert keine Einstellung" };
 const EVENTSUB: Coverage = { not: "Abgleich der Abos mit Twitch, betrieblicher Zustand" };
 const CACHE: Coverage = { not: "Abfrage bei Twitch, höchstens Zwischenspeicher" };
-const MEMBERS: Coverage = { later: "Rollen liegen im DirectoryObject, ihr Eintrag braucht die Outbox" };
-const CREATE: Coverage = { later: "Kanal anlegen geschieht im DirectoryObject, der Eintrag braucht die Outbox" };
+const CREATE: Coverage = { not: "wer wann angelegt hat, steht in `channel`" };
 const logged = (...calls: string[]): Coverage => ({ logged: calls });
 
 /** `src/index.ts`; paths below `/api/c/<id>` without that prefix. */
@@ -66,7 +65,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "GET /auth/callback": logged("Autorisieren"),
   "GET /status": READS, "GET /links": READS, "GET /subscriptions": READS, "GET /topfi/status": READS,
   "GET /topfi/jobs/*": READS, "GET /counters": READS, "GET /webhook-targets": READS,
-  "GET /members": READS, "POST /members": MEMBERS, "DELETE /members/*": MEMBERS,
+  "GET /members": READS, "POST /members": logged("Manager hinzufügen"), "DELETE /members/*": logged("Manager entfernen"),
   "POST /links/(overlay|goal)/rotate": logged("Overlay-Link", "Goal-Link"),
   "POST /webhook-targets": logged("Webhook-Ziel anlegen"), "DELETE /webhook-targets/*": logged("Webhook-Ziel löschen"),
   "POST /counters": logged("Zähler anlegen"), "PATCH /counters/*": logged("Zähler ändern"),
@@ -114,7 +113,8 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   webSocketMessage: EVENT, webSocketClose: EVENT, webSocketError: EVENT,
   prepare: { not: "merkt sich die eigene Kanal-ID beim ersten Zugriff auf einen eingeladenen Kanal, keine Einstellung" },
   activate: { not: "Teil des Autorisierens; dessen Eintrag schreibt storeUserToken, kurz davor im selben Aufruf" },
-  ensureSeeded: { later: "Erstausstattung beim allerersten Start, gehört zu Kanal anlegen" },
+  ensureSeeded: { not: "Erstausstattung beim allerersten Start, gehört zum Anlegen des Kanals" },
+  recordMemberChange: logged("Manager hinzufügen", "Manager entfernen"),
   trim: { not: "räumt Ereignisse und andere Laufzeitdaten auf" },
   inspectSchema: { not: "nur mit TEST_MODE" }, insertFixtureEvents: { not: "nur mit TEST_MODE" },
   ingest: { not: "Ereignis, steht im Event-Log; einen neuen Zähler daraus legt der Alarm an" },
@@ -468,6 +468,23 @@ const CALLS: Record<string, Call> = {
   "Goal-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async () =>
     ({ method: "POST", path: "/links/goal/rotate" }) },
 
+  "Manager hinzufügen": { action: "create", kinds: ["member"], ownerOnly: true, write: async () => {
+    const id = uniqueTwitchId();
+    sequence += 1;
+    const login = `helfer_${String(sequence)}`;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/token")) return Response.json({ access_token: "app-token", expires_in: 3600, token_type: "bearer" });
+      return Response.json({ data: [{ id, login, display_name: login, profile_image_url: "",
+        created_at: "2020-01-01T00:00:00Z" }] });
+    }));
+    return { method: "POST", path: "/members", body: { login } };
+  } },
+  "Manager entfernen": { action: "delete", kinds: ["member"], ownerOnly: true, write: async (channel) => {
+    const manager = await addManager(channel);
+    return { method: "DELETE", path: `/members/${manager.actor.id!}` };
+  } },
+
   "Import": { action: "import", kinds: ["alert", "list", "rule", "settings"], admin: async (channel) => {
     await newList(channel);
     const exported = await handleRequest(new Request(`https://alertwerk.test/admin/c/${channel.id}/export`, { headers: bearer }), testEnv);
@@ -611,7 +628,7 @@ describe("Inventur", () => {
       if ("logged" in coverage) {
         expect(coverage.logged.length, `${table} ${row}`).toBeGreaterThan(0);
         for (const name of coverage.logged) named.add(name);
-      } else expect("later" in coverage ? coverage.later : coverage.not, `${table} ${row}`).toBeTruthy();
+      } else expect(coverage.not, `${table} ${row}`).toBeTruthy();
     }
     expect([...named].sort()).toEqual(Object.keys(CALLS).sort());
   });
@@ -764,6 +781,6 @@ describe("Wirkung", () => {
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);
-    expect(missing).toEqual(["POST /__test/session", "POST /auth/logout"]);
+    expect(missing).toEqual(["POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
   });
 });

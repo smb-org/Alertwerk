@@ -21,7 +21,7 @@ const RECORDS = [["alert", "SELECT record_id FROM alert"], ["rule", "SELECT reco
 const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "settings"];
 
 const KINDS: readonly string[] = [...RESTORABLE, "media", "topfi_secret", "webhook_target", "link", "channel", "oauth",
-  "migration"];
+  "migration", "member"];
 
 /** Kinds of which `readElementState` can tell what there is today. */
 const READABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "counter", "settings", "media"];

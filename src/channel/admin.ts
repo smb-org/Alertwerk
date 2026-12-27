@@ -66,6 +66,7 @@ import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
 import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
+import { recordMember, type MemberChange } from "./changes/members";
 import { countRuleHistory, ruleFromDraft } from "./rule-check";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
@@ -1376,6 +1377,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
       add(topfi.preview_media_id, { kind: "topfi", id: 0, name: "Topfi", layer: "Vorschaubild" });
     }
     return references;
+  }
+
+  /** The entry for a role the Worker has just given or taken away. */
+  recordMemberChange(change: MemberChange, actor: ChangeActor): { ok: boolean; error?: string } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
+    const changes = this.changeContext();
+    return this.tryRecordedChange(changes, () => recordMember(changes, change, actor, Date.now())) ?? { ok: true };
   }
 
   async listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>> {

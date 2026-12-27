@@ -66,9 +66,9 @@ export const LIVE_STATE_STALE_MS = 2 * LIVE_STATE_REFRESH_MS + 5 * 60_000;
 const DIRECTORY_SCHEMA_VERSION = 7;
 /**
  * Highest stored version this state starts on without migrating or writing the version back. Never lower this below
- * the current version: a revert of a later migration must still start on the state that migration left behind. Tolerated
- * is exactly the current version plus the table `change_outbox`, which the next migration adds and this state does not
- * read; it is not a general rule that one version more is always fine.
+ * the current version: a revert of a later migration must still start on the state that migration left behind. The one
+ * version above the current one was reserved for a table `change_outbox` that is not built; it stays tolerated because a
+ * state may only ever accept more. It is not a general rule that one version more is always fine.
  */
 const DIRECTORY_SCHEMA_TOLERATED_VERSION = 8;
 /** Back-off after a lookup of profile pictures; a successful one ends it. */
@@ -376,11 +376,12 @@ export class DirectoryObject extends DurableObject<Env> {
     ).rowsWritten > 0;
   }
 
-  removeMember(channelId: string, userId: string): boolean {
-    if (!isChannelId(channelId) || !isChannelId(userId)) return false;
-    return this.ctx.storage.sql.exec(
-      "DELETE FROM member WHERE channel_id = ? AND user_id = ? AND role = 'manager'", channelId, userId
-    ).rowsWritten > 0;
+  /** The login of the removed manager; null if there was none to remove. */
+  removeMember(channelId: string, userId: string): string | null {
+    if (!isChannelId(channelId) || !isChannelId(userId)) return null;
+    return this.ctx.storage.sql.exec<{ login: string }>(
+      "DELETE FROM member WHERE channel_id = ? AND user_id = ? AND role = 'manager' RETURNING login", channelId, userId
+    ).toArray()[0]?.login ?? null;
   }
 
   membersFor(channelId: string): Array<{ userId: string; login: string; role: DirectoryMemberRole; addedAt: number }> {
