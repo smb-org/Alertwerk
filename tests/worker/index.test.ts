@@ -2571,7 +2571,7 @@ describe("multichannel Worker routes", () => {
         { field: "ctx.is_live", matched: true },
         { field: "ctx.local_time", matched: true },
         { field: "ctx.session_count", matched: true }
-      ], text: "Selected main: raided mit 5 Zuschauern" });
+      ], text: "Selected main: raidet mit 5 Zuschauern" });
     const neutralPreviewRule = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
       event_type: "channel.cheer", name: "Neutral preview text", enabled: false, priority: 0,
       conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",

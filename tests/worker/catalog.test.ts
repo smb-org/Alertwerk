@@ -98,7 +98,7 @@ describe("independent EventSub payload catalog", () => {
     expect(raid).toMatchObject({ ok: true });
     if (!raid.ok) return;
     expect(raid.event.placeholders).toMatchObject({ channel: "Alertwerk Channel", amount: 7,
-      event: "raided mit 7 Zuschauern" });
+      event: "raidet mit 7 Zuschauern" });
 
     const gift = fixtureFor("channel.subscription.gift");
     gift.cumulative_total = 7;

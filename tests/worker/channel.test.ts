@@ -5068,7 +5068,7 @@ describe("ChannelObject schema and seed", () => {
 
     expect(preview.status).toBe(200);
     await expect(preview.json()).resolves.toMatchObject({ matched: true, delegated_to_topfi: true,
-      text: "hat abonniert", plan: { actions: [expect.objectContaining({ type: "topfi", fallback_alert_id: 1 })] } });
+      text: "hat abonniert (Stufe 1)", plan: { actions: [expect.objectContaining({ type: "topfi", fallback_alert_id: 1 })] } });
   });
 
   it("reads channel category through Helix, reuses its cache, and refreshes it after sixty seconds", async () => {
@@ -5791,7 +5791,7 @@ describe("scene configuration and frame-aware alerts", () => {
     overlay.close();
   });
 
-  for (const [total, expected] of [[1, "verschenkt 1 Abo"], [5, "verschenkt 5 Abos"]] as const) {
+  for (const [total, expected] of [[1, "verschenkt einen Sub"], [5, "verschenkt 5 Subs"]] as const) {
     it(`speaks "${expected}" for a gift of ${total}, read from the rendered alert`, async () => {
       const channelId = syntheticChannelId();
       const stub = trackedChannelStub(channelId);
@@ -5836,6 +5836,69 @@ describe("scene configuration and frame-aware alerts", () => {
       overlay.close();
     });
   }
+
+  for (const [label, terms, shown] of [["shows", [], "schreibt !hallo"],
+    ["hides a blocked term in", ["hallo"], "schreibt im Chat"]] as const) {
+    it(`${label} the command of {event} on the overlay and never speaks it`, async () => {
+      const channelId = syntheticChannelId();
+      const stub = trackedChannelStub(channelId);
+      const instance = stub as unknown as ChannelTestStub;
+      await instance.activate(channelId);
+      await instance.setBlockTermsForTest([...terms]);
+      const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+      const messages: Array<Record<string, unknown>> = [];
+      overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+      overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+      await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+      const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as {
+        alerts: Array<{ id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown> }> };
+      const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+      const doc = structuredClone(selected.doc);
+      doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
+      doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false, text: "{event}" };
+      const main = (doc.layers as Array<Record<string, unknown>>).find((layer) => layer.role === "main")!;
+      main.text = "{event}";
+      const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
+        body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+          expected_record_id: selected.record_id })
+      }));
+      expect(update.status, await update.clone().text()).toBe(200);
+      const ruleId = await setFallbackActions(instance, "channel.chat.message", [{ type: "alert", alert_id: selected.id }]);
+      await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+      await instance.setFetchFixturesForTest([{ body: { audioContent: btoa("fixture-mp3") } }]);
+      expect(await instance.ingest("channel.chat.message", "1", "chat-command-event", Date.now(),
+        fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-command", message: "!hallo du" }),
+        { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+      await runDurableObjectAlarm(stub);
+      await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+      const scene = messages.find((message) => message.t === "alert")!.scene as { layers: Array<{ text?: string }> };
+      expect(scene.layers.map((layer) => layer.text)).toContain(shown);
+      const stored = await instance.eventByMessageIdForTest("chat-command-event");
+      expect(JSON.parse(String(stored?.render)).tts_text).toBe("schreibt im Chat");
+      overlay.close();
+    });
+  }
+
+  it("keeps a blocked command out of {event} in chat replies", async () => {
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await instance.setBlockTermsForTest(["hallo"]);
+    await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
+    await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, "channel.chat.message", "1",
+      "blocked-command-reply", fixtureFor("channel.chat.message",
+        { broadcasterId: channelId, actorId: "viewer-fixture", message: "!hallo" }),
+      [{ type: "chat_reply", mode: "fixed", text: "Jemand {event}" }]);
+    const call = (await instance.fetchCallsForTest())[0]!;
+    expect((JSON.parse(call.body) as Record<string, unknown>).message).toBe("Jemand schreibt im Chat");
+  });
 
   it("uses the rule text override ahead of tts.text", async () => {
     const channelId = syntheticChannelId();

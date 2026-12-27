@@ -97,8 +97,8 @@ describe("Pult", () => {
 describe("summaryExtra", () => {
   it("lässt weg, was nur die Ereignisart wiederholt", () => {
     expect(summaryExtra("channel.follow", "folgt jetzt")).toBe("");
-    expect(summaryExtra("channel.subscription.gift", "5 Abos")).toBe("5");
+    expect(summaryExtra("channel.subscription.gift", "5 Subs")).toBe("5");
     expect(summaryExtra("channel.raid", "24 Zuschauer")).toBe("24 Zuschauer");
-    expect(summaryExtra("channel.subscribe", "hat abonniert (1000)")).not.toContain("abonniert");
+    expect(summaryExtra("channel.subscribe", "hat abonniert (Stufe 1)")).toBe("Stufe 1");
   });
 });

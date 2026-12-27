@@ -180,7 +180,8 @@ export const EDITOR_SAMPLE_VOICE_MS = 5_000;
 export function editorSampleVoiceMs(doc: AlertDocument,
   { type, state, blockTerms }: { type: string; state: RenderState; blockTerms: readonly string[] }): number {
   const placeholders = examplePlaceholdersForType(type, true);
-  const phrase = renderTemplate(eventPhrase(type, placeholders), placeholders);
+  // Wie im Stream: Die Stimme nennt in `{event}` nie den Befehl.
+  const phrase = eventPhrase(type, { ...placeholders, command: "" });
   placeholders.event = phrase;
   // No event fills `{ai}`: on the server it stays empty in the spoken text, the text of the AI comes as `aiText`.
   placeholders.ai = "";
@@ -229,6 +230,6 @@ export function tilePreviewType(alert: { name: string; doc: AlertDocument }): st
 
 export function sampleTextForTemplate(value: string, type: string): string {
   const placeholders = examplePlaceholdersForType(type);
-  placeholders.event = renderTemplate(eventPhrase(type, placeholders), placeholders);
+  placeholders.event = eventPhrase(type, placeholders);
   return renderTemplate(value, placeholders);
 }

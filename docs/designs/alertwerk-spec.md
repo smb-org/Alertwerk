@@ -1337,18 +1337,20 @@ Bei `channel.subscribe` schickt Twitch keine Monatszahl, meldet damit aber auch 
 
 **Zuschauertext** sind `{message}` und `{args}` (und ihre Quellfelder); sie gelten auch dann als Zuschauertext, wenn `read_user_text=false`: dann entfallen sie aus dem **gesprochenen** Text, werden aber in der Anzeige weiterhin als reiner Text gezeigt (7.3). `{name}` und `{category}` sind Fremdtext und unterliegen derselben Richtlinie, sobald sie gesprochen werden.
 
-`{event}`-Phrasen (deutsch, mit Singular/Plural im Code):
-- raid: "raidet mit {viewers} Zuschauern" (1: "Zuschauer")
+`{event}`-Phrasen (deutsch, `eventPhrase` in `src/shared/compose.ts` für Stream, Vorschau und Aktionen; fehlt ein Wert, gilt der Satz nach „ohne“):
+- raid: "raidet mit {viewers} Zuschauern" (1: "Zuschauer"; ohne: "raidet")
 - follow: "folgt jetzt"
-- subscribe: "hat abonniert (Stufe n)"
-- gift: "verschenkt {amount} Abos" (1: "verschenkt 1 Abo"; dieselbe Einzahl steht in der Zusammenfassung des Event-Logs)
-- resub: "ist seit {months} Monaten dabei" (1: "seit einem Monat")
-- cheer: "schenkt {amount} Bits"
-- bits.use: "nutzt {amount} Bits" (Art power_up/custom_power_up: "nutzt Bits für ein Power-up")
-- redemption: "löst {reward} ein"
+- subscribe: "hat abonniert (Stufe n)" (ohne: "hat abonniert")
+- gift: "verschenkt {amount} Subs" (1: "verschenkt einen Sub"; ohne: "verschenkt Subs")
+- resub: "ist seit {months} Monaten dabei" (1: "ist seit einem Monat dabei"; ohne oder 0: "hat erneut abonniert")
+- cheer: "schenkt {amount} Bits" (1: "1 Bit"; ohne: "schenkt Bits")
+- bits.use: "nutzt {amount} Bits" (1: "1 Bit"; ohne: "nutzt Bits"; Art power_up/custom_power_up: "nutzt Bits für ein Power-up")
+- redemption: "löst {reward} ein" (ohne: "löst eine Belohnung ein")
 - shoutout.create: "bekommt einen Shoutout"; shoutout.receive: "gibt dir einen Shoutout"
-- hype_train.begin: "Hype Train gestartet"; progress: "Hype Train Level {level}"; end: "Hype Train beendet bei Level {level}"
-- chat: "schreibt {command}"; test: "testet Alertwerk"; follow_wave: "{count} neue Follower"
+- hype_train.begin: "Hype Train gestartet"; progress: "Hype Train Level {level}" (ohne: "Hype Train läuft"); end: "Hype Train beendet bei Level {level}" (ohne: "Hype Train beendet")
+- chat: "schreibt {command}" (ohne: "schreibt im Chat"); test: "testet Alertwerk"; follow_wave: "{count} neue Follower" (1: "1 neuer Follower"; ohne: "neue Follower")
+
+Der Befehl ist Zuschauertext. "schreibt im Chat" gilt auch bei blockiertem Zuschauer und wenn der Befehl einen Sperrbegriff oder eine Adresse enthält (Overlay, Chat, Webhook, KI). Die Stimme nennt ihn in `{event}` nie. Die Zusammenfassung im Event-Log zählt Geschenke als "1 Sub" / "5 Subs".
 
 ### 7.3 Neutraler Render und Sprechtext-Richtlinie
 
