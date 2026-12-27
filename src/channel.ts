@@ -324,16 +324,19 @@ export class ChannelObject extends ChannelTestHooks {
   /**
    * Lets an invited channel be configured before its owner authorizes it: stores the channel id (needed for
    * media keys and the overlay media token) and keeps the channel inactive. No EventSub, no token use.
+   * Overlay and goal links work from here on, for test alerts.
    * `activate` later keeps all prepared data.
    */
   async prepare(channelId: string): Promise<boolean> {
     if (!isTwitchId(channelId)) throw new TypeError("invalid_channel_id");
     if (this.isSuspended()) return false;
     const current = this.readKv("channel_id");
-    if (current) {
-      if (current !== channelId) throw new Error("channel_id_mismatch");
-      return true;
+    if (current && current !== channelId) throw new Error("channel_id_mismatch");
+    // Also for channels prepared before this marker existed. Only the Directory's "invited" channels come here.
+    if (!this.isActivated() && this.readKv("awaiting_authorization") !== "true") {
+      this.writeKv("awaiting_authorization", "true");
     }
+    if (current) return true;
     this.writeKv("channel_id", channelId);
     this.writeKv("channel_active", "false");
     await this.refreshOverlayMediaToken(channelId);
@@ -355,8 +358,10 @@ export class ChannelObject extends ChannelTestHooks {
         await this.getUserAccessToken();
       } catch { return false; }
     }
-    this.applySubscriptionCoverageChange(Date.now(), () => this.writeKv("channel_active", "true"),
-      { forceStale: wasReactivated });
+    this.applySubscriptionCoverageChange(Date.now(), () => {
+      this.writeKv("channel_active", "true");
+      this.writeKv("awaiting_authorization", "false");
+    }, { forceStale: wasReactivated });
     if (this.readKv("link_gen") === null) {
       this.writeKv("link_gen", JSON.stringify({ overlay: 0, goal: 0 } satisfies LinkGenerations));
     }
@@ -760,7 +765,8 @@ export class ChannelObject extends ChannelTestHooks {
     const channelState = parseJson(this.readKv("channel_state"));
     const fetchedAt = isRecord(channelState) && Number.isSafeInteger(channelState.fetched_at)
       ? channelState.fetched_at as number : null;
-    const stateRefreshAt = Math.max(fetchedAt === null ? now + CLEANUP_INTERVAL_MS : fetchedAt + LIVE_STATE_REFRESH_MS,
+    // Without activation `refreshLiveState` does nothing, so an old state must not wake the channel again and again.
+    const stateRefreshAt = !this.isActivated() ? Number.POSITIVE_INFINITY : Math.max(fetchedAt === null ? now + CLEANUP_INTERVAL_MS : fetchedAt + LIVE_STATE_REFRESH_MS,
       Number(this.readKv("channel_state_refresh_retry_at")) || 0);
     const snapshotAt = this.subSnapshotTask ? null : this.subSnapshotNextAt(now);
     const cleanupAt = Math.min(Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS,

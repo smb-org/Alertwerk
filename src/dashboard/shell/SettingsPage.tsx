@@ -162,7 +162,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
           <button type="button" className="header-search" aria-label="Schnellsuche öffnen" onClick={openSearch}>
             <Icon name="search" size={22} />
           </button>
-          <HeaderOverlayStatus channelId={channelId} invited={invited}
+          <HeaderOverlayStatus channelId={channelId}
             onOpenConnection={() => selectSection("connection", true)} />
         </ChannelHeader>
         {invited && <p className="invited-banner" role="status">

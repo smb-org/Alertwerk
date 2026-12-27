@@ -6,14 +6,13 @@ import { Icon } from "./icons";
 
 interface OverlayWarningProps {
   channelId: string;
-  invited: boolean;
   /** Wechselt zu "Verbindung und Status" und meldet, ob der Bereich gewechselt wurde. */
   onOpenConnection: () => boolean;
   /** Overlay verbunden, aber veraltet: je Grund ein Text, Warnzustand statt Fehler. */
   outdatedHints?: string[];
 }
 
-export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: OverlayWarningProps) {
+export function HeaderOverlayStatus({ channelId, onOpenConnection }: OverlayWarningProps) {
   const status = useConnectionStatus(channelId, { live: true });
   const socket = status.data?.overlay_socket;
   // Ohne Daten und nach einem gescheiterten Versuch nicht auf "wird geprüft" zurückspringen.
@@ -26,7 +25,7 @@ export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: Ov
     : overlay === "disconnected" ? "Overlay getrennt" : "Overlay-Status nicht verfügbar";
   const state = overlay === "ready" ? "ok" : overlay === "disconnected" ? "error" : "muted";
   return (overlay === "disconnected" || outdated) && !checking
-    ? <OverlayWarning channelId={channelId} invited={invited} onOpenConnection={onOpenConnection} outdatedHints={overlayOutdatedHints(socket, failed)} />
+    ? <OverlayWarning channelId={channelId} onOpenConnection={onOpenConnection} outdatedHints={overlayOutdatedHints(socket, failed)} />
     : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status>
       <Icon name={checking ? "clock" : overlay === "ready" ? "obs" : "unknown"} size={18} />
       <span className="status-text">{checking ? "Verbindung wird geprüft" : text}</span>
@@ -34,7 +33,7 @@ export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: Ov
 }
 
 /** Nur eingehängt, solange das Overlay getrennt oder veraltet ist. Danach ist das Popover deshalb immer wieder zu. */
-function OverlayWarning({ channelId, invited, onOpenConnection, outdatedHints = [] }: OverlayWarningProps) {
+function OverlayWarning({ channelId, onOpenConnection, outdatedHints = [] }: OverlayWarningProps) {
   const outdated = outdatedHints.length > 0;
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
@@ -108,10 +107,9 @@ function OverlayWarning({ channelId, invited, onOpenConnection, outdatedHints = 
       aria-label={outdated ? "Overlay veraltet" : "Overlay verbinden"} data-overlay-popover tabIndex={-1}>
       <h3 className="float-title">{outdated ? "Overlay veraltet" : "Overlay verbinden"}</h3>
       {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : <>
-        {invited ? <p>Die Overlay-URL gibt es erst nach der Twitch-Autorisierung.</p>
-          : <OverlayUrlAction channelId={channelId} onActionReplaced={() => {
-            if (focusInside.current) popoverRef.current?.focus({ preventScroll: true });
-          }} />}
+        <OverlayUrlAction channelId={channelId} onActionReplaced={() => {
+          if (focusInside.current) popoverRef.current?.focus({ preventScroll: true });
+        }} />
         <OverlaySizeHint channelId={channelId} />
       </>}
       <a href="#kanal/verbindung" onClick={(event) => {

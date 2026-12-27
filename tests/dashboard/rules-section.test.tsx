@@ -49,7 +49,7 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   function RulesFixture() {
     return <>
       <header className="global-status">
-        <HeaderOverlayStatus channelId="1234" invited={false} onOpenConnection={() => true} />
+        <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} />
         <span data-live-status hidden />
       </header>
       <div className="section-layout" data-active-panel="rules">

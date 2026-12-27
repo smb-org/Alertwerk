@@ -154,13 +154,13 @@ export abstract class ChannelBase extends DurableObject<Env> {
 
   /** With a media key the link must also be allowed to read that file, so that one call answers a media request. */
   checkLink(channelId: string, role: LinkRole, generation: number, mediaKey?: string): boolean {
-    if (!isTwitchId(channelId) || channelId !== this.readKv("channel_id") || !this.isActivated() || this.isSuspended()) return false;
+    if (!isTwitchId(channelId) || channelId !== this.readKv("channel_id") || !this.isLinkable()) return false;
     if (!Number.isSafeInteger(generation) || generation < 0) return false;
     const generations = this.readLinkGenerations();
     return generations[linkRoleName(role)] === generation && (mediaKey === undefined || this.mediaIsServable(mediaKey));
   }
 
-  /** Apart from `checkLink`, which refuses a channel that is not activated: its dashboard still shows its media. */
+  /** Apart from `checkLink`, which refuses a channel without usable links: its dashboard still shows its media. */
   mediaIsServable(key: string): boolean {
     return isServableMedia({ sql: this.ctx.storage.sql }, key);
   }
@@ -330,6 +330,14 @@ export abstract class ChannelBase extends DurableObject<Env> {
   protected isActivated(): boolean {
     const state = this.readKv("channel_active");
     return this.readKv("channel_id") !== null && (state === null || state === "true");
+  }
+
+  /**
+   * Whether overlay and goal links work: activated, or invited and waiting for its owner (`prepare`). A channel that
+   * lost its authorization has neither, so its links stay closed. Everything that touches Twitch asks `isActivated`.
+   */
+  private isLinkable(): boolean {
+    return !this.isSuspended() && (this.isActivated() || this.readKv("awaiting_authorization") === "true");
   }
 
   protected isSuspensionCleanupPending(): boolean {

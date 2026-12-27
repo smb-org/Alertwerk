@@ -19,6 +19,7 @@ import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface DirectoryFixtureRpc {
+  channelStatus(channelId: string): Promise<string | null>;
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
   storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
   identityTokenForValidation(userId: string): Promise<{
@@ -1802,7 +1803,7 @@ describe("multichannel Worker routes", () => {
     expect(resolver).toHaveBeenCalledWith("new_channel");
     expect(created.status).toBe(201);
     expect(createdBody).toMatchObject({ channel_id: createdId, status: "invited", settings_url: `/settings/${createdId}` });
-    expect(invitedRotate.status).toBe(409);
+    expect(invitedRotate.status).toBe(200);
     expect(list.status).toBe(200);
     const listBody = await list.json() as { channels: Array<Record<string, unknown>> };
     expect(listBody.channels).toEqual(expect.arrayContaining([
@@ -3757,14 +3758,12 @@ describe("preparing an invited channel", () => {
     vi.stubGlobal("fetch", fetcher);
 
     for (const [path, method, body] of [
-      ["/subscriptions/reconcile", "POST", {}],
-      ["/links/overlay/rotate", "POST", {}]
+      ["/subscriptions/reconcile", "POST", {}]
     ] as const) {
       const response = await call(path, method, body);
       expect(response.status, path).toBe(409);
       expect(await response.json(), path).toMatchObject({ error: "channel_not_active" });
     }
-    expect((await call("/links")).status).toBe(409);
     const members = apiCall(channelId, await sessionCookie("9001", "admin"),
       async (login) => ({ id: nextNumericId(), login, displayName: login }));
     expect((await members("/members", "POST", { login: "someone" })).status).toBe(201);
@@ -3776,6 +3775,131 @@ describe("preparing an invited channel", () => {
     const test = await call("/test", "POST", { type: "channel.follow" });
     expect(test.status).toBeLessThan(500);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  describe("overlay links before the owner authorizes (#241)", () => {
+    async function invited() {
+      const { channelId } = await addInvited();
+      await directory().touchUser("9001", "admin");
+      const call = apiCall(channelId, await sessionCookie("9001", "admin"));
+      const fetcher = vi.fn(async () => { throw new Error("inactive_channel_must_not_call_twitch"); });
+      vi.stubGlobal("fetch", fetcher);
+      return { channelId, call, fetcher };
+    }
+    async function links(call: ReturnType<typeof apiCall>): Promise<{ overlay: string; goal: string }> {
+      const response = await call("/links");
+      expect(response.status).toBe(200);
+      return (await response.json<{ links: { overlay: string; goal: string } }>()).links;
+    }
+    const tokenOf = (url: string): string => url.slice(url.lastIndexOf("/") + 1);
+    const page = async (url: string): Promise<number> =>
+      (await handleRequest(request(new URL(url).pathname), env)).status;
+    async function connect(url: string, role: "overlay" | "goal") {
+      const response = await handleRequest(request(`/ws?r=${role}`, {
+        headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${tokenOf(url)}` }
+      }), env);
+      expect(response.status).toBe(101);
+      const socket = (response as Response & { webSocket: WebSocket }).webSocket;
+      const messages: Array<Record<string, unknown>> = [];
+      let closed: string | null = null;
+      socket.addEventListener("message", (event) => {
+        if (typeof event.data === "string" && event.data !== "pong") messages.push(JSON.parse(event.data));
+      });
+      socket.addEventListener("close", (event) => { closed = event.reason; });
+      socket.accept();
+      return { socket, messages, closed: () => closed };
+    }
+
+    it("plays a test alert, keeps real events and chat closed and keeps the address after activation", async () => {
+      const { channelId, call, fetcher } = await invited();
+      const before = await links(call);
+      expect(await page(before.overlay)).toBe(200);
+      expect(await page(before.goal)).toBe(200);
+      const overlay = await connect(before.overlay, "overlay");
+      await connect(before.goal, "goal");
+      overlay.socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+
+      expect(await (await call("/test", "POST", { type: "channel.follow" })).json())
+        .toMatchObject({ accepted: true });
+      const channel = env.CHANNEL.getByName(channelId);
+      await vi.waitFor(async () => {
+        await runDurableObjectAlarm(channel);
+        expect(overlay.messages.some((message) => message.t === "alert")).toBe(true);
+      });
+      const real = await (channel as unknown as { ingest(...input: unknown[]): Promise<string> }).ingest(
+        "channel.follow", "2", "real-follow", Date.now(), { broadcaster_user_id: channelId, user_id: "1" },
+        { eventSub: { subscriptionId: "sub", condition: { broadcaster_user_id: channelId, moderator_user_id: channelId } } });
+      expect(real).toBe("unsubscribed");
+      const chatRule = await call("/rules", "POST", { ...followRule("Chat"), event_type: "channel.chat.message",
+        always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hallo" }] });
+      expect(chatRule.status).toBe(409);
+      expect(fetcher).not.toHaveBeenCalled();
+
+      vi.unstubAllGlobals();
+      expect(await activateChannel(testEnv, channelId)).toEqual({ ok: true });
+      expect(await links(call)).toEqual(before);
+      expect(await page(before.overlay)).toBe(200);
+      expect(overlay.closed()).toBeNull();
+    });
+
+    it("rotates the address before authorization and keeps the new one afterwards", async () => {
+      const { channelId, call } = await invited();
+      const before = await links(call);
+      const overlay = await connect(before.overlay, "overlay");
+
+      const rotated = await call("/links/overlay/rotate", "POST", {});
+      expect(rotated.status).toBe(200);
+      const { url } = await rotated.json<{ url: string }>();
+      expect(url).not.toBe(before.overlay);
+      await vi.waitFor(() => expect(overlay.closed()).toBe("link_rotated"));
+      expect(await page(before.overlay)).toBe(404);
+      expect(await page(url)).toBe(200);
+
+      vi.unstubAllGlobals();
+      expect(await activateChannel(testEnv, channelId)).toEqual({ ok: true });
+      expect(await links(call)).toEqual({ overlay: url, goal: before.goal });
+    });
+
+    it("keeps the address when the activation fails", async () => {
+      const { channelId, call } = await invited();
+      const before = await links(call);
+      const stored = await (env.CHANNEL.getByName(channelId) as unknown as { storeUserToken(id: string, token: object, actor: ChangeActor): Promise<{ ok: boolean }> })
+        .storeUserToken(channelId,
+        { accessToken: "expired", refreshToken: "revoked", expiresAt: 0, scopes: [] }, testActor);
+      expect(stored.ok).toBe(true);
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ message: "Invalid refresh token" }, { status: 400 })));
+
+      expect((await activateChannel(testEnv, channelId)).ok).toBe(false);
+      expect(await directory().channelStatus(channelId)).toBe("invited");
+      expect(await links(call)).toEqual(before);
+      expect(await page(before.overlay)).toBe(200);
+    });
+
+    it("opens channels that were prepared without the marker on the next dashboard request", async () => {
+      const { channelId, call } = await invited();
+      const before = await links(call);
+      await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance, state) => {
+        state.storage.sql.exec("DELETE FROM kv WHERE key = 'awaiting_authorization'");
+      });
+      expect(await page(before.overlay)).toBe(404);
+      expect(await links(call)).toEqual(before);
+      expect(await page(before.overlay)).toBe(200);
+    });
+
+    it("gives suspended and unknown channels nothing", async () => {
+      const { channelId, call } = await invited();
+      const before = await links(call);
+      const overlay = await connect(before.overlay, "overlay");
+      await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).setSuspended(true, channelId, testActor);
+
+      await vi.waitFor(() => expect(overlay.closed()).toBe("channel_suspended"));
+      expect(await page(before.overlay)).toBe(404);
+      expect(await page(before.goal)).toBe(404);
+      expect((await call("/links")).status).not.toBe(200);
+      expect((await call("/links/overlay/rotate", "POST", {})).status).not.toBe(200);
+      const unknown = await signLink(testEnv.LINK_KEY!, nextNumericId(), "o", 0);
+      expect((await handleRequest(request(`/o/${unknown}`), env)).status).toBe(404);
+    });
   });
 
   it("keeps prepared rules and alerts, without duplicates, when the owner authorizes later", async () => {

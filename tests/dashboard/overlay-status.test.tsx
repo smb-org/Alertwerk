@@ -47,7 +47,7 @@ function Fixture() {
   useConnectionStatus("1234");
   useConnectionStatus("1234");
   useConnectionLinks("1234");
-  return <HeaderOverlayStatus channelId="1234" invited={false} onOpenConnection={() => true} />;
+  return <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} />;
 }
 
 function mount() {
@@ -310,20 +310,20 @@ const retryButton = () => popoverButton("Erneut versuchen");
 describe("overlay popover", () => {
   let writeText: ReturnType<typeof vi.fn>;
 
-  function PopoverFixture({ invited = false }: { invited?: boolean }) {
+  function PopoverFixture() {
     return <>
       <Toasts />
       <header className="global-header" tabIndex={-1}>
-        <HeaderOverlayStatus channelId="1234" invited={invited} onOpenConnection={() => true} />
+        <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} />
       </header>
       <button type="button" data-alert-back>← Alerts</button>
       <input aria-label="Feld" />
     </>;
   }
 
-  async function mountDisconnected(options: { invited?: boolean; client?: QueryClient } = {}): Promise<QueryClient> {
+  async function mountDisconnected(options: { client?: QueryClient } = {}): Promise<QueryClient> {
     const client = options.client ?? createDashboardClient();
-    renderDashboard(<PopoverFixture invited={options.invited} />, client);
+    renderDashboard(<PopoverFixture />, client);
     await advance(0);
     return client;
   }
@@ -486,20 +486,12 @@ describe("overlay popover", () => {
     expect(popover()).toHaveFocus();
   });
 
-  it("explains the missing URL of an invited channel", async () => {
-    await mountDisconnected({ invited: true });
-    await toggle();
-    expect(popover()).toHaveTextContent("Die Overlay-URL gibt es erst nach der Twitch-Autorisierung.");
-    expect(within(popover()!).queryAllByRole("button")).toHaveLength(0);
-    expect(linkCalls()).toHaveLength(0);
-  });
-
-  it("offers a retry for a 409 on an active channel", async () => {
+  // Gilt auch für eingeladene Kanäle: Der Server liefert ihnen die URL, ein 409 ist ein echter Ladefehler.
+  it("offers a retry for a 409", async () => {
     respondLinks = () => Response.json({ error: "channel_not_active" }, { status: 409 });
     await mountDisconnected();
     await toggle();
     expect(retryButton()).toBeEnabled();
-    expect(popover()).not.toHaveTextContent("Twitch-Autorisierung");
   });
 
   it("offers a retry after a hanging links request within about 21 seconds", async () => {
