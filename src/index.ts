@@ -1478,7 +1478,6 @@ async function adminRequest(request: Request, env: WorkerEnvironment): Promise<A
   return null;
 }
 
-/** Whoever a checked session belongs to; `role` comes from the directory, never from the client. */
 /** The role has changed already, so a missing entry changes nothing about the answer. Logs no person. */
 async function recordMemberChange(env: WorkerEnvironment, channelId: string, change: MemberChange,
   actor: ChangeActor): Promise<void> {
@@ -1488,6 +1487,7 @@ async function recordMemberChange(env: WorkerEnvironment, channelId: string, cha
   console.error(`member_change_not_recorded: ${change.action}`);
 }
 
+/** Whoever a checked session belongs to; `role` comes from the directory, never from the client. */
 function userActor(session: SessionClaims, role: ChangeActorRole): ChangeActor {
   return { kind: "user", id: session.uid, login: session.login, role };
 }
