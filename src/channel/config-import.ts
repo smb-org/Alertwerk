@@ -1,5 +1,6 @@
 import { RULE_EVENT_TYPES, type Rule, type RuleConditions, type RuleEventType } from "../shared/types";
 import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
+import { stripInertMedia } from "../shared/compose";
 import { deriveVideoAnchors } from "../shared/voice-parts";
 import { ruleNeedsRemote, validateRule } from "../rules";
 import { isCounterName } from "../actions/counter";
@@ -77,7 +78,7 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
       always_actions: rule.always_actions, choices: rule.choices, tts_user_text: rule.tts_user_text
     })),
     alerts: sql.exec<{ id: number; name: string; doc: string }>("SELECT id, name, doc FROM alert ORDER BY id")
-      .toArray().map((alert) => ({ id: alert.id, name: alert.name, doc: parseJson(alert.doc) })),
+      .toArray().map((alert) => ({ id: alert.id, name: alert.name, doc: stripInertMedia(parseJson(alert.doc)) })),
     lists,
     counters: sql.exec("SELECT name, label, value, goal FROM counter ORDER BY name").toArray(),
     webhook_targets: ctx.readWebhookTargets().map((target) => ({ id: target.id, name: target.name })),

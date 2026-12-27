@@ -1,9 +1,14 @@
-import { ChangeLogError } from "./channel/changes/record";
 import { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT } from "./shared/media-limits";
 
 export { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT };
 export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+/** From this age on, what an upload left behind may be deleted, and its reservation does not count any more. */
 export const MEDIA_RESERVATION_TTL_MS = 60 * 60 * 1_000;
+/**
+ * How long an upload may take from its reservation to its commit. Far below `MEDIA_RESERVATION_TTL_MS`, so that no file is
+ * deleted while its upload can still be saved, not even with a late put or a clock that differs.
+ */
+export const MEDIA_UPLOAD_MAX_MS = 30 * 60 * 1_000;
 export const ALLOWED_MEDIA_TYPES = [
   "image/png", "image/jpeg", "image/webp", "image/gif",
   "video/webm", "video/mp4", "audio/mpeg", "audio/ogg", "audio/wav"
@@ -28,17 +33,6 @@ export function mediaKindsForValidation(rows: readonly { id: number; kind: strin
   return new Map(rows.filter((row) => row.pending_deletion !== 1).map((row) => [row.id, row.kind]));
 }
 
-/** False if the row could not be written. A `ChangeLogError` passes through. In both cases the file is deleted again. */
-export async function persistMediaMetadata(upload: StoredUpload,
-  bucket: { delete(key: string): Promise<unknown> }, persist: () => void): Promise<boolean> {
-  try { persist(); return true; }
-  catch (error) {
-    try { await bucket.delete(upload.key); } catch { /* Metadata failure remains the primary error. */ }
-    if (error instanceof ChangeLogError) throw error;
-    return false;
-  }
-}
-
 export async function deleteMediaObject(key: string,
   bucket: { delete(key: string): Promise<unknown> }, removeMetadata: () => void,
   markPending: () => void = () => undefined, restorePending: () => void = () => undefined): Promise<void> {
@@ -48,8 +42,23 @@ export async function deleteMediaObject(key: string,
   removeMetadata();
 }
 
-export async function storeMediaUpload(request: Request, env: Env, channelId: string,
-  reserveQuota?: (bytes: number) => boolean): Promise<UploadResult> {
+/** The key of an uploaded file; `reservationId` is what reserved its quota. */
+export function mediaUploadKey(channelId: string, reservationId: string): string {
+  return `c/${channelId}/media/${reservationId}`;
+}
+
+export interface UploadSteps {
+  /** Reserves the quota under the id that ends the key; false if there is not enough. Called at most once. */
+  reserve(reservationId: string, bytes: number, now: number): boolean;
+  /** Called right before the put. From here on there may be a file, whatever the result says. */
+  putStarted(): void;
+}
+
+/**
+ * Checks an upload and stores its file. It never deletes anything: after `putStarted` the caller has to save the file or
+ * to give it up. Reading and storing together end after `MEDIA_UPLOAD_MAX_MS`, R2 may then still finish the put.
+ */
+export async function storeMediaUpload(request: Request, env: Env, channelId: string, steps: UploadSteps): Promise<UploadResult> {
   const lengthHeader = request.headers.get("content-length");
   if (lengthHeader === null) return { ok: false, status: 411, error: "length_required" };
   if (!/^\d+$/u.test(lengthHeader)) return { ok: false, status: 400, error: "invalid_content_length" };
@@ -65,15 +74,40 @@ export async function storeMediaUpload(request: Request, env: Env, channelId: st
   if (!request.body) return { ok: false, status: 400, error: "empty_upload" };
   const name = safeUploadName(request.headers.get("x-aw-name"));
   if (!name) return { ok: false, status: 400, error: "invalid_media_name" };
-  if (reserveQuota && !reserveQuota(bytes)) return { ok: false, status: 413, error: "media_limit" };
   const durationHeader = request.headers.get("x-aw-duration-ms");
   const parsedDuration = durationHeader === null ? Number.NaN : Number(durationHeader);
   const durationMs = Number.isFinite(parsedDuration) && parsedDuration >= 0
     ? Math.min(60_000, Math.round(parsedDuration))
     : null;
+  const reservationId = crypto.randomUUID();
+  if (!steps.reserve(reservationId, bytes, Date.now())) return { ok: false, status: 413, error: "media_limit" };
+  const upload = { key: mediaUploadKey(channelId, reservationId), kind, mime, bytes, durationMs, name };
+  const reader = request.body.getReader();
+  const timedOut: UploadResult = { ok: false, status: 408, error: "upload_timeout" };
+  let isExpired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<UploadResult>((resolve) => {
+    timer = setTimeout(() => {
+      isExpired = true;
+      resolve(timedOut);
+      reader.cancel("upload_timeout").catch(() => undefined);
+    }, MEDIA_UPLOAD_MAX_MS);
+  });
+  const begin = (): boolean => {
+    if (isExpired) return false;
+    steps.putStarted();
+    return true;
+  };
+  try { return await Promise.race([receiveUpload(reader, env, upload, begin).then((result) => result ?? timedOut), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
+/** Reads the file and puts it into R2, unless `begin` refuses because the time is over; null then. */
+async function receiveUpload(reader: ReadableStreamDefaultReader<Uint8Array>, env: Env, upload: StoredUpload,
+  begin: () => boolean): Promise<UploadResult | null> {
+  const { key, mime, bytes } = upload;
   const prefix = new Uint8Array(16);
   let prefixLength = 0;
-  const reader = request.body.getReader();
   const initialChunks: Uint8Array[] = [];
   try {
     while (prefixLength < magicPrefixLength(mime)) {
@@ -106,7 +140,6 @@ export async function storeMediaUpload(request: Request, env: Env, channelId: st
     },
     cancel(reason) { return reader.cancel(reason); }
   });
-  const key = `c/${channelId}/media/${crypto.randomUUID()}`;
   let count = 0;
   let lengthMismatch = false;
   const checked = new TransformStream<Uint8Array, Uint8Array>({
@@ -119,17 +152,17 @@ export async function storeMediaUpload(request: Request, env: Env, channelId: st
       if (count !== bytes) { lengthMismatch = true; throw new Error("upload_length_mismatch"); }
     }
   });
+  if (!begin()) return null;
   try {
     await env.MEDIA.put(key, replayedBody.pipeThrough(checked).pipeThrough(new FixedLengthStream(bytes)), {
       httpMetadata: { contentType: mime }
     });
   } catch {
-    try { await env.MEDIA.delete(key); } catch { /* Keep the upload error as the response. */ }
     return lengthMismatch
       ? { ok: false, status: 400, error: "upload_length_mismatch" }
       : { ok: false, status: 502, error: "media_storage_failed" };
   }
-  return { ok: true, media: { key, kind, mime, bytes, durationMs, name } };
+  return { ok: true, media: upload };
 }
 
 export function mediaKind(mime: string): StoredUpload["kind"] {

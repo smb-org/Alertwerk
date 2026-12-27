@@ -7,7 +7,7 @@ import {
   type RuleConditions,
   type RuleEventType
 } from "../shared/types";
-import { guardedEventPhrase, resolveScene } from "../shared/compose";
+import { guardedEventPhrase, resolveScene, stripInertMedia } from "../shared/compose";
 import { deriveVideoAnchors } from "../shared/voice-parts";
 import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
@@ -25,8 +25,6 @@ import { changeCounterValue, type CounterChange, type CounterValueResult } from 
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS,
-  persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
@@ -39,7 +37,7 @@ import {
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
-import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
+import { playedMedia, summaryWithMedia } from "./media-choice";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
@@ -49,6 +47,7 @@ import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
+import { runUpload } from "./media-upload";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
@@ -57,7 +56,7 @@ import { applyImport, buildExport, type ConfigTransferContext, type AllowMissing
 import { alertEvents, alertRuleUsage, planAlertReplacement } from "./alert-usage";
 import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, reliableChatSlot, ruleNeeds } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
-import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
+import { alertReferences, layerMedia, losesReferences, ruleReferences } from "./changes/references";
 import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
@@ -194,7 +193,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
         "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id"
       ).toArray().map((row) => ({ id: row.id, record_id: row.record_id, name: row.name,
-        doc: parseJson(row.doc), revision: row.revision })) });
+        doc: stripInertMedia(parseJson(row.doc)), revision: row.revision })) });
     }
     if (path === "/alerts" && request.method === "POST") {
       const parsed = await readApiJson(request, 72 * 1024);
@@ -208,7 +207,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
         "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", Number(alertMatch[1])
       ).toArray()[0];
-      return row ? apiJson({ ...row, doc: parseJson(row.doc) }) : apiError("alert_not_found", 404);
+      return row ? apiJson({ ...row, doc: stripInertMedia(parseJson(row.doc)) }) : apiError("alert_not_found", 404);
     }
     if (alertMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 72 * 1024);
@@ -871,7 +870,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (nameIssue) return apiValidation([nameIssue]);
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
     if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
-    const doc = deriveVideoAnchors(value.doc);
+    const doc = deriveVideoAnchors(stripInertMedia(value.doc));
     const validation = validateAlertDocument(this.references(), doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
@@ -898,7 +897,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       { revision: row.revision, record_id: row.record_id });
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
-    const doc = deriveVideoAnchors(value.doc);
+    const doc = deriveVideoAnchors(stripInertMedia(value.doc));
     const validation = validateAlertDocument(this.references(), doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
@@ -1221,6 +1220,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async replaceFile(request: Request, id: number, actor: ChangeActor): Promise<Response> {
     const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
       channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
+      wake: () => this.trackBackgroundWork(this.nextWake()),
       usedBy: () => this.mediaReferences().get(id) ?? [] });
     if (response.ok) await this.nextWake();
     return response;
@@ -1248,54 +1248,33 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async createMedia(request: Request, actor: ChangeActor): Promise<Response> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
-    let reservationId: string | null = null;
-    try {
-      const result = await storeMediaUpload(request, this.env, channelId, (bytes) => {
-        const id = crypto.randomUUID();
-        if (!this.reserveMediaQuota(id, bytes)) return false;
-        reservationId = id;
-        return true;
+    const changes = this.changeContext();
+    return runUpload({ env: this.env, changes, channelId, request,
+      wake: () => this.trackBackgroundWork(this.nextWake()) }, async (media, save) => {
+      let confirmed: ChangeActor;
+      try {
+        // The last `await` before the transaction: nothing can take the role away unnoticed.
+        confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
+          ["owner", "manager", "admin"]);
+      } catch (error) {
+        if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+        throw error;
+      }
+      const refused = save(() => {
+        const now = Date.now();
+        const { id } = this.ctx.storage.sql.exec<{ id: number }>(
+          `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
+          media.key, media.kind, media.mime, media.bytes, media.durationMs, media.name, now
+        ).one();
+        recordUpload(changes, id, confirmed, now);
       });
-      if (!result.ok) return apiError(result.error, result.status);
-      const persisted = await persistMediaMetadata(result.media, this.env.MEDIA, () => {
-        this.ctx.storage.transactionSync(() => {
-          const now = Date.now();
-          const { id } = this.ctx.storage.sql.exec<{ id: number }>(
-            `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
-             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
-            result.media.key, result.media.kind, result.media.mime, result.media.bytes, result.media.durationMs,
-            result.media.name, now
-          ).one();
-          recordUpload(this.changeContext(), id, actor, now);
-          if (reservationId) this.ctx.storage.sql.exec(
-            "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-        });
-        reservationId = null;
-      });
-      if (!persisted) return apiError("media_metadata_failed", 500);
+      if (refused) return refused;
       const row = this.ctx.storage.sql.exec<{
         id: number; kind: string; mime: string; bytes: number; duration_ms: number | null; name: string; created_at: number;
-      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", result.media.key).one();
+      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", media.key).one();
       return apiJson({ ...row, trim_start_ms: null, trim_end_ms: null,
-        url: `/media/${encodeURIComponent(result.media.key)}`, used_by: [] }, 201);
-    } finally {
-      if (reservationId) this.ctx.storage.sql.exec(
-        "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-    }
-  }
-
-  private reserveMediaQuota(reservationId: string, bytes: number): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const now = Date.now();
-      this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-      const usage = readMediaUsage(this.ctx.storage.sql, now);
-      const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
-      if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;
-      this.ctx.storage.sql.exec(
-        "INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES (?, ?, ?)",
-        reservationId, bytes, now);
-      return true;
+        url: `/media/${encodeURIComponent(media.key)}`, used_by: [] }, 201);
     });
   }
 
@@ -1374,10 +1353,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!isRecord(doc)) continue;
       const base = { kind: "alert" as const, id: alert.id, name: alert.name };
       add(doc.sound_media_id, { ...base, layer: "sound" });
+      const listed: unknown[] = [];
       if (Array.isArray(doc.layers)) for (const layer of doc.layers) {
-        if (isRecord(layer)) add(layer.media_id, { ...base, ...(typeof layer.name === "string" ? { layer: layer.name } : {}) });
+        if (!isRecord(layer)) continue;
+        const media = layerMedia(layer);
+        add(media.own, { ...base, ...(typeof layer.name === "string" ? { layer: layer.name } : {}) });
+        listed.push(...media.listed);
       }
-      for (const id of listedMediaIds(doc)) {
+      for (const id of listed as number[]) {
         if (!references.get(id)?.some((reference) => reference.kind === "alert" && reference.id === alert.id)) {
           add(id, { ...base, layer: "Medienliste" });
         }

@@ -3,8 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { signLink } from "../../src/crypto";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
 import { deleteMediaObject, exceedsChannelMediaQuota, MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT,
-  mediaKindsForValidation, persistMediaMetadata, serveMedia, type StoredUpload } from "../../src/media";
-import { ChangeLogError } from "../../src/channel/changes/record";
+  MEDIA_UPLOAD_MAX_MS, mediaKindsForValidation, serveMedia, storeMediaUpload } from "../../src/media";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 const mediaChannels = new Set<ChannelAlarmStub>();
@@ -151,25 +150,6 @@ describe("protected media delivery", () => {
     expect(exceedsChannelMediaQuota(0, 0, 1)).toBe(false);
   });
 
-  it("deletes the uploaded R2 object when metadata persistence fails", async () => {
-    const upload: StoredUpload = { key: "c/7000/media/failure.png", kind: "image", mime: "image/png",
-      bytes: 9, durationMs: null, name: "failure.png" };
-    const remove = vi.fn(async () => undefined);
-    const persisted = await persistMediaMetadata(upload, { delete: remove }, () => { throw new Error("sqlite_failed"); });
-    expect(persisted).toBe(false);
-    expect(remove).toHaveBeenCalledWith(upload.key);
-  });
-
-  it("passes on that the entry of the history failed, after the file is gone", async () => {
-    const upload: StoredUpload = { key: "c/7000/media/failure.png", kind: "image", mime: "image/png",
-      bytes: 9, durationMs: null, name: "failure.png" };
-    const failure = new ChangeLogError("change_log_failed");
-    for (const remove of [vi.fn(async () => undefined), vi.fn(async () => { throw new Error("r2_unavailable"); })]) {
-      await expect(persistMediaMetadata(upload, { delete: remove }, () => { throw failure; })).rejects.toBe(failure);
-      expect(remove).toHaveBeenCalledWith(upload.key);
-    }
-  });
-
   it("keeps metadata available for retry when R2 deletion fails", async () => {
     const removeMetadata = vi.fn();
     const deleteObject = vi.fn(async () => { throw new Error("r2_unavailable"); });
@@ -287,5 +267,66 @@ describe("protected media delivery", () => {
     } finally {
       await workerEnv.MEDIA.delete(key);
     }
+  });
+});
+
+describe("storeMediaUpload", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+  const request = (body: BodyInit): Request => new Request("https://channel.internal/media", { method: "POST", body,
+    headers: { "content-type": "image/png", "content-length": String(PNG.byteLength), "x-aw-name": "bild.png" } });
+  /** Sends `first` and then nothing more. */
+  const stalled = (first: Uint8Array, cancel = vi.fn()) => ({ cancel, body: new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(first); }, cancel
+  }) as unknown as BodyInit });
+  const steps = () => ({ reserve: vi.fn(() => true), putStarted: vi.fn() });
+  const withBucket = (put: (...args: unknown[]) => Promise<unknown>, remove = vi.fn()): WorkerEnvironment =>
+    ({ MEDIA: { put, delete: remove } }) as unknown as WorkerEnvironment;
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("reserves under the id that ends the key, then says that the put begins, then puts", async () => {
+    const calls: string[] = [];
+    const reserve = vi.fn((id: string, bytes: number) => { calls.push(`reserve ${id} ${String(bytes)}`); return true; });
+    const result = await storeMediaUpload(request(PNG.slice()), withBucket(async (key, body) => {
+      calls.push(`put ${String(key)}`);
+      await new Response(body as ReadableStream).arrayBuffer();
+    }), "7000", { reserve, putStarted: () => { calls.push("started"); } });
+    const id = reserve.mock.calls[0]![0];
+    expect(calls).toEqual([`reserve ${id} 9`, "started", `put c/7000/media/${id}`]);
+    expect(result).toMatchObject({ ok: true, media: { key: `c/7000/media/${id}` } });
+  });
+
+  it("does not delete after a failed put", async () => {
+    const remove = vi.fn();
+    const watched = steps();
+    expect(await storeMediaUpload(request(PNG.slice()), withBucket(async () => { throw new Error("r2_down"); }, remove),
+      "7000", watched)).toEqual({ ok: false, status: 502, error: "media_storage_failed" });
+    expect(watched.putStarted).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("gives up a stalled stream after the longest duration, before the put and during it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    for (const [first, puts] of [[PNG.slice(0, 4), 0], [PNG.slice(0, 8), 1]] as const) {
+      const watched = steps();
+      const { body, cancel } = stalled(first);
+      const put = vi.fn(async (_key: unknown, stream: unknown) => { await new Response(stream as ReadableStream).arrayBuffer(); });
+      let settled = false;
+      const result = storeMediaUpload(request(body), withBucket(put), "7000", watched).finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(MEDIA_UPLOAD_MAX_MS - 1);
+      expect(settled).toBe(false);
+      expect(put).toHaveBeenCalledTimes(puts);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toEqual({ ok: false, status: 408, error: "upload_timeout" });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(watched.putStarted).toHaveBeenCalledTimes(puts);
+    }
+  });
+
+  it("does not wait longer for R2 itself either", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const result = storeMediaUpload(request(PNG.slice()), withBucket(() => new Promise(() => {})), "7000", steps());
+    await vi.advanceTimersByTimeAsync(MEDIA_UPLOAD_MAX_MS);
+    expect(await result).toEqual({ ok: false, status: 408, error: "upload_timeout" });
   });
 });
