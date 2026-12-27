@@ -25,8 +25,6 @@ import { changeCounterValue, type CounterChange, type CounterValueResult } from 
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS,
-  persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
@@ -49,6 +47,7 @@ import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
+import { runUpload } from "./media-upload";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
@@ -1247,54 +1246,23 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async createMedia(request: Request, actor: ChangeActor): Promise<Response> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
-    let reservationId: string | null = null;
-    try {
-      const result = await storeMediaUpload(request, this.env, channelId, (bytes) => {
-        const id = crypto.randomUUID();
-        if (!this.reserveMediaQuota(id, bytes)) return false;
-        reservationId = id;
-        return true;
+    const changes = this.changeContext();
+    return runUpload({ env: this.env, changes, channelId, request }, async (media, save) => {
+      const refused = save(() => {
+        const now = Date.now();
+        const { id } = this.ctx.storage.sql.exec<{ id: number }>(
+          `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
+          media.key, media.kind, media.mime, media.bytes, media.durationMs, media.name, now
+        ).one();
+        recordUpload(changes, id, actor, now);
       });
-      if (!result.ok) return apiError(result.error, result.status);
-      const persisted = await persistMediaMetadata(result.media, this.env.MEDIA, () => {
-        this.ctx.storage.transactionSync(() => {
-          const now = Date.now();
-          const { id } = this.ctx.storage.sql.exec<{ id: number }>(
-            `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
-             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
-            result.media.key, result.media.kind, result.media.mime, result.media.bytes, result.media.durationMs,
-            result.media.name, now
-          ).one();
-          recordUpload(this.changeContext(), id, actor, now);
-          if (reservationId) this.ctx.storage.sql.exec(
-            "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-        });
-        reservationId = null;
-      });
-      if (!persisted) return apiError("media_metadata_failed", 500);
+      if (refused) return refused;
       const row = this.ctx.storage.sql.exec<{
         id: number; kind: string; mime: string; bytes: number; duration_ms: number | null; name: string; created_at: number;
-      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", result.media.key).one();
+      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", media.key).one();
       return apiJson({ ...row, trim_start_ms: null, trim_end_ms: null,
-        url: `/media/${encodeURIComponent(result.media.key)}`, used_by: [] }, 201);
-    } finally {
-      if (reservationId) this.ctx.storage.sql.exec(
-        "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-    }
-  }
-
-  private reserveMediaQuota(reservationId: string, bytes: number): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const now = Date.now();
-      this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-      const usage = readMediaUsage(this.ctx.storage.sql, now);
-      const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
-      if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;
-      this.ctx.storage.sql.exec(
-        "INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES (?, ?, ?)",
-        reservationId, bytes, now);
-      return true;
+        url: `/media/${encodeURIComponent(media.key)}`, used_by: [] }, 201);
     });
   }
 

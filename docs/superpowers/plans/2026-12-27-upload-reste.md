@@ -99,11 +99,11 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 
 **Files:** `src/channel/media-upload.ts` (neu), `src/media.ts`, `src/channel/admin.ts`, `src/channel/media-file.ts`, `src/dashboard/sections/MediaSection.tsx` (Text für `upload_timeout`). Tests: `media.test.ts`, `upload.test.ts`, `media-file.test.ts`, `changes-media.test.ts`.
 
-- [ ] Tests, für Upload und Ersatz: Die Zeile steht beim Aufruf von `put` schon da und nennt dessen Schlüssel. Nach Erfolg ist sie weg.
-- [ ] Tests L2 bis L4 und unerwartete Ausnahme: Danach steht eine Zeile mit `bytes = 0` da, der Fehlercode ist wie bisher, `delete` wurde nicht aufgerufen. Mit gestörtem R2 ist das Kontingent sofort frei, auch bei 99 Medien.
-- [ ] Tests E2 und E3: Angehaltener Strom endet mit `408`. Eine zu alte, fehlende oder vorgemerkte Reservierung lässt weder Medienzeile noch Eintrag zu. Ein Ersatz ohne Zuwachs gelingt.
-- [ ] Vorhandene Tests anpassen, die nach einem Fehler keine Datei und keine Reservierung erwarten (`media-file.test.ts`, `changes-media.test.ts`). Die zu `persistMediaMetadata` in `media.test.ts` entfallen.
-- [ ] Umsetzen. Commit: `🐛 fix(media): Datei eines Uploads in der Reservierung festhalten`
+- [x] Tests, für Upload und Ersatz: Die Zeile steht beim Aufruf von `put` schon da und nennt dessen Schlüssel. Nach Erfolg ist sie weg.
+- [x] Tests L2 bis L4 und unerwartete Ausnahme: Danach steht eine Zeile mit `bytes = 0` da, der Fehlercode ist wie bisher, `delete` wurde nicht aufgerufen. Mit gestörtem R2 ist das Kontingent sofort frei, auch bei 99 Medien.
+- [x] Tests E2 und E3: Angehaltener Strom endet mit `408`. Eine zu alte, fehlende oder vorgemerkte Reservierung lässt weder Medienzeile noch Eintrag zu. Ein Ersatz ohne Zuwachs gelingt.
+- [x] Vorhandene Tests anpassen, die nach einem Fehler keine Datei und keine Reservierung erwarten (`media-file.test.ts`, `changes-media.test.ts`). Die zu `persistMediaMetadata` in `media.test.ts` entfallen.
+- [x] Umsetzen. Commit: `🐛 fix(media): Datei eines Uploads in der Reservierung festhalten`
 
 ### Task 2: Aufräumen im Alarm
 

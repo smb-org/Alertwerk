@@ -1,14 +1,12 @@
-import { ALLOWED_MEDIA_TYPES, MEDIA_RESERVATION_TTL_MS, mediaKind, persistMediaMetadata,
-  storeMediaUpload, type StoredUpload } from "../media";
+import { ALLOWED_MEDIA_TYPES, mediaKind, type StoredUpload } from "../media";
 import { sessionEpochOf } from "../channel-request";
 import type { ChangeActor } from "../shared/changes";
-import { MAX_CHANNEL_MEDIA_BYTES } from "../shared/media-limits";
 import { validateMediaTrim } from "../shared/media-trim";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { changeElement } from "./changes/element";
 import type { ChangeContext } from "./changes/context";
 import { apiError, apiJson, isTwitchId } from "./helpers";
-import { readMediaUsage } from "./media-usage";
+import { runUpload } from "./media-upload";
 
 /** `reason` of the history entry. The old file is gone, so there is nothing to bring back. */
 export const MEDIA_FILE_REASON = "media_file";
@@ -97,65 +95,35 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
     return apiError("media_kind_mismatch", 400);
   }
 
-  const reservationId = crypto.randomUUID();
-  const release = (): void => {
-    changes.sql.exec("DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
-  };
-  try {
-    const result = await storeMediaUpload(request, env, channelId, (bytes) => {
-      let isReserved = false;
-      changes.transaction(() => {
-        const now = Date.now();
-        changes.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-        // The old file's bytes are freed by this upload, and the number of media stays.
-        const reserved = changes.sql.exec<{ bytes: number }>(
-          "SELECT COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one().bytes;
-        const growth = Math.max(0, bytes - row.bytes);
-        if (growth > 0 && readMediaUsage(changes.sql, now).bytes + reserved + growth > MAX_CHANNEL_MEDIA_BYTES) return;
-        changes.sql.exec("INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES (?, ?, ?)",
-          reservationId, growth, now);
-        isReserved = true;
-      });
-      return isReserved;
-    });
-    if (!result.ok) return apiError(result.error, result.status);
-    const { media } = result;
-    const discard = async (response: Response): Promise<Response> => {
-      await env.MEDIA.delete(media.key);
-      return response;
-    };
+  return runUpload({ env, changes, channelId, request, replacedBytes: row.bytes }, async (media, save) => {
     let confirmed: ChangeActor;
     try {
       // The last `await` before the transaction: nothing can take the role away unnoticed.
       confirmed = await confirmActor(env, input.directoryChannelId, actor, sessionEpochOf(request),
         ["owner", "manager", "admin"]);
     } catch (error) {
-      if (error instanceof AuthorizationError) return await discard(apiError(error.code, error.status));
-      await env.MEDIA.delete(media.key);
+      if (error instanceof AuthorizationError) return apiError(error.code, error.status);
       throw error;
     }
     // Deleted, or replaced by someone else, while the file was coming in.
     const current = readRow();
     if (!current || current.pending_deletion === 1 || current.r2_key !== row.r2_key) {
-      return await discard(apiError("media_changed", 409));
+      return apiError("media_changed", 409);
     }
     // A clip must not reach past the new file; without a known length that cannot be told.
     const trimmed = current.trim_start_ms !== null || current.trim_end_ms !== null;
     if (trimmed && !dropTrim && (media.durationMs === null || validateMediaTrim(current, { kind: current.kind,
-      duration_ms: media.durationMs }).length > 0)) return await discard(apiError("trim_exceeds_file", 409));
-    const persisted = await persistMediaMetadata(media, env.MEDIA, () => {
-      changes.transaction(() => changeElement(changes,
-        { kind: "media", key: String(id), actor: confirmed, now: Date.now(),
-          reason: trimmed && dropTrim ? MEDIA_FILE_UNTRIMMED_REASON : MEDIA_FILE_REASON }, () => {
-          // An upload stores no width and height either.
-          changes.sql.exec(`UPDATE media SET r2_key = ?, mime = ?, bytes = ?, duration_ms = ?, width = NULL, height = NULL
-            WHERE id = ?`, media.key, media.mime, media.bytes, media.durationMs, id);
-          if (dropTrim) changes.sql.exec("UPDATE media SET trim_start_ms = NULL, trim_end_ms = NULL WHERE id = ?", id);
-          moveStoredScenes(changes.sql, row.r2_key, media.key, trimmed && dropTrim);
-          release();
-        }));
-    });
-    if (!persisted) return apiError("media_metadata_failed", 500);
+      duration_ms: media.durationMs }).length > 0)) return apiError("trim_exceeds_file", 409);
+    const refused = save(() => changeElement(changes,
+      { kind: "media", key: String(id), actor: confirmed, now: Date.now(),
+        reason: trimmed && dropTrim ? MEDIA_FILE_UNTRIMMED_REASON : MEDIA_FILE_REASON }, () => {
+        // An upload stores no width and height either.
+        changes.sql.exec(`UPDATE media SET r2_key = ?, mime = ?, bytes = ?, duration_ms = ?, width = NULL, height = NULL
+          WHERE id = ?`, media.key, media.mime, media.bytes, media.durationMs, id);
+        if (dropTrim) changes.sql.exec("UPDATE media SET trim_start_ms = NULL, trim_end_ms = NULL WHERE id = ?", id);
+        moveStoredScenes(changes.sql, row.r2_key, media.key, trimmed && dropTrim);
+      }));
+    if (refused) return refused;
     // The file is missing; should it turn up again, nothing refers to it any more.
     try { await env.MEDIA.delete(row.r2_key); }
     catch { /* The medium is replaced; an unused key is all that stays. */ }
@@ -165,7 +133,5 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
       `SELECT id, r2_key, kind, mime, bytes, duration_ms, name, created_at, trim_start_ms, trim_end_ms
        FROM media WHERE id = ?`, id).one();
     return apiJson({ ...updated, url: `/media/${encodeURIComponent(key)}`, used_by: input.usedBy() });
-  } finally {
-    release();
-  }
+  });
 }

@@ -2,6 +2,9 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import { runUpload } from "../../src/channel/media-upload";
+import type { ChangeContext } from "../../src/channel/changes/context";
+import { MEDIA_RESERVATION_TTL_MS, MEDIA_UPLOAD_MAX_MS } from "../../src/media";
 import { MAX_CHANNEL_MEDIA_BYTES } from "../../src/shared/media-limits";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
@@ -10,6 +13,7 @@ type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-ex
 type Rpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
 interface DirectoryRpc {
+  removeMember(channelId: string, userId: string): Promise<boolean>;
   touchUser(userId: string, login: string): Promise<{ epoch: number }>;
   storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
   addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
@@ -76,6 +80,11 @@ const listed = async (channel: Person, id: number): Promise<Json> =>
 const keyOf = (item: Json): string => decodeURIComponent((item.url as string).slice("/media/".length));
 const objects = async (channel: Person): Promise<string[]> =>
   (await env.MEDIA.list({ prefix: `c/${channel.id}/media/` })).objects.map((object) => object.key);
+
+/** The keys of the uploads that were given up, sorted. */
+const abandoned = async (channel: Person): Promise<string[]> =>
+  (await sql(channel, "SELECT reservation_id FROM media_upload_reservation WHERE bytes = 0"))
+    .map((row) => `c/${channel.id}/media/${String(row.reservation_id)}`).sort();
 
 /** A stored medium; `lost` takes its file away. */
 async function medium(channel: Person, values: Omit<Upload, "path"> = {}, lost = true): Promise<Json> {
@@ -145,7 +154,7 @@ describe("POST /media/<id>/file", () => {
     expect(await objects(channel)).toEqual([keyOf(present)]);
   });
 
-  it("prüft Art, Typ, Inhalt, Zuschnitt und Kontingent und lässt nichts liegen", async () => {
+  it("prüft Art, Typ, Inhalt, Zuschnitt und Kontingent; was schon in R2 liegt, ist vorgemerkt", async () => {
     const channel = await addChannel();
     const image = (await medium(channel)).id as number;
     const clip = (await medium(channel, video(5_000), false));
@@ -166,17 +175,21 @@ describe("POST /media/<id>/file", () => {
     await sql(channel, "UPDATE media SET bytes = ? WHERE id = ?", MAX_CHANNEL_MEDIA_BYTES - PNG.byteLength, clip.id as number);
     const tooBig = await replace(channel, image, { bytes: new Uint8Array([...PNG, 1]) });
     expect([tooBig.status, await errorOf(tooBig)]).toEqual([413, "media_limit"]);
-    expect(await objects(channel)).toEqual([]);
-    expect(await sql(channel, "SELECT * FROM media_upload_reservation")).toEqual([]);
+    // Nur die beiden mit unpassendem Zuschnitt kamen bis zum Put.
+    expect(await objects(channel)).toHaveLength(2);
+    expect(await abandoned(channel)).toEqual((await objects(channel)).sort());
     expect((await replace(channel, image)).status).toBe(200);
   });
 
-  it("von zwei gleichzeitigen gewinnt eines; Löschen während des Uploads hinterlässt keine Datei", async () => {
+  it("von zwei gleichzeitigen gewinnt eines; nach Löschen während des Uploads ist die Datei vorgemerkt", async () => {
     const channel = await addChannel();
     const id = (await medium(channel)).id as number;
     const statuses = (await Promise.all([replace(channel, id), replace(channel, id)])).map((response) => response.status);
     expect(statuses.sort()).toEqual([200, 409]);
-    expect(await objects(channel)).toEqual([keyOf(await listed(channel, id))]);
+    const kept = keyOf(await listed(channel, id));
+    // Der Verlierer merkt nur seine eigene Datei vor.
+    expect((await objects(channel)).filter((key) => key !== kept)).toEqual(await abandoned(channel));
+    expect(await abandoned(channel)).toHaveLength(1);
 
     const other = (await medium(channel)).id as number;
     const put = env.MEDIA.put.bind(env.MEDIA);
@@ -187,7 +200,8 @@ describe("POST /media/<id>/file", () => {
     });
     const response = await replace(channel, other);
     expect([response.status, await errorOf(response)]).toEqual([409, "media_changed"]);
-    expect(await objects(channel)).toHaveLength(1);
+    expect((await objects(channel)).filter((key) => key !== kept).sort()).toEqual(await abandoned(channel));
+    expect(await abandoned(channel)).toHaveLength(2);
   });
 
   it("Rechte: Besitzer und Verwalter, sonst niemand, und nie über Kanalgrenzen", async () => {
@@ -248,5 +262,188 @@ describe("POST /media/<id>/file", () => {
     list.mockImplementationOnce(() => new Promise(() => {}));
     expect(await listed(channel, id)).not.toHaveProperty("file_missing");
     expect(await listed(channel, id)).toMatchObject({ file_missing: true });
+  });
+});
+
+const ownMedia = (channel: Person): Promise<Json[]> => sql(channel, "SELECT * FROM media WHERE r2_key NOT LIKE 'default/%' ORDER BY id");
+const reservations = (channel: Person): Promise<Json[]> => sql(channel, "SELECT * FROM media_upload_reservation ORDER BY created_at");
+const entryCount = async (channel: Person): Promise<number> => (await sql(channel, "SELECT seq FROM change_entry")).length;
+
+/** Runs `then` with the key, right after the next file is stored and before the upload goes on. */
+function afterPut(then: (key: string) => Promise<unknown>): void {
+  const put = env.MEDIA.put.bind(env.MEDIA);
+  vi.spyOn(env.MEDIA, "put").mockImplementationOnce(async (...args) => {
+    const stored = await put(...args);
+    await then(args[0]);
+    return stored;
+  });
+}
+
+/** Whoever waits for the longest duration of an upload waits only a moment. */
+function shortenUploads(): void {
+  const real = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, delay?: number, ...args: unknown[]) =>
+    real(run, delay !== undefined && delay > MEDIA_UPLOAD_MAX_MS - 60_000 ? 50 : delay, ...args as [])) as typeof setTimeout);
+}
+
+describe.each(["Upload", "Ersatz"] as const)("Reservierung nennt die Datei: %s", (way) => {
+  type Send = (values?: Omit<Upload, "path">, by?: Person) => Promise<Response>;
+  /** A channel and one way to store a file in it. */
+  async function setup(): Promise<{ channel: Person; send: Send }> {
+    const channel = await addChannel();
+    if (way === "Upload") return { channel, send: (values, by) => upload(channel, { path: "/media", ...values }, by ?? channel) };
+    const { id } = await medium(channel);
+    return { channel, send: (values, by) => replace(channel, id as number, values, by ?? channel) };
+  }
+
+  it("steht vor dem Put da und ist nach Erfolg weg", async () => {
+    const { channel, send } = await setup();
+    let seen: Json[] = [];
+    let key = "";
+    const put = env.MEDIA.put.bind(env.MEDIA);
+    vi.spyOn(env.MEDIA, "put").mockImplementationOnce(async (...args) => {
+      key = args[0];
+      seen = await reservations(channel);
+      return put(...args);
+    });
+    expect((await send()).ok).toBe(true);
+    // Ein Ersatz ohne Zuwachs trägt 1 Byte ein, denn 0 heißt abgebrochen.
+    expect(seen).toMatchObject([{ reservation_id: key.split("/").at(-1), bytes: way === "Upload" ? PNG.byteLength : 1 }]);
+    expect(key).toBe(`c/${channel.id}/media/${String(seen[0]!.reservation_id)}`);
+    expect(await reservations(channel)).toEqual([]);
+    expect(await ownMedia(channel)).toMatchObject([{ r2_key: key }]);
+  });
+
+  it("vor dem Put gescheitert: Reservierung weg", async () => {
+    const { channel, send } = await setup();
+    expect((await send({ bytes: new Uint8Array(9).fill(1) })).status).toBe(400);
+    expect(await reservations(channel)).toEqual([]);
+  });
+
+  it("gescheiterter Put: vorgemerkt, nichts gelöscht, Kontingent auch bei gestörtem R2 sofort frei", async () => {
+    const { channel, send } = await setup();
+    for (let index = (await ownMedia(channel)).length; index < 99; index += 1) {
+      await sql(channel, `INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+        VALUES (?, 'image', 'image/png', 1, 'voll', 0)`, `c/fixture/media/${String(index)}`);
+    }
+    const remove = vi.spyOn(env.MEDIA, "delete").mockRejectedValue(new Error("r2_down"));
+    vi.spyOn(env.MEDIA, "put").mockRejectedValueOnce(new Error("r2_down"));
+    const failed = await send();
+    expect([failed.status, await errorOf(failed)]).toEqual([502, "media_storage_failed"]);
+    expect(await reservations(channel)).toMatchObject([{ bytes: 0 }]);
+    expect(remove).not.toHaveBeenCalled();
+    expect((await upload(channel, { path: "/media" })).status).toBe(201);
+  });
+
+  for (const [table, error] of [["media", "media_metadata_failed"], ["change_element", "change_log_failed"]] as const) {
+    it(`gescheiterte Transaktion (${table}): vorgemerkt, nichts gelöscht`, async () => {
+      const { channel, send } = await setup();
+      const before = [await ownMedia(channel), await entryCount(channel)];
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await sql(channel, `CREATE TRIGGER broken BEFORE ${way === "Ersatz" && table === "media" ? "UPDATE" : "INSERT"} ON ${table}
+        BEGIN SELECT RAISE(ABORT, 'kaputt'); END`);
+      const remove = vi.spyOn(env.MEDIA, "delete");
+      const response = await send();
+      expect([response.status, await errorOf(response)]).toEqual([500, error]);
+      await sql(channel, "DROP TRIGGER broken");
+      expect([await ownMedia(channel), await entryCount(channel)]).toEqual(before);
+      expect(await abandoned(channel)).toEqual(await objects(channel));
+      expect(await objects(channel)).toHaveLength(1);
+      expect(remove).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const [state, query, left] of [
+    ["zu alte", `UPDATE media_upload_reservation SET created_at = created_at - ${String(MEDIA_UPLOAD_MAX_MS)}`, 1],
+    ["vorgemerkte", "UPDATE media_upload_reservation SET bytes = 0", 1],
+    ["fehlende", "DELETE FROM media_upload_reservation", 0]
+  ] as const) {
+    it(`eine ${state} Reservierung lässt weder Medienzeile noch Eintrag zu`, async () => {
+      const { channel, send } = await setup();
+      const before = [await ownMedia(channel), await entryCount(channel)];
+      const remove = vi.spyOn(env.MEDIA, "delete");
+      afterPut(() => sql(channel, query));
+      const response = await send();
+      expect([response.status, await errorOf(response)]).toEqual([408, "upload_timeout"]);
+      expect([await ownMedia(channel), await entryCount(channel)]).toEqual(before);
+      expect(await abandoned(channel)).toHaveLength(left);
+      expect(await reservations(channel)).toHaveLength(left);
+      expect(remove).not.toHaveBeenCalled();
+    });
+  }
+
+  it("ein angehaltener Put endet mit 408 und ist vorgemerkt, auch wenn er danach noch fertig wird", async () => {
+    const { channel, send } = await setup();
+    const before = await ownMedia(channel);
+    shortenUploads();
+    const put = env.MEDIA.put.bind(env.MEDIA);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    let late: Promise<unknown> | undefined;
+    vi.spyOn(env.MEDIA, "put").mockImplementationOnce((...args) => {
+      const work = put(...args).then(async (stored) => { await gate; return stored; });
+      late = work;
+      return work;
+    });
+    const response = await send();
+    expect([response.status, await errorOf(response)]).toEqual([408, "upload_timeout"]);
+    expect(await reservations(channel)).toMatchObject([{ bytes: 0 }]);
+    finish();
+    await late;
+    expect(await ownMedia(channel)).toEqual(before);
+    expect(await abandoned(channel)).toEqual(await objects(channel));
+  });
+});
+
+describe("Reservierungen und Kontingent", () => {
+  it("Reste ab 60 min zählen nicht und bleiben für den Alarm stehen, jüngere zählen", async () => {
+    const channel = await addChannel();
+    const reserve = (id: string, age: number): Promise<unknown> => sql(channel,
+      "INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES (?, ?, ?)", id,
+      MAX_CHANNEL_MEDIA_BYTES, Date.now() - age);
+    await reserve("alt", MEDIA_RESERVATION_TTL_MS);
+    expect((await upload(channel, { path: "/media" })).status).toBe(201);
+    expect(await reservations(channel)).toMatchObject([{ reservation_id: "alt" }]);
+    await reserve("jung", MEDIA_RESERVATION_TTL_MS - 60_000);
+    expect((await upload(channel, { path: "/media" })).status).toBe(413);
+  });
+
+  it("Ersatz: entzogenes Recht und unerwartete Ausnahme merken vor", async () => {
+    const channel = await addChannel();
+    const id = (await medium(channel)).id as number;
+    const manager = await person();
+    await directory().addMember(channel.id, manager.id, "mod", "manager", channel.id);
+    const remove = vi.spyOn(env.MEDIA, "delete");
+    afterPut(() => directory().removeMember(channel.id, manager.id));
+    const refused = await replace(channel, id, {}, manager);
+    expect([refused.status, await errorOf(refused)]).toEqual([403, "forbidden"]);
+    expect(await abandoned(channel)).toHaveLength(1);
+
+    // Das Lesen der Zeile nach dem Put wirft.
+    afterPut(() => sql(channel, "ALTER TABLE media RENAME TO media_weg"));
+    const failed = await replace(channel, id).catch(() => null);
+    expect(failed?.ok ?? false).toBe(false);
+    await sql(channel, "ALTER TABLE media_weg RENAME TO media");
+    expect(await abandoned(channel)).toHaveLength(2);
+    expect(await abandoned(channel)).toEqual((await objects(channel)).sort());
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("eine Ausnahme nach dem Put geht durch und merkt vor, nach dem Speichern ändert sie nichts", async () => {
+    const channel = await addChannel();
+    const run = (isSaved: boolean): Promise<string> => runInDurableObject(env.CHANNEL.getByName(channel.id),
+      async (instance: unknown) => {
+        const changes = (instance as { changeContext(): ChangeContext }).changeContext();
+        const request = new Request("https://channel.internal/media", { method: "POST", body: PNG.slice(), headers: {
+          "content-type": "image/png", "content-length": String(PNG.byteLength), "x-aw-name": "bild.png" } });
+        return runUpload({ env: testEnv, changes, channelId: channel.id, request }, async (_media, save) => {
+          if (isSaved) expect(save(() => undefined)).toBeNull();
+          throw new Error("unerwartet");
+        }).then(() => "ok", (error: Error) => error.message);
+      });
+    expect(await run(true)).toBe("unerwartet");
+    expect(await reservations(channel)).toEqual([]);
+    expect(await run(false)).toBe("unerwartet");
+    expect(await reservations(channel)).toMatchObject([{ bytes: 0 }]);
   });
 });
