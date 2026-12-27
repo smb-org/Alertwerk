@@ -1,9 +1,10 @@
 import { fileLength } from "../../shared/media-trim";
 import type { ResolvedScene } from "../../shared/types";
 import type { LayerWindow } from "../../shared/voice-order";
+import type { VoiceClipEnd } from "../../shared/voice-parts-plan";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
-import { clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
+import { clipEndOf, clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
 
 /**
  * Sound and videos of the playing preview. The timeline drives the clock; this follows it: videos start with their
@@ -12,8 +13,10 @@ import { clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, preview
 
 export interface PlaybackInput {
   scene: ResolvedScene;
-  /** `sceneSpans` of the scene. */
+  /** `sceneWindows` of the scene. */
   windows: ReadonlyMap<string, LayerWindow | null>;
+  /** `clips` aus `sceneVoiceTimes`, wenn die Szene Sprachteile hat. */
+  clips?: ReadonlyMap<string, VoiceClipEnd>;
   media: readonly EditorMedia[];
 }
 
@@ -37,7 +40,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
   let repeatTimer: number | undefined;
   let cancelWait: (() => void) | undefined;
   /** Start, clip and state of each video as last seen; a missing entry is a new element. */
-  let placed = new Map<HTMLVideoElement, { startMs: number | null; clip: string; started: boolean; ended: boolean }>();
+  let placed = new Map<HTMLVideoElement, { startMs: number | null; holdMs: number | null; clip: string; started: boolean; ended: boolean }>();
 
   const videos = (): HTMLVideoElement[] => [...canvas.querySelectorAll<HTMLVideoElement>("video")];
   // An empty clip stays hidden and still, like on the overlay.
@@ -57,14 +60,19 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
       const window = layerWindowOf(video, current.windows);
       const startMs = window?.startMs ?? null;
       const started = startMs !== null && now >= startMs;
-      const ended = layerEnded(window, current.scene.visible_ms, now);
+      const end = clipEndOf(video, current.clips);
+      const holdMs = end?.holdMs ?? null;
+      const held = holdMs !== null && now >= holdMs;
+      const ended = held || layerEnded(window, current.scene.visible_ms, now);
       const known = placed.get(video);
       const clip = clipMark(video);
-      next.set(video, { startMs, clip, started, ended });
+      next.set(video, { startMs, holdMs, clip, started, ended });
       if (!playable(video)) continue;
       // Back in its window a video stood still since its layer ended, so it counts as moved.
-      const moved = round || !known || known.startMs !== startMs || known.clip !== clip || (known.ended && !ended);
-      const localMs = layerLocalMs(window, now);
+      const moved = round || !known || known.startMs !== startMs || known.clip !== clip || (known.ended && !ended) ||
+        // Bild am Ende des Ablaufs: dieselbe Stelle wie beim Vorspulen, auch wenn sich dieses Ende verschiebt.
+        (held && (!known.ended || known.holdMs !== holdMs));
+      const localMs = layerLocalMs(window, now, end);
       if (moved) place(video, localMs, current.media);
       if (!started || ended) { if (!video.paused) video.pause(); }
       // A clip that is already over at the playhead holds its last frame.
@@ -138,10 +146,10 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
     const all = videos();
     for (const video of all) {
       video.pause();
-      if (playable(video)) place(video, layerLocalMs(layerWindowOf(video, current.windows), now), current.media);
+      if (playable(video)) place(video, layerLocalMs(layerWindowOf(video, current.windows), now, clipEndOf(video, current.clips)), current.media);
     }
-    const late = new Set(current.scene.layers.filter((layer) => layer.start !== undefined).map((layer) => layer.id));
-    cancelWait = waitForVideoStart(all.filter((video) => !late.has(video.parentElement?.dataset.layerId ?? "")),
+    // Welche Videos warten, sagt ihr Fenster: Eines hinter einem Teil davor hat in der Szene keinen Anker.
+    cancelWait = waitForVideoStart(all.filter((video) => layerWindowOf(video, current.windows)?.startMs === 0),
       previewStartWaitMs(current.scene) ?? 0, () => store.actions.setPreview({ waiting: false }), view);
   }
 

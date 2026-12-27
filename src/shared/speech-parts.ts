@@ -13,6 +13,9 @@ const POSITIONS: VoicePosition[] = ["before", "with", "after"];
 
 const encoder = new TextEncoder();
 
+/** Ansage oder Nachricht, geprüft und gekürzt, auch an derselben Stelle einzeln. */
+export interface SpeechText { kind: "announcement" | "message"; at: VoicePosition; text: string }
+
 export interface SpeechPart { at: VoicePosition; text: string }
 
 /**
@@ -25,6 +28,17 @@ export type SpeechPartsResult =
   | null;
 
 export function alertSpeechParts(input: AlertSpeechInput, order: VoiceOrder): SpeechPartsResult {
+  const result = alertSpeechTexts(input, order);
+  if (!result?.ok) return result;
+  const { texts, text, last_at } = result;
+  const parts: SpeechPart[] = order.announcement !== order.message ? texts.map(({ at, text: spoken }) => ({ at, text: spoken }))
+    : text ? [{ at: order.announcement, text }] : [];
+  return { ok: true, parts, text, last_at };
+}
+
+/** Wie `alertSpeechParts`, aber mit jedem Text für sich; einer, den der Alert nicht spricht, fehlt. */
+export function alertSpeechTexts(input: AlertSpeechInput, order: VoiceOrder):
+  | { ok: true; texts: SpeechText[]; text: string; last_at: VoicePosition } | { ok: false; reason: "policy" } | null {
   const template = speechTemplate(input);
   if (template === null) return null;
   const { placeholders, blockTerms } = input;
@@ -53,10 +67,10 @@ export function alertSpeechParts(input: AlertSpeechInput, order: VoiceOrder): Sp
   const text = joined();
   // War die durchgefallene Nachricht alles, meldet der Alert den Verstoß wie ohne `tts.order`.
   if (rejected && !text) return { ok: false, reason: "policy" };
-  const parts: SpeechPart[] = order.announcement === order.message ? [{ at: order.announcement, text }]
-    : [{ at: order.announcement, text: announcement }, { at: order.message, text: message }];
-  if (messageFirst) parts.reverse();
-  return { ok: true, parts: parts.filter((part) => part.text), text,
+  const texts: SpeechText[] = [{ kind: "announcement", at: order.announcement, text: announcement },
+    { kind: "message", at: order.message, text: message }];
+  if (messageFirst) texts.reverse();
+  return { ok: true, texts: texts.filter((part) => part.text), text,
     last_at: readMessage && !messageFirst ? order.message : order.announcement };
 }
 

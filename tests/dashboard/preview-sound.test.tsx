@@ -334,6 +334,160 @@ describe("Vorschau: Ton und Videos", () => {
     });
   });
 
+  describe("Ablauf nach tts.order", () => {
+    type Order = NonNullable<AlertDocument["tts"]["order"]>;
+    const RESUB = "channel.subscription.message";
+    const loud = (id: string, mediaId: number, patch: Partial<CompositionLayer> = {}) =>
+      video(id, mediaId, { audio: true, ...patch } as Partial<CompositionLayer>);
+    /** Ansage 2 s, Nachricht 3 s. Das Video zählt höchstens die feste Dauer von 8 s. */
+    function ordered(announcement: Order["announcement"], message: Order["message"], layers = [main(), loud("film", 20)],
+      patch: Partial<AlertDocument> = {}) {
+      const value = doc(layers, patch);
+      value.tts = { ...value.tts, read_user_text: true, order: { announcement, message } };
+      const view = editor(value);
+      act(() => view.store.actions.setPreview({ type: RESUB }));
+      return view;
+    }
+    const press = (key: string, shiftKey = false) =>
+      act(() => { fireEvent.keyDown(document.querySelector("[data-timeline-playhead]")!, { key, shiftKey }); });
+
+    // Nr. 3: Ansage 0 bis 2 s, Video 2 bis 10 s, Nachricht 10 bis 13 s, Ende 15 s.
+    describe("Video nach der Ansage (Nr. 3)", () => {
+      it("startet beim Abspielen nach der Ansage von vorn", () => {
+        const { toggle, frame, clip, shown } = ordered("before", "after");
+        const film = clip("film");
+        toggle(); frame(0); frame(1_900);
+        expect(shown()).toEqual(["main"]);
+        expect([film.muted, playing.has(film), film.currentTime]).toEqual([true, false, 0]);
+        frame(2_050);
+        expect(shown()).toEqual(["film", "main"]);
+        expect([film.muted, playing.has(film), film.currentTime]).toEqual([false, true, 0]);
+      });
+
+      it("steht beim Vorspulen und mit den Pfeiltasten an derselben Stelle", () => {
+        const { store, clip, shown } = ordered("before", "after");
+        const film = clip("film");
+        // Bei 0 zeigt der Editor zum Bearbeiten alles.
+        expect(shown()).toEqual(["film", "main"]);
+        press("ArrowRight");
+        expect(store.getTimeSnapshot()).toBe(50);
+        expect([shown(), film.muted, film.currentTime]).toEqual([["main"], true, 0]);
+        act(() => store.actions.setPreviewTime(5_000));
+        expect([shown(), film.muted, film.currentTime]).toEqual([["film", "main"], false, 3]);
+        act(() => store.actions.setPreviewTime(1_950));
+        expect([shown(), film.muted, film.currentTime]).toEqual([["main"], true, 0]);
+        press("ArrowRight");
+        expect([shown(), film.muted, film.currentTime]).toEqual([["film", "main"], false, 0]);
+        press("Home");
+        expect(shown()).toEqual(["film", "main"]);
+        expect(playing.size).toBe(0);
+      });
+
+      it("hält das Video in jeder Runde wieder zurück", () => {
+        const { store, toggle, frame, clip, shown } = ordered("before", "after");
+        const film = clip("film");
+        act(() => store.actions.setPreview({ loop: true }));
+        toggle(); frame(0); frame(3_000);
+        film.currentTime = 1;
+        expect(playing.has(film)).toBe(true);
+        act(() => { vi.advanceTimersByTime(15_000); });
+        expect(store.getTimeSnapshot()).toBe(0);
+        expect([shown(), film.muted, playing.has(film), film.currentTime]).toEqual([["main"], true, false, 0]);
+        frame(3_000); frame(5_100);
+        expect([shown(), film.muted, playing.has(film), film.currentTime]).toEqual([["film", "main"], false, true, 0]);
+      });
+
+      it("wartet mit dem Start der Uhr nicht auf das zurückgehaltene Video", () => {
+        const { store, toggle } = ordered("before", "after");
+        toggle();
+        expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
+        expect(playing.size).toBe(0);
+      });
+    });
+
+    // Nr. 9: Video 0 bis 8 s, Ansage 8 bis 10 s, Nachricht 10 bis 13 s, Ende 15 s.
+    describe("Stimme nach dem Video (Nr. 9)", () => {
+      it("lässt das letzte Bild stumm stehen", () => {
+        const { toggle, frame, clip, shown } = ordered("after", "after");
+        const film = clip("film");
+        toggle(); frame(0); frame(7_900);
+        expect([film.muted, playing.has(film)]).toEqual([false, true]);
+        frame(8_050);
+        expect([shown(), film.muted, playing.has(film), film.currentTime]).toEqual([["film", "main"], true, false, 8]);
+        frame(12_000);
+        expect([shown(), film.muted, playing.has(film), film.currentTime]).toEqual([["film", "main"], true, false, 8]);
+      });
+
+      it("bleibt beim Vorspulen und mit den Pfeiltasten am letzten Bild und kommt beim Zurückspulen wieder", () => {
+        const { store, toggle, clip, shown } = ordered("after", "after");
+        const film = clip("film");
+        act(() => store.actions.setPreviewTime(12_000));
+        expect([shown(), film.muted, film.currentTime]).toEqual([["film", "main"], true, 8]);
+        press("ArrowRight", true);
+        expect([film.muted, film.currentTime]).toEqual([true, 8]);
+        // Abspielen hinter dem Ende startet es nicht.
+        toggle();
+        expect([playing.has(film), film.currentTime]).toEqual([false, 8]);
+        toggle();
+        act(() => store.actions.setPreviewTime(5_000));
+        expect([film.muted, film.currentTime]).toEqual([false, 5]);
+        toggle();
+        expect([playing.has(film), film.muted]).toEqual([true, false]);
+      });
+
+      it("spielt in der nächsten Runde wieder mit Bild und Ton", () => {
+        const { store, toggle, frame, clip } = ordered("after", "after");
+        const film = clip("film");
+        act(() => store.actions.setPreview({ loop: true }));
+        toggle(); frame(0); frame(9_000);
+        expect(playing.has(film)).toBe(false);
+        act(() => { vi.advanceTimersByTime(15_000); });
+        expect(store.getTimeSnapshot()).toBe(0);
+        expect([film.muted, playing.has(film), film.currentTime]).toEqual([false, true, 0]);
+      });
+
+      it("lässt ein wiederholtes Video stumm weiterlaufen", () => {
+        const { store, toggle, frame, clip } = ordered("after", "after", [main(), loud("film", 3, { loop: true } as Partial<CompositionLayer>)]);
+        const film = clip("film");
+        toggle(); frame(0); frame(7_900);
+        expect(film.muted).toBe(false);
+        frame(8_100);
+        expect([film.muted, playing.has(film)]).toEqual([true, true]);
+        toggle();
+        act(() => store.actions.setPreviewTime(10_000));
+        expect([film.muted, film.currentTime]).toEqual([true, 1]);
+      });
+
+      it("hält ein kürzeres Video neben einem längeren an seinem eigenen Ende an", () => {
+        const { toggle, frame, clip } = ordered("after", "after", [main(), loud("film", 3), video("lang", 20)]);
+        toggle(); frame(0); frame(4_000);
+        expect([clip("film").muted, playing.has(clip("film")), clip("film").currentTime]).toEqual([true, false, 3]);
+        expect(playing.has(clip("lang"))).toBe(true);
+      });
+    });
+
+    it("lässt Uhr und Sound bei einem neuen Ablauf weiterlaufen", () => {
+      const { store, toggle, frame, clip } = ordered("after", "after", undefined, { sound_media_id: 9 });
+      const film = clip("film");
+      const change = (announcement: Order["announcement"], message: Order["message"]) =>
+        act(() => store.actions.mutate((next) => { next.tts.order = { announcement, message }; }));
+      toggle(); frame(0); frame(1_000);
+      const [sound] = sounds();
+      film.currentTime = 1;
+      // Der Sound dauert 4 s, danach spricht die Ansage: Das Video wartet bis 6 s.
+      change("before", "after");
+      expect(store.getTimeSnapshot()).toBe(1_000);
+      expect([film.muted, playing.has(film), film.currentTime]).toEqual([true, false, 0]);
+      frame(1_000); frame(1_100);
+      expect(store.getTimeSnapshot()).toBe(1_100);
+      change("with", "after");
+      expect(film.currentTime).toBeCloseTo(1.1, 5);
+      expect([film.muted, playing.has(film)]).toEqual([false, true]);
+      expect(sounds()).toEqual([sound]);
+      expect(playing.has(sound!)).toBe(true);
+    });
+  });
+
   it("leaves neither sound nor timers behind when it is removed while playing", () => {
     const alert = quiet({ layers: [main(), video("sofort", 20)], duration: { mode: "fixed", min_ms: 3_000, max_ms: 3_000, exact: true } });
     const { store, view, toggle, frame, clip } = editor(alert);

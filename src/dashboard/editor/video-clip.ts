@@ -2,6 +2,7 @@ import { useEffect, useState, type RefObject } from "react";
 import { clipTimeSeconds, fileLength } from "../../shared/media-trim";
 import type { ResolvedScene } from "../../shared/types";
 import type { LayerWindow } from "../../shared/voice-order";
+import type { VoiceClipEnd } from "../../shared/voice-parts-plan";
 import { readVideoTrim, videoStartReady } from "../../stage";
 import type { EditorMedia } from "./preview";
 
@@ -19,9 +20,17 @@ export function layerWindowOf(video: HTMLVideoElement, windows: ReadonlyMap<stri
   return windows.get(video.parentElement?.dataset.layerId ?? "") ?? null;
 }
 
-/** Time since the start of a layer, negative before it; a layer that never plays stays at its start. */
-export function layerLocalMs(window: LayerWindow | null, sceneMs: number): number {
-  return window ? sceneMs - window.startMs : 0;
+/** Wann der Ablauf ein Video anhält und stumm schaltet; `null` für jedes Video ohne einen Ablauf nach `tts.order`. */
+export function clipEndOf(video: HTMLVideoElement, clips: ReadonlyMap<string, VoiceClipEnd> | undefined): VoiceClipEnd | null {
+  return clips?.get(video.parentElement?.dataset.layerId ?? "") ?? null;
+}
+
+/**
+ * Time since the start of a layer, negative before it; a layer that never plays stays at its start. A video held by the
+ * order (`end`) stays at the place where it stopped.
+ */
+export function layerLocalMs(window: LayerWindow | null, sceneMs: number, end: VoiceClipEnd | null = null): number {
+  return window ? Math.min(sceneMs, end?.holdMs ?? Infinity) - window.startMs : 0;
 }
 
 /** Whether a layer that leaves before the end of the scene is gone; the end of the scene itself still shows its layers. */

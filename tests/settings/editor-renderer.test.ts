@@ -4,6 +4,7 @@ import { COMPOSITION_PRESETS } from "../../src/composition-presets";
 import { overlayAnimationStyle, overlayCanvasFit, overlayTiming, readVideoTrim, renderScene, RENDER_SCENE_EFFECTS, videoStartReady } from "../../src/stage";
 import type { ResolvedLayer, ResolvedScene } from "../../src/shared/types";
 import { sceneSpans, type LayerWindow } from "../../src/shared/voice-order";
+import { sceneWindows } from "../../src/shared/voice-parts-plan";
 
 const renderSceneWithEffects = renderScene as unknown as (canvas: HTMLElement, scene: ResolvedScene,
   clock?: Parameters<typeof renderScene>[2], effects?: Parameters<typeof renderScene>[3]) => ReturnType<typeof renderScene>;
@@ -920,6 +921,22 @@ describe("trimmed videos in the shared renderer", () => {
       expect(layer("clip").style.visibility).toBe("hidden");
       await window.happyDOM.abort();
     }
+  });
+
+  it("holds back a video behind a part before it and lets its window release it", async () => {
+    const clip = { ...videoScene().layers[0]!, audio: true };
+    const scene: ResolvedScene = { ...videoScene(), visual_ms: 6_000, visible_ms: 9_000, tts: { url: "", start_ms: 0, ms: 2_000 },
+      layers: [{ ...clip, id: "clip" }, { ...effectsScene().layers[0]!, id: "title", fx: undefined }],
+      voice_order: { parts: [{ url: "", ms: 2_000, at: "before" }], plan: { first_ms: 0, sound_wait_ms: 0, wait_ms: 2_000, last_at: "after",
+        min_visible_ms: 6_000, late_ms: 0, video: { layers: ["clip"], ends: [{ id: "clip", ms: 6_000, by: "clip" }], ms: 6_000, cap_ms: 30_000 } } } };
+    const { window, canvas } = mount(scene, { holdLate: true });
+    const layer = canvas.querySelector<HTMLElement>('[data-layer-id="clip"]')!;
+    // Einen Anker hat das Video in der Szene nicht, sein Start steht nur im Fenster.
+    expect([layer.style.visibility, layer.querySelector("video")!.muted]).toEqual(["hidden", true]);
+    expect(canvas.querySelector<HTMLElement>('[data-layer-id="title"]')!.style.visibility).toBe("");
+    const windows = sceneWindows(scene, overlayTiming);
+    expect([windows.get("clip")!.startMs, windows.get("title")!.startMs]).toEqual([2_000, 0]);
+    await window.happyDOM.abort();
   });
 
   it("shows every layer without holdLate", async () => {

@@ -5,9 +5,12 @@ import {
 } from "../../shared/media-list";
 import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
-import { alertSpeech } from "../../shared/speech";
+import { alertSpeech, type AlertSpeechInput } from "../../shared/speech";
+import { alertSpeechTexts, type SpeechText } from "../../shared/speech-parts";
 import { concreteSubType } from "../../shared/subscription";
-import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
+import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
+import { playableVoiceOrder } from "../../shared/voice-parts";
+import { samplePieceSpans, type SceneSampleVoice, type VoiceSpan } from "../../shared/voice-parts-plan";
 import { subTestPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
@@ -115,12 +118,12 @@ export function examplePlaceholdersForType(type: string, onlyLive = false,
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
  * `ruleConditions` are the conditions of that rule; a sub rule shows a first sub or the upgrade it asks for.
- * `sampleVoiceMs` above 0 gives a document that speaks an example voice of this length.
+ * `sampleVoice` gives a document that speaks an example voice: a length in ms (0 for none) or parts after `tts.order`.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false, sampleVoiceMs = 0, extreme = false, ruleConditions?: RuleConditions): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoice: number | SceneSampleVoice = 0, extreme = false, ruleConditions?: RuleConditions): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
   const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions);
   const placeholders = extreme ? { ...examplesForType, ...extremeExamples } : examplesForType;
@@ -163,7 +166,8 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   return resolveScene(visibleDoc, state, event, {
     canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, soundUrl: sound?.url ?? null,
     availableMediaIds: new Set(media.map((item) => item.id)), textOverride,
-    mediaDurations: clipDurations, clipLengths: clips, choice: listChoice, sampleVoiceMs, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
+    mediaDurations: clipDurations, clipLengths: clips, choice: listChoice,
+    ...(typeof sampleVoice === "number" ? { sampleVoiceMs: sampleVoice } : { sampleVoice }), ...(trims.size > 0 ? { mediaTrims: trims } : {}),
     ...(visual === undefined ? {} : {
       visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}), ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {})
     })
@@ -172,13 +176,22 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
 
 /** Length of the example voice in the editor; the real one is known only in the stream. */
 export const EDITOR_SAMPLE_VOICE_MS = 5_000;
+/** Mit `tts.order` teilt sich die Beispielstimme in Ansage und Nachricht, zusammen gleich lang. */
+export const EDITOR_SAMPLE_PIECE_MS: Record<SpeechText["kind"], number> = { announcement: 2_000, message: 3_000 };
 
-/**
- * Length of the example voice for a preview event, 0 when the stream would have nothing to say. The same function as on
- * the server decides, with the values the event really delivers; the editor does not know the settings of a rule.
- */
-export function editorSampleVoiceMs(doc: AlertDocument,
-  { type, state, blockTerms }: { type: string; state: RenderState; blockTerms: readonly string[] }): number {
+export interface EditorVoiceInput {
+  type: string;
+  state: RenderState;
+  blockTerms: readonly string[];
+  /** Einstellung der Regel zum Vorlesen der Nachricht; ohne sie gilt die des Alerts. */
+  readUserText?: boolean | null;
+}
+
+/** Ein gesprochenes Stück der Beispielstimme; an derselben Stelle bilden beide zusammen einen Teil der Szene. */
+export interface EditorVoicePiece { kind: SpeechText["kind"]; at: VoicePosition; ms: number }
+
+/** What the stream would speak for a preview event: the same input as on the server, with the values the event really delivers. */
+function previewSpeechInput(doc: AlertDocument, { type, state, blockTerms, readUserText = null }: EditorVoiceInput): AlertSpeechInput {
   const placeholders = examplePlaceholdersForType(type, true);
   // Wie im Stream: Die Stimme nennt in `{event}` nie den Befehl.
   const phrase = eventPhrase(type, { ...placeholders, command: "" });
@@ -186,16 +199,57 @@ export function editorSampleVoiceMs(doc: AlertDocument,
   // No event fills `{ai}`: on the server it stays empty in the spoken text, the text of the AI comes as `aiText`.
   placeholders.ai = "";
   const hasMain = doc.layers.some((layer) => layer.type === "text" && layer.role === "main");
-  const speech = alertSpeech({ doc, placeholders, phrase, neutral: state === "neutral",
-    aiText: doc.ai.enabled && hasMain ? examples.ai! : null, textOverride: null, readUserText: null, blockTerms: [...blockTerms] });
-  return speech?.ok ? EDITOR_SAMPLE_VOICE_MS : 0;
+  return { doc, placeholders, phrase, neutral: state === "neutral",
+    aiText: doc.ai.enabled && hasMain ? examples.ai! : null, textOverride: null, readUserText, blockTerms: [...blockTerms] };
+}
+
+/**
+ * Was bei einem Alert mit gültigem `tts.order` zu hören ist, in Abspielreihenfolge; leer, wenn der Stream nichts zu
+ * sagen hätte. `null` ohne `tts.order`: Dann gilt `editorSampleVoiceMs`.
+ */
+export function editorVoicePieces(doc: AlertDocument, input: EditorVoiceInput):
+  { pieces: EditorVoicePiece[]; last_at: VoicePosition } | null {
+  const order = playableVoiceOrder(doc);
+  if (!order) return null;
+  const speech = alertSpeechTexts(previewSpeechInput(doc, input), order);
+  if (!speech?.ok) return { pieces: [], last_at: order.announcement };
+  return { pieces: speech.texts.map(({ kind, at }) => ({ kind, at, ms: EDITOR_SAMPLE_PIECE_MS[kind] })), last_at: speech.last_at };
+}
+
+/** Teile für die Szene: Stücke an derselben Stelle sind wie im Stream ein Audio. */
+export function sampleVoiceOf({ pieces, last_at }: { pieces: readonly EditorVoicePiece[]; last_at: VoicePosition }): SceneSampleVoice {
+  const parts: SceneSampleVoice["parts"] = [];
+  for (const { at, ms } of pieces) {
+    const same = parts.find((part) => part.at === at);
+    if (same) same.ms += ms;
+    else parts.push({ at, ms });
+  }
+  return { parts, last_at };
+}
+
+/** Length of the one example voice of an alert without `tts.order`, 0 when the stream would have nothing to say. */
+export function editorSampleVoiceMs(doc: AlertDocument, input: EditorVoiceInput): number {
+  return alertSpeech(previewSpeechInput(doc, input))?.ok ? EDITOR_SAMPLE_VOICE_MS : 0;
+}
+
+/** Eine Zeile der Zeitleiste für die Beispielstimme. */
+export interface SampleVoiceRow extends VoiceSpan { kind: "sample" | SpeechText["kind"] }
+
+/** Zeilen der Beispielstimme zu einer Szene aus `resolveTimedScene`; nur was gesprochen wird, hat eine. */
+export function sampleVoiceRows(scene: ResolvedScene, doc: AlertDocument, input: EditorVoiceInput): SampleVoiceRow[] {
+  if (!scene.tts) return [];
+  if (!scene.voice_order) return [{ kind: "sample", startMs: scene.tts.start_ms, endMs: scene.tts.start_ms + scene.tts.ms }];
+  const pieces = editorVoicePieces(doc, input)?.pieces ?? [];
+  return samplePieceSpans(scene, pieces).flatMap((span, index) => span ? [{ kind: pieces[index]!.kind, ...span }] : []);
 }
 
 /** The scene with its times, the same for timeline, canvas and playback. Tiles and other previews have no voice. */
 export function resolveTimedScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media" | "extreme">, blockTerms: readonly string[]): ResolvedScene {
+  const input: EditorVoiceInput = { type: preview.type, state: preview.state, blockTerms };
+  const ordered = editorVoicePieces(doc, input);
   return resolveEditorScene(doc, media, sceneSize, preview.type, preview.state, undefined, preview.media, null, false,
-    editorSampleVoiceMs(doc, { type: preview.type, state: preview.state, blockTerms }), preview.extreme);
+    ordered ? sampleVoiceOf(ordered) : editorSampleVoiceMs(doc, input), preview.extreme);
 }
 
 function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,

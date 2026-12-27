@@ -3,7 +3,7 @@ import { hasDirtyDrafts, useDraftRegistry } from "../shell/drafts";
 import { useEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
-import { sceneSpans } from "../../shared/voice-order";
+import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { overlayTiming } from "../../stage";
 import { CanvasStage } from "./CanvasStage";
 import { EditorIcon } from "./EditorIcon";
@@ -73,7 +73,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const playbackInput = useMemo(() => {
     if (!doc) return null;
     const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms);
-    return { scene, windows: sceneSpans(scene, overlayTiming), media };
+    return { scene, windows: sceneWindows(scene, overlayTiming), clips: sceneVoiceTimes(scene)?.clips, media };
   }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize]);
   const playbackRef = useRef<PreviewPlayback | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);

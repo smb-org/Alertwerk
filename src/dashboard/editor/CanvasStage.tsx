@@ -1,13 +1,14 @@
 import { useEffect, useRef } from "react";
 import { overlayCanvasFit, overlayTiming, renderScene, RENDER_SCENE_EFFECTS } from "../../stage";
 import type { CanvasSize, ResolvedScene } from "../../shared/types";
-import { sceneSpans, type LayerWindow } from "../../shared/voice-order";
+import type { LayerWindow } from "../../shared/voice-order";
+import { sceneVoiceTimes, sceneWindows, type VoiceClipEnd } from "../../shared/voice-parts-plan";
 import { layerStateAt } from "./layer-state";
 import { resolveTimedScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
 import type { EditorStore } from "./store";
-import { layerEnded, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
+import { clipEndOf, layerEnded, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
 
 interface CanvasStageProps {
   store: EditorStore;
@@ -31,13 +32,15 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
     let rendered: ReturnType<typeof renderScene> | null = null;
     let scene: ResolvedScene | null = null;
     let windows = new Map<string, LayerWindow | null>();
-    /** Start of the layer each video was last drawn with. */
-    const drawnStarts = new WeakMap<HTMLVideoElement, number | null>();
+    let clips: ReadonlyMap<string, VoiceClipEnd> | undefined;
+    /** Start and end of each video it was last drawn with. */
+    const drawnTimes = new WeakMap<HTMLVideoElement, string>();
 
     /** With the playhead at 0 and nothing playing the canvas is for editing and shows every layer in full. */
     const isEditing = (): boolean => !store.getSnapshot().preview.playing && store.getTimeSnapshot() === 0;
-    const videoSeconds = (video: HTMLVideoElement): number =>
-      previewVideoSeconds(video, layerLocalMs(layerWindowOf(video, windows), store.getTimeSnapshot()), media);
+    const localMsOf = (video: HTMLVideoElement): number =>
+      layerLocalMs(layerWindowOf(video, windows), store.getTimeSnapshot(), clipEndOf(video, clips));
+    const videoSeconds = (video: HTMLVideoElement): number => previewVideoSeconds(video, localMsOf(video), media);
     const seekVideo = (video: HTMLVideoElement): void => {
       try { video.currentTime = videoSeconds(video); } catch { /* Metadata may not be ready. */ }
     };
@@ -61,9 +64,9 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         element.style.opacity = ghost ? "1" : String(state.opacity);
         const video = element.querySelector<HTMLVideoElement>("video");
         if (video) video.muted = !preview.sound || geometry.audio !== true || window === null || milliseconds < window.startMs ||
-          layerEnded(window, scene.visible_ms, milliseconds);
+          layerEnded(window, scene.visible_ms, milliseconds) || milliseconds >= (clipEndOf(video, clips)?.silentMs ?? Infinity);
       }
-      rendered.seekEffects(milliseconds, scene.after_voice ? (id) => windows.get(id) ?? null : undefined);
+      rendered.seekEffects(milliseconds, scene.after_voice || scene.voice_order ? (id) => windows.get(id) ?? null : undefined);
     };
 
     const draw = (): void => {
@@ -110,7 +113,8 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       stage.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
       stage.style.setProperty("--canvas-height", String(canvasSize.h));
       scene = resolveTimedScene(current.doc, media, renderSceneSize, current.preview, current.box.blockTerms);
-      windows = sceneSpans(scene, overlayTiming);
+      windows = sceneWindows(scene, overlayTiming);
+      clips = sceneVoiceTimes(scene)?.clips;
       rendered?.disposeEffects();
       rendered = renderScene(stage, scene, { canvasHeight: frame.offsetHeight || canvasSize.h,
         muted: !current.preview.sound, ttsActive: true, autoplay: false, holdLate: true,
@@ -145,11 +149,12 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       for (const video of rendered.media) {
         if (!(video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement)) continue;
         const window = layerWindowOf(video, windows);
-        syncTrimChange(video, isEditing() ? 0 : layerLocalMs(window, milliseconds), current.preview.playing, media);
+        syncTrimChange(video, isEditing() ? 0 : localMsOf(video), current.preview.playing, media);
         // While playing, `createPreviewPlayback` moves the videos.
-        const drawnStart = drawnStarts.get(video);
-        drawnStarts.set(video, window?.startMs ?? null);
-        if (!current.preview.playing && milliseconds > 0 && drawnStart !== undefined && drawnStart !== (window?.startMs ?? null)) seekVideo(video);
+        const drawn = drawnTimes.get(video);
+        const times = `${String(window?.startMs)}:${String(clipEndOf(video, clips)?.holdMs)}`;
+        drawnTimes.set(video, times);
+        if (!current.preview.playing && milliseconds > 0 && drawn !== undefined && drawn !== times) seekVideo(video);
         if (video.dataset.previewFrameRequested === "true") continue;
         video.dataset.previewFrameRequested = "true";
         requestPreviewFrame(video, media, () => isEditing() ? null : videoSeconds(video));

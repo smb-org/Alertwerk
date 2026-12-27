@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AlertSpeechInput } from "../../src/shared/speech";
-import { alertSpeechParts } from "../../src/shared/speech-parts";
+import { alertSpeechParts, alertSpeechTexts } from "../../src/shared/speech-parts";
 import type { AlertDocument, VoiceOrder, VoicePosition } from "../../src/shared/types";
 
 const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
@@ -208,5 +208,27 @@ describe("alertSpeechParts", () => {
         expect(spoken("Ansage", "a".repeat(200), {}, at).text).toBe(`${"a".repeat(193)} Ansage`);
       }
     });
+  });
+});
+
+describe("alertSpeechTexts", () => {
+  const texts = (at: VoiceOrder, message: string | null = "Hallo", options: Partial<AlertSpeechInput> = {}) =>
+    alertSpeechTexts({ doc: doc("{name} schreibt: {message}"), placeholders: { name: "Testperson", message, args: "" },
+      phrase: "folgt jetzt", neutral: false, aiText: null, textOverride: null, readUserText: null, blockTerms: [], ...options }, at);
+  const announcement = (at: VoicePosition) => ({ kind: "announcement", at, text: "Testperson schreibt:" });
+  const message = (at: VoicePosition) => ({ kind: "message", at, text: "Hallo" });
+
+  it("nennt beide Texte auch an derselben Stelle einzeln", () => {
+    expect(texts(afterAfter)).toEqual({ ok: true, texts: [announcement("after"), message("after")],
+      text: "Testperson schreibt: Hallo", last_at: "after" });
+  });
+
+  it("folgt der Abspielreihenfolge und lässt weg, was nicht gesprochen wird", () => {
+    expect(texts(order("after", "before"))).toMatchObject({ texts: [message("before"), announcement("after")], last_at: "after" });
+    expect(texts(order("with", "after"), null)).toMatchObject({ texts: [announcement("with")], last_at: "after" });
+    expect(texts(order("with", "after"), "Hallo", { readUserText: false })).toMatchObject({ texts: [announcement("with")], last_at: "with" });
+    expect(texts(order("with", "after"), "Pfui", { blockTerms: ["pfui"] })).toMatchObject({ texts: [announcement("with")] });
+    expect(texts(afterAfter, "Hallo", { neutral: true })).toBeNull();
+    expect(texts(afterAfter, "Hallo", { blockTerms: ["schreibt"] })).toEqual({ ok: false, reason: "policy" });
   });
 });

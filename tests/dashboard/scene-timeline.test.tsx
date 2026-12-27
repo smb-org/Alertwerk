@@ -5,8 +5,8 @@ import { createEditorStore } from "../../src/dashboard/editor/store";
 import { clearToast } from "../../src/dashboard/shell/toast";
 import { renderDashboard } from "./test-utils";
 import { sceneAlert } from "./scene-test-utils";
-import type { EditorMedia } from "../../src/dashboard/editor/preview";
-import type { AlertDocument, CompositionLayer, LayerAnimation } from "../../src/shared/types";
+import { editorVoicePieces, resolveTimedScene, sampleVoiceOf, type EditorMedia } from "../../src/dashboard/editor/preview";
+import type { AlertDocument, CompositionLayer, LayerAnimation, VoiceOrder } from "../../src/shared/types";
 
 afterEach(() => { vi.unstubAllGlobals(); clearToast(); });
 
@@ -297,5 +297,143 @@ describe("Zeitleiste mit Beispielstimme", () => {
     act(() => store.actions.mutate((doc) => { doc.tts.enabled = false; }));
     expect(store.getTimeSnapshot()).toBe(12_000);
     expect(document.querySelector<HTMLElement>("[data-timeline-playhead]")!.style.left).toBe("100%");
+  });
+
+  describe("mit Ansage und Nachricht", () => {
+    const RESUB = "channel.subscription.message";
+    const order = (announcement: VoiceOrder["announcement"], message: VoiceOrder["message"]): VoiceOrder => ({ announcement, message });
+    /** Video 12 s, Ansage 2 s, Nachricht 3 s, kein Sound. */
+    function orderDoc(value: VoiceOrder | undefined, layers: CompositionLayer[] = [text(), clip()], patch: Partial<AlertDocument> = {}): AlertDocument {
+      const doc = voiceDoc(layers, { sound_media_id: null, ...patch });
+      return { ...doc, tts: { ...doc.tts, read_user_text: true, ...(value ? { order: value } : {}) } };
+    }
+    function showOrder(doc: AlertDocument, type = RESUB) {
+      const store = createEditorStore({ doc });
+      store.actions.setPreview({ type });
+      renderDashboard(<Timeline store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} />);
+      return store;
+    }
+    const labels = (): string[] => [...document.querySelectorAll<HTMLElement>(".timeline-voice-label")].map((element) => element.textContent!);
+    const names = (): string[] => [...document.querySelectorAll<HTMLElement>(".timeline-tts")].map((element) => element.getAttribute("aria-label")!);
+    const spans = (id: string): Array<[number, number]> =>
+      [...track(id).querySelectorAll<HTMLElement>("[data-timeline-visible]")].map((element) => span(element)!);
+    const lineMs = (total: number): number | null => line() && Number.parseFloat(line()!.style.left) / 100 * total;
+
+    // Die späte Ebene steht 6 s, wie ein Alert nur mit ihr; damit endet jede Szene.
+    it.each([
+      ["Nr. 3", order("before", "after"), [["Ansage", 0, 2], ["Nachricht", 14, 17]], 2, 17],
+      ["Nr. 6", order("with", "after"), [["Ansage", 0, 2], ["Nachricht", 12, 15]], 0, 15],
+      ["Nr. 7", order("after", "before"), [["Nachricht", 0, 3], ["Ansage", 15, 17]], 3, 17],
+      ["Nr. 9", order("after", "after"), [["Ansage", 12, 14], ["Nachricht", 14, 17]], 0, 17]
+    ] as Array<[string, VoiceOrder, Array<[string, number, number]>, number, number]>)(
+      "zeigt je Teil eine Zeile: %s", (_name, value, rows, videoStart, anchor) => {
+        showOrder(orderDoc(value, [text(), clip(), speaker(), frame({ start: "after_voice" })]));
+        const end = anchor + 6;
+        const nearSpans = (actual: Array<[number, number]>, expected: Array<[number, number]>): void => {
+          expect(actual).toHaveLength(expected.length);
+          expected.forEach(([from, to], index) => near(actual[index]!, from, to, end));
+        };
+        const spoken = rows.map(([, from, to]): [number, number] => [from, to]);
+        expect(readout()).toContain(`sichtbar ${String(end)},0 s`);
+        expect(labels()).toEqual(rows.map(([name, from, to]) => `${name} · ${String(to - from)},0 s`));
+        expect(names()).toEqual(rows.map(([name, from, to]) => `${name} von ${String(from)},0 s bis ${String(to)},0 s`));
+        nearSpans([...document.querySelectorAll<HTMLElement>(".timeline-tts")].map((element) => span(element)!), spoken);
+        near(visible("clip"), videoStart, end, end);
+        expect(lineMs(end)).toBeCloseTo(anchor, 5);
+        expect(anchors()).toEqual(["frame:start"]);
+        near(visible("frame"), anchor, end, end);
+        // Die Sprechanzeige steht nur, solange ein Teil spricht. An derselben Stelle ist es ein Audio.
+        nearSpans(spans("speaker"), value.announcement === value.message ? [[spoken[0]![0], spoken[1]![1]]] : spoken);
+      });
+
+    it("lässt die Zeile der Nachricht weg, wenn der Zuschauer nichts schreibt", () => {
+      const store = showOrder(orderDoc(order("with", "after")), "channel.raid");
+      expect(labels()).toEqual(["Ansage · 2,0 s"]);
+      // Vorgelesen würde die Nachricht: Der Einsatz liegt trotzdem am Videoende, hier am Ende der Szene.
+      expect(readout()).toContain("sichtbar 12,0 s");
+      expect(lineMs(12_000)).toBeCloseTo(12_000, 3);
+      act(() => store.actions.mutate((doc) => { doc.tts.read_user_text = false; }));
+      expect(labels()).toEqual(["Ansage · 2,0 s"]);
+      expect(lineMs(12_000)).toBeCloseTo(2_000, 3);
+    });
+
+    it("behält ohne gespeicherten Ablauf eine Beispielstimme", () => {
+      showOrder(orderDoc(undefined));
+      expect(labels()).toEqual(["Beispielstimme · 5,0 s"]);
+      expect(names()).toEqual(["Beispielstimme von 0,0 s bis 5,0 s"]);
+    });
+
+    it("schneidet an der Grenze ab und zeigt dort weder Linie noch Rauten", () => {
+      const layers = [text(), clip(), frame({ start: "after_voice" }), speaker()];
+      const fixed = (ms: number): AlertDocument["duration"] => ({ mode: "fixed", min_ms: ms, max_ms: ms });
+      const long = media.map((item) => item.id === 3 ? { ...item, duration_ms: 60_000 } : item);
+      const store = createEditorStore({ doc: orderDoc(order("after", "after"), layers, { duration: fixed(57_000) }) });
+      renderDashboard(<Timeline store={store} media={long} savedSceneSize={{ w: 1920, h: 1080 }} />);
+      expect(readout()).toContain("sichtbar 56,0 s");
+      expect(labels()).toEqual([]);
+      expect(line()).toBeNull();
+      expect(anchors()).toEqual([]);
+      expect(spans("speaker")).toEqual([]);
+      act(() => store.actions.mutate((doc) => { doc.duration = fixed(55_000); }));
+      expect(names()).toEqual(["Ansage von 55,0 s bis 56,0 s"]);
+      expect(labels()).toEqual(["Ansage · 1,0 s"]);
+      expect(line()).toBeNull();
+    });
+
+    it("zeigt ohne Stimme keine Zeilen und alles sofort", () => {
+      const doc = orderDoc(order("before", "after"), [text(), clip({ start: "after_voice" }), frame({ states: ["normal", "neutral"] })]);
+      const store = showOrder(doc);
+      expect(labels()).toHaveLength(2);
+      act(() => store.actions.mutate((next) => { next.tts.enabled = false; }));
+      expect(labels()).toEqual([]);
+      expect(line()).toBeNull();
+      expect(document.querySelector("[data-timeline-anchor]")).toBeNull();
+      near(visible("clip"), 0, 1, 1);
+      act(() => store.actions.mutate((next) => { next.tts.enabled = true; }));
+      act(() => store.actions.setPreview({ state: "neutral" }));
+      expect(labels()).toEqual([]);
+      near(visible("frame"), 0, 1, 1);
+    });
+
+    describe("Beispielteile", () => {
+      const pieces = (doc: AlertDocument, type = RESUB, more: { blockTerms?: string[]; readUserText?: boolean } = {}) =>
+        editorVoicePieces(doc, { type, state: "normal", blockTerms: [], ...more });
+      const said = (at: VoiceOrder["announcement"]) => ({ kind: "announcement", at, ms: 2_000 });
+      const read = (at: VoiceOrder["message"]) => ({ kind: "message", at, ms: 3_000 });
+
+      it("sind Ansage und Nachricht in Abspielreihenfolge", () => {
+        expect(pieces(orderDoc(order("before", "after")))).toEqual({ pieces: [said("before"), read("after")], last_at: "after" });
+        expect(pieces(orderDoc(order("after", "before")))).toEqual({ pieces: [read("before"), said("after")], last_at: "after" });
+        const same = pieces(orderDoc(order("after", "after")))!;
+        expect(same).toEqual({ pieces: [said("after"), read("after")], last_at: "after" });
+        expect(sampleVoiceOf(same)).toEqual({ parts: [{ at: "after", ms: 5_000 }], last_at: "after" });
+        expect(pieces(orderDoc(undefined))).toBeNull();
+      });
+
+      it("richten sich danach, was der Stream zu sagen hätte", () => {
+        const doc = orderDoc(order("with", "after"));
+        expect(pieces(doc, "channel.raid")).toEqual({ pieces: [said("with")], last_at: "after" });
+        // Eine Regel kann das Vorlesen umstellen.
+        expect(pieces(doc, RESUB, { readUserText: false })).toEqual({ pieces: [said("with")], last_at: "with" });
+        doc.tts.text = "{message}";
+        expect(pieces(doc)).toEqual({ pieces: [read("after")], last_at: "after" });
+        expect(pieces(doc, "channel.raid")!.pieces).toEqual([]);
+        doc.tts.text = "Pfuiwort";
+        expect(pieces(doc, RESUB, { blockTerms: ["pfuiwort"] })!.pieces).toEqual([]);
+        doc.tts.text = "{ai}";
+        expect(pieces(doc)!.pieces).toEqual([read("after")]);
+        doc.ai.enabled = true;
+        expect(pieces(doc)!.pieces).toEqual([said("with"), read("after")]);
+      });
+
+      it("ändern die Szene eines Alerts ohne Ablauf nicht", () => {
+        const doc = orderDoc(undefined, [text({ end: "with_voice" }), clip({ start: "after_voice" })]);
+        const scene = (value: AlertDocument) => resolveTimedScene(value, media, { w: 1920, h: 1080 }, { type: RESUB, state: "normal", media: null }, []);
+        expect(scene(doc)).toMatchObject({ tts: { url: "", start_ms: 0, ms: 5_000 }, after_voice: { voice_end_ms: 5_000 }, visible_ms: 17_000 });
+        expect(scene(doc)).not.toHaveProperty("voice_order");
+        // Ein ungültiges Feld zählt nicht.
+        expect(scene({ ...doc, tts: { ...doc.tts, order: order("with", "with") } })).toEqual(scene(doc));
+      });
+    });
   });
 });

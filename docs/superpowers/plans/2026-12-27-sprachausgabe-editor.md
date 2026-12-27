@@ -130,14 +130,14 @@ Die Felder erscheinen wie „Stimme“ nur bei eingeschalteter Sprachausgabe. Hi
 
 **Vertrag der Anzeige:** Linie „Sprachende“ und Rauten stehen am Einsatz; liegt er an der Grenze, entfallen sie. Die Sprechanzeige ist während **jedes** Teils sichtbar und dazwischen nicht, `visibleSpan` liefert dafür mehrere Abschnitte. Welche Videos warten, sagen die Fenster, nicht `layer.start`: Ein von einem Teil „vor“ zurückgehaltenes Video hat in der Szene keinen Anker. Effekte bekommen auch bei `voice_order` die echten Fenster.
 
-- [ ] Die Tabelle aus Spec 2.2 als Vorlage (neun Kombinationen, mit und ohne Nachricht, Video 10 s, Sprache 3 s und 5 s). Rote Tests, K18: Zeitplan und Fenster treffen sie. Bei gleichen Längen stimmen Editor-Szene und `composeAlertScene` überein, je mit Medienliste, wiederholtem Video, Sound 1,5 s und 6 s, fester Dauer. Mit Zuschnitt zählt die Fassung nach `applySceneTrim`.
-- [ ] Rote Tests: Einsatz bei K6 (18, 13, 15 und 10 s); Nr. 6 ohne Nachricht für beide Vorleseeinstellungen (Review Focus 1); Ausgang nicht vor dem Einsatz; späte Ebene entfällt an der Grenze.
-- [ ] Overlay-Prüfstand gegen den Zeitplan, mit dem die Vorschau rechnet, Anhalten und Ton je Video: zwei Videos (Review Focus 2) und ein Bild aus der Medienliste neben einem wiederholten und einem längeren Video.
-- [ ] Grenze (E9): 57 s feste Dauer, 2 s Ansage danach. Die Vorschau endet bei 56 s ohne die Ansage. Der Prüfstand spricht sie ohne verbrauchte Reserve bei 57 bis 58 s und lässt sie bei voll verbrauchter weg. Dazu ein Teil, den die Grenze abschneidet.
-- [ ] Rote Tests: Beispielteile mit 2 s und 3 s, gleiche Stelle, ohne Nachricht, nichts zu sagen, KI-Text. Ohne `tts.order` bleibt die Szene des Editors gleich.
-- [ ] Rote Tests: Zeilen, Beschriftung und Vorlesenamen (Teil, Start, Ende) für Nr. 3, 6, 7 und 9.
-- [ ] Rote Tests je für Abspielen, Vorspulen, Schleife und Pfeiltasten: Bei Nr. 3 ist das Video bis zu seinem Start verborgen, stumm und angehalten und beginnt dann von vorn. Bei Nr. 9 bleibt das letzte Bild ohne Ton stehen. Zurückspulen vor das Videoende bringt Bild und Ton zurück. Der Abspielkopf bei 0 zeigt zum Bearbeiten alle Ebenen. Bei einem neuen Ablauf während der Wiedergabe laufen Uhr und Sound weiter.
-- [ ] `node scripts/test-overlay-voice-parts.mjs` und beide Baseline-Tests grün. Commit: `✨ feat(editor): Ablauf der Sprachteile in Zeitleiste und Vorschau zeigen`
+- [x] Die Tabelle aus Spec 2.2 als Vorlage (neun Kombinationen, mit und ohne Nachricht, Video 10 s, Sprache 3 s und 5 s). Rote Tests, K18: Zeitplan und Fenster treffen sie. Bei gleichen Längen stimmen Editor-Szene und `composeAlertScene` überein, je mit Medienliste, wiederholtem Video, Sound 1,5 s und 6 s, fester Dauer. Mit Zuschnitt zählt die Fassung nach `applySceneTrim`.
+- [x] Rote Tests: Einsatz bei K6 (18, 13, 15 und 10 s); Nr. 6 ohne Nachricht für beide Vorleseeinstellungen (Review Focus 1); Ausgang nicht vor dem Einsatz; späte Ebene entfällt an der Grenze.
+- [x] Overlay-Prüfstand gegen den Zeitplan, mit dem die Vorschau rechnet, Anhalten und Ton je Video: zwei Videos (Review Focus 2) und ein Bild aus der Medienliste neben einem wiederholten und einem längeren Video.
+- [x] Grenze (E9): 57 s feste Dauer, 2 s Ansage danach. Die Vorschau endet bei 56 s ohne die Ansage. Der Prüfstand spricht sie ohne verbrauchte Reserve bei 57 bis 58 s und lässt sie bei voll verbrauchter weg. Dazu ein Teil, den die Grenze abschneidet.
+- [x] Rote Tests: Beispielteile mit 2 s und 3 s, gleiche Stelle, ohne Nachricht, nichts zu sagen, KI-Text. Ohne `tts.order` bleibt die Szene des Editors gleich.
+- [x] Rote Tests: Zeilen, Beschriftung und Vorlesenamen (Teil, Start, Ende) für Nr. 3, 6, 7 und 9.
+- [x] Rote Tests je für Abspielen, Vorspulen, Schleife und Pfeiltasten: Bei Nr. 3 ist das Video bis zu seinem Start verborgen, stumm und angehalten und beginnt dann von vorn. Bei Nr. 9 bleibt das letzte Bild ohne Ton stehen. Zurückspulen vor das Videoende bringt Bild und Ton zurück. Der Abspielkopf bei 0 zeigt zum Bearbeiten alle Ebenen. Bei einem neuen Ablauf während der Wiedergabe laufen Uhr und Sound weiter.
+- [x] `node scripts/test-overlay-voice-parts.mjs` und beide Baseline-Tests grün. Commit: `✨ feat(editor): Ablauf der Sprachteile in Zeitleiste und Vorschau zeigen`
 
 ### Task 2: Einstellung, Felder und Sperren
 
