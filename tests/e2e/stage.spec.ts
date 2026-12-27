@@ -1067,6 +1067,110 @@ test.describe("Zuschnitt im Overlay", () => {
   });
 });
 
+test.describe("Zwei Textfarben", () => {
+  const VALUE = "#e9a23b";
+  const VALUE_RGB = "rgb(233, 162, 59)";
+  const text = "Raider42s subt AVATAR im 12. Monat und erzählt dazu eine sehr lange Geschichte, die nicht mehr in zwei Zeilen passt.";
+  /** Mitten im Wort, in einem Paar mit Unterschneidung und über den Zeilenumbruch hinweg. */
+  const ranges = [[0, 8], [16, 19], [25, 27], [39, 60]];
+  const layer = (id: string, y: number, extra: Record<string, unknown> = {}, style: Record<string, unknown> = {}) => ({
+    id, type: "text", x: 5, y, w: 60, h: 30, z: 0, opacity: 1, enter: noStageMotion, exit: noStageMotion, text,
+    style: { font: "Schibsted Grotesk", weight: 700, size_pct: 6, color: "#ece9e2", stroke: { color: "#17181b", width_pct: 0.3 },
+      shadow: null, align: "center", valign: "middle", max_lines: 2, bg: null, ...style }, ...extra
+  });
+
+  async function show(page: Page, layers: unknown[]): Promise<void> {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const stage = await openStage(page, (route) => route.abort());
+    // Vor der Szene, damit Effekte mit der richtigen Schrift messen.
+    expect(await page.evaluate(async () => {
+      const loaded = await document.fonts.load('700 65px "Schibsted Grotesk"');
+      return loaded.length;
+    })).toBe(1);
+    stage.alert({ ...stageScene(20_000), canvas: { w: 1920, h: 1080 }, layers }, 25_000);
+    await expect(page.locator("#canvas .aw-layer")).toHaveCount(layers.length);
+    await expect(page.locator("#canvas .aw-layer").first()).toBeVisible();
+  }
+
+  /** Lage jedes Zeichens und Maße des Textes, bezogen auf die Ebene. */
+  const metrics = (page: Page, id: string) => page.locator(`#canvas [data-layer-id="${id}"]`).evaluate((element) => {
+    const origin = element.getBoundingClientRect();
+    const shown = element.querySelector<HTMLElement>(":scope > span")!;
+    const relative = ({ left, top, width, height }: DOMRect) =>
+      [left - origin.left, top - origin.top, width, height].map((value) => Math.round(value * 100) / 100);
+    const characters: number[][] = [];
+    const walker = document.createTreeWalker(shown, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (let index = 0; index < node.textContent!.length; index += 1) {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        characters.push(relative(range.getBoundingClientRect()));
+      }
+    }
+    return { box: relative(shown.getBoundingClientRect()), fontSize: getComputedStyle(shown).fontSize, scrollHeight: shown.scrollHeight,
+      content: shown.textContent, characters };
+  });
+
+  test("Umbruch, Größe, Kürzung und Kontur bleiben gleich", async ({ page }) => {
+    await show(page, [layer("eine", 5), layer("zwei", 40, { inserted: { color: VALUE, ranges } })]);
+    const single = await metrics(page, "eine");
+    const double = await metrics(page, "zwei");
+    expect(double).toEqual(single);
+    expect(single.characters).toHaveLength(text.length);
+    expect(single.scrollHeight).toBeGreaterThan(single.box[3]!);
+    const colored = page.locator('#canvas [data-layer-id="zwei"] > span > span');
+    await expect(colored).toHaveText(["Raider42", "VAT", "12", text.slice(39, 60)]);
+    for (const span of await colored.all()) await expect(span).toHaveCSS("color", VALUE_RGB);
+
+    // Mit gleicher Farbe an beiden Stellen darf kein Bildpunkt abweichen, auch nicht an der Kontur.
+    await colored.evaluateAll((spans) => { for (const span of spans) (span as HTMLElement).style.color = "#ece9e2"; });
+    const shots = await Promise.all(["eine", "zwei"].map(async (id) =>
+      (await page.locator(`#canvas [data-layer-id="${id}"]`).screenshot()).toString("base64")));
+    expect(shots[1] === shots[0]).toBe(true);
+  });
+
+  test("HTML in einem Namen bleibt Text", async ({ page }) => {
+    const name = '<img src=x onerror="window.hit=1">';
+    await show(page, [layer("name", 5, { text: `${name} ist da`, inserted: { color: VALUE, ranges: [[0, name.length]] } })]);
+    await expect(page.locator('#canvas [data-layer-id="name"] > span')).toHaveText(`${name} ist da`);
+    await expect(page.locator("#canvas img")).toHaveCount(0);
+  });
+
+  test("Alle Texteffekte zeigen beide Farben", async ({ page }) => {
+    const short = "Raider42 im 12. Monat";
+    const inserted = { color: VALUE, ranges: [[0, 8], [12, 14]] };
+    const effects = {
+      shiny: { type: "shiny", color: "#ffffff", period_ms: 1800, direction: "forward" },
+      split: { type: "split", duration_ms: 4000, direction: "forward" },
+      decrypt: { type: "decrypt", duration_ms: 4000, direction: "forward" },
+      wave: { type: "wave", amplitude_em: 0.12, period_ms: 1600, direction: "forward" }
+    };
+    await show(page, Object.entries(effects).map(([id, fx], index) =>
+      layer(id, index * 20, { h: 18, text: short, inserted, fx }, { max_lines: 1 })));
+    for (const id of Object.keys(effects)) {
+      const element = page.locator(`#canvas [data-layer-id="${id}"]`);
+      await expect(element.locator("[data-fx-type]"), id).toHaveCount(1);
+      await expect(element, id).not.toHaveAttribute("data-fx-fallback");
+      if (id === "shiny") {
+        await expect(element.locator(":scope > span > span")).toHaveText(["Raider42", "12"]);
+        // Der Lichtstreifen läuft über den ganzen Text, die Farben darunter bleiben stehen.
+        expect(await element.locator('[data-fx-type="shiny"] > span > span').first().evaluate((span) =>
+          getComputedStyle(span).webkitTextFillColor)).toBe("rgba(0, 0, 0, 0)");
+        continue;
+      }
+      const colors = await element.locator("[data-fx-glyph]").evaluateAll((glyphs) => glyphs.map((glyph) => getComputedStyle(glyph).color));
+      expect(colors, id).toEqual([...short.replaceAll(" ", "")].map((_character, index) =>
+        index < 8 || index === 10 || index === 11 ? VALUE_RGB : "rgb(236, 233, 226)"));
+    }
+    for (const id of ["split", "decrypt"]) {
+      const element = page.locator(`#canvas [data-layer-id="${id}"]`);
+      await expect(element.locator("[data-fx-type]"), id).toHaveCount(0, { timeout: 8_000 });
+      await expect(element.locator(":scope > span > span"), id).toHaveText(["Raider42", "12"]);
+    }
+  });
+});
+
 test("captures a Topfi rule variant and the write-only secrets panel at desktop and phone sizes", async ({ page }) => {
   const port = process.env.E2E_PORT ?? "22175";
   const origin = `http://localhost:${port}`;

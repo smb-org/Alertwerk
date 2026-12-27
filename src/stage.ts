@@ -384,7 +384,19 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
     } else if (layer.type === "text") {
       const style = layer.style;
       const text = doc.createElement("span");
-      text.textContent = layer.text ?? "";
+      if (layer.inserted) {
+        const source = layer.text ?? "";
+        let written = 0;
+        for (const [start, end] of layer.inserted.ranges) {
+          const value = doc.createElement("span");
+          value.textContent = source.slice(start, end);
+          value.style.color = layer.inserted.color;
+          if (start > written) text.appendChild(doc.createTextNode(source.slice(written, start)));
+          text.appendChild(value);
+          written = end;
+        }
+        if (written < source.length) text.appendChild(doc.createTextNode(source.slice(written)));
+      } else text.textContent = layer.text ?? "";
       Object.assign(text.style, {
         display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", width: "100%",
         WebkitLineClamp: String(style?.max_lines ?? 1)
@@ -566,11 +578,21 @@ export function createLayerEffectFactory(
 
   if (layer.type === "text" && (effectName === "split" || effectName === "decrypt" || effectName === "wave")) {
     const text = element.querySelector<HTMLElement>("span");
-    const sourceNode = text?.firstChild;
+    const sourceNodes = [...text?.childNodes ?? []];
     const windowWithIntl = view as (Window & { Intl?: typeof Intl }) | null;
     const Segmenter = windowWithIntl?.Intl?.Segmenter;
-    if (!text || !sourceNode || !Segmenter) return fallback("unsupported");
+    if (!text || !sourceNodes.length || !Segmenter) return fallback("unsupported");
     const source = text.textContent ?? "";
+    // The text is one node, or several where inserted values have a color of their own.
+    type TextRun = { node: Node; start: number; end: number; color: string };
+    const readRuns = (nodes: Node[], offset: number): TextRun[] => nodes.flatMap((child) => {
+      const node = child.nodeType === 1 ? child.firstChild : child;
+      if (!node) return [];
+      const start = offset;
+      offset += node.textContent?.length ?? 0;
+      return [{ node, start, end: offset, color: child.nodeType === 1 ? (child as HTMLElement).style.color : "" }];
+    });
+    const sourceRuns = readRuns(sourceNodes, 0);
     const rtlScripts = ["Arabic", "Hebrew", "Syriac", "Thaana", "Nko", "Adlam", "Samaritan", "Mandaic",
       "Old_South_Arabian", "Old_North_Arabian", "Imperial_Aramaic", "Palmyrene", "Nabataean", "Hatran",
       "Phoenician", "Lydian", "Old_Hungarian", "Old_Turkic", "Hanifi_Rohingya", "Yezidi", "Chorasmian",
@@ -640,7 +662,7 @@ export function createLayerEffectFactory(
     };
     type GlyphSlot = { value: string; index: number; left: number; top: number; width: number; height: number };
     const measureSlots = (measuredText: HTMLElement,
-      locate: (part: (typeof graphemes)[number]) => { node: Node; start: number } | null): GlyphSlot[] | null => {
+      runs: TextRun[]): GlyphSlot[] | null => {
       const layerBounds = element.getBoundingClientRect();
       const textBounds = measuredText.getBoundingClientRect();
       const clipBounds = {
@@ -673,11 +695,13 @@ export function createLayerEffectFactory(
       try {
         for (let index = 0; index < graphemes.length; index += 1) {
           const part = graphemes[index]!;
-          const source = locate(part);
-          if (!source) return null;
+          const partEnd = part.index + part.segment.length;
+          const first = runs.find((run) => part.index >= run.start && part.index < run.end);
+          const last = runs.find((run) => partEnd > run.start && partEnd <= run.end);
+          if (!first || !last) return null;
           const range = doc.createRange();
-          range.setStart(source.node, source.start);
-          range.setEnd(source.node, source.start + part.segment.length);
+          range.setStart(first.node, part.index - first.start);
+          range.setEnd(last.node, partEnd - last.start);
           const rect = range.getBoundingClientRect();
           if (![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return null;
           const whitespace = /^\s+$/u.test(part.segment);
@@ -703,7 +727,7 @@ export function createLayerEffectFactory(
       return fallback(reason);
     };
     setLigatures(false);
-    const slots = measureSlots(text, (part) => ({ node: sourceNode, start: part.index }));
+    const slots = measureSlots(text, sourceRuns);
     if (!slots) return fallbackWithLigatures("unsupported");
     const shapingMatches = measureNativeShaping(text);
     if (shapingMatches === null) return fallbackWithLigatures("unsupported");
@@ -734,6 +758,7 @@ export function createLayerEffectFactory(
     });
     viewport.appendChild(replacementMeasure);
     const replacementWidths = new Map<string, number>();
+    const colorAt = (index: number): string => sourceRuns.find((run) => index >= run.start && index < run.end)?.color ?? "";
     let geometryRevision = 0;
     const glyphs: Array<{ element: HTMLElement; content: HTMLElement; slot: typeof slots[number];
       fittedValue: string | null; fittedRevision: number; fittedReplacement: boolean }> = [];
@@ -748,7 +773,7 @@ export function createLayerEffectFactory(
         position: "absolute", left: `${String(slot.left)}px`, top: `${String(slot.top)}px`,
         width: `${String(slot.width)}px`, height: `${String(slot.height)}px`, boxSizing: "border-box",
         display: "flex", alignItems: "center", justifyContent: "flex-start", whiteSpace: "pre",
-        textAlign: "center", color: "inherit", font: "inherit",
+        textAlign: "center", color: colorAt(graphemes[slot.index]!.index) || "inherit", font: "inherit",
         // The slot is the glyph's font box; a matching line height keeps the native baseline rounding.
         lineHeight: `${String(slot.height)}px`
       });
@@ -765,9 +790,16 @@ export function createLayerEffectFactory(
     prefix.style.webkitTextStroke = "0px transparent";
     prefix.style.textShadow = "none";
     prefix.textContent = prefixSource;
-    const suffix = graphemes.slice(animatedCount).map((part) => part.segment).join("");
     const suffixNode = doc.createElement("span");
-    suffixNode.textContent = suffix;
+    for (const run of sourceRuns) {
+      if (run.end <= prefixSource.length) continue;
+      const value = doc.createTextNode(source.slice(Math.max(run.start, prefixSource.length), run.end));
+      if (!run.color) { suffixNode.appendChild(value); continue; }
+      const colored = doc.createElement("span");
+      colored.style.color = run.color;
+      colored.appendChild(value);
+      suffixNode.appendChild(colored);
+    }
     suffixNode.style.textShadow = originalTextShadow;
     text.replaceChildren(prefix, suffixNode);
     element.style.textShadow = "none";
@@ -781,7 +813,7 @@ export function createLayerEffectFactory(
       active = false;
       viewport.remove();
       element.style.textShadow = originalTextShadow;
-      text.replaceChildren(sourceNode);
+      text.replaceChildren(...sourceNodes);
     };
     const restoreForFallback = (reason: string): void => {
       element.dataset.fxFallback = reason;
@@ -792,10 +824,7 @@ export function createLayerEffectFactory(
     const remeasure = (): void => {
       const prefixText = prefix.firstChild;
       if (disposed || !active || !prefixText) return;
-      const suffixText = suffixNode.firstChild;
-      const nextSlots = measureSlots(text, (part) => part.index < prefixSource.length
-        ? { node: prefixText, start: part.index }
-        : suffixText ? { node: suffixText, start: part.index - prefixSource.length } : null);
+      const nextSlots = measureSlots(text, readRuns([prefixText, ...suffixNode.childNodes], 0));
       if (!nextSlots) {
         restoreForFallback("unsupported");
         return;
