@@ -252,6 +252,8 @@ export async function handleRequest(
       const activated = await activateChannel(env, channelId);
       if (!activated.ok) return errorResponse(activated.error, 500);
     }
+    // A manager to remove, without asking Twitch for the login.
+    if (url.searchParams.has("manager")) await store.addMember(channelId, "4568", "e2e_manager", "manager", channelId);
     const now = Math.floor(Date.now() / 1_000);
     const cookie = await createSessionCookie(env.SESSION_KEY, {
       uid: channelId, login, epoch: user.epoch, exp: now + 24 * 60 * 60

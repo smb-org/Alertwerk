@@ -247,6 +247,43 @@ describe("Rollen", () => {
   }
 });
 
+describe("Team", () => {
+  const member = (seq: number, action: "create" | "delete") => entry(seq, { action, restorable: false,
+    actor: { ...actor, role: "owner" }, elements: [{ kind: "member", key: "71", name: "beispiel_helfer",
+      summary: { role: "manager" } }] });
+
+  it("names added and removed managers as a protocol without a way back", async () => {
+    api((call) => standard(call, [member(1, "delete"), member(2, "create")]));
+    open();
+    expect(await screen.findByRole("button", { name: /Manager „beispiel_helfer“ entfernt/u })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Manager „beispiel_helfer“ hinzugefügt/u })).toBeInTheDocument();
+    expect(document.querySelectorAll(".cl-row .cl-flag")).toHaveLength(2);
+    expect([...document.querySelectorAll(".cl-row .cl-flag")].map((flag) => flag.textContent)).toEqual(["Protokoll", "Protokoll"]);
+    expect(document.querySelectorAll(".cl-row input[type=checkbox]")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /^Zurückholen/u })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("combobox", { name: "Art" })).getByRole("option", { name: "Team" })).toHaveValue("member");
+    const side = within(screen.getByRole("complementary", { name: "Eintrag" }));
+    expect(await side.findByText("Rollen lassen sich hier nicht zurückholen. Manager lädt der Besitzer unter „Team“ ein."))
+      .toBeInTheDocument();
+    expect(side.queryByText("Keine Einzelheiten gespeichert.")).not.toBeInTheDocument();
+  });
+
+  it("says once per comparison that an alert preview shows the media of today", async () => {
+    const doc = (volume: number) => ({ name: "Alert", doc: { v: 2, volume, sound_media_id: null, layers: [],
+      ai: { enabled: false, prompt: "" }, duration: { mode: "fixed", min_ms: 2000, max_ms: 2000 },
+      tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false } } });
+    const changed = entry(1, { action: "update", elements: [{ kind: "alert", key: "a", name: "Alert",
+      summary: { fields: ["doc.sound"] } }] });
+    api((call) => /\/changes\/\d+$/u.test(call.url) ? { ...changed, remaining_elements: 0, next_cursor: null,
+      elements: [{ ...changed.elements[0], id: 1, refs: null, before: doc(0.5), after: doc(1),
+        available: true }] } : standard(call, [changed]));
+    open();
+    const side = within(screen.getByRole("complementary", { name: "Eintrag" }));
+    expect(await side.findAllByText("Die Vorschau zeigt die heutigen Medien.")).toHaveLength(1);
+    expect(document.querySelectorAll(".cl-compare figure")).toHaveLength(2);
+  });
+});
+
 describe("Ortswechsel und Doppelklick", () => {
   const complex = plan({ needs_choice: false, counts: { full: 0, limited: 1, impossible: 0 } });
 

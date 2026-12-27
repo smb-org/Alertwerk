@@ -56,11 +56,11 @@
 ### Task 3: Oberfläche
 
 - Modify: `src/dashboard/changes/texts.ts`, `src/dashboard/changes/Detail.tsx`, `src/dashboard/editor/AlertDeleteDialog.tsx`. Test: `tests/dashboard/changes.test.tsx`, der Test zum Löschdialog, `tests/e2e/changes.spec.ts`.
-- [ ] Titel „Manager „beispiel_mod“ hinzugefügt“ bzw. „entfernt“, Filtergruppe „Team“, Teil von `isLogOnly`: „Protokoll“, kein Haken, kein „Zurückholen“.
-- [ ] Einzelheiten: „Rollen lassen sich hier nicht zurückholen. Manager lädt der Besitzer unter „Team“ ein.“
-- [ ] An der Alert-Vorschau ein kurzer Hinweis, einmal je Vergleich: Sie zeigt die heutigen Medien.
-- [ ] Löschdialog: statt „endgültig gelöscht“ steht dort, dass der Alert 90 Tage unter „Änderungen“ zurückholbar ist und seine Medien bleiben.
-- [ ] E2E: Manager entfernen, der Eintrag steht mit Person unter „Änderungen“, bei 1519 × 739 px und 390 px Breite. Das Mitglied entsteht ohne Netz über eine Testhilfe.
+- [x] Titel „Manager „beispiel_mod“ hinzugefügt“ bzw. „entfernt“, Filtergruppe „Team“, Teil von `isLogOnly`: „Protokoll“, kein Haken, kein „Zurückholen“.
+- [x] Einzelheiten: „Rollen lassen sich hier nicht zurückholen. Manager lädt der Besitzer unter „Team“ ein.“
+- [x] An der Alert-Vorschau ein kurzer Hinweis, einmal je Vergleich: Sie zeigt die heutigen Medien.
+- [x] Löschdialog: statt „endgültig gelöscht“ steht dort, dass der Alert 90 Tage unter „Änderungen“ zurückholbar ist und seine Medien bleiben.
+- [x] E2E: Manager entfernen, der Eintrag steht mit Person unter „Änderungen“, bei 1519 × 739 px und 390 px Breite. Das Mitglied entsteht ohne Netz über eine Testhilfe.
 
 ### Task 4: Spec und Abschluss
 

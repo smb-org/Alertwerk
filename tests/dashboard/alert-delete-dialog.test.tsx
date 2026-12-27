@@ -44,6 +44,14 @@ describe("Löschdialog für Alerts", () => {
     ] }));
   });
 
+  it("says that the alert can be brought back for 90 days and that its media stay", async () => {
+    open({});
+    expect(await screen.findByText("Keine Regel nutzt diesen Alert.")).toBeInTheDocument();
+    expect(document.querySelector("[data-alert-delete-summary]")).toHaveTextContent(
+      "Der Alert ist danach 90 Tage unter „Änderungen“ zurückholbar, seine Medien bleiben erhalten.");
+    expect(screen.queryByText(/endgültig/u)).not.toBeInTheDocument();
+  });
+
   it("does not delete the alert that took over the number of the chosen one", async () => {
     const { onDelete } = open({ alert: { id: 1, revision: 1, record_id: "z" } });
     expect(await screen.findByText(/inzwischen ersetzt/u)).toBeInTheDocument();
