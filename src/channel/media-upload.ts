@@ -19,6 +19,8 @@ import { readMediaUsage } from "./media-usage";
 const CLEANUP_RETRY_KEY = "upload_cleanup_retry_at";
 /** R2 takes them in one call. */
 const CLEANUP_LIMIT = 100;
+/** How many uploads may be given up within `MEDIA_RESERVATION_TTL_MS`: their files are in R2 outside the quota. */
+const ABANDONED_LIMIT = 10;
 
 /** The reservation is gone, given up or too old, so its file may be deleted at any time and must not get a row. */
 export class UploadExpiredError extends Error {
@@ -31,15 +33,18 @@ export class UploadExpiredError extends Error {
 /**
  * Checks the quota and reserves, in one transaction; false if it does not fit. For a new file of an existing medium,
  * `replacedBytes` is the size of the old one: only the growth counts, and the number of media stays. Reservations past
- * their time do not count, but they stay: they are all that still names their file.
+ * their time do not count, but they stay: they are all that still names their file. Too many uploads given up lately are
+ * refused as well; older ones do not count there either, so an R2 that deletes nothing never blocks uploads for good.
  */
 export function reserveUpload(ctx: ChangeContext, id: string, bytes: number, now: number, replacedBytes?: number): boolean {
   let isReserved = false;
   ctx.transaction(() => {
     const usage = readMediaUsage(ctx.sql, now);
-    const reserved = ctx.sql.exec<{ count: number; bytes: number }>(
-      `SELECT COUNT(CASE WHEN bytes > 0 THEN 1 END) AS count, COALESCE(SUM(bytes), 0) AS bytes
+    const reserved = ctx.sql.exec<{ count: number; abandoned: number; bytes: number }>(
+      `SELECT COUNT(CASE WHEN bytes > 0 THEN 1 END) AS count, COUNT(CASE WHEN bytes = 0 THEN 1 END) AS abandoned,
+         COALESCE(SUM(bytes), 0) AS bytes
        FROM media_upload_reservation WHERE created_at > ?`, now - MEDIA_RESERVATION_TTL_MS).one();
+    if (reserved.abandoned >= ABANDONED_LIMIT) return;
     const usedBytes = usage.bytes + reserved.bytes;
     const growth = replacedBytes === undefined ? bytes : Math.max(0, bytes - replacedBytes);
     if (replacedBytes === undefined ? exceedsChannelMediaQuota(usage.count + reserved.count, usedBytes, bytes)
@@ -138,14 +143,16 @@ function settleUpload(ctx: ChangeContext, id: string, hasPutStarted: boolean): v
 
 /**
  * When leftovers of uploads have to be cleaned up next, possibly in the past; null if there are none. While files are being
- * deleted (`isPurging`), the end of that run plans again, see `nextChangeDueAt`.
+ * deleted (`isPurging`), the end of that run plans again, see `nextChangeDueAt`. Before the next try is allowed, that time
+ * is the answer without a look at the table; if nothing is left by then, the alarm finds nothing to do.
  */
 export function nextUploadCleanupAt(ctx: ChangeContext, now: number, isPurging = false): number | null {
   if (!canCleanUp(ctx) || channelOf(ctx) === null) return null;
+  const planned = (dueAt: number): number => isPurging ? Math.max(dueAt, now + CLEANUP_INTERVAL_MS) : dueAt;
+  const retryAt = Number(ctx.readKv(CLEANUP_RETRY_KEY)) || 0;
+  if (retryAt > now) return planned(retryAt);
   const oldest = ctx.sql.exec<{ at: number | null }>("SELECT MIN(created_at) AS at FROM media_upload_reservation").one().at;
-  if (oldest === null) return null;
-  const dueAt = Math.max(oldest + MEDIA_RESERVATION_TTL_MS, Number(ctx.readKv(CLEANUP_RETRY_KEY)) || 0);
-  return isPurging ? Math.max(dueAt, now + CLEANUP_INTERVAL_MS) : dueAt;
+  return oldest === null ? null : planned(Math.max(oldest + MEDIA_RESERVATION_TTL_MS, retryAt));
 }
 
 /** Whether `cleanUpUploads` has something to do. */

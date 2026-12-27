@@ -6,6 +6,7 @@ import { runUpload } from "../../src/channel/media-upload";
 import type { ChangeContext } from "../../src/channel/changes/context";
 import { MEDIA_RESERVATION_TTL_MS, MEDIA_UPLOAD_MAX_MS } from "../../src/media";
 import { MAX_CHANNEL_MEDIA_BYTES } from "../../src/shared/media-limits";
+import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -32,9 +33,8 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const WEBM = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4, 5, 6, 7, 8]);
 let sequence = 0;
 
-async function person(): Promise<Person> {
+async function person(id = uniqueTwitchId()): Promise<Person> {
   sequence += 1;
-  const id = uniqueTwitchId();
   const login = `datei_${String(sequence)}`;
   const { epoch } = await directory().touchUser(id, login);
   await directory().storeIdentityToken(id, "fixture-identity-token", Date.now());
@@ -431,6 +431,56 @@ describe("Reservierungen und Kontingent", () => {
     expect(await reservations(channel)).toMatchObject([{ reservation_id: "alt" }]);
     await reserve("jung", MEDIA_RESERVATION_TTL_MS - 60_000);
     expect((await upload(channel, { path: "/media" })).status).toBe(413);
+  });
+
+  it("nach 10 Abbrüchen binnen einer Stunde ist Schluss, für Upload und Ersatz; danach geht es wieder", async () => {
+    const channel = await addChannel();
+    const id = (await medium(channel)).id as number;
+    const put = vi.spyOn(env.MEDIA, "put").mockRejectedValue(new Error("r2_down"));
+    for (let index = 0; index < 10; index += 1) {
+      const failed = index % 2 === 0 ? await upload(channel, { path: "/media" }) : await replace(channel, id);
+      expect([failed.status, await errorOf(failed)]).toEqual([502, "media_storage_failed"]);
+    }
+    put.mockRestore();
+    const next = vi.spyOn(env.MEDIA, "put");
+    for (const refused of [await upload(channel, { path: "/media" }), await replace(channel, id)]) {
+      expect([refused.status, await errorOf(refused)]).toEqual([413, "media_limit"]);
+    }
+    expect(next).not.toHaveBeenCalled();
+    expect(await reservations(channel)).toHaveLength(10);
+    // Die Reste liegen noch da, etwa weil R2 weiter nicht löscht, zählen aber nicht mehr.
+    await sql(channel, "UPDATE media_upload_reservation SET created_at = created_at - ?", MEDIA_RESERVATION_TTL_MS);
+    expect((await upload(channel, { path: "/media" })).status).toBe(201);
+    expect((await replace(channel, id)).status).toBe(200);
+    expect(await reservations(channel)).toHaveLength(10);
+  });
+
+  it("ein Super-Admin lädt auch in einen gesperrten Kanal hoch", async () => {
+    const channel = await addChannel();
+    const admin = await person("9001");
+    await directory().setStatus(channel.id, "suspended");
+    await sql(channel, "INSERT OR REPLACE INTO kv (key, value) VALUES ('admin', ?)", JSON.stringify({ suspended: true }));
+    const response = await upload(channel, { path: "/media" }, admin);
+    expect(response.status, await response.clone().text()).toBe(201);
+    expect(await ownMedia(channel)).toHaveLength(1);
+    expect(await reservations(channel)).toEqual([]);
+    expect(await sql(channel, "SELECT actor_id, actor_role FROM change_entry ORDER BY seq DESC LIMIT 1"))
+      .toEqual([{ actor_id: "9001", actor_role: "admin" }]);
+  });
+
+  it("eine Person ohne Session-Epoche bekommt 403, die Datei ist vorgemerkt", async () => {
+    const channel = await addChannel();
+    const id = (await medium(channel)).id as number;
+    const before = [await ownMedia(channel), await entryCount(channel)];
+    for (const [index, path] of ["/media", `/media/${String(id)}/file`].entries()) {
+      const response = await env.CHANNEL.getByName(channel.id).fetch(new Request(`https://channel.internal${path}`, {
+        method: "POST", body: PNG.slice(), headers: { ...actorHeaders(), "content-type": "image/png",
+          "content-length": String(PNG.byteLength), "x-aw-name": "neu" } }));
+      expect([response.status, await errorOf(response)], path).toEqual([403, "forbidden"]);
+      expect(await abandoned(channel)).toHaveLength(index + 1);
+      expect(await abandoned(channel)).toEqual((await objects(channel)).sort());
+    }
+    expect([await ownMedia(channel), await entryCount(channel)]).toEqual(before);
   });
 
   it("Ersatz: eine unerwartete Ausnahme merkt vor", async () => {

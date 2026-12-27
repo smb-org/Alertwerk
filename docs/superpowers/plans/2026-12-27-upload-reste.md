@@ -33,7 +33,7 @@ Nicht betroffen: Der Papierkorb (`trash.ts`, `cleanup.ts`) löscht erst die Date
 | E2 | Woran erkennt das Aufräumen einen laufenden Upload? | Nur am Alter. Eine Liste im Speicher ginge beim Neustart verloren, während ein alter Put noch laufen kann. Dafür bekommt jeder Upload eine Höchstdauer von **30 min** ab der Reservierung; aufgeräumt wird ab **60 min** (`MEDIA_RESERVATION_TTL_MS`). 50 MB in 30 min sind rund 230 kbit/s |
 | E3 | Commit gegen Aufräumen | Der Commit gelingt nur, solange die Reservierung da, nicht als abgebrochen vorgemerkt und jünger als 30 min ist. Beide Fenster überschneiden sich nie, dazwischen liegen 30 min für Uhrenabweichung und späte Puts |
 | E4 | Abbruch nach begonnenem Put | `bytes = 0` setzen, sonst nichts. Das geht synchron und ohne R2, das Kontingent ist also auch bei gestörtem R2 sofort frei. Die Datei liegt bis zum Alarm außerhalb des Kontingents |
-| E5 | Kontingent | Es zählen Reservierungen unter 60 min, bei der Anzahl nur die mit `bytes > 0`. Ältere Reste zählen nicht, wie heute: Der Nutzer sieht sie nicht und kann sie nicht löschen |
+| E5 | Kontingent | Es zählen Reservierungen unter 60 min, bei der Anzahl nur die mit `bytes > 0`. Ältere Reste zählen nicht, wie heute: Der Nutzer sieht sie nicht und kann sie nicht löschen. Ab 10 aufgegebenen Reservierungen unter 60 min wird jeder weitere Upload und Ersatz mit `media_limit` abgelehnt, denn ihre Dateien liegen außerhalb des Kontingents |
 | E6 | Wiederholung | Stündlich, ohne Obergrenze und ohne Aufgabe |
 | E7 | Verlauf | Kein Eintrag. Es gab nie ein Medium |
 
@@ -58,7 +58,7 @@ Nicht betroffen: Der Papierkorb (`trash.ts`, `cleanup.ts`) löscht erst die Date
 3. Die übrigen Schlüssel in einem Aufruf löschen, höchstens 8 s. Ein fehlendes Objekt ist kein Fehler.
 4. Bei Erfolg diese Reservierungen entfernen und die Sperrzeit aufheben; weitere sind dann sofort fällig. Bei Fehler oder Ablauf bleibt alles bis zum nächsten Versuch.
 
-**Scheduler:** `nextWake()` nimmt „Fällig ab“ (älteste Reservierung + 60 min, frühestens die Sperrzeit) als weiteren Kandidaten, im aktiven wie im gesperrten Zweig. Nach dem Reservieren wird einmal geplant, sonst bliebe ein gesperrter Kanal ohne Alarm. Gelöscht wird aus `cleanUpChanges` heraus in derselben Hintergrundaufgabe wie der Papierkorb (`mediaPurgeTask`), beide Teile nebeneinander und mit eigener Frist: Ein hängendes R2 hält keinen Alert auf.
+**Scheduler:** `nextWake()` nimmt „Fällig ab“ (älteste Reservierung + 60 min, frühestens die Sperrzeit; liegt diese in der Zukunft, gilt sie ohne Abfrage der Tabelle) als weiteren Kandidaten, im aktiven wie im gesperrten Zweig. Nach dem Reservieren wird einmal geplant, sonst bliebe ein gesperrter Kanal ohne Alarm. Gelöscht wird aus `cleanUpChanges` heraus in derselben Hintergrundaufgabe wie der Papierkorb (`mediaPurgeTask`), beide Teile nebeneinander und mit eigener Frist: Ein hängendes R2 hält keinen Alert auf.
 
 Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fällig, gleich welcher Art, plant `nextWake()` es frühestens in 1 h (wie `isPurging` in `nextChangeDueAt`), sonst weckte sich der Kanal in Dauerschleife. Das Ende der Aufgabe plant neu, dann ist es sofort dran.
 
@@ -129,4 +129,4 @@ Solange die Aufgabe läuft, startet keine zweite. Wird währenddessen etwas fäl
 
 ### Task 4: Abschluss
 
-- [ ] Alle Prüfbefehle aus `AGENTS.md`, danach unabhängige Durchsicht mit Blick auf: Kann ein Ablauf eine Datei mit Medienzeile löschen? Verlässt ein Ausgang nach begonnenem Put den Weg ohne Abschließen oder Vormerken?
+- [x] Alle Prüfbefehle aus `AGENTS.md`, danach unabhängige Durchsicht mit Blick auf: Kann ein Ablauf eine Datei mit Medienzeile löschen? Verlässt ein Ausgang nach begonnenem Put den Weg ohne Abschließen oder Vormerken?

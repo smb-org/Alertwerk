@@ -182,6 +182,25 @@ describe("Reste abgebrochener Uploads", () => {
     expect(await reservations(channel)).toEqual([]);
   });
 
+  it("bis zum Ende der Sperrzeit wird die Tabelle nicht gelesen", async () => {
+    const channel = await addChannel();
+    const now = Date.now();
+    await addLeftover(channel, "rest", now - HOUR);
+    await within(channel, (ctx) => {
+      let reads = 0;
+      const counting = { ...ctx, sql: { exec: (query: string, ...values: SqlStorageValue[]) => {
+        if (query.includes("media_upload_reservation")) reads += 1;
+        return ctx.sql.exec(query, ...values);
+      } } as unknown as SqlStorage };
+      ctx.writeKv(RETRY_KEY, String(now + MINUTE));
+      expect(nextUploadCleanupAt(counting, now)).toBe(now + MINUTE);
+      expect(nextUploadCleanupAt(counting, now, true)).toBe(now + HOUR);
+      expect(reads).toBe(0);
+      expect(nextUploadCleanupAt(counting, now + MINUTE)).toBe(now + MINUTE);
+      expect(reads).toBe(1);
+    });
+  });
+
   for (const suspended of [false, true]) {
     it(`gestörtes R2 oder gestörte Ablage weckt den ${suspended ? "gesperrten" : "aktiven"} Kanal nicht in Dauerschleife`, async () => {
       const channel = await addChannel(suspended);
@@ -356,6 +375,43 @@ describe("Abbruch bis Aufräumen", () => {
     await alarm(channel);
     expect(await files(channel)).toEqual([]);
     expect(await reservations(channel)).toEqual([]);
+  });
+});
+
+describe("Commit gegen Aufräumen", () => {
+  it("wird der Put fertig, während der Alarm dieselbe Datei löscht, entsteht kein Medium", async () => {
+    const channel = await addChannel();
+    const put = env.MEDIA.put.bind(env.MEDIA);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    let key = "";
+    vi.spyOn(env.MEDIA, "put").mockImplementationOnce(async (...args) => {
+      key = args[0];
+      await gate;
+      return put(...args);
+    });
+    // Ohne Konto, denn eine Person bräuchte hier eine Session im Verzeichnis.
+    const pending = within(channel, async (_ctx, instance) => {
+      const response = await (instance.fetch as (request: Request) => Promise<Response>).call(instance,
+        new Request("https://channel.internal/media", { method: "POST", body: PNG.slice(), headers: {
+          "x-alertwerk-actor-kind": "admin_token", "content-type": "image/png",
+          "content-length": String(PNG.byteLength), "x-aw-name": "bild.png" } }));
+      return { status: response.status, body: await response.json() };
+    });
+    await vi.waitFor(() => { expect(key).not.toBe(""); });
+    const { calls, release } = watchDeletes(() => true);
+    await letHourPass(channel);
+    await runDurableObjectAlarm(channel.stub);
+    expect(calls).toEqual([[key]]);
+    finish();
+    expect(await pending).toEqual({ status: 408, body: { error: "upload_timeout" } });
+    expect(await files(channel)).toHaveLength(1);
+    expect(await reservations(channel)).toHaveLength(1);
+    release();
+    await channel.rpc.drainBackgroundWorkForTest();
+    expect(await files(channel)).toEqual([]);
+    expect(await reservations(channel)).toEqual([]);
+    expect(await sql(channel, "SELECT id FROM media WHERE r2_key LIKE 'c/%'")).toEqual([]);
   });
 });
 
