@@ -432,7 +432,7 @@ describe("multichannel Worker routes", () => {
       "x-alertwerk-actor-login": login, "x-alertwerk-actor-role": "owner" };
     for (const [index, item] of seen.entries()) {
       expect(Object.fromEntries([...item.headers].filter(([name]) => name.startsWith("x-alertwerk-"))))
-        .toEqual(index === 3 ? {} : index === 2 ? { ...owner, "x-alertwerk-session-epoch": "0" } : owner);
+        .toEqual(index === 3 ? {} : index !== 1 ? { ...owner, "x-alertwerk-session-epoch": "0" } : owner);
       expect(item.headers.get("x-other")).toBe("kept");
     }
     expect(await seen[0]!.text()).toBe("file-bytes");

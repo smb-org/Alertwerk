@@ -1,6 +1,6 @@
 import { MEDIA_TRASH_RETENTION_MS } from "../../shared/changes";
 import { deleteMediaObject } from "../../media";
-import { CLEANUP_INTERVAL_MS } from "../constants";
+import { CLEANUP_INTERVAL_MS, R2_CLEANUP_DURATION_MS } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { systemActor } from "./actor";
 import { SCHEMA_VERSION } from "../schema";
@@ -18,14 +18,12 @@ const TRIM_RETRY_KEY = "change_trim_retry_at";
 /** One import can have thousands of elements and 100 MB, so a tick is also limited by what it really deletes. */
 const TRIM_ELEMENT_LIMIT = 2_000;
 const TRIM_BYTE_LIMIT = 8 * 1024 * 1024;
-/** How long one run may wait for R2, over all its files. */
-const PURGE_DURATION_MS = 8_000;
 
 /**
  * Before the migration there are no tables, and `nextWake` can already run then. After a rollback from a later version
  * nothing is deleted for good, because only that version knows what it still needs.
  */
-function canCleanUp(ctx: ChangeContext): boolean {
+export function canCleanUp(ctx: ChangeContext): boolean {
   return storedSchemaVersion(ctx) === SCHEMA_VERSION;
 }
 
@@ -88,7 +86,7 @@ export function trimDueChanges(ctx: ChangeContext, now: number): void {
  * that is noted before R2 is asked.
  */
 export async function purgeDueMedia(ctx: ChangeContext, bucket: Bucket, now: number, limit = 5,
-  deadlineAt = Date.now() + PURGE_DURATION_MS): Promise<void> {
+  deadlineAt = Date.now() + R2_CLEANUP_DURATION_MS): Promise<void> {
   const before = readPurgeRetry(ctx);
   const failed = new Set(before.ids);
   const attempted = new Set<number>();
@@ -189,10 +187,10 @@ function recordPurge(ctx: ChangeContext, medium: PendingMedium, reason: string, 
 }
 
 /** R2 cannot be cancelled. If it answers after all, the file is gone, and deleting it again does no harm. */
-async function settleBefore<T>(work: Promise<T>, deadlineAt: number): Promise<T> {
+export async function settleBefore<T>(work: Promise<T>, deadlineAt: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => { reject(new DOMException("media_purge_timeout", "TimeoutError")); }, Math.max(1, deadlineAt - Date.now()));
+    timer = setTimeout(() => { reject(new DOMException("r2_delete_timeout", "TimeoutError")); }, Math.max(1, deadlineAt - Date.now()));
   });
   try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
 }

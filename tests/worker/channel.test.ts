@@ -9582,7 +9582,9 @@ describe("ChannelObject upgrade from schema 16", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
     const uploaded = await instance.fetch(new Request("https://channel.internal/media", {
       method: "POST", body: png as BodyInit,
-      headers: { ...actorHeaders(), "content-type": "image/png", "content-length": String(png.byteLength), "x-aw-name": "bild.png" }
+      // Without an account: an upload asks the directory about the session of a person, and there is none here.
+      headers: { "x-alertwerk-actor-kind": "admin_token", "content-type": "image/png",
+        "content-length": String(png.byteLength), "x-aw-name": "bild.png" }
     }));
     expect(uploaded.status, await uploaded.clone().text()).toBe(201);
     const imageId = (await uploaded.json() as { id: number }).id;

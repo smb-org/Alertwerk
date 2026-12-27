@@ -320,6 +320,28 @@ describe("Medien upload without an answer", () => {
   });
 });
 
+it.each([
+  [408, "upload_timeout", "Das Hochladen hat zu lange gedauert."],
+  [403, "forbidden", "Du darfst in diesem Kanal keine Medien hochladen."],
+  [503, "authorization_unavailable", "Die Berechtigung ließ sich gerade nicht prüfen."]
+])("explains an upload that ended with %i %s", async (status, error, expected) => {
+  vi.stubGlobal("XMLHttpRequest", class {
+    upload = { onprogress: null };
+    onload: (() => void) | null = null;
+    status = status;
+    responseText = JSON.stringify({ error });
+    open(): void {}
+    setRequestHeader(): void {}
+    send(): void { this.onload?.(); }
+  });
+  stubApi(() => Response.json({ media: [], usage: usage() }));
+  renderDashboard(<MediaSection channelId="fixture" active />);
+  await screen.findByRole("meter");
+  fireEvent.change(document.querySelector("[data-media-upload]")!,
+    { target: { files: [new File(["a"], "a.png", { type: "image/png" })] } });
+  await waitFor(() => expect(document.querySelector("[data-media-status]")).toHaveTextContent(expected));
+});
+
 describe("Medien upload without an answer and an unreliable list", () => {
   function failingUpload(): void {
     vi.stubGlobal("XMLHttpRequest", class {
