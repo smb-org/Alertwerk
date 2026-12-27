@@ -249,7 +249,7 @@ export function resolveScene(
   const eventTemplate = event.phrase ?? placeholders.event ?? eventPhrase(event.type, placeholders);
   placeholders.event = renderTemplate(eventTemplate, placeholders);
 
-  const visualMs = options.visualMs ?? resolveDuration(doc, options.mediaDurations);
+  const visualMs = options.visualMs ?? resolveDuration(doc, state, options.mediaDurations);
   const voice = resolveVoice(doc, options);
   const exact = doc.duration.exact === true && doc.duration.mode === "media";
   const hasViewerText = state === "neutral";

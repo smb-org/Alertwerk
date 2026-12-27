@@ -4,7 +4,8 @@
  */
 import { hasUrlOrDomain, matchesBlockTerms, normalizePolicyText } from "../text-policy";
 import {
-  SPEECH_MAX_BYTES, SPEECH_MAX_CHARACTERS, cutSpoken, renderTemplate, speechTemplate, type AlertSpeechInput
+  SPEECH_MAX_BYTES, SPEECH_MAX_CHARACTERS, cutSpoken, renderTemplate, speaksCommand, speechTemplate,
+  type AlertSpeechInput
 } from "./speech";
 import type { VoiceOrder, VoicePosition } from "./types";
 
@@ -39,7 +40,10 @@ export function alertSpeechParts(input: AlertSpeechInput, order: VoiceOrder): Sp
 
   // Das Budget bekommt zuerst die Ansage, auch wenn die Nachricht vor ihr spricht. Das Leerzeichen dazwischen zählt mit.
   const used = announcement ? announcement + " " : "";
-  let message = readMessage ? cutSpoken(String(placeholders.message ?? ""),
+  // Die Nachricht beginnt mit dem Befehl; spricht ihn schon die Ansage, folgt nur der Rest.
+  const commandSpoken = input.aiText === null && speaksCommand(template, placeholders) &&
+    keepsCommand(announcement, template, placeholders);
+  let message = readMessage ? cutSpoken(String((commandSpoken ? placeholders.args : placeholders.message) ?? ""),
     SPEECH_MAX_CHARACTERS - Array.from(used).length, SPEECH_MAX_BYTES - encoder.encode(used).byteLength) : "";
   const joined = () => (messageFirst ? [message, announcement] : [announcement, message]).filter(Boolean).join(" ");
   // Die Verkettung zählt mit, damit kein Sperrbegriff über die Naht rutscht.
@@ -54,6 +58,13 @@ export function alertSpeechParts(input: AlertSpeechInput, order: VoiceOrder): Sp
   if (messageFirst) parts.reverse();
   return { ok: true, parts: parts.filter((part) => part.text), text,
     last_at: readMessage && !messageFirst ? order.message : order.announcement };
+}
+
+/** Whether the cut announcement still holds the whole command the template put into it. */
+function keepsCommand(announcement: string, template: string, values: AlertSpeechInput["placeholders"]): boolean {
+  const upToCommand = /^[\s\S]*?\{command\}/iu.exec(template)?.[0] ?? "";
+  const needed = normalizePolicyText(renderTemplate(upToCommand, { ...values, message: "", args: "" }));
+  return announcement.length >= needed.length;
 }
 
 function isSpeakable(text: string, blockTerms: string[]): boolean {
