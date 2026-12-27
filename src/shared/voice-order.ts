@@ -68,7 +68,7 @@ export function groupLength(input: VoiceOrderInput, group: CompositionLayer[]): 
   const doc: AlertDocument = { ...input.doc, sound_media_id: null, layers: chosen.length > 0 ? chosen : group };
   const durations = new Map<number, number>();
   for (const [id, length] of input.lengths) if (length.state !== "unknown") durations.set(id, length.ms);
-  return exactVisual(doc, null, input.state, input.lengths)?.ms ?? resolveDuration(doc, durations);
+  return exactVisual(doc, null, input.state, input.lengths)?.ms ?? resolveDuration(doc, input.state, durations);
 }
 
 /**
