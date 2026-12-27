@@ -47,6 +47,34 @@ describe("alertSpeechParts", () => {
       expect(spoken("{message}", "Hallo", {}, order("with", "after")).parts).toEqual([{ at: "after", text: "Hallo" }]);
     });
 
+    it("spricht einen Befehl aus der Vorlage nur einmal", () => {
+      const say = (main: string, message: string, command: string, args: string, at = afterAfter) =>
+        spoken(main, message, { placeholders: { message, command, args } }, at);
+      expect(say("{command}", "!sr song", "!sr", "song").text).toBe("!sr song");
+      expect(say("{command}", "!sr song", "!sr", "song", order("before", "after")).parts)
+        .toEqual([{ at: "before", text: "!sr" }, { at: "after", text: "song" }]);
+      expect(say("{command}", "!sr", "!sr", "").parts).toEqual([{ at: "after", text: "!sr" }]);
+      // Die Ansage nimmt Nachricht und Zusatz aus der Vorlage, also kommt nur der Rest dazu.
+      expect(say("{command} {args}", "!sr song", "!sr", "song").text).toBe("!sr song");
+      expect(say("{command} {message}", "!sr song", "!sr", "song").text).toBe("!sr song");
+      // Ohne erkannten Befehl und ohne {command} spricht wie bisher die ganze Nachricht.
+      expect(say("Neu {command}", "Moin", "", "").text).toBe("Neu Moin");
+      expect(say("Neu", "!sr song", "!sr", "song").text).toBe("Neu !sr song");
+    });
+
+    it("lässt den Befehl nicht weg, wenn ihn erst die Kürzung aus der Ansage nimmt", () => {
+      const say = (main: string, name: string, at = afterAfter) =>
+        spoken(main, "!sr hi", { placeholders: { name, message: "!sr hi", command: "!sr", args: "hi" } }, at);
+      // 399 Bytes in einem Wort: Die Bytegrenze streicht es samt Befehl, für die Nachricht bleibt Platz.
+      expect(say("ja {name}{command}", "€".repeat(133)).text).toBe("ja !sr hi");
+      expect(say("ja {name}{command}", "€".repeat(133), order("before", "after")).parts)
+        .toEqual([{ at: "before", text: "ja" }, { at: "after", text: "!sr hi" }]);
+      // Die Zeichengrenze schneidet mitten durch den Befehl: Der Rest allein steht nicht für ihn.
+      expect(say("{name} {command}", "a".repeat(197)).text).not.toContain("hi");
+      // Übersteht der Befehl die Kürzung, folgt weiter nur der Rest.
+      expect(say("{command} {name}", "€".repeat(133)).text).toBe("!sr hi");
+    });
+
     it("wählt die Vorlage in der heutigen Rangfolge", () => {
       const withText = doc("Haupttext", { text: "Gesprochen" });
       expect(spoken("Haupttext", null).text).toBe("Haupttext");

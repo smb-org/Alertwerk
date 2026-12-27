@@ -58,8 +58,12 @@ export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null 
 
 export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
   const placeholders = { ...input.placeholders };
-  // `{args}` steckt schon in der Nachricht und zählt nur, wenn sie leer ist.
-  const viewerText = capCharacters([placeholders.message, placeholders.args]
+  const hasViewerPlaceholder = !input.literal && /\{(?:message|args)\}/iu.test(input.template);
+  // `{args}` steckt schon in der Nachricht und zählt nur, wenn sie leer ist. Spricht die Vorlage den Befehl selbst,
+  // fehlt nur noch der Rest dahinter: Die Nachricht beginnt mit dem Befehl.
+  const appended = !input.literal && !hasViewerPlaceholder && speaksCommand(input.template, placeholders)
+    ? [placeholders.args] : [placeholders.message, placeholders.args];
+  const viewerText = capCharacters(appended
     .map((value) => normalizePolicyText(String(value ?? ""))).find(Boolean) ?? "", SPEECH_MAX_CHARACTERS);
   if (!input.readUserText) {
     placeholders.message = "";
@@ -68,7 +72,6 @@ export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
     placeholders.message = capCharacters(normalizePolicyText(String(placeholders.message ?? "")), SPEECH_MAX_CHARACTERS);
     placeholders.args = capCharacters(normalizePolicyText(String(placeholders.args ?? "")), SPEECH_MAX_CHARACTERS);
   }
-  const hasViewerPlaceholder = !input.literal && /\{(?:message|args)\}/iu.test(input.template);
   const rendered = input.literal ? input.template : renderTemplate(input.template, placeholders);
   const candidate = input.readUserText && viewerText && !hasViewerPlaceholder
     ? `${rendered} ${viewerText}`.trim() : rendered;
@@ -81,6 +84,11 @@ export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
     if (retry !== null) return { ok: true, text: retry };
   }
   return { ok: false, reason: "policy" };
+}
+
+/** Whether the template says the command of the message; an empty `{command}` says nothing. */
+export function speaksCommand(template: string, values: Record<string, string | number | null>): boolean {
+  return /\{command\}/iu.test(template) && String(values.command ?? "") !== "";
 }
 
 function validateSpoken(value: string, terms: string[]): string | null {
