@@ -254,7 +254,9 @@ describe("composition editor regression behavior", () => {
 
     expect(previewType.value).toBe("alertwerk.follow_wave");
     expect(previewType.querySelector('option[value="alertwerk.follow_wave"]')?.textContent).toBe("Follow-Welle");
-    const chips = [...(query<HTMLElement>(window.document, "[data-alert-text-chips]")?.querySelectorAll<HTMLElement>("[data-placeholder]") ?? [])]
+    query<HTMLButtonElement>(window.document, "[data-alert-text-edit]")!.click();
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-editor-panel="layer"] [data-placeholder]')).not.toBeNull());
+    const chips = [...(query<HTMLElement>(window.document, '[data-editor-panel="layer"]')?.querySelectorAll<HTMLElement>("[data-placeholder]") ?? [])]
       .map((chip) => `{${chip.dataset.placeholder!}}`);
     expect(chips).toContain("{count}");
     expect(chips).not.toContain("{name}");
@@ -365,9 +367,11 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, "[data-starter-import]")!.click();
       const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
       expect(previewType.value).toBe("channel.subscribe");
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="duration_months"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="months"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="streak"]')).toBeNull();
+      query<HTMLButtonElement>(window.document, "[data-alert-text-edit]")!.click();
+      await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-editor-panel="layer"] [data-placeholder]')).not.toBeNull());
+      expect(query<HTMLButtonElement>(window.document, '[data-editor-panel="layer"] [data-placeholder="duration_months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-editor-panel="layer"] [data-placeholder="months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-editor-panel="layer"] [data-placeholder="streak"]')).toBeNull();
 
       releaseRules?.();
       await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)

@@ -7,11 +7,20 @@ import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { visibleSpan } from "./layer-state";
 import { resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
 import { useEditor } from "./hooks";
-import type { EditorStore } from "./store";
+import type { EditorStore, RevealTarget } from "./store";
 import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
 import { previewStartWaitMs } from "./video-clip";
+import { videoRests } from "./video-rest";
 
 const VOICE_NAMES: Record<SampleVoiceRow["kind"], string> = { sample: "Beispielstimme", announcement: "Ansage", message: "Nachricht" };
+/** Where a row of the voice is set, and what that is called. */
+const VOICE_SETTINGS: Record<SampleVoiceRow["kind"], { target: RevealTarget; name: string }> = {
+  sample: { target: "announcement", name: "Sprachausgabe" },
+  announcement: { target: "announcement", name: "Ansage" },
+  message: { target: "message", name: "Nachricht" }
+};
+/** Room the word at a dashed line needs beside it. */
+const LINE_LABEL_PX = 72;
 
 interface TimelineProps {
   store: EditorStore;
@@ -40,6 +49,12 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const anchorMs = voiceTimes ? voiceTimes.anchorMs : scene?.tts ? scene.tts.start_ms + scene.tts.ms : null;
   const voiceEnd = anchorMs === null ? null : axisPercent(anchorMs, visibleMs);
   const [axisPx, setAxisPx] = useState(0);
+  const rests = useMemo(() => scene && windows ? videoRests(scene, windows, voiceTimes?.clips, media) : null, [media, scene, voiceTimes, windows]);
+  const videoEnd = rests?.endMs == null ? null : axisPercent(rests.endMs, visibleMs);
+  // Das Wort steht einmal, in der Zeile des Videos, das zuletzt zur Ruhe kommt.
+  const videoEndLayer = rests && [...rests.layers].find(([, ms]) => ms === rests.endMs)?.[0];
+  const labelSide = (percent: number): string =>
+    percent > 70 || (axisPx > 0 && (100 - percent) / 100 * axisPx < LINE_LABEL_PX) ? " is-label-left" : "";
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -191,10 +206,18 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     if (!layer || !window || !first || !last) return null;
     const visible = { startMs: first.startMs, endMs: last.endMs };
     const within = layer.type === "speaking" ? { startMs: 0, endMs: visibleMs } : visible;
+    const restMs = rests?.layers.get(layerId);
+    const stillText = restMs === undefined ? undefined :
+      `${name}: Das letzte Bild bleibt von ${formatSeconds(restMs)} s bis ${formatSeconds(visible.endMs)} s stehen.`;
     const bars = layerBars({ visible, within, window, enter: layer.enter, exit: layer.exit, visibleMs, axisPx });
     return <>
       {spans.map((span) => <i key={span.startMs} className="timeline-visible" data-timeline-visible aria-hidden="true"
         style={spanStyle(axisSpan(span, visibleMs))} />)}
+      {restMs !== undefined && <i className="timeline-still" data-timeline-still role="img" aria-label={stillText} title={stillText}
+        style={spanStyle(axisSpan({ startMs: restMs, endMs: visible.endMs }, visibleMs))} />}
+      {videoEnd !== null && layerId === videoEndLayer &&
+        <span className={`timeline-video-end-label${labelSide(videoEnd)}`} data-timeline-video-end-label aria-hidden="true"
+          style={{ left: `${String(videoEnd)}%` }}><span>Videoende</span></span>}
       {(["enter", "exit"] as const).map((field) => {
         const bar = bars[field];
         return bar && <button type="button" key={field} className={`timeline-bar timeline-${field}`}
@@ -233,8 +256,12 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
         <span className="timeline-ruler-space" aria-hidden="true" />
         {voiceRows.map((row) => {
           const length = ` · ${formatSeconds(row.endMs - row.startMs)} s`;
-          return <span key={row.kind} className="timeline-row-label timeline-voice-label" title={VOICE_NAMES[row.kind] + length}>
-            <span>{VOICE_NAMES[row.kind]}</span><span>{length}</span></span>;
+          const text = VOICE_NAMES[row.kind] + length;
+          return <button type="button" key={row.kind} className="timeline-row-label timeline-voice-label" title={text}
+            aria-label={`${text}, einstellen`} onClick={(event) => {
+              event.currentTarget.focus();
+              store.actions.reveal(VOICE_SETTINGS[row.kind].target);
+            }}><span>{VOICE_NAMES[row.kind]}</span><span>{length}</span></button>;
         })}
         {doc?.layers.map((layer) => <span key={layer.id} className={`timeline-row-label${selectedLayerId === layer.id ? " is-selected" : ""}`}
           title={layer.name} data-layer-id={layer.id}
@@ -245,13 +272,15 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
           {[0, 1, 2, 3, 4].map((step) => <span key={step} style={{ left: `${String(step * 25)}%` }}>{formatSeconds(visibleMs * step / 4)} s</span>)}
         </div>
         <div className="timeline-markers">
-          {voiceEnd !== null && <i className={`timeline-voice-end${voiceEnd > 70 ? " is-label-left" : ""}`} data-timeline-voice-end aria-hidden="true"
+          {voiceEnd !== null && <i className={`timeline-voice-end${labelSide(voiceEnd)}`} data-timeline-voice-end aria-hidden="true"
             style={{ left: `${String(voiceEnd)}%` }}><span>Sprachende</span></i>}
+          {videoEnd !== null && <i className="timeline-video-end" data-timeline-video-end aria-hidden="true" style={{ left: `${String(videoEnd)}%` }} />}
           <button type="button" className="timeline-marker timeline-playhead" data-timeline-playhead role="slider" tabIndex={0}
             aria-label={`Abspielkopf ${milliseconds} Millisekunden`} aria-valuemin={0} aria-valuemax={visibleMs} aria-valuenow={milliseconds}
             style={{ left: `${String(axisPercent(milliseconds, visibleMs))}%` }} onKeyDown={onKeyDown} />
         </div>
-        {voiceRows.map((row) => <div key={row.kind} className="timeline-track" data-timeline-track={row.kind === "sample" ? "tts" : `tts-${row.kind}`}>
+        {voiceRows.map((row) => <div key={row.kind} className="timeline-track" data-timeline-track={row.kind === "sample" ? "tts" : `tts-${row.kind}`}
+          title={`${VOICE_SETTINGS[row.kind].name} einstellen`} onClick={() => store.actions.reveal(VOICE_SETTINGS[row.kind].target)}>
           <i className="timeline-tts" role="img" aria-label={`${VOICE_NAMES[row.kind]} von ${formatSeconds(row.startMs)} s bis ${formatSeconds(row.endMs)} s`}
             style={spanStyle(axisSpan(row, visibleMs))} />
         </div>)}

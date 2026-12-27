@@ -9,11 +9,12 @@ describe("Alert-Text und Sprechtext", () => {
   it("edits the main text, inserts a variable at the cursor, and previews sample values", async () => {
     renderSceneSection();
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
-    const text = document.querySelector<HTMLTextAreaElement>("[data-alert-text]")!;
+    const text = document.querySelector<HTMLTextAreaElement>('[data-property="text"]')!;
     expect(text).toHaveValue("{name} ist da!");
     text.setSelectionRange(0, 0);
-    fireEvent.click(document.querySelector('[data-alert-text-chips] button[aria-label="Name {name}"]')!);
+    fireEvent.click(document.querySelector('[data-editor-panel="layer"] [data-placeholder="name"]')!);
     expect(text).toHaveValue("{name}{name} ist da!");
+    expect(document.querySelector("[data-alert-text]")).toHaveTextContent("{name}{name} ist da!");
     expect(document.querySelector("[data-alert-text-preview]")).toHaveTextContent("Raider42");
 
     fireEvent.click(document.querySelector<HTMLInputElement>('[data-property="ai.enabled"]')!);
@@ -51,12 +52,12 @@ describe("Alert-Text und Sprechtext", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
     fireEvent.change(document.querySelector("[data-preview-type]")!, { target: { value: "channel.subscribe" } });
 
-    const chips = [...document.querySelectorAll<HTMLButtonElement>("[data-alert-text-chips] button")]
+    const chips = [...document.querySelectorAll<HTMLButtonElement>('[data-editor-panel="layer"] [data-placeholder]')]
       .map((button) => `{${button.dataset.placeholder!}}`);
     expect(chips).toEqual(expect.arrayContaining(["{previous_tier}", "{upgrade_kind}", "{duration_months}"]));
-    expect(document.querySelector('[data-alert-text-chips] [data-placeholder="duration_months"]'))
+    expect(document.querySelector('[data-editor-panel="layer"] [data-placeholder="duration_months"]'))
       .toHaveTextContent("Gekaufte Monate");
-    const text = document.querySelector<HTMLTextAreaElement>("[data-alert-text]")!;
+    const text = document.querySelector<HTMLTextAreaElement>('[data-property="text"]')!;
     fireEvent.change(text, { target: { value: "{previous_tier} · {upgrade_kind} · {duration_months}" } });
     expect(document.querySelector("[data-alert-text-preview]")).toHaveTextContent("Stufe 1 · Höhere Stufe · 1");
 

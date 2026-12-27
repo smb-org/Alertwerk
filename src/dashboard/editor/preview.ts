@@ -39,6 +39,9 @@ export interface EditorAlert {
   used_by?: Array<{ name: string }>;
 }
 
+/** Wann der Zustand `neutral` gilt; im Dashboard heißt er „Ohne Namen“. */
+export const NAMELESS_HINT = "Ohne Namen: bei anonymen Cheers und gesperrten Namen.";
+
 export const eventLabels: Record<string, string> = {
   "channel.raid": "Raid", "channel.follow": "Neuer Follower", "channel.subscribe": "Neuer Sub",
   "channel.subscription.gift": "Verschenkte Subs", "channel.subscription.message": "Resub",

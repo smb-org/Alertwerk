@@ -267,3 +267,108 @@ for (const [width, height] of [[1519, 739], [1420, 739], [390, 844], [360, 740]]
     await shot(page, `${String(width)}-zeitleiste`);
   });
 }
+
+/** Paare von Texten der Zeitleiste, die sich überdecken; gemessen am Text selbst, nicht an seinem Kasten. */
+async function overlappingLabels(page: Page): Promise<string[]> {
+  return page.locator("[data-timeline]").evaluate((timeline) => {
+    const labels = [...timeline.querySelectorAll<HTMLElement>("[data-timeline-video-end-label] > span, [data-timeline-voice-end] > span, .timeline-axis span")]
+      .map((node) => ({ text: node.textContent ?? "", box: node.getBoundingClientRect() })).filter((label) => label.text && label.box.width > 0);
+    return labels.flatMap((a, index) => labels.slice(index + 1).filter((b) => a.box.left < b.box.right && b.box.left < a.box.right &&
+      a.box.top < b.box.bottom - 1 && b.box.top < a.box.bottom - 1).map((b) => `${a.text} / ${b.text}`));
+  });
+}
+
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`Zeitleiste zeigt das Videoende und führt zu den Einstellungen in ${String(width)} × ${String(height)}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const video = await recordedVideo(page, `ablauf-wege-${String(width)}.webm`, 7_000);
+    const after = voiceDoc(video.id);
+    after.tts.order = { announcement: "after", message: "after" };
+    after.layers = after.layers.map((layer) => ({ ...layer, start: undefined, end: undefined, states: ["normal" as const] }));
+    const before = orderedDoc(video.id, "before", "after");
+    await page.setViewportSize({ width, height });
+    const timeline = page.locator("[data-timeline]");
+    const open = async (doc: AlertDocument): Promise<void> => {
+      await openByClick(page, await createAlert(page, doc));
+      await page.locator("[data-preview-type]").selectOption("channel.subscription.message");
+      await expect(page.locator("[data-timeline-video-end-label]")).toHaveText("Videoende");
+      await timeline.scrollIntoViewIfNeeded();
+    };
+    const videoEnd = async (): Promise<number> => {
+      const [line, track] = [(await page.locator("[data-timeline-video-end]").boundingBox())!, (await page.locator('[data-timeline-track="clip"]').boundingBox())!];
+      return (line.x + line.width / 2 - track.x) / track.width;
+    };
+
+    await open(before);
+    expect(await overlappingLabels(page)).toEqual([]);
+    const later = await videoEnd();
+    await shot(page, `${String(width)}-videoende-ansage-davor`);
+    await open(after);
+    expect(await overlappingLabels(page)).toEqual([]);
+    const total = Number(await page.locator("[data-timeline-playhead]").getAttribute("aria-valuemax"));
+    expect(Math.abs(await videoEnd() - video.ms / total)).toBeLessThan(0.01);
+    expect(later).toBeGreaterThan(await videoEnd());
+    await expect(page.locator("[data-timeline-still]")).toHaveAttribute("title", /Das letzte Bild bleibt von .* stehen\.$/u);
+    await shot(page, `${String(width)}-videoende-danach`);
+
+    // Die Zeile per Tastatur, der Balken per Zeiger; beides führt an das Feld und lässt den Alert, wie er ist.
+    const label = page.getByRole("button", { name: /^Ansage.*einstellen$/u });
+    await label.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(label).toBeFocused();
+    // Der Rahmen liegt innen, damit ihn die Zeitleiste nicht abschneidet.
+    expect(await label.evaluate((node) => { const style = getComputedStyle(node); return [style.outlineStyle, style.outlineWidth, style.outlineOffset]; }))
+      .toEqual(["solid", "2px", "-2px"]);
+    await page.keyboard.press("Enter");
+    const [announcement, message] = [property(page, "tts.order.announcement"), property(page, "tts.order.message")];
+    await expect(announcement).toBeFocused();
+    await expect(announcement).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("[data-voice-title]")).toBeInViewport({ ratio: 1 });
+    await shot(page, `${String(width)}-weg-ansage`);
+    await page.locator("[data-timeline-track=tts-message]").click();
+    await expect(message).toBeFocused();
+    await expect(message).toBeInViewport({ ratio: 1 });
+
+    const panel = page.locator("[data-editor-panel=alert]");
+    await panel.locator("[data-alert-text]").scrollIntoViewIfNeeded();
+    await shot(page, `${String(width)}-alert-oben`);
+    await page.getByRole("button", { name: "Haupttext bearbeiten" }).click();
+    await expect(property(page, "text")).toBeFocused();
+    await expect(property(page, "text")).toBeInViewport({ ratio: 1 });
+    await page.locator("[data-main-text-hint]").scrollIntoViewIfNeeded();
+    await expect(page.locator("[data-main-text-hint]")).toHaveText("Diesen Text liest die Stimme vor. KI und Regeln können ihn ersetzen.");
+    await shot(page, `${String(width)}-ebene-haupttext`);
+
+    await page.locator('[data-timeline-track="clip"]').click({ position: { x: 30, y: 8 } });
+    await page.getByRole("button", { name: "Sprachausgabe öffnen" }).click();
+    await expect(announcement).toBeFocused();
+    await expect(saveState(page)).toHaveText("Alle Änderungen gespeichert");
+
+    // Der Kopf bleibt in seinen Zeilen: Rückgängig neben Wiederholen, nichts überdeckt sich.
+    const crowded = await page.locator(".editor-toolbar").evaluate((bar) => {
+      const boxes = [...bar.children].filter((node) => !node.matches(".spacer,.editor-notes")).map((node) => node.getBoundingClientRect());
+      return boxes.flatMap((a, index) => boxes.slice(index + 1).filter((b) =>
+        a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)).length;
+    });
+    expect(crowded).toBe(0);
+    const used = page.locator("[data-alert-used-in]");
+    await used.scrollIntoViewIfNeeded();
+    await expect(used).toContainText("So kommt der Alert im Stream nie.");
+    await shot(page, `${String(width)}-verwendet-in`);
+
+    const nameless = page.getByRole("button", { name: "Ohne Namen", exact: true });
+    await nameless.click();
+    expect(await nameless.evaluate((node) => node.scrollWidth <= node.clientWidth && node.getClientRects().length === 1)).toBe(true);
+    const [undo, redo] = [(await page.locator("[data-editor-undo]").boundingBox())!, (await page.locator("[data-editor-redo]").boundingBox())!];
+    expect(redo.y).toBe(undo.y);
+    const hint = page.locator("[data-canvas-nameless]");
+    await hint.scrollIntoViewIfNeeded();
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await shot(page, `${String(width)}-ohne-namen`);
+    await page.getByRole("tab", { name: "Alert", exact: true }).click();
+    await used.getByRole("link", { name: "Zu den Regeln" }).click();
+    await expect(page.locator("#panel-rules")).toBeVisible();
+  });
+}

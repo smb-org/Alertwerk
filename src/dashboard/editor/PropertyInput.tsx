@@ -19,7 +19,7 @@ export interface PropertyInputProps {
   options?: readonly (readonly [string, string])[];
   /** Options of a select that cannot be chosen. */
   disabledOptions?: readonly string[];
-  /** Id of a text that describes the field (not the checkbox). */
+  /** Id of a text that describes the field. */
   describedBy?: string;
   onCommit: (value: string | number | boolean) => void;
 }
@@ -32,7 +32,7 @@ export function PropertyInput({ label, name, value, type = "text", step, min, ma
   const skipBlurCommit = useRef(false);
   const fieldClass = `property-field${unit ? " has-unit" : ""}`;
   if (type === "checkbox") return <label className="property-check">
-    <input type="checkbox" data-property={name} checked={Boolean(value)} onChange={(event) => onCommit(event.currentTarget.checked)} />{label}
+    <input type="checkbox" data-property={name} checked={Boolean(value)} aria-describedby={describedBy} onChange={(event) => onCommit(event.currentTarget.checked)} />{label}
   </label>;
   if (options) return <label className={fieldClass} data-unit={unit}>{label}<select data-property={name} disabled={disabled} value={String(value)}
     aria-describedby={describedBy} onChange={(event) => onCommit(event.currentTarget.value)}>{options.map(([option, text]) =>

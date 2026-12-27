@@ -13,7 +13,7 @@ import { isAnchored } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { PropertyInput } from "./PropertyInput";
 import {
-  hidesMainText, isVoiceCut, readVoiceSetting, removesMessageFromText, setVoicePosition, voiceMayBeCut, voiceSummary
+  FALLBACK_TEXT_LABEL, hidesMainText, isVoiceCut, readVoiceSetting, removesMessageFromText, setVoicePosition, voiceMayBeCut, voiceSummary
 } from "./voice-setting";
 
 interface AlertSettingsProps {
@@ -30,6 +30,8 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
   const rootRef = useRef<HTMLDivElement>(null);
   const lateHintId = useId();
+  const spokenHintId = useId();
+  const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   if (!doc) return null;
 
   const documentValue = doc;
@@ -64,14 +66,6 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
     }, history);
   }
 
-  function updateMainText(value: string): void {
-    if (!mainText) return;
-    store.actions.mutate((next) => {
-      const layer = next.layers.find((item) => item.id === mainText.id);
-      if (layer?.type === "text") layer.text = value;
-    }, "debounced");
-  }
-
   function createMainText(): void {
     const candidate = [...documentValue.layers].reverse().find((layer) => layer.type === "text");
     if (candidate?.type === "text") {
@@ -101,12 +95,15 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
     <section className="alert-text-settings" aria-label="Text">
       <h4 className="property-group-title">Text</h4>
       {mainText?.type === "text" ? <>
-        <label className="property-field">{doc.ai.enabled ? "Ersatztext (falls die KI nicht antwortet)" : "Text"}
-          <textarea data-alert-text maxLength={200} rows={3} value={mainTextValue}
-            onChange={(event) => updateMainText(event.currentTarget.value)} />
-        </label>
-        <PlaceholderChips type={previewType} dataAttribute="data-alert-text-chips" onInsert={(token) =>
-          insertAtCursor(rootRef.current, "[data-alert-text]", mainTextValue, token, updateMainText)} />
+        <div className="alert-main-text">
+          <span>{doc.ai.enabled ? FALLBACK_TEXT_LABEL : "Haupttext"}</span>
+          <button type="button" className="btn-small" data-alert-text-edit aria-label="Haupttext bearbeiten" onClick={(event) => {
+            // Like the tabs: the focus moving away commits an open field.
+            event.currentTarget.focus();
+            store.actions.reveal("main-text");
+          }}>Bearbeiten</button>
+          <p data-alert-text>{mainTextValue || "Noch leer"}</p>
+        </div>
       </> : <div className="alert-text-missing" data-alert-text-missing>
         <span>Dieser Alert hat keinen Haupttext.</span>
         <button type="button" className="btn-small" data-alert-text-create onClick={createMainText}>Haupttext anlegen</button>
@@ -140,7 +137,7 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
           onCommit={(value) => update("duration.max_ms", value)} />
       </>}
     </div>
-    <h4 className="property-group-title">Sprachausgabe</h4>
+    <h4 className="property-group-title" data-voice-title>Sprachausgabe</h4>
     <div className="alert-voice-settings">
       <PropertyInput label="Text vorlesen (Google)" name="tts.enabled" type="checkbox" value={doc.tts.enabled}
         onCommit={(value) => update("tts.enabled", value)} />
@@ -152,18 +149,20 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
           onCommit={(value) => update("tts.read_user_text", value)} />
         <VoiceOrderFields store={store} doc={doc} media={media} savedSceneSize={savedSceneSize} />
         <PropertyInput label="Gesprochener Text (optional)" name="tts.text" value={doc.tts.text ?? ""} multiline maxLength={200}
-          placeholder="Leer = der angezeigte Text wird vorgelesen"
+          placeholder="Leer = der angezeigte Text wird vorgelesen" describedBy={spokenHintId}
           onCommit={(value) => update("tts.text", value, "debounced")} />
         <PlaceholderChips type={previewType} dataAttribute="data-tts-text-chips" onInsert={(token) => {
           const spoken = doc.tts.text ?? "";
           insertAtCursor(rootRef.current, '[data-property="tts.text"]', spoken, token, (value) => update("tts.text", value, "debounced"));
         }} />
-        <p className="spoken-text-help">KI-Text und Regel-Text haben Vorrang.</p>
+        <p className="spoken-text-help" id={spokenHintId}>Wird nur vorgelesen, nicht eingeblendet. KI-Text und Regel-Text haben Vorrang.</p>
       </>}
     </div>
     <h4 className="property-group-title">Verwendet in</h4>
     <div className="alert-used-in" data-alert-used-in>
-      {usedBy === undefined ? <p>—</p> : usedBy.length === 0 ? <p>In keiner Regel.</p>
+      {usedBy === undefined ? <p>—</p> : usedBy.length === 0 ? (alertId === null
+        ? <p>Erst speichern, dann unter „Regeln“ festlegen, wann der Alert kommt.</p>
+        : <p>In keiner Regel. So kommt der Alert im Stream nie. <a href="#regeln">Zu den Regeln</a></p>)
         : <ul>{usedBy.map((entry, index) => <li key={index}>{entry.name}</li>)}</ul>}
     </div>
   </div>;

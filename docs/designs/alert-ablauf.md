@@ -256,6 +256,7 @@ Die Zeitleiste zeigt Start und Ende, eingestellt werden sie nur an der Ebene. Ei
 
 - **Sichtbarkeitsbalken:** Jede Ebene, die in der gezeigten Szene vorkommt, hat genau einen Balken von ihrem Start bis zu ihrem Ende. Eingang und Ausgang liegen darauf und bleiben ziehbar. Bei „Ende: Am Sprachende“ reicht der Balken bis zum Ende der Ausgangsanimation, also über die Linie hinaus.
 - **Linie:** Eine senkrechte, gestrichelte Linie steht am Ende der Beispielstimme und läuft über alle Spuren. Es gibt sie, sobald die Beispielstimme da ist, auch wenn keine Ebene an ihr hängt. Ihre Beschriftung „Sprachende“ steht in der Sprachspur rechts der Linie. Liegt die Linie hinter 70 % der Breite, steht sie links davon. Linie und Beschriftung nehmen keine Zeigeraktionen an.
+- **Videoende:** Kommt ein Video vor dem Ende seines Balkens zur Ruhe, ist der Rest des Balkens schwächer, und `title` und `aria-label` nennen, von wann bis wann das letzte Bild steht. Kommen alle gezeigten Videos zur Ruhe, steht am Ende des letzten eine gestrichelte Linie, beschriftet mit „Videoende“ in dessen Zeile. Keine Linie gibt es bei „Video wiederholen“, bei unbekannter Länge und wenn das Video bis zum Schluss läuft. Es zählt der Ausschnitt, in der Medienliste der gezeigte Eintrag.
 - **Am Sprachende:** Der Balken einer solchen Ebene beginnt oder endet an der Linie. Ein eigenes Zeichen gibt es dafür nicht.
 - **Sprachspur:** Sie heißt „Beispielstimme · 5,0 s“, die Zahl ist die Länge der Beispielstimme. Wird der Platz knapp, wird nur „Beispielstimme“ gekürzt, die Sekunden bleiben lesbar. `title` nennt den vollen Namen. Der Balken trägt das `aria-label` „Beispielstimme von 1,5 s bis 6,5 s“ mit den jeweiligen Zeiten.
 - In der Anzeige über der Zeitleiste entfällt der Zusatz „TTS ab … s“, Spur und Linie sagen es genauer.
@@ -264,7 +265,7 @@ Balken, Linie, Abspielkopf und die Umrechnung beim Ziehen nutzen dasselbe Rechte
 
 **Grenzfälle**
 
-- **Ohne Beispielstimme** (Sprachausgabe aus, Zustand „Neutral“ oder kein sprechbarer Text): Sprachspur und Linie fehlen, alle Balken reichen vom Beginn bis zum Schluss. Die gespeicherten Felder bleiben erhalten und gelten wieder, sobald die Stimme da ist. Im Panel bleiben sie bedienbar.
+- **Ohne Beispielstimme** (Sprachausgabe aus, Zustand „Ohne Namen“ oder kein sprechbarer Text): Sprachspur und Linie fehlen, alle Balken reichen vom Beginn bis zum Schluss. Die gespeicherten Felder bleiben erhalten und gelten wieder, sobald die Stimme da ist. Im Panel bleiben sie bedienbar.
 - **Sprechanzeige:** Ihr Balken reicht vom Beginn bis zum Ende der Beispielstimme. Ohne Beispielstimme bleibt ihre Spur leer, denn sie ist dann nie zu sehen. Ihre Animationsbalken bleiben, wo sie heute sind.
 - **Ausgeblendete Ebene:** Das Auge in der Ebenenliste wirkt nur auf die Leinwand. Balken und Zeiten bleiben unverändert.
 - **Gesperrte Ebene:** Das Schloss schützt nur Lage und Größe. Animationsbalken und die Felder im Panel bleiben bedienbar.
@@ -336,7 +337,7 @@ Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und 
 - [x] Alert-Einstellungen stehen nur unter „Alert“. Der Standard wird nicht gespeichert und erzeugt keine Änderung.
 - [x] Zeitleiste, Abspielen, Vorspulen und Schleife zeigen dieselbe Reihenfolge. Ein wiederholtes 3-s-Video ohne Zuschnitt steht 5 s nach seinem Start überall bei 2 s.
 - [x] Das 1-s-Video mit 4 s Ausblendung beginnt sie auch in Zeitleiste und Vorschau erst am Übergang.
-- [x] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, verankerte Seiten liegen an ihr, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie, die gespeicherten Felder bleiben.
+- [x] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, verankerte Seiten liegen an ihr, Name und Länge der Beispielstimme. Ohne Stimme und bei „Ohne Namen“ keine Linie, die gespeicherten Felder bleiben.
 - [x] Eine Auswahl bei „Start“ oder „Ende“ ist genau ein Schritt für Rückgängig und Wiederholen, der Balken folgt ihr.
 - [x] Bei 360 px liegen Balken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
 - [x] Eine Änderung während der Wiedergabe startet den Sound nicht neu, Videos stehen danach passend zum Abspielkopf.

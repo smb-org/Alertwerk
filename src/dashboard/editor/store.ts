@@ -21,11 +21,16 @@ export interface EditorBoxState {
 /** Which tab of the right panel is shown. Pure editor state: not part of document, history or `dirty`. */
 export type PanelTab = "layer" | "alert";
 
+/** A field another part of the editor leads to: the main text, or a setting of the voice. */
+export type RevealTarget = "main-text" | "voice" | "announcement" | "message";
+
 export interface EditorSnapshot {
   doc: AlertDocument | null;
   name: string;
   selectedLayerId: string | null;
   panelTab: PanelTab;
+  /** The last way to a field; the inspector follows every new object once. */
+  reveal: { target: RevealTarget } | null;
   alert: EditorAlertIdentity;
   /** Counts up whenever another alert or a new one is loaded; saving and reloading the same alert keep it. */
   openCount: number;
@@ -84,6 +89,8 @@ export interface EditorStore {
     /** Shows the layer tab, also for the layer that is already chosen; `keepTab` is for choices nobody made by hand. */
     setSelectedLayer: (id: string | null, options?: { keepTab?: boolean }) => void;
     setPanelTab: (tab: PanelTab) => void;
+    /** Opens the tab of a field, scrolls to it and focuses it; changes nothing in the document. */
+    reveal: (target: RevealTarget) => void;
     setBox: (box: Partial<EditorBoxState>) => void;
     setBoxSaved: (box: Partial<EditorBoxState>, options?: { preserveConflict?: boolean }) => void;
     acknowledgeBoxSaved: (submitted: { w: number; h: number; preset: string }, metadata: { revision: number; blockTerms: string[] }) => void;
@@ -263,6 +270,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
         panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
+        reveal: null,
         openCount: alert.id == null || alert.id !== state.alert.id ? state.openCount + 1 : state.openCount,
         hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
         savedSnapshot: saved ? editorSnapshotOf(clonedDoc, name) : state.savedSnapshot,
@@ -298,6 +306,11 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     },
     setSelectedLayer(id, options) { update({ selectedLayerId: id, ...(options?.keepTab ? {} : { panelTab: "layer" }) }); },
     setPanelTab(panelTab) { update({ panelTab }); },
+    reveal(target) {
+      if (target !== "main-text") { update({ panelTab: "alert", reveal: { target } }); return; }
+      const main = state.doc?.layers.find((layer) => layer.type === "text" && layer.role === "main");
+      if (main) update({ selectedLayerId: main.id, panelTab: "layer", reveal: { target } });
+    },
     setBox(box) { update({ box: { ...state.box, ...box } }); },
     setBoxSaved(box, options = {}) {
       const next = { ...state.box, ...box };
@@ -404,7 +417,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   const name = options.name ?? "Neuer Alert";
   const state: EditorSnapshot = {
     doc, name, selectedLayerId: doc?.layers.find((layer) => layer.id === "panel")?.id ?? doc?.layers[0]?.id ?? null,
-    panelTab: "layer",
+    panelTab: "layer", reveal: null,
     openCount: 0,
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: editorSnapshotOf(doc, name), dirty: false,
