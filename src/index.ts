@@ -1038,7 +1038,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
     const linkRole = rotateMatch[1] as "overlay" | "goal";
     const code: LinkRole = linkRole === "overlay" ? "o" : "g";
-    if (channelStatus !== "active") return errorResponse("channel_not_active", 409);
+    if (channelStatus !== "active" && channelStatus !== "invited") return errorResponse("channel_not_active", 409);
     const stub = env.CHANNEL.getByName(channelId);
     const generation = await stub.rotateLink(linkRole, actor);
     if (typeof generation === "string") return rpcErrorResponse(generation, 500);

@@ -250,7 +250,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
 
   protected async refreshLiveState(now: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     const channelId = this.readKv("channel_id");
-    if (!channelId) return;
+    if (!channelId || !this.isActivated()) return;
     if (!this.env.TWITCH_CLIENT_ID) {
       this.writeKv("channel_state_refresh_retry_at", String(now + LIVE_STATE_REFRESH_MS));
       return;

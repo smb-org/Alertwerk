@@ -764,6 +764,7 @@ export abstract class ChannelStage extends ChannelTopfi {
       "SELECT profile_image_url, fetched_at FROM user_cache WHERE user_id = ?", userId
     ).toArray()[0];
     if (cached && cached.fetched_at > Date.now() - USER_CACHE_TTL_MS) return safeAvatarUrl(cached.profile_image_url);
+    if (!this.isActivated()) return null;
     try {
       const users = await this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!, [userId],
         fetcher), fetcher);
@@ -788,7 +789,7 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   private async resolveRaidCategory(userId: string | null, deadlineAt: number,
     fetcher: typeof fetch = this.fetcher): Promise<string> {
-    if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID) return "";
+    if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID || !this.isActivated()) return "";
     const timeoutMs = Math.min(2_000, deadlineAt - Date.now());
     if (timeoutMs <= 0) return "";
     let timer: ReturnType<typeof setTimeout> | undefined;

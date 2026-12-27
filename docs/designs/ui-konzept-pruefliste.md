@@ -774,7 +774,7 @@ Keine.
 | H-16 | Kopf-Chip „Live seit HH:MM“ | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden |  |
 | H-17 | Overlay-Popover: Button „Overlay-URL kopieren“ | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden | ✓ `shell/OverlayStatus.tsx` |
 | H-18 | Overlay-Popover: Fehler „Die Overlay-URL konnte nicht geladen werden.“ + „Erneut … | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden | ✓ `shell/OverlayStatus.tsx` |
-| H-19 | Overlay-Popover (eingeladener Kanal) | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden |  |
+| H-19 | Overlay-Popover (eingeladener Kanal): „Overlay-URL kopieren“ wie bei aktiven Kanälen (#241) | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden | ✓ `shell/OverlayStatus.tsx` |
 | H-20 | Overlay-Popover: Größenhinweis | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden |  |
 | H-21 | Overlay-Popover: Hinweis veraltet | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden |  |
 | H-22 | Overlay-Popover: Link „Verbindung und Status“ | Kopf: Name, Kanal, Fremdkanal-Hinweis, Titel, Overlay-Status mit Popover (URL kopieren, Hinweise, Link) | vorhanden | ✓ `sections/ConnectionSection.tsx` |

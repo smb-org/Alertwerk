@@ -926,7 +926,7 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     expect(document.querySelector("[data-copy-connection-overlay-url]")).toHaveFocus();
   });
 
-  it("explains the missing URL of invited channels", async () => {
+  it("explains a links answer without a URL", async () => {
     await setup();
     openConnection();
     await waitFor(() => expect(help()).toHaveTextContent("Die URL erscheint hier nach der Freischaltung."));
