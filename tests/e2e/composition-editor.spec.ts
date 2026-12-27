@@ -333,7 +333,7 @@ test("composition editor supports placement, snapping, timeline, history, save, 
   await expect(page.locator("[data-guides] .snap-guide")).toHaveCount(0);
 
   const oldWidth = Number(await property("w").inputValue());
-  const resizeHandle = page.locator('[data-canvas] [data-layer-id="layer_1"] [data-resize="se"]');
+  const resizeHandle = page.locator('[data-selection-for="layer_1"] [data-resize="se"]');
   const handleBox = await resizeHandle.boundingBox();
   const handleStart = { x: handleBox!.x + handleBox!.width / 2, y: handleBox!.y + handleBox!.height / 2 };
   await page.mouse.move(handleStart.x, handleStart.y); await page.mouse.down();
@@ -438,8 +438,7 @@ test("avatar and circle resize handles preserve their canvas-pixel aspect ratio"
     if (type === "shape") await property("shape").selectOption("circle");
     const layerId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
     expect(layerId).not.toBeNull();
-    const layer = page.locator(`[data-canvas] [data-layer-id="${layerId}"]`);
-    const handle = layer.locator('[data-resize="e"]');
+    const handle = page.locator(`[data-selection-for="${layerId}"] [data-resize="e"]`);
     const handleBox = await handle.boundingBox();
     expect(handleBox).not.toBeNull();
     const start = { x: handleBox!.x + handleBox!.width / 2, y: handleBox!.y + handleBox!.height / 2 };
@@ -576,7 +575,7 @@ test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geom
   await property("y").fill("10"); await property("y").press("Enter");
   const stage = page.locator("[data-canvas-stage]");
   const stageBox = (await stage.boundingBox())!;
-  const handle = page.locator('[data-canvas] [data-layer-id="layer_1"] [data-resize="e"]');
+  const handle = page.locator('[data-selection-for="layer_1"] [data-resize="e"]');
   const dragEdge = async (alt: boolean) => {
     const box = (await handle.boundingBox())!;
     const x = box.x + box.width / 2;

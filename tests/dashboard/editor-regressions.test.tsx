@@ -573,7 +573,7 @@ describe("composition editor regression behavior", () => {
         shiftKey: { value: true }, altKey: { value: true } });
       target.dispatchEvent(pointer);
     };
-    const handle = query<HTMLElement>(window.document, '[data-layer-id="circle-frame"] [data-resize="e"]')!;
+    const handle = query<HTMLElement>(window.document, '[data-selection-for="circle-frame"] [data-resize="e"]')!;
     const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
     Object.defineProperty(stage, "getBoundingClientRect", { configurable: true,
       value: () => ({ x: 0, y: 0, left: 0, top: 0, right: 752, bottom: 188, width: 752, height: 188, toJSON: () => ({}) }) });

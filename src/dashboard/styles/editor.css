@@ -153,7 +153,9 @@
 .layer-row{display:grid;grid-template-columns:20px minmax(0,1fr) 24px 24px;align-items:center;gap:6px;min-width:0;min-height:40px;padding:2px 6px;border-radius:8px}
 .layer-row:hover{background:var(--color-raised)}
 .layer-row.is-selected{background:var(--color-picked);color:var(--color-picked-ink)}
-.layer-row:has(:focus-visible){outline:2px solid var(--color-signal);outline-offset:1px}
+/* Der Fokus auf dem Namen umrahmt die ganze Zeile; Auge, Schloss und Umbenennen haben ihren eigenen Rahmen. */
+.layer-row:has(>.layer-select:focus-visible){outline:2px solid var(--color-signal);outline-offset:1px}
+.layer-row .layer-select:focus-visible{outline:none}
 .layer-drag-handle{display:flex;align-items:center;min-height:32px;color:var(--color-muted);cursor:grab}
 .layer-row .layer-select{display:block;min-width:0;padding:0;border:0;background:transparent;color:inherit;text-align:left;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .layer-row .layer-select[data-second]::after{content:attr(data-second);display:block;overflow:hidden;text-overflow:ellipsis;color:var(--color-muted);font-size:12px;font-weight:400}
@@ -204,11 +206,16 @@
 .canvas-stage[data-zoom="25"]{scale:.25}
 .canvas-stage[data-zoom="50"]{scale:.5}
 .canvas-stage[data-zoom="75"]{scale:.75}
-.canvas-stage [data-canvas],.canvas-stage [data-guides]{position:absolute;inset:0;overflow:hidden}
+.canvas-stage [data-canvas],.canvas-stage [data-guides],.canvas-selection{position:absolute;inset:0;overflow:hidden}
+/* Die Reihenfolge der Ebenen gilt nur unter ihnen: Rahmen und Griffe der Auswahl liegen darüber. */
+.canvas-stage [data-canvas]{isolation:isolate}
+.canvas-selection{pointer-events:none}
+.selection-frame{position:absolute;outline:1.5px solid var(--color-signal);outline-offset:-1.5px;transform-origin:center center}
+.selection-frame.is-invalid{outline-color:var(--color-danger)}
+.selection-frame>.resize-handle{pointer-events:auto;touch-action:none}
 .canvas-stage [data-guides]{pointer-events:none}
 .canvas-stage .snap-guide{pointer-events:none}
 .canvas-stage .aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center;pointer-events:auto;touch-action:none;cursor:move}
-.canvas-stage .aw-layer.is-selected{outline:1.5px solid var(--color-signal)}
 .canvas-stage .aw-layer.is-invalid{outline:1.5px solid var(--color-danger);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-danger) 25%,transparent)}
 .canvas-stage .aw-layer.is-locked{cursor:not-allowed}
 .canvas-foot{display:flex;align-items:center;gap:16px;min-width:0;padding:0 12px;color:var(--color-muted);font-size:12px;white-space:nowrap}
@@ -342,8 +349,6 @@
 .timeline-voice-end>span{position:absolute;top:2px;left:4px;color:var(--color-ink);font-size:12px;line-height:18px;white-space:nowrap}
 .timeline-voice-end.is-label-left>span{right:4px;left:auto}
 .timeline-tts{position:absolute;top:0;height:100%;min-width:0;border:0;border-radius:8px;background:var(--color-line);pointer-events:none}
-.canvas-stage .aw-layer.is-ghost>.selection-ghost{display:block;visibility:visible}
-.canvas-stage .aw-layer.is-ghost>.resize-handle{visibility:visible}
 
 /* Schmal: eine Spalte, die als Ganzes scrollt; Ebenen und Eigenschaften scrollen in ihrem festen Feld. */
 @media(max-width:899px){
@@ -376,7 +381,6 @@
 .timeline-head .icon-toggle{width:40px;height:40px;min-height:40px}
 .timeline-panel{grid-template-rows:40px minmax(0,1fr)}
 }
-.selection-ghost{display:none;position:absolute;inset:0;box-sizing:border-box;border:1.5px solid var(--color-signal)}
 .media-checklist-pick:focus-within{outline-offset:-2px;border-radius:8px}
 .media-checklist .property-field{margin:0}
 @media(max-width:480px){
