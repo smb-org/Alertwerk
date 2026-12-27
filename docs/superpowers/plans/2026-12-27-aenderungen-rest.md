@@ -39,9 +39,9 @@
 ### Task 1: Eintrag im `ChannelObject`
 
 - Create: `src/channel/changes/members.ts` (freie Funktion über `recordNamed`). Modify: `src/shared/changes.ts` und `KINDS` in `src/channel/changes/list.ts` (Art `member`), `src/channel/admin.ts` (dünne Methode, `isChangeActor`, `tryRecordedChange`). Test: `tests/worker/changes-members.test.ts`.
-- [ ] Person, Rolle, Zeit und Name stimmen; ohne gültigen `actor` wird nichts geschrieben (`actor_missing`).
-- [ ] Filter `kind=member` und Suche nach dem Login finden den Eintrag; `restorable` ist false, unter `deleted=1` fehlt er.
-- [ ] `restore/plan` mit `member` allein: `not_restorable`, `applicable: false`. Gemischt mit einem zurückholbaren Eintrag: `member` bleibt `not_restorable`, der andere kommt zurück, die Mitgliedschaft ändert sich nicht.
+- [x] Person, Rolle, Zeit und Name stimmen; ohne gültigen `actor` wird nichts geschrieben (`actor_missing`).
+- [x] Filter `kind=member` und Suche nach dem Login finden den Eintrag; `restorable` ist false, unter `deleted=1` fehlt er.
+- [x] `restore/plan` mit `member` allein: `not_restorable`, `applicable: false`. Gemischt mit einem zurückholbaren Eintrag: `member` bleibt `not_restorable`, der andere kommt zurück, die Mitgliedschaft ändert sich nicht.
 
 ### Task 2: Aufruf im Worker
 

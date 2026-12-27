@@ -27,7 +27,8 @@ export const kindInfo: Record<ChangeElementKind, { one: string; many: string; ic
   link: { one: "Overlay-Link", many: "Overlay-Links", icon: "obs" },
   channel: { one: "Kanal", many: "Kanäle", icon: "channel" },
   oauth: { one: "Twitch-Autorisierung", many: "Twitch-Autorisierungen", icon: "lock" },
-  migration: { one: "Umstellung", many: "Umstellungen", icon: "layers" }
+  migration: { one: "Umstellung", many: "Umstellungen", icon: "layers" },
+  member: { one: "Manager", many: "Team", icon: "channel" }
 };
 
 export const kindOf = (kind: string) => kindInfo[kind as ChangeElementKind] ?? { one: "Element", many: "Elemente", icon: "unknown" as IconName };
