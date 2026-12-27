@@ -12,8 +12,8 @@ const NOT_MARKED: ReadonlySet<string> = new Set(["message", "args", "ai"]);
 
 const collapse = (value: string): string => value.replace(/\s+/gu, " ");
 
-/** Setzt die Platzhalter einer Vorlage ein und merkt sich dabei, wo ihre Werte im fertigen Text stehen. */
-export function fillTemplate(template: string, values: Record<string, string>): FilledTemplate {
+/** Setzt die Platzhalter einer Vorlage ein; die Stellen der Werte gelten für den rohen Text. */
+function fill(template: string, values: Record<string, string>): { raw: string; marks: TextRange[] } {
   let raw = "";
   let last = 0;
   const marks: TextRange[] = [];
@@ -25,29 +25,40 @@ export function fillTemplate(template: string, values: Record<string, string>): 
     if (value && !NOT_MARKED.has(name)) marks.push([raw.length, raw.length + value.length]);
     raw += value;
   }
-  raw += template.slice(last);
+  return { raw: raw + template.slice(last), marks };
+}
+
+export function renderTemplate(template: string, values: Record<string, string>): string {
+  return collapse(fill(template, values).raw).trim();
+}
+
+/** Wie `renderTemplate`, dazu die Stellen der Werte. Ohne `Intl.Segmenter` (ältere Browser) gibt es keine Stellen. */
+export function fillTemplate(template: string, values: Record<string, string>): FilledTemplate {
+  const { raw, marks } = fill(template, values);
   const text = collapse(raw).trim();
-  return { text, inserted: marks.length > 0 ? finalRanges(raw, text, marks) : [] };
+  const Segmenter = (Intl as Partial<typeof Intl>).Segmenter;
+  return { text, inserted: Segmenter && marks.length > 0 ? finalRanges(raw, text, marks, Segmenter) : [] };
 }
 
 /** Überträgt Stellen aus dem rohen Text auf den mit zusammengefasstem Leerraum, an Grenzen ganzer Zeichen. */
-function finalRanges(raw: string, text: string, marks: TextRange[]): TextRange[] {
-  const bounds = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((part) => part.index);
-  bounds.push(text.length);
+function finalRanges(raw: string, text: string, marks: TextRange[], Segmenter: typeof Intl.Segmenter): TextRange[] {
+  const parts = [...new Segmenter(undefined, { granularity: "grapheme" }).segment(text)];
   // Ein Zeichen über einer Grenze gehört ganz zu dem Teil, in dem es beginnt.
-  const at = (index: number): number => {
+  const partAt = (index: number): number => {
     const offset = collapse(raw.slice(0, index)).trimStart().length;
-    return bounds.find((bound) => bound >= offset) ?? text.length;
+    const found = parts.findIndex((part) => part.index >= offset);
+    return found < 0 ? parts.length : found;
   };
   const ranges: TextRange[] = [];
   for (const mark of marks) {
-    let [start, end] = [at(mark[0]), at(mark[1])];
-    while (start < end && text[start] === " ") start += 1;
-    while (end > start && text[end - 1] === " ") end -= 1;
-    if (start === end) continue;
+    let [first, end] = [partAt(mark[0]), partAt(mark[1])];
+    while (first < end && parts[first]!.segment === " ") first += 1;
+    while (end > first && parts[end - 1]!.segment === " ") end -= 1;
+    if (first === end) continue;
+    const range: TextRange = [parts[first]!.index, parts[end]?.index ?? text.length];
     const previous = ranges.at(-1);
-    if (previous && previous[1] === start) previous[1] = end;
-    else ranges.push([start, end]);
+    if (previous && previous[1] === range[0]) previous[1] = range[1];
+    else ranges.push(range);
   }
   return ranges;
 }

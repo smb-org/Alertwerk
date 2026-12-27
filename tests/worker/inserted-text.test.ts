@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveScene, validateComposition, type ResolveSceneOptions } from "../../src/shared/compose";
+import { renderTemplate, resolveScene, validateComposition, type ResolveSceneOptions } from "../../src/shared/compose";
 import { fillTemplate } from "../../src/shared/inserted-text";
 import type { AlertDocument, ResolvedLayer, TextLayer } from "../../src/shared/types";
 
@@ -46,6 +46,11 @@ describe("Stellen eingesetzter Werte", () => {
     expect(parts("e{name}!", { name: "\u0301" })).toEqual({ text: "e\u0301!", inserted: [] });
   });
 
+  it("lassen ein Leerzeichen mit Akzent am Rand ganz", () => {
+    expect(fillTemplate("x{name}!", { name: " \u0301a" })).toEqual({ text: "x \u0301a!", inserted: [[1, 4]] });
+    expect(fillTemplate("x{name}!", { name: "a \u0301" })).toEqual({ text: "x" + "a \u0301!", inserted: [[1, 4]] });
+  });
+
   it("lesen eingesetzten Text nicht noch einmal als Vorlage", () => {
     expect(parts("{name} da", { name: "{months}", months: "3" })).toEqual({ text: "{months} da", inserted: ["{months}"] });
   });
@@ -89,6 +94,19 @@ describe("Zweite Textfarbe in der Szene", () => {
   it("markiert ohne Namen nur, was noch eingesetzt ist", () => {
     expect(layerOf(doc(template, { value_color: VALUE }), {}, true)).toMatchObject({
       text: "subt im 12. Monat", inserted: { ranges: [[8, 10]] } });
+  });
+
+  it("braucht Intl.Segmenter nur für die Stellen und zeigt den Text ohne ihn einfarbig", () => {
+    const expected = layerOf(doc(template));
+    const original = Object.getOwnPropertyDescriptor(Intl, "Segmenter")!;
+    Reflect.deleteProperty(Intl, "Segmenter");
+    try {
+      expect(renderTemplate(template, placeholders)).toBe("<b>Anna</b> subt im 12. Monat");
+      expect(layerOf(doc(template))).toEqual(expected);
+      expect(layerOf(doc(template, { value_color: VALUE }))).toEqual(expected);
+    } finally {
+      Object.defineProperty(Intl, "Segmenter", original);
+    }
   });
 
   it("wird beim Speichern geprüft", () => {

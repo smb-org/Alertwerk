@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Inspector } from "../../src/dashboard/editor/Inspector";
 import { resolveEditorScene } from "../../src/dashboard/editor/preview";
 import { createEditorStore, type EditorStore } from "../../src/dashboard/editor/store";
+import { validateComposition } from "../../src/shared/compose";
 import type { AlertDocument, TextLayer } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 
@@ -27,6 +28,7 @@ function setup(doc: AlertDocument): EditorStore {
 }
 
 const field = (name: string) => document.querySelector<HTMLInputElement>(`[data-property="${name}"]`);
+const text0 = (doc: AlertDocument) => doc.layers[0] as TextLayer;
 const text = (store: EditorStore) => store.getSnapshot().doc!.layers[0] as TextLayer;
 
 describe("Zweite Textfarbe im Editor", () => {
@@ -48,6 +50,33 @@ describe("Zweite Textfarbe im Editor", () => {
     const store = setup(makeDoc("#e9a23b"));
     fireEvent.click(field("value_color.enabled")!);
     expect(text(store).value_color).toBe("#ece9e2");
+  });
+});
+
+describe("Farbfelder", () => {
+  const type = (name: string, value: string): void => {
+    fireEvent.change(field(name)!, { target: { value } });
+    fireEvent.blur(field(name)!);
+  };
+
+  it.each(["color", "value_color"] as const)("ergänzen kurze Farben und übernehmen keine ungültigen: %s", (name) => {
+    const doc = makeDoc();
+    text0(doc).value_color = "#e9a23b";
+    const store = setup(doc);
+    type(name, " #Fa3 ");
+    expect(text(store)[name]).toBe("#FFaa33");
+    type(name, "#fa38");
+    expect(text(store)[name]).toBe("#ffaa3388");
+    expect(field(name)!.getAttribute("aria-invalid")).toBeNull();
+    for (const value of ["rot", "#12345", ""]) {
+      type(name, value);
+      expect(text(store)[name]).toBe("#ffaa3388");
+      expect(field(name)!.getAttribute("aria-invalid")).toBe("true");
+    }
+    expect(validateComposition(store.getSnapshot().doc).valid).toBe(true);
+    type(name, "#112233");
+    expect(text(store)[name]).toBe("#112233");
+    expect(field(name)!.getAttribute("aria-invalid")).toBeNull();
   });
 });
 

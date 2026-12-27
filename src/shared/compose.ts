@@ -21,7 +21,9 @@ import { voiceOrderLengths, voiceTransition, type VoiceOrderLengths } from "./vo
 import { voiceOrderIssue } from "./voice-parts";
 import { voicePartsTiming, withoutVideoAnchors, type SceneSampleVoice, type SceneVoiceInput } from "./voice-parts-plan";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
-import { fillTemplate } from "./inserted-text";
+import { fillTemplate, renderTemplate } from "./inserted-text";
+
+export { renderTemplate };
 
 export interface CompositionIssue {
   path: string;
@@ -341,8 +343,8 @@ export function resolveScene(
       if (state === "normal" && layer.role === "main" && doc.ai.enabled && options.aiText != null) {
         resolved.text = options.aiText;
       } else {
-        const { text, inserted } = fillTemplate(template, placeholders);
-        resolved.text = text;
+        resolved.text = renderTemplate(template, placeholders);
+        const inserted = layer.value_color === undefined ? [] : fillTemplate(template, placeholders).inserted;
         if (layer.value_color !== undefined && inserted.length > 0) {
           resolved.inserted = { color: layer.value_color, ranges: inserted };
         }
@@ -523,10 +525,6 @@ export function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]>
     max_lines: layer.max_lines,
     bg: layer.bg
   };
-}
-
-export function renderTemplate(template: string, values: Record<string, string>): string {
-  return fillTemplate(template, values).text;
 }
 
 /**
