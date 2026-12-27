@@ -8,7 +8,6 @@ import { AuthorizationError, type CheckedSession } from "./authorize";
 import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, reliableChatSlot, ruleNeeds,
   scheduleChatSlot, type RuleNeeds, type RuleNeedsContext } from "./chat-activation";
 import { forgetMediaDue, runsOnNewerSchema, type ChangeContext } from "./context";
-import { CounterLedger, noteMoves, type CounterNote } from "./counter-ledger";
 import { elementChange, membersChange } from "./element";
 import { planRestore, type PlannedRestore, type RestoreContext } from "./plan";
 import { canonicalJson } from "./print";
@@ -178,7 +177,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
   }
   const all = steps.filter((step) => step.kind !== "remove");
   const early = readEarly(ctx, all);
-  for (const step of steps) if (step.kind === "remove") yield removeImported(ctx, step, now);
+  for (const step of steps) if (step.kind === "remove") yield removeImported(ctx, step);
   if (reserved.length > 0) reserveCounterNames(ctx, reserved);
   const names = freeNames(ctx, all);
   const revised = new Set<string>();
@@ -197,6 +196,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         writeList(ctx, step, { upsert, remove });
         // Whoever is taken off a list is as protected as with any other removal.
         isGuarded = remove.length > 0;
+        // Logins to show, as for a change of single members.
         if (isGuarded) details = { ...details, removed: loginsOf(before, remove) };
         break;
       }
@@ -206,16 +206,12 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         reviseList(ctx, step.id);
         break;
       }
-      case "counter": {
-        // Read before the counter is written, and before this restore has its element.
-        const ledger = recording(() => new CounterLedger({ sql: ctx.sql, readKv: ctx.readKv, now }, step.key));
+      case "counter":
         writeCounter(ctx, step, now);
-        const { value } = ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one();
-        const total = before ? value - Number(before.row.value) : null;
         // Nobody could tell otherwise that a reset was taken back already.
-        details = { ...recording(() => noteMoves(ctx, ledger, step.moves, total, step.rest)), source_seqs: step.source_seqs, value };
+        details = { source_seqs: step.source_seqs,
+          value: ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one().value };
         break;
-      }
       case "alert": writeAlert(ctx, step, now); break;
       case "rule": {
         const { columns } = step;
@@ -244,8 +240,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
 const TABLES = { rule: "rule", alert: "alert", list: "user_list" } as const;
 
 /** Deletes something an import created, as its own route would do it. */
-function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep,
-  now: number): ElementChange {
+function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep): ElementChange {
   const before = recording(() => readElementState(ctx, kind, key));
   if (!before) throw new Error("imported_element_missing");
   if (kind === "counter") ctx.sql.exec("DELETE FROM counter WHERE name = ?", key);
@@ -254,18 +249,9 @@ function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_se
     ctx.sql.exec(`DELETE FROM ${TABLES[kind]} WHERE record_id = ?`, key);
   }
   const element = recording(() => elementChange(kind, key, before, null));
-  const moves = kind === "counter" ? recording(() => noteRemoval(ctx, key, sources, now)) : {};
-  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}), ...moves } };
+  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}) } };
 }
 
-/** Whatever gave a counter its value is taken back with it. */
-function noteRemoval(ctx: ChangeContext, counter: string, sources: readonly number[], now: number): CounterNote {
-  const ledger = new CounterLedger({ sql: ctx.sql, readKv: ctx.readKv, now }, counter);
-  ledger.undoAll(sources);
-  return noteMoves(ctx, ledger, ledger.takeMoves(), null);
-}
-
-/** As a change of single members names them. */
 function loginsOf(list: ElementState | null, userIds: readonly string[]): string[] {
   const ids = new Set(userIds);
   return (list?.row.members as StoredListMember[] | undefined ?? []).filter(([id]) => ids.has(id)).map(([, login]) => login);

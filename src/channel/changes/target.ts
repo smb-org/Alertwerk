@@ -7,8 +7,7 @@ import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { CounterLedger, valueAfter, valueBefore, type CounterMove } from "./counter-ledger";
-import { addsUp, changesSince, isCreation, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, printBefore, storedState, type HistoryContext,
+import { addsUp, changesSince, isCreation, isUntouchedSince, isValueCertain, lastMediaName, lastOtherChange, latestDeletion, printBefore, storedState, takenBack, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
@@ -80,8 +79,7 @@ interface PlannedRecord { key: string; element: RestoreElement; op: "insert" | "
 /** `isKept`: the states it is made of cannot get lost, so they need not be held until they are written. */
 interface PlannedAlert extends PlannedRecord { isKept: boolean; doc: () => string }
 interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; isKept: boolean; members: () => MemberChanges }
-interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue; taken: number[];
-  moves: CounterMove[]; rest: number }
+interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue; taken: number[] }
 
 /** A state to go back to, compared with today. */
 interface Goal { row: StateRow; source: number; change: HistoryElement; current: ElementState | null; same: boolean; overwrites?: RestoreLastChange }
@@ -274,8 +272,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     name(counters, today("counter", "SELECT name AS key, label AS name FROM counter"), 50, (text) => text.trim().toLowerCase());
     return [...this.direct, ...lists.filter(isWritten).map(listStep),
       ...counters.filter(isWritten).map((counter): RestoreStep => ({ kind: "counter", op: counter.op!, key: counter.key,
-        source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value, source_seqs: counter.taken,
-        moves: counter.moves, rest: counter.rest })),
+        source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value, source_seqs: counter.taken })),
       ...alerts.filter(isWritten).map(alertStep)];
   }
 
@@ -472,12 +469,22 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (typeof goal === "string") return this.refuse(changes, goal, required);
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
-    const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
-    const planned = this.counterValue(key, changes, current !== null, later.some(isCreation));
-    if (planned === null) return this.refuse(changes, "state_lost", required);
-    const { value, done, moves, rest } = planned;
-    if (done.size > 0 && !changes.some((change) => isTaken(change) && !done.has(change))) {
-      return this.refuse(changes, "not_restorable", required);
+    const all = changesSince(this.ctx, "counter", key, 0);
+    const later = all.filter((change) => change.seq > changes[0]!.seq && !known.has(change.id));
+    const bySeq = new Map(all.map((change) => [change.seq, change]));
+    const chosen = new Set(changes.map((change) => change.seq));
+    const taken = takenBack(bySeq, chosen);
+    // The value of a missing counter is the one of its last deletion, which its creation still is a part of.
+    const done = new Set(changes.filter((change) => addsUp(change) && taken.has(change.seq) && !(current === null && isCreation(change))));
+    // Better no value than one that counts twice. The others were checked as if this one was taken back, so none of them moves it.
+    const unsure = changes.filter((change) => addsUp(change) && !isValueCertain(this.ctx, change, bySeq, chosen, taken));
+    if (unsure.some((change) => !done.has(change))) {
+      for (const change of changes) if (addsUp(change) || change.action === "set_value") done.add(change);
+    }
+    // The name a restore gave the counter can still go.
+    if (done.size > 0 && !changes.some((change) => isTaken(change) && (!done.has(change) ||
+      change.action === "restore" && printBefore(this.ctx, change) !== change.afterPrint))) {
+      return this.refuse(changes, unsure.length > 0 ? "state_lost" : "not_restorable", required);
     }
     const label = String(row.label).trim();
     const limitValue = row.goal as number | null;
@@ -485,69 +492,60 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         (limitValue !== null && !(Number.isSafeInteger(limitValue) && numberInRange(limitValue, 1, 1_000_000_000)))) {
       return this.refuse(changes, "old_format", required);
     }
+    const value = this.counterValue(key, changes, done, current !== null, later.some(isCreation));
+    if (value === null) return this.refuse(changes, "state_lost", required);
     const isSame = goal.same && "add" in value && value.add === 0;
     const other = isSame || current === null || ("add" in value && value.add === 0) ? undefined
       : later.filter((change) => addsUp(change) || change.action === "set_value").at(-1);
     const overwrites = goal.overwrites ?? (other && { actor: other.actor, at: other.at });
-    return { key, element: this.report(changes, [], { name: label, required, overwrites }), name: label,
-      op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value, moves, rest,
+    return { key, element: this.report(changes, unsure.length > 0 ? [{ code: "state_lost" }] : [], { name: label, required, overwrites }), name: label,
+      op: isSame ? null : current ? "update" : "insert", source: goal.source, goal: limitValue, value,
       taken: [...new Set(changes.filter((change) => isTaken(change) && !done.has(change)).map((change) => change.seq))] };
   }
 
   /**
    * Takes the changes back from the newest on. A reset and an import had a value to go on from, so what was counted since
-   * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. A restore gives
-   * back only what is still as it left it. Every other change left the value alone, and so do those in `done`, of which
-   * nothing is left to take back. A missing counter starts with the value of its deletion, unless an import that is not
-   * selected created it again in between (`isRecreated`). If a selected import created it after a deletion, what was counted
-   * since is added to the value of that. Null if a state is lost.
+   * is kept. A value that somebody set (`set_value`) was wrong before or after, so the old one replaces it. Every other
+   * change left the value alone, and so do those in `done`, taken back already or maybe so. A missing counter starts with
+   * the value of its deletion, unless an import that is not selected created it again in between (`isRecreated`). If a
+   * selected import created it after a deletion, what was counted since is added to the value of that. Null if a state is
+   * lost.
    */
-  private counterValue(key: string, changes: readonly HistoryElement[], exists: boolean, isRecreated: boolean):
-  { value: CounterValue; done: Set<HistoryElement>; moves: CounterMove[]; rest: number } | null {
-    const ledger = new CounterLedger(this.ctx, key);
-    const done = new Set<HistoryElement>();
+  private counterValue(key: string, changes: readonly HistoryElement[], done: ReadonlySet<HistoryElement>, exists: boolean,
+    isRecreated: boolean): CounterValue | null {
+    let value: CounterValue | null = exists ? { add: 0 } : null;
+    const valueOf = (change: HistoryElement | null): number | null => {
+      const stored = change ? storedState(this.ctx, change) : null;
+      return stored?.ok ? stored.row.value as number : null;
+    };
     const taken = changes.filter(isTaken);
-    let value: CounterValue = { add: 0 };
-    let rest = 0;
     if (!exists) {
-      const last = taken.at(-1)!;
-      const deletion = isRecreated ? null : latestDeletion(this.ctx, "counter", key);
-      // Without a deletion it goes on from right after its last change, or from before that if it was taken back already.
-      const start = (deletion && valueBefore(this.ctx, deletion)) ??
-        (addsUp(last) && !isCreation(last) && !ledger.isTakenBack(last) ? valueAfter(last) : valueBefore(this.ctx, last));
-      if (start === null) return null;
-      value = { set: start };
+      // Without its deletion it starts from before the last change, which then has nothing left to add.
+      const last = (isRecreated ? null : valueOf(latestDeletion(this.ctx, "counter", key))) ?? valueOf(taken.pop()!);
+      if (last === null) return null;
+      value = { set: last };
     }
     for (const [index, change] of [...taken.entries()].reverse()) {
-      if (change.action === "restore") {
-        const more = ledger.undo(change, 0);
-        if (more !== null) value = plus(value, more);
-        // What it did to the name can still be taken back.
-        else if (addsUp(change) && ledger.hasMoves(change) && printBefore(this.ctx, change) === change.afterPrint) done.add(change);
-      } else if (isCreation(change)) {
+      if (isCreation(change)) {
         const deletion = taken[index - 1];
-        const old = deletion?.afterPrint === null ? valueBefore(this.ctx, deletion) : 0;
-        const isBack = ledger.isTakenBack(change);
-        if (isBack && exists) done.add(change);
-        if (isBack) continue;
+        if (done.has(change) || !deletion || deletion.afterPrint !== null || typeof change.summary.value !== "number") continue;
+        const old = valueOf(deletion);
         if (old === null) return null;
-        value = plus(value, ledger.undo(change, deletion?.afterPrint === null ? old - valueAfter(change) : 0) ?? 0);
-      } else if (change.action === "set_value") {
-        const before = valueBefore(this.ctx, change);
-        if (before === null) return null;
-        if (ledger.undo(change, 0) !== null) rest = change.seq;
-        value = { set: before };
-      } else if (addsUp(change)) {
-        if (ledger.isTakenBack(change)) {
-          done.add(change);
-          continue;
-        }
-        const before = valueBefore(this.ctx, change);
-        if (before === null) return null;
-        value = plus(value, ledger.undo(change, before - valueAfter(change)) ?? 0);
+        value = plus(value!, old - change.summary.value);
+        continue;
       }
+      const isReset = change.action === "reset";
+      if (done.has(change) || (change.action !== "set_value" && !addsUp(change))) continue;
+      const before = valueOf(change);
+      if (before === null) return null;
+      if (change.action === "set_value") {
+        value = { set: before };
+        continue;
+      }
+      const more: number = before - (isReset ? 0 : change.summary.value as number);
+      value = plus(value!, more);
     }
-    return { value, done, moves: ledger.takeMoves(), rest };
+    return value;
   }
 
   private planSettingsGroup(key: string, changes: readonly HistoryElement[]): void {
