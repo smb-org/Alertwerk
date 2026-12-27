@@ -262,7 +262,7 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 
 ### 6.5 Zähler
 
-Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt. Ist eine Änderung älter als die Frist und nur durch 8.3 noch da, kann ein Zurückholen davon schon abgelaufen sein: Der Zähler behält dann seinen Stand (`state_lost`), nur der Rest kommt zurück.
+Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt. Ist eine Änderung älter als die Frist und nur durch 8.3 noch da, kann ein Zurückholen davon schon abgelaufen sein: Der Zähler behält dann seinen Stand (`state_lost`), nur der Rest kommt zurück, auch wenn weitere Änderungen mit ausgewählt sind.
 
 ### 6.6 Alte Stände nach Migrationen
 
@@ -381,7 +381,7 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
 | `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
 
-`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
+`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen; ein Zurückholen der ganzen Liste nennt sie selbst (`summary.removed_ids`). Wird ein Eintrag der ganzen Liste zusammen mit späteren Mitglieder-Einträgen zurückgeholt, gilt der Listenstand vor diesem Eintrag. Wer danach hinzukam und wieder entfernt wurde, bleibt unter „Gelöschtes“ und lässt sich einzeln zurückholen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
 
 ## 10 Oberfläche
 
