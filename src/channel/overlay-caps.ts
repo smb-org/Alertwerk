@@ -50,18 +50,21 @@ export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): b
 
 /**
  * A connected owner that cannot play the order of an alert: without `after_voice` while a layer starts after the voice
- * or ends with it, or without `voice_parts` while an alert has `tts.order`. Reads the fields, so the same words inside an
+ * or ends with it, or without `voice_parts` while an alert has `tts.order`. Only alerts that speak count: without a voice
+ * every page plays them alike. Reads the fields, so the same words inside an
  * alert text do not count; an unreadable document has none.
  */
 export function overlayOrderOutdated(sql: SqlStorage, owner: WebSocket | null): boolean {
   if (owner === null) return false;
   if (!supportsVoiceParts(owner) && sql.exec(
-    `SELECT 1 FROM alert WHERE CASE WHEN json_valid(doc) THEN json_type(doc, '$.tts.order') = 'object' END LIMIT 1`
+    `SELECT 1 FROM alert WHERE CASE WHEN json_valid(doc) THEN json_type(doc, '$.tts.order') = 'object'
+       AND json_extract(doc, '$.tts.enabled') = 1 END LIMIT 1`
   ).toArray().length > 0) return true;
   if (supports(owner, "after_voice")) return false;
   return sql.exec(
     `SELECT 1 FROM alert, json_each(CASE WHEN json_valid(alert.doc) THEN alert.doc ELSE '{}' END, '$.layers') AS layer
-     WHERE CASE WHEN layer.type = 'object' THEN json_extract(layer.value, '$.start') = 'after_voice'
+     WHERE CASE WHEN json_valid(alert.doc) THEN json_extract(alert.doc, '$.tts.enabled') = 1 END
+       AND CASE WHEN layer.type = 'object' THEN json_extract(layer.value, '$.start') = 'after_voice'
        OR json_extract(layer.value, '$.end') = 'with_voice' END
      LIMIT 1`
   ).toArray().length > 0;

@@ -85,7 +85,9 @@ export function layerBars(input: {
     return { left: Math.min(start, right - width), width };
   };
   const enter = place(input.enter, window.startMs);
-  const exit = place(input.exit, window.exitStartMs ?? visibleMs);
+  // A layer that is gone before its exit begins has none to show.
+  const leftUnseen = window.endMs !== null && window.endMs < visibleMs && window.endMs === window.exitStartMs;
+  const exit = leftUnseen ? null : place(input.exit, window.exitStartMs ?? visibleMs);
   // Touching bars do not cover each other; the tolerance is for rounding only.
   const covered = enter !== null && exit !== null &&
     Math.min(enter.left + enter.width, exit.left + exit.width) - Math.max(enter.left, exit.left) > 1e-6;

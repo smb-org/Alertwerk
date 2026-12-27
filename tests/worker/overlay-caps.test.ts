@@ -61,11 +61,11 @@ async function setup() {
   const outdated = async () => (await instance.actionStatus()).overlay_socket.trim_outdated;
   const orderOutdated = async () => (await instance.actionStatus()).overlay_socket.order_outdated;
   /** Saves an alert whose first text layer carries `fields`, through the same route as the editor. */
-  const addAlert = async (fields: Record<string, unknown>, tts: Record<string, unknown> = {}): Promise<number> => {
+  const addAlert = async (fields: Record<string, unknown>, tts: Record<string, unknown> = {}, enabled = true): Promise<number> => {
     const doc = createStandardAlertDocument();
     const layer = doc.layers.find((entry) => entry.type === "text")!;
     Object.assign(layer, fields);
-    Object.assign(doc.tts, tts);
+    Object.assign(doc.tts, { enabled }, tts);
     const response = await instance.fetch(new Request("https://channel.internal/alerts", {
       method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 })
@@ -250,6 +250,17 @@ describe("overlay capability voice_parts", () => {
     await hello("overlay", { caps: ["trim", "after_voice"] });
     await addAlert({ text: 'order "order":{"announcement":"after"}' }, { text: "tts.order" });
     expect(await orderOutdated()).toBe(false);
+  });
+
+  it("counts an alert only while it speaks", async () => {
+    const { hello, addAlert, orderOutdated } = await setup();
+    await hello("overlay");
+    await addAlert({}, { order }, false);
+    await addAlert({ start: "after_voice" }, {}, false);
+    await addAlert({ end: "with_voice" }, {}, false);
+    expect(await orderOutdated()).toBe(false);
+    await addAlert({}, { order });
+    expect(await orderOutdated()).toBe(true);
   });
 
   it("skips an unreadable alert and still finds the readable one", async () => {

@@ -346,6 +346,18 @@ describe("Zeitleiste mit Beispielstimme", () => {
         nearSpans(spans("speaker"), value.announcement === value.message ? [[spoken[0]![0], spoken[1]![1]]] : spoken);
       });
 
+    it("endet eine Ebene am Einsatz ohne Ausgang, wenn ihr Eingang bis dahin nicht begonnen hat", () => {
+      const waiting = (delay: number) => [clip(), text({ end: "with_voice", enter: fade(300, delay), exit: fade(1_000) })];
+      const store = showOrder(orderDoc(order("with", "after"), waiting(15_000)));
+      near(visible("main"), 0, 15, 17);
+      expect(bar("main", "exit")).toBeNull();
+      // Der Eingang bleibt greifbar, damit er sich nach vorn ziehen lässt.
+      expect(bar("main", "enter")).not.toBeNull();
+      act(() => store.actions.mutate((doc) => { doc.layers = waiting(1_000); }));
+      near(visible("main"), 0, 16, 17);
+      near(span(bar("main", "exit")), 15, 16, 17);
+    });
+
     it("lässt die Zeile der Nachricht weg, wenn der Zuschauer nichts schreibt", () => {
       const store = showOrder(orderDoc(order("with", "after")), "channel.raid");
       expect(labels()).toEqual(["Ansage · 2,0 s"]);

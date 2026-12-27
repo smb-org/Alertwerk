@@ -227,7 +227,7 @@ Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe
 
 **Bestand:** Starten alle Ebenen „des Videos“ sofort, steht „Zum Video“ da, starten alle nach der Stimme, „Vor dem Video“. Starten sie verschieden, zeigen beide Felder „Gemischt“ mit „Die Videos starten zu verschiedenen Zeiten.“ Das bleibt so, auch beim Speichern anderer Änderungen. Erst eine bewusste Auswahl gleicht sie an; das andere Feld steht danach auf „Zum Video“. Jede Auswahl ist ein Schritt für Rückgängig.
 
-**Zeitleiste und Vorschau:** Die Beispielstimme bleibt zusammen 5 s. Mit gültigem `tts.order` zeigt sie zwei Zeilen mit je einem Balken, „Ansage · 2,0 s“ und „Nachricht · 3,0 s“; auf schmalen Achsen passte die Beschriftung nicht in den Balken. Nur gesprochene Teile haben eine Zeile. Ob die Nachricht möglich ist, entscheidet die Vorleseeinstellung des Alerts, auch wenn das Vorschauereignis keine Nachricht hat; dann steht nur die Ansage da. Alerts ohne `tts.order` (auch Nr. 1 und Nr. 5) behalten „Beispielstimme · 5,0 s“, denn im Stream ist es ein gemeinsames Audio. Die Linie „Sprachende“ steht dort, wo andere Ebenen einsetzen (4.3). Abspielen und Vorspulen nutzen dieselbe Rechnung wie das Overlay.
+**Zeitleiste und Vorschau:** Die Beispielstimme bleibt zusammen 5 s. Mit gültigem `tts.order` zeigt sie zwei Zeilen mit je einem Balken, „Ansage · 2,0 s“ und „Nachricht · 3,0 s“; auf schmalen Achsen passte die Beschriftung nicht in den Balken. Nur gesprochene Teile haben eine Zeile. Ob die Nachricht möglich ist, entscheidet die Vorleseeinstellung des Alerts, auch wenn das Vorschauereignis keine Nachricht hat; dann steht nur die Ansage da. Alerts ohne `tts.order` (auch Nr. 1 und Nr. 5) behalten „Beispielstimme · 5,0 s“, denn im Stream ist es ein gemeinsames Audio. Die Linie „Sprachende“ steht dort, wo andere Ebenen einsetzen (4.3). Abspielen und Vorspulen nutzen dieselbe Rechnung wie das Overlay. Auch die Startreserve gilt: Startet das Video sofort, hält die Vorschau die Uhr an, bis es bereit ist, höchstens 2 s.
 
 **Hinweise,** keiner sperrt das Speichern:
 
@@ -238,7 +238,7 @@ Unter „Alert“, Gruppe „Sprachausgabe“, bei eingeschalteter Sprachausgabe
 | Haupttext hängt an der Sprachausgabe | „Der Haupttext ist nicht die ganze Zeit zu sehen, weil seine Ebene an der Sprachausgabe hängt.“ |
 | Ein Teil „Zum Video“, das Video hat Ton | „Die Stimme spricht über den Ton des Videos.“ |
 
-„Kann zu lang werden“ rechnet mit 15 s Sprache (Schätzung aus 4.4) auf dem letzten eingestellten Teil, dem längsten Eintrag der Medienliste und dem Sound des Alerts. Der Hinweis hängt nicht am Vorschauereignis und erscheint auch, wenn schon die Beispielstimme abgeschnitten wird. Ohne `tts.order` wird keine Sprache abgeschnitten.
+„Kann zu lang werden“ rechnet mit 15 s Sprache (Schätzung aus 4.4) auf dem letzten eingestellten Teil, jedem Eintrag der Medienliste und dem Sound des Alerts. Der Hinweis erscheint, sobald die Sprache bei einem Eintrag abgeschnitten wird; der längste allein genügt nicht, weil mit einem Video die Startreserve abgeht. Er hängt nicht am Vorschauereignis und erscheint auch, wenn schon die Beispielstimme abgeschnitten wird. Ohne `tts.order` wird keine Sprache abgeschnitten.
 
 ## 8 Abnahmekriterien
 

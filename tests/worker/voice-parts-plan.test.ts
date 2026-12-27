@@ -559,6 +559,16 @@ describe("times of a scene with parts of speech", () => {
     expect(exitOf({ layers: [...layers(5_000), text("leaving", withVoice)], voice: voiceOf("with", "after", false) })).toBe(10_000);
   });
 
+  it("ends a layer at the anchor when its entrance has not begun by then", () => {
+    const leaving = (enter: LayerAnimation) => sceneWindows(sceneOf({ voice: voiceOf("with", "after"),
+      layers: [video("clip", V10), text("title"), text("leaving", { ...withVoice, enter, exit: fade(1_000) })] }), overlayTiming).get("leaving");
+    const slide = (delay_ms: number): LayerAnimation => ({ type: "slide", from: "left", delay_ms, duration_ms: 300 });
+    const [cut, whole] = [15_000, 16_000].map((endMs) => ({ startMs: 0, exitStartMs: 15_000, endMs }));
+    expect([leaving({ ...fade(300), delay_ms: 15_000 }), leaving(slide(20_000))]).toEqual([cut, cut]);
+    // Ein begonnener Eingang läuft in den Ausgang, und „Skalieren“ ist schon vorher zu sehen.
+    expect([leaving({ ...fade(300), delay_ms: 14_900 }), leaving({ type: "scale", delay_ms: 20_000, duration_ms: 300 })]).toEqual([whole, whole]);
+  });
+
   it("stops every video at its own end and mutes a repeated one at the common end", () => {
     const clips = (setup: Setup) => Object.fromEntries(sceneVoiceTimes(sceneOf({ voice: voiceOf("after", "after"), ...setup }))!.clips);
     const at = (holdMs: number | null, silentMs: number) => ({ holdMs, silentMs });

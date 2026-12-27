@@ -2,13 +2,11 @@
  * Einstellung „Ansage“ und „Nachricht des Zuschauers“: lesen und schreiben, den Start „des Videos“ passend halten, Sätze
  * und Hinweise. Funktionen, die schreiben, ändern den Entwurf und laufen in `store.actions.mutate`.
  */
-import { clipLength } from "../../shared/media-trim";
 import { findMediaListLayer } from "../../shared/media-list";
 import type { AlertDocument, CanvasSize, CompositionLayer, ResolvedScene, VoiceOrder, VoicePosition } from "../../shared/types";
 import { deriveVideoAnchors, isVideoLayer, playableVoiceOrder, voiceOrderIssue } from "../../shared/voice-parts";
 import { sceneVoiceTimes } from "../../shared/voice-parts-plan";
 import { resolveEditorScene, type EditorMedia } from "./preview";
-import type { EditorSnapshot } from "./store";
 
 export type VoicePart = keyof VoiceOrder;
 
@@ -149,28 +147,24 @@ export function hidesMainText(doc: AlertDocument): boolean {
 /** Schätzung für die längste Sprache eines Alerts (200 Zeichen). */
 const LONG_VOICE_MS = 15_000;
 
-/** Lange Sprache auf dem letzten Teil passt neben dem längsten Medium nicht mehr in die Grenze der Szene. */
+/**
+ * Lange Sprache auf dem letzten Teil passt bei mindestens einem Eintrag der Medienliste nicht mehr in die Grenze der
+ * Szene. Der längste allein genügt nicht: Mit einem Video liegt sie wegen der Startreserve 2 s früher als mit einem Bild.
+ */
 export function voiceMayBeCut(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize): boolean {
   const order = playableVoiceOrder(doc);
   if (!order) return false;
   const places: VoicePosition[] = ["before", "with", "after"];
   const at = doc.tts.read_user_text && places.indexOf(order.message) > places.indexOf(order.announcement) ? order.message : order.announcement;
-  return isVoiceCut(resolveEditorScene(doc, media, sceneSize, "channel.raid", "normal", undefined, longestEntry(doc, media), null, false,
-    { parts: [{ at, ms: LONG_VOICE_MS }], last_at: at }));
+  const layer = findMediaListLayer(doc);
+  const entries = media.filter((item) => layer?.media_list?.ids.includes(item.id));
+  const choices = layer && entries.length > 0 ? entries.map((item) => ({ layerId: layer.id, mediaId: item.id })) : [null];
+  return choices.some((choice) => isVoiceCut(resolveEditorScene(doc, media, sceneSize, "channel.raid", "normal", undefined,
+    choice, null, false, { parts: [{ at, ms: LONG_VOICE_MS }], last_at: at })));
 }
 
 /** Ein Teil der Szene endet vorzeitig oder entfällt ganz. */
 export function isVoiceCut(scene: ResolvedScene): boolean {
   return sceneVoiceTimes(scene)?.parts.some((span, index) =>
     span === null || span.endMs - span.startMs < scene.voice_order!.parts[index]!.ms) ?? false;
-}
-
-function longestEntry(doc: AlertDocument, media: readonly EditorMedia[]): EditorSnapshot["preview"]["media"] {
-  const layer = findMediaListLayer(doc);
-  const length = (item: EditorMedia): number => {
-    const clip = item.kind === "video" ? clipLength(item) : null;
-    return clip && clip.state !== "unknown" ? clip.ms : doc.duration.min_ms;
-  };
-  const [longest] = media.filter((item) => layer?.media_list?.ids.includes(item.id)).sort((a, b) => length(b) - length(a));
-  return layer && longest ? { layerId: layer.id, mediaId: longest.id } : null;
 }

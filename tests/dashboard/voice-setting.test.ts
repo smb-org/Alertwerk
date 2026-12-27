@@ -298,12 +298,17 @@ describe("Sätze und Hinweise", () => {
     expect(cut(50_000, { announcement: "with", message: "after" }, { read_user_text: false })).toBe(false);
   });
 
-  it("nimmt für die Länge den längsten Eintrag der Medienliste", () => {
+  it("prüft jeden Eintrag der Medienliste, nicht nur den längsten", () => {
     const entries = [item(1, "image"), item(3, "video", 5_000), item(4, "video", 50_000)];
     const listed = (ids: number[]): AlertDocument => ({
       ...makeDoc([video("a", { media_id: 3, media_list: { ids } }), text()], { announcement: "after", message: "after" }),
       duration: { mode: "media", min_ms: 1_000, max_ms: 60_000 } });
     expect(voiceMayBeCut(listed([3, 1]), entries, size)).toBe(false);
     expect(voiceMayBeCut(listed([3, 1, 4]), entries, size)).toBe(true);
+    // Das Bild steht 42 s und passt bis 58 s; das kürzere Video braucht die Startreserve und hat nur 56 s.
+    const reserve = [item(1, "image"), item(4, "video", 41_500)];
+    const fixed = (ids: number[]): AlertDocument => ({ ...listed(ids), duration: { mode: "fixed", min_ms: 42_000, max_ms: 42_000 } });
+    expect(voiceMayBeCut(fixed([1]), reserve, size)).toBe(false);
+    expect(voiceMayBeCut(fixed([1, 4]), reserve, size)).toBe(true);
   });
 });

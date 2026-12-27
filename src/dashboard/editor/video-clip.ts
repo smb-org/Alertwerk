@@ -129,12 +129,14 @@ export function requestPreviewFrame(video: HTMLVideoElement, media: readonly Edi
 
 /**
  * Longest wait before a preview starts its clock, or `null` when it starts at once. Like the overlay the preview
- * waits only for scenes with a start reserve and only for videos that start with the scene; without a trimmed one
- * among them it starts at once.
+ * waits only for scenes with a start reserve and only for videos that start with the scene. Without parts of speech
+ * (`voice_order`) it starts at once unless one of them is trimmed; with them a video is held at its planned end, so a
+ * late start would cost its last seconds.
  */
-export function previewStartWaitMs(scene: Pick<ResolvedScene, "start_wait_ms" | "layers">): number | null {
+export function previewStartWaitMs(scene: Pick<ResolvedScene, "start_wait_ms" | "layers" | "voice_order">): number | null {
   if (!Number.isFinite(scene.start_wait_ms)) return null;
-  if (!scene.layers.some((layer) => layer.type === "video" && layer.start === undefined && layer.media?.trim)) return null;
+  if (!scene.layers.some((layer) => layer.type === "video" && layer.start === undefined &&
+    (scene.voice_order || layer.media?.trim))) return null;
   return Math.max(0, Math.min(2_000, scene.start_wait_ms!));
 }
 

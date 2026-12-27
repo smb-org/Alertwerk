@@ -344,6 +344,8 @@ describe("Vorschau: Ton und Videos", () => {
       patch: Partial<AlertDocument> = {}) {
       const value = doc(layers, patch);
       value.tts = { ...value.tts, read_user_text: true, order: { announcement, message } };
+      // Die Videos sind bereit, sonst hielte die Startreserve die Uhr an.
+      vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(4);
       const view = editor(value);
       act(() => view.store.actions.setPreview({ type: RESUB }));
       return view;
@@ -398,7 +400,8 @@ describe("Vorschau: Ton und Videos", () => {
       });
 
       it("wartet mit dem Start der Uhr nicht auf das zurückgehaltene Video", () => {
-        const { store, toggle } = ordered("before", "after");
+        const { store, toggle, clip } = ordered("before", "after");
+        Object.defineProperty(clip("film"), "readyState", { configurable: true, get: () => 1 });
         toggle();
         expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
         expect(playing.size).toBe(0);
@@ -464,6 +467,27 @@ describe("Vorschau: Ton und Videos", () => {
         expect([clip("film").muted, playing.has(clip("film")), clip("film").currentTime]).toEqual([true, false, 3]);
         expect(playing.has(clip("lang"))).toBe(true);
       });
+    });
+
+    it("hält die Uhr an, bis ein sofort startendes Video ohne Zuschnitt bereit ist, höchstens 2 s", () => {
+      const { store, toggle, frame, clip } = ordered("after", "after");
+      const film = clip("film");
+      let ready = 1;
+      Object.defineProperty(film, "readyState", { configurable: true, get: () => ready });
+      toggle(); frame(0); frame(1_000);
+      expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: true });
+      expect([store.getTimeSnapshot(), playing.has(film)]).toEqual([0, false]);
+      ready = 4;
+      act(() => { film.dispatchEvent(new Event("canplay")); });
+      expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
+      expect(playing.has(film)).toBe(true);
+      toggle();
+      ready = 1;
+      toggle();
+      act(() => { vi.advanceTimersByTime(1_990); });
+      expect(store.getSnapshot().preview.waiting).toBe(true);
+      act(() => { vi.advanceTimersByTime(20); });
+      expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
     });
 
     it("lässt Uhr und Sound bei einem neuen Ablauf weiterlaufen", () => {

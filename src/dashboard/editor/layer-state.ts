@@ -1,5 +1,5 @@
 import type { ResolvedLayer, ResolvedScene } from "../../shared/types";
-import type { LayerWindow } from "../../shared/voice-order";
+import { entranceDropped, type LayerWindow } from "../../shared/voice-order";
 import { sceneVoiceTimes } from "../../shared/voice-parts-plan";
 import { overlayAnimationStyle } from "../../stage";
 
@@ -40,7 +40,7 @@ export function layerStateAt(scene: ResolvedScene, layer: ResolvedLayer,
   const exitStartMs = window.exitStartMs ?? scene.visible_ms;
   // An entrance that still waits when the voice ends does not come any more. A layer that waits for a fade or slide in
   // is then gone at once, like on the overlay.
-  const dropped = layer.end === "with_voice" && enter.type !== "none" && window.startMs + enter.delay_ms >= exitStartMs;
+  const dropped = layer.end === "with_voice" && entranceDropped(enter, window.startMs, exitStartMs);
   if (dropped && ms >= exitStartMs && enter.type !== "scale") return hidden;
   if (exit.type !== "none" && ms >= exitStartMs + exit.delay_ms) {
     const progress = clamp01((ms - exitStartMs - exit.delay_ms) / Math.max(1, exit.duration_ms));

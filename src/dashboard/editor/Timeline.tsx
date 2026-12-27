@@ -77,7 +77,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   }, [scene, store, updatePlayheadDom, visibleMs]);
 
   useEffect(() => {
-    // While the preview waits for a trimmed video to reach its start, the clock holds (see AlertEditor).
+    // While the preview waits for the videos at its start, the clock holds (see AlertEditor).
     if (!preview.playing || preview.waiting || !visibleMs) return;
     let frame = 0;
     let started: number | null = null;

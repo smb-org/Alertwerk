@@ -7,7 +7,7 @@ import type {
   AlertDocument, CompositionLayer, LayerAnimation, ResolvedScene, SceneVoicePart, SceneVoicePlan, SceneVoiceVideo, VoicePosition
 } from "./types";
 import {
-  groupLength, sceneSpans, voiceOrderLengths, type LayerWindow, type overlayTiming, type VoiceOrderInput
+  groupLength, leavingWindow, sceneSpans, voiceOrderLengths, type LayerWindow, type overlayTiming, type VoiceOrderInput
 } from "./voice-order";
 import { isVideoLayer } from "./voice-parts";
 import { voicePartsEnd, voicePartsNext, type VoicePartsState } from "./voice-parts-run";
@@ -269,10 +269,7 @@ export function sceneWindows(scene: TimedScene & Pick<ResolvedScene, "after_voic
   const exits: LayerAnimation[] = staying.map((layer) => layer.exit);
   const { exitStartMs } = timing(visibleMs, exits, notBeforeMs);
   return new Map(layers.map((layer): [string, LayerWindow | null] => {
-    if (leaves(layer)) {
-      const exitEndMs = anchorMs + layer.exit.delay_ms + layer.exit.duration_ms;
-      return [layer.id, { startMs: 0, exitStartMs: anchorMs, endMs: Math.min(visibleMs, exitEndMs) }];
-    }
+    if (leaves(layer)) return [layer.id, leavingWindow(layer, anchorMs, visibleMs)];
     if (isLate(layer) && !times.playLate) return [layer.id, null];
     const startMs = isLate(layer) ? anchorMs : videoIds.has(layer.id) ? times.video?.startMs ?? 0 : 0;
     return [layer.id, startMs < visibleMs ? { startMs, exitStartMs, endMs: visibleMs } : null];
