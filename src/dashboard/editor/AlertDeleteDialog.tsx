@@ -153,11 +153,11 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
   const ruleCount = usage ? rules.length : alert.used_by?.length ?? 0;
   const options = others.map((item) => <option key={item.record_id} value={item.record_id}>{item.name}</option>);
   return <dialog ref={dialogRef} className="alert-delete" aria-labelledby="alert-delete-title" data-alert-delete-dialog
-    style={ruleCount > 0 ? { height: `min(640px, calc(100dvh - 32px), ${String((streamHint ? 352 : 300) + ruleCount * 53)}px)` } : undefined}
+    style={ruleCount > 0 ? { height: `min(640px, calc(100dvh - 32px), ${String((streamHint ? 370 : 318) + ruleCount * 53)}px)` } : undefined}
     onCancel={(event) => { event.preventDefault(); if (!deleting) onClose(); }}>
     <header><h2 id="alert-delete-title" title={alert.name}>„{alert.name}“ löschen</h2>
       <p data-alert-delete-summary>{ruleCount === 1 ? "1 Regel nutzt ihn. " : ruleCount > 1 ? `${String(ruleCount)} Regeln nutzen ihn. ` : ""}
-        Der Alert wird endgültig gelöscht, seine Medien bleiben erhalten.</p>
+        Der Alert ist danach 90 Tage unter „Änderungen“ zurückholbar, seine Medien bleiben erhalten.</p>
       {streamHint && <p className="live-hint" data-live-hint>{streamHint}</p>}</header>
     <div className="alert-delete-body">
       {!usage ? <p className="muted">{loading ? "Verwendung wird geprüft …" : ""}</p>

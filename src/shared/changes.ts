@@ -25,7 +25,7 @@ export type ChangeAction = "create" | "update" | "delete" | "restore" | "reorder
   "purge" | "suspend" | "resume" | "authorize" | "migrate" | "import";
 
 export type ChangeElementKind = "alert" | "rule" | "rule_order" | "list" | "list_members" | "counter" | "settings" |
-  "topfi_secret" | "media" | "webhook_target" | "link" | "channel" | "oauth" | "migration";
+  "topfi_secret" | "media" | "webhook_target" | "link" | "channel" | "oauth" | "migration" | "member";
 
 /** Why an entry exists besides a normal change: a write the Worker took back, or a restore. */
 export type ChangeOrigin = "rollback" | "restore";

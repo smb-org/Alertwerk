@@ -69,8 +69,10 @@ export function Detail({ channelId, seq, foreign, working, primary, focus, onBac
       </div></div>}
       {newer && <div className="cl-why is-limited"><Icon name="warning" size={18} />
         <p>Seitdem geändert von {lastChangeText(newer)}.</p></div>}
-      {!restorable && <div className="cl-why"><Icon name="lock" size={18} /><p>{noRestoreText(entry)}</p></div>}
-      {elements.map((element) => <Element key={element.id} channelId={channelId} element={element}
+      {!restorable && <div className="cl-why"><Icon name="lock" size={18} /><p>{elements[0]?.kind === "member"
+        ? "Rollen lassen sich hier nicht zurückholen. Manager lädt der Besitzer unter „Team“ ein." : noRestoreText(entry)}</p></div>}
+      {/* Ein Team-Eintrag sagt alles in Titel und Hinweis. */}
+      {elements.filter((element) => element.kind !== "member").map((element) => <Element key={element.id} channelId={channelId} element={element}
         single={entry.element_count === 1} compact={compact} showPreview={element.id === firstAlert} />)}
       {remaining > 0 && <button type="button" className="btn-small" disabled={detail.isFetchingNextPage}
         onClick={() => { void detail.fetchNextPage(); }}>Weitere Elemente laden ({remaining})</button>}
@@ -126,10 +128,13 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
       <tbody>{rows.map((row) => <tr key={row.field}><th scope="row">{row.label}</th>
         <td><del>{row.before}</del></td><td><ins>{row.after}</ins></td></tr>)}</tbody>
     </table>}
-    {element.kind === "alert" && !empty && (!changed || looksDifferent(before, after)) && (preview ? <div className="cl-compare">
-      <Side channelId={channelId} label="Vorher" state={before} missing={available ? "Noch nicht vorhanden" : "Stand nicht mehr vorhanden"} />
-      <Side channelId={channelId} label="Nachher" state={after} missing={available ? "Gelöscht" : "Stand nicht mehr vorhanden"} />
-    </div> : <button type="button" className="cl-link" onClick={() => setPreview(true)}>Vorschau zeigen</button>)}
+    {element.kind === "alert" && !empty && (!changed || looksDifferent(before, after)) && (preview ? <>
+      <div className="cl-compare">
+        <Side channelId={channelId} label="Vorher" state={before} missing={available ? "Noch nicht vorhanden" : "Stand nicht mehr vorhanden"} />
+        <Side channelId={channelId} label="Nachher" state={after} missing={available ? "Gelöscht" : "Stand nicht mehr vorhanden"} />
+      </div>
+      <p className="cl-muted">Die Vorschau zeigt die heutigen Medien.</p>
+    </> : <button type="button" className="cl-link" onClick={() => setPreview(true)}>Vorschau zeigen</button>)}
     {facts !== null && typeof facts === "object" && <dl className="cl-facts">
       {factFields[element.kind]!.filter((field) => field in facts).map((field) => <div key={field}>
         <dt>{fieldLabel(field)}</dt><dd>{fieldValue(field, facts, refs)}</dd></div>)}</dl>}

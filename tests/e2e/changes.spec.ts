@@ -242,3 +242,43 @@ test("an alert deleted with „Umstellen und löschen“ comes back into its rul
   await expect(page.locator("[data-toast]")).toContainText("2 Elemente zurückgeholt");
   expect(await ruleAlert()).toBe(used);
 });
+
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`a removed manager stands under changes with who removed them at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    page.on("dialog", (dialog) => { void dialog.accept(); });
+    await signIn(page);
+    const port = process.env.E2E_PORT ?? 22175;
+    const added = await page.context().request.post("/__test/session?manager=1",
+      { headers: { origin: `http://localhost:${port}` } });
+    expect(added.ok()).toBeTruthy();
+    const base = page.url().split("#")[0]!;
+    await page.goto(`${base}#kanal/team`);
+    // Die Seite hat die Mitglieder womöglich schon vorher geladen.
+    await page.reload();
+    // Der Kanal ist für beide Größen derselbe, ein Eintrag aus dem anderen Fall zählt nicht.
+    const newest = async (): Promise<number> => {
+      const response = await page.context().request.get("/api/c/4567/changes?kind=member&limit=1");
+      expect(response.ok()).toBeTruthy();
+      return (await response.json() as { entries: Array<{ seq: number }> }).entries[0]?.seq ?? 0;
+    };
+    const before = await newest();
+    await page.locator(".member-row", { hasText: "@e2e_manager" }).getByRole("button", { name: "Entfernen" }).click();
+    await expect(page.locator("[data-manager-state]")).toHaveText("Manager entfernt.");
+    expect(await newest()).toBeGreaterThan(before);
+
+    await page.goto(`${base}#changes`);
+    const row = page.locator(".cl-row", { hasText: "Manager „e2e_manager“ entfernt" }).first();
+    await expect(row).toContainText("e2e_channel");
+    await expect(row).toContainText("Protokoll");
+    await expect(row.getByRole("checkbox")).toHaveCount(0);
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(await overflow()).toBeLessThanOrEqual(0);
+    await row.locator(".cl-text").click();
+    const side = page.getByRole("complementary", { name: "Eintrag" });
+    await expect(side).toContainText("Rollen lassen sich hier nicht zurückholen.");
+    await expect(side).toContainText("e2e_channel");
+    await expect(side.getByRole("button", { name: /Zurück(holen|setzen)/u })).toHaveCount(0);
+    expect(await overflow()).toBeLessThanOrEqual(0);
+  });
+}

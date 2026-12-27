@@ -17,7 +17,7 @@ interface DirectoryRpc {
   allChannels(): Promise<Array<{ channelId: string; status: string }>>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<unknown>;
   bumpEpoch(userId: string): Promise<number>;
-  removeMember(channelId: string, userId: string): Promise<boolean>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
   membersFor(channelId: string): Promise<Array<{ userId: string; login: string }>>;
 }
 
@@ -587,7 +587,7 @@ describe("Papierkorb", () => {
         async pull(controller) {
           if (manager) {
             const userId = (await directory().membersFor(channel.id)).find((entry) => entry.login === manager.login)!.userId;
-            revoked = await directory().removeMember(channel.id, userId);
+            revoked = await directory().removeMember(channel.id, userId) !== null;
           } else revoked = await directory().bumpEpoch(channel.id) > 0;
           controller.enqueue(new TextEncoder().encode(JSON.stringify(bodyFor(media))));
           controller.close();
