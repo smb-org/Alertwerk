@@ -47,6 +47,7 @@ export async function setup(options: {
   members?: Array<{ userId: string; login: string; role: string }>;
   me?: Record<string, unknown>;
   role?: string;
+  channelStatus?: string;
   /** Das angemeldete Konto; ohne Angabe ist offen, ob der Kanal der eigene ist. */
   userId?: string;
 } = {}) {
@@ -76,7 +77,7 @@ export async function setup(options: {
       ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) };
     calls.push(call);
     if (url.pathname === "/api/channels") return Response.json({ user_id: options.userId, channels: [
-      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active",
+      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: options.channelStatus ?? "active",
         role: options.role ?? "owner" }
     ] });
     if (url.pathname === "/auth/me") return Response.json(options.me ?? { channels: [

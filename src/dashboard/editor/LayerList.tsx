@@ -12,6 +12,7 @@ import { defaultMediaBox } from "./media-box";
 import { hasAudibleVideo } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
+import { closeDetailsOnEscape } from "../shell/close-details";
 
 interface LayerListProps {
   store: EditorStore;
@@ -175,11 +176,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
         <div className="layer-add-menu"><details ref={menuRef} onToggle={(event) => {
         // Auf dem Telefon scrollt der Editor in sich: Das geöffnete Menü soll ganz im Bild stehen.
         if (event.currentTarget.open) event.currentTarget.querySelector(".layer-menu-popover")?.scrollIntoView({ block: "nearest" });
-      }} onKeyDown={(event) => {
-        if (event.key !== "Escape" || !event.currentTarget.open) return;
-        event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false;
-        event.currentTarget.querySelector("summary")?.focus();
-      }}>
+      }} onKeyDown={closeDetailsOnEscape}>
         <summary className="float-trigger"><EditorIcon name="blocks" /><span>Bausteine</span></summary><div className="layer-menu-popover float float-menu">
           <h4>Bausteine</h4><select data-editor-preset defaultValue=""><option value="">Baustein wählen</option>
             {[...new Set(COMPOSITION_PRESETS.map((preset) => preset.group))].map((group) => <optgroup label={group} key={group}>

@@ -61,7 +61,9 @@ function limitsFrom(response: ConfigResponse | undefined): LimitsDraft {
 }
 
 /** `role`: eigene Rolle im Kanal. Abos, Abgleich und neue Adressen erlaubt der Server nur Besitzer und Super-Admin. */
-export function ConnectionSection({ channelId, role }: { channelId: string; role: string }) {
+export function ConnectionSection({ channelId, role, neverAuthorized = false, foreign = false }: {
+  channelId: string; role: string; neverAuthorized?: boolean; foreign?: boolean;
+}) {
   const api = `/api/c/${encodeURIComponent(channelId)}`;
   const queryClient = useQueryClient();
   const manages = role === "owner" || role === "admin";
@@ -183,8 +185,10 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
 
   const reconcileButton = (className: string) => <button type="button" className={className} disabled={busy !== null}
     data-reconcile onClick={() => { void reconcile(); }}>{busy === "reconcile" ? "Wird abgeglichen …" : "Abos neu abgleichen"}</button>;
-  const authorizeLink = (className: string) =>
-    <a className={className} href={`/auth/authorize?c=${encodeURIComponent(channelId)}`}>Neu autorisieren</a>;
+  // Bei Twitch zustimmen kann nur, wem der Kanal gehört; alle anderen bekämen dort eine Fehlerseite.
+  const authorizeLink = (className: string) => foreign ? null :
+    <a className={className} href={`/auth/authorize?c=${encodeURIComponent(channelId)}`}>
+      {neverAuthorized ? "Mit Twitch verbinden" : "Neu autorisieren"}</a>;
 
   // Nur was wirklich bekannt ist, zählt als offen.
   const open = [authBroken, syncBroken, missing.length > 0, overlayDown || outdated].filter(Boolean).length;
@@ -266,7 +270,8 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
     <ol className="ch-track" aria-label="Weg eines Ereignisses">
       <Station label="Twitch" state={twitchState} next={eventsState}>
         <span>{authBroken ? "Autorisierung fehlt" : "Angemeldet"}</span>
-        {authBroken && authorizeLink("ch-primary")}
+        {authBroken && (foreign ? <span>{neverAuthorized ? "Der Besitzer muss den Kanal mit Twitch verbinden."
+          : "Der Besitzer muss neu autorisieren."}</span> : authorizeLink("ch-primary"))}
       </Station>
       <Station label="Ereignisse von Twitch" state={eventsState} next={alertwerkState} path={twitchState}>
         <span>{!manages ? "Stand sieht nur der Besitzer" : syncBroken

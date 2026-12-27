@@ -56,7 +56,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [selectedRuleState, setSelectedRuleState] = useState<Rule | null>(null);
   const [creating, setCreating] = useState(false);
   const [rulesLoadingAnnounced, setRulesLoadingAnnounced] = useState(false);
-  const [status, setStatus] = useState("");
   const [preview, setPreview] = useState<RuleCheckResult | null>(null);
   const [forceChoice, setForceChoice] = useState("");
   const [runActions, setRunActions] = useState(false);
@@ -97,8 +96,15 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       setTemplateOpen(false);
       document.querySelector<HTMLButtonElement>("[data-rule-template]")?.focus();
     };
+    const closeOutside = (event: Event) => {
+      if (!(event.target as Element).closest(".rule-template-control")) setTemplateOpen(false);
+    };
     document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeOutside, true);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeOutside, true);
+    };
   }, [templateOpen]);
 
   const rulesQuery = useQuery<RuleList>({
@@ -242,7 +248,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     ruleCheckGeneration.current += 1;
     commitDraftRef.current(next);
     setPreview(null);
-    setStatus("");
   }, []);
   useEffect(() => {
     const firstCounter = counters[0];
@@ -294,7 +299,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     dropDraft(selectedKey);
     commitDraftRef.current(entry.draft);
     if (selectedSaved && selectedSaved.revision !== entry.draft.revision) {
-      setStatus("Diese Regel wurde inzwischen geändert. „Speichern“ meldet den Konflikt, „Verwerfen“ zeigt den neuen Stand.");
+      toast("Diese Regel wurde inzwischen geändert. „Speichern“ meldet den Konflikt, „Verwerfen“ zeigt den neuen Stand.", "hint");
     }
   }, [dropDraft, kept, keptRef, selectedKey, selectedSaved]);
   // Wurde eine Regel anderswo gelöscht, fällt ihr beiseitegelegter Entwurf weg.
@@ -402,7 +407,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
 
   function clearPreview(): void {
     setPreview(null);
-    setStatus("");
   }
 
   function switchType(next: RuleEventType): void {
@@ -616,7 +620,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setTemplateOpen(false);
     setForceChoice("");
     setDraft(next);
-    setStatus("");
     return true;
   }
 
@@ -685,14 +688,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   }
 
   async function checkRule(): Promise<void> {
-    if (!confirmed || !(selectedSaved || creating)) {
-      setStatus("Regeln werden gerade aktualisiert.");
-      return;
-    }
+    // Warum nicht, steht dann schon neben dem Knopf.
+    if (!confirmed || !(selectedSaved || creating)) return;
     if (checkDraft && draft.name.trim() === "") {
-      const message = "Gib der Regel zuerst einen Namen, dann lässt sie sich prüfen.";
-      setStatus(message);
-      toast(message, "error");
+      toast("Gib der Regel zuerst einen Namen, dann lässt sie sich prüfen.", "error");
       return;
     }
     const ruleId = selectedSaved?.id;
@@ -708,7 +707,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const shown = shownChoiceIndex(source, forceChoiceIsValid ? forcedChoiceIndex : null);
     const choice = shown === null ? {} : { force_choice: shown };
     const severalChoices = source.choices.length > 1;
-    clearPreview();
+    // Das alte Ergebnis bleibt bis zur Antwort stehen, so flackert das Fenster nicht.
     try {
       const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
         conditions: Array<{ field: string; matched: boolean }>; text?: string; history?: RuleCheckResult["history"];
@@ -723,7 +722,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       const checked = (sent ?? rulePayload(checkSource)) as Pick<Rule, "conditions">;
       const actual = result.decision?.trace?.rules[0]?.conditions;
       setPreview({ conditions: (result.conditions ?? []).map((item, index) => ({ ...item, actual: actual?.[index]?.actual })),
-        matched: result.matched, draft: asDraft, history: result.history,
+        matched: result.matched, delegated: Boolean(result.delegated_to_topfi), draft: asDraft, history: result.history,
         rule: { ...checkSource, conditions: checked.conditions },
         silent: Boolean(result.plan) && !result.plan!.actions.some(isPlaybackAction),
         below: rules.some((item) => item.enabled && item.id !== checkSource.id &&
@@ -731,27 +730,18 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         text: result.text ?? (!result.matched ? "Die Bedingungen treffen nicht zu."
           : result.delegated_to_topfi ? "Topfi spielt diesen Alert."
           : severalChoices && forceChoiceIsValid ? "Diese Variante zeigt keinen Alert." : "Diese Regel zeigt keinen Alert.") });
-      setStatus(result.matched ? result.delegated_to_topfi
-        ? "Regel passt auf das Testereignis. Aktion wird an Topfi gegeben."
-        : "Regel passt auf das Testereignis."
-        : "Mindestens eine Bedingung trifft nicht zu.");
     } catch (error) {
       if (checkGeneration === ruleCheckGeneration.current && generation === selectionGeneration.current && currentEventType === eventType &&
           askedAsGift === giftTestRef.current) {
-        // #status steht im Editor, den das Handy in der Listenansicht ausblendet; die Meldung sieht man immer.
-        const message = ruleError(error, asDraft && error instanceof ApiError && error.code === "validation_failed"
-          ? "Der Entwurf lässt sich so nicht speichern und darum nicht prüfen." : "Die Regel konnte nicht geprüft werden.");
-        setStatus(message);
-        toast(message, "error");
+        clearPreview();
+        toast(ruleError(error, asDraft && error instanceof ApiError && error.code === "validation_failed"
+          ? "Der Entwurf lässt sich so nicht speichern und darum nicht prüfen." : "Die Regel konnte nicht geprüft werden."), "error");
       }
     }
   }
 
   async function sendRuleTest(): Promise<void> {
-    if (!testReady || !selectedSaved) {
-      setStatus("Speichere die Regel und ihre Varianten zuerst, um diesen Test zu senden.");
-      return;
-    }
+    if (!testReady || !selectedSaved) return;
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
     const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
@@ -770,9 +760,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       await request(api + "/test", { method: "POST", body });
       toast("Test gesendet.");
     } catch (error) {
-      const message = ruleError(error, "Der Test konnte nicht gesendet werden.");
-      setStatus(message);
-      toast(message, "error");
+      toast(ruleError(error, "Der Test konnte nicht gesendet werden."), "error");
     } finally {
       testInFlight.current.delete(ruleId);
       setTestingRules(new Set(testInFlight.current));
@@ -946,8 +934,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
             weightsValid={weightsValid} alerts={alerts} counters={counters} targets={targets} sceneNames={sceneNames}
             customCounterDeltaActions={customCounterDeltaActions} setCustomCounterDeltaActions={setCustomCounterDeltaActions}
             setCounterDeltaMode={setCounterDeltaMode} customSceneModes={customSceneModes}
-            setCustomSceneModes={setCustomSceneModes} updateDraft={updateDraft} updateAction={updateAction}
-            setStatus={setStatus} />
+            setCustomSceneModes={setCustomSceneModes} updateDraft={updateDraft} updateAction={updateAction} />
           <ExtrasSection draft={draft} eventType={eventType} ruleId={selectedSaved?.id} counters={counters} targets={targets}
             sceneNames={sceneNames} scenesFailed={allRulesQuery.isError} customCounterDeltaActions={customCounterDeltaActions}
             setCounterDeltaMode={setCounterDeltaMode} customSceneModes={customSceneModes}
@@ -959,11 +946,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
           <PauseSection draft={draft} selectionKey={cooldownSelectionKey} customCooldown={customCooldown}
             setCustomCooldown={setCustomCooldown} updateDraft={updateDraft} updateField={updateField} />
           <AdvancedSection draft={draft} eventType={eventType} open={advancedOpen} updateField={updateField} />
-          <div className="satz-save-row">
-            <button type="button" className="satz-small-button" data-editor-test disabled={!testReady || write.isPending}
-              onClick={() => { void sendRuleTest(); }}>Diese Regel testen</button>
-          </div>
-          <div className="editor-error" id="status" role="status" aria-live="polite">{status}</div>
         </form>
       </section>
     </div>

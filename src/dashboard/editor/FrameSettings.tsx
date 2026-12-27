@@ -6,7 +6,7 @@ import { SceneBackgroundControl, type SceneBackground } from "./SceneBackground"
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
-import { closeDetailsOnEscape } from "../shell/close-details";
+import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
 
 const framePresets: Record<string, { w: number; h: number }> = {
   banner: { w: 800, h: 200 }, card: { w: 600, h: 400 }
@@ -56,13 +56,14 @@ export function FrameSettings({ store, media, savedSceneSize, background, backgr
     if (result.doc !== doc) store.actions.mutate((next) => Object.assign(next, structuredClone(result.doc)));
     if (result.clamped) {
       setCropStatus("Einige Werte wurden auf den zulässigen Bereich begrenzt.");
-      toast("Einige Werte wurden auf den zulässigen Bereich begrenzt.");
+      toast("Einige Werte wurden auf den zulässigen Bereich begrenzt.", "hint");
     } else setCropStatus(result.doc === doc ? "Keine Änderung möglich: Prüfe die Ebenen." : "Rahmen an den Inhalt angepasst.");
   }
 
   return <details className="frame-settings" data-frame-settings onKeyDown={closeDetailsOnEscape}>
     <summary className="float-trigger">Rahmen</summary>
     <div className="frame-settings-popover float">
+      <CloseButton />
       <h3 className="float-title">Alert-Rahmen</h3>
       <label>Format<select data-frame-preset value={preset} onChange={(event) => setPreset(event.currentTarget.value)}>
         <option value="fullscreen">Vollbild (Szene)</option><option value="banner">Banner 800 × 200</option>

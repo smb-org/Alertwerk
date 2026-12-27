@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
+import { CloseButton } from "../shell/close-details";
 import { Icon } from "../shell/icons";
 import { isListCondition } from "./rule-conditions";
 import { conditionText, conditionValueText } from "./rule-summary";
@@ -14,6 +15,8 @@ export interface RuleCheckResult {
   silent: boolean;
   /** Über ihr stehen eingeschaltete Regeln; die prüft der Server hier nicht mit. */
   below: boolean;
+  /** Den Alert spielt Topfi. */
+  delegated: boolean;
   /** Geprüft wurde der ungespeicherte Entwurf. */
   draft: boolean;
   history?: { limit: number; checked: number; matched: number; unknown: number } | undefined;
@@ -27,13 +30,14 @@ export function historyText(history: NonNullable<RuleCheckResult["history"]>): s
 }
 
 /** Das Gesamtergebnis in einem Satz, mit dem, was die Prüfung nicht weiß. */
-export function verdictText({ rule, matched, silent, below, conditions }: RuleCheckResult): { verdict: string; open: string } {
+export function verdictText({ rule, matched, silent, delegated, below, conditions }: RuleCheckResult): { verdict: string; open: string } {
   const failed = conditions.filter((condition) => !condition.matched).length;
   const verdict = !matched
     ? "Diese Regel würde nicht greifen" + (failed === 0 ? "." : ": " + String(failed) + " von " + String(conditions.length) +
       (conditions.length === 1 ? " Bedingung" : " Bedingungen") + (failed === 1 ? " passt" : " passen") + " nicht.")
     : (rule.enabled ? "Diese Regel würde greifen" : "Diese Regel ist aus. Eingeschaltet würde sie greifen") +
-      (silent ? (rule.choices.length > 1 ? ", spielt in dieser Variante aber nichts ab." : ", spielt aber nichts ab.") : ".");
+      (silent ? (rule.choices.length > 1 ? ", spielt in dieser Variante aber nichts ab." : ", spielt aber nichts ab.")
+        : delegated ? ". Die Aktion geht an Topfi." : ".");
   const open = [below ? "Regeln darüber" : "", rule.cooldown_s > 0 ? "Cooldown" : ""].filter(Boolean).join(" und ");
   return { verdict: verdict + (!matched && !rule.enabled ? " Außerdem ist sie aus." : ""),
     open: open && "Nicht mitgeprüft: " + open + "." };
@@ -66,6 +70,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   const values = useRef<HTMLDetailsElement>(null);
   const check = useRef<HTMLButtonElement>(null);
   const verdict = useRef<HTMLElement>(null);
+  // Merkt sich den Klick: Safari gibt dem Knopf keinen Fokus, an dem man ihn erkennen könnte.
   const fromCheck = useRef(false);
   // Markiert „Nur prüfen“ statt der Testwerte als Auslöser, solange das Ergebnis offen ist.
   const [byCheck, setByCheck] = useState(false);
@@ -91,24 +96,27 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
     if (!preview || !values.current) return;
     values.current.open = true;
     // Wer per Knopf geprüft hat, steht danach auf dem Ergebnis; Escape bringt ihn zurück.
-    fromCheck.current = document.activeElement === check.current;
     if (fromCheck.current) verdict.current?.focus();
     setByCheck(fromCheck.current);
   }, [preview]);
-  return <div className="test-bar" data-rule-test-bar data-pane={pane} onKeyDown={(event) => {
-    if (event.key !== "Escape" || !values.current?.open) return;
-    values.current.open = false;
-    if (fromCheck.current) check.current?.focus(); else values.current.querySelector("summary")?.focus();
+  function close() {
+    values.current!.open = false;
+    if (fromCheck.current) check.current?.focus(); else values.current!.querySelector("summary")?.focus();
+  }
+  // Testwerte, „Nur prüfen“ und „Testen“ gehören zusammen: Ein Klick darauf lässt das Fenster offen.
+  return <div className="test-bar" data-window-scope data-rule-test-bar data-pane={pane} onKeyDown={(event) => {
+    if (event.key === "Escape" && values.current?.open) close();
   }}>
     <details className="test-values" ref={values} onToggle={(event) => {
       setOpen(event.currentTarget.open);
-      if (!event.currentTarget.open) setByCheck(false);
+      if (!event.currentTarget.open) { setByCheck(false); fromCheck.current = false; }
     }}>
       {/* Nur der Name kürzt, die Testwerte bleiben lesbar. */}
       <summary className={byCheck ? undefined : "float-trigger"} title={"Test " + target + ": " + summary}><span className="test-title">
         <span className="test-name">Test {target}</span><span className="test-facts">: {summary}</span>
       </span></summary>
       <div className="test-pop float" ref={pop}>
+        <CloseButton onClose={close} />
         {!preview && <h3 className="float-title">Testwerte</h3>}
         {/* Das Ergebnis steht oben in der Klappe, damit es ohne Rollen zu sehen ist. */}
         <div data-rule-results>
@@ -154,7 +162,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
           : dirty ? "Prüft den ungespeicherten Entwurf." : ""}
     </div>
     <button type="button" ref={check} className="link-plain float-trigger" aria-expanded={byCheck} data-rule-check disabled={!checkable || !confirmed || busy}
-      onClick={() => { void onCheck(); }}>Nur prüfen</button>
+      onClick={() => { fromCheck.current = true; void onCheck(); }}>Nur prüfen</button>
     <button type="button" className="btn-primary" data-rule-test-send data-quiet={dirty || undefined}
       disabled={!testReady || busy || Boolean(testing)}
       aria-busy={testing ?? false}

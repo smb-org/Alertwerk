@@ -25,3 +25,9 @@ dialog{border:1px solid var(--color-float-line);box-shadow:var(--shadow)}
 /* Die Speicherleiste schwebt nur am Handy. */
 @media(max-width:899px){.savebar{border:1px solid var(--color-float-line);background:var(--color-float);box-shadow:var(--shadow);--color-muted:var(--color-float-muted);--color-line-ctl:var(--color-float-line)}}
 .event-log-period:has(>details[open]) select{background-color:var(--color-picked);color:var(--color-picked-ink)}
+/* Schließen-Knopf oben rechts, auf Höhe der Überschrift. */
+.float .float-close{position:absolute;top:11px;right:8px;z-index:1;display:grid;place-items:center;box-sizing:border-box;width:32px;height:32px;min-height:32px;margin:0;padding:0;border:0;border-radius:var(--r-ctl);background:var(--color-float);color:var(--color-ink);cursor:pointer}
+.float .float-close:hover{background:var(--color-float-hover)}
+.float:has(>.float-close) :is(.float-title,.check-summary){padding-right:36px}
+@media(max-width:899px){.float .float-close{top:5px;right:4px;width:44px;height:44px}
+  .float:has(>.float-close) :is(.float-title,.check-summary){padding-right:44px}}

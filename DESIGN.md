@@ -216,6 +216,7 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 ### Status
 
 - **danger** `#ff9b85`: Fehler, Löschen, Sperren. Immer mit Wort.
+- **Rot nur für Fehler.** Erfolg und Hinweis stehen nie in `danger`. Ein Fehler trägt immer ein Zeichen, Farbe nie allein. Toasts kennen drei Arten: Erfolg (Haken), Hinweis (i, bleibt 10s), Fehler (Warnzeichen, roter Rand).
 - **live** `#c8143c`: Fläche „Stream läuft". **live-text** `#ff7590` ist dasselbe Signal als Schrift auf dunklem Grund.
 - **foreign** `#8fa3ff` auf **foreign-bg** `#28305f`: nur „nicht dein Kanal".
 - **toast-error** `#b3361c`: Fehler-Icon auf der hellen Meldung.
@@ -345,6 +346,7 @@ Flach. Tiefe entsteht durch `ground` → `deck` → `raised`. Nur Schwebendes ha
 - **`.float.float-menu`:** reine Auswahlliste (Zeilenmenü, Vorlagen, Kanalmenü, Leistenmenü, Teamliste, Bausteine, Ausrichten): 6px, 8px Radius, ohne Titel.
 - **Töne im Fenster:** `muted`, `danger`, `line`, `line-ctl`, `deck`, `raised`, `hover` und `picked` zeigen dort auf die `float-…`-Stufen. Gewählt ist eine Fläche in `ground` mit Schrift `ink` und Haken, ohne Rand; Felder sind `ground` mit Rand `float-line`.
 - **Auslöser:** 8px Abstand. `.float-trigger` steht in `picked`, solange sein Fenster offen ist (`aria-expanded` oder offenes `<details>`); in der gewählten Regelzeile in `ground`. Ohne Unterstrich, mit 8px Radius und normalem Innenabstand, an derselben Stelle wie geschlossen. Die Kante des Fensters steht an der Kante des Auslösers, solange es ins Bild passt. Kein Zipfel, Streifen, gelber Rahmen oder Abdunkeln. Escape schließt und führt zum Auslöser zurück.
+- **Fenster schließen:** Jedes schwebende Fenster schließt mit Escape und mit einem Klick daneben; der Klick wirkt weiter (`shell/close-details.tsx`, `data-window-scope` für zugehörige Knöpfe). Fenster mit Inhalt haben oben rechts `CloseButton` („Schließen“, 32px, schmal 44px), der Fokus geht zum Auslöser zurück. Reine Auswahllisten haben keinen Knopf.
 - **Dialoge** (abgedunkelter Hintergrund) behalten `deck` und bekommen Rand und Schatten aus derselben Regel. Die Speicherleiste schwebt nur am Handy und sieht dann wie ein Fenster aus.
 
 ### Shadow Vocabulary

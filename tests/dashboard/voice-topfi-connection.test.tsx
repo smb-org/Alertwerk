@@ -926,6 +926,24 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     expect(document.querySelector("[data-copy-connection-overlay-url]")).toHaveFocus();
   });
 
+  it.each([
+    // Den eigenen eingeladenen Kanal öffnet nur ein Super-Admin; Besitzer ohne diese Rolle autorisieren unter „Kanäle“.
+    { name: "a never authorized own channel", options: { channelStatus: "invited", role: "admin", userId: "1234" },
+      label: "Mit Twitch verbinden" },
+    { name: "an active own channel", options: {}, label: "Neu autorisieren" },
+    { name: "a foreign never authorized channel", options: { channelStatus: "invited", role: "admin", userId: "99" }, label: null }
+  ])("offers the Twitch button for $name", async ({ options, label }) => {
+    await setup({ ...options, me: { channels: [{ channel_id: "1234", oauth: { status: "not_authorized" } }] } });
+    openConnection();
+    const twitch = () => document.querySelector<HTMLElement>(".ch-track li")!;
+    await waitFor(() => expect(twitch()).toHaveTextContent("Autorisierung fehlt"));
+    if (label) expect(within(twitch()).getByRole("link", { name: label })).toBeVisible();
+    else {
+      expect(twitch()).toHaveTextContent("Der Besitzer muss den Kanal mit Twitch verbinden.");
+      expect(screen.queryByRole("link", { name: /autorisieren|verbinden/u })).toBeNull();
+    }
+  });
+
   it("explains a links answer without a URL", async () => {
     await setup();
     openConnection();

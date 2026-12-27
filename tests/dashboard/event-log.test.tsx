@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, keepPreviousData } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -187,7 +187,7 @@ describe("Event-Log", () => {
       expect(document.querySelector("[data-event-log-detail-heading]")).toHaveFocus();
       expect(document.querySelector('[data-event-seq="12"]')).toBeNull();
     }
-    fireEvent.click(screen.getByRole("button", { name: "Schließen" }));
+    fireEvent.click(within(document.querySelector<HTMLElement>(".event-log-layout")!).getByRole("button", { name: "Schließen" }));
     await waitFor(() => expect(document.querySelector("[data-event-log-list]")).toHaveFocus());
 
     // Verbraucht: Ein späterer Besuch beginnt wieder ohne Auswahl.

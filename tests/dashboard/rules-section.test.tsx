@@ -652,7 +652,7 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
-    const send = window.document.querySelector("[data-editor-test]") as HTMLButtonElement;
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
     await vi.waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
     await vi.waitFor(() => expect(testBodies).toHaveLength(1));
@@ -661,8 +661,8 @@ describe("rules page editor", () => {
     fireEvent.change(window.document.getElementById("name") as HTMLInputElement,
       { target: { value: "Leere Auswahl gespeichert" } });
     saveRules(window.document);
-    await vi.waitFor(() => expect(window.document.querySelector("[data-editor-test]")).toBeEnabled());
-    fireEvent.click(window.document.querySelector("[data-editor-test]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-rule-test-send]")).toBeEnabled());
+    fireEvent.click(window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement);
     await vi.waitFor(() => expect(testBodies).toHaveLength(2));
   });
 
@@ -1705,7 +1705,7 @@ describe("rules page editor", () => {
       String(input).endsWith("/77/preview"))).toBe(true));
     await vi.waitFor(() => expect(window.document.querySelector("[data-sidebar-caption]"))
       .toHaveTextContent("ALERT: Fixture Viewer"));
-    expect(window.document.getElementById("status")).toHaveTextContent("Aktion wird an Topfi gegeben");
+    expect(window.document.querySelector("[data-rule-verdict]")).toHaveTextContent("Die Aktion geht an Topfi.");
   });
 
   it("reconciles saved rule order, active counts, and tile references from the server", async () => {
@@ -4010,7 +4010,7 @@ describe("rule preview in the side column", () => {
     revision = 4;
     await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.alerts("1234") }); });
     await vi.waitFor(() => expect(caption()).toBe("Alert drei · Vorschau mit Beispielwerten"));
-    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(document.querySelector("[data-rule-verdict]")).toBeNull();
   });
 
 
@@ -4020,7 +4020,7 @@ describe("rule preview in the side column", () => {
     const gone = () => {
       expect(card()).not.toHaveTextContent("GEPRÜFT");
       expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(0);
-      expect(document.getElementById("status")?.textContent).toBe("");
+      expect(document.querySelector("[data-rule-verdict]")).toBeNull();
     };
 
     it("drops the checked text after a change", async () => {
@@ -4031,7 +4031,7 @@ describe("rule preview in the side column", () => {
         await vi.waitFor(() => expect(checkButton()).toBeEnabled());
         fireEvent.click(checkButton());
         await vi.waitFor(() => expect(caption()).toBe("GEPRÜFT"));
-        expect(document.getElementById("status")).toHaveTextContent("Regel passt auf das Testereignis.");
+        expect(document.querySelector("[data-rule-verdict]")).toHaveTextContent("greifen.");
       };
       await vi.waitFor(() => expect(drawn()).toContain("DREI"));
       await check();

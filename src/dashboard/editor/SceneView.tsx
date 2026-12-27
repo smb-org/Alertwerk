@@ -169,7 +169,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     setCropWarning(null);
     const cropped = cropFrameToContentDetailed(alert.doc, savedSceneSize);
     if (cropped.clamped && JSON.stringify(cropped.doc) === JSON.stringify(alert.doc)) {
-      toast("Rahmen lässt sich nicht weiter verkleinern");
+      toast("Rahmen lässt sich nicht weiter verkleinern", "hint");
       return;
     }
     if (!cropped.doc.frame) return;
