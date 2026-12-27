@@ -5,7 +5,7 @@ import type { CanvasSize } from "../../shared/types";
 import { EditorIcon } from "./EditorIcon";
 import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
 import { visibleSpan } from "./layer-state";
-import { resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
+import { previewSpeech, resolveTimedScene, sampleVoiceRows, type EditorMedia, type SampleVoiceRow } from "./preview";
 import { useEditor } from "./hooks";
 import { releaseFocus } from "./editor-keys";
 import type { EditorStore, RevealTarget } from "./store";
@@ -36,15 +36,21 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const rootRef = useRef<HTMLElement>(null);
   const milliseconds = store.getTimeSnapshot();
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
   const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
   const scene = useMemo(() => doc ? resolveTimedScene(doc, media, savedSceneSize,
-    { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms) : null,
-  [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize]);
+    { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms, voiceAudios) : null,
+  [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, voiceAudios]);
   const windows = useMemo(() => scene ? sceneWindows(scene, overlayTiming) : null, [scene]);
   const visibleMs = scene?.visible_ms ?? 0;
-  const waitsForStart = scene !== null && previewStartWaitMs(scene) !== null;
-  const voiceRows = useMemo(() => scene && doc ? sampleVoiceRows(scene, doc, { type: previewType, state: previewState, blockTerms }) : [],
-    [blockTerms, doc, previewState, previewType, scene]);
+  const [voiceRows, speech] = useMemo(() => {
+    if (!scene || !doc) return [[], null];
+    const input = { type: previewType, state: previewState, extreme, blockTerms, audios: voiceAudios };
+    return [sampleVoiceRows(scene, doc, input), previewSpeech(scene, doc, input)];
+  }, [blockTerms, doc, extreme, previewState, previewType, scene, voiceAudios]);
+  // Fehlt noch eine Stimme, geht jeder Durchlauf über die Startphase (`preview-voice.ts`).
+  const voiceOpen = preview.sound && speech !== null && (speech.rejected || speech.parts.some((part) => !part.audio));
+  const waitsForStart = scene !== null && (previewStartWaitMs(scene) !== null || voiceOpen);
   const voiceTimes = useMemo(() => scene ? sceneVoiceTimes(scene) : null, [scene]);
   // Dort setzen die anderen Ebenen ein; `null` ohne Stimme oder an der Grenze.
   const anchorMs = voiceTimes ? voiceTimes.anchorMs : scene?.tts ? scene.tts.start_ms + scene.tts.ms : null;
@@ -237,7 +243,8 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
         if (preview.playing) store.actions.setPreview({ playing: false });
         else {
           if (store.getTimeSnapshot() >= visibleMs) store.actions.setPreviewTime(0);
-          store.actions.setPreview({ playing: true, waiting: waitsForStart });
+          // Auch eine schon geholte Stimme muss erst spielbar sein.
+          store.actions.setPreview({ playing: true, waiting: waitsForStart || (preview.sound && Boolean(speech?.parts.length)) });
         }
       }}><EditorIcon name={preview.playing ? "stop" : "play"} /><span className="sr-only">{preview.playing ? "Stoppen" : "Abspielen"}</span></button>
       <label className="icon-toggle" title="Schleife"><input type="checkbox" data-preview-loop checked={preview.loop}
@@ -250,6 +257,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
           {preview.sound ? <path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /> : <path d="M3 3l18 18" />}
         </svg>
       </button>
+      <span className="timeline-voice-status" data-timeline-voice-status role="status">{preview.loadingVoice ? "Stimme wird geladen …" : ""}</span>
       <span className="timeline-readout" data-timeline-readout>{readoutText(milliseconds, visibleMs)}</span>
     </div>
     <div className="editor-column-scroll timeline-list" data-timeline aria-label="Animations-Zeitleiste"

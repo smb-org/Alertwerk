@@ -23,7 +23,6 @@ import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
 import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
-import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
@@ -48,6 +47,7 @@ import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { runUpload } from "./media-upload";
+import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
@@ -1104,21 +1104,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   private async previewVoice(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
-    if (Object.keys(parsed.value).some((key) => !["text", "voice"].includes(key)) ||
-        typeof parsed.value.text !== "string" || parsed.value.text.trim().length < 1 ||
-        parsed.value.text.length > 200 || !isGoogleTtsVoice(parsed.value.voice)) {
-      return apiValidation([{ field: "text", code: "preview" }]);
-    }
-    const text = speakPolicy({ template: parsed.value.text, placeholders: {}, literal: true, readUserText: false,
-      blockTerms: this.blockTerms() });
-    if (!text.ok) return apiError("voice_policy_rejected", 400);
-    const channelId = this.readKv("channel_id");
-    const mediaToken = this.readKv("overlay_media_token");
-    if (!channelId || !mediaToken) return apiError("channel_unavailable", 503);
-    if (!this.claimVoicePreviewSlot(Date.now())) return apiError("rate_limited", 429);
-    const result = await speak({ text: text.text, channelId, voice: parsed.value.voice, mediaToken,
-      env: this.actionEnvironment(), bucket: this.env.MEDIA, fetcher: this.fetchActionNetwork.bind(this) });
-    return result ? apiJson(result) : apiError("voice_preview_failed", 502);
+    return await previewVoice({ storage: this.ctx.storage, readKv: (key) => this.readKv(key),
+      writeKv: (key, value) => this.writeKv(key, value), blockTerms: () => this.blockTerms(),
+      env: this.actionEnvironment(), bucket: this.env.MEDIA, fetcher: this.fetchActionNetwork.bind(this) }, parsed.value);
   }
 
   private async updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Promise<Response> {
@@ -1785,20 +1773,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
       broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
       wake: () => this.trackBackgroundWork(this.nextWake())
     };
-  }
-
-  private claimVoicePreviewSlot(now: number): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const stored = parseJson(this.readKv("voice_preview_rate"));
-      const window = isRecord(stored) && Number.isSafeInteger(stored.startedAt) &&
-        Number.isSafeInteger(stored.count) && (stored.count as number) >= 0
-        ? { startedAt: stored.startedAt as number, count: stored.count as number }
-        : { startedAt: now, count: 0 };
-      const current = now - window.startedAt >= 60_000 ? { startedAt: now, count: 0 } : window;
-      if (current.count >= 3) return false;
-      this.writeKv("voice_preview_rate", JSON.stringify({ startedAt: current.startedAt, count: current.count + 1 }));
-      return true;
-    });
   }
 }
 

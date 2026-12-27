@@ -177,10 +177,11 @@ function VoiceOrderFields({ store, doc, media, savedSceneSize }: Pick<AlertSetti
 }) {
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
   const { type, state, media: previewMedia, extreme } = preview;
   const tooLong = useMemo(() => voiceMayBeCut(doc, media, savedSceneSize) || (playableVoiceOrder(doc) !== null &&
-    isVoiceCut(resolveTimedScene(doc, media, savedSceneSize, { type, state, media: previewMedia, extreme }, blockTerms))),
-  [blockTerms, doc, extreme, media, previewMedia, savedSceneSize, state, type]);
+    isVoiceCut(resolveTimedScene(doc, media, savedSceneSize, { type, state, media: previewMedia, extreme }, blockTerms, voiceAudios))),
+  [blockTerms, doc, extreme, media, previewMedia, savedSceneSize, state, type, voiceAudios]);
   const summaryId = useId();
   const readHintId = useId();
   const { order, hasVideo } = readVoiceSetting(doc);

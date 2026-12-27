@@ -19,6 +19,8 @@ export interface VoiceOptions {
   timeoutMs?: number;
   /** Gemeinsame Frist mehrerer Audios, s. `speakParts`. */
   signal?: AbortSignal;
+  /** Wird nur gefragt, bevor ein neues Audio beim Anbieter entsteht; `false` bricht ab. */
+  allowNew?: () => boolean;
   env: GreetEnvironment & { GOOGLE_TTS_API_KEY?: string; GOOGLE_SA_KEY_B64?: string };
   bucket: VoiceBucket; fetcher?: typeof fetch;
 }
@@ -38,6 +40,7 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
     const cached = await options.bucket.head(key);
     if (cached && cached.size > 0) return { ...makeVoiceUrl(options, key, cached.size), cache_hit: true };
     if (options.signal?.aborted) return null;
+    if (options.allowNew?.() === false) return null;
     const headers = new Headers({ "Content-Type": "application/json" });
     const url = new URL(GOOGLE_TTS_URL);
     if (options.env.GOOGLE_TTS_API_KEY) headers.set("X-Goog-Api-Key", options.env.GOOGLE_TTS_API_KEY);

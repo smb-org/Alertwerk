@@ -121,7 +121,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       frame.dataset.zoom = current.zoom;
       stage.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
       stage.style.setProperty("--canvas-height", String(canvasSize.h));
-      scene = resolveTimedScene(current.doc, media, renderSceneSize, current.preview, current.box.blockTerms);
+      scene = resolveTimedScene(current.doc, media, renderSceneSize, current.preview, current.box.blockTerms, current.voiceAudios);
       windows = sceneWindows(scene, overlayTiming);
       clips = sceneVoiceTimes(scene)?.clips;
       rendered?.disposeEffects();

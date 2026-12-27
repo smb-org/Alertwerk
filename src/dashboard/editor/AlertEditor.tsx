@@ -15,11 +15,13 @@ import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
 import type { SceneBackground } from "./SceneBackground";
 import { createPreviewPlayback, type PreviewPlayback } from "./playback";
-import { eventLabels, NAMELESS_HINT, resolveTimedScene, type EditorMedia } from "./preview";
+import { loadPreviewVoice } from "./preview-voice";
+import { eventLabels, NAMELESS_HINT, previewSpeech, resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import { editorSnapshotOf, type EditorStore } from "./store";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
+import { toast } from "../shell/toast";
 
 interface AlertEditorProps {
   store: EditorStore;
@@ -69,12 +71,14 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
   const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
   const playbackInput = useMemo(() => {
     if (!doc) return null;
-    const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms);
-    return { scene, windows: sceneWindows(scene, overlayTiming), clips: sceneVoiceTimes(scene)?.clips, media };
-  }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize]);
+    const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms, voiceAudios);
+    const speech = previewSpeech(scene, doc, { type: previewType, state: previewState, extreme, blockTerms, audios: voiceAudios });
+    return { scene, speech, windows: sceneWindows(scene, overlayTiming), clips: sceneVoiceTimes(scene)?.clips, media };
+  }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, voiceAudios]);
   // Das Profilbild zeigt ohne Namen nie etwas, sein Haken zählt hier nicht. Fehlt nur ein Medium, liegt es nicht am Haken.
   const namelessLayers = doc?.layers.filter((layer) => layer.type !== "avatar") ?? [];
   const nothingNameless = previewState === "neutral" && namelessLayers.length > 0 &&
@@ -88,10 +92,12 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   useEffect(() => {
     const canvas = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
     if (!canvas) return;
-    const playback = createPreviewPlayback(store, canvas);
+    const playback = createPreviewPlayback(store, canvas, channelId === undefined ? undefined : {
+      load: (text, voice) => loadPreviewVoice(channelId, text, voice), onIssue: (text) => toast(text, "hint")
+    });
     playbackRef.current = playback;
     return () => { playback.dispose(); playbackRef.current = null; };
-  }, [store]);
+  }, [channelId, store]);
 
   useEffect(() => {
     // The timeline may just have asked to wait (a shorter scene): the render that knows it follows at once.
