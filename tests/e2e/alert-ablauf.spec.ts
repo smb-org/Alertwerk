@@ -202,9 +202,12 @@ test("Start und Ende aus Panel und Zeitleiste überstehen Speichern und Neuladen
   await page.locator(`[data-properties] [data-media-option="${String(video.id)}"]`).check();
   const others = page.locator(`[data-properties] [data-media-option]:checked:not([data-media-option="${String(video.id)}"])`);
   while (await others.count() > 0) await others.first().uncheck();
-  // … und eines an der Marke der Zeitleiste.
+  // … der Start des Videos unter „Alert“, die Marke der Zeitleiste zeigt ihn.
+  await panelTab(page, "Alert").click();
+  await property(page, "tts.order.announcement").selectOption("before");
+  await property(page, "tts.order.message").selectOption("before");
+  await panelTab(page, "Ebene").click();
   const videoStart = page.locator('button[data-timeline-anchor="start"]').last();
-  await videoStart.click();
   await expect(videoStart).toHaveAttribute("aria-label", /Start: Nach der Sprachausgabe\./u);
   await expect(property(page, "start")).toHaveValue("after_voice");
   await save(page);
@@ -254,12 +257,13 @@ test("Start und Ende aus Panel und Zeitleiste überstehen Speichern und Neuladen
     .toBeCloseTo(1, 1);
 
   // Ein weiteres Umschalten ist genau ein Schritt, Panel und Marke folgen ihm.
-  await anchor(page, clip.id, "start").click();
-  await expect(property(page, "start")).toHaveValue("");
+  await page.locator(`[data-layer-list] [data-layer-id="${text.id}"] .layer-select`).click();
+  await anchor(page, text.id, "end").click();
+  await expect(property(page, "end")).toHaveValue("");
   await expect(page.locator("[data-page-save-state]")).not.toHaveText("Alle Änderungen gespeichert");
   await page.locator("[data-editor-undo]").click();
-  await expect(property(page, "start")).toHaveValue("after_voice");
-  await expect(anchor(page, clip.id, "start")).toHaveAttribute("aria-label", /Start: Nach der Sprachausgabe\./u);
+  await expect(property(page, "end")).toHaveValue("with_voice");
+  await expect(anchor(page, text.id, "end")).toHaveAttribute("aria-label", /Ende: Mit der Sprachausgabe\./u);
   await expect(page.locator("[data-editor-undo]")).toBeDisabled();
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 });
@@ -555,7 +559,8 @@ for (const size of [{ width: 1519, height: 739 }, { width: 1420, height: 739 }, 
         if (tab === "Ebene" && size.width === 1519) expect(measured.orderBelow, label).toBeLessThanOrEqual(0);
       }
     }
-    for (const [layer, edge, other] of [["clip", "start", /Start: Sofort\./u], ["text", "end", /Ende: Am Schluss\./u]] as const) {
+    for (const [layer, edge, other] of [["text", "end", /Ende: Am Schluss\./u],
+      ["text", "start", /Start: Nach der Sprachausgabe\./u]] as const) {
       await anchor(page, layer, edge).click();
       await expect(anchor(page, layer, edge)).toHaveAttribute("aria-label", other);
     }

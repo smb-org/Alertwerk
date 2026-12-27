@@ -143,15 +143,15 @@ Die Felder erscheinen wie „Stimme“ nur bei eingeschalteter Sprachausgabe. Hi
 
 **Modell:** opus · **Dateien** in `src/dashboard/editor/`: `voice-setting.ts` (neu), `AlertSettings.tsx`, `Inspector.tsx`, `TimelineAnchor.tsx`, `AlertsSection.tsx` (nur Speichern), `LayerList.tsx`, `layer-actions.ts`, `layer-order.ts`, `media-selection.ts`; `styles/editor.css`; Tests `voice-setting.test.ts` und `voice-order-fields.test.tsx` (neu), `media-selection.test.ts`, `layer-order-fields.test.tsx`, `timeline-anchors.test.tsx`, `tests/e2e/sprachausgabe-editor.spec.ts` (neu, Gruppe `d` in `scripts/e2e-groups.json`)
 
-- [ ] Durchgehender Test im Browser, nur mit der Tastatur: Startfall wählen, Start am Video ist gesperrt, Rückgängig stellt Anker und Ende her, Wiederholen, Speichern, Neuladen, Auswahl steht noch. Rückgängig kommt vor dem Speichern, weil Speichern den Verlauf leert.
-- [ ] Rote Tests: alle neun Paare lesen und schreiben; gemischt; ohne Video; je Auswahl ein Schritt; „zum, zum“ behält das Ende am Video. Jedes geschriebene Dokument besteht `validateComposition`.
-- [ ] Rote Tests mit altem falschem Anker, je getrennt: Öffnen (nicht „ungespeichert“, Anzeige stimmt), unverändert speichern (keine Anfrage), Umbenennen und speichern (abgeleitet gesendet, danach nicht „ungespeichert“). Dazu Review Focus 3 und 4.
-- [ ] Rote Tests: Video hinzufügen, duplizieren, in eine Liste umwandeln, durch ein Bild ersetzen und zurück, je mit „vor“, ohne „vor“ und bei Nr. 1 (E5). Dazu ein neues Dokument aus `newAlertDocument` (E8) mit einem ersten Video.
-- [ ] Rote Tests: Felder, Sätze und Sperren aus „Bedienung“. „Gemischt“ steht nur bei gemischtem Bestand in der Liste und ist nicht wählbar. Satz und Feldhinweis sind per `aria-describedby` verbunden.
-- [ ] Rote Tests: vier Hinweise aus Spec 7 mit E6 und E7, je mit und ohne Anlass; keiner sperrt das Speichern. Der Ton-Hinweis erscheint, wenn ein gesprochener Teil „Zum Video“ steht und ein Video Ton hat.
-- [ ] Rote Tests: Start am Video an Ebene und Klammer gesperrt mit Grund (E3), Ende nur bei „zum, zum“ frei. Klick, Enter und Leertaste ändern dort nichts. Die Klammer bleibt per Tab erreichbar.
+- [x] Durchgehender Test im Browser, nur mit der Tastatur: Startfall wählen, Start am Video ist gesperrt, Rückgängig stellt Anker und Ende her, Wiederholen, Speichern, Neuladen, Auswahl steht noch. Rückgängig kommt vor dem Speichern, weil Speichern den Verlauf leert.
+- [x] Rote Tests: alle neun Paare lesen und schreiben; gemischt; ohne Video; je Auswahl ein Schritt; „zum, zum“ behält das Ende am Video. Jedes geschriebene Dokument besteht `validateComposition`.
+- [x] Rote Tests mit altem falschem Anker, je getrennt: Öffnen (nicht „ungespeichert“, Anzeige stimmt), unverändert speichern (keine Anfrage), Umbenennen und speichern (abgeleitet gesendet, danach nicht „ungespeichert“). Dazu Review Focus 3 und 4.
+- [x] Rote Tests: Video hinzufügen, duplizieren, in eine Liste umwandeln, durch ein Bild ersetzen und zurück, je mit „vor“, ohne „vor“ und bei Nr. 1 (E5). Dazu ein neues Dokument aus `newAlertDocument` (E8) mit einem ersten Video.
+- [x] Rote Tests: Felder, Sätze und Sperren aus „Bedienung“. „Gemischt“ steht nur bei gemischtem Bestand in der Liste und ist nicht wählbar. Satz und Feldhinweis sind per `aria-describedby` verbunden.
+- [x] Rote Tests: vier Hinweise aus Spec 7 mit E6 und E7, je mit und ohne Anlass; keiner sperrt das Speichern. Der Ton-Hinweis erscheint, wenn ein gesprochener Teil „Zum Video“ steht und ein Video Ton hat.
+- [x] Rote Tests: Start am Video an Ebene und Klammer gesperrt mit Grund (E3), Ende nur bei „zum, zum“ frei. Klick, Enter und Leertaste ändern dort nichts. Die Klammer bleibt per Tab erreichbar.
 - [ ] Vorhandene Tests, die den Start eines Videos umschalten, nutzen eine andere Ebene oder die neuen Felder. Ihre Aussage bleibt.
-- [ ] Commit: `✨ feat(editor): Ansage und Nachricht vor, zum oder nach dem Video wählen`
+- [x] Commit: `✨ feat(editor): Ansage und Nachricht vor, zum oder nach dem Video wählen`
 
 ### Task 3: Texte, Browser, Doku, Abschluss
 

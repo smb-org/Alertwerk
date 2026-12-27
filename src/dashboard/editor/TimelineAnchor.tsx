@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { CompositionLayer } from "../../shared/types";
-import { anchorLocked, isAnchored, setLayerAnchor, type LayerEdge } from "./layer-order";
+import { useEditor } from "./hooks";
+import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, type LayerEdge } from "./layer-order";
 import type { EditorStore } from "./store";
 
 /** A press that has moved further than this is a drag, not a click. */
@@ -9,9 +10,8 @@ const DRAG_PX = 4;
 /** The click of a drag follows its release at once; later ones count again. */
 const CLICK_AFTER_DRAG_MS = 100;
 
-const TEXTS: Record<LayerEdge, { side: string; free: string; anchored: string; locked: string }> = {
-  start: { side: "Start", free: "Sofort", anchored: "Nach der Sprachausgabe", locked: "weil die Ebene mit der Sprachausgabe endet" },
-  end: { side: "Ende", free: "Am Schluss", anchored: "Mit der Sprachausgabe", locked: "weil die Ebene nach der Sprachausgabe startet" }
+const OTHER_SIDE: Record<LayerEdge, string> = {
+  start: "weil die Ebene mit der Sprachausgabe endet", end: "weil die Ebene nach der Sprachausgabe startet"
 };
 
 interface TimelineAnchorProps {
@@ -32,11 +32,13 @@ export function TimelineAnchor({ store, layer, edge, style }: TimelineAnchorProp
   const unwatch = useRef<() => void>(() => undefined);
   useEffect(() => () => { unwatch.current(); window.clearTimeout(forget.current); }, []);
 
-  const texts = TEXTS[edge];
-  const locked = anchorLocked(layer, edge);
-  const anchored = isAnchored(layer, edge);
-  const label = `${layer.name}, ${texts.side}: ${anchored ? texts.anchored : texts.free}. ` +
-    (locked ? `Gesperrt, ${texts.locked}` : `Umschalten auf: ${anchored ? texts.free : texts.anchored}`);
+  const doc = useEditor(store, (snapshot) => snapshot.doc);
+  if (!doc) return null;
+
+  const texts = EDGE_TEXTS[edge];
+  const { anchored, label: current, locked } = layerEdgeState(doc, layer, edge);
+  const label = `${layer.name}, ${texts.side}: ${current}. ` + (locked === "video" ? `Gesperrt. ${VIDEO_EDGE_HINT}` :
+    locked ? `Gesperrt, ${OTHER_SIDE[edge]}` : `Umschalten auf: ${anchored ? texts.free : texts.anchored}`);
 
   /** Watches the whole window: the pointer may leave the mark and come back before it is released. */
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>): void {
@@ -76,13 +78,13 @@ export function TimelineAnchor({ store, layer, edge, style }: TimelineAnchorProp
     event.stopPropagation();
     // During a drag the step would take the half drag with it.
     if (dragged.current || locked || store.isDragging()) return;
-    store.actions.mutate((doc) => {
-      const target = doc.layers.find((item) => item.id === layer.id);
-      if (target) setLayerAnchor(target, edge, !anchored);
+    store.actions.mutate((next) => {
+      const target = next.layers.find((item) => item.id === layer.id);
+      if (target) setLayerAnchor(next, target, edge, !anchored);
     });
   }
 
   return <button type="button" className="timeline-anchor" data-timeline-anchor={edge} data-timeline-anchor-layer={layer.id}
-    aria-label={label} title={label} aria-disabled={locked || undefined} style={style}
+    aria-label={label} title={label} aria-disabled={locked ? true : undefined} style={style}
     onPointerDown={onPointerDown} onKeyDown={onKeyDown} onClick={onClick} />;
 }

@@ -23,6 +23,7 @@ import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
+import { withDerivedAnchors } from "./voice-setting";
 import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
 
@@ -431,10 +432,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       savingToastRef.current = null;
       return true;
     };
-    const submittedDoc = structuredClone(submitted.doc);
     const submittedName = submitted.name.trim();
-    const alertDirty = editorSnapshotOf(submittedDoc, submitted.name) !== submitted.savedSnapshot;
+    const alertDirty = editorSnapshotOf(submitted.doc, submitted.name) !== submitted.savedSnapshot;
     if (!alertDirty) return;
+    // Erst nach dem Vergleich: Ein alter Anker am Video ist allein keine Änderung.
+    const submittedDoc = withDerivedAnchors(structuredClone(submitted.doc));
     // A validation error shows where it can be fixed: on its layer, otherwise on the alert tab.
     const showIssue = (layerId?: string): void => {
       if (layerId === undefined) store.actions.setPanelTab("alert");
@@ -1032,9 +1034,11 @@ function layerMediaProblem(layer: CompositionLayer, media: readonly EditorMedia[
   return null;
 }
 
-function newAlertDocument(voice?: string): AlertDocument {
+/** Neue Alerts spielen erst das Video, dann Ansage und Nachricht. */
+export function newAlertDocument(voice?: string): AlertDocument {
   return { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
-    tts: { enabled: false, provider: "google", voice: voice ?? GOOGLE_TTS_VOICES[0] ?? "de-DE-Neural2-B", read_user_text: false },
+    tts: { enabled: false, provider: "google", voice: voice ?? GOOGLE_TTS_VOICES[0] ?? "de-DE-Neural2-B", read_user_text: false,
+      order: { announcement: "after", message: "after" } },
     duration: { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true }, layers: [] };
 }
 

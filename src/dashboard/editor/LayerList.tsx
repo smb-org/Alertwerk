@@ -12,6 +12,7 @@ import { defaultMediaBox } from "./media-box";
 import { hasAudibleVideo } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
+import { changeMediaLayers } from "./voice-setting";
 import { closeDetailsOnEscape } from "../shell/close-details";
 
 interface LayerListProps {
@@ -90,7 +91,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
       layer = type === "video" ? { ...common, type, media_id: item?.id ?? 0, audio: !hasAudibleVideo(doc), loop: false, fit: "contain" }
         : { ...common, type, media_id: item?.id ?? 0, fit: "contain" };
     }
-    store.actions.mutate((next) => { next.layers.push(layer); });
+    store.actions.mutate((next) => changeMediaLayers(next, () => { next.layers.push(layer); }));
     store.actions.setSelectedLayer(id);
   }
 
@@ -129,7 +130,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
     layer.id = uniqueLayerId(layer.id, doc.layers);
     layer.z = Math.max(...doc.layers.map((item) => item.z), -1) + 1;
     if (layer.type === "text" && layer.role === "main" && doc.layers.some((item) => item.type === "text" && item.role === "main")) layer.role = null;
-    store.actions.mutate((next) => { next.layers.push(layer); });
+    store.actions.mutate((next) => changeMediaLayers(next, () => { next.layers.push(layer); }));
     store.actions.setSelectedLayer(layer.id, { keepTab: true });
     toast(`${preset.label} eingefügt.`);
   }
