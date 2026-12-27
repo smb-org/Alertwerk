@@ -1,4 +1,4 @@
-import { useJump, type Jump } from "../shell/jump";
+import { useJump, type Jump, type JumpTarget } from "../shell/jump";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { validateUpload } from "../../editor";
@@ -20,6 +20,13 @@ import { acceptedTypes, readDuration, sendUpload } from "./media-upload";
 import { uploadMessages } from "./upload-messages";
 import { ReplaceMediaFile } from "./ReplaceMediaFile";
 
+/** Eine Stelle, die das Medium nutzt; ein Alert kommt je Ebene einmal. */
+interface MediaUse {
+  name: string;
+  kind?: "alert" | "scene" | "topfi" | string;
+  id?: number;
+}
+
 interface MediaItem {
   id: number;
   name: string;
@@ -30,7 +37,7 @@ interface MediaItem {
   trim_start_ms?: number | null;
   trim_end_ms?: number | null;
   url: string;
-  used_by?: Array<{ name: string }>;
+  used_by?: MediaUse[];
   file_missing?: boolean;
 }
 
@@ -70,8 +77,8 @@ interface MediaFeedback {
 }
 
 
-export function MediaSection({ channelId, active = false, canPurge = false, jump }:
-  { channelId: string; active?: boolean; canPurge?: boolean; jump?: Jump }) {
+export function MediaSection({ channelId, active = false, canPurge = false, jump, onJump = () => undefined }:
+  { channelId: string; active?: boolean; canPurge?: boolean; jump?: Jump; onJump?: (target: JumpTarget) => void }) {
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -306,7 +313,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
       </div>
       <aside ref={detailRef} className="mt-detail" aria-label="Ausgewählte Datei">
         {details.map((item) => <MediaCard key={item.id} item={item} hidden={item.id !== selected} channelId={channelId}
-          onNameState={reportName} onClose={() => setSelected(null)}
+          onNameState={reportName} onClose={() => setSelected(null)} onJump={onJump}
           onDeletePending={() => { beginDelete(); setDeletingIds((ids) => new Set(ids).add(item.id)); }}
           onDeleteEnd={() => setDeletingIds((ids) => new Set([...ids].filter((id) => id !== item.id)))}
           onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toastDeleted(channelId, "Medium gelöscht.", { kind: "media", key: String(item.id), id: item.id })} />)}
@@ -342,12 +349,37 @@ function itemLength(item: MediaItem): string {
   return length ? mediaSeconds(length) : "";
 }
 
-function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePending, onDeleteEnd, onDeleteFailure, onDeleteSuccess }: {
+function jumpOf({ kind, id }: MediaUse): { target: JumpTarget; label: (name: string) => string } | null {
+  if (typeof id !== "number") return null;
+  if (kind === "alert") return { target: { kind: "alert", alertId: id }, label: (name) => `Alert ${name} öffnen` };
+  if (kind === "scene") return { target: { kind: "view", view: "scene" }, label: () => "Szene öffnen" };
+  if (kind === "topfi") return { target: { kind: "view", view: "topfi" }, label: () => "Topfi-Einstellungen öffnen" };
+  return null;
+}
+
+/** Jede Stelle steht nur einmal da, auch wenn sie das Medium mehrfach nutzt. */
+function UsedBy({ uses, onJump }: { uses: MediaUse[]; onJump: (target: JumpTarget) => void }) {
+  const unique = [...new Map(uses.map((use) => [use.id === undefined ? use.name : `${use.kind}:${use.id}`, use]))];
+  return <div className="media-used-by">
+    <span className="mt-muted">Benutzt von:</span>
+    <ul aria-label="Benutzt von">
+      {unique.map(([key, use]) => {
+        const link = jumpOf(use);
+        return <li key={key}>{link
+          ? <button type="button" className="mt-link" aria-label={link.label(use.name)} onClick={() => onJump(link.target)}>{use.name}</button>
+          : use.name}</li>;
+      })}
+    </ul>
+  </div>;
+}
+
+function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDeletePending, onDeleteEnd, onDeleteFailure, onDeleteSuccess }: {
   item: MediaItem;
   hidden: boolean;
   channelId: string;
   onNameState: (id: number, state: NameState | null) => void;
   onClose: () => void;
+  onJump: (target: JumpTarget) => void;
   onDeletePending: () => void;
   onDeleteEnd: () => void;
   onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
@@ -400,9 +432,9 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePend
         {mediaKindLabels[item.kind] ?? "Medium"}, {mediaSize(item.bytes)}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}
       </p>
     </MediaNameForm>
-    <p className="mt-muted">{item.used_by?.length
-      ? `Benutzt von: ${item.used_by.map((entry) => entry.name).join(", ")}`
-      : "Nicht verwendet"}</p>
+    {item.used_by?.length
+      ? <UsedBy uses={item.used_by} onJump={onJump} />
+      : <p className="mt-muted">Nicht verwendet</p>}
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
     <div className="mt-actions">
       {item.file_missing && <ReplaceMediaFile channelId={channelId} media={item} className="btn-small mt-replace" />}
