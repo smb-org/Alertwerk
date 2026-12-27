@@ -76,7 +76,7 @@ Die Felder erscheinen wie „Stimme“ nur bei eingeschalteter Sprachausgabe. Hi
 | E5 | Neue Video-Ebene bei Nr. 1 (kein `tts.order`) | Sie übernimmt den gemeinsamen Start der vorhandenen. Sonst entstünde „Gemischt“ ohne bewusste Auswahl. Bei „Gemischt“ startet sie sofort |
 | E6 | Hinweis zu `{message}` in der Vorlage | nur, wenn die Nachricht vorgelesen wird |
 | E7 | Hinweis „kann zu lang werden“ | mit angenommenen 15 s Sprache (Schätzung aus Spec 4.4) auf dem letzten eingestellten Teil, dem längsten Eintrag der Medienliste und dem Sound des Alerts. Er hängt nicht am Vorschauereignis und erscheint nur mit `tts.order`: Ohne das Feld wird keine Sprache abgeschnitten. Wird schon die Beispielstimme abgeschnitten, erscheint er auch |
-| E8 | Vorgabe für neue Alerts | siehe „Offen“ |
+| E8 | Vorgabe für neue Alerts | **Video → Ansage → Nachricht**: `newAlertDocument` trägt `tts.order` „nach, nach“. Bestehende Alerts bleiben unverändert (Entscheidung des Nutzers) |
 | E9 | Sprache an der Grenze | Zeitleiste und Vorschau zeigen die vorsichtige Planung aus Spec 4.4: 56 s mit Startreserve, sonst 58 s. Ein Balken wird dort abgeschnitten, ein Teil dahinter entfällt samt Zeile. Das Overlay kann bis zu 2 s mehr spielen, wenn das Video sofort bereit ist. Das kommt als Satz in die Spec, der Editor baut die Reserve nicht nach |
 | E10 | Wer entscheidet in der Vorschau, ob die Nachricht möglich ist? | Die Vorleseeinstellung des Alerts, auch wenn das Vorschauereignis keine Nachricht hat. Die Beispielteile nehmen die wirksame Einstellung als Eingabe an. Die heutigen Regelvorschauen sind stehende Bilder ohne Stimme und Zeiten, dort ändert sich nichts Sichtbares |
 
@@ -146,7 +146,7 @@ Die Felder erscheinen wie „Stimme“ nur bei eingeschalteter Sprachausgabe. Hi
 - [ ] Durchgehender Test im Browser, nur mit der Tastatur: Startfall wählen, Start am Video ist gesperrt, Rückgängig stellt Anker und Ende her, Wiederholen, Speichern, Neuladen, Auswahl steht noch. Rückgängig kommt vor dem Speichern, weil Speichern den Verlauf leert.
 - [ ] Rote Tests: alle neun Paare lesen und schreiben; gemischt; ohne Video; je Auswahl ein Schritt; „zum, zum“ behält das Ende am Video. Jedes geschriebene Dokument besteht `validateComposition`.
 - [ ] Rote Tests mit altem falschem Anker, je getrennt: Öffnen (nicht „ungespeichert“, Anzeige stimmt), unverändert speichern (keine Anfrage), Umbenennen und speichern (abgeleitet gesendet, danach nicht „ungespeichert“). Dazu Review Focus 3 und 4.
-- [ ] Rote Tests: Video hinzufügen, duplizieren, in eine Liste umwandeln, durch ein Bild ersetzen und zurück, je mit „vor“, ohne „vor“ und bei Nr. 1 (E5).
+- [ ] Rote Tests: Video hinzufügen, duplizieren, in eine Liste umwandeln, durch ein Bild ersetzen und zurück, je mit „vor“, ohne „vor“ und bei Nr. 1 (E5). Dazu ein neues Dokument aus `newAlertDocument` (E8) mit einem ersten Video.
 - [ ] Rote Tests: Felder, Sätze und Sperren aus „Bedienung“. „Gemischt“ steht nur bei gemischtem Bestand in der Liste und ist nicht wählbar. Satz und Feldhinweis sind per `aria-describedby` verbunden.
 - [ ] Rote Tests: vier Hinweise aus Spec 7 mit E6 und E7, je mit und ohne Anlass; keiner sperrt das Speichern. Der Ton-Hinweis erscheint, wenn ein gesprochener Teil „Zum Video“ steht und ein Video Ton hat.
 - [ ] Rote Tests: Start am Video an Ebene und Klammer gesperrt mit Grund (E3), Ende nur bei „zum, zum“ frei. Klick, Enter und Leertaste ändern dort nichts. Die Klammer bleibt per Tab erreichbar.
@@ -175,10 +175,6 @@ PR #247 (Sätze von `{event}`) ändert `preview.ts`, `compose.ts` und `types.ts`
 ## Prüfung in OBS nach dem Release (Nutzer)
 
 OBS nicht neu laden. Startfall und „vor, nach“ im Editor einstellen, jeweils Vorschau ansehen, speichern und „Testen“, einmal mit Resub (Nachricht) und einmal mit neuem Sub. Die Reihenfolge und das stehende letzte Bild müssen der Vorschau entsprechen.
-
-## Offen
-
-**Vorgabe für neue Alerts (E8), entscheidet der Nutzer:** „Zum Video“ (das Feld fehlt, so geplant) oder Video → Ansage → Nachricht (`newAlertDocument` trägt „nach, nach“). Beides ändert nur diese Stelle, bestehende Alerts bleiben unberührt. Ein Test in Task 2 fügt einem neuen Dokument beider Formen ein Video hinzu.
 
 ## Abdeckung
 
