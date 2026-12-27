@@ -262,7 +262,7 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 
 ### 6.5 Zähler
 
-Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt.
+Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicherbar ist (`counter_deleted`). Das Zurückholen entfernt den Namen in derselben Transaktion aus `counter_name_tombstones` und setzt den Stand vom Löschen ein. „Auf 0 gesetzt“ rückgängig zu machen addiert den alten Stand zu dem, was seitdem gezählt wurde. Eine schon zurückgenommene Rücksetzung ist nicht noch einmal zurückholbar (`not_restorable`), sonst zählte der alte Stand doppelt. Ebenso wenig ein Zurückholen, dessen Rücknahme sie ein zweites Mal zurücknähme. Das steht auch am zurückgenommenen Eintrag selbst, weil er durch 8.3 länger leben kann als der Eintrag des Zurückholens.
 
 ### 6.6 Alte Stände nach Migrationen
 

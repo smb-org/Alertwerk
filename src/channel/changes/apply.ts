@@ -9,6 +9,7 @@ import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteA
   scheduleChatSlot, type RuleNeeds, type RuleNeedsContext } from "./chat-activation";
 import { forgetMediaDue, runsOnNewerSchema, type ChangeContext } from "./context";
 import { elementChange, membersChange } from "./element";
+import { changesSince } from "./history";
 import { planRestore, type PlannedRestore, type RestoreContext } from "./plan";
 import { canonicalJson } from "./print";
 import { ChangeLogError, changeErrorStatus, recordChange, recording, type ElementChange } from "./record";
@@ -18,6 +19,7 @@ import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from 
 import { readElementState, readMembersState, statePrint, type ElementState } from "./state";
 import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
   RuleOrderStep, RuleStep, SettingsStep } from "./steps";
+import { markTakenBack } from "./taken-back";
 import { restoreMedia } from "./trash";
 import { eventsUsingAlerts, eventsUsingCounters } from "./usage";
 
@@ -177,7 +179,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
   }
   const all = steps.filter((step) => step.kind !== "remove");
   const early = readEarly(ctx, all);
-  for (const step of steps) if (step.kind === "remove") yield removeImported(ctx, step);
+  for (const step of steps) if (step.kind === "remove") yield removeImported(ctx, step, now);
   if (reserved.length > 0) reserveCounterNames(ctx, reserved);
   const names = freeNames(ctx, all);
   const revised = new Set<string>();
@@ -207,7 +209,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
       case "counter":
         writeCounter(ctx, step, now);
         // Nobody could tell otherwise that a reset was taken back already.
-        details = { source_seqs: step.source_seqs,
+        details = { ...noteTakenBack(ctx, step.key, step.source_seqs, now), source_seqs: step.source_seqs,
           value: ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one().value };
         break;
       case "alert": writeAlert(ctx, step, now); break;
@@ -238,7 +240,8 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
 const TABLES = { rule: "rule", alert: "alert", list: "user_list" } as const;
 
 /** Deletes something an import created, as its own route would do it. */
-function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep): ElementChange {
+function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep,
+  now: number): ElementChange {
   const before = recording(() => readElementState(ctx, kind, key));
   if (!before) throw new Error("imported_element_missing");
   if (kind === "counter") ctx.sql.exec("DELETE FROM counter WHERE name = ?", key);
@@ -247,7 +250,12 @@ function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_se
     ctx.sql.exec(`DELETE FROM ${TABLES[kind]} WHERE record_id = ?`, key);
   }
   const element = recording(() => elementChange(kind, key, before, null));
-  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}) } };
+  const marks = kind === "counter" ? noteTakenBack(ctx, key, sources, now) : {};
+  return { ...element, sourceSeq, summary: { ...element.summary, ...(sources.length > 1 ? { source_seqs: sources } : {}), ...marks } };
+}
+
+function noteTakenBack(ctx: ChangeContext, counter: string, sources: readonly number[], now: number): ReturnType<typeof markTakenBack> {
+  return recording(() => markTakenBack(ctx, changesSince({ sql: ctx.sql, readKv: ctx.readKv, now }, "counter", counter, 0), sources));
 }
 
 /** The elements of a plan by `kind:key`. */

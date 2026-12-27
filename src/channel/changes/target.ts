@@ -7,7 +7,7 @@ import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
-import { addsUp, changesSince, isCreation, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
+import { addsUp, changesSince, isCreation, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
@@ -17,6 +17,7 @@ import { CONFIG_GROUPS, readSettings } from "./settings";
 import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
   type RestoreStep } from "./steps";
+import { takenBackWithout } from "./taken-back";
 import { trashOperationId } from "./trash";
 import type { StateRow } from "./upgrade";
 
@@ -469,9 +470,11 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (typeof goal === "string") return this.refuse(changes, goal, required);
     const { row, current } = goal;
     const known = new Set(changes.map((change) => change.id));
-    const later = changesSince(this.ctx, "counter", key, changes[0]!.seq).filter((change) => !known.has(change.id));
+    const others = changesSince(this.ctx, "counter", key, 0).filter((change) => !known.has(change.id));
+    const later = others.filter((change) => change.seq > changes[0]!.seq);
+    const isTakenBack = takenBackWithout(changes, others);
     // The value of a missing counter is the one of its last deletion, which its creation still is a part of.
-    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change.seq, later) &&
+    const done = new Set(changes.filter((change) => addsUp(change) && isTakenBack(change) &&
       !(current === null && isCreation(change))));
     if (done.size > 0 && !changes.some((change) => isTaken(change) && !done.has(change))) {
       return this.refuse(changes, "not_restorable", required);

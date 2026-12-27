@@ -628,6 +628,69 @@ describe("Einzelne Arten", () => {
     expect(await counterValue(channel)).toBe(46);
   });
 
+  it("ob eine Rücksetzung zurückgenommen ist, bleibt bekannt, wenn die Einträge davon abgelaufen sind", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 40);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const expire = async (...seqs: unknown[]): Promise<void> => {
+      await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq IN (SELECT value FROM json_each(?))", JSON.stringify(seqs));
+    };
+    const again = async (): Promise<boolean> => (await check(channel, [reset])).applicable as boolean;
+    const { seq: first } = await restore(channel, [reset]);
+    const { seq: second } = await restore(channel, [first as number]);
+    expect([await counterValue(channel), await again()]).toEqual([0, true]);
+    // Without the first one, only the second one can tell what the third one brings back.
+    await expire(first);
+    expect(await again()).toBe(true);
+    const { seq: third } = await restore(channel, [second as number]);
+    expect([await counterValue(channel), await again()]).toEqual([40, false]);
+    await expire(second);
+    expect(await again()).toBe(false);
+    const { seq: fourth } = await restore(channel, [third as number]);
+    expect([await counterValue(channel), await again()]).toEqual([0, true]);
+    await expire(third, fourth);
+    const { seq: fifth } = await restore(channel, [reset]);
+    await expire(fifth);
+    expect([await counterValue(channel), await again()]).toEqual([40, false]);
+  });
+
+  it("über den Umweg einer Rücknahme zählt eine Rücksetzung auch nicht noch einmal", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 40);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const first = (await restore(channel, [reset])).seq as number;
+    const second = (await restore(channel, [first])).seq as number;
+    const third = (await restore(channel, [reset])).seq as number;
+    expect(await counterValue(channel)).toBe(40);
+    // The first one would be in force again, and with it the reset taken back twice.
+    expect((await check(channel, [second])).elements).toMatchObject([{ status: "impossible", issues: [{ code: "not_restorable" }] }]);
+    await restore(channel, [third]);
+    expect(await counterValue(channel)).toBe(0);
+    await restore(channel, [second]);
+    expect(await counterValue(channel)).toBe(40);
+  });
+
+  it("mit seiner Rücknahme zusammen gewählt bleibt eine Rücksetzung zurückgenommen", async () => {
+    const channel = await addChannel();
+    await call(channel, "POST", "/counters", { label: "Tore" });
+    await count(channel, 40);
+    await call(channel, "POST", "/counters/tore/reset");
+    const reset = await lastSeq(channel);
+    const first = (await restore(channel, [reset])).seq as number;
+    await call(channel, "PUT", "/counters/tore", { label: "Punkte", goal: null });
+    const all = [reset, first, await lastSeq(channel)];
+    const both = (await restore(channel, all)).seq as number;
+    expect(await counterValue(channel)).toBe(40);
+    await restore(channel, [both]);
+    expect(await counterValue(channel)).toBe(40);
+    await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq > ?", reset);
+    expect((await check(channel, [reset])).applicable).toBe(false);
+  });
+
   it("eine schon zurückgenommene Rücksetzung zählt nicht als noch einmal zurückgenommen", async () => {
     const channel = await addChannel();
     await call(channel, "POST", "/counters", { label: "Tore" });

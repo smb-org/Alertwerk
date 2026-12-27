@@ -4,6 +4,7 @@ import { RESTORE_ENTRY_LIMIT } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { statePrint } from "./state";
+import { sourcesOf, takenBackWithout } from "./taken-back";
 import { upgradeState, type StateRow } from "./upgrade";
 
 // What a restore needs to know of the history. Nothing here writes, and what has expired is not found.
@@ -109,17 +110,6 @@ export function addsUp(change: HistoryElement): boolean {
     (change.action !== "set_value" && typeof change.summary.value === "number"));
 }
 
-/** What an element of a restore took back. `source_seq` only says whose state came back, so it counts only without `source_seqs`. */
-function sourcesOf(change: HistoryElement): unknown[] {
-  return Array.isArray(change.summary.source_seqs) ? change.summary.source_seqs as unknown[] : [change.sourceSeq];
-}
-
-/** Whether one of the `later` changes took this one back and was not taken back itself. */
-export function isTakenBack(seq: number, later: readonly HistoryElement[]): boolean {
-  return later.some((change) => change.seq > seq && change.action === "restore" && sourcesOf(change).includes(seq) &&
-    !isTakenBack(change.seq, later));
-}
-
 /**
  * Whether anybody else gave a counter its value after `creation`: created it again, set it or reset it. Its print does not
  * tell, and its key is only its name. `known` are the changes that are taken back, `inForce` is from `importsInForce`. What a
@@ -127,11 +117,13 @@ export function isTakenBack(seq: number, later: readonly HistoryElement[]): bool
  */
 export function hasOtherValue(ctx: HistoryContext, creation: HistoryElement, known: readonly HistoryElement[], inForce: readonly number[]): boolean {
   const ids = new Set(known.map((change) => change.id));
-  const later = changesSince(ctx, "counter", creation.key, creation.seq).filter((change) => !ids.has(change.id));
+  const others = changesSince(ctx, "counter", creation.key, 0).filter((change) => !ids.has(change.id));
+  const later = others.filter((change) => change.seq > creation.seq);
+  const isTakenBack = takenBackWithout(known, others);
   const isUndoing = (change: HistoryElement): boolean => change.action === "restore" &&
     sourcesOf(change).every((seq) => typeof seq === "number" && seq > creation.seq);
   if (later.some((change) => (change.stateVersion === null || change.action === "set_value" || addsUp(change)) &&
-    !isUndoing(change) && !isTakenBack(change.seq, later))) return true;
+    !isUndoing(change) && !isTakenBack(change))) return true;
   // An import with the same counter leaves no entry for it.
   const last = known.filter(isCreation).at(-1) ?? creation;
   return inForce.some((seq) => seq > last.seq);
