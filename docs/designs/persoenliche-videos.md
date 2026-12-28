@@ -162,9 +162,10 @@ Ein neues Modul `src/channel/personal-media.ts` mit freien Funktionen und dem Ko
 2. Steht schon eine `choice` für denselben Alert im Plan und ist ihr Video vorhanden, gilt sie weiter (Zustellwiederholung). Die Ebene wird neu bestimmt, sie kann inzwischen ersetzt worden sein.
 3. Sonst gilt der Vorschlag `preload`, wenn er vorhanden und nicht das zuletzt gespielte Video der Person ist.
 4. Sonst gleichverteilt unter den vorhandenen Videos der Person, ohne das zuletzt gespielte. Bei nur einem entfällt der Ausschluss.
-5. `choice` in `plan`, `media_choice` in `render` und „zuletzt gespielt“ schreiben. `plan.media_choice` der Liste entfällt.
+5. `choice` in `plan` und `media_choice` in `render` schreiben. `plan.media_choice` der Liste entfällt.
+6. „Zuletzt gespielt“ schreibt erst die Zustellung, im selben synchronen Abschnitt wie `render` (`buildAndSendReservedAlert`), und nur, wenn die Szene die Ziel-Ebene enthält. Ein Video in einer Ebene, die der Zustand der Szene ausblendet, hat niemand gesehen und zählt nicht.
 
-„Zuletzt gespielt“ wird nur hier geschrieben, nie beim Vorladen. Damit folgt für eine Person in der tatsächlichen Abspielfolge nie dasselbe Video auf sich selbst, auch wenn ein Ereignis mit Priorität überholt.
+„Zuletzt gespielt“ wird nur dort geschrieben, nie beim Vorladen und nie schon bei der Wahl. Während ein Alert vorbereitet wird, läuft kein Vorladen (`prefetchTarget`), ein Vorschlag sieht also keinen veralteten Stand. Damit folgt für eine Person in der tatsächlichen Abspielfolge nie dasselbe Video auf sich selbst, auch wenn ein Ereignis mit Priorität überholt.
 
 - **Die Medienliste bleibt unberührt:** `media_last_id` und `media_next_id` des Alerts werden nicht gelesen und nicht geschrieben.
 - **Zustellwiederholung:** derselbe Eintrag, wie bei der Liste.
@@ -198,8 +199,8 @@ Bei fester Dauer sagt der Editor an der Regel: „‚Sub-Alerts‘ läuft fest 8
 Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/channel/prefetch.ts`) wählt für den Kopf der Warteschlange ein Video der Person, das nicht ihr zuletzt gespieltes ist, schreibt es als `preload` in den Plan und lädt es ganz vor. Es steht an erster Stelle, damit die Grenze von zehn Medien es nie verdrängt.
 
 - Beim Abspielen gilt der Vorschlag nur, wenn er dann noch nicht das zuletzt gespielte Video der Person ist (Schritt 3 der [Auswahl](#auswahl)). Hat ein Ereignis derselben Person überholt und genau dieses Video gespielt, wird neu gewählt. Das neue Video ist dann nicht vorgeladen und lädt beim Start, mit der Startreserve von 2 s bei „so lang wie das Video“. Die Abwechslung geht vor.
-- Steht schon ein `preload` im Plan und ist das Video vorhanden, bleibt er. `nextPrefetchKey` nimmt ihn auf; `prefetchOnce` (`src/channel/stage.ts`) liest den Schlüssel nach dem Versuch schon neu, es bleibt bei einem Vorladen je Stand der Warteschlange.
-- Solange Topfi das Ereignis noch übernehmen kann (`topfiPending`), gibt es keinen Vorschlag.
+- Steht schon ein `preload` im Plan und ist das Video vorhanden, bleibt er. `nextPrefetchKey` nimmt ihn auf, mit derselben Prüfung auf Vorhandensein wie der Vorschlag: Liegt das Video inzwischen im Papierkorb, ändert sich der Schlüssel, und das Ersatzvideo wird vorgeladen; `prefetchOnce` (`src/channel/stage.ts`) liest den Schlüssel nach dem Versuch schon neu, es bleibt bei einem Vorladen je Stand der Warteschlange.
+- Solange Topfi das Ereignis noch übernehmen kann (`topfiPending`), gibt es keinen Vorschlag. Das gilt nur für Ereignisse mit Tabelle; alle anderen laden vor wie bisher, samt Reservierung des Listeneintrags.
 - **Topfi-Ersatz:** `startLocalFallback` (`src/channel/topfi.ts`) setzt das Ereignis direkt auf Abspielen, an der Warteschlange und damit am Vorladen vorbei. Das Video der Person wird dann erst in `chooseMedia` gewählt und lädt beim Start. Das gilt heute genauso für den Listeneintrag eines Ersatz-Alerts.
 
 ## Löschen, Mediathek, Alerts
@@ -228,7 +229,7 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 
 **Import** (`applyImport`):
 
-- Die Medien-IDs der Tabelle werden wie die der Alerts über `mediaMap` umgeschrieben und zählen zu `referencedMedia`.
+- Erst prüft `validateRule` die Tabelle, wie sie in der Datei steht. Danach werden ihre Medien-IDs wie die der Alerts über `mediaMap` umgeschrieben und zählen zu `referencedMedia`. Eine fehlerhafte Tabelle wird nie stillschweigend bereinigt.
 - Fehlt ein Video im Zielkanal, steht es in `missing_media`, und der Import fragt nach (`409 missing_references`). Mit Bestätigung entfällt die ID, die Person bleibt.
 - Die Verweisprüfung läuft danach wie für jede Regel.
 - Zugeordnet wird wie bei Alerts nach Name, Art und Größe, der erste freie Treffer gewinnt. Zwei verschiedene Videos mit gleichem Namen und gleicher Bytezahl kann der Import deshalb vertauschen, in Tabellen ebenso wie heute in Ebenen und Medienlisten. Das bleibt so **(F)**; eine eindeutige Medienidentität wäre ein eigenes Vorhaben für den ganzen Import.
@@ -253,7 +254,7 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 
 ### Regel-Editor
 
-Der Abschnitt „Video je Person“ steht im Satz-Editor zwischen „wenn“ und „dann“ (`RulesSection.tsx`), mit dem Wort „für“. Er erscheint bei Sub-Regeln, außer bei „Sonst“. Die Bedingung dahinter taucht in der Bedingungsliste (`ConditionsSection`, `ConditionEditor`) nicht auf und der Operator nicht in deren Auswahl.
+Der Abschnitt „Video je Person“ steht im Satz-Editor zwischen „wenn“ und „dann“ (`RulesSection.tsx`), mit dem Wort „für“. Er erscheint bei Sub-Regeln, außer bei „Sonst“. Die Bedingung dahinter taucht in der Bedingungsliste (`ConditionsSection`, `ConditionEditor`) nicht auf und der Operator nicht in deren Auswahl. Bis dahin (PR 1) steht sie dort als nur lesbare Zeile ohne „Bedingung entfernen“.
 
 ```
 wenn   Neuer Sub oder Verlängerung                      + Bedingung

@@ -52,7 +52,8 @@ Freie Funktionen, Kontext ist `MediaChoiceContext`, ergänzt um `readKv` und `wr
 
 - **Stand lesen:** Plan und Alert-ID hinein. Heraus: nichts (kein `personal_media` oder kein Alert), ein Grund (`no_layer`, `no_video`) oder Person, Ziel-Ebene und die vorhandenen Videos in der Reihenfolge der Zeile. Vorhanden heißt: Art `video`, nicht im Papierkorb. Auswahl und Vorladen nutzen dieselbe Funktion.
 - **Zuletzt gespielt:** lesen und merken, `kv`-Schlüssel `personal_media_last`, Form nach A5, höchstens 500 Paare. Unlesbarer Inhalt gilt als leer.
-- **Wählen:** die Schritte 1 bis 5 in Spec „Auswahl“. Ergebnis für `chooseMedia`: entweder „Liste gilt“ oder die Wahl samt Ziel-Ebene.
+- **Wählen:** die Schritte 1 bis 5 in Spec „Auswahl“. Ergebnis für `chooseMedia`: entweder „Liste gilt“ oder die Wahl samt Ziel-Ebene. Die Wahl schreibt „zuletzt gespielt“ nicht.
+- **Als gespielt merken:** erst im synchronen Abschnitt von `buildAndSendReservedAlert`, zusammen mit dem Schreiben von `render`, und nur, wenn die Szene die Ziel-Ebene enthält. Ein Video, das niemand sieht, zählt nicht für die Abwechslung. Während `prep` läuft kein Vorladen (`prefetchTarget`), und das nächste folgt erst nach diesem Schreiben; ein Vorschlag sieht also nie einen veralteten Stand.
 - **Vorschlagen:** für das Vorladen, siehe Task 5.
 
 `chooseMedia` gibt zusätzlich zur `choice` ein `replace` (`layer_id`, `media_id`) zurück. Genau eines von beiden ist bei einem persönlichen Video gesetzt: `choice` bei `via: "list"`, `replace` bei `via: "layer"` (Spec „Szene, Dauer, Zuschnitt, Stimme“). Bei einem persönlichen Video liest und schreibt `chooseMedia` weder `media_last_id` noch `media_next_id` und entfernt `plan.media_choice`.
@@ -71,7 +72,7 @@ Freie Funktionen, Kontext ist `MediaChoiceContext`, ergänzt um `readKv` und `wr
 
 ### Import und Zurückholen (Tasks 7 und 8)
 
-- Import: ein Helfer in `config-transfer.ts` schreibt die Medien-IDs der Tabelle eines Regelentwurfs über `mediaMap` um und gibt die Quell-IDs zurück. Nicht zugeordnete IDs entfallen aus der Zeile, die Person bleibt. Die Quell-IDs zählen zu `referencedMedia`; Nachfrage und Bestätigung laufen wie bei Alerts.
+- Import, in dieser Reihenfolge: erst `validateRule` auf dem unveränderten Entwurf, dann schreibt ein Helfer in `config-transfer.ts` die Medien-IDs der geprüften Tabelle über `mediaMap` um und gibt die Quell-IDs zurück, zuletzt die Verweisprüfung im Ziel. Der Helfer läuft nur für Regeln ohne Fehler und bereinigt nichts, was der Prüfer abgelehnt hätte. Nicht zugeordnete IDs entfallen aus der Zeile, die Person bleibt. Die Quell-IDs zählen zu `referencedMedia`; Nachfrage und Bestätigung laufen wie bei Alerts.
 - Zurückholen: `RuleTargets` bekommt die Frage `provideMedia(id)` (Art des Mediums danach oder `null`). `recordAnswers` hält die Antwort fest, `connectRule` streicht jede ID, deren Antwort nicht `video` ist, und meldet `media_missing` mit dem letzten bekannten Namen. Die Bedingung bleibt immer, auch leer; die Regel bleibt eingeschaltet.
 
 ## Grenzfälle, die die Spec nicht ausschreibt
@@ -142,7 +143,7 @@ Fertig, wenn `POST /rules` eine gültige Tabelle speichert und jede ungültige m
 
 Anlass ist A3. Kein neuer Abschnitt, keine neue Gestaltung, das ist PR 2.
 
-- [ ] Tests: Der Operator steht an keinem Feld in der Auswahl, bei Sub- und bei Geschenk-Regeln. Eine über die API angelegte Tabelle erscheint als nur lesbare Zeile „Video je Person“ mit der Zahl der Personen, ohne Namen und IDs und ohne rohes JSON. Speichern der Regel schickt die Bedingung unverändert zurück (`rulePayload`). Regelzeile und Zusammenfassung zeigen denselben Text.
+- [ ] Tests: Der Operator steht an keinem Feld in der Auswahl, bei Sub- und bei Geschenk-Regeln. Eine über die API angelegte Tabelle erscheint als nur lesbare Zeile „Video je Person“ mit der Zahl der Personen, ohne Namen und IDs, ohne rohes JSON und **ohne „Bedingung entfernen“**: Der heutige Nur-Lese-Zweig in `ConditionEditor.tsx` bietet das Entfernen an, und ohne die Bedingung griffe die Regel für alle. Wer die Tabelle bis PR 2 loswerden will, löscht die Regel. Speichern der Regel schickt die Bedingung unverändert zurück (`rulePayload`). Regelzeile und Zusammenfassung zeigen denselben Text.
 - [ ] Test: `ruleTestFields` überspringt die Bedingung wie `in_list`.
 - [ ] Umsetzen. Commit: `✨ feat(rules): Videos je Person im Regel-Editor nur anzeigen`
 
@@ -159,7 +160,7 @@ Spec: „Greifen“, „Verschenkte Subs“, „Varianten und Topfi“, „Test�
 - [ ] Tests Geschenke: Sub-Regel mit Haken greift für die schenkende Person, ohne Haken wird sie nicht geprüft.
 - [ ] Test Rückfall: Eine Bedingung mit unbekanntem Operator trifft nie (hält das Verhalten eines älteren Workers fest).
 - [ ] Tests `ingest` und Route: `force_person_id` ohne `force_rule_id`, in falscher Form, mit Person außerhalb der Tabelle, mit Regel ohne Tabelle; gültig trägt der Plan die Zeile dieser Person, das Ereignis behält die künstliche `test-…`-ID. Ohne `force_person_id` hat der Plan einer erzwungenen Regel kein `personal_media`. Mit „Als Geschenk“ (Geschenk-Ereignis, Sub-Regel mit Haken) ebenso.
-- [ ] Test wartende Auswertung: Regel mit entfernter Bedingung, Test mit Person; nach dem Nachholen trägt der Plan dieselbe Zeile.
+- [ ] Test wartende Auswertung: echter Sub einer eingetragenen Person, Regel mit Tabelle und einer entfernten Bedingung, deren Wert fehlt. Der Test weist erst `pending_eval` nach, danach trägt der gespeicherte Plan Person und Videos. Ein Test mit `force_rule_id` erreicht diesen Weg nicht, weil er die Bedingungen samt Abfrage überspringt; `force_person_id` ist über den sofortigen Weg abgesichert.
 - [ ] Umsetzen. Commit: `✨ feat(rules): Regel greift nur für Personen der Tabelle`
 
 Fertig, wenn ein Sub einer eingetragenen Person die Regel trifft und der gespeicherte Plan Person und Videos trägt. Der Alert spielt noch unverändert.
@@ -174,7 +175,8 @@ Spec: „Auswahl“, „Szene, Dauer, Zuschnitt, Stimme“, „Zuletzt gespielt�
 
 - [ ] Tests Auswahl: zwei Videos, zwei Subs derselben Person ergeben zwei verschiedene; dasselbe, wenn der zweite Sub mit Priorität überholt; ein Video läuft jedes Mal; gelöschtes Video fällt aus der Wahl; alle gelöscht ergibt `no_video` und die Liste des Alerts gilt wie zuvor; Alert ohne Ziel-Ebene ergibt `no_layer`; Zustellwiederholung behält das Video; `preload` gilt nur, wenn es nicht das zuletzt gespielte ist.
 - [ ] Tests Unberührtes: `media_last_id` und `media_next_id` des Alerts sind nach einem persönlichen Video unverändert; ein Aktionsergebnis, das zwischen Lesen und Schreiben in `plan` und `render` landet, bleibt erhalten; Replay ändert „zuletzt gespielt“ nicht und spielt die gespeicherte Szene.
-- [ ] Tests „zuletzt gespielt“: gilt je Person über zwei Regeln; nach 501 Personen fehlt die älteste; unlesbarer `kv`-Inhalt stört nicht.
+- [ ] Tests „zuletzt gespielt“: gilt je Person über zwei Regeln; nach 501 Personen fehlt die älteste; unlesbarer `kv`-Inhalt stört nicht; eine gescheiterte Szene (`scene_build_failed`) zählt nicht.
+- [ ] Test Abspielfolge bis zum Overlay, zwei Videos, dieselbe Person: sichtbar A, dann ein Ereignis, dessen Szene die Ziel-Ebene nicht zeigt (gesperrt, Ebene nur in `normal`), dann sichtbar. Das dritte zeigt nicht A.
 - [ ] Tests Szene mit Liste und ohne: `exact` mit 2 s, 12 s und 41 s ergibt 2 s, 12 s und 30 s; feste Dauer bleibt; Zuschnitt des ersetzten Videos gilt.
 - [ ] Test Szene ohne Liste, zwei Videos (2 s der Person, 12 s daneben), `tts.order` „Ansage davor, Nachricht danach“: `visual_ms` bleibt 12 s, beide Ebenen stehen in `video.ends`.
 - [ ] Tests Zustand: gesperrte Person bekommt die Szene `neutral` mit ihrem Video; ist die Ziel-Ebene dort nicht sichtbar, fehlt `render.media_choice`.
@@ -193,11 +195,12 @@ Spec: „Vorladen“. Festlegungen dazu:
 - Ein Vorschlag entsteht nur, wenn der Stand aus Task 4 Person, Ziel-Ebene und mindestens ein Video liefert und Topfi das Ereignis nicht mehr übernehmen kann. Dann reserviert das Vorladen keinen Eintrag der Medienliste.
 - Rang: gültige `choice` des Plans, sonst vorhandener `preload`, sonst neue Wahl ohne das zuletzt gespielte. Nur die neue Wahl schreibt, und nur `preload`.
 - Das Video steht an erster Stelle und wird ganz geladen, mit Zuschnitt-Start wie beim Listeneintrag. Die übrigen Medien kommen aus dem Dokument, wie die Szene es spielen wird (`choice` oder `replace` angewandt); das ersetzte Video der Ebene wird nicht geladen.
-- `nextPrefetchKey` bleibt rein lesend und wirft nie. Es nennt `choice`, sonst `preload`, sonst wie heute. Nach einem Versuch ist der Schlüssel stabil: Ein zweiter Aufruf ohne Änderung der Warteschlange ergibt denselben Wert.
-- Kann Topfi noch übernehmen, gibt es keinen Vorschlag und keine Reservierung; die Medien des Dokuments werden wie heute nur angemeldet.
+- `nextPrefetchKey` bleibt rein lesend und wirft nie. Es nennt `choice`, sonst `preload`, sonst wie heute, und prüft die Verfügbarkeit mit derselben Funktion wie der Vorschlag („Stand lesen“): Eine ID, deren Video fehlt oder im Papierkorb liegt, zählt im Schlüssel nicht. Nach einem Versuch ist der Schlüssel stabil: Ein zweiter Aufruf ohne Änderung der Warteschlange ergibt denselben Wert.
+- Nur für Ereignisse mit `plan.personal_media` und wirksamem Stand: Kann Topfi noch übernehmen, gibt es keinen Vorschlag und keine Reservierung der Liste; die Medien des Dokuments werden nur angemeldet. **Ereignisse ohne Tabelle laden genau wie heute vor**, auch bei Topfi: Listeneintrag reservieren, erst anmelden, beim lokalen Ersatz ganz laden.
 
 - [ ] Tests: Bei unveränderter Reihenfolge spielt die Auswahl das vorgeladene Video; der Vorschlag schreibt „zuletzt gespielt“ nicht und lässt `media_next_id` unberührt; überholt ein Ereignis derselben Person mit genau diesem Video, wählt die Auswahl neu.
-- [ ] Tests Schlüssel: ein Vorladen je Stand der Warteschlange, kein zweiter Versuch und kein weiterer Alarm ohne Änderung; gelöschter `preload` führt zu genau einem neuen Vorschlag; kaputter Plan wirft nicht.
+- [ ] Tests Schlüssel, über `prefetchTarget` und nicht nur über `planNextPrefetch`: ein Vorladen je Stand der Warteschlange, kein zweiter Versuch und kein weiterer Alarm ohne Änderung; kaputter Plan wirft nicht. Zuordnung nach der Auswertung entfernt und das vorgeladene, ungeschnittene Video über die Löschroute in den Papierkorb gelegt: bei unverändertem Kopf genau eine weitere Vorlade-Nachricht mit dem Ersatzvideo.
+- [ ] Test Bestand: Topfi-Regel ohne Tabelle, Ersatz-Alert mit Medienliste. Der reservierte Eintrag wird angemeldet und nach der Ablehnung gespielt, wie vor diesem PR.
 - [ ] Tests: kein Vorschlag, solange Topfi übernehmen kann; kein Vorschlag bei `no_layer` und `no_video`, dort gilt die Liste wie heute; das Video steht auch bei mehr als zehn Medien an erster Stelle.
 - [ ] Umsetzen. Commit: `✨ feat(stage): Video der Person vorladen`
 
@@ -223,6 +226,7 @@ Spec: „Export“, „Import“. Die Logik steht im Helfer in `config-transfer.
 
 - [ ] Tests: Export enthält die Tabelle unverändert, `EXPORT_VERSION` bleibt 1. Import in einen Kanal mit anderen Medien-IDs schreibt die IDs um; die Regel greift danach und spielt das richtige Video.
 - [ ] Tests fehlendes Video: ohne Bestätigung `409 missing_references` mit dem Video in `missing_media`, nichts geschrieben; mit Bestätigung entfällt die ID, die Person bleibt, auch als Zeile ohne Video; mit Bestätigung nur eines von zwei fehlenden bleibt es bei `409`.
+- [ ] Tests Reihenfolge: Tabelle mit doppelter oder ungültiger Medien-ID oder unlesbarer Zeile wird mit Feldfehler abgelehnt und nichts geschrieben, auch wenn fehlende Verweise bestätigt sind.
 - [ ] Tests: Zuordnung auf ein Bild gleichen Namens bricht mit `media_kind` ab; ein Video, das Alert und Tabelle nennen, steht einmal in `missing_media`; Import ohne Tabellen verhält sich wie zuvor; der Verlaufseintrag des Imports entsteht wie bisher.
 - [ ] Umsetzen. Commit: `✨ feat(rules): Videos je Person beim Import zuordnen`
 
@@ -249,7 +253,7 @@ Spec: „Zurückholen“. Vertrag oben.
 ### Task 10: Abschluss
 
 - [ ] Prüfbefehle aus `AGENTS.md`, alle im Worktree: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm e2e` grün; `grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example` findet nichts Neues. Zeilen zählen: `wc -l src/channel.ts src/channel/*.ts src/channel/changes/*.ts`, keine Datei ab 2.000, `admin.ts` unter dem Ausgangswert.
-- [ ] Opus-Review über das ganze Diff, mit diesen Fragen: Kann eine Regel mit Tabelle für jemanden greifen, der nicht darin steht (auch nach Import, Zurückholen, Rückfall)? Gibt es einen Weg, auf dem ein zugeordnetes Video in den Papierkorb kommt? Schreibt irgendetwas außer der Auswahl „zuletzt gespielt“ oder die Abwechslung der Medienliste? Kann `nextPrefetchKey` nach einem Versuch noch wechseln? Verlässt die echte ID bei einem Test Alertwerk? Steht die Tabelle irgendwo in Spur oder Log?
+- [ ] Opus-Review über das ganze Diff, mit diesen Fragen: Kann eine Regel mit Tabelle für jemanden greifen, der nicht darin steht (auch nach Import, Zurückholen, Rückfall, Bearbeiten im Dashboard)? Gibt es einen Weg, auf dem ein zugeordnetes Video in den Papierkorb kommt? Schreibt irgendetwas außer der Auswahl „zuletzt gespielt“ oder die Abwechslung der Medienliste? Kann `nextPrefetchKey` nach einem Versuch noch wechseln? Verlässt die echte ID bei einem Test Alertwerk? Steht die Tabelle irgendwo in Spur oder Log?
 - [ ] `/codex:review --model gpt-6.2-sol` über den Branch, einmal. Widersprechen sich die beiden Reviews, entscheidet Fable über die strittigen Stellen.
 - [ ] PR-Beschreibung vorbereiten (anlegen erst auf Wunsch des Nutzers): `Refs #277`, Hinweis auf die Lücke beim Rückfall (Spec „Migration und alte Seiten“), Hinweis, dass die Oberfläche mit PR 2 kommt.
 
@@ -273,5 +277,5 @@ Nach dem Rebase laufen alle Prüfbefehle aus Task 10 noch einmal. Die Fixture `s
 
 - **Auswertung in drei Wegen.** `evaluate` läuft sofort, verzögert nach entfernten Werten und in der Regelvorschau. Die Option für den Test muss alle erreichen; Task 3 testet den verzögerten Weg eigens.
 - **Topfi und `opts`.** Die echte ID steht bei einem Test in `event.opts` und im Plan. Task 4 hält per Test fest, dass die Topfi-Hülle sie nicht enthält. Enthält sie sie doch, ist das ein Befund für den Nutzer, kein Anlass, `src/topfi.ts` in diesem PR zu ändern.
-- **Dashboard zwischen PR 1 und PR 2.** Mit Task 2 zeigt es eine Tabelle nur an. „Benutzt von“ nennt die Regel ohne Sprung, weil die Seite die Art `rule` noch nicht kennt.
+- **Dashboard zwischen PR 1 und PR 2.** Mit Task 2 zeigt es eine Tabelle nur an. Ein vor dem Deploy geöffneter Tab hat den alten Code und bietet an einer Tabelle noch „Bedingung entfernen“ an. Das braucht eine über die API angelegte Tabelle, einen alten Tab und einen ausdrücklichen Klick, und es gilt heute für jede Bedingung auf eine Person; eine Sperre im Server dafür ist bewusst nicht Teil dieses PRs. „Benutzt von“ nennt die Regel ohne Sprung, weil die Seite die Art `rule` noch nicht kennt.
 - **Rückfall.** Wie in der Spec beschrieben; in diesem PR nicht zu schließen.
