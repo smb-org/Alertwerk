@@ -125,8 +125,16 @@ function cleanList(raw: unknown, max: number, read: (entry: string) => string | 
   return entries.size > max ? "limit_reached" : [...entries];
 }
 
-/** Als Schlüssel, damit der Eintrag genau das trifft, was im Chat gezählt würde. */
+/**
+ * Als Schlüssel, damit der Eintrag genau das trifft, was im Chat gezählt würde. Nur, wenn der Schlüssel selbst wieder so
+ * gelesen wird: Aus „=D!“ würde „=d“, ein Smiley, und die gespeicherten Einstellungen wären beim nächsten Mal ungültig.
+ */
 function readFiller(entry: string): string | null {
+  const key = readKey(entry);
+  return key !== null && readKey(key) === key ? key : null;
+}
+
+function readKey(entry: string): string | null {
   const [token, ...rest] = splitWords(entry);
   return token === undefined || rest.length > 0 ? null : readWord(token)?.key ?? null;
 }
@@ -157,7 +165,9 @@ export function pickHotWord(message: { text: string; fragments: unknown[] }, fil
  * ohne Zeichen, die nur auf einem Buchstaben liegen. Schriften mit eigenen Vokalzeichen werden dadurch gröber verglichen.
  */
 export function matchesHotWordBlockTerms(label: string, terms: readonly string[]): boolean {
-  const unify = (text: string): string => withoutMarks(withoutInvisible(foldApostrophes(text)));
+  // Kleinbuchstaben vor den Zeichen: Erst sie trennen den Punkt vom „İ“. Und davor NFKC, das ihn erst mit „I“ verbindet.
+  const unify = (text: string): string =>
+    withoutMarks(withoutInvisible(foldApostrophes(text)).normalize("NFKC").toLowerCase());
   return matchesBlockTerms(unify(label), terms.map(unify));
 }
 

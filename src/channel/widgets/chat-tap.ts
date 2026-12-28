@@ -67,7 +67,7 @@ export interface ChatTapContext extends WidgetContext {
  * Hears every chat message before the rules do, and must leave no trace for them: no call of `chatSpamGuard`,
  * `trackChatMessage`, `consumeChatActionCapacity` or `rememberChatDelivery`, no change of the event, no network. The caller
  * catches errors. Only a command needs care if it is delivered twice: a person counts once for each word, and what was
- * written before the round began does not count. `sentAt` is the time of the first delivery, null if nobody knows it.
+ * written before the round began does not count. `sentAt` is the time stamp of Twitch, null if there is none.
  */
 export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, messageId: string, sentAt: number | null,
   now: number): void {

@@ -100,6 +100,12 @@ describe("a list of fillers that has been stored", () => {
   });
 });
 
+describe("a filler whose key would be read as something else", () => {
+  it.each(["x.İo", "n.İD", "=D!", "(=P)", ":=3", "\u0130\u0332"])("is refused when it is saved first: %j", (entry) => {
+    expect(validate({ extra_fillers: ["moin", entry] })).toEqual(rejected("extra_fillers", "text"));
+  });
+});
+
 describe("what follows from the settings", () => {
   it("the overlay gets the number of rows and the least number of persons", () => {
     expect(info().display({ ...info().defaults(), entries: 7, min_persons: 3 })).toEqual({ entries: 7, min_persons: 3 });

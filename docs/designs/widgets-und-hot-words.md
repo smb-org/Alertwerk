@@ -224,7 +224,7 @@ Der Abgriff sitzt in `ingest` unmittelbar **vor** der Stelle, an der Chat ohne R
 - Der Abgriff ruft weder `chatSpamGuard` noch `trackChatMessage` noch `consumeChatActionCapacity`. Tabellen, Statistik und Grenzen der Regeln bleiben unberührt. Die Sekundensperre je Person wäre für das Zählen auch falsch: Sie soll Regeln schonen, hier schützt „je Person und Wort einmal“.
 - Außerhalb einer Runde prüft der Abgriff nur, ob die Nachricht `!hotwords` ist. Ob eine Runde läuft, fragt er die Datenbank einmal nach dem Start des Objekts und nach jedem Ein- oder Ausblenden. Ob ein Widget Chat will, steht in einem Merker im Speicher neben dem Regel-Cache, der mit ihm verfällt (`invalidateRuleCache`).
 - **Doppelt zugestellte Nachrichten** braucht der Abgriff nicht eigens zu erkennen: Gezählt wird je Person und Wort ohnehin einmal, und Commands haben einen eigenen Schlüssel (6.7).
-- **Verspätete Nachrichten** zählen nicht: Liegt der Zeitpunkt der ersten Zustellung vor `shown_at` der laufenden Runde, gehört die Nachricht nicht zu ihr. Für Commands gilt das nicht.
+- **Verspätete Nachrichten** zählen nicht: Liegt ihr Zeitstempel von Twitch vor `shown_at` der laufenden Runde, gehört die Nachricht nicht zu ihr. Für Commands gilt das nicht.
 - **Blockierte Personen** (`isBlockedActor`) zählen nicht. Die Prüfung liest SQL und läuft deshalb erst, wenn die Nachricht sonst zählen würde.
 
 ### 6.3 Was zählt
@@ -327,7 +327,7 @@ Fläche in `deck` mit 12 px Radius, Schrift des Overlays. Der Balken des ersten 
 | Sperrbegriff in der Runde ergänzt | gilt für neue Nachrichten und beim Erzeugen der Anzeige: Das Wort verschwindet sofort |
 | Dieselbe Person schreibt „Ja“, „ja!“ und „JA“ | ein Zähler, einmal |
 | Nachricht nur aus Füllwörtern, Links oder Erwähnungen | zählt nicht |
-| Twitch stellt eine Nachricht doppelt zu | Sie zählt einmal, weil je Person und Wort einmal gilt. Beginnt dazwischen eine neue Runde, zählt sie dort nicht: Sie ist älter als die Runde |
+| Twitch stellt eine Nachricht doppelt zu | Sie zählt einmal, weil je Person und Wort einmal gilt. Beginnt dazwischen eine neue Runde, zählt sie dort nicht, sofern die erneute Zustellung den ursprünglichen Zeitstempel trägt; Twitch sagt das nicht zu **(U)**. Sonst kann sie dort einmal zählen |
 | Fehler nach dem Release | Es geht nach vorn, einen Rückfallstand gibt es nicht (5.1) |
 | Kanal nicht autorisiert oder inaktiv | Widgets lassen sich einstellen und platzieren; `chat` ist `unauthorized`, `show` einer Chat-Art antwortet `chat_unavailable` |
 
@@ -372,7 +372,7 @@ Der Betreiber sollte wissen: Ein Hot-Words-Widget auf einem Kanal ohne Chat-Rege
 
 **Hot Words**
 
-14. Tabelle für die Zerlegung: Satzzeichen, Zahlen, Umlaute, Emoji, Emote-Fragment, Antwort mit Erwähnung, Link vorn, nur Füllwörter, Command, überlanges Wort, auch wenn erst der Schlüssel zu lang ist (25 „İ“), Sperrbegriff ohne Nachrücken, Sperrbegriff und Link mit Strichen an den Buchstaben. Gespeicherte Füllwörter bestehen die Prüfung unverändert noch einmal.
+14. Tabelle für die Zerlegung: Satzzeichen, Zahlen, Umlaute, Emoji, Emote-Fragment, Antwort mit Erwähnung, Link vorn, nur Füllwörter, Command, überlanges Wort, auch wenn erst der Schlüssel zu lang ist (25 „İ“), Sperrbegriff ohne Nachrücken, Sperrbegriff und Link mit Strichen an den Buchstaben. Gespeicherte Füllwörter bestehen die Prüfung unverändert noch einmal; was das nicht kann, etwa „=D!“, lehnt schon das erste Speichern ab.
 15. Dieselbe Person, dasselbe Wort in drei Schreibweisen: Zähler 1. Zwei Personen: Wort erscheint. `min_persons` 3: erscheint nicht.
 16. Ein neues Widget hat `ignored_logins` gleich `fossabot`. Streamer-Konto, `ignored_logins`, blockierte Person und fremder Kanal im geteilten Chat zählen nicht.
 17. `!hotwords` vom Zuschauer: nichts. Vom Mod bei `operators: broadcaster`: nichts. Vom Streamer: an, zweites nach 1 s: nichts, nach 4 s: aus. `!hotwords stop` immer aus. `!hotwords 1 2 3`: nichts.

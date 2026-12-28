@@ -179,8 +179,13 @@ describe("a blocked term", () => {
     expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, [term])).toBe(true);
   });
 
+  it.each([["İstanbul", "istanbul"], ["istanbul", "İstanbul"], ["I\u0307stanbul", "istanbul"], ["nİe", "nie"], ["NİE", "nie"],
+    ["nie", "Nİe"], ["i\u0307stanbul", "İstanbul"]])("is found in %j as %j, although the dot is a mark in small letters only", (message, term) => {
+    expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, [term])).toBe(true);
+  });
+
   it("is not found in a word with another letter, and marks alone are no term", () => {
-    for (const message of ["möse", "mo\u0308se", "mo\u0332\u0308se"]) {
+    for (const message of ["möse", "MÖSE", "mo\u0308se", "mo\u0332\u0308se"]) {
       expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["mose"]), JSON.stringify(message)).toBe(false);
       expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["möse"]), JSON.stringify(message)).toBe(true);
     }
