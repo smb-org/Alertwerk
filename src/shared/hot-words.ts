@@ -1,5 +1,36 @@
-/** Hot Words ohne Zustand: Welches Wort einer Nachricht zählt, der Command, Füllwörter und Grenzen. */
+/** Hot Words ohne Zustand: Einstellungen, welches Wort einer Nachricht zählt, der Command, Füllwörter und Grenzen. */
 import { capCharacters, hasUrlOrDomain, startsWithChatCommand } from "../text-policy";
+
+export interface HotWordsSettings {
+  /** Zeilen der Rangliste. */
+  entries: number;
+  /** Ab so vielen Personen erscheint ein Wort. */
+  min_persons: number;
+  /** Wer im Chat ein- und ausblendet. */
+  operators: "mods" | "broadcaster";
+  auto_hide_min: number | null;
+  /** Wie Schlüssel geschrieben, siehe `HotWordPick`. */
+  extra_fillers: string[];
+  ignored_logins: string[];
+}
+
+/** Was das Overlay von einer Runde bekommt. */
+export interface HotWordsData {
+  persons: number;
+  rows: Array<{ label: string; emote_id: string | null; n: number }>;
+}
+
+export const HOT_WORDS_SAMPLE: HotWordsData = {
+  persons: 42,
+  rows: [
+    { label: "ja", emote_id: null, n: 23 }, { label: "Kappa", emote_id: "25", n: 14 }, { label: "nein", emote_id: null, n: 8 },
+    { label: "2", emote_id: null, n: 4 }, { label: "vielleicht", emote_id: null, n: 2 }
+  ]
+};
+
+const EXTRA_FILLERS_MAX = 100;
+const IGNORED_LOGINS_MAX = 50;
+const LOGIN = /^[a-z0-9_]{1,25}$/;
 
 /** Grenzen einer Runde, `wordLength` in Zeichen und `candidates` je Nachricht. */
 export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 };
@@ -40,6 +71,59 @@ const EMOJI = new RegExp("\\p{Regional_Indicator}{2}|\\u{1F3F4}[\\u{E0020}-\\u{E
   `${PICTURE}(?:\\u200D${PICTURE}){0,3}`, "u");
 /** Hautton und Darstellung machen aus einem Emoji kein anderes Wort. */
 const EMOJI_VARIANT = /[\uFE0E\uFE0F\p{Emoji_Modifier}]/gu;
+
+export function defaultHotWordsSettings(): HotWordsSettings {
+  return { entries: 5, min_persons: 2, operators: "mods", auto_hide_min: null, extra_fillers: [], ignored_logins: ["fossabot"] };
+}
+
+/** Verlangt alle Felder. Leere und doppelte Einträge der Listen fallen weg. */
+export function validateHotWordsSettings(raw: unknown):
+  | { ok: true; settings: HotWordsSettings }
+  | { ok: false; fields: Array<{ field: string; code: string }> } {
+  if (!isRecord(raw)) return { ok: false, fields: [{ field: "settings", code: "object_required" }] };
+  const known = Object.keys(defaultHotWordsSettings());
+  const fields = Object.keys(raw).filter((field) => !known.includes(field)).map((field) => ({ field, code: "unknown" }));
+  const { entries, min_persons, operators, auto_hide_min } = raw;
+  if (!isIntegerIn(entries, 3, 10)) fields.push({ field: "entries", code: "range" });
+  if (!isIntegerIn(min_persons, 1, 10)) fields.push({ field: "min_persons", code: "range" });
+  if (operators !== "mods" && operators !== "broadcaster") fields.push({ field: "operators", code: "enum" });
+  if (auto_hide_min !== null && !isIntegerIn(auto_hide_min, 1, 120)) fields.push({ field: "auto_hide_min", code: "range" });
+  const readList = (field: "extra_fillers" | "ignored_logins", max: number, read: (entry: string) => string | null): string[] => {
+    const list = cleanList(raw[field], max, read);
+    if (Array.isArray(list)) return list;
+    fields.push({ field, code: list });
+    return [];
+  };
+  const extra_fillers = readList("extra_fillers", EXTRA_FILLERS_MAX, readFiller);
+  const ignored_logins = readList("ignored_logins", IGNORED_LOGINS_MAX, readLogin);
+  if (fields.length > 0) return { ok: false, fields };
+  return { ok: true, settings: { entries, min_persons, operators, auto_hide_min, extra_fillers, ignored_logins } as HotWordsSettings };
+}
+
+/** Die Einträge, wie `read` sie schreibt, sonst der Code des Fehlers. */
+function cleanList(raw: unknown, max: number, read: (entry: string) => string | null): string[] | string {
+  if (!Array.isArray(raw)) return "array_required";
+  const entries = new Set<string>();
+  for (const value of raw as unknown[]) {
+    if (typeof value !== "string") return "text";
+    if (value.trim() === "") continue;
+    const entry = read(value);
+    if (entry === null) return "text";
+    entries.add(entry);
+  }
+  return entries.size > max ? "limit_reached" : [...entries];
+}
+
+/** Als Schlüssel, damit der Eintrag genau das trifft, was im Chat gezählt würde. */
+function readFiller(entry: string): string | null {
+  const [token, ...rest] = splitWords(entry);
+  return token === undefined || rest.length > 0 ? null : readWord(token)?.key ?? null;
+}
+
+function readLogin(entry: string): string | null {
+  const login = entry.trim().replace(/^@/, "").toLowerCase();
+  return LOGIN.test(login) ? login : null;
+}
 
 /**
  * Das erste Wort, das kein Füllwort ist. Es fehlt bei einem Command und wenn unter den ersten Kandidaten keines ist.
@@ -95,8 +179,12 @@ function readWord(token: string): HotWordPick | null {
     return emoji === undefined ? null : { key: emoji.replace(EMOJI_VARIANT, ""), label: emoji, emote_id: null };
   }
   if (Array.from(word).length > HOT_WORDS_LIMITS.wordLength || hasUrlOrDomain(token)) return null;
-  // „e:25“ als Text ist nicht das Emote 25. Ein Leerzeichen steht sonst in keinem Schlüssel.
-  return { key: word.toLowerCase().replace(/^e:/u, "e :"), label: word, emote_id: null };
+  // „e:25“ als Text ist nicht das Emote 25.
+  return { key: word.toLowerCase().replace(/^e:+/u, "e"), label: word, emote_id: null };
+}
+
+function isIntegerIn(value: unknown, min: number, max: number): boolean {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

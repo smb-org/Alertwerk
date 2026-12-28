@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HOT_WORDS_SAMPLE } from "../../src/shared/hot-words";
 import {
   DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo
 } from "../../src/shared/widgets";
@@ -9,7 +10,7 @@ describe("widget kinds", () => {
   it("describes hot_words", () => {
     expect(hotWords()).toMatchObject({
       kind: "hot_words", label: "Hot Words", single: true, v: 1, needsChat: true, available: false,
-      size: { w: 560, h: 560 }, safetyMs: 6 * 60 * 60 * 1000, sample: null
+      size: { w: 560, h: 560 }, safetyMs: 6 * 60 * 60 * 1000, sample: HOT_WORDS_SAMPLE
     });
     expect([WIDGET_LIMIT, WIDGET_NAME_MAX]).toEqual([20, 40]);
   });
@@ -18,19 +19,21 @@ describe("widget kinds", () => {
     for (const kind of ["", "poll", "toString", "__proto__"]) expect(widgetKindInfo(kind)).toBeNull();
   });
 
-  it("accepts only empty settings for hot_words", () => {
-    expect(hotWords().defaults()).toEqual({});
+  it("accepts only the settings of hot_words", () => {
+    const settings = hotWords().defaults();
+    expect(settings).toEqual({ entries: 5, min_persons: 2, operators: "mods", auto_hide_min: null, extra_fillers: [],
+      ignored_logins: ["fossabot"] });
     expect(hotWords().defaults()).not.toBe(hotWords().defaults());
-    expect(hotWords().validate({})).toEqual({ ok: true, settings: {} });
-    expect(hotWords().validate({ entries: 5 })).toEqual({ ok: false, fields: [{ field: "entries", code: "unknown" }] });
+    expect(hotWords().validate(settings)).toEqual({ ok: true, settings });
+    expect(hotWords().validate({ ...settings, farbe: "rot" })).toEqual({ ok: false, fields: [{ field: "farbe", code: "unknown" }] });
     for (const raw of [undefined, null, [], "{}", 1]) {
       expect(hotWords().validate(raw)).toEqual({ ok: false, fields: [{ field: "settings", code: "object_required" }] });
     }
   });
 
-  it("shows no settings and hides hot_words at the safety limit", () => {
-    expect(hotWords().display({})).toEqual({});
-    expect(hotWords().hideAfterMs({})).toBe(hotWords().safetyMs);
+  it("shows only what the page needs of the settings and hides hot_words at the safety limit", () => {
+    expect(hotWords().display(hotWords().defaults())).toEqual({ entries: 5, min_persons: 2 });
+    expect(hotWords().hideAfterMs(hotWords().defaults())).toBe(hotWords().safetyMs);
   });
 });
 

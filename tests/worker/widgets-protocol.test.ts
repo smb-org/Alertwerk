@@ -8,6 +8,7 @@ import { sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/chan
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
+import { SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
 
 manageChannels();
 
@@ -66,8 +67,8 @@ async function news(channel: Channel, ...overlays: Overlay[]): Promise<Json[]> {
 }
 
 const insertOther = (channel: Channel, id: number, name: string): Promise<Json[]> =>
-  sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, '{\"v\":1}', 1)",
-    id, `record-${String(id)}`, name);
+  sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, ?, 1)",
+    id, `record-${String(id)}`, name, STORED_SETTINGS);
 
 describe("after hello", () => {
   it("a page with the capability gets one message with everything that is shown, by id", async () => {
@@ -84,8 +85,8 @@ describe("after hello", () => {
     hello(overlay, CAPS);
     const live = await sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
     await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [
-      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: {}, data: null },
-      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: {}, data: null }
+      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null },
+      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null }
     ] }]));
   });
 
@@ -169,7 +170,7 @@ describe("every open page hears of", () => {
 
   it("nothing that happens to a hidden widget", async () => {
     const { channel, widget, pages } = await setup();
-    await change(channel, await change(channel, widget, { name: "Runde", settings: {} }), { place: PLACE });
+    await change(channel, await change(channel, widget, { name: "Runde", settings: SETTINGS }), { place: PLACE });
     await restore(channel, await lastSeq(channel));
     const [current] = await listed(channel);
     expect(current).toMatchObject({ name: "Runde", place: DEFAULT_WIDGET_PLACE, live: null });

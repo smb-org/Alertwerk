@@ -1,10 +1,14 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, vi } from "vitest";
 import { handleRequest } from "../../src/index";
+import { widgetKindInfo } from "../../src/shared/widgets";
 import { call, identity, openOverlay, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 
 // Widgets, exports and pages for the tests of moving a configuration with widgets.
 
+/** The settings of a new hot_words widget, and the text of them in the database. */
+export const SETTINGS = widgetKindInfo("hot_words")!.defaults();
+export const STORED_SETTINGS = JSON.stringify({ ...SETTINGS, v: 1 });
 export const PLACE = { x: 10, y: -20.5, sw: 40 };
 const TOKEN = { authorization: `Bearer ${testEnv.ADMIN_TOKEN!}` };
 
@@ -38,7 +42,7 @@ export async function importInto(channel: Channel, body: Json): Promise<{ status
 
 /** A widget as an export has it. */
 export const exported = (values: Json = {}): Json =>
-  ({ kind: "hot_words", name: "Importiert", settings: {}, places: [{ overlay: "main", ...PLACE }], ...values });
+  ({ kind: "hot_words", name: "Importiert", settings: SETTINGS, places: [{ overlay: "main", ...PLACE }], ...values });
 
 /** A page that can show widgets, and what it got about them since the last call: a marker sent last is waited for. */
 export async function openPage(channel: Channel): Promise<() => Promise<Json[]>> {

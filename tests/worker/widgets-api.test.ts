@@ -5,6 +5,7 @@ import { activateChannel, handleRequest, type WorkerEnvironment } from "../../sr
 import { DEFAULT_WIDGET_PLACE } from "../../src/shared/widgets";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+import { SETTINGS } from "./widget-fixtures";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -81,12 +82,12 @@ describe("routes for widgets", () => {
 
       const made = await send(channel.id, channel[role], "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
       expect(made).toEqual({ status: 201, body: { id: 1, record_id: expect.any(String), revision: expect.any(Number),
-        kind: "hot_words", name: "Wörter", settings: {}, place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed",
+        kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed",
         overlay_outdated: false } });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [made.body] } });
 
       const place = { x: 1, y: 2, sw: 30 };
-      const changed = await send(channel.id, channel[role], "PUT", "/widgets/1", { name: "Neu", settings: {}, place,
+      const changed = await send(channel.id, channel[role], "PUT", "/widgets/1", { name: "Neu", settings: SETTINGS, place,
         ...identity(made.body!) });
       expect(changed).toEqual({ status: 200, body: { ...made.body, name: "Neu", place, revision: made.body!.revision + 1 } });
 
@@ -164,7 +165,7 @@ describe("routes for widgets", () => {
     expect(entries).toMatchObject([{ action: "update", elements: [{ kind: "widget", key: widget!.record_id, name: "Wörter" }] },
       { action: "create" }]);
     expect((await list(`/${String(entries[0].seq)}`)).elements).toMatchObject([{ available: true,
-      before: { settings: { v: 1 }, places: [["main", 3, 5, 29]] }, after: { settings: { v: 1 }, places: [["main", 1, 2, 30]] } }]);
+      before: { settings: { ...SETTINGS, v: 1 }, places: [["main", 3, 5, 29]] }, after: { settings: { ...SETTINGS, v: 1 }, places: [["main", 1, 2, 30]] } }]);
 
     await send(channel.id, channel.manager, "DELETE", "/widgets/1", identity(moved!));
     expect(await list("?kind=widget&deleted=1")).toMatchObject({ deleted_count: 1, entries: [{ action: "delete" }] });

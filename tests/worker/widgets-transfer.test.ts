@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, call, check, identity, lastSeq, manageChannels, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, show, stored,
-  widgets } from "./widget-fixtures";
+import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, SETTINGS, show,
+  stored, widgets } from "./widget-fixtures";
 
 manageChannels();
 
@@ -189,8 +189,8 @@ describe("an import with a mistake in the widgets changes nothing", () => {
     ["no name", [exported({ name: undefined })], "widgets[0].name", "text"],
     ["a name twice", [exported(), exported({ name: "Importiert " })], "widgets[1].name", "duplicate"],
     ["no settings", [exported({ settings: undefined })], "widgets[0].settings", "object_required"],
-    ["settings that are not allowed", [exported({ settings: { entries: 5 } })], "widgets[0].settings.entries", "unknown"],
-    ["the version of the settings", [exported({ settings: { v: 1 } })], "widgets[0].settings.v", "unknown"],
+    ["settings that are not allowed", [exported({ settings: { ...SETTINGS, farbe: "rot" } })], "widgets[0].settings.farbe", "unknown"],
+    ["the version of the settings", [exported({ settings: { ...SETTINGS, v: 1 } })], "widgets[0].settings.v", "unknown"],
     ["places that are no list", [exported({ places: place })], "widgets[0].places", "array_required"],
     ["no place", [exported({ places: [] })], "widgets[0].places", "main_required"],
     ["no place on main", [exported({ places: [{ ...place, overlay: "zweites" }] })], "widgets[0].places", "main_required"],
