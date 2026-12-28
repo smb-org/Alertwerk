@@ -51,7 +51,7 @@ Warum dort und nicht als eigenes Feld oder eigene Spalte an der Regel:
 - **Die Tabelle ist zuerst eine Bedingung.** „Greift nur, wenn die Person in der Tabelle steht“ ist genau das, was `conditionEvaluation` (`src/rules.ts`) für jede Bedingung entscheidet. `evaluate` braucht keinen Sonderweg, die Spur zeigt die Prüfung wie jede andere.
 - **Nichts hält die Regel fälschlich für „ohne Bedingung“.** Das Dashboard und der Server lesen an vielen Stellen `conditions.all.length === 0` als „passt immer“ (`conditionsText` in `src/dashboard/rules/rule-line.ts`, `unreachableBecause` in `src/dashboard/rules/gift-rules-ui.ts`). Mit einem Feld neben `all` müsste jede dieser Stellen angepasst werden.
 - **Keine Migration.** `conditions` ist schon eine JSON-Spalte, die der Verlauf als Ganzes sichert (`RECORD_KINDS.rule.json` in `src/channel/changes/state.ts`). Eine neue Spalte bräuchte Schemaversion, den ersten Eintrag in `STATE_UPGRADES` (`src/channel/changes/upgrade.ts`), ein Fixture und Änderungen an jedem `INSERT INTO rule`.
-- **Sicherer Rückfall.** Ein älterer Worker kennt den Operator nicht; `conditionEvaluation` gibt dann `matches: false` zurück. Die Regel greift nie, und die allgemeine Regel darunter übernimmt. Mit einem Feld neben `all` griffe sie für alle.
+- **Sicherer Rückfall.** Ein älterer Worker mit demselben Schema kennt den Operator nicht; `conditionEvaluation` gibt dann `matches: false` zurück. Die Regel greift nie, und die allgemeine Regel darunter übernimmt. Mit einem Feld neben `all` griffe sie für alle.
 - **Verweise aus Bedingungen gibt es schon.** `ruleReferences` (`src/channel/changes/references.ts`) liest `list_id` aus `in_list`. Medien kommen dort dazu.
 
 Preis: Die Bedingung zählt zur Grenze von 13 Bedingungen einer Sub-Regel (`validateRule`), und das Dashboard muss sie aus der normalen Bedingungsliste heraushalten (siehe [Oberfläche](#oberfläche)).
@@ -109,7 +109,7 @@ Eine Zeile braucht meist rund 120 Byte, im äußersten Fall rund 300. 100 Person
 - Gespeicherte Regeln und Stände im Verlauf ohne die Bedingung bleiben, wie sie sind.
 - Schon geöffnete Overlay-Seiten brauchen kein Neuladen: Die Szene hat dasselbe Format, `hello.caps` bekommt nichts Neues.
 - Ein schon geöffnetes Dashboard mit altem Code zeigt die Bedingung als unbekannt und schickt sie beim Speichern unverändert zurück (`rulePayload` in `src/dashboard/rules/rule-draft.ts`).
-- Rückfall auf einen älteren Worker: Die Regel greift nie, lässt sich dort nicht speichern (`operator`), und ein Export mit der Bedingung lässt sich dort nicht importieren.
+- Rückfall auf einen älteren Worker mit derselben Schemaversion: Die Regel greift nie, lässt sich dort nicht speichern (`operator`), und ein Export mit der Bedingung lässt sich dort nicht importieren. Ein Worker, dessen `SCHEMA_TOLERATED_VERSION` unter der des Kanals liegt, öffnet den Kanal gar nicht.
 - **Lücke beim Rückfall:** Der ältere Worker kennt die Verweise aus Tabellen nicht und lässt ein nur dort zugeordnetes Video löschen. Weil die Schemaversion gleich bleibt, sperrt ihn auch `runsOnNewerSchema` nicht. Das Video liegt dann 30 Tage im Papierkorb; endgültig weg ist es erst danach oder wenn Besitzer oder Super-Admin den Papierkorb von Hand leeren. Der Schaden braucht also einen Rückfall, in dieser Zeit das Löschen genau eines zugeordneten Videos und 30 Tage ohne Zurückholen. Dafür lohnt keine Vorversion und keine Schemaversion **(F)**. Die Absicherung: Nach der Rückkehr zeigt der Editor an der Zeile „Video liegt im Papierkorb“ mit „Zurückholen“ (siehe [Löschen](#löschen-mediathek-alerts)), und die PR-Beschreibung nennt die Lücke als Hinweis für einen Rückfall.
 
 ## Auswertung
@@ -156,9 +156,9 @@ Eine freie Funktion in `src/shared/personal-media.ts` bestimmt aus dem Alert-Dok
 
 ### Auswahl
 
-Ein neues Modul `src/channel/personal-media.ts` mit freien Funktionen und dem Kontext von `MediaChoiceContext`, ergänzt um `kv`. `chooseMedia` (`src/channel/media-choice.ts`) ruft es in seiner Transaktion zuerst auf:
+Ein eigenes Modul `src/channel/personal-media.ts` mit freien Funktionen und dem Kontext von `MediaChoiceContext`; `kv` liest und schreibt es über dessen `sql`. `chooseMedia` (`src/channel/media-choice.ts`) ruft es in seiner Transaktion zuerst auf:
 
-1. Kein `plan.personal_media`, keine Ziel-Ebene oder kein vorhandenes Video der Person (nicht im Papierkorb, Art `video`): Es gilt die Medienliste des Alerts wie bisher. Der Grund kommt in `render`.
+1. Kein `plan.personal_media`, keine Ziel-Ebene oder kein vorhandenes Video der Person (nicht im Papierkorb, Art `video`): Es gilt die Medienliste des Alerts wie bisher. Der Grund kommt in `render`, und eine `choice` aus einem früheren Versuch entfällt aus dem Plan.
 2. Steht schon eine `choice` für denselben Alert im Plan und ist ihr Video vorhanden, gilt sie weiter (Zustellwiederholung). Die Ebene wird neu bestimmt, sie kann inzwischen ersetzt worden sein.
 3. Sonst gilt der Vorschlag `preload`, wenn er vorhanden und nicht das zuletzt gespielte Video der Person ist.
 4. Sonst gleichverteilt unter den vorhandenen Videos der Person, ohne das zuletzt gespielte. Bei nur einem entfällt der Ausschluss.
@@ -199,19 +199,19 @@ Bei fester Dauer sagt der Editor an der Regel: „‚Sub-Alerts‘ läuft fest 8
 Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/channel/prefetch.ts`) wählt für den Kopf der Warteschlange ein Video der Person, das nicht ihr zuletzt gespieltes ist, schreibt es als `preload` in den Plan und lädt es ganz vor. Es steht an erster Stelle, damit die Grenze von zehn Medien es nie verdrängt.
 
 - Beim Abspielen gilt der Vorschlag nur, wenn er dann noch nicht das zuletzt gespielte Video der Person ist (Schritt 3 der [Auswahl](#auswahl)). Hat ein Ereignis derselben Person überholt und genau dieses Video gespielt, wird neu gewählt. Das neue Video ist dann nicht vorgeladen und lädt beim Start, mit der Startreserve von 2 s bei „so lang wie das Video“. Die Abwechslung geht vor.
-- Steht schon ein `preload` im Plan und ist das Video vorhanden, bleibt er. `nextPrefetchKey` nimmt ihn auf, mit derselben Prüfung auf Vorhandensein wie der Vorschlag: Liegt das Video inzwischen im Papierkorb, ändert sich der Schlüssel, und das Ersatzvideo wird vorgeladen; `prefetchOnce` (`src/channel/stage.ts`) liest den Schlüssel nach dem Versuch schon neu, es bleibt bei einem Vorladen je Stand der Warteschlange.
-- Solange Topfi das Ereignis noch übernehmen kann (`topfiPending`), gibt es keinen Vorschlag. Das gilt nur für Ereignisse mit Tabelle; alle anderen laden vor wie bisher, samt Reservierung des Listeneintrags.
+- Steht schon eine `choice` für den Alert (Zustellwiederholung) oder ein `preload` im Plan und ist das Video vorhanden, wird genau dieses vorgeladen. `nextPrefetchKey` nimmt ihn auf, mit derselben Prüfung auf Vorhandensein wie der Vorschlag: Liegt das Video inzwischen im Papierkorb, ändert sich der Schlüssel, und das Ersatzvideo wird vorgeladen; `prefetchOnce` (`src/channel/stage.ts`) liest den Schlüssel nach dem Versuch schon neu, es bleibt bei einem Vorladen je Stand der Warteschlange.
+- Solange Topfi das Ereignis noch übernehmen kann (`topfiPending`), gibt es keinen Vorschlag. Die Medien des Alert-Dokuments werden dann nur angemeldet, ohne ganz zu laden; hat der Alert eine Medienliste, entfällt deren Ebene, und kein Listeneintrag wird reserviert. Das gilt nur für Ereignisse, bei denen ein Video der Person laufen kann; alle anderen laden vor wie bisher, samt Reservierung des Listeneintrags.
 - **Topfi-Ersatz:** `startLocalFallback` (`src/channel/topfi.ts`) setzt das Ereignis direkt auf Abspielen, an der Warteschlange und damit am Vorladen vorbei. Das Video der Person wird dann erst in `chooseMedia` gewählt und lädt beim Start. Das gilt heute genauso für den Listeneintrag eines Ersatz-Alerts.
 
 ## Löschen, Mediathek, Alerts
 
-- **Löschschutz:** `mediaReferences` (`src/channel/admin.ts`) zählt Videos aus Tabellen mit, Art `rule`. `DELETE /media/:id` antwortet dann `409 in_use` mit der Regel in `used_by`. Ein zugeordnetes Video kommt also gar nicht erst in den Papierkorb.
+- **Löschschutz:** `mediaReferences` (`src/channel/media-references.ts`) zählt Videos aus Tabellen mit, Art `rule`, mit den Anzeigenamen der Zeilen in `people`. `DELETE /media/:id` antwortet dann `409 in_use` mit der Regel in `used_by`. Ein zugeordnetes Video kommt also gar nicht erst in den Papierkorb.
 - **„Benutzt von“** in den Medien nennt die Regel und die Person, etwa „Regel ‚Persönliche Videos‘ · Person_A“, und springt zur Regel. Bei mehreren Personen derselben Regel steht die Regel einmal mit „3 Personen“.
 - **Trotzdem fehlend** (nach Import mit fehlenden Medien, nach dem Zurückholen, nach einem Rückfall): Die Zeile bleibt. Liegt das Video im Papierkorb, zeigt der Editor „Video liegt im Papierkorb“ mit „Zurückholen“ (`POST /media/:id/restore`); ist es endgültig weg, „Video fehlt“ zum Abwählen. Hat die Person noch andere Videos, laufen die. Hat sie keines mehr, greift die Regel weiter und der Alert spielt unverändert; das Event-Log nennt den Grund.
 - **Datei ersetzt** (`POST /media/:id/file`): ID, Name und Verwendung bleiben, nichts zu tun.
 - **Alert gelöscht:** Der bestehende Ablauf stellt die Regel um (`planAlertReplacement`, `src/channel/alert-usage.ts`). Die Tabelle bleibt. Spielt keine Variante mehr einen Alert, sagt der Editor: „Diese Regel spielt keinen Alert. Die Videos laufen nicht.“
 - **Regel gelöscht:** Die Verweise fallen weg, die Videos bleiben in der Mediathek.
-- Die Auslagerung von `mediaReferences` in ein eigenes Modul gehört zu dieser Arbeit: `admin.ts` hat 1.854 Zeilen und darf 2.000 nicht erreichen.
+- `mediaReferences` steht in einem eigenen Modul, damit `admin.ts` unter 2.000 Zeilen bleibt.
 
 ## Verlauf, Zurückholen, Export, Import
 
@@ -222,7 +222,8 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 **Zurückholen.** Wie bei Alerts:
 
 - Liegt ein Video der Tabelle im Papierkorb, kommt es mit zurück (der Weg über `need("media:…")` in `src/channel/changes/target.ts`).
-- Ist es endgültig weg, entfällt die ID aus der Zeile, und der Plan meldet `media_missing`. Die Person bleibt, auch ohne Video. Die Bedingung bleibt immer, auch mit leerer Tabelle: Fiele sie weg, griffe die Regel für alle.
+- Ist es endgültig weg, im Zurückholen abgewählt oder kein Video, entfällt die ID aus der Zeile, und der Plan meldet `media_missing`. Die Person bleibt, auch ohne Video. Die Bedingung bleibt immer, auch mit leerer Tabelle: Fiele sie weg, griffe die Regel für alle.
+- Eine ungültige Tabelle in einem alten Stand wird nicht aufgeräumt. Die Regel lässt sich dann nicht zurückholen, ohne anderen Befund mit `old_format`.
 - **Prüfen und Schreiben lösen gleich auf.** Ein geschützter Regelstand wird beim Schreiben neu aus dem Verlauf gelesen und über die festgehaltenen Antworten verbunden (`storedColumns` und `recordAnswers` in `src/channel/changes/plan-rules.ts`). Deshalb fragt die Regel ihre Medien über `RuleTargets` (`src/channel/changes/repair.ts`) ab, mit einer neuen Frage „gibt es dieses Medium danach?“, und `recordAnswers` hält die Antwort fest. Eine Reparatur nur in der Vorschau setzte beim Schreiben die gestrichene ID wieder ein.
 
 **Export.** Die Bedingung geht mit `conditions` unverändert in den Export. `EXPORT_VERSION` bleibt 1.
@@ -316,6 +317,14 @@ Regelliste und Linienplan:
 - **Regel ohne Bedingungen darüber:** Die bestehende Warnung „Wird nie erreicht, weil ‚…‘ darüber für alle gilt.“ (`hiddenRuleWarning`) gilt ohne Änderung, weil die persönliche Regel eine Bedingung hat.
 - **Neu, Regel mit Bedingungen darüber:** Ob sie eine bestimmte Person trifft, lässt sich nicht vorhersagen. Steht über der persönlichen Regel eine aktive Regel, die selbst nicht „Persönlich“ ist, zeigt die Zeile den Hinweis: „‚Ab 12 Monaten‘ steht darüber und geht vor, wenn sie passt. Zieh diese Regel nach oben, wenn das Video der Person immer laufen soll.“ Bei mehreren nennt er die erste und „und 2 weitere“. Der Hinweis steht auch im Reiter „Verschenkte Subs“ an der übernommenen Regel.
 
+### Was PR 2 zusätzlich lösen muss
+
+- **Event-Log:** Die Spur trägt keinen Vergleichswert, `expectedText` (`src/dashboard/event-log/condition-text.ts`) sagt deshalb „… Video je Person (ID steht in der Regel)“. Das klingt holprig.
+- **Markierung:** `isPersonalRule` (`src/dashboard/rules/gift-rules-ui.ts`) kennt den Operator nicht.
+- **Änderungsverlauf:** `src/dashboard/changes/texts.ts` zeigt von der Tabelle nur die Zahl der Personen. Ein reiner Tausch der Videos sieht vorher und nachher gleich aus.
+- **„Benutzt von“:** Bei der Art `rule` steht nur der Name, ohne „Regel“, ohne Personen und ohne Sprung.
+- **Zurückholen:** Der Text zu `media_missing` sagt „endgültig gelöscht“, auch wenn das Medium nur abgewählt wurde.
+
 ### Test
 
 - Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile.
@@ -323,6 +332,7 @@ Regelliste und Linienplan:
 - Das ist nötig, weil die echte ID nicht als Testwert durchkommt und nicht durchkommen soll: `makeTestFixture` (`src/index.ts`) ersetzt `user_id` bei jedem Test durch eine künstliche `test-…`-ID. Die hält Helix-Abfragen von echten Personen fern, und Topfi bekommt eine daraus abgeleitete Ziffernfolge (`topfiEnvelopeUserId`, `src/topfi.ts`). Das Ereignis behält diese künstliche Identität; die echte ID der Person wirkt nur auf die lokale Medienwahl und auf „zuletzt gespielt“. Außerdem überspringt ein Test mit `force_rule_id` die Bedingungen (`evaluateConditions` in `evaluate`).
 - Login und Anzeigename der Person gehen wie heute als Testwerte (`fields`) mit, damit die Szene ihren Namen trägt. Spricht im Test Topfi, sieht Topfi diesen Namen; das können Testwerte heute schon.
 - Ohne `force_person_id` läuft der Test der Regel ohne persönliches Video.
+- Ein anonymes Ereignis bekommt auch im Test mit `force_person_id` kein persönliches Video.
 - „Bedingungen prüfen“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
 - Mit „Als Geschenk“ ist die gewählte Person die schenkende.
 - **Berührung mit #274:** Dort werden die Testwerte einstellbar und die Knöpfe umbenannt. Die Auswahl „Person“ steht dann bei diesen Testwerten. Wer zuerst landet, bestimmt die Stelle; die zweite Arbeit zieht die Auswahl dorthin um. Diese Spec ändert weder Knopfnamen noch den Dialog der Testwerte.
@@ -424,23 +434,9 @@ Fixtures nutzen erfundene Namen und kurze IDs; keine langen Ziffernfolgen.
 
 PR 1 ist ohne PR 2 gefahrlos zu veröffentlichen: Ohne Oberfläche legt niemand solche Regeln an. Das gilt nur mit dem Schutz im Dashboard aus Punkt 1. PR 1 bringt keine neue Route und keine neue öffentliche Methode des `ChannelObject`; die Inventur in `tests/worker/changes-coverage.test.ts` bleibt dort unberührt.
 
-## Zusammenspiel mit dem Widget-Umbau
+## Zusammenspiel mit den Widgets
 
-Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (23 Commits, `admin.ts` dort 1.888 Zeilen). Er hebt `SCHEMA_VERSION` und `SCHEMA_TOLERATED_VERSION` auf 18, legt drei Tabellen an, ergänzt die Element-Art `widget` im Verlauf, den Schlüssel `widgets` im Export und die Fähigkeit `widgets` in `KNOWN_OVERLAY_CAPS`.
-
-| Stelle | Widgets | Persönliche Videos | Folge |
-|---|---|---|---|
-| `src/channel/schema.ts`, `tests/fixtures/changes/schema-18.json` | Version 18 | nichts | kein Konflikt; das ist ein Grund für die Bedingung statt einer Spalte. Mit Spalte stritten beide um Version 18 und um den ersten Eintrag in `STATE_UPGRADES` |
-| `src/channel/overlay-caps.ts`, `src/stage.ts` | neue Fähigkeit, Widget-Schicht | nichts | kein Konflikt |
-| `src/channel/config-import.ts` | Abschnitt `widgets` in Export und `applyImport` (+114 Zeilen) | Medien der Tabelle in `referencedMedia`, Umschreiben im Regel-Teil | beide ändern `applyImport`; kleine Textkonflikte, inhaltlich unabhängig |
-| `src/channel/changes/target.ts`, `apply.ts`, `steps.ts` | Widgets zurückholen | voraussichtlich nichts: `TargetState.provideMedia` gibt es schon, die Reparatur der Regel steht in `repair.ts` und `plan-rules.ts`, die der Widget-Branch nicht ändert | kein Konflikt, solange es dabei bleibt |
-| `src/channel/changes/state.ts`, `upgrade.ts` | Art `widget` | nichts (höchstens `ruleReferences`) | kein Konflikt |
-| `src/channel/admin.ts` | +44 Zeilen, dann rund 1.900 | Route, `used_by` | Zeilengrenze 2.000; deshalb wandert `mediaReferences` in ein Modul |
-| `tests/worker/changes-coverage.test.ts` | neue Routen in der Inventur | `GET /users/lookup`, erst in PR 2 | beide ergänzen dieselbe Liste |
-| `AGENTS.md` | Landkarte ergänzt | drei neue Module in der Landkarte | kleine Textkonflikte |
-| `tests/worker/channel.test.ts` und andere feste Bestandslisten | Tabellen ergänzt | nichts | kein Konflikt |
-
-**Empfehlung:** Widgets zuerst mergen, persönliche Videos darauf aufsetzen. Der Widget-Branch ist der größere, trägt die Migration und ist weiter. Diese Arbeit braucht kein Schema und lässt sich ohne Umnummerieren rebasen. Verzögert sich der Widget-Branch, kann PR 1 auch vorher landen; dann löst der Widget-Branch die Konflikte in `config-import.ts` und unter `changes/`.
+Widgets ([widgets-und-hot-words.md](widgets-und-hot-words.md)) benutzen keine Medien. Löschschutz, „Benutzt von“ und die Verweise von Regeln kennen sie deshalb nicht; Export, Import und Zurückholen führen Widgets und Tabellen unabhängig voneinander. Bekommt eine Widget-Art Medien, gehören sie in `src/channel/media-references.ts` und `src/channel/changes/references.ts`.
 
 ## Verworfene Wege
 
@@ -449,7 +445,7 @@ Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (23 Commits, `
 | Zuordnung in der Medienliste des Alerts (Eintrag mit Person) | Vom Nutzer entschieden. Die Liste gehört dem Alert und gilt für jede Regel, die ihn spielt; ein Raid-Alert bräuchte dieselbe Pflege noch einmal. Die Auswahl der Liste kennt das Ereignis nicht, und ob die Regel greift, hinge an einem Dokument, das die Auswertung nicht liest |
 | Zuordnung zentral am Medium („dieses Video gehört Person A“) oder an der Person (eigene Tabelle Person → Videos) | Dann fehlt die Aussage, bei welchem Ereignis und mit welchem Alert es läuft; die Regel müsste trotzdem darauf verweisen. Ein Video für Sub und ein anderes für Raid bräuchte ein zweites Merkmal. Reihenfolge und Vorrang stünden nicht mehr in der Regelliste, wo sie heute nachzulesen sind |
 | Ein Alert je Person | Der Ausgangspunkt des Issues: jede Änderung an Text oder Farben wäre in jedem Alert nachzuziehen, und die Grenze liegt bei 100 Alerts (`ALERT_LIMIT`) |
-| Eigene Spalte `personal_media` an `rule` | Schemamigration, erster Schritt in `STATE_UPGRADES`, Fixture, jedes `INSERT INTO rule`; Konflikt mit Version 18 der Widgets; beim Rückfall griffe die Regel für alle |
+| Eigene Spalte `personal_media` an `rule` | Schemamigration, erster Schritt in `STATE_UPGRADES`, Fixture, jedes `INSERT INTO rule`; beim Rückfall griffe die Regel für alle |
 | Feld neben `conditions.all` | Keine Migration, aber jede Stelle, die „ohne Bedingung“ an `all.length === 0` erkennt, läse die Regel falsch; beim Rückfall griffe sie für alle |
 | Tabelle an der Alert-Aktion einer Variante | Ob die Regel greift, ist eine Frage der ganzen Regel, nicht einer Variante; bei 80 % Alert und 20 % Topfi müsste die Tabelle doppelt gepflegt werden |
 | Eine Liste (Material › Listen) als Tabelle, Videos an den Mitgliedern | Listen sind kanalweit und dienen mehreren Regeln; ein Video am Mitglied wäre wieder die Zuordnung an der Person |
@@ -458,7 +454,7 @@ Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (23 Commits, `
 | Vorauswahl je Alert wie bei der Liste | Die Kandidaten hängen an der Person, nicht am Alert |
 | Wahl schon beim Vorladen fest binden | Überholt ein Ereignis derselben Person, spielt entweder der Überholer das laufende Video noch einmal oder beide dasselbe |
 | Echte ID der Person als Testwert durchreichen | `makeTestFixture` ersetzt sie absichtlich; sie ginge sonst an Helix und, als Ziffernfolge unverändert, an Topfi |
-| Vorversion oder Schemaversion nur als Löschschutz beim Rückfall | Aufwand und Konflikt mit Version 18 der Widgets für einen Schaden, der einen Rückfall, eine gezielte Löschung und 30 Tage braucht |
+| Vorversion oder Schemaversion nur als Löschschutz beim Rückfall | Aufwand einer eigenen Schemaversion für einen Schaden, der einen Rückfall, eine gezielte Löschung und 30 Tage braucht |
 | Name erst beim Speichern auflösen | Der Fehler käme spät und fern von der Zeile; der Server müsste im Speicherweg der Regel auf Twitch warten |
 
 ## Offene Fragen

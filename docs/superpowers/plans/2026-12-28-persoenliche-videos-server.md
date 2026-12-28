@@ -88,7 +88,7 @@ Freie Funktionen, Kontext ist `MediaChoiceContext`, ergänzt um `readKv` und `wr
 | Test mit `force_person_id`, Auswertung wartet auf entfernte Werte | Option kommt aus `event.opts`, Ergebnis gleich |
 | Ziel-Ebene ist im Zustand der Szene nicht sichtbar (etwa `neutral`) | Wahl bleibt im Plan, `render.media_choice` entfällt wie heute über die Ebenen-ID |
 | Medien-ID zweimal in `referencedMedia` (Alert und Tabelle) | einmal in `missing_media` |
-| Import: Video im Zielkanal hat denselben Namen, ist aber ein Bild | `media_kind`, der Import bricht mit `400` ab |
+| Import: Video im Zielkanal hat denselben Namen, ist aber ein Bild | kein Treffer (Zuordnung nach Name, Art und Größe), das Video fehlt (`409`); `400 media_kind` nur, wenn die Datei das Medium selbst als Bild führt |
 | Zurückholen: geschützter Stand, ID gestrichen | Vorschau und geschriebene Regel sind gleich, auch nach erneutem Lesen aus dem Verlauf |
 
 ## Global Constraints
