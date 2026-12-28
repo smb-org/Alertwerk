@@ -9,7 +9,8 @@ import { pickMembersState, readElementState, type ElementState, type StoredListM
 /** The kinds of which an import deletes every record and creates new ones, with where their keys are. */
 const REPLACED = [["rule", "SELECT record_id AS key FROM rule ORDER BY event_type, position, id"],
   ["alert", "SELECT record_id AS key FROM alert ORDER BY id"],
-  ["list", "SELECT record_id AS key FROM user_list WHERE system = 0 ORDER BY id"]] as const;
+  ["list", "SELECT record_id AS key FROM user_list WHERE system = 0 ORDER BY id"],
+  ["widget", "SELECT record_id AS key FROM widget ORDER BY id"]] as const;
 const SYSTEM_LISTS = "SELECT record_id AS key FROM user_list WHERE system = 1 ORDER BY id";
 const COUNTERS = "SELECT name AS key FROM counter ORDER BY name";
 

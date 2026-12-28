@@ -21,7 +21,7 @@ interface Step { key: string; source_seq: number }
 export interface RemoveStep extends Step { kind: "remove"; element_kind: ImportedKind; source_seqs: number[] }
 
 /** Of these an import creates new ones. */
-export type ImportedKind = "rule" | "alert" | "list" | "counter";
+export type ImportedKind = "rule" | "alert" | "list" | "counter" | "widget";
 
 /** `untrash` takes it out of the trash, `values` are written if they are not null. */
 export interface MediaStep extends Step {
@@ -110,7 +110,7 @@ export interface SettingsStep extends Step { kind: "settings"; values: Record<st
 const ORDER: ReadonlyArray<RestoreStep["kind"]> =
   ["remove", "media", "list", "list_members", "counter", "widget", "alert", "rule", "rule_order", "settings"];
 
-const REMOVAL_ORDER: readonly ImportedKind[] = ["rule", "alert", "list", "counter"];
+const REMOVAL_ORDER: readonly ImportedKind[] = ["rule", "alert", "list", "counter", "widget"];
 
 /** Sets a property that is read each time by `read`, or right now if its source can get lost until then. */
 export function setContent<T>(step: T, name: keyof T & string, isKept: boolean, read: () => unknown): void {

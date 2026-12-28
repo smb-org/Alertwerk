@@ -1,4 +1,7 @@
 import { RULE_EVENT_TYPES, type Rule, type RuleConditions, type RuleEventType } from "../shared/types";
+import {
+  validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetKindInfo, type WidgetPlace
+} from "../shared/widgets";
 import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
 import { stripInertMedia } from "../shared/compose";
 import { deriveVideoAnchors } from "../shared/voice-parts";
@@ -18,6 +21,8 @@ import type { ChangeActor } from "../shared/changes";
 import {
   docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult
 } from "./config-transfer";
+import { clearWidgetLive } from "./widgets/live";
+import { decodeWidgetSettings, encodeWidgetSettings, widgetKindUsable } from "./widgets/store";
 
 type CounterState = { name: string; label: string; value: number; goal: number | null };
 
@@ -34,12 +39,26 @@ export interface ConfigTransferContext extends ChangeContext, RuleNeedsContext {
   invalidateRuleCache(): void;
   broadcastCounter(counter: CounterState): void;
   broadcastCounterRemoved(name: string): void;
+  /** See `WidgetContext`. */
+  testMode: boolean;
+  /** What the overlays show of the widgets, as a text to compare; null if no widget is shown. */
+  shownWidgets(): string | null;
+  /** Every overlay gets the widgets that are shown now. */
+  notifyWidgets(): void;
   wake(): void;
 }
 
 const RULE_EXPORT_KEYS = ["id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s",
   "cooldown_scope", "priority", "is_fallback", "is_legacy_fallback", "include_gifts", "always_actions", "choices",
   "tts_user_text"];
+const WIDGET_EXPORT_KEYS = ["kind", "name", "settings", "places"];
+
+interface ImportedWidget {
+  info: WidgetKindInfo;
+  name: string;
+  settings: Record<string, unknown>;
+  places: Array<WidgetPlace & { overlay: string }>;
+}
 
 /** Aborts the import transaction; the fields tell what was wrong. */
 class ImportAbort extends Error {
@@ -68,6 +87,11 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
     members: sql.exec<{ user_id: string; login: string; display_name: string }>(
       "SELECT user_id, login, display_name FROM list_member WHERE list_id = ? ORDER BY user_id", list.id).toArray()
   }));
+  const widgets = sql.exec<{ id: number; kind: string; name: string; settings: string }>(
+    "SELECT id, kind, name, settings FROM widget ORDER BY id").toArray().map((widget) => ({
+    kind: widget.kind, name: widget.name, settings: decodeWidgetSettings(widget.settings)?.settings ?? {},
+    places: sql.exec("SELECT overlay, x, y, sw FROM widget_place WHERE widget_id = ? ORDER BY overlay", widget.id).toArray()
+  }));
   return { status: 200, body: {
     format: EXPORT_FORMAT, version: EXPORT_VERSION,
     rules: ctx.readRules().map((rule) => ({
@@ -83,6 +107,7 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
     counters: sql.exec("SELECT name, label, value, goal FROM counter ORDER BY name").toArray(),
     webhook_targets: ctx.readWebhookTargets().map((target) => ({ id: target.id, name: target.name })),
     media: sql.exec("SELECT id, name, kind, mime, bytes FROM media WHERE pending_deletion = 0 ORDER BY id").toArray(),
+    ...(widgets.length > 0 ? { widgets } : {}),
     settings
   } };
 }
@@ -132,6 +157,8 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   const countersInput = section("counters");
   const mediaInput = section("media");
   const webhooksInput = section("webhook_targets");
+  // An export without widgets does not have the key. It replaces everything all the same.
+  const widgetsInput = body.widgets === undefined ? [] : section("widgets");
   if (errors.length > 0) return fail("validation_failed", 400, { fields: errors });
 
   // References: export id to id in this channel.
@@ -233,6 +260,8 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     return [{ name: item.name, label, value: item.value as number, goal: item.goal as number | null }];
   });
 
+  const widgets = readWidgetSection(widgetsInput, ctx.testMode, (field, code) => { errors.push({ field, code }); });
+
   // Settings: the part the settings route knows, plus the TTS voice.
   const { voice, ...configInput } = settingsInput;
   if (voice !== undefined && !isGoogleTtsVoice(voice)) errors.push({ field: "settings.voice", code: "voice" });
@@ -296,12 +325,14 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   const needsBefore = ruleNeeds(ctx);
   const removedCounters = ctx.sql.exec<{ name: string }>("SELECT name FROM counter").toArray()
     .map((row) => row.name).filter((name) => !counterNames.has(name));
+  const shownBefore = ctx.shownWidgets();
   let announceSettings = (): void => undefined;
   const replace = (): void => {
     const abort = (fields: Array<{ field: string; code: string }>): never => { throw new ImportAbort(fields); };
     const alertMap = new Map<number, number>();
     raiseRevisionHighWater(ctx, sql.exec<{ revision: number }>(`SELECT MAX(revision) AS revision FROM (
-      SELECT revision FROM alert UNION ALL SELECT revision FROM rule UNION ALL SELECT revision FROM user_list)`)
+      SELECT revision FROM alert UNION ALL SELECT revision FROM rule UNION ALL SELECT revision FROM user_list
+      UNION ALL SELECT revision FROM widget)`)
       .one().revision);
     // A new record can get the id of an old one. No editor may take it for that one, whatever revision it knows.
     const revision = nextRestoredRevision(ctx);
@@ -345,6 +376,17 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     const tombstones = parseJson(ctx.readKv("counter_name_tombstones"));
     if (Array.isArray(tombstones)) ctx.writeKv("counter_name_tombstones",
       JSON.stringify(tombstones.filter((name) => !counterNames.has(name as string))));
+    clearWidgetLive(ctx);
+    sql.exec("DELETE FROM widget_place");
+    sql.exec("DELETE FROM widget");
+    for (const { info, name, settings, places } of widgets) {
+      const { id } = sql.exec<{ id: number }>(
+        "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        crypto.randomUUID(), info.kind, name, encodeWidgetSettings(info, settings), revision, now).one();
+      for (const { overlay, x, y, sw } of places) {
+        sql.exec("INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)", id, overlay, x, y, sw);
+      }
+    }
     const settings = ctx.prepareSettings({ ...configInput,
       expected_revision: Number(ctx.readKv("settings_revision") ?? 1) });
     if (!settings) return abort([{ field: "settings", code: "invalid" }]);
@@ -409,7 +451,75 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   followRuleNeeds(ctx, needsBefore);
   for (const name of removedCounters) ctx.broadcastCounterRemoved(name);
   for (const counter of counters) ctx.broadcastCounter(counter);
+  // For another size of the scene `announceSettings` sent nothing: no widget is shown any more.
+  if (ctx.shownWidgets() !== shownBefore) ctx.notifyWidgets();
   ctx.wake();
   return { status: 200, body: { ok: true, imported: { rules: rules.length, alerts: alerts.length, lists: lists.length,
-    counters: counters.length }, ...missing } };
+    counters: counters.length, widgets: widgets.length }, ...missing } };
+}
+
+/** The widgets of an export, checked like those of the widget routes. The result only counts if nothing was reported. */
+function readWidgetSection(input: readonly unknown[], testMode: boolean,
+  report: (field: string, code: string) => void): ImportedWidget[] {
+  if (input.length > WIDGET_LIMIT) report("widgets", "widget_limit");
+  const names = new Set<string>();
+  const kinds = new Set<string>();
+  return input.flatMap((item, index) => {
+    const path = `widgets[${String(index)}]`;
+    if (!isRecord(item)) {
+      report(path, "shape");
+      return [];
+    }
+    const unknownKey = Object.keys(item).find((key) => !WIDGET_EXPORT_KEYS.includes(key));
+    if (unknownKey !== undefined) report(`${path}.${unknownKey}`, "unknown_key");
+
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (name.length === 0 || name.length > WIDGET_NAME_MAX) report(`${path}.name`, "text");
+    else if (names.has(name)) report(`${path}.name`, "duplicate");
+    names.add(name);
+
+    const places = readPlaceSection(item.places, `${path}.places`, report);
+    const info = typeof item.kind === "string" ? widgetKindInfo(item.kind) : null;
+    if (!info) {
+      report(`${path}.kind`, "widget_kind_unknown");
+      return [];
+    }
+    if (!widgetKindUsable(info.kind, testMode)) report(`${path}.kind`, "widget_kind_unavailable");
+    else if (info.single && kinds.has(info.kind)) report(`${path}.kind`, "widget_kind_taken");
+    kinds.add(info.kind);
+
+    if (!isRecord(item.settings)) {
+      report(`${path}.settings`, "object_required");
+      return [];
+    }
+    const checked = info.validate(item.settings);
+    if (!checked.ok) {
+      for (const { field, code } of checked.fields) report(`${path}.settings.${field}`, code);
+      return [];
+    }
+    return [{ info, name, settings: checked.settings, places }];
+  });
+}
+
+/** One place for each overlay, and always one for `main`. */
+function readPlaceSection(input: unknown, path: string, report: (field: string, code: string) => void): ImportedWidget["places"] {
+  if (!Array.isArray(input)) {
+    report(path, "array_required");
+    return [];
+  }
+  const overlays = new Set<string>();
+  const places = input.flatMap((item: unknown, index): ImportedWidget["places"] => {
+    const { overlay, ...rest } = isRecord(item) ? item : {};
+    if (typeof overlay !== "string" || overlay.length === 0 || overlay.length > WIDGET_NAME_MAX) {
+      report(`${path}[${String(index)}].overlay`, "text");
+      return [];
+    }
+    if (overlays.has(overlay)) report(`${path}[${String(index)}].overlay`, "duplicate");
+    overlays.add(overlay);
+    const place = validateWidgetPlace(rest);
+    if (!place) report(`${path}[${String(index)}]`, "range");
+    return place ? [{ overlay, ...place }] : [];
+  });
+  if (!overlays.has("main")) report(path, "main_required");
+  return places;
 }

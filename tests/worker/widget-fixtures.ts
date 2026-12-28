@@ -1,0 +1,68 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { expect, vi } from "vitest";
+import { handleRequest } from "../../src/index";
+import { call, identity, openOverlay, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
+
+// Widgets, exports and pages for the tests of moving a configuration with widgets.
+
+export const PLACE = { x: 10, y: -20.5, sw: 40 };
+const TOKEN = { authorization: `Bearer ${testEnv.ADMIN_TOKEN!}` };
+
+export const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
+  call(channel, "POST", "/widgets", { kind: "hot_words", name });
+export const changeWidget = (channel: Channel, widget: Json, patch: Json): Promise<Json> =>
+  call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
+export const show = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/show`);
+export const widgets = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/widgets")).widgets as Json[];
+export const addPlace = (channel: Channel, widget: Json, overlay = "zweites"): Promise<Json[]> =>
+  sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, 1, 2, 3)", widget.id as number, overlay);
+
+/** Everything that is stored of widgets. */
+export async function stored(channel: Channel): Promise<Record<"widget" | "widget_place" | "widget_live", Json[]>> {
+  return { widget: await sql(channel, "SELECT * FROM widget ORDER BY id"),
+    widget_place: await sql(channel, "SELECT * FROM widget_place ORDER BY widget_id, overlay"),
+    widget_live: await sql(channel, "SELECT * FROM widget_live ORDER BY widget_id") };
+}
+
+export async function exportOf(channel: Channel): Promise<Json> {
+  const response = await handleRequest(new Request(`https://alertwerk.test/admin/c/${channel.id}/export`, { headers: TOKEN }), testEnv);
+  expect(response.status).toBe(200);
+  return await response.json() as Json;
+}
+
+export async function importInto(channel: Channel, body: Json): Promise<{ status: number; body: Json }> {
+  const response = await handleRequest(new Request(`https://alertwerk.test/admin/c/${channel.id}/import`, { method: "POST",
+    body: JSON.stringify(body), headers: { ...TOKEN, origin: "https://alertwerk.test", "content-type": "application/json" } }), testEnv);
+  return { status: response.status, body: await response.json() };
+}
+
+/** A widget as an export has it. */
+export const exported = (values: Json = {}): Json =>
+  ({ kind: "hot_words", name: "Importiert", settings: {}, places: [{ overlay: "main", ...PLACE }], ...values });
+
+/** A page that can show widgets, and what it got about them since the last call: a marker sent last is waited for. */
+export async function openPage(channel: Channel): Promise<() => Promise<Json[]>> {
+  const { socket, messages } = await openOverlay(channel);
+  socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, caps: ["widgets"] }));
+  await vi.waitFor(() => expect(messages.some((message) => message.t === "widgets")).toBe(true));
+  messages.length = 0;
+  return async () => {
+    const mark = crypto.randomUUID();
+    await runInDurableObject(env.CHANNEL.getByName(channel.id), (_instance: unknown, state: DurableObjectState) => {
+      for (const page of state.getWebSockets("overlay")) page.send(JSON.stringify({ t: "mark", mark }));
+    });
+    await vi.waitFor(() => expect(messages.some((message) => message.mark === mark)).toBe(true));
+    return messages.splice(0).filter((message) => message.t === "widgets" || message.t === "widget_data");
+  };
+}
+
+/** The channel plans its alarms again, as outside of tests. */
+export async function planAlarms(channel: Channel): Promise<void> {
+  await channel.rpc.suppressAlarmsForTest!(false);
+  await channel.rpc.nextWakeForTest!(Date.now());
+}
+
+export async function alarmAt(channel: Channel): Promise<number | null> {
+  await channel.rpc.drainBackgroundWorkForTest!();
+  return await channel.rpc.getAlarmForTest!() as number | null;
+}

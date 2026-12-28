@@ -10,7 +10,7 @@ import type { ImportedKind } from "./steps";
 
 // What of an import is removed when it is taken back: everything it created that nobody changed since.
 
-const IMPORTED_KINDS: readonly string[] = ["rule", "alert", "list", "counter"] satisfies ImportedKind[];
+const IMPORTED_KINDS: readonly string[] = ["rule", "alert", "list", "counter", "widget"] satisfies ImportedKind[];
 
 /** Something that a selected import created and that is to go with it. */
 export interface ImportedElement {

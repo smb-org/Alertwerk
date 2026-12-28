@@ -3,6 +3,7 @@ import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElem
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { isRecord, parseJson } from "../helpers";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
+import { removeWidgetRows } from "../widgets/store";
 import { ACTOR_MISSING, isChangeActor } from "./actor";
 import { AuthorizationError, type CheckedSession } from "./authorize";
 import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, reliableChatSlot, ruleNeeds,
@@ -252,6 +253,7 @@ function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_se
   const before = recording(() => readElementState(ctx, kind, key));
   if (!before) throw new Error("imported_element_missing");
   if (kind === "counter") ctx.sql.exec("DELETE FROM counter WHERE name = ?", key);
+  else if (kind === "widget") removeWidgetRows(ctx, Number(before.row.id), Number(before.row.revision));
   else {
     raiseRevisionHighWater(ctx, Number(before.row.revision));
     ctx.sql.exec(`DELETE FROM ${TABLES[kind]} WHERE record_id = ?`, key);

@@ -205,7 +205,8 @@ describe("a stored state that cannot be written again", () => {
     ["an unknown kind", { kind: "fixture" }, "old_format"],
     ["an empty name", { name: "" }, "old_format"],
     ["a name that is too long", { name: "x".repeat(41) }, "old_format"],
-    ["a place out of range", { places: [["main", 1, 2, 0]] }, "old_format"]
+    ["a place out of range", { places: [["main", 1, 2, 0]] }, "old_format"],
+    ["two places on one overlay", { places: [["main", 1, 2, 3], ["main", 4, 5, 6]] }, "old_format"]
   ];
   for (const [what, patch, code] of cases) {
     it(`is refused: ${what}`, async () => {

@@ -1802,6 +1802,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
       broadcastCounter: (counter) => this.broadcastCounter(counter),
       broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
+      testMode: this.widgetContext().testMode,
+      shownWidgets: () => shownWidgets(this.widgetContext()),
+      notifyWidgets: () => { this.notifyWidgets(); },
       wake: () => this.trackBackgroundWork(this.nextWake())
     };
   }
