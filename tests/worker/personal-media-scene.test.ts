@@ -2,8 +2,10 @@ import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { createSessionCookie } from "../../src/crypto";
+import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import type { AlertDocument } from "../../src/shared/types";
+import { sceneVoiceTimes } from "../../src/shared/voice-parts-plan";
 import {
   cleanupPersonalMedia, EXACT, mediaDocument, mediaUrl, person, personalAlert, setupPersonalMedia, videoLayer
 } from "./personal-media-fixtures";
@@ -45,6 +47,34 @@ describe("Szene mit dem Video der Person", () => {
     const cut = await test.play("cut");
     expect(cut).toMatchObject({ deadline_ms: 11_000, scene: { visual_ms: 7_000, visible_ms: 7_000 } });
     expect(cut.scene.layers.find((layer) => layer.id === "clip")?.media).toMatchObject({ trim: { start_ms: 4_000, end_ms: 11_000 } });
+  });
+
+  it.each(BOTH)("endet mit Ansage davor und Nachricht danach vor der Frist (%s)", async (_name, list) => {
+    const test = await setupPersonalMedia();
+    const { alertId, videos } = await personalAlert(test, { list, durations: [12_000, 41_000], doc: { duration: EXACT,
+      tts: { ...createStandardAlertDocument().tts, enabled: true, text: "Danke", read_user_text: true,
+        order: { announcement: "before", message: "after" } } } });
+    await test.instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    const speech = (text: string, ms: number) => ({ bodyIncludes: JSON.stringify({ text }),
+      body: { audioContent: btoa("x".repeat(ms * 4)) } });
+    // Mit 30 s Video bleiben bis zur spätesten Grenze (58 s) nur 2 s: Zählte die Datei mit 41 s, passte die Nachricht nicht.
+    const beforeMs = 12_000, afterMs = 14_000;
+    await test.instance.setFetchFixturesForTest([speech("Danke", beforeMs), speech("Hallo", afterMs)]);
+    for (const [index, videoMs] of [12_000, 30_000].entries()) {
+      const userId = String(2001 + index), id = `spoken-${userId}`;
+      await test.addRule([{ type: "alert", alert_id: alertId }], [person(userId, [videos[index]!])]);
+      expect(await test.instance.ingest("channel.subscription.message", "1", id, Date.now(), {
+        ...fixtureFor("channel.subscription.message", { broadcasterId: test.channelId, actorId: userId }),
+        message: { text: "Hallo", emotes: [] } }, { isTest: true, runFx: true })).toBe("accepted");
+      const alert = await test.deliver();
+      await test.finish(id, alert);
+      expect(mediaUrl(alert)).toContain(`media%2F${"ab"[index]!}?`);
+      const endMs = beforeMs + videoMs + afterMs;
+      expect(sceneVoiceTimes(alert.scene)).toMatchObject({ video: { startMs: beforeMs, endMs: beforeMs + videoMs },
+        parts: [{ startMs: 0, endMs: beforeMs }, { startMs: beforeMs + videoMs, endMs }] });
+      expect(alert.scene.visible_ms).toBeGreaterThanOrEqual(endMs);
+      expect((alert.scene.start_wait_ms ?? 0) + alert.scene.visible_ms).toBeLessThan(alert.deadline_ms);
+    }
   });
 
   it.each(BOTH)("nimmt alles andere aus dem Alert und „Eigener Text“ aus der Regel (%s)", async (_name, list) => {
