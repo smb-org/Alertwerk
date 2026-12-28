@@ -5,10 +5,9 @@ import { ApiError } from "../data/api";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { useWidgetWrites } from "./widget-data";
-import { widgetFieldText } from "./widget-texts";
+import { hideLimitText, hotWordsLabels, operatorLabels, widgetFieldText } from "./widget-texts";
 
 const hotWords = widgetKindInfo("hot_words")!;
-const HIDE_LIMIT_HOURS = hotWords.safetyMs / 3_600_000;
 
 type ListField = "extra_fillers" | "ignored_logins";
 type NumberField = "entries" | "min_persons" | "auto_hide_min";
@@ -92,23 +91,23 @@ export function HotWordsForm({ editor: { draft, edit, problems } }: { editor: Ho
           value={draft.name} onChange={(event) => edit({ name: event.currentTarget.value })} />}
       </Field>
       <div className="wg-pair">
-        {number("entries", "Einträge")}
-        {number("min_persons", "Wort erscheint ab", "Personen")}
+        {number("entries", hotWordsLabels.entries)}
+        {number("min_persons", hotWordsLabels.min_persons, "Personen")}
       </div>
-      {number("auto_hide_min", "Selbst ausblenden nach", `Minuten, leer: nach ${String(HIDE_LIMIT_HOURS)} Stunden`,
+      {number("auto_hide_min", hotWordsLabels.auto_hide_min, `Minuten, leer: ${hideLimitText}`,
         "Gilt ab dem nächsten Einblenden.")}
       <fieldset className="wg-operators">
-        <legend>Im Chat bedienen</legend>
-        {([["mods", "Streamer und Mods"], ["broadcaster", "nur Streamer"]] as const).map(([operators, label]) =>
+        <legend>{hotWordsLabels.operators}</legend>
+        {(["mods", "broadcaster"] as const).map((operators) =>
           <label key={operators}><input type="radio" name="wg-operators" checked={draft.operators === operators}
-            onChange={() => edit({ operators })} />{label}</label>)}
+            onChange={() => edit({ operators })} />{operatorLabels[operators]}</label>)}
       </fieldset>
       <p className="mt-help">Im Chat: <b>!hotwords</b> schaltet um, <b>!hotwords stop</b> blendet aus.</p>
     </div>
     <div className="wg-column">
-      <EntryList field="extra_fillers" label="Eigene Füllwörter" entryLabel="Füllwort" error={errorOf("extra_fillers")}
+      <EntryList field="extra_fillers" label={hotWordsLabels.extra_fillers} entryLabel="Füllwort" error={errorOf("extra_fillers")}
         entries={draft.extra_fillers} onChange={(extra_fillers) => edit({ extra_fillers })} />
-      <EntryList field="ignored_logins" label="Bots, die nicht zählen" entryLabel="Bot" error={errorOf("ignored_logins")}
+      <EntryList field="ignored_logins" label={hotWordsLabels.ignored_logins} entryLabel="Bot" error={errorOf("ignored_logins")}
         entries={draft.ignored_logins} onChange={(ignored_logins) => edit({ ignored_logins })} />
       <p className="mt-help">Gesperrt ist, was unter „<a href="#material/listen">Listen</a>“ als Sperrbegriff steht.</p>
     </div>

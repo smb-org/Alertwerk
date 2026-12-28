@@ -1,10 +1,19 @@
 /** Texte zu den Zuständen, Fehlercodes und Feldfehlern der Widgets. */
-import { WIDGET_LIMIT, WIDGET_NAME_MAX, type WidgetChatState, type WidgetView } from "../../shared/widgets";
+import { WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetView } from "../../shared/widgets";
 import { ApiError, displayError } from "../data/api";
 
 /** Grenzen der Server-Prüfung (`src/shared/hot-words.ts`). */
 const EXTRA_FILLERS_LIMIT = 100;
 const IGNORED_LOGINS_LIMIT = 50;
+
+/** Beschriftung der Einstellungen von Hot Words, im Formular und in „Änderungen“. */
+export const hotWordsLabels = {
+  entries: "Einträge", min_persons: "Wort erscheint ab", operators: "Im Chat bedienen",
+  auto_hide_min: "Selbst ausblenden nach", extra_fillers: "Eigene Füllwörter", ignored_logins: "Bots, die nicht zählen"
+} as const;
+export const operatorLabels = { mods: "Streamer und Mods", broadcaster: "nur Streamer" } as const;
+/** So bald geht ein Widget ohne eigene Frist aus. */
+export const hideLimitText = `nach ${String(widgetKindInfo("hot_words")!.safetyMs / 3_600_000)} Stunden`;
 
 export interface ChatStateText {
   text: string;

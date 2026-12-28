@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangesSection } from "../../src/dashboard/changes/ChangesSection";
 import { requestCheck, toastDeleted } from "../../src/dashboard/changes/restore";
@@ -7,6 +7,7 @@ import { keys } from "../../src/dashboard/data/keys";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { registerDraft } from "../../src/dashboard/shell/drafts";
 import { clearToast } from "../../src/dashboard/shell/toast";
+import { Icon } from "../../src/dashboard/shell/icons";
 import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { ChangeListEntry, RestoreIssueCode, RestorePlan } from "../../src/shared/changes";
@@ -354,5 +355,93 @@ describe("Ortswechsel und Doppelklick", () => {
     act(() => { button.blur(); });
     act(() => { vi.advanceTimersByTime(10_000); });
     expect(screen.queryByRole("button", { name: "Rückgängig" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Widgets", () => {
+  const settings = { entries: 5, min_persons: 2, operators: "mods", auto_hide_min: null as number | null, extra_fillers: [] as string[],
+    ignored_logins: ["fossabot"], v: 1 };
+  /** Der Stand, wie der Server ihn liefert: Spalten der Tabelle, `settings` samt `v`, dazu die Plätze. */
+  const stored = (change: { name?: string; settings?: Partial<typeof settings> | string; places?: unknown[] } = {}) => ({
+    id: 1, record_id: "w-1", kind: "hot_words", name: change.name ?? "Hot Words", revision: 3, updated_at: 1,
+    settings: typeof change.settings === "string" ? change.settings : { ...settings, ...change.settings },
+    places: change.places ?? [["main", 3, 5, 29]] });
+  const widget = (action: "create" | "update" | "delete", fields?: string[]) => entry(1, { action,
+    elements: [{ kind: "widget", key: "w-1", name: "Hot Words", summary: fields ? { fields } : {} }] });
+
+  async function detail(changed: ChangeListEntry, before: unknown, after: unknown, available = true) {
+    api((call) => /\/changes\/\d+$/u.test(call.url) ? { ...changed, remaining_elements: 0, next_cursor: null,
+      elements: [{ ...changed.elements[0], id: 1, refs: null, before, after, available }] } : standard(call, [changed]));
+    open();
+    const side = screen.getByRole("complementary", { name: "Eintrag" });
+    await waitFor(() => expect(side.querySelector(".cl-fields, .cl-facts")).not.toBeNull());
+    return side;
+  }
+  const rows = (side: HTMLElement) => [...side.querySelectorAll(".cl-fields tbody tr")]
+    .map((row) => [...row.children].map((cell) => cell.textContent));
+  const facts = (side: HTMLElement) => [...side.querySelectorAll(".cl-facts > div")]
+    .map((row) => [...row.children].map((cell) => cell.textContent));
+
+  it("names a widget with its own symbol", async () => {
+    api((call) => standard(call, [widget("delete")]));
+    open();
+    const button = await screen.findByRole("button", { name: /^Widget „Hot Words“ gelöscht/u });
+    const expected = render(<Icon name="widgets" size={18} />).container.querySelector("svg")!.innerHTML;
+    expect(button.closest("li")!.querySelector(".cl-icon svg")!.innerHTML).toBe(expected);
+  });
+
+  it("puts every changed field and the place into words, without unchanged ones and without `v`", async () => {
+    const side = await detail(widget("update", ["name", "places", "settings"]), stored(), stored({ name: "Wörter",
+      settings: { entries: 8, min_persons: 1, operators: "broadcaster", auto_hide_min: 30, extra_fillers: ["halt", "so"],
+        ignored_logins: [], v: 2 }, places: [["main", 10.5, 20, 40]] }));
+    expect(rows(side)).toEqual([
+      ["Name", "Hot Words", "Wörter"],
+      ["Einträge", "5", "8"],
+      ["Wort erscheint ab", "2 Personen", "1 Person"],
+      ["Im Chat bedienen", "Streamer und Mods", "nur Streamer"],
+      ["Selbst ausblenden nach", "nach 6 Stunden", "30 Minuten"],
+      ["Eigene Füllwörter", "keine", "halt, so"],
+      ["Bots, die nicht zählen", "fossabot", "keine"],
+      ["Platz", "X 3 %, Y 5 %, Breite 29 %", "X 10,5 %, Y 20 %, Breite 40 %"]
+    ]);
+  });
+
+  it("has a row only for the settings that changed", async () => {
+    const side = await detail(widget("update", ["settings"]), stored({ settings: { auto_hide_min: 1 } }), stored());
+    expect(rows(side)).toEqual([["Selbst ausblenden nach", "1 Minute", "nach 6 Stunden"]]);
+  });
+
+  it("keeps one row for settings it cannot compare", async () => {
+    const side = await detail(widget("update", ["settings"]), stored({ settings: "{kaputt" }), stored());
+    expect(rows(side)).toEqual([["Einstellungen", "nicht lesbar", "eigene Angaben"]]);
+  });
+
+  it("does not claim which settings changed if the state afterwards is unknown", async () => {
+    const side = await detail(widget("update", ["settings"]), stored(), null, false);
+    expect(rows(side)).toEqual([["Einstellungen", "eigene Angaben", "nicht mehr vorhanden"]]);
+  });
+
+  it.each(["create", "delete"] as const)("shows the state of a widget after „%s“", async (action) => {
+    const state = stored();
+    const side = await detail(widget(action), action === "delete" ? state : null, action === "create" ? state : null);
+    expect(facts(side)).toEqual([
+      ["Name", "Hot Words"], ["Einträge", "5"], ["Wort erscheint ab", "2 Personen"], ["Im Chat bedienen", "Streamer und Mods"],
+      ["Selbst ausblenden nach", "nach 6 Stunden"], ["Eigene Füllwörter", "keine"], ["Bots, die nicht zählen", "fossabot"],
+      ["Platz", "X 3 %, Y 5 %, Breite 29 %"]
+    ]);
+  });
+
+  it("says in the check view why a deleted widget does not come back as it was", async () => {
+    const found = { ...element, kind: "widget" as const, key: "w-1", name: "Hot Words" };
+    const check = plan({ elements: [
+      { ...found, status: "impossible", issues: [{ code: "limit_reached", free: 0 }] },
+      { ...found, key: "w-2", name: "Runde", status: "limited", new_name: "Runde 2", issues: [{ code: "name_taken" }] }
+    ], counts: { full: 0, limited: 1, impossible: 1 } });
+    api((call) => standard(call, [widget("delete")], check));
+    open();
+    await click(await screen.findByRole("button", { name: "Zurückholen: Widget „Hot Words“ gelöscht" }));
+    const view = await screen.findByRole("complementary", { name: "Zurückholen prüfen" });
+    await waitFor(() => expect(view).toHaveTextContent("Widget „Hot Words“: Die Höchstzahl ist erreicht: Platz für 0."));
+    expect(view).toHaveTextContent("Widget „Runde“: Der Name ist inzwischen vergeben. Kommt als „Runde 2“ zurück.");
   });
 });

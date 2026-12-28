@@ -79,6 +79,21 @@ describe("channel list", () => {
     expect(await screen.findByText(/Konfiguration in A Channel importiert/u)).toBeInTheDocument();
     expect(calls.some((call) => call.path === "/admin/c/1/import?allow_missing=1&missing_media=3&missing_webhooks=")).toBe(true);
   });
+
+  it.each([
+    ['{"widgets":[{}]}', "1 Widgets"],
+    ['{"rules":[]}', "0 Widgets"]
+  ])("names widgets in what an import replaces and in the file %s", async (content, counted) => {
+    stub((path) => path === "/api/channels" ? list([channel({})]) : undefined);
+    renderDashboard(<ChannelsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Verwaltung für A Channel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Konfiguration importieren" }));
+    const dialog = within(document.querySelector("dialog")!);
+    expect(dialog.getByText("Ersetzt:").closest("p")).toHaveTextContent("Zähler, Widgets und die Einstellungen");
+    const file = new File([content], "export.json", { type: "application/json" });
+    fireEvent.change(document.querySelector("[data-import-file]")!, { target: { files: [file] } });
+    expect(await dialog.findByText(new RegExp(`In der Datei: .*, 0 Zähler, ${counted}\\.`, "u"))).toBeInTheDocument();
+  });
 });
 
 describe("team", () => {
