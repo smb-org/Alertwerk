@@ -459,7 +459,7 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 - **Schalter** (Seite und Pult): „Einblenden“ oder „Ausblenden“, immer gleich breit, daneben der Zustand in Worten („Ausgeblendet · Chat verbunden“). Ist das Einblenden gesperrt, steht dort der Grund. Ausblenden geht immer und fragt nie nach.
 - **Einstellungen:** zwei Spalten, bis 899px eine. Listen von Wörtern sind Chips unter ihrem Eingabefeld. Gespeichert wird über den Speicherstand im Kopf.
 - **Szene:** Das Widget steht unter den Alerts, gezeichnet wie im Overlay mit Beispieldaten. Ein Namensschild hat es nicht, es zeigt seinen Namen selbst.
-- **Pult:** Die Zeile steht als Letztes unter dem Ereignisstrom, der dafür Höhe abgibt; darüber rückt nichts. Ohne Widget fehlt sie.
+- **Pult:** Die Zeile steht als Letztes unter dem Ereignisstrom, der dafür nur ab 1100px Breite Höhe abgibt; darüber rückt nichts. Ohne Widget fehlt sie.
 
 ### Dialoge, Rückfragen, Meldungen
 
