@@ -25,7 +25,7 @@ Anhalten und melden, statt zu raten, wenn:
 
 1. der Basis-Branch einen Namen aus „Consumes“ nicht enthält oder anders schreibt;
 2. ein Schritt eine Datei ändern müsste, die „Nicht ändern“ nennt, oder eine Datei unter `src/channel*` über 2 000 Zeilen brächte;
-3. ein vorhandener Test geändert werden müsste und die Änderung nicht unter „Erlaubte Änderungen an vorhandenen Tests“ des Teils steht. Keine vorhandene Assertion entfällt, kein Test wird gelöscht oder übersprungen;
+3. ein vorhandener Test geändert werden müsste und die Änderung nicht unter „Erlaubte Änderungen an vorhandenen Tests“ des Teils steht und auch nicht unter die Freigabe für alle drei Teile fällt (Teil 1, unter der Tabelle). Keine vorhandene Assertion entfällt, kein Test wird gelöscht oder übersprungen;
 4. derselbe Fehler nach drei Versuchen bleibt oder ein Prüfbefehl schon auf dem Ausgangsstand rot ist;
 5. Spec und Plan sich widersprechen. Dann gilt nichts von beiden stillschweigend.
 
@@ -124,7 +124,9 @@ Nur diese, in den Tasks 1, 3, 4, 5 und 7:
 | Liste der Fähigkeiten | `tests/e2e/zuschnitt-abnahmen.spec.ts` (172), `scripts/test-overlay-voice-parts.mjs` (742) | `"widgets"` am Ende der erwarteten Liste |
 | Inventur | `changes-coverage.test.ts`, `route-inventory.ts` | neue Routen, Quellen und Methoden eintragen |
 
-Wird durch die höhere Version ein weiterer vorhandener Test rot, gilt Halteregel 3.
+**Zusätzlich für alle drei Teile freigegeben (Nutzer, 28.12.2026):** Schreibt ein vorhandener Test einen vollständigen Bestand fest (Tabellen, Arten, Fähigkeiten, Routen, Schemaversion und Ähnliches), darf er um die neuen Einträge der Widgets ergänzt werden. Keine Assertion entfällt oder wird gelockert, und jede solche Stelle steht im PR-Text.
+
+Muss ein vorhandener Test aus einem anderen Grund geändert werden, gilt Halteregel 3.
 
 ## Tasks
 
