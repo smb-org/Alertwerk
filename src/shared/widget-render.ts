@@ -20,25 +20,97 @@ interface WidgetElement extends HTMLElement {
 export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number }, items: WidgetItem[], now: number): void {
   const doc = layer.ownerDocument;
   const drawHotWords = (element: WidgetElement, item: WidgetItem): { w: number; h: number } => {
-    const area = doc.createElement("div");
-    Object.assign(area.style, { boxSizing: "border-box", width: "100%", maxHeight: "100%", padding: "24px 28px 28px",
+    // Zehn Zeilen, so viele wie `entries` höchstens erlaubt, passen unter dem Kopf gerade noch in die Fläche.
+    const [rowHeight, maxRows] = [45, 10];
+    const entries = typeof item.settings.entries === "number" ? Math.min(item.settings.entries, maxRows) : maxRows;
+    let still = false;
+    try { still = doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true; }
+    catch { still = false; }
+    const move = (...properties: string[]): string =>
+      still ? "none" : properties.map((property) => `${property} 300ms ease-out`).join(", ");
+    const add = (parent: HTMLElement, style: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const child = doc.createElement("div");
+      Object.assign(child.style, style);
+      return parent.appendChild(child);
+    };
+    const oneLine = { overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" };
+
+    const area = add(element, { boxSizing: "border-box", width: "100%", maxHeight: "100%", padding: "24px 28px 28px",
       overflow: "hidden", borderRadius: "12px", background: "#182c2b", color: "#f1f5ee",
-      fontFamily: '"Schibsted Grotesk", Arial, sans-serif', lineHeight: "1.25" });
-    const name = doc.createElement("div");
-    name.textContent = item.name;
-    Object.assign(name.style, { overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", fontSize: "32px",
-      fontWeight: "800" });
-    const state = doc.createElement("div");
+      fontFamily: '"Schibsted Grotesk", Arial, sans-serif', lineHeight: "1.25", fontVariantNumeric: "tabular-nums" });
+    const head = add(area, { display: "flex", alignItems: "baseline", gap: "16px" });
+    add(head, { ...oneLine, flex: "1", minWidth: "0", fontSize: "32px", fontWeight: "800" }).textContent = item.name;
+    const persons = add(head, { flex: "none", color: "#a3b8b2", fontSize: "28px", fontWeight: "600" });
+    const state = add(area, { marginTop: "12px", fontSize: "28px", fontWeight: "600" });
     state.dataset.widgetState = "";
-    Object.assign(state.style, { marginTop: "12px", fontSize: "28px", fontWeight: "600" });
-    area.appendChild(name);
-    area.appendChild(state);
-    element.appendChild(area);
-    element.drawWidgetData = () => {
-      const hint = doc.createElement("div");
-      hint.textContent = "Schreib ein Wort in den Chat";
-      hint.style.color = "#a3b8b2";
-      state.replaceChildren(hint);
+
+    interface Row { root: HTMLElement; rank: HTMLElement; bar: HTMLElement; count: HTMLElement }
+    const list = doc.createElement("div");
+    Object.assign(list.style, { position: "relative", transition: move("height") });
+    const shown = new Map<string, Row>();
+    const addRow = (label: string, emoteId: string | null): Row => {
+      const root = add(list, { position: "absolute", left: "0", top: "0", width: "100%", height: `${String(rowHeight)}px`,
+        display: "flex", alignItems: "center", gap: "12px", lineHeight: `${String(rowHeight)}px`, transition: move("transform") });
+      root.dataset.widgetRow = "";
+      const rank = add(root, { flex: "none", width: "36px", color: "#a3b8b2" });
+      const word = add(root, { ...oneLine, flex: "none", width: "220px", height: "100%" });
+      if (emoteId === null) word.textContent = label;
+      else {
+        const image = doc.createElement("img");
+        Object.assign(image.style, { display: "block", height: "40px", maxWidth: "100%", marginTop: "2.5px", objectFit: "contain" });
+        image.alt = label;
+        image.addEventListener("error", () => { word.textContent = label; });
+        image.src = `https://static-cdn.jtvnw.net/emoticons/v2/${emoteId}/static/dark/2.0`;
+        word.appendChild(image);
+      }
+      const track = add(root, { flex: "1", minWidth: "0" });
+      const bar = add(track, { height: "20px", minWidth: "4px", borderRadius: "4px", transition: move("width", "background-color") });
+      const count = add(root, { flex: "none", width: "74px", textAlign: "right" });
+      return { root, rank, bar, count };
+    };
+
+    element.drawWidgetData = (data) => {
+      const given = (typeof data === "object" && data !== null ? data : {}) as { persons?: unknown; rows?: unknown };
+      persons.textContent = typeof given.persons === "number" && given.persons >= 0 ? `${String(given.persons)} dabei` : "";
+      // Dasselbe Wort als Emote und als Text sind zwei Zeilen.
+      const ranking = new Map<string, { label: string; emoteId: string | null; n: number }>();
+      for (const raw of Array.isArray(given.rows) ? given.rows as unknown[] : []) {
+        if (ranking.size >= entries) break;
+        if (typeof raw !== "object" || raw === null) continue;
+        const { label, emote_id, n } = raw as Record<string, unknown>;
+        if (typeof label !== "string" || label === "" || typeof n !== "number" || !(n > 0)) continue;
+        const emoteId = typeof emote_id === "string" && /^[A-Za-z0-9_]{1,64}$/.test(emote_id) ? emote_id : null;
+        const key = emoteId === null ? `text:${label}` : `emote:${emoteId}`;
+        if (!ranking.has(key)) ranking.set(key, { label, emoteId, n });
+      }
+      for (const [key, { root }] of shown) {
+        if (ranking.has(key)) continue;
+        root.remove();
+        shown.delete(key);
+      }
+      if (ranking.size === 0) {
+        const hint = doc.createElement("div");
+        hint.textContent = "Schreib ein Wort in den Chat";
+        hint.style.color = "#a3b8b2";
+        state.replaceChildren(hint);
+        return;
+      }
+      let place = 0;
+      let most = 0;
+      for (const [key, { label, emoteId, n }] of ranking) {
+        // Vorhandene Zeilen bleiben im Dokument, wo sie sind: Umhängen bräche ihre Bewegung ab.
+        const row = shown.get(key) ?? addRow(label, emoteId);
+        shown.set(key, row);
+        if (place === 0) most = n;
+        row.root.style.transform = `translateY(${String(place * rowHeight)}px)`;
+        row.rank.textContent = String(place + 1);
+        row.bar.style.width = `${String(Math.min(100, n / most * 100))}%`;
+        row.bar.style.backgroundColor = place === 0 ? "#ffc93c" : "rgba(241, 245, 238, 0.45)";
+        row.count.textContent = String(n);
+        place += 1;
+      }
+      list.style.height = `${String(place * rowHeight)}px`;
+      if (list.parentNode !== state) state.replaceChildren(list);
     };
     return { w: 560, h: 560 };
   };

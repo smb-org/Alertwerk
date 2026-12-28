@@ -1,10 +1,14 @@
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
+import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { widgetKindInfo, type WidgetItem, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
+
+/** Das Konto des Streamers im Kanal der E2E-Tests. */
+const STREAMER = "4567";
 
 interface Shown { scene: { w: number; h: number }; items: WidgetItem[] }
 
@@ -37,14 +41,19 @@ async function removeWidgets(page: Page): Promise<void> {
   }
 }
 
-test.afterEach(async ({ page }) => { await removeWidgets(page); });
-
-test("an overlay page shows a widget until it is hidden", async ({ page, context }) => {
+/** Ein neues Widget, sobald es sich einblenden lässt: Bis dahin gleicht der Kanal seine Abos ab. */
+async function newWidget(page: Page, name: string, settings: Record<string, unknown> = {}): Promise<WidgetView> {
   await signIn(page);
   await removeWidgets(page);
-  const widget = await api(page, "POST", "/widgets", { kind: "hot_words", name: "Wörter im Test" }) as WidgetView;
-  const { links } = await api(page, "GET", "/links") as { links: { overlay: string } };
+  const widget = await api(page, "POST", "/widgets", { kind: "hot_words", name,
+    settings: { ...widgetKindInfo("hot_words")!.defaults(), ...settings } }) as WidgetView;
+  await expect.poll(async () => (await api(page, "GET", "/widgets") as { widgets: WidgetView[] }).widgets[0]!.chat).toBe("local");
+  return widget;
+}
 
+/** Eine Overlay-Seite. Jede geladene bekommt den Stand, auch den leeren; erst dann sagt „kein Widget“ etwas aus. */
+async function openOverlay(page: Page, context: BrowserContext, widget: WidgetView) {
+  const { links } = await api(page, "GET", "/links") as { links: { overlay: string } };
   const overlay = await context.newPage();
   const messages: Shown[] = [];
   overlay.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
@@ -52,14 +61,36 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
     const message = JSON.parse(payload) as Shown & { t: string };
     if (message.t === "widgets") messages.push(message);
   }));
-  const shown = overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
-  // Jede geladene Seite bekommt den Stand, auch den leeren; erst dann sagt „kein Widget“ etwas aus.
   const load = async (go: () => Promise<unknown>) => {
     const before = messages.length;
     await go();
     await expect.poll(() => messages.length).toBeGreaterThan(before);
   };
   await load(() => overlay.goto(links.overlay));
+  return { overlay, messages, load, shown: overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`) };
+}
+
+/** Chat, wie Twitch ihn zustellt, aber ohne Twitch: der Reihe nach je eine Person und ihr Text. */
+async function write(page: Page, lines: Array<[person: string, text: string]>): Promise<void> {
+  const messages = lines.map(([person, text]) => ({ message_id: crypto.randomUUID(), broadcaster_user_id: STREAMER,
+    chatter_user_id: person, chatter_user_login: `person_${person}`, chatter_user_name: `Person ${person}`, badges: [],
+    message: { text, fragments: [{ type: "text", text }] } }));
+  const response = await page.context().request.post("/__test/chat", { data: { messages } });
+  expect(response.status(), await response.text()).toBe(204);
+}
+
+/** Rang, Wort und Anzahl je Zeile, wie sie zu sehen sind: nach Rang, denn im Dokument wechselt keine Zeile ihren Platz. */
+const ranking = (shown: Locator): Promise<Array<[rank: string, word: string, count: string]>> =>
+  shown.locator("[data-widget-row]").evaluateAll((rows) =>
+    rows.map((row): [string, string, string] =>
+      [row.firstElementChild!.textContent!, row.children[1]!.textContent!, row.lastElementChild!.textContent!])
+      .sort(([a], [b]) => Number(a) - Number(b)));
+
+test.afterEach(async ({ page }) => { await removeWidgets(page); });
+
+test("an overlay page shows a widget until it is hidden", async ({ page, context }) => {
+  const widget = await newWidget(page, "Wörter im Test");
+  const { overlay, messages, load, shown } = await openOverlay(page, context, widget);
   await expect(shown).toHaveCount(0);
 
   await api(page, "POST", `/widgets/${String(widget.id)}/show`);
@@ -98,4 +129,66 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
   await expect(shown).toHaveCount(0);
   await load(() => overlay.reload());
   await expect(shown).toHaveCount(0);
+});
+
+test("Hot Words counts the chat until the streamer stops it", async ({ page, context }) => {
+  const widget = await newWidget(page, "Hot Words");
+  const { shown } = await openOverlay(page, context, widget);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  await expect(shown).toContainText("Schreib ein Wort in den Chat");
+
+  // Der Streamer schreibt zuerst: Zählte er mit, stünde jeder spätere Stand bei einem „nein“ mehr.
+  await write(page, [[STREAMER, "nein"], ["5001", "nein"], ["5002", "ja"], ["5003", "Ja!"], ["5004", "nein, danke"],
+    ["5005", "ich sage ja"], ["5005", "ja"], ["5006", "vielleicht"]]);
+  await expect.poll(() => ranking(shown)).toEqual([["1", "ja", "3"], ["2", "nein", "2"]]);
+  await expect(shown).toContainText("6 dabei");
+
+  await write(page, [["5001", "!hotwords stop"]]);
+  await write(page, [["5007", "nein"]]);
+  // „nein“ kam früher als „ja“ und steht bei gleicher Anzahl deshalb wieder oben.
+  await expect.poll(() => ranking(shown)).toEqual([["1", "nein", "3"], ["2", "ja", "3"]]);
+  await write(page, [[STREAMER, "!hotwords stop"]]);
+  await expect(shown).toHaveCount(0);
+  expect(await api(page, "GET", "/widgets")).toMatchObject({ widgets: [{ live: null }] });
+});
+
+test("the longest ranking of Hot Words fits into its area", async ({ page, context }) => {
+  // Gut 10 000 Nachrichten.
+  test.setTimeout(90_000);
+  const widget = await newWidget(page, "W".repeat(40), { entries: 10 });
+  const { overlay, shown } = await openOverlay(page, context, widget);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+
+  // Zehn Wörter mit der größten Länge. Das erste schreiben 1009 Personen, jedes weitere eine weniger, zuletzt also 1000.
+  const words = [..."ABCDEFGHIJ"].map((letter) => letter.padStart(HOT_WORDS_LIMITS.wordLength, "W"));
+  for (const [index, word] of words.entries()) {
+    await write(page, Array.from({ length: 1009 - index }, (_, person) => [String(5000 + person), word]));
+  }
+  await expect.poll(() => ranking(shown)).toEqual(words.map((word, index) => [String(index + 1), word, String(1009 - index)]));
+
+  const measure = () => shown.evaluate(async (element) => {
+    await document.fonts.ready;
+    const area = element.firstElementChild!;
+    const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 &&
+      inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+    const textOf = (node: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect();
+    };
+    const rows = [...area.querySelectorAll("[data-widget-row]")];
+    return {
+      area: inside(area.getBoundingClientRect(), element.getBoundingClientRect()),
+      clipped: area.scrollHeight - area.clientHeight,
+      persons: inside(textOf(area.firstElementChild!.lastElementChild!), area.getBoundingClientRect()),
+      rows: rows.filter((row) => inside(row.getBoundingClientRect(), area.getBoundingClientRect())).length,
+      // Rang und Anzahl stehen ganz in ihrer Spalte, und die Anzahl in der Zeile.
+      ranks: rows.filter((row) => inside(textOf(row.firstElementChild!), row.firstElementChild!.getBoundingClientRect())).length,
+      counts: rows.filter((row) => inside(textOf(row.lastElementChild!), row.lastElementChild!.getBoundingClientRect()) &&
+        inside(row.lastElementChild!.getBoundingClientRect(), row.getBoundingClientRect())).length
+    };
+  });
+  // Die Zeilen brauchen 300 ms bis an ihren Platz.
+  await expect.poll(measure).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
+  expect(await overlay.evaluate(() => document.fonts.check('600 28px "Schibsted Grotesk"'))).toBe(true);
 });

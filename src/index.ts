@@ -52,6 +52,10 @@ export { DirectoryObject } from "./directory";
 
 export type WorkerEnvironment = Env;
 
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+/** The channel that the routes below `/__test/` are about. */
+const E2E_CHANNEL_ID = "4567";
+
 export interface HelixUser {
   id: string;
   login: string;
@@ -122,6 +126,7 @@ interface ChannelRpc {
     latency_ms?: number
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
+  tapChatForTest(event: unknown, messageId: string): Promise<void>;
   importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
@@ -234,9 +239,9 @@ export async function handleRequest(
     const testOrigin = publicBaseUrl(env);
     const testHost = testOrigin ? new URL(testOrigin).hostname : "";
     if (!testOrigin) return errorResponse("test_base_invalid", 404);
-    if (!["localhost", "127.0.0.1", "[::1]"].includes(testHost)) return errorResponse("test_host_rejected", 404);
+    if (!LOCAL_HOSTS.includes(testHost)) return errorResponse("test_host_rejected", 404);
     if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
-    const channelId = "4567";
+    const channelId = E2E_CHANNEL_ID;
     const login = "e2e_channel";
     const store = directory(env);
     const current = (await store.allChannels()).find((channel) => channel.channelId === channelId);
@@ -263,6 +268,7 @@ export async function handleRequest(
       headers: { ...noStoreHeaders(), "Set-Cookie": cookie }
     });
   }
+  if (url.pathname === "/__test/chat" && request.method === "POST" && isLocalTestMode(env)) return tapTestChat(request, env);
   const isSettingsShell = url.pathname === "/channels" || /^\/settings\/[0-9]{1,25}$/u.test(url.pathname);
   if (isSettingsShell && request.method === "GET") return serveShell(request, env);
   if (url.pathname === "/" && request.method === "GET") {
@@ -607,7 +613,7 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
       const failedTypes = [...result.failedTypes, ...(!result.chatSlotSynced ? ["channel.chat.message"] : [])];
       const partial = failedTypes.length > 0;
       await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
-        ...publicResult, failedTypes });
+        ...publicResult, failedTypes, ...(result.chatSlotMissing ? { chatSlotMissing: true } : {}) });
       return oauthRedirect(`${base}/settings/${encodeURIComponent(channelId)}?eventsub=${partial ? "partial" : "ok"}`, [clearCookie]);
     } catch (error) {
       if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
@@ -643,7 +649,7 @@ async function reconcileChannelSubscriptions(input: {
   directory: DirectoryRpc;
 }): Promise<{ created: number; removed: number; subscriptionCount: number; failedTypes: string[];
   chatState: { enabled: boolean; revision: number }; chatSlotAvailable: boolean; chatSlotSynced: boolean;
-  generation: number }> {
+  chatSlotMissing: boolean; generation: number }> {
   const reconciliation = await input.channel.beginEventSubReconcile();
   if (!reconciliation) throw new Error("channel_not_active");
   let completed = false;
@@ -653,13 +659,14 @@ async function reconcileChannelSubscriptions(input: {
     // Restored rules that only wait for the slot have their own retries; here they just keep one that is there.
     const subscribesToChat = desiredTypes.has("channel.chat.message");
     let chatSlotAvailable = true;
+    let chatSlotReserved = false;
     if (subscribesToChat) {
       chatSlotAvailable = await input.directory.chatSlotCommitted(input.channelId);
       if (!chatSlotAvailable && !await input.directory.chatSlotReserved(input.channelId)) {
         chatSlotAvailable = await input.directory.syncChatSlot(input.channelId, true, chatState.revision);
       } else if (!chatSlotAvailable) {
         // A reservation is temporary until the API write commits. Do not authorize a live subscription from it.
-        chatSlotAvailable = false;
+        chatSlotReserved = true;
       }
     }
     if (!chatSlotAvailable) desiredTypes.delete("channel.chat.message");
@@ -714,7 +721,8 @@ async function reconcileChannelSubscriptions(input: {
         }
         completed = true;
         return { created: result.created, removed: result.removed, subscriptionCount: result.state.ids.length,
-          failedTypes, chatState, chatSlotAvailable, chatSlotSynced, generation: reconciliation.generation };
+          failedTypes, chatState, chatSlotAvailable, chatSlotSynced, chatSlotMissing: !chatSlotSynced && !chatSlotReserved,
+          generation: reconciliation.generation };
       } catch (error) {
         if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_app_token_rejected") throw error;
         await input.channel.invalidateAppAccessToken(appToken);
@@ -1198,7 +1206,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       const failedTypes = [...result.failedTypes, ...(!result.chatSlotSynced ? ["channel.chat.message"] : [])];
       const partial = failedTypes.length > 0;
       await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
-        ...publicResult, failedTypes });
+        ...publicResult, failedTypes, ...(result.chatSlotMissing ? { chatSlotMissing: true } : {}) });
       return Response.json({ ok: true, ...publicResult, failedTypes }, { headers: noStoreHeaders() });
     } catch (error) {
       if (!(error instanceof Error) || error.message !== "eventsub_reconcile_superseded") {
@@ -1540,13 +1548,34 @@ function publicBaseUrl(env: WorkerEnvironment): string | null {
   try {
     const url = new URL(env.PUBLIC_BASE_URL);
     const localHttpAllowed = (env.DEV_MODE === "1" || env.TEST_MODE === "1") &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+      LOCAL_HOSTS.includes(url.hostname);
     if ((url.protocol !== "https:" && !(url.protocol === "http:" && localHttpAllowed)) || url.username || url.password ||
         url.pathname !== "/" || url.search || url.hash || url.origin !== env.PUBLIC_BASE_URL.replace(/\/$/u, "")) return null;
     return url.origin;
   } catch {
     return null;
   }
+}
+
+function isLocalTestMode(env: WorkerEnvironment): boolean {
+  const base = publicBaseUrl(env);
+  return env.TEST_MODE === "1" && base !== null && LOCAL_HOSTS.includes(new URL(base).hostname);
+}
+
+/**
+ * Hands chat messages to the widgets of the E2E channel, in this order: without a public address Twitch delivers none. They
+ * do not pass the rules.
+ */
+async function tapTestChat(request: Request, env: WorkerEnvironment): Promise<Response> {
+  const parsed = await readJson(request, 1024 * 1024);
+  if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+  const messages = isRecord(parsed.value) ? parsed.value.messages : null;
+  if (!Array.isArray(messages) || !messages.every((message) => isRecord(message) && typeof message.message_id === "string")) {
+    return errorResponse("invalid_chat_fixture", 400);
+  }
+  const channel = env.CHANNEL.getByName(E2E_CHANNEL_ID);
+  for (const message of messages as Array<{ message_id: string }>) await channel.tapChatForTest(message, message.message_id);
+  return new Response(null, { status: 204, headers: noStoreHeaders() });
 }
 
 function getLinkConfig(env: WorkerEnvironment): { key: string; base: string } | null {

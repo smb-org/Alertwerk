@@ -2306,6 +2306,25 @@ describe("multichannel Worker routes", () => {
     expect(await rejected({ TEST_MODE: "1", PUBLIC_BASE_URL: "https://localhost.example" })).toBe("test_host_rejected");
   });
 
+  it("has the test route for chat only in TEST_MODE on localhost", async () => {
+    const local = "http://localhost:22175";
+    const answer = async (path: string, vars: Partial<WorkerEnvironment>, method = "POST"): Promise<unknown> => {
+      const response = await handleRequest(new Request(`https://alertwerk.test${path}`, { method,
+        headers: { origin: local, "content-type": "application/json" }, ...(method === "POST" ? { body: "[]" } : {}) }),
+      { ...testEnv, TEST_MODE: undefined, PUBLIC_BASE_URL: local, ...vars } as unknown as WorkerEnvironment);
+      return [response.status, [...response.headers], await response.text()];
+    };
+    const unknown = await answer("/__test/unbekannt", { TEST_MODE: "1" });
+    expect(unknown).toMatchObject([404, expect.anything(), "Not Found"]);
+    for (const vars of [{}, { DEV_MODE: "1" }, { TEST_MODE: "0" }, { TEST_MODE: "true" },
+      { TEST_MODE: "1", PUBLIC_BASE_URL: undefined }, { TEST_MODE: "1", PUBLIC_BASE_URL: "https://alertwerk.example" },
+      { TEST_MODE: "1", PUBLIC_BASE_URL: "https://localhost.example" }]) {
+      expect(await answer("/__test/chat", vars), JSON.stringify(vars)).toEqual(unknown);
+    }
+    expect(await answer("/__test/chat", { TEST_MODE: "1" }, "GET")).toEqual(unknown);
+    expect(await answer("/__test/chat", { TEST_MODE: "1" })).toMatchObject([400, expect.anything(), '{"error":"invalid_chat_fixture"}']);
+  });
+
   it("returns record identities with alert and list collection revisions and list updates", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);

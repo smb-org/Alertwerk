@@ -8,6 +8,8 @@
 
 Der Plan enthält bewusst keinen Code. Maßgeblich ist der Name, nicht die Zeile.
 
+**Nach dem Bau von Teil 1 angepasst (28.12.2026):** Abschnitt „Anschluss an Teil 1“ und E10 bis E12. Wo eine ältere Stelle dieses Plans davon abweicht, gelten sie.
+
 ## Ausgangslage
 
 | Bereich | Stand | Zu tun |
@@ -27,12 +29,21 @@ Der Plan enthält bewusst keinen Code. Maßgeblich ist der Name, nicht die Zeile
 ## Dateien
 
 Neu: `src/shared/hot-words.ts`, unter `src/channel/widgets/`: `hot-words-round.ts`, `chat-tap.ts`, `chat-state.ts`; Tests `tests/worker/hot-words-*.test.ts`, `widgets-chat-*.test.ts`.
-Geändert: `src/shared/widgets.ts`, `widget-render.ts`, `widgets/kinds.ts`, `live.ts`, `store.ts`, `routes.ts`, `src/widgets-api.ts`, `ingest.ts` (nur die Stelle aus der Ausgangslage), `eventsub.ts` (`eventSubTypes()`, Feld `chatSlotMissing`), `base.ts` (Merker), `channel.ts` (ein Laufzeitobjekt, Aufruf beim Start), `index.ts` (Feld `chatSlotMissing`, eine Testroute), `test-hooks.ts`, `scripts/test-overlay-widgets.mjs`.
+Geändert: `src/shared/widgets.ts`, `widget-render.ts`, `widgets/kinds.ts`, `live.ts`, `store.ts`, `routes.ts`, `src/widgets-api.ts`, `ingest.ts` (nur die Stelle aus der Ausgangslage), `eventsub.ts` (`eventSubTypes()`, Feld `chatSlotMissing`), `base.ts` (Merker), `channel.ts` (ein Laufzeitobjekt, Aufruf beim Start), `index.ts` (Feld `chatSlotMissing`, eine Testroute), `admin.ts` (`widgetContext()`, `handleWidgets()`), `widgets/context.ts`, `test-hooks.ts`, `scripts/test-overlay-widgets.mjs`.
 **Nicht ändern:** `src/directory.ts`, `src/channel/evaluation.ts`, `src/rules.ts`, `runMigrations`, `config-import.ts`, `changes/apply.ts`, `src/dashboard/`, die CSP in `src/stage.ts`.
 
 ## Verträge
 
 **Consumes (aus Teil 1):** `WidgetKindInfo` mit `hideAfterMs`, `widgetKindInfo`, `widgetKindUsable`, `WidgetChatState`, `WidgetView`, `WidgetContext`, `serverKind` mit `start`, `view` und `notice`, `showWidget`, `hideWidget`, `readWidgetLive`, `writeWidgetLiveData`, `sendWidgetData`, `sendWidgets`, `createWidget`, `deleteWidget`, `handleWidgetRoute`, `handleWidgetsApi`, `renderWidgets`, `renderWidgetData`.
+
+**Anschluss an Teil 1.** Das Fundament liest `widget_live.data` und sendet sofort; die laufende Runde liegt aber bis zu `saveMs` nur im Speicher. Deshalb:
+
+- `WidgetContext` bekommt `runtime: WidgetRuntime` und `blockTerms(): string[]`; `widgetContext()` in `admin.ts` reicht beides durch.
+- Die Runde im Speicher gehört zu genau einer Einblendung. `WidgetRuntime` trägt dafür `owner: { widget_id: number; record_id: string; shown_at: number } | null`. Eine Funktion in `live.ts` vergleicht `owner` mit der Zeile in der Datenbank. Passt er nicht oder fehlt die Zeile, verwirft sie Runde und Zeitgeber. **Jeder** Zugriff geht zuerst durch sie: Abgriff, Zeitgeber, Senden, `GET /widgets`. So müssen `hideDueWidgets`, `clearWidgetLive`, `removeWidgetRows`, Import und Zurückholen vom Speicher nichts wissen.
+- `sendWidgets`, `sendWidgetData`, `shownWidgets` und `notice` in `store.ts` nehmen den Stand aus dem Speicher, wenn er zur Zeile gehört, sonst `widget_live.data`.
+- `serverKind(kind).view(data, settings, blockTerms: readonly string[])` bekommt die Sperrbegriffe als dritten Parameter.
+- `writeWidgetLiveData` bekommt `shown_at` und schreibt nur in genau diese Einblendung.
+- `showWidget` und `hideWidget` werden geteilt: je eine Funktion, die nur schreibt, und die vorhandene, die schreibt und danach sendet. Der Command schreibt beides (Einblendung und `w:<message_id>`) in einer Transaktion und sendet erst nach ihr.
 
 **Produces:**
 
@@ -76,6 +87,9 @@ Geändert: `src/shared/widgets.ts`, `widget-render.ts`, `widgets/kinds.ts`, `liv
 | E6 | Sperrbegriff in der Anzeige | `roundView` lässt Wörter aus, die jetzt einen Sperrbegriff treffen, auch wenn sie schon gezählt sind |
 | E7 | Wer liefert Sperrbegriffe und Füllwörter? | Sperrbegriffe je Aufruf aus `kv.block_terms`; Füllwörter aus Vorgabe plus `extra_fillers`, je Runde einmal zusammengestellt und bei geänderten Einstellungen neu |
 | E8 | Wie erkennt der Abgriff doppelt Zugestelltes? | Commands über `w:<message_id>` in `seen_id`, geschrieben in der Transaktion des Umschaltens (`seen_at = now`, `arrival_seq` 0). Zählungen brauchen nichts: Je Person und Wort gilt einmal |
+| E10 | Einstellungen während der Einblendung ändern | Anzeige, Füllwörter, Bediener und ausgenommene Konten gelten sofort. `auto_hide_min` gilt ab dem nächsten Einblenden: `hide_at` einer laufenden Einblendung ändert sich nicht. Teil 3 sagt das am Feld |
+| E11 | Seite aus Teil 1 ohne Rangliste | Keine zweite Fähigkeit. Teil 1 und 2 kommen in **einem** Release heraus, eine solche Seite gibt es dann nicht |
+| E12 | Runde nach dem Ausblenden im Speicher | Nach `hide` und Command sofort verworfen. Nach Ablauf, Sperre, Löschen, Import und Zurückholen spätestens beim nächsten Zugriff oder Auslösen des Zeitgebers, ohne zu schreiben oder zu senden |
 | E9 | Eine Regel auf `!hotwords` | Nichts eigens bauen. Der eigene Schlüssel lässt den Regelweg unberührt; ein Test belegt es |
 
 ## Erlaubte Änderungen an vorhandenen Tests
@@ -146,6 +160,7 @@ Geändert: `src/shared/widgets.ts`, `widget-render.ts`, `widgets/kinds.ts`, `liv
 - [ ] Rote Tests (T17): `!hotwords` vom Zuschauer: nichts. Vom Mod bei `operators: broadcaster`: nichts. Vom Mod bei `mods` und vom Streamer: eingeblendet mit leerer Runde. Zweites nach 1 s: nichts; nach 4 s: ausgeblendet. `!hotwords stop` blendet immer aus, auch 1 s nach dem Einblenden. `!hotwords 1 2 3`: nichts. Aus einem fremden Kanal im geteilten Chat: nichts.
 - [ ] Rote Tests (T18, erster Satz, E9), über den echten `ingest`: Der Command wirkt ohne Chat-Regel. Mit einer Regel, die auf `!hotwords` passt, schaltet das Widget um **und** die Regel legt ihr Ereignis an, je genau einmal; `seen_id` enthält danach die bloße `message_id` und `w:<message_id>`.
 - [ ] Rote Tests (T20, dritter Satz), über den echten `ingest`: (a) Dieselbe Nachricht erneut zustellen: Zustand unverändert, kein zweites Ereignis. (b) Objekt neu erzeugen, dann erneut zustellen: ebenso; für `toggle` in beide Richtungen und für `stop`. (c) Ohne Chat-Regel, nach einem Neustart: Zustand unverändert. (d) Abbruch dazwischen: `failNextIngestAfterEventForTest()`, zustellen (das Widget schaltet um, die Regelauswertung scheitert), erneut zustellen: Das Widget schaltet **nicht** noch einmal um, die Regel legt ihr Ereignis genau einmal an. Abgelehnte Commands schreiben nichts in `seen_id`.
+- [ ] Roter Test: Scheitert die Transaktion des Umschaltens, ist nichts geändert und keine Nachricht hinausgegangen.
 - [ ] Rote Tests: Bei einem Zustand `chat`, der das Einblenden sperrt, blendet der Command nicht ein, aber aus. `hide_at` folgt `auto_hide_min`. Der Alarm, der `seen_id` aufräumt, entfernt auch `w:`-Zeilen nach einer Stunde.
 - [ ] Umsetzen. Commit: `✨ feat(widgets): Hot Words im Chat bedienen`
 
@@ -156,7 +171,8 @@ Geändert: `src/shared/widgets.ts`, `widget-render.ts`, `widgets/kinds.ts`, `liv
 - [ ] Rote Tests (T19, zweiter Satz): Eine Runde von zwölf `saveMs`-Fünfteln Dauerchat (im Verhältnis von 12 s zu 5 s) schreibt höchstens drei Zwischenstände. Ohne Änderung schreibt niemand.
 - [ ] Rote Tests (T23): 50 Zählungen innerhalb von `sendMs` ergeben höchstens zwei `widget_data`; eine Zählung unterhalb der Anzeige keine. **Ohne jede weitere Nachricht** kommt der Rest spätestens nach `sendMs` an, und `widget_live.data`, per SQL gelesen, enthält die letzte Zählung spätestens `saveMs` nach der ersten ungesicherten. Danach das Objekt neu erzeugen: Das erste `hello` liefert die letzte Zählung.
 - [ ] Rote Tests (T20, erster und zweiter Satz): Objekt mitten in der Runde neu erzeugen: Eine Person aus dem Stand zählt für ihr Wort nicht erneut. Mit abgelaufenem `hide_at` ist die Zeile weg und nichts geladen.
-- [ ] Rote Tests (T21), mit einer Chat-Regel, die auf dieselben Nachrichten passt: Nach `hide`, nach Ablauf, nach Sperre und nach dem Löschen des Widgets ist `widget_live` leer, und keine `w:`-Zeile enthält eine Test-ID oder ein Testwort. Das Ereignis, das die Regel zu derselben Nachricht abgelegt hat, steht unverändert in `event`. Der Zeitgeber ist gelöscht (`stopWidgetTimer`) und schreibt auch nach Ablauf von `saveMs` nichts mehr.
+- [ ] Rote Tests (T21), mit einer Chat-Regel, die auf dieselben Nachrichten passt: Nach `hide`, nach Ablauf, nach Sperre und nach dem Löschen des Widgets ist `widget_live` leer, und keine `w:`-Zeile enthält eine Test-ID oder ein Testwort. Das Ereignis, das die Regel zu derselben Nachricht abgelegt hat, steht unverändert in `event`. Auch nach Ablauf von `saveMs` schreibt und sendet niemand mehr etwas (E12); danach hält das Laufzeitobjekt weder Runde noch Zeitgeber.
+- [ ] Rote Tests (Anschluss an Teil 1): Zählt jemand und meldet sich vor `saveMs` eine zweite Seite mit `hello`, wird das Widget umbenannt oder ändert sich die Größe der Szene, trägt die Nachricht den neuesten Stand. Ein Import ersetzt das laufende Widget durch ein anderes mit derselben `id`, das sofort eingeblendet wird: Nach `saveMs` steht dort keine Person der alten Runde. Dasselbe nach Ausblenden und sofortigem Einblenden desselben Widgets.
 - [ ] Rote Tests (E3): `widgets`, `widget_data` und `GET /widgets` enthalten keine Test-ID; `live.notice` ist `capped` nach erreichter Grenze.
 - [ ] Umsetzen. Commit: `✨ feat(widgets): Zwischenstand und Drosselung für Hot Words`
 
@@ -188,7 +204,7 @@ Geändert: `src/shared/widgets.ts`, `widget-render.ts`, `widgets/kinds.ts`, `liv
 
 - Branch `feat/widgets-2-hot-words`, abgezweigt von `feat/widgets-1-fundament`, Basis des PRs `feat/widgets-1-fundament` (gestapelt). Titel: `✨ feat(widgets): Hot Words zählen und im Overlay zeigen`. Im Text: `Teil von #265`, `Teil von #266`, kein `Closes`.
 - **Mensch, in dieser Reihenfolge:**
-  1. Teil 1 mergen. Dann setzt eine betreute Claude-Sitzung auf Zuruf diesen Branch neu auf `main` auf und stellt die Basis des PRs um (nach einem Squash reicht das Umstellen allein nicht). Diesen PR mergen, Release veröffentlichen, nicht während eines Streams.
+  1. Teil 1 mergen. Dann setzt eine betreute Claude-Sitzung auf Zuruf diesen Branch neu auf `main` auf und stellt die Basis des PRs um (nach einem Squash reicht das Umstellen allein nicht). Diesen PR mergen, dann erst **ein** Release für Teil 1 und 2 zusammen (E11), nicht während eines Streams.
   2. Test in OBS: im angemeldeten Dashboard in der Browser-Konsole per `POST /api/c/<id>/widgets` ein Hot-Words-Widget mit `min_persons: 1` anlegen, OBS-Quelle neu laden, im Chat `!hotwords`.
   3. Zeitgeber: Zwei Konten schreiben dasselbe neue Wort innerhalb einer Sekunde, **danach schreibt niemand**. Die Zeile muss ohne weitere Nachricht binnen zwei Sekunden die 2 zeigen. Erscheint die 2 erst mit der nächsten Nachricht oder gar nicht, ist der Zeitgeber defekt: Teil 3 nicht mergen.
   4. In `wrangler tail` auf `exceededCpu` achten (E2). Zum Schluss `!hotwords stop`.

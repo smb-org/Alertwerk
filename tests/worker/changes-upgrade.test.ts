@@ -9,6 +9,7 @@ import type { ChangeElementKind } from "../../src/shared/changes";
 import { validateComposition } from "../../src/shared/compose";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+import { STORED_SETTINGS } from "./widget-fixtures";
 
 interface StoredState { kind: ChangeElementKind; key: string; name: string; refs: unknown; before: Record<string, unknown> }
 interface Fixture { version: number; states: StoredState[] }
@@ -89,7 +90,7 @@ describe("Beispielstände", () => {
       const sql = state.storage.sql;
       sql.exec("INSERT INTO counter (name, label, updated_at) VALUES ('jubel', 'Jubel', 1)");
       sql.exec("INSERT INTO media (r2_key, kind, mime, bytes, name, created_at) VALUES ('clip', 'video', 'video/webm', 1, 'Clip', 1)");
-      sql.exec("INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (1, 'widget', 'hot_words', 'Wörter', '{\"v\":1}', 1)");
+      sql.exec("INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (1, 'widget', 'hot_words', 'Wörter', ?, 1)", STORED_SETTINGS);
       sql.exec("INSERT INTO widget_place (widget_id, x, y, sw) VALUES (1, 3, 5.5, 29)");
       const readKv = (key: string): string | null =>
         sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;

@@ -1,0 +1,250 @@
+import { describe, expect, it } from "vitest";
+import {
+  HOT_WORDS_FILLERS, HOT_WORDS_LIMITS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord
+} from "../../src/shared/hot-words";
+
+const FILLERS = new Set(HOT_WORDS_FILLERS);
+const text = (value: string) => ({ type: "text", text: value });
+const mention = { type: "mention", text: "@Person", mention: { user_id: "9001", user_login: "person", user_name: "Person" } };
+const cheermote = { type: "cheermote", text: "Cheer100", cheermote: { prefix: "Cheer", bits: 100, tier: 1 } };
+const gif = { type: "gif", text: "hallo", gif: { id: "g1" } };
+const emote = (id: unknown, name = "Kappa") => ({ type: "emote", text: name, emote: { id, emote_set_id: "0" } });
+
+const pickOf = (...fragments: unknown[]) =>
+  pickHotWord({ text: fragments.map((fragment) => (fragment as { text: string }).text).join(""), fragments }, FILLERS);
+const word = (key: string, label: string) => ({ key, label, emote_id: null });
+
+describe("the word of a message", () => {
+  it.each([
+    ["Ja!!", "ja", "Ja"], ["2", "2", "2"], ["Größe", "größe", "Größe"], ["geht's", "geht's", "geht's"],
+    ["e-sport", "e-sport", "e-sport"], ["NEIN", "nein", "NEIN"], ["(„Vielleicht“)…", "vielleicht", "Vielleicht"],
+    ["1.", "1", "1"], ["#1", "1", "1"], ["<3", "<3", "<3"], ["ja^^", "ja", "ja"], ["ja nein", "ja", "ja"],
+    ["ich nehme die 2", "nehme", "nehme"], ["Der, und: toll", "toll", "toll"], ["- ja", "ja", "ja"], ["b", "b", "b"],
+    ["https://alertwerk.test/x toll", "toll", "toll"], ["(alertwerk.test) toll", "toll", "toll"],
+    [`${"x".repeat(26)} ok`, "ok", "ok"], ["x".repeat(25), "x".repeat(25), "x".repeat(25)],
+    ["ä".repeat(25), "ä".repeat(25), "ä".repeat(25)], [`ok${"!".repeat(40)}`, "ok", "ok"],
+    ["constructor", "constructor", "constructor"], ["__proto__", "proto", "proto"]
+  ])("%s", (message, key, label) => {
+    expect(pickOf(text(message))).toEqual(word(key, label));
+  });
+
+  it.each(["", "   ", "ich der und", "!ja", "/ja", ".ja", "...", "?!", "=)", "https://alertwerk.test", "x".repeat(26)])(
+    "does not exist in: %s", (message) => {
+      expect(pickOf(text(message))).toBeNull();
+    });
+
+  it.each([":D", ":3", ";P", "=D", ":-P", ":x", ";-)", ":)", "\uff1a\uff24", ":\u200bD"])("is not the smiley %s, but may follow it", (smiley) => {
+    expect(pickOf(text(smiley))).toBeNull();
+    expect(pickOf(text(`${smiley} ja`))).toEqual(word("ja", "ja"));
+  });
+
+  it.each([["xD", "xd", "xD"], ["<3", "<3", "<3"], ["+2", "+2", "+2"], ["-2", "2", "2"], [":Da", "da", "Da"], ["D:", "d", "D"]])(
+    "is still made of %s", (message, key, label) => {
+      expect(pickOf(text(message))).toEqual(word(key, label));
+    });
+
+  it("is looked for in the first ten candidates only", () => {
+    expect(pickOf(text(`${"und ".repeat(9)}ja`))).toEqual(word("ja", "ja"));
+    for (const fillers of [10, 11]) expect(pickOf(text(`${"und ".repeat(fillers)}ja`))).toBeNull();
+    expect(pickOf(...Array.from({ length: 10 }, () => text("und ")), emote("25"))).toBeNull();
+  });
+
+  it("is never what the caller passes as a filler", () => {
+    expect(pickHotWord({ text: "Toll 😂 ja", fragments: [text("Toll 😂 ja")] }, new Set(["toll", "😂"]))).toEqual(word("ja", "ja"));
+    expect(pickHotWord({ text: "der", fragments: [text("der")] }, new Set())).toEqual(word("der", "der"));
+  });
+
+  it("does not run into the next fragment", () => {
+    expect(pickOf(text("ja"), mention, text("nein"))).toEqual(word("ja", "ja"));
+  });
+});
+
+describe("fragments that are no text", () => {
+  it("a mention, a cheermote and a gif are skipped", () => {
+    expect(pickOf(mention, text(" nein"))).toEqual(word("nein", "nein"));
+    expect(pickOf(cheermote, gif, text(" toll"))).toEqual(word("toll", "toll"));
+    expect(pickOf(mention, cheermote, gif)).toBeNull();
+  });
+
+  it("an emote is a word with the key of its id", () => {
+    expect(pickOf(emote("25"), text(" ja"))).toEqual({ key: "emote 25", label: "Kappa", emote_id: "25" });
+    expect(pickOf(text("der "), emote("emotesv2_1a", "Hi"))).toEqual({ key: "emote emotesv2_1a", label: "Hi", emote_id: "emotesv2_1a" });
+    expect(pickOf(emote("25", "🙂".repeat(40)))!.label).toBe("🙂".repeat(25));
+  });
+
+  it("an emote whose id cannot be sent is the word of its name", () => {
+    for (const id of [undefined, 25, "", "a/b", "../x", "x".repeat(65)]) expect(pickOf(emote(id)), String(id)).toEqual(word("kappa", "Kappa"));
+    expect(pickOf({ type: "emote", text: "Kappa" })).toEqual(word("kappa", "Kappa"));
+  });
+
+  it("a text never gets the key of an emote", () => {
+    const emoteKey = pickOf(emote("25"))!.key;
+    // Whatever is typed is in the key as it is, so that no two words share one.
+    for (const [typed, key] of [["e:25", "e:25"], ["E:25", "e:25"], ["e25", "e25"], ["e:e:25", "e:e:25"], ["emote:25", "emote:25"]] as const) {
+      expect(pickOf(text(typed))).toEqual(word(key, typed));
+      expect(key).not.toBe(emoteKey);
+    }
+    // A space is what a text cannot have in its key, not even one that only comes with NFKC.
+    for (const space of [" ", "\u00a0", "\u2003", "\u3000", "\u00a8", "\u00af", "\u2017", "\u037a", "\u200b \u200b"]) {
+      expect(pickOf(text(`emote${space}25`))?.key, JSON.stringify(space)).not.toMatch(/\s/u);
+    }
+  });
+
+  it("an emote is no filler, whatever is one", () => {
+    const fillers = new Set(["25", "e:25", "e25", "kappa"]);
+    expect(pickHotWord({ text: "Kappa", fragments: [emote("25")] }, fillers)).toMatchObject({ emote_id: "25" });
+    expect(pickHotWord({ text: "e:25 ja", fragments: [text("e:25 ja")] }, fillers)).toEqual(word("ja", "ja"));
+  });
+
+  it("broken fragments are skipped", () => {
+    const fragments = [null, 5, "nein", {}, { type: "text" }, { type: "text", text: 5 }, { type: "neu", text: "nein" }, text("ja")];
+    expect(pickHotWord({ text: "ja", fragments }, FILLERS)).toEqual(word("ja", "ja"));
+  });
+});
+
+describe("Unicode", () => {
+  it.each([
+    ["composed and decomposed umlauts", ["Größe", "Gro\u0308ße"], "größe", "Größe"],
+    ["full width and circled digits", ["1", "\uff11", "\u2460", "1\ufe0f\u20e3"], "1", "1"],
+    ["every apostrophe", ["geht's", "geht\u2019s", "geht\u00b4s", "geht`s"], "geht's", "geht's"],
+    ["invisible characters", ["ja", "\u200bj\u200da\u2060", "j\u00ada", "ja\ufe0f", "\u202eja", "ja\u{e0000}", "ja\u034f", "\u3164ja\u2800"], "ja", "ja"],
+    ["emoji next to a word", ["ja", "ja😂", "😂😂ja", "ja❤️", "👍🏽ja", "🇩🇪ja"], "ja", "ja"]
+  ])("%s make no other word", (_, messages, key, label) => {
+    for (const message of messages) expect(pickOf(text(message)), JSON.stringify(message)).toEqual(word(key, label));
+  });
+
+  it.each([
+    "evil\u034f.com", "evil.\ufe0fcom", "evil.c\u034fom", "www\ufe0f.evil.c\ufe0fom", "evil\u2800.com", "evil.\u3164com", "e\u200bvil.co\u{e0000}m",
+    "\uff45\uff56\uff49\uff4c\uff0e\uff43\uff4f\uff4d", "evil\u3002com", "evil\uff61com", "evil\u2024com", "www\u3002evil", "\u24d4vil.com",
+    "evil.c\u0332om", "evil\u0332.com", "evil.\u0332com", "w\u0336ww.evil", "h\u0332ttps://evil",
+    "(evil\u034f.com)", "😂evil.\ufe0fcom!!", "https\u034f://evil", "evil.<com"
+  ])("a link stays one, however it is disguised: %j", (link) => {
+    expect(pickOf(text(link))).toBeNull();
+    expect(pickOf(text(`${link} ja`))).toEqual(word("ja", "ja"));
+  });
+
+  it("an invisible character does not split a letter from its dots", () => {
+    expect(pickOf(text("Gro\u034f\u0308ße"))).toEqual(word("größe", "Größe"));
+  });
+
+  it("a mark that is not part of a letter stays, and makes another word", () => {
+    expect(pickOf(text("J\u0332a"))).toEqual(word("j\u0332a", "J\u0332a"));
+  });
+
+  it("a word is too long, too, if only its key is", () => {
+    // The small letter for \u0130 has two characters.
+    expect(pickOf(text("\u0130".repeat(12)))).toEqual(word("i\u0307".repeat(12), "\u0130".repeat(12)));
+    for (const count of [13, 25]) expect(pickOf(text(`${"\u0130".repeat(count)} ja`))).toEqual(word("ja", "ja"));
+  });
+
+  it("invisible characters alone are no word", () => {
+    for (const message of ["\u200b", "\u3164", "\u2800", "\u{e0000}", "\ufe0f", "\u200d", "\u0301", "\ud83d"]) {
+      expect(pickOf(text(message)), JSON.stringify(message)).toBeNull();
+      expect(pickOf(text(`${message} ja`)), JSON.stringify(message)).toEqual(word("ja", "ja"));
+    }
+  });
+
+  it.each([
+    ["😂", "😂"], ["😂😂😂", "😂"], ["(😂🎉", "😂"], ["🇩🇪🇦🇹", "🇩🇪"], ["👨‍👩‍👧‍👦👍", "👨‍👩‍👧‍👦"],
+    ["\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}!", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"]
+  ])("of %s the first whole emoji counts", (message, emoji) => {
+    expect(pickOf(text(message))).toEqual(word(emoji, emoji));
+  });
+
+  it("an emoji is the same word in every skin tone and with or without a variation selector", () => {
+    expect(["👍", "👍🏻", "👍🏿"].map((message) => pickOf(text(message)))).toEqual([word("👍", "👍"), word("👍", "👍🏻"), word("👍", "👍🏿")]);
+    expect(["\u2764", "\u2764\ufe0f"].map((message) => pickOf(text(message))!.key)).toEqual(["\u2764", "\u2764"]);
+  });
+});
+
+describe("a blocked term", () => {
+  it.each([
+    ["geht's", "geht\u2019s"], ["Geht\u2019s", "geht's"], ["geht\u00b4s", "geht`s"], ["geht's", " GEHT\u2018S "], ["blödmann", "blo\u0308d"],
+    ["blöd", "bl\u034föd"], ["\u2764", "\u2764\ufe0f"], ["\u2764\ufe0f", "\u2764"], ["\uff22löd", "blöd"]
+  ])("is found in %j as %j", (message, term) => {
+    expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["anderes", term])).toBe(true);
+  });
+
+  it("is not found if it is another word or nothing that can be seen", () => {
+    expect(matchesHotWordBlockTerms("geht's", ["gehts", "", " ", "\u034f"])).toBe(false);
+    expect(matchesHotWordBlockTerms("ja", [])).toBe(false);
+  });
+
+  const NAZI = "n\u0332a\u0332z\u0332i\u0332";
+  it.each([
+    ["marks in the word", NAZI, "nazi"], ["marks in the term", "nazi", NAZI], ["marks in both", NAZI, "na\u0336zi"],
+    ["a mark that hides behind something invisible", "na\u034f\u0332zi", "nazi"], ["a mark around the letter", "na\u20ddzi", "nazi"],
+    ["a word in Devanagari", "\u0939\u093f\u0928\u094d\u0926\u0940", "\u0939\u093f\u0928\u094d\u0926\u0940"]
+  ])("is found with %s", (_, message, term) => {
+    expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, [term])).toBe(true);
+  });
+
+  it.each([["İstanbul", "istanbul"], ["istanbul", "İstanbul"], ["I\u0307stanbul", "istanbul"], ["nİe", "nie"], ["NİE", "nie"],
+    ["nie", "Nİe"], ["i\u0307stanbul", "İstanbul"]])("is found in %j as %j, although the dot is a mark in small letters only", (message, term) => {
+    expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, [term])).toBe(true);
+  });
+
+  it("is not found in a word with another letter, and marks alone are no term", () => {
+    for (const message of ["möse", "MÖSE", "mo\u0308se", "mo\u0332\u0308se"]) {
+      expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["mose"]), JSON.stringify(message)).toBe(false);
+      expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["möse"]), JSON.stringify(message)).toBe(true);
+    }
+    for (const term of ["\u0332", "\u0308\u0332", "\u200b\u0301"]) {
+      expect(matchesHotWordBlockTerms(NAZI, [term]), JSON.stringify(term)).toBe(false);
+    }
+  });
+});
+
+describe("a long text", () => {
+  it("is read in a time that grows with its length only", () => {
+    // The clock stands still in here. With time that grows with the square of the length this would not come to an end.
+    for (const long of ["!".repeat(200_000), "😂".repeat(100_000)]) expect(pickOf(text(`x${long}x ja`))).toEqual(word("ja", "ja"));
+  });
+});
+
+describe("the default fillers", () => {
+  it("have no answer in them", () => {
+    for (const answer of ["ja", "nein", "yes", "no", "vielleicht"]) expect(HOT_WORDS_FILLERS).not.toContain(answer);
+    for (const filler of HOT_WORDS_FILLERS) {
+      expect(filler).not.toMatch(/\p{N}/u);
+      expect(filler.length, filler).toBeGreaterThan(1);
+    }
+  });
+
+  it("are about 80 different words that each match themselves", () => {
+    expect(FILLERS.size).toBe(HOT_WORDS_FILLERS.length);
+    expect(Math.abs(FILLERS.size - 80)).toBeLessThanOrEqual(10);
+    for (const filler of ["der", "ich", "und", "the", "is", "äh"]) expect(HOT_WORDS_FILLERS).toContain(filler);
+    for (const filler of HOT_WORDS_FILLERS) {
+      expect(pickHotWord({ text: filler, fragments: [text(filler)] }, new Set())).toEqual(word(filler, filler));
+    }
+  });
+});
+
+describe("the command", () => {
+  it.each([
+    ["!hotwords", "toggle"], ["!HotWords", "toggle"], ["  !hotwords  ", "toggle"], ["!hotwords \u{e0000}", "toggle"],
+    ["!hotwords stop", "stop"], ["!HOTWORDS   Stop ", "stop"],
+    ["!hotwords 1 2 3", null], ["!hotwords weg x", null], ["!hotwords stop jetzt", null], ["!hotwordsx", null], ["hotwords", null],
+    ["! hotwords", null], ["ja !hotwords", null], ["", null]
+  ])("%j is %s", (message, command) => {
+    expect(parseHotWordsCommand(message)).toBe(command);
+  });
+});
+
+describe("a hidden prefix of a command", () => {
+  it.each(["\u034f!drop", "\ufe0f!drop", "\u3164 /drop", "\u2800.drop", "\u{e0000}\uff01drop"])("%j counts for nothing", (message) => {
+    expect(pickOf(text(message))).toBeNull();
+  });
+
+  it.each(["!hotwords", "\u034f!hotwords", "\u3164 !hotwords", "\uff01hotwords stop", "\u200b!hot\u034fwords\ufe0f stop"])(
+    "what is the command never counts as a word: %j", (message) => {
+      expect(parseHotWordsCommand(message)).not.toBeNull();
+      expect(pickOf(text(message))).toBeNull();
+    });
+});
+
+it("limits and times are those of the spec", () => {
+  expect(HOT_WORDS_LIMITS).toEqual({ persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 });
+  expect(HOT_WORDS_TIMING).toEqual({ sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 });
+});

@@ -1,3 +1,4 @@
+import { HOT_WORDS_TIMING } from "../shared/hot-words";
 import type { EventStatus, RuleConditions } from "../shared/types";
 import { isCounterName } from "../actions/counter";
 import { encryptAesGcm } from "../crypto";
@@ -14,6 +15,7 @@ import {
 } from "./constants";
 import { MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelAdmin } from "./admin";
+import type { WidgetTiming } from "./widgets/chat-tap";
 
 interface FixtureEventOptions {
   count: number;
@@ -737,6 +739,22 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       throw new TypeError("invalid_block_terms_fixture");
     }
     this.writeKv("block_terms", JSON.stringify(terms));
+  }
+
+  /** A chat message as the widgets get it, without the rules and without the time at which it was written. */
+  tapChatForTest(event: unknown, messageId: string): void {
+    this.requireTestMode();
+    if (!isRecord(event)) throw new TypeError("invalid_event_fixture");
+    this.tapChat(event, messageId, null, Date.now());
+  }
+
+  /** Only what `timing` names is different, and only in this object until it restarts. `Infinity` switches the timer off. */
+  setWidgetTimingForTest(timing: Partial<WidgetTiming>): void {
+    this.requireTestMode();
+    if (!isRecord(timing) || !Object.entries(timing).every(([key, ms]) =>
+      key in HOT_WORDS_TIMING && typeof ms === "number" && ms >= 0)) throw new TypeError("invalid_widget_timing_fixture");
+    const { runtime } = this.widgetContext();
+    runtime.timing = { ...runtime.timing, ...timing };
   }
 
   /** `bodyIncludes`: Die Antwort gilt nur für eine Anfrage, deren Inhalt diesen Text enthält. */

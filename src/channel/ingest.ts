@@ -59,6 +59,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
   protected shouldFailNextIngestAfterEventForTest = false;
 
   protected abstract counterReferencesFromRules(rules: Rule[], forceRuleId?: number): string[];
+  /** For the widgets. Never throws, and leaves the event and everything the rules remember as it is. */
+  protected abstract tapChat(event: Record<string, unknown>, messageId: string, sentAt: number | null, now: number): void;
 
   async ingest(
     type: unknown,
@@ -195,6 +197,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         eventForParse = { ...eventForParse, alertwerk_sub: subStamp };
       }
     }
+    if (!isTest && type === "channel.chat.message") this.tapChat(event, messageId, firstDeliveryTs as number, now);
     if (!isTest && type === "channel.chat.message" && !this.hasEnabledChatRule()) return "silent";
     if (!isTest && type === "channel.chat.message" && this.rememberChatDelivery(messageId, now)) return "duplicate";
     const parsedResult = parseEvent(type, version, eventForParse);

@@ -8,12 +8,14 @@ import { isRecord, parseJson, isTwitchId, readGeneration, closeSocket } from "./
 import { EVENTSUB_RECONCILE_DELAYS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
 import { CHAT_EVENT_TYPE, ruleNeeds, type ChatActivationContext } from "./changes/chat-activation";
+import { storedSchemaVersion } from "./changes/context";
 import { changeRefusal, tryChange } from "./changes/record";
 import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
 import type { ChangeActor } from "../shared/changes";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
-import { clearWidgetLive } from "./widgets/live";
+import { clearWidgetLive, WIDGET_SCHEMA_VERSION } from "./widgets/live";
+import { hasChatWidget } from "./widgets/store";
 
 const SUBSCRIPTION_COVERAGE_TYPES = new Set([
   "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
@@ -110,9 +112,17 @@ export abstract class ChannelEventSub extends ChannelStage {
       useful.add("channel.subscription.end");
       useful.add("channel.chat.notification");
     }
+    if (this.widgetsWantChat()) useful.add(CHAT_EVENT_TYPE);
     return EVENTSUB_DEFINITIONS.filter((definition) => useful.has(definition.type))
       .sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")))
       .map((definition) => definition.type);
+  }
+
+  /** The migrations ask before there is a table for widgets, and that answer must not outlive them. */
+  protected widgetsWantChat(): boolean {
+    if (storedSchemaVersion(this.changeContext()) < WIDGET_SCHEMA_VERSION) return false;
+    this.widgetChatWanted ??= hasChatWidget({ sql: this.ctx.storage.sql });
+    return this.widgetChatWanted;
   }
 
   private requiredSubscriptionCoverageTypes(types = this.eventSubTypes()): string[] {
@@ -709,12 +719,13 @@ export abstract class ChannelEventSub extends ChannelStage {
   }
 
   private scheduleEventSubReconcile(reason: string): boolean {
+    const missing = reason === "chat_capacity" ? { chatSlotMissing: true } : {};
     const current = parseJson(this.readKv("eventsub_reconcile_retry"));
     const attempt = isRecord(current) && Number.isSafeInteger(current.attempt)
       ? Math.max(0, Math.min(EVENTSUB_RECONCILE_DELAYS.length, current.attempt as number)) : 0;
     if (attempt >= EVENTSUB_RECONCILE_DELAYS.length) {
       this.writeKv("eventsub_reconcile_retry", "null");
-      this.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
+      this.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now(), ...missing });
       return false;
     }
     const generation = readGeneration(this.readKv("eventsub_retry_generation")) + 1;
@@ -726,7 +737,7 @@ export abstract class ChannelEventSub extends ChannelStage {
       nextAt: Date.now() + EVENTSUB_RECONCILE_DELAYS[attempt]!,
       reason: reason.slice(0, 64), generation
     }));
-    this.setEventSubSyncStatus({ status: "retrying", updatedAt: Date.now() });
+    this.setEventSubSyncStatus({ status: "retrying", updatedAt: Date.now(), ...missing });
     return true;
   }
 
@@ -850,6 +861,8 @@ export abstract class ChannelEventSub extends ChannelStage {
           !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
       if (!this.persistEventSubState(activeReconciliation.generation, result.state)) return;
       const failedTypes = [...result.failedTypes, ...(chatCapacityMissing ? ["channel.chat.message"] : [])];
+      // A slot that is only reserved is not missing: whoever saves right now is about to confirm it.
+      let chatSlotMissing = chatCapacityMissing && !chatReservationPending;
       // Rules that only wait for the slot have their own retries; here they just keep one that is there. If nobody needs the
       // slot any more, the directory has to learn the revision before a reservation is committed late with an older one.
       if (!chatCapacityMissing && (desiredTypes.includes("channel.chat.message") || chatSlotCommitted ||
@@ -859,7 +872,10 @@ export abstract class ChannelEventSub extends ChannelStage {
           readGeneration(this.readKv("eventsub_retry_generation")),
           readGeneration(this.readKv("eventsub_reconcile_generation"))) ||
             !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
-        if (!slotSynced) failedTypes.push("channel.chat.message");
+        if (!slotSynced) {
+          failedTypes.push("channel.chat.message");
+          chatSlotMissing = true;
+        }
       }
       this.applySubscriptionCoverageChange(Date.now(), () => undefined, { interruptedTypes: failedTypes });
       if (failedTypes.length > 0) {
@@ -867,7 +883,7 @@ export abstract class ChannelEventSub extends ChannelStage {
         const exhausted = this.readKv("eventsub_reconcile_retry") === "null";
         this.setEventSubSyncStatus({ status: exhausted ? "failed" : "partial", updatedAt: Date.now(),
           created: result.created, removed: result.removed, failedTypes,
-          subscriptionCount: result.state.ids.length });
+          subscriptionCount: result.state.ids.length, ...(chatSlotMissing ? { chatSlotMissing } : {}) });
         completed = true;
       } else if (result.pendingTypes.length > 0) {
         const exhausted = attempt + 1 >= EVENTSUB_RECONCILE_DELAYS.length;

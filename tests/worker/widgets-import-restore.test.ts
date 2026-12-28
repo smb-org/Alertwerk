@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, call, check, codes, element, lastSeq, manageChannels, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, show, stored,
-  widgets } from "./widget-fixtures";
+import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, show,
+  STORED_SETTINGS, stored, widgets, withoutReconciliation } from "./widget-fixtures";
 
 // Taking back an import with widgets: what it created goes, what it replaced comes back.
 
 manageChannels();
+withoutReconciliation();
 
 const without = (seq: number): Json => ({ remove_imported: [{ seq }] });
 
@@ -29,7 +30,7 @@ async function replaced(): Promise<{ channel: Channel; a: Json; before: Awaited<
   const channel = await addChannel();
   const a = await changeWidget(channel, await newWidget(channel, "A"), { place: PLACE });
   await addPlace(channel, a);
-  await sql(channel, "UPDATE widget SET settings = '{\"v\":1}'");
+  await sql(channel, "UPDATE widget SET settings = ?", STORED_SETTINGS);
   const before = await stored(channel);
   const seq = await importWidgets(channel, exported({ name: "B", places: [{ overlay: "main", x: 0, y: 0, sw: 10 }] }));
   return { channel, a, before, b: (await widgets(channel))[0]!, seq };

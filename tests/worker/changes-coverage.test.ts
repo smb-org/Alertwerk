@@ -62,6 +62,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "GET /admin/channels": READS, "POST /admin/channels": CREATE,
   "POST /admin/channels/*/suspend": logged("Sperren", "Freigeben", "Sperre im Alarm"),
   "POST /__test/session": { not: "nur mit TEST_MODE auf localhost" },
+  "POST /__test/chat": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
   "GET /auth/login": SESSION, "GET /auth/me": SESSION, "POST /auth/logout": SESSION,
   "GET /auth/authorize": { not: "leitet zu Twitch weiter, erst die Rückkehr speichert" },
   "GET /auth/callback": logged("Autorisieren"),
@@ -800,6 +801,7 @@ describe("Wirkung", () => {
     expect(await post("/topfi/test")).toBe(202);
     // Without Twitch, Google and a played scene these end early; what they write before is part of the comparison.
     for (const path of ["/subscriptions/reconcile", "/voices/preview", `/events/${String(seq)}/replay`]) await post(path);
+    await channel.rpc.setEventSubSyncStatus!({ status: "skipped_local" });
     for (const action of ["show", "hide"]) expect(await post(`/widgets/${String(widget.id)}/${action}`)).toBe(204);
     await alarm(channel);
 
@@ -811,6 +813,6 @@ describe("Wirkung", () => {
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);
-    expect(missing).toEqual(["POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
+    expect(missing).toEqual(["POST /__test/chat", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
   });
 });

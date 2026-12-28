@@ -223,7 +223,7 @@
         "record_id": "widget-woerter",
         "kind": "hot_words",
         "name": "Wörter",
-        "settings": "{\"v\":1}",
+        "settings": "{\"entries\":5,\"min_persons\":2,\"operators\":\"mods\",\"auto_hide_min\":null,\"extra_fillers\":[],\"ignored_logins\":[\"fossabot\"],\"v\":1}",
         "revision": 3,
         "updated_at": 7000,
         "places": [

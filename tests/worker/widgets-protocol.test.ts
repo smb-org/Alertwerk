@@ -4,12 +4,14 @@ import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { describe, expect, it, vi } from "vitest";
 import type { WidgetContext } from "../../src/channel/widgets/context";
 import { serverKind } from "../../src/channel/widgets/kinds";
-import { sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
+import { readWidgetLive, sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
+import { SETTINGS, STORED_SETTINGS, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
+withoutReconciliation();
 
 const HOT_WORDS = widgetKindInfo("hot_words")!;
 const PLACE = { x: 10, y: -20.5, sw: 40 };
@@ -66,13 +68,14 @@ async function news(channel: Channel, ...overlays: Overlay[]): Promise<Json[]> {
 }
 
 const insertOther = (channel: Channel, id: number, name: string): Promise<Json[]> =>
-  sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, '{\"v\":1}', 1)",
-    id, `record-${String(id)}`, name);
+  sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, ?, 1)",
+    id, `record-${String(id)}`, name, STORED_SETTINGS);
 
 describe("after hello", () => {
   it("a page with the capability gets one message with everything that is shown, by id", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
+    vi.spyOn(serverKind("hot_words"), "view").mockReturnValue(null);
     await insertOther(channel, 7, "Zweites");
     await insertOther(channel, 8, "Verborgen");
     await show(channel, { id: 7 });
@@ -84,8 +87,8 @@ describe("after hello", () => {
     hello(overlay, CAPS);
     const live = await sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
     await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [
-      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: {}, data: null },
-      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: {}, data: null }
+      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null },
+      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null }
     ] }]));
   });
 
@@ -99,7 +102,7 @@ describe("after hello", () => {
     await vi.waitFor(async () => expect(await widgetMessages(channel, overlay))
       .toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]));
     await show(channel, widget);
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, null); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await widgetMessages(channel, overlay)).toHaveLength(3);
     expect(await widgetMessages(channel, old)).toEqual([]);
   });
@@ -169,7 +172,7 @@ describe("every open page hears of", () => {
 
   it("nothing that happens to a hidden widget", async () => {
     const { channel, widget, pages } = await setup();
-    await change(channel, await change(channel, widget, { name: "Runde", settings: {} }), { place: PLACE });
+    await change(channel, await change(channel, widget, { name: "Runde", settings: SETTINGS }), { place: PLACE });
     await restore(channel, await lastSeq(channel));
     const [current] = await listed(channel);
     expect(current).toMatchObject({ name: "Runde", place: DEFAULT_WIDGET_PLACE, live: null });
@@ -253,12 +256,17 @@ describe("every open page hears of", () => {
 
   it("new data of a shown widget", async () => {
     const { channel, widget, pages } = await setup();
+    vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
     vi.spyOn(serverKind("hot_words"), "view").mockImplementation((data) => ({ count: (data as Json | null)?.count ?? 0 }));
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, { count: 1 }); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await news(channel, ...pages)).toEqual([]);
     await show(channel, widget);
     await news(channel, ...pages);
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, { count: 2, voters: ["geheim"] }); });
+    await within(channel, (ctx) => {
+      const { shown_at } = readWidgetLive(ctx, widget.id as number)!;
+      writeWidgetLiveData(ctx, widget.id as number, shown_at, { count: 2, voters: ["geheim"] }, Date.now());
+      sendWidgetData(ctx, widget.id as number);
+    });
     expect(await news(channel, ...pages)).toEqual([{ t: "widget_data", id: widget.id, data: { count: 2 } }]);
   });
 });
@@ -269,13 +277,14 @@ describe("what leaves the server", () => {
     const widget = await newWidget(channel);
     await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5,\"intern\":\"geheim\"}'");
     const display = vi.spyOn(HOT_WORDS, "display").mockImplementation(({ entries }) => ({ entries }));
+    vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
     const view = vi.spyOn(serverKind("hot_words"), "view").mockReturnValue({ top: [] });
     const overlay = await openCapable(channel);
     await show(channel, widget);
     await sql(channel, "UPDATE widget_live SET data = '{\"voters\":[\"geheim\"]}'");
     await within(channel, (ctx) => {
       sendWidgets(ctx);
-      sendWidgetData(ctx, widget.id as number, { voters: ["geheim"] });
+      sendWidgetData(ctx, widget.id as number);
     });
     const received = await widgetMessages(channel, overlay);
     expect(received.slice(-2)).toMatchObject([{ t: "widgets", items: [{ settings: { entries: 5 }, data: { top: [] } }] },
@@ -283,7 +292,7 @@ describe("what leaves the server", () => {
     // The version of the settings is nothing a kind gets to see.
     expect(display).toHaveBeenLastCalledWith({ entries: 5, intern: "geheim" });
     expect(view).toHaveBeenCalledTimes(3);
-    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" });
+    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, []);
     expect(JSON.stringify(received)).not.toContain("geheim");
   });
 
@@ -293,9 +302,10 @@ describe("what leaves the server", () => {
     const overlay = await openCapable(channel);
     await show(channel, widget);
     await within(channel, (ctx) => {
-      writeWidgetLiveData(ctx, widget.id as number, { voters: ["geheim"] }, Date.now());
+      const { shown_at } = readWidgetLive(ctx, widget.id as number)!;
+      writeWidgetLiveData(ctx, widget.id as number, shown_at, { voters: ["geheim"] }, Date.now());
       sendWidgets(ctx);
-      sendWidgetData(ctx, widget.id as number, { voters: ["geheim"] });
+      sendWidgetData(ctx, widget.id as number);
     });
     const received = await widgetMessages(channel, overlay);
     expect(received).toHaveLength(3);
@@ -309,7 +319,7 @@ describe("what leaves the server", () => {
     await sql(channel, "INSERT INTO widget_live (widget_id, shown_at, hide_at, saved_at) VALUES (7, 1, ?, 1)", Date.now() + 60_000);
     const overlay = await openCapable(channel);
     await show(channel, widget);
-    await within(channel, (ctx) => { sendWidgetData(ctx, 7, { count: 1 }); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, 7); });
     const received = await widgetMessages(channel, overlay);
     expect(received).toHaveLength(1);
     expect((received[0]!.items as Json[]).map((item) => item.id)).toEqual([widget.id]);
@@ -352,7 +362,7 @@ describe("the owner of the stage", () => {
     await show(channel, widget);
     await listed(channel);
     const current = await change(channel, widget, { name: "Runde" });
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, null); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     await hide(channel, widget);
     await show(channel, widget);
     await call(channel, "DELETE", `/widgets/${String(widget.id)}`, identity(current));

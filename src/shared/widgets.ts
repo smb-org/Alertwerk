@@ -1,4 +1,6 @@
 /** Vokabular der Widget-Arten für Server, Dashboard und Overlay. */
+import { defaultHotWordsSettings, HOT_WORDS_SAMPLE, validateHotWordsSettings } from "./hot-words";
+
 export type WidgetKind = "hot_words";
 
 export const WIDGET_LIMIT = 20;
@@ -74,18 +76,17 @@ const HOT_WORDS: WidgetKindInfo = {
   single: true,
   v: 1,
   needsChat: true,
-  available: false,
+  available: true,
   size: { w: 560, h: 560 },
   safetyMs: HOT_WORDS_SAFETY_MS,
-  sample: null,
-  defaults: () => ({}),
+  sample: HOT_WORDS_SAMPLE,
+  defaults: () => ({ ...defaultHotWordsSettings() }),
   validate(raw) {
-    if (!isRecord(raw)) return { ok: false, fields: [{ field: "settings", code: "object_required" }] };
-    const fields = Object.keys(raw).map((field) => ({ field, code: "unknown" }));
-    return fields.length > 0 ? { ok: false, fields } : { ok: true, settings: {} };
+    const checked = validateHotWordsSettings(raw);
+    return checked.ok ? { ok: true, settings: { ...checked.settings } } : checked;
   },
-  display: () => ({}),
-  hideAfterMs: () => HOT_WORDS_SAFETY_MS
+  display: ({ entries, min_persons }) => ({ entries, min_persons }),
+  hideAfterMs: ({ auto_hide_min }) => typeof auto_hide_min === "number" ? auto_hide_min * 60 * 1000 : HOT_WORDS_SAFETY_MS
 };
 
 export function widgetKindInfo(kind: string): WidgetKindInfo | null {

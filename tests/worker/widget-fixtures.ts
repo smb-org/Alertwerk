@@ -1,10 +1,17 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { expect, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, vi } from "vitest";
+import { ChannelObject } from "../../src/channel";
+import { countWord, type HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { handleRequest } from "../../src/index";
+import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
+import { widgetKindInfo } from "../../src/shared/widgets";
 import { call, identity, openOverlay, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 
 // Widgets, exports and pages for the tests of moving a configuration with widgets.
 
+/** The settings of a new hot_words widget, and the text of them in the database. */
+export const SETTINGS = widgetKindInfo("hot_words")!.defaults();
+export const STORED_SETTINGS = JSON.stringify({ ...SETTINGS, v: 1 });
 export const PLACE = { x: 10, y: -20.5, sw: 40 };
 const TOKEN = { authorization: `Bearer ${testEnv.ADMIN_TOKEN!}` };
 
@@ -38,7 +45,7 @@ export async function importInto(channel: Channel, body: Json): Promise<{ status
 
 /** A widget as an export has it. */
 export const exported = (values: Json = {}): Json =>
-  ({ kind: "hot_words", name: "Importiert", settings: {}, places: [{ overlay: "main", ...PLACE }], ...values });
+  ({ kind: "hot_words", name: "Importiert", settings: SETTINGS, places: [{ overlay: "main", ...PLACE }], ...values });
 
 /** A page that can show widgets, and what it got about them since the last call: a marker sent last is waited for. */
 export async function openPage(channel: Channel): Promise<() => Promise<Json[]>> {
@@ -54,6 +61,49 @@ export async function openPage(channel: Channel): Promise<() => Promise<Json[]>>
     await vi.waitFor(() => expect(messages.some((message) => message.mark === mark)).toBe(true));
     return messages.splice(0).filter((message) => message.t === "widgets" || message.t === "widget_data");
   };
+}
+
+/** As if Hot Words were not released yet, until the end of the test. In test mode it can be created all the same. */
+export function hotWordsUnavailable(): void {
+  const available = vi.spyOn(widgetKindInfo("hot_words")!, "available", "get").mockReturnValue(false);
+  onTestFinished(() => { available.mockRestore(); });
+}
+
+/** The state of a channel in local operation, where a widget can be shown without a subscription for the chat. */
+export const LOCAL_CHAT = { status: "skipped_local" };
+
+/**
+ * Call it once per file, for tests of the alarm: a widget that comes or goes has the EventSub subscriptions reconciled, which
+ * is due at once and asks Twitch. Here that is over at once, as in local operation, so that the widget can be shown.
+ * `widgets-chat-need.test.ts` and `widgets-chat-state.test.ts` are about the real one.
+ */
+export function withoutReconciliation(): void {
+  beforeEach(() => {
+    vi.spyOn(ChannelObject.prototype as unknown as { queueEventSubReconcile(): Promise<void> }, "queueEventSubReconcile")
+      .mockImplementation(function (this: ChannelObject) {
+        this.setEventSubSyncStatus(LOCAL_CHAT);
+        return Promise.resolve();
+      });
+  });
+}
+
+/** Until the object restarts, counts stay in memory: nobody sends or saves them by itself. */
+export async function withoutWidgetTimer(channel: Channel): Promise<void> {
+  await channel.rpc.setWidgetTimingForTest!({ sendMs: Infinity, saveMs: Infinity });
+}
+
+/** The words that each person has been counted for; null for one that is no longer in the round. */
+export function votesOf({ persons, words }: HotWordsRound): Record<string, Array<string | null>> {
+  const keys = new Map(Object.entries(words).map(([key, { id }]) => [id, key]));
+  return Object.fromEntries(Object.entries(persons).map(([person, ids]) => [person, ids.map((id) => keys.get(id) ?? null)]));
+}
+
+/** Takes the room that is left for words. Each one has two persons, so that none of them gives way to another. */
+export function fillWords(round: HotWordsRound): void {
+  for (let index = Object.keys(round.words).length; index < HOT_WORDS_LIMITS.words; index += 1) {
+    const word = { key: `wort${String(index)}`, label: "wort", emote_id: null };
+    for (const side of ["a", "b"]) expect(countWord(round, `${side}${String(index % 100)}`, word)).toBe(true);
+  }
 }
 
 /** The channel plans its alarms again, as outside of tests. */

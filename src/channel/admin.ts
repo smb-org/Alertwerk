@@ -46,6 +46,7 @@ import { tableLookup, validateAlertDocument, validateRuleReferences, type Refere
 import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
+import { createWidgetRuntime, tapChat } from "./widgets/chat-tap";
 import type { WidgetContext } from "./widgets/context";
 import { sendWidgets, shownWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
@@ -97,6 +98,8 @@ interface StoredWebhookTarget {
 }
 
 export abstract class ChannelAdmin extends ChannelIngest {
+  private readonly widgetRuntime = createWidgetRuntime();
+
   protected async handleRulesCrud(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -356,7 +359,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private async handleWidgets(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
-    const response = await handleWidgetRoute(this.widgetContext(), request, path, actor);
+    const response = await handleWidgetRoute({ ...this.chatActivationContext(), ...this.widgetContext() }, request, path, actor);
     // Showing, hiding and deleting move the time at which the next widget has to be hidden.
     if (response?.ok && request.method !== "GET") await this.nextWake();
     return response;
@@ -1010,13 +1013,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const settings = this.prepareSettingsConfig(parsed.value);
     if (settings instanceof Response) return settings;
+    const shownBefore = shownWidgets(this.widgetContext());
     this.ctx.storage.transactionSync(() =>
       changeSettings(this.changeContext(), { groups: CONFIG_ROUTE_GROUPS, actor, now: Date.now() }, settings.save));
     settings.announce();
+    // Widgets are placed relative to the scene, and must not show a word any longer once its term is blocked.
+    if (shownWidgets(this.widgetContext()) !== shownBefore) this.notifyWidgets();
     return apiJson(settings.saved);
   }
 
-  /** Only checks. Call `save` in a transaction that also records the change, and `announce` once that is committed. */
+  /**
+   * Only checks. Call `save` in a transaction that also records the change, and `announce` once that is committed. It tells
+   * the pages nothing about widgets: only the caller knows what they showed before its transaction.
+   */
   private prepareSettingsConfig(value: Record<string, unknown>):
       Response | { save: () => void; announce: () => void; saved: Record<string, unknown> } {
     const allowed: string[] = ["expected_revision", "block_terms", ...Object.values(CONFIG_GROUPS).flat()];
@@ -1111,10 +1120,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     };
     const announce = (): void => {
-      if (!sceneSizeChanged) return;
-      this.notifyTopfiOverlayConfigChanged();
-      // The places of widgets are relative to the scene.
-      if (shownWidgets(this.widgetContext()) !== null) this.notifyWidgets();
+      if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged();
     };
     return { save, announce,
       saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
@@ -1734,7 +1740,22 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected widgetContext(): WidgetContext {
     return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
       overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
-      send, testMode: this.actionEnvironment().TEST_MODE === "1" };
+      send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
+      syncStatus: () => this.getEventSubSyncStatus(),
+      enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}),
+      runtime: this.widgetRuntime, blockTerms: () => this.blockTerms() };
+  }
+
+  protected tapChat(event: Record<string, unknown>, messageId: string, sentAt: number | null, now: number): void {
+    try {
+      // What is remembered comes first: without a widget a message must cost nothing, not even the question for the version.
+      if (!(this.widgetChatWanted ?? this.widgetsWantChat())) return;
+      tapChat({ ...this.widgetContext(), channelId: () => this.readKv("channel_id"),
+        isBlocked: (actor) => this.isBlockedActor(actor),
+        wake: () => this.trackBackgroundWork(this.nextWake(now)) }, event, messageId, sentAt, now);
+    } catch (error) {
+      console.error(`widget_chat_tap_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
   }
 
   /** Tells every open overlay which widgets are shown. */

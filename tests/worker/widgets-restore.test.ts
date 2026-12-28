@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { addChannel, call, check, codes, element, identity, lastSeq, manageChannels, newAlert, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
+import { hotWordsUnavailable, LOCAL_CHAT, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
 
 manageChannels();
 
@@ -24,8 +25,8 @@ async function restore(channel: Channel, seqs: number[], more: Json = {}): Promi
 /** A widget next to the only one of its kind that a channel can have. */
 async function insertWidget(channel: Channel, name: string, values: Json = {}): Promise<Json> {
   const { kind = "fixture", id = null } = values;
-  return (await sql(channel, `INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, ?, ?, '{"v":1}', 1)
-    RETURNING *`, id as number | null, crypto.randomUUID(), kind as string, name))[0]!;
+  return (await sql(channel, `INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, ?, ?, ?, 1)
+    RETURNING *`, id as number | null, crypto.randomUUID(), kind as string, name, STORED_SETTINGS))[0]!;
 }
 
 /** Changes the stored state before the change `seq`. */
@@ -63,10 +64,19 @@ describe("a deleted widget", () => {
 
     expect(await stored(channel)).toEqual([{ ...before[0], revision: highWater + 1, updated_at: expect.any(Number) }]);
     expect(await places(channel)).toEqual(placesBefore);
-    expect(await widgets(channel)).toMatchObject([{ name: "Runde", settings: {}, place: PLACE, live: null }]);
+    expect(await widgets(channel)).toMatchObject([{ name: "Runde", settings: SETTINGS, place: PLACE, live: null }]);
     expect(await sql(channel, `SELECT element_kind, element_key, before, source_seq FROM change_element WHERE seq = ?`, await lastSeq(channel)))
       .toEqual([{ element_kind: "widget", element_key: widget.record_id, before: null, source_seq: seq }]);
     expect((await check(channel, [seq])).applicable).toBe(false);
+  });
+
+  it("comes back outside of test mode, too", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const seq = await remove(channel, "/widgets", widget);
+    await channel.rpc.setActionEnvironmentForTest!({ TEST_MODE: "0" });
+    expect(await restore(channel, [seq])).toMatchObject({ restored: 1 });
+    expect(await widgets(channel)).toMatchObject([{ record_id: widget.record_id, name: "Wörter", settings: SETTINGS }]);
   });
 
   it("is not overwritten by whoever still has it from before the deletion", async () => {
@@ -200,7 +210,7 @@ describe("a stored state that cannot be written again", () => {
     ["broken settings", { settings: "{" }, "corrupt"],
     ["places without the needed form", { places: [["main", 1, 2]] }, "corrupt"],
     ["settings of a later version", { settings: '{"v":2}' }, "old_format"],
-    ["settings that are not allowed", { settings: '{"v":1,"entries":5}' }, "old_format"],
+    ["settings that are not allowed", { settings: JSON.stringify({ ...SETTINGS, v: 1, farbe: "rot" }) }, "old_format"],
     ["settings that are no object", { settings: "[]" }, "old_format"],
     ["an unknown kind", { kind: "fixture" }, "old_format"],
     ["an empty name", { name: "" }, "old_format"],
@@ -222,6 +232,7 @@ describe("a stored state that cannot be written again", () => {
   }
 
   it("is refused outside of test mode as long as its kind is not available", async () => {
+    hotWordsUnavailable();
     const channel = await addChannel();
     const seq = await remove(channel, "/widgets", await newWidget(channel));
     await channel.rpc.setActionEnvironmentForTest!({ TEST_MODE: "0" });
@@ -231,9 +242,9 @@ describe("a stored state that cannot be written again", () => {
   it("but settings without a version are written with the one of today", async () => {
     const channel = await addChannel();
     const seq = await remove(channel, "/widgets", await newWidget(channel));
-    await editState(channel, seq, { settings: "{}" });
+    await editState(channel, seq, { settings: JSON.stringify(SETTINGS) });
     await restore(channel, [seq]);
-    expect((await stored(channel))[0]!.settings).toBe('{"v":1}');
+    expect((await stored(channel))[0]!.settings).toBe(STORED_SETTINGS);
   });
 });
 
@@ -252,6 +263,7 @@ describe("the overlays", () => {
     const alertSeq = await remove(channel, "/alerts", await newAlert(channel, "Tanz"));
     const widget = await change(channel, await newWidget(channel), { name: "Runde" });
     const widgetSeq = widget.seq as number;
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
     const notices = await countNotices(channel);
     await restore(channel, [alertSeq]);

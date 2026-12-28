@@ -1,0 +1,232 @@
+import { getChatBadgeRoles } from "../../events";
+import {
+  defaultHotWordsSettings, HOT_WORDS_FILLERS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord,
+  type HotWordsSettings
+} from "../../shared/hot-words";
+import { CHAT_EVENT_TYPE } from "../changes/chat-activation";
+import { getEventActor, isRecord } from "../helpers";
+import type { EventActor } from "../types";
+import type { WidgetContext } from "./context";
+import { countWord, hasCounted, type HotWordsRound } from "./hot-words-round";
+import {
+  announceSwitch, roundInMemory, runningRound, sendWidgetData, writeHidden, writeShown, writeWidgetLiveData, type RunningRound
+} from "./live";
+import { decodeWidgetSettings } from "./store";
+
+/**
+ * Before the id of a message in `seen_id`, for a command that was obeyed. Only this file reads and writes these rows: the
+ * rules have their own for the same message.
+ */
+const COMMAND_SEEN_PREFIX = "w:";
+/** An exclamation mark in every form that `parseHotWordsCommand` reads as one. */
+const COMMAND_MARK = /[!\uFE15\uFE57\uFF01]/u;
+
+export type WidgetTiming = typeof HOT_WORDS_TIMING;
+
+/**
+ * What the object keeps in memory of the round that runs. `round` belongs to exactly one showing, `owner`, and is only to be
+ * trusted after `runningRound` or `roundInMemory` (`live.ts`) has compared that with the database.
+ */
+export interface WidgetRuntime {
+  owner: { widget_id: number; record_id: string; shown_at: number } | null;
+  round: HotWordsRound | null;
+  /** Whether the database was asked for a running round. If there was none, only a showing can change that. */
+  loaded: boolean;
+  /** When the first change was made that `widget_live.data` does not have yet, or saving last failed; null if it has them all. */
+  unsavedSince: number | null;
+  /** Whether something was counted since the pages were last looked after. */
+  isUnsent: boolean;
+  /** When the timer last looked after the pages, also if there was nothing to send. Not part of the round. */
+  lastSentAt: number;
+  /** What every open page shows of each widget: its view as a text. Without an entry nobody knows. */
+  lastSent: Map<number, string>;
+  /** Set exactly while something is unsent or unsaved. */
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Made of the settings with this text. */
+  filter: { settings: string; fillers: ReadonlySet<string>; ignoredLogins: ReadonlySet<string> } | null;
+  /** When a command last showed or hid the widget, 0 for never. Not part of the round: it has to outlive it. */
+  lastToggleAt: number;
+  /** To be replaced, never changed: it can be the constant that all channels share. */
+  timing: WidgetTiming;
+}
+
+export function createWidgetRuntime(timing: WidgetTiming = HOT_WORDS_TIMING): WidgetRuntime {
+  return { owner: null, round: null, loaded: false, unsavedSince: null, isUnsent: false, lastSentAt: 0, lastSent: new Map(),
+    timer: null, filter: null, lastToggleAt: 0, timing };
+}
+
+export interface ChatTapContext extends WidgetContext {
+  channelId(): string | null;
+  /** Reads the database. */
+  isBlocked(actor: EventActor): boolean;
+  /** Has the next alarm planned, because the time to hide a widget has changed. */
+  wake(): void;
+}
+
+/**
+ * Hears every chat message before the rules do, and must leave no trace for them: no call of `chatSpamGuard`,
+ * `trackChatMessage`, `consumeChatActionCapacity` or `rememberChatDelivery`, no change of the event, no network. The caller
+ * catches errors. Only a command needs care if it is delivered twice: a person counts once for each word, and what was
+ * written before the round began does not count. `sentAt` is the time stamp of Twitch, null if there is none.
+ */
+export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, messageId: string, sentAt: number | null,
+  now: number): void {
+  const command = readCommand(event);
+  if (command) {
+    obeyCommand(ctx, command, event, messageId, now);
+    return;
+  }
+  const running = runningRound(ctx, now);
+  if (running && (sentAt === null || sentAt >= running.shownAt)) countMessage(ctx, running, event, now);
+}
+
+function readCommand({ message }: Record<string, unknown>): "toggle" | "stop" | null {
+  if (!isRecord(message) || typeof message.text !== "string" || !COMMAND_MARK.test(message.text)) return null;
+  return parseHotWordsCommand(message.text);
+}
+
+/**
+ * A command that is refused or locked writes nothing. One that is obeyed is remembered in the transaction that switches, so
+ * that it works exactly once: also after a restart, and also if the rules fail afterwards. That includes a stop with nothing
+ * to hide, which would otherwise end a later round if it is delivered again.
+ */
+function obeyCommand(ctx: ChatTapContext, command: "toggle" | "stop", event: Record<string, unknown>, messageId: string,
+  now: number): void {
+  const widget = ctx.sql.exec<{ id: number; settings: string; shown_at: number | null; hide_at: number | null }>(
+    `SELECT widget.id, widget.settings, live.shown_at, live.hide_at
+     FROM widget LEFT JOIN widget_live AS live ON live.widget_id = widget.id
+     WHERE widget.kind = 'hot_words' ORDER BY widget.id LIMIT 1`).toArray()[0];
+  if (!widget || !mayOperate(ctx, event, settingsOf(widget.settings).operators)) return;
+  const { lastToggleAt, timing } = ctx.runtime;
+  // Showing in any way locks through `shown_at`, also after a restart. That a command hid the widget is only in memory.
+  if (command === "toggle" && now - Math.max(widget.shown_at ?? 0, lastToggleAt) < timing.toggleLockMs) return;
+  const seenId = COMMAND_SEEN_PREFIX + messageId;
+  if (ctx.sql.exec("SELECT 1 FROM seen_id WHERE message_id = ?", seenId).toArray().length > 0) return;
+
+  // The pages have already hidden one that is overdue, even if the alarm is late.
+  const isShown = widget.hide_at !== null && widget.hide_at > now;
+  let hasSwitched = false as boolean;
+  ctx.transaction(() => {
+    if (command === "toggle" && !isShown) {
+      hasSwitched = writeShown(ctx, widget.id, now).ok;
+      if (!hasSwitched) return;
+    } else hasSwitched = writeHidden(ctx, widget.id);
+    ctx.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, 0)", seenId, now);
+  });
+  if (!hasSwitched) return;
+  ctx.runtime.lastToggleAt = now;
+  ctx.wake();
+  announceSwitch(ctx, widget.id);
+}
+
+function mayOperate(ctx: ChatTapContext, event: Record<string, unknown>, operators: HotWordsSettings["operators"]): boolean {
+  const writer = writerOf(ctx, event);
+  return writer !== null && (writer.isBroadcaster || operators === "mods" && getChatBadgeRoles(event).includes("mod"));
+}
+
+/** Null if the message names nobody, or comes from another channel of a shared chat. */
+function writerOf(ctx: ChatTapContext, event: Record<string, unknown>):
+  { id: string; actor: EventActor; isBroadcaster: boolean } | null {
+  const { source_broadcaster_user_id: source } = event;
+  const actor = getEventActor(event, CHAT_EVENT_TYPE);
+  const channelId = ctx.channelId();
+  if (!actor.id || (source && source !== channelId)) return null;
+  return { id: actor.id, actor, isBroadcaster: actor.id === channelId };
+}
+
+/**
+ * The order matters: the blocklist is only asked for a message that would count, and `countWord` notes votes that are lost, so
+ * nobody blocked may get there.
+ */
+function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, event: Record<string, unknown>, now: number): void {
+  const { message } = event;
+  if (!isRecord(message) || typeof message.text !== "string" || !Array.isArray(message.fragments)) return;
+  const writer = writerOf(ctx, event);
+  if (!writer || writer.isBroadcaster) return;
+  const { id, actor } = writer;
+  const { fillers, ignoredLogins } = filterOf(ctx.runtime, settings);
+  if (actor.login && ignoredLogins.has(actor.login.toLowerCase())) return;
+
+  const pick = pickHotWord({ text: message.text, fragments: message.fragments }, fillers);
+  if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
+  if (hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
+  const wasCapped = round.capped;
+  if (countWord(round, id, pick) || round.capped !== wasCapped) noteChange(ctx, now);
+}
+
+/** The tap itself sends and saves nothing: a message costs no write, however many there are. */
+function noteChange(ctx: ChatTapContext, now: number): void {
+  const { runtime } = ctx;
+  // Then the timer is already set for both.
+  if (runtime.isUnsent && runtime.unsavedSince !== null) return;
+  runtime.isUnsent = true;
+  runtime.unsavedSince ??= now;
+  setWidgetTimer(ctx, now);
+}
+
+/**
+ * Sends and saves what is due by `now`: at most one message each `sendMs`, the first one at once, and at most one write each
+ * `saveMs`. Only the timer calls it. If the round is gone or its time is over, nothing happens.
+ */
+export function flushWidgets(ctx: WidgetContext, now: number): void {
+  const { runtime } = ctx;
+  const isSendDue = sendDueAt(runtime) <= now;
+  const isSaveDue = saveDueAt(runtime) <= now;
+  // Noted before it is tried, so that what fails is tried again after the same pause and not at once.
+  if (isSendDue) runtime.lastSentAt = now;
+  if (isSaveDue) runtime.unsavedSince = now;
+  try {
+    const running = roundInMemory(ctx, now);
+    if (!running || !runtime.owner) return;
+    const { widget_id, shown_at } = runtime.owner;
+    if (isSaveDue) {
+      writeWidgetLiveData(ctx, widget_id, shown_at, running.round, now);
+      runtime.unsavedSince = null;
+    }
+    if (isSendDue) {
+      sendWidgetData(ctx, widget_id, true);
+      runtime.isUnsent = false;
+    }
+  } finally { setWidgetTimer(ctx, now); }
+}
+
+/** For the next thing that is due, instead of the timer before. While it is set, the object stays in memory. */
+function setWidgetTimer(ctx: WidgetContext, now: number): void {
+  const { runtime } = ctx;
+  stopWidgetTimer(runtime);
+  const dueAt = Math.min(sendDueAt(runtime), saveDueAt(runtime));
+  if (dueAt === Infinity) return;
+  runtime.timer = setTimeout(() => {
+    runtime.timer = null;
+    try { flushWidgets(ctx, Date.now()); } catch (error) {
+      console.error(`widget_timer_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }, Math.max(0, dueAt - now));
+}
+
+/** Only for `dropRound` (`live.ts`) and for setting another one: a round that goes on needs its timer. */
+export function stopWidgetTimer(runtime: WidgetRuntime): void {
+  if (runtime.timer !== null) clearTimeout(runtime.timer);
+  runtime.timer = null;
+}
+
+function sendDueAt({ isUnsent, lastSentAt, timing }: WidgetRuntime): number {
+  return isUnsent ? lastSentAt + timing.sendMs : Infinity;
+}
+
+function saveDueAt({ unsavedSince, timing }: WidgetRuntime): number {
+  return unsavedSince === null ? Infinity : unsavedSince + timing.saveMs;
+}
+
+function filterOf(runtime: WidgetRuntime, text: string): NonNullable<WidgetRuntime["filter"]> {
+  if (runtime.filter?.settings === text) return runtime.filter;
+  const settings = settingsOf(text);
+  runtime.filter = { settings: text, fillers: new Set([...HOT_WORDS_FILLERS, ...settings.extra_fillers]),
+    ignoredLogins: new Set(settings.ignored_logins) };
+  return runtime.filter;
+}
+
+/** Checked on every way into the database. Should something be missing all the same, the chat still works. */
+function settingsOf(text: string): HotWordsSettings {
+  return { ...defaultHotWordsSettings(), ...decodeWidgetSettings(text)?.settings };
+}

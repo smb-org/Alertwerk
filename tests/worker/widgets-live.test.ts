@@ -16,8 +16,10 @@ import {
   type Channel, type Json
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
+import { LOCAL_CHAT, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
+withoutReconciliation();
 
 const NOW = Date.UTC(2026, 11, 28);
 const HOT_WORDS = widgetKindInfo("hot_words")!;
@@ -51,7 +53,7 @@ describe("showing and hiding", () => {
     const { id } = await newWidget(channel);
     await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5}'");
     const hideAfterMs = vi.spyOn(HOT_WORDS, "hideAfterMs").mockReturnValue(5_000);
-    const start = vi.spyOn(serverKind("hot_words"), "start").mockReturnValueOnce({ round: 1 });
+    const start = vi.spyOn(serverKind("hot_words"), "start").mockReturnValueOnce({ round: 1 }).mockReturnValueOnce(null);
     await within(channel, (ctx) => {
       expect(showWidget(ctx, id as number, NOW)).toEqual({ ok: true });
       expect(ctx.sql.exec("SELECT * FROM widget_live").toArray())
@@ -68,9 +70,10 @@ describe("showing and hiding", () => {
     });
   });
 
-  it("hides at the safety limit of hot_words, whose data is empty", async () => {
+  it("hides at the safety limit of hot_words, and stores nothing for a kind that begins without data", async () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
+    vi.spyOn(serverKind("hot_words"), "start").mockReturnValue(null);
     await within(channel, (ctx) => {
       showWidget(ctx, id as number, NOW);
       expect(readWidgetLive(ctx, id as number)).toEqual({ shown_at: NOW, hide_at: NOW + HOT_WORDS.safetyMs, data: null });
@@ -121,10 +124,10 @@ describe("showing and hiding", () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
     await within(channel, (ctx) => {
-      writeWidgetLiveData(ctx, id as number, { votes: 1 }, NOW);
+      writeWidgetLiveData(ctx, id as number, NOW, { votes: 1 }, NOW);
       expect(ctx.sql.exec("SELECT * FROM widget_live").toArray()).toEqual([]);
       showWidget(ctx, id as number, NOW);
-      writeWidgetLiveData(ctx, id as number, { votes: 2 }, NOW + 10);
+      writeWidgetLiveData(ctx, id as number, NOW, { votes: 2 }, NOW + 10);
       expect(ctx.sql.exec("SELECT shown_at, hide_at, saved_at, data FROM widget_live").toArray()).toEqual([
         { shown_at: NOW, hide_at: NOW + HOT_WORDS.safetyMs, saved_at: NOW + 10, data: '{"votes":2}' }]);
       expect(readWidgetLive(ctx, id as number)?.data).toEqual({ votes: 2 });
@@ -134,12 +137,13 @@ describe("showing and hiding", () => {
   it("shows the notice that the kind reads from the data, and nothing else of it", async () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
+    vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
     const notice = vi.spyOn(serverKind("hot_words"), "notice").mockReturnValue("word_limit");
     await within(channel, (ctx) => {
       expect(listWidgets(ctx)[0]!.live).toBeNull();
       expect(notice).not.toHaveBeenCalled();
       showWidget(ctx, id as number, NOW);
-      writeWidgetLiveData(ctx, id as number, { secret: 1 }, NOW);
+      writeWidgetLiveData(ctx, id as number, NOW, { secret: 1 }, NOW);
       expect(listWidgets(ctx)[0]!.live).toEqual({ shown_at: NOW, hide_at: NOW + HOT_WORDS.safetyMs, notice: "word_limit" });
       expect(notice).toHaveBeenCalledWith({ secret: 1 });
     });
@@ -288,6 +292,7 @@ describe("suspension", () => {
 
     expect(await suspend(channel, false)).toMatchObject({ ok: true });
     expect(await live(channel)).toEqual([]);
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     expect((await send(channel, "POST", `/widgets/${String(id)}/show`)).status).toBe(204);
   });
 

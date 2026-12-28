@@ -1,0 +1,248 @@
+/** Hot Words ohne Zustand: Einstellungen, welches Wort einer Nachricht zählt, der Command, Füllwörter und Grenzen. */
+import { capCharacters, hasUrlOrDomain, matchesBlockTerms, startsWithChatCommand } from "../text-policy";
+
+export interface HotWordsSettings {
+  /** Zeilen der Rangliste. */
+  entries: number;
+  /** Ab so vielen Personen erscheint ein Wort. */
+  min_persons: number;
+  /** Wer im Chat ein- und ausblendet. */
+  operators: "mods" | "broadcaster";
+  auto_hide_min: number | null;
+  /** Wie Schlüssel geschrieben, siehe `HotWordPick`. */
+  extra_fillers: string[];
+  ignored_logins: string[];
+}
+
+/** Was das Overlay von einer Runde bekommt. */
+export interface HotWordsData {
+  persons: number;
+  rows: Array<{ label: string; emote_id: string | null; n: number }>;
+}
+
+export const HOT_WORDS_SAMPLE: HotWordsData = {
+  persons: 42,
+  rows: [
+    { label: "ja", emote_id: null, n: 23 }, { label: "Kappa", emote_id: "25", n: 14 }, { label: "nein", emote_id: null, n: 8 },
+    { label: "2", emote_id: null, n: 4 }, { label: "vielleicht", emote_id: null, n: 2 }
+  ]
+};
+
+const EXTRA_FILLERS_MAX = 100;
+const IGNORED_LOGINS_MAX = 50;
+const LOGIN = /^[a-z0-9_]{1,25}$/;
+/** So lang darf ein Eintrag beider Listen ankommen, mit Leerraum und Satzzeichen. Ein Import begrenzt ihn sonst nicht. */
+const RAW_ENTRY_MAX = 200;
+/** So viele Einträge je erlaubtem dürfen ankommen, bevor leere und doppelte wegfallen. */
+const RAW_ENTRIES_FACTOR = 10;
+
+/** Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, und `candidates` je Nachricht. */
+export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 };
+
+export const HOT_WORDS_TIMING = { sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 };
+
+/**
+ * Artikel, Pronomen, Präpositionen, Konjunktionen und Laute. Nie hinein gehört, womit jemand antworten kann: „ja“, „nein“,
+ * „vielleicht“, Zahlen, einzelne Buchstaben, auch nicht „an“, „aus“, „auf“ und „zu“.
+ */
+export const HOT_WORDS_FILLERS: readonly string[] = [
+  "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines",
+  "ich", "du", "er", "sie", "es", "wir", "ihr", "mich", "dich", "mir", "dir", "uns", "euch", "ihm", "ihn", "mein", "dein", "sein",
+  "in", "im", "am", "mit", "von", "vom", "zum", "zur", "für", "bei", "beim", "nach", "um",
+  "und", "oder", "aber", "denn", "dass", "weil", "wenn", "als", "ist", "bin", "sind",
+  "äh", "ähm", "öh", "hm", "hmm", "oh", "ah", "uh", "uhm",
+  "the", "and", "or", "but", "if", "of", "to", "at", "for", "with", "from", "is", "are",
+  "it", "its", "my", "your", "you", "he", "she", "we", "they", "me", "this", "that"
+];
+
+export interface HotWordPick {
+  /** Das Wort in Kleinbuchstaben, bei einem Emote `EMOTE_KEY` und seine ID. */
+  key: string;
+  /** Wie die Person es geschrieben hat, bei einem Emote sein Name. */
+  label: string;
+  emote_id: string | null;
+}
+
+/** Steht nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
+const EMOTE_KEY = "emote ";
+const EMOTE_ID = /^[A-Za-z0-9_]{1,64}$/;
+/** Was niemand sieht: Steuerzeichen, Zeichen ohne Breite, halbe Surrogate, leere Blindenschrift. */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\u2800]/gu;
+/** Satzzeichen, Emojis, „^“ und „~“ am Rand eines Worts. Andere Symbole bleiben, sonst würde „<3“ zur Stimme für 3. */
+const EDGE = "\\p{P}^~\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\p{Regional_Indicator}";
+/** Das Wort ohne seine Ränder in Gruppe 1. In einem Zug vom Ende her, damit lange Texte nicht quadratisch kosten. */
+const WITHOUT_EDGES = new RegExp(`^[\\p{M}${EDGE}]*(.*[^\\p{Me}${EDGE}])?`, "su");
+/** „:D“, „:3“ oder „;-P“: Ohne Satzzeichen bliebe ein Buchstabe oder eine Zahl, die niemand gemeint hat. */
+const SMILEY = /^[:;=]-?[\p{L}\p{N}]$/u;
+const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
+/** Flagge, Landesteil oder Bild, auch aus bis zu vier Bildern zusammengesetzt wie eine Familie. */
+const PICTURE = "\\p{Extended_Pictographic}[\\uFE0F\\p{Emoji_Modifier}]{0,2}";
+const EMOJI = new RegExp("\\p{Regional_Indicator}{2}|\\u{1F3F4}[\\u{E0020}-\\u{E007E}]{1,6}\\u{E007F}|" +
+  `${PICTURE}(?:\\u200D${PICTURE}){0,3}`, "u");
+/** Hautton und Darstellung machen aus einem Emoji kein anderes Wort. */
+const EMOJI_VARIANT = /[\uFE0E\uFE0F\p{Emoji_Modifier}]/gu;
+
+export function defaultHotWordsSettings(): HotWordsSettings {
+  return { entries: 5, min_persons: 2, operators: "mods", auto_hide_min: null, extra_fillers: [], ignored_logins: ["fossabot"] };
+}
+
+/** Verlangt alle Felder. Leere und doppelte Einträge der Listen fallen weg. */
+export function validateHotWordsSettings(raw: unknown):
+  | { ok: true; settings: HotWordsSettings }
+  | { ok: false; fields: Array<{ field: string; code: string }> } {
+  if (!isRecord(raw)) return { ok: false, fields: [{ field: "settings", code: "object_required" }] };
+  const known = Object.keys(defaultHotWordsSettings());
+  const fields = Object.keys(raw).filter((field) => !known.includes(field)).map((field) => ({ field, code: "unknown" }));
+  const { entries, min_persons, operators, auto_hide_min } = raw;
+  if (!isIntegerIn(entries, 3, 10)) fields.push({ field: "entries", code: "range" });
+  if (!isIntegerIn(min_persons, 1, 10)) fields.push({ field: "min_persons", code: "range" });
+  if (operators !== "mods" && operators !== "broadcaster") fields.push({ field: "operators", code: "enum" });
+  if (auto_hide_min !== null && !isIntegerIn(auto_hide_min, 1, 120)) fields.push({ field: "auto_hide_min", code: "range" });
+  const readList = (field: "extra_fillers" | "ignored_logins", max: number, read: (entry: string) => string | null): string[] => {
+    const list = cleanList(raw[field], max, read);
+    if (Array.isArray(list)) return list;
+    fields.push({ field, code: list });
+    return [];
+  };
+  const extra_fillers = readList("extra_fillers", EXTRA_FILLERS_MAX, readFiller);
+  const ignored_logins = readList("ignored_logins", IGNORED_LOGINS_MAX, readLogin);
+  if (fields.length > 0) return { ok: false, fields };
+  return { ok: true, settings: { entries, min_persons, operators, auto_hide_min, extra_fillers, ignored_logins } as HotWordsSettings };
+}
+
+/** Die Einträge, wie `read` sie schreibt, sonst der Code des Fehlers. */
+function cleanList(raw: unknown, max: number, read: (entry: string) => string | null): string[] | string {
+  if (!Array.isArray(raw)) return "array_required";
+  if (raw.length > max * RAW_ENTRIES_FACTOR) return "limit_reached";
+  const entries = new Set<string>();
+  for (const value of raw as unknown[]) {
+    if (typeof value !== "string" || value.length > RAW_ENTRY_MAX) return "text";
+    if (value.trim() === "") continue;
+    const entry = read(value);
+    if (entry === null) return "text";
+    entries.add(entry);
+  }
+  return entries.size > max ? "limit_reached" : [...entries];
+}
+
+/**
+ * Als Schlüssel, damit der Eintrag genau das trifft, was im Chat gezählt würde. Nur, wenn der Schlüssel selbst wieder so
+ * gelesen wird: Aus „=D!“ würde „=d“, ein Smiley, und die gespeicherten Einstellungen wären beim nächsten Mal ungültig.
+ */
+function readFiller(entry: string): string | null {
+  const key = readKey(entry);
+  return key !== null && readKey(key) === key ? key : null;
+}
+
+function readKey(entry: string): string | null {
+  const [token, ...rest] = splitWords(entry);
+  return token === undefined || rest.length > 0 ? null : readWord(token)?.key ?? null;
+}
+
+function readLogin(entry: string): string | null {
+  const login = entry.trim().replace(/^@/, "").toLowerCase();
+  return LOGIN.test(login) ? login : null;
+}
+
+/**
+ * Das erste Wort, das kein Füllwort ist. Es fehlt bei einem Command und wenn unter den ersten Kandidaten keines ist.
+ * Sperrbegriffe prüft der Aufrufer am Ergebnis mit `matchesHotWordBlockTerms`: Hinter einem gesperrten Wort darf kein
+ * späteres nachrücken.
+ */
+export function pickHotWord(message: { text: string; fragments: unknown[] }, fillers: ReadonlySet<string>): HotWordPick | null {
+  if (startsWithChatCommand(withoutInvisible(message.text))) return null;
+  let seen = 0;
+  for (const candidate of candidates(message.fragments)) {
+    if (candidate && !fillers.has(candidate.key)) return candidate;
+    seen += 1;
+    if (seen >= HOT_WORDS_LIMITS.candidates) return null;
+  }
+  return null;
+}
+
+/**
+ * Ob ein gezeigtes Wort einen Sperrbegriff trifft. Beide Seiten werden so vereinheitlicht wie ein Wort aus dem Chat, dazu
+ * ohne Zeichen, die nur auf einem Buchstaben liegen. Schriften mit eigenen Vokalzeichen werden dadurch gröber verglichen.
+ */
+export function matchesHotWordBlockTerms(label: string, terms: readonly string[]): boolean {
+  // Kleinbuchstaben vor den Zeichen: Erst sie trennen den Punkt vom „İ“. Und davor NFKC, das ihn erst mit „I“ verbindet.
+  const unify = (text: string): string =>
+    withoutMarks(withoutInvisible(foldApostrophes(text)).normalize("NFKC").toLowerCase());
+  return matchesBlockTerms(unify(label), terms.map(unify));
+}
+
+/** Nur `!hotwords` und `!hotwords stop`. Jeder andere Zusatz bleibt frei für später. */
+export function parseHotWordsCommand(text: string): "toggle" | "stop" | null {
+  const [command, addition, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
+  if (command !== "!hotwords" || rest.length > 0) return null;
+  if (addition === undefined) return "toggle";
+  return addition === "stop" ? "stop" : null;
+}
+
+/** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers und GIFs zählen nicht mit. */
+function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
+  for (const fragment of fragments) {
+    if (!isRecord(fragment) || typeof fragment.text !== "string") continue;
+    const emoteId = fragment.type === "emote" && isRecord(fragment.emote) ? fragment.emote.id : null;
+    if (isEmoteId(emoteId)) {
+      const name = capCharacters(withoutInvisible(fragment.text).trim(), HOT_WORDS_LIMITS.wordLength);
+      yield { key: EMOTE_KEY + emoteId, label: name || emoteId, emote_id: emoteId };
+    } else if (fragment.type === "text" || fragment.type === "emote") {
+      for (const token of splitWords(fragment.text)) yield readWord(token);
+    }
+  }
+}
+
+/** Ob das Overlay daraus die Adresse des Bilds bauen darf. */
+export function isEmoteId(value: unknown): value is string {
+  return typeof value === "string" && EMOTE_ID.test(value);
+}
+
+function withoutInvisible(text: string): string {
+  return text.replace(INVISIBLE, "");
+}
+
+/** Erst NFKC: Die Punkte von „ö“ gehören zum Buchstaben und bleiben, ein Strich darunter nicht. */
+function withoutMarks(text: string): string {
+  return text.normalize("NFKC").replace(/\p{M}/gu, "");
+}
+
+function foldApostrophes(text: string): string {
+  return text.replace(/[´`’‘ʼ]/gu, "'");
+}
+
+/** Vereinheitlicht vor dem Trennen: NFKC macht aus „´“ sonst ein Leerzeichen und zerlegt „geht´s“. */
+function splitWords(text: string): string[] {
+  return foldApostrophes(text).normalize("NFKC").split(/\s+/u).filter(Boolean);
+}
+
+function readWord(token: string): HotWordPick | null {
+  // Noch einmal beides: Zwischen einem Buchstaben und seinen Punkten kann etwas Unsichtbares gestanden haben, und NFKC macht
+  // aus „｀“ und „ŉ“ erst jetzt einen Apostroph.
+  const visible = foldApostrophes(withoutInvisible(token).normalize("NFKC"));
+  if (SMILEY.test(visible)) return null;
+  const word = WITHOUT_EDGES.exec(visible)?.[1] ?? "";
+  if (!LETTER_OR_NUMBER.test(word)) {
+    const emoji = EMOJI.exec(token)?.[0];
+    return emoji === undefined ? null : { key: emoji.replace(EMOJI_VARIANT, ""), label: emoji, emote_id: null };
+  }
+  // Kleinbuchstaben können mehr Zeichen haben: Aus „İ“ werden zwei.
+  const key = word.toLowerCase();
+  if (isTooLong(word) || isTooLong(key)) return null;
+  // Geprüft wird, was zu lesen wäre, nicht das Token: Unsichtbares und Striche an Buchstaben können einen Link tarnen.
+  // Browser lesen „。“ als Punkt.
+  if (hasUrlOrDomain(withoutMarks(word).replaceAll("。", "."))) return null;
+  return { key, label: word, emote_id: null };
+}
+
+function isTooLong(text: string): boolean {
+  return Array.from(text).length > HOT_WORDS_LIMITS.wordLength;
+}
+
+function isIntegerIn(value: unknown, min: number, max: number): boolean {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

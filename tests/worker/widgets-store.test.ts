@@ -8,6 +8,7 @@ import { DEFAULT_WIDGET_PLACE, widgetKindInfo, type WidgetView } from "../../src
 import { testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+import { hotWordsUnavailable, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
 
 type Row = Record<string, SqlStorageValue>;
 
@@ -83,17 +84,19 @@ describe("stored settings", () => {
     expect(decodeWidgetSettings('{"entries":5}')).toEqual({ v: 1, settings: { entries: 5 } });
     for (const broken of ["", "{", "null", "[]", "1"]) expect(decodeWidgetSettings(broken)).toBeNull();
     await inChannel((ctx) => {
-      expect(created(ctx).settings).toEqual({});
-      expect(rows(ctx, "SELECT settings FROM widget")).toEqual([{ settings: '{"v":1}' }]);
+      expect(created(ctx).settings).toEqual(SETTINGS);
+      expect(rows(ctx, "SELECT settings FROM widget")).toEqual([{ settings: STORED_SETTINGS }]);
     });
   });
 });
 
 describe("usable kinds", () => {
   it("are the available ones, in test mode every known one", () => {
+    expect(widgetKindUsable("hot_words", false)).toBe(true);
+    expect(widgetKindUsable("fixture", true)).toBe(false);
+    hotWordsUnavailable();
     expect(widgetKindUsable("hot_words", false)).toBe(false);
     expect(widgetKindUsable("hot_words", true)).toBe(true);
-    expect(widgetKindUsable("fixture", true)).toBe(false);
   });
 });
 
@@ -102,8 +105,8 @@ describe("history", () => {
     await inChannel((ctx) => {
       const seq = lastSeq(ctx);
       const widget = created(ctx, "  Wörter ");
-      expect(widget).toEqual({ id: 1, record_id: expect.any(String), revision: 1, kind: "hot_words", name: "Wörter", settings: {},
-        place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed", overlay_outdated: false });
+      expect(widget).toEqual({ id: 1, record_id: expect.any(String), revision: 1, kind: "hot_words", name: "Wörter", settings: SETTINGS,
+        place: DEFAULT_WIDGET_PLACE, live: null, chat: "error", overlay_outdated: false });
       expect(listWidgets(ctx)).toEqual([widget]);
       expect(rows(ctx, "SELECT * FROM widget_place")).toEqual([{ widget_id: 1, overlay: "main", ...DEFAULT_WIDGET_PLACE }]);
       expect(entriesAfter(ctx, seq)).toEqual([{ action: "create", actor_id: testActor.id, element_kind: "widget",
@@ -124,7 +127,7 @@ describe("history", () => {
         expect(entriesAfter(ctx, seq)).toEqual([{ action: "update", actor_id: testActor.id, element_kind: "widget",
           element_key: widget.record_id, element_name: "Wörter", after_print: expect.any(String),
           summary: { fields: [field], ...("name" in patch ? { name: "Neu" } : {}) },
-          before: { id: widget.id, record_id: widget.record_id, kind: "hot_words", name: "Wörter", settings: '{"v":1}',
+          before: { id: widget.id, record_id: widget.record_id, kind: "hot_words", name: "Wörter", settings: STORED_SETTINGS,
             revision: widget.revision, updated_at: NOW,
             places: [["main", DEFAULT_WIDGET_PLACE.x, DEFAULT_WIDGET_PLACE.y, DEFAULT_WIDGET_PLACE.sw]] } }]);
       });
@@ -134,13 +137,12 @@ describe("history", () => {
   it("changing the settings writes one entry that names them", async () => {
     await inChannel((ctx) => {
       const widget = created(ctx);
-      // The only kind has no settings yet, so the state before has to differ.
-      ctx.sql.exec("UPDATE widget SET settings = '{\"v\":1,\"entries\":5}'");
+      const settings = { ...SETTINGS, entries: 7 };
       const seq = lastSeq(ctx);
-      expect(updateWidget(ctx, widget.id, { settings: {}, ...identity(widget) }, testActor, NOW)).toMatchObject({ ok: true,
-        widget: { settings: {}, revision: widget.revision + 1 } });
+      expect(updateWidget(ctx, widget.id, { settings, ...identity(widget) }, testActor, NOW)).toMatchObject({ ok: true,
+        widget: { settings, revision: widget.revision + 1 } });
       expect(entriesAfter(ctx, seq)).toMatchObject([{ action: "update", summary: { fields: ["settings"] },
-        before: { settings: '{"v":1,"entries":5}' } }]);
+        before: { settings: STORED_SETTINGS } }]);
     });
   });
 
@@ -209,9 +211,10 @@ describe("refused input", () => {
       expect(create({ name: "   " })).toEqual(invalid("name", "text"));
       expect(create({ name: "x".repeat(41) })).toEqual(invalid("name", "text"));
       expect(create({ name: " Vergeben " })).toEqual(invalid("name", "duplicate"));
-      expect(create({ settings: { entries: 5 } })).toEqual(invalid("entries", "unknown"));
+      expect(create({ settings: { ...SETTINGS, farbe: "rot" } })).toEqual(invalid("farbe", "unknown"));
       expect(create({ settings: null })).toEqual(invalid("settings", "object_required"));
       expect(create({ kind: "poll" })).toEqual({ ok: false, error: "widget_kind_unknown", status: 400 });
+      hotWordsUnavailable();
       expect(createWidget({ ...ctx, testMode: false }, { kind: "hot_words", name: "Neu" }, testActor, NOW))
         .toEqual({ ok: false, error: "widget_kind_unavailable", status: 409 });
       expect(snapshot(ctx)).toEqual(before);
@@ -251,7 +254,7 @@ describe("refused input", () => {
       expect(update({ name: "" })).toEqual(invalid("name", "text"));
       expect(update({ name: "x".repeat(41) })).toEqual(invalid("name", "text"));
       expect(update({ name: "Vergeben" })).toEqual(invalid("name", "duplicate"));
-      expect(update({ settings: { entries: 5 } })).toEqual(invalid("entries", "unknown"));
+      expect(update({ settings: { ...SETTINGS, farbe: "rot" } })).toEqual(invalid("farbe", "unknown"));
       for (const place of [null, { x: 1, y: 2 }, { x: 1, y: 2, sw: 0 }, { x: 151, y: 2, sw: 10 }]) {
         expect(update({ name: "Neu", place })).toEqual(invalid("place", "range"));
       }
