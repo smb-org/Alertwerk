@@ -9,6 +9,8 @@ const icons = {
   rules: <>{tone("M4.2 18.5a2.8 2.8 0 1 0 5.6 0 2.8 2.8 0 1 0-5.6 0Z")}<circle cx="7" cy="18.5" r="2.8" /><circle cx="7" cy="5" r="2.2" />
     <circle cx="17.5" cy="8" r="2.8" /><path d="M7 7.2v8.5M7 15.7c0-4.7 6-3.5 8.7-5.6" /></>,
   alerts: <>{tone("M5 13h9a1.5 1.5 0 0 1 0 3H5Z")}<rect x="2.5" y="6" width="17" height="13" rx="3" /><path d="M5.5 15.5h8M19.5 2.2v3.6M17.7 4h3.6" /></>,
+  widgets: <>{tone("M3.5 13.5h7v7h-7Z")}<rect x="3.5" y="4" width="7" height="6.5" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /><path d="m17 3.2 4 4-4 4-4-4Z" /></>,
   material: <>{tone("M12 12 20 7.5v9L12 21Z")}<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9ZM4 7.5l8 4.5 8-4.5M12 12v9M8 5.2l8 4.6v3.4" /></>,
   channel: <>{tone("M3.5 9h17v10h-17Z")}<rect x="3" y="8" width="18" height="12.5" rx="3" /><path d="M8 3.5 12 8l4-4.5" /><path d="M10 11.5v5.5l5-2.75Z" /></>,
   obs: <><circle cx="12" cy="12" r="9" /><path d="M12 12c-3-1.5-3-6 .5-7.5M12 12c3-1.8 6.5 0 6.8 3.3M12 12c.2 3.4-3.2 5.8-6.3 4.4" /></>,

@@ -1,0 +1,77 @@
+/** Texte zu den Zuständen, Fehlercodes und Feldfehlern der Widgets. */
+import { WIDGET_LIMIT, WIDGET_NAME_MAX, type WidgetChatState } from "../../shared/widgets";
+import { ApiError, displayError } from "../data/api";
+
+/** Grenzen der Server-Prüfung (`src/shared/hot-words.ts`). */
+const EXTRA_FILLERS_LIMIT = 100;
+const IGNORED_LOGINS_LIMIT = 50;
+
+export interface ChatStateText {
+  text: string;
+  action: "retry" | null;
+  /** Sperrt nur das Einblenden. Ausblenden geht in jedem Zustand. */
+  blocksShow: boolean;
+}
+
+const chatStates: Record<WidgetChatState, { text: string; retry?: true; blocksShow?: true }> = {
+  not_needed: { text: "" },
+  ok: { text: "Chat verbunden" },
+  local: { text: "Ohne Twitch-Abo (lokal)" },
+  pending: { text: "Chat wird eingerichtet …", blocksShow: true },
+  unauthorized: { text: "Kanal ist nicht autorisiert", blocksShow: true },
+  no_slot: { text: "Kein Chat-Platz frei. Höchstens zwei Kanäle nutzen den Chat.", retry: true, blocksShow: true },
+  error: { text: "Chat-Abo fehlgeschlagen. Einzelheiten unter „Verbindung“.", retry: true, blocksShow: true }
+};
+
+/** `canRetry`: Den Abgleich dürfen nur Besitzer und Admin anstoßen. */
+export function chatStateText(state: WidgetChatState, canRetry: boolean): ChatStateText {
+  const { text, retry = false, blocksShow = false } = chatStates[state];
+  return {
+    text: retry && !canRetry ? `${text} Erneut versuchen kann nur der Besitzer.` : text,
+    action: retry && canRetry ? "retry" : null,
+    blocksShow
+  };
+}
+
+const kindRefused = "Diese Art lässt sich hier nicht anlegen.";
+/** Wie in `writes.tsx`, das dazu „Neu laden“ anbietet. */
+const conflict = "Konflikt: Das Widget wurde zwischenzeitlich geändert.";
+
+const errors: Record<string, string> = {
+  chat_capacity: "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.",
+  widget_kind_taken: "Hot Words gibt es in diesem Kanal schon.",
+  widget_limit: `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`,
+  widget_kind_unknown: kindRefused,
+  widget_kind_unavailable: kindRefused,
+  widget_not_found: "Das Widget gibt es nicht mehr.",
+  chat_unavailable: "Der Chat ist gerade nicht verbunden.",
+  revision_conflict: conflict,
+  record_identity_conflict: conflict
+};
+
+export function widgetErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (Object.hasOwn(errors, error.code)) return errors[error.code]!;
+    const field = error.code === "validation_failed" ? error.data?.fields?.[0] : undefined;
+    if (field) return widgetFieldText(field.field ?? "", field.code ?? "");
+  }
+  return displayError(error);
+}
+
+const fieldTexts: Record<string, string> = {
+  "name text": `Gib einen Namen mit 1 bis ${String(WIDGET_NAME_MAX)} Zeichen ein.`,
+  "name duplicate": "Ein anderes Widget heißt schon so.",
+  "entries range": "Eine ganze Zahl von 3 bis 10.",
+  "min_persons range": "Eine ganze Zahl von 1 bis 10.",
+  "auto_hide_min range": "Eine ganze Zahl von 1 bis 120, oder leer.",
+  "extra_fillers text": "Nur ein einzelnes Wort bis 25 Zeichen, kein Link und kein Smiley. Etwas anderes zählt im Chat nie.",
+  "extra_fillers limit_reached": `Höchstens ${String(EXTRA_FILLERS_LIMIT)} Füllwörter.`,
+  "ignored_logins text": "Kein gültiger Login: nur Buchstaben, Ziffern und _, höchstens 25 Zeichen.",
+  "ignored_logins limit_reached": `Höchstens ${String(IGNORED_LOGINS_LIMIT)} Logins.`,
+  "place range": "Der Platz liegt außerhalb des erlaubten Bereichs."
+};
+
+export function widgetFieldText(field: string, code: string): string {
+  const key = `${field} ${code}`;
+  return Object.hasOwn(fieldTexts, key) ? fieldTexts[key]! : "Dieser Wert wurde abgelehnt. Lade die Seite neu.";
+}

@@ -24,7 +24,8 @@ const draftSections: Record<string, string | null> = {
   alerts: "alerts",
   media: "media",
   voices: "voice",
-  topfi: "topfi"
+  topfi: "topfi",
+  widgets: "widgets"
 };
 
 export interface UseWriteOptions<TVariables, TData> {
@@ -43,9 +44,11 @@ export interface UseWriteOptions<TVariables, TData> {
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
   onError?: (error: unknown, variables: TVariables) => void;
+  /** Text der Meldung, wenn die Ressource eigene Codes hat. Die Rückfrage bei Konflikten bleibt. */
+  errorText?: (error: unknown) => string;
 }
 
-export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", draftSection, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", draftSection, fn, onSaved, onError, errorText = displayError }: UseWriteOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
@@ -93,7 +96,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
         </span>);
         return;
       }
-      toast(displayError(error), "error");
+      toast(errorText(error), "error");
     }
   });
 
@@ -180,5 +183,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function resourceLabel(resource: string): string {
   return ({ config: "Die Einstellungen", rules: "Die Regeln", alerts: "Die Alert-Vorlage", media: "Das Medium",
-    lists: "Die Liste", voices: "Die Stimme", topfi: "Die Topfi-Einstellungen" } as Record<string, string>)[resource] ?? "Der Eintrag";
+    lists: "Die Liste", voices: "Die Stimme", topfi: "Die Topfi-Einstellungen",
+    widgets: "Das Widget" } as Record<string, string>)[resource] ?? "Der Eintrag";
 }
