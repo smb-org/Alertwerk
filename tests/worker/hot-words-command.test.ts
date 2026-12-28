@@ -1,0 +1,404 @@
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runDurableObjectAlarm } from "cloudflare:test-internal";
+import { describe, expect, it, vi } from "vitest";
+import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
+import type { WidgetContext } from "../../src/channel/widgets/context";
+import { widgetKindInfo } from "../../src/shared/widgets";
+import { addChannel, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
+import { uniqueTwitchId } from "./test-ids";
+import { alarmAt, changeWidget, newWidget, openPage, planAlarms, SETTINGS, show, widgets, withoutReconciliation } from "./widget-fixtures";
+
+// `!hotwords` in the chat, the way Twitch delivers it.
+
+manageChannels();
+withoutReconciliation();
+
+const CHAT = "channel.chat.message";
+const [VIEWER, MOD] = [uniqueTwitchId(), uniqueTwitchId()];
+const EMPTY_ROUND = { v: 1, persons: {}, words: {}, capped: false };
+const MINUTE = 60_000;
+
+/** Sets the clock that the channel reads. */
+function clock(): { start: number; at(ms: number): void } {
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  return { start, at: (ms) => { now.mockReturnValue(start + ms); } };
+}
+
+let sequence = 0;
+function write(channel: Channel, person: string, text: string, id?: string, more: Json = {}): Promise<unknown> {
+  sequence += 1;
+  return channel.rpc.ingest!(CHAT, "1", id ?? `nachricht-${String(sequence)}`, Date.now(), {
+    broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
+    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: "fixture",
+    message_type: "text", message: { text, fragments: [{ type: "text", text }] },
+    badges: person === MOD ? [{ set_id: "moderator", id: "1", info: "" }] : [], color: null, cheer: null, reply: null,
+    channel_points_custom_reward_id: null, source_broadcaster_user_id: null, ...more });
+}
+
+const live = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_live");
+const isShown = async (channel: Channel): Promise<boolean> => (await live(channel)).length === 1;
+const seen = async (channel: Channel): Promise<string[]> =>
+  (await sql(channel, "SELECT message_id FROM seen_id ORDER BY message_id")).map(({ message_id }) => message_id as string);
+const chatEvents = (channel: Channel): Promise<Json[]> =>
+  sql(channel, "SELECT message_id FROM event WHERE event_type = ?", CHAT);
+const restart = (channel: Channel): Promise<void> => evictDurableObject(env.CHANNEL.getByName(channel.id));
+const runtimeOf = (channel: Channel): Promise<WidgetRuntime> =>
+  runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown) =>
+    structuredClone((instance as { widgetContext(): WidgetContext }).widgetContext().runtime));
+
+async function withWidget(settings: Json = {}): Promise<{ channel: Channel; widget: Json }> {
+  const channel = await addChannel();
+  const widget = await changeWidget(channel, await newWidget(channel), { settings: { ...SETTINGS, min_persons: 1, ...settings } });
+  return { channel, widget };
+}
+
+/** One that `!hotwords` meets. */
+const commandRule = (channel: Channel): Promise<Json> =>
+  newRule(channel, [{ weight_pct: 100, actions: [chat("Los geht's")] }], { name: "Hot Words", event_type: CHAT, cooldown_s: 5,
+    conditions: { v: 1, all: [{ field: "twitch.message.text", op: "contains", value: "!hotwords" }] } });
+/** One that no message here meets. */
+const otherRule = (channel: Channel): Promise<Json> =>
+  newRule(channel, [{ weight_pct: 100, actions: [chat("Nie")] }], { name: "Andere", event_type: CHAT, cooldown_s: 5,
+    conditions: { v: 1, all: [{ field: "twitch.message.text", op: "contains", value: "kommt nie vor" }] } });
+
+/** Saving that a command was obeyed fails, which is the last step of its transaction. */
+const breakSwitching = (channel: Channel): Promise<Json[]> => sql(channel, `CREATE TRIGGER abbruch BEFORE INSERT ON seen_id
+  WHEN NEW.message_id LIKE 'w:%' BEGIN SELECT RAISE(ABORT, 'abbruch'); END`);
+
+describe("who may", () => {
+  it("not a viewer, and nothing is stored", async () => {
+    const { channel } = await withWidget();
+    expect(await write(channel, VIEWER, "!hotwords")).toBe("silent");
+    expect(await isShown(channel)).toBe(false);
+    await show(channel, (await widgets(channel))[0]!);
+    await write(channel, VIEWER, "!hotwords stop");
+    expect(await isShown(channel)).toBe(true);
+    expect(await seen(channel)).toEqual([]);
+  });
+
+  it("a moderator, unless only the broadcaster may", async () => {
+    const { channel, widget } = await withWidget({ operators: "broadcaster" });
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
+    expect(await seen(channel)).toEqual([]);
+    await changeWidget(channel, widget, { settings: { ...SETTINGS, operators: "mods" } });
+    await write(channel, MOD, "!hotwords", "vom-mod");
+    expect(await live(channel)).toMatchObject([{ widget_id: widget.id, data: JSON.stringify(EMPTY_ROUND) }]);
+    expect(await seen(channel)).toEqual(["w:vom-mod"]);
+  });
+
+  it("the broadcaster always, without a badge", async () => {
+    for (const operators of ["mods", "broadcaster"]) {
+      const { channel } = await withWidget({ operators });
+      await write(channel, channel.id, "!HotWords");
+      expect(await isShown(channel)).toBe(true);
+    }
+  });
+
+  it("nobody from another channel of a shared chat", async () => {
+    const { channel } = await withWidget();
+    for (const person of [MOD, channel.id]) {
+      await write(channel, person, "!hotwords", undefined, { source_broadcaster_user_id: uniqueTwitchId() });
+    }
+    expect(await isShown(channel)).toBe(false);
+    expect(await seen(channel)).toEqual([]);
+    await write(channel, MOD, "!hotwords", undefined, { source_broadcaster_user_id: channel.id });
+    expect(await isShown(channel)).toBe(true);
+  });
+
+  for (const settings of ['{"v":1}', "kaputt"]) {
+    it(`moderators if ${settings} is stored, as by default`, async () => {
+      const { channel } = await withWidget({ operators: "broadcaster" });
+      await sql(channel, "UPDATE widget SET settings = ?", settings);
+      await write(channel, MOD, "!hotwords");
+      expect(await isShown(channel)).toBe(true);
+    });
+  }
+});
+
+describe("switching", () => {
+  it("shows with an empty round and hides, but not twice within three seconds", async () => {
+    const { channel } = await withWidget();
+    const { start, at } = clock();
+    await write(channel, MOD, "!hotwords", "an");
+    expect(await live(channel)).toMatchObject([{ shown_at: start, data: JSON.stringify(EMPTY_ROUND) }]);
+    at(1_000);
+    await write(channel, channel.id, "!hotwords", "zu-früh");
+    expect(await live(channel)).toMatchObject([{ shown_at: start }]);
+    at(4_000);
+    await write(channel, MOD, "!hotwords", "aus");
+    expect(await isShown(channel)).toBe(false);
+    // The lock after hiding is in memory, and outlives the round there.
+    expect(await runtimeOf(channel)).toMatchObject({ owner: null, round: null, lastToggleAt: start + 4_000 });
+    at(6_999);
+    await write(channel, MOD, "!hotwords", "wieder-zu-früh");
+    expect(await isShown(channel)).toBe(false);
+    at(7_000);
+    await write(channel, MOD, "!hotwords", "wieder-an");
+    expect(await live(channel)).toMatchObject([{ shown_at: start + 7_000 }]);
+    expect(await seen(channel)).toEqual(["w:an", "w:aus", "w:wieder-an"]);
+  });
+
+  it("is locked after showing by hand as well, also after a restart", async () => {
+    const { channel, widget } = await withWidget();
+    const { at } = clock();
+    await show(channel, widget);
+    await restart(channel);
+    at(1_000);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(true);
+  });
+
+  it("stop always hides, never shows, and locks showing again", async () => {
+    const { channel } = await withWidget();
+    const { at } = clock();
+    await write(channel, MOD, "!hotwords stop");
+    expect(await isShown(channel)).toBe(false);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(true);
+    at(1_000);
+    await write(channel, MOD, "!hotwords STOP");
+    expect(await isShown(channel)).toBe(false);
+    at(2_000);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
+  });
+
+  it("begins a new round, without the counts of the one before", async () => {
+    const { channel } = await withWidget();
+    const { at } = clock();
+    await write(channel, MOD, "!hotwords");
+    await write(channel, VIEWER, "ja");
+    expect((await runtimeOf(channel)).round!.persons).toEqual({ [VIEWER]: ["ja"] });
+    at(4_000);
+    await write(channel, MOD, "!hotwords");
+    at(8_000);
+    await write(channel, MOD, "!hotwords");
+    await write(channel, VIEWER, "nein");
+    expect((await runtimeOf(channel)).round!.persons).toEqual({ [VIEWER]: ["nein"] });
+  });
+
+  it("shows one again whose time is over although no alarm has hidden it yet", async () => {
+    const { channel } = await withWidget({ auto_hide_min: 1 });
+    const { start, at } = clock();
+    await write(channel, MOD, "!hotwords");
+    at(MINUTE);
+    await write(channel, MOD, "!hotwords");
+    expect(await live(channel)).toMatchObject([{ shown_at: start + MINUTE }]);
+  });
+
+  it("any other addition does nothing, and does not count as a word", async () => {
+    const { channel, widget } = await withWidget();
+    for (const text of ["!hotwords 1 2 3", "!hotwords weg", "!hotwordsstop", "hotwords", "ja !hotwords"]) await write(channel, MOD, text);
+    expect(await isShown(channel)).toBe(false);
+    await show(channel, widget);
+    await write(channel, MOD, "!hotwords 1 2 3");
+    await write(channel, VIEWER, "!hotwords");
+    expect((await runtimeOf(channel)).round!.words).toEqual({});
+    expect(await isShown(channel)).toBe(true);
+    expect(await seen(channel)).toEqual([]);
+  });
+
+  it("tells every page", async () => {
+    const { channel, widget } = await withWidget();
+    const { at } = clock();
+    const news = await openPage(channel);
+    await write(channel, MOD, "!hotwords");
+    expect(await news()).toMatchObject([{ t: "widgets", items: [{ id: widget.id, data: { persons: 0, rows: [] } }] }]);
+    at(4_000);
+    await write(channel, MOD, "!hotwords");
+    expect(await news()).toMatchObject([{ t: "widgets", items: [] }]);
+    await write(channel, MOD, "!hotwords stop");
+    expect(await news()).toEqual([]);
+  });
+
+  it("does not show without a chat to hear, but hides", async () => {
+    const { channel, widget } = await withWidget();
+    await channel.rpc.setEventSubSyncStatus!({ status: "failed" });
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
+    expect(await seen(channel)).toEqual([]);
+
+    const { at } = clock();
+    await channel.rpc.setEventSubSyncStatus!({ status: "skipped_local" });
+    await show(channel, widget);
+    await channel.rpc.setEventSubSyncStatus!({ status: "failed" });
+    at(4_000);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
+  });
+});
+
+describe("beside a rule", () => {
+  it("both do their part once", async () => {
+    const { channel } = await withWidget();
+    await commandRule(channel);
+    expect(await write(channel, MOD, "!hotwords", "beide")).toBe("accepted");
+    expect(await isShown(channel)).toBe(true);
+    expect(await chatEvents(channel)).toEqual([{ message_id: "beide" }]);
+    expect(await seen(channel)).toEqual(["beide", "w:beide"]);
+  });
+});
+
+describe("a message that is delivered again", () => {
+  /** What was shown before the command, the command, and whether the widget is shown after it. */
+  const COMMANDS: Array<[string, boolean, string, boolean]> = [
+    ["showing", false, "!hotwords", true], ["hiding", true, "!hotwords", false], ["stopping", true, "!hotwords stop", false]
+  ];
+  for (const [name, before, text, after] of COMMANDS) {
+    for (const withRule of [true, false]) {
+      for (const restarts of [false, true]) {
+        it(`changes nothing after ${name} ${withRule ? "beside" : "without"} a rule${restarts ? ", also after a restart" : ""}`, async () => {
+          const { channel, widget } = await withWidget();
+          if (withRule) await commandRule(channel);
+          const { at } = clock();
+          if (before) await show(channel, widget);
+          at(10_000);
+          await write(channel, MOD, text, "doppelt");
+          expect(await isShown(channel)).toBe(after);
+          const left = await live(channel);
+          if (restarts) await restart(channel);
+          // Later than the lock, which would hide the mistake.
+          at(20_000);
+          const log = vi.spyOn(console, "error");
+          await write(channel, MOD, text, "doppelt");
+          expect(log).not.toHaveBeenCalled();
+          expect(await live(channel)).toEqual(left);
+          expect(await chatEvents(channel)).toHaveLength(withRule ? 1 : 0);
+          expect(await seen(channel)).toEqual(withRule ? ["doppelt", "w:doppelt"] : ["w:doppelt"]);
+        });
+      }
+    }
+  }
+
+  it("does not hide a round that began after a stop for nothing", async () => {
+    const { channel } = await withWidget();
+    const { at } = clock();
+    await write(channel, MOD, "!hotwords stop", "stop");
+    at(10_000);
+    await write(channel, MOD, "!hotwords", "an");
+    at(20_000);
+    await write(channel, MOD, "!hotwords stop", "stop");
+    expect(await isShown(channel)).toBe(true);
+  });
+
+  for (const restarts of [false, true]) {
+    it(`does not switch again if the rules failed in between${restarts ? ", and the rule runs once after a restart" : ""}`, async () => {
+      const { channel } = await withWidget();
+      await commandRule(channel);
+      const { start, at } = clock();
+      await channel.rpc.failNextIngestAfterEventForTest!();
+      await write(channel, MOD, "!hotwords", "abbruch");
+      expect(await live(channel)).toMatchObject([{ shown_at: start }]);
+      expect(await chatEvents(channel)).toEqual([]);
+      expect(await seen(channel)).toEqual(["w:abbruch"]);
+      if (restarts) await restart(channel);
+      at(10_000);
+      await write(channel, MOD, "!hotwords", "abbruch");
+      expect(await live(channel)).toMatchObject([{ shown_at: start }]);
+      if (!restarts) return;
+      expect(await chatEvents(channel)).toEqual([{ message_id: "abbruch" }]);
+      at(20_000);
+      await write(channel, MOD, "!hotwords", "abbruch");
+      expect(await chatEvents(channel)).toHaveLength(1);
+    });
+  }
+});
+
+describe("if the switch cannot be saved", () => {
+  it("showing changes nothing and tells nobody", async () => {
+    const { channel } = await withWidget();
+    const news = await openPage(channel);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await breakSwitching(channel);
+    await write(channel, MOD, "!hotwords");
+    expect(log.mock.calls.flat()).toEqual([expect.stringMatching(/^widget_chat_tap_failed: /u)]);
+    expect(await isShown(channel)).toBe(false);
+    expect(await seen(channel)).toEqual([]);
+    expect(await news()).toEqual([]);
+    expect(await runtimeOf(channel)).toMatchObject({ lastToggleAt: 0 });
+    // Nothing of it locks the next one.
+    await sql(channel, "DROP TRIGGER abbruch");
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(true);
+  });
+
+  for (const text of ["!hotwords", "!hotwords stop"]) {
+    it(`the round goes on after ${text} with what is not saved yet`, async () => {
+      const { channel, widget } = await withWidget();
+      const { at } = clock();
+      await show(channel, widget);
+      await write(channel, VIEWER, "ja");
+      const news = await openPage(channel);
+      const [rows, runtime] = [await live(channel), await runtimeOf(channel)];
+      expect(runtime).toMatchObject({ round: { persons: { [VIEWER]: ["ja"] } }, unsavedSince: Date.now() });
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await breakSwitching(channel);
+      at(10_000);
+      await write(channel, MOD, text);
+      expect(await live(channel)).toEqual(rows);
+      expect(await runtimeOf(channel)).toEqual(runtime);
+      expect(await news()).toEqual([]);
+      await write(channel, MOD, "nein");
+      expect((await runtimeOf(channel)).round!.persons).toEqual({ [VIEWER]: ["ja"], [MOD]: ["nein"] });
+    });
+  }
+});
+
+describe("the alarm", () => {
+  for (const [name, addRule] of [["without a rule", null], ["beside a rule that does not match", otherRule],
+    ["beside a rule that matches", commandRule]] as const) {
+    it(`is planned for the end after showing, and again after hiding, ${name}`, async () => {
+      const { channel } = await withWidget({ auto_hide_min: 1 });
+      if (addRule) await addRule(channel);
+      const { start, at } = clock();
+      await planAlarms(channel);
+      expect(await alarmAt(channel)).toBeGreaterThan(start + MINUTE);
+      await write(channel, MOD, "!hotwords");
+      expect(await live(channel)).toMatchObject([{ hide_at: start + MINUTE }]);
+      await channel.rpc.drainBackgroundWorkForTest!();
+      if (addRule !== commandRule) expect(await alarmAt(channel)).toBe(start + MINUTE);
+      else expect(await alarmAt(channel)).toBeLessThanOrEqual(start + MINUTE);
+      at(4_000);
+      await write(channel, MOD, "!hotwords stop");
+      expect(await isShown(channel)).toBe(false);
+      if (addRule !== commandRule) expect(await alarmAt(channel)).toBeGreaterThan(start + MINUTE);
+    });
+  }
+
+  it("hides after the safety limit if there is no time to hide", async () => {
+    const { channel } = await withWidget({ auto_hide_min: null });
+    const { start } = clock();
+    await write(channel, MOD, "!hotwords");
+    expect(await live(channel)).toMatchObject([{ hide_at: start + widgetKindInfo("hot_words")!.safetyMs }]);
+  });
+
+  it("forgets a command after an hour", async () => {
+    const { channel } = await withWidget();
+    const { at } = clock();
+    await write(channel, MOD, "!hotwords", "alt");
+    await write(channel, MOD, "!hotwords stop", "neuer");
+    await sql(channel, "UPDATE seen_id SET seen_at = seen_at - 1000 WHERE message_id = 'w:alt'");
+    at(60 * MINUTE);
+    await planAlarms(channel);
+    await runDurableObjectAlarm(env.CHANNEL.getByName(channel.id));
+    expect(await seen(channel)).toEqual(["w:neuer"]);
+  });
+});
+
+it("a message that is no command reads nothing more", async () => {
+  const { channel } = await withWidget();
+  await write(channel, VIEWER, "vorher");
+  await runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, { storage }: DurableObjectState) => {
+    const exec = vi.spyOn(storage.sql, "exec");
+    const tap = (text: string): void => (instance as { tapChatForTest(event: unknown, messageId: string): void }).tapChatForTest(
+      { chatter_user_id: MOD, message: { text, fragments: [{ type: "text", text }] } }, "nichts");
+    for (const text of ["ja", "toll!", "!hallo", "!hotwords 1 2 3"]) tap(text);
+    expect(exec).not.toHaveBeenCalled();
+    tap("!hotwords");
+    expect(exec).toHaveBeenCalled();
+    exec.mockRestore();
+  });
+});

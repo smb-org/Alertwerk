@@ -1748,7 +1748,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       // What is remembered comes first: without a widget a message must cost nothing, not even the question for the version.
       if (!(this.widgetChatWanted ?? this.widgetsWantChat())) return;
       tapChat({ ...this.widgetContext(), channelId: () => this.readKv("channel_id"),
-        isBlocked: (actor) => this.isBlockedActor(actor) }, event, messageId, now);
+        isBlocked: (actor) => this.isBlockedActor(actor),
+        wake: () => this.trackBackgroundWork(this.nextWake(now)) }, event, messageId, now);
     } catch (error) {
       console.error(`widget_chat_tap_failed: ${error instanceof Error ? error.name : "unknown"}`);
     }

@@ -27,9 +27,22 @@ type RoundContext = Pick<WidgetContext, "sql" | "runtime">;
 /** The version that brought the tables for widgets. */
 export const WIDGET_SCHEMA_VERSION = 18;
 
+type ShowResult = { ok: true } | { ok: false; error: string; status: number };
+
 /** Always begins anew, also for a widget that is already shown. One that needs the chat is only shown while it hears it. */
-export function showWidget(ctx: WidgetContext, id: number, now: number):
-  { ok: true } | { ok: false; error: string; status: number } {
+export function showWidget(ctx: WidgetContext, id: number, now: number): ShowResult {
+  const result = writeShown(ctx, id, now);
+  if (result.ok) announceSwitch(ctx, id);
+  return result;
+}
+
+/** Works in every state of the channel, and for a widget that is not shown. */
+export function hideWidget(ctx: WidgetContext, id: number): void {
+  if (writeHidden(ctx, id)) announceSwitch(ctx, id);
+}
+
+/** `showWidget` without `announceSwitch`, for a transaction that writes more than this. */
+export function writeShown(ctx: WidgetContext, id: number, now: number): ShowResult {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
   const row = ctx.sql.exec<{ kind: string; settings: string }>("SELECT kind, settings FROM widget WHERE id = ?", id).toArray()[0];
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
@@ -39,15 +52,19 @@ export function showWidget(ctx: WidgetContext, id: number, now: number):
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
     id, now, now + info.hideAfterMs(settings), now, encodeData(serverKind(row.kind).start(settings)));
-  // Not before the row is written: if that fails, the round before goes on.
-  forgetRound(ctx.runtime, id);
-  sendWidgets(ctx);
   return { ok: true };
 }
 
-/** Works in every state of the channel, and for a widget that is not shown. */
-export function hideWidget(ctx: WidgetContext, id: number): void {
-  if (ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ? RETURNING widget_id", id).toArray().length === 0) return;
+/** `hideWidget` without `announceSwitch`. Returns whether the widget was shown. */
+export function writeHidden(ctx: Sql, id: number): boolean {
+  return ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ? RETURNING widget_id", id).toArray().length > 0;
+}
+
+/**
+ * What follows once a widget was shown or hidden. Never call it before that is saved: if saving fails, the round in memory
+ * goes on, with the counts that are not saved yet.
+ */
+export function announceSwitch(ctx: WidgetContext, id: number): void {
   forgetRound(ctx.runtime, id);
   sendWidgets(ctx);
 }
@@ -96,7 +113,7 @@ function forgetRound(runtime: WidgetRuntime, id: number): void {
   if (runtime.owner === null || runtime.owner.widget_id === id) dropRound(runtime);
 }
 
-/** The next message asks the database again. */
+/** The next message asks the database again. `lastToggleAt` stays: hiding ends the round, but not the lock after it. */
 function dropRound(runtime: WidgetRuntime): void {
   runtime.owner = null;
   runtime.round = null;
