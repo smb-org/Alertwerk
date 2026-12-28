@@ -2,7 +2,7 @@
 
 Spec zu Issue #277. Sie ergänzt [alertwerk-spec.md](alertwerk-spec.md) (Abschnitte 2.3, 3.4, 4.1, 5.1, 7.1) und baut auf [medienliste-und-geschenke.md](medienliste-und-geschenke.md) auf.
 
-**(F)** markiert eine Festlegung dieser Spec, die weder vom Nutzer noch im Issue vorgegeben ist. **(ungeprüft)** markiert eine Annahme, die beim Schreiben nicht am Code nachgelesen wurde.
+**(F)** markiert eine Festlegung dieser Spec, die weder vom Nutzer noch im Issue vorgegeben ist.
 
 ## Ziel und Nicht-Ziele
 
@@ -27,7 +27,7 @@ Nicht-Ziele:
 | Wo liegt die Zuordnung? | Als eine Bedingung in `rule.conditions.all` mit dem neuen Operator `personal_media` **(F)** | Keine Schemamigration, kein Umbau des Verlaufs; Spur, Markierung „Persönlich“ und die Warnung „Wird nie erreicht“ gelten ohne Zutun; ein älterer Worker lässt die Regel nie greifen statt für alle |
 | Wann greift die Regel? | Wenn die ID der Person in der Tabelle steht, geprüft wie jede lokale Bedingung | Die ID steht im Ereignis, kein Netzwerk nötig |
 | Welche Ebene wird ersetzt? | Die Video-Ebene mit Medienliste, sonst die hörbare Video-Ebene, sonst die größte **(F)** | Genau eine Wahl je Ereignis; die Regel lässt sich in einem Satz anzeigen |
-| Wann wird das Video gewählt? | Direkt vor dem Abspielen, in `chooseMedia`, beim Vorladen schon vorher fest ans Ereignis gebunden **(F)** | Wie bei der Medienliste: Priorität und Topfi ändern die Reihenfolge noch |
+| Wann wird das Video gewählt? | Direkt vor dem Abspielen, in `chooseMedia`. Das Vorladen macht nur einen Vorschlag **(F)** | Priorität und Topfi ändern die Reihenfolge noch; „nie zweimal hintereinander“ zählt mehr als ein sicher vorgeladenes Video |
 | Wo steht „zuletzt gespielt“? | In `kv`, je Person für den ganzen Kanal **(F)** | Keine neue Tabelle; gilt auch über mehrere Regeln hinweg |
 | Braucht das Overlay etwas Neues? | Nein | Der Server löst die Szene auf, die Seite bekommt nur eine andere Medien-URL |
 | Grenzen | 100 Personen je Regel, 10 Videos je Person **(F)** | siehe [Grenzen](#grenzen) |
@@ -84,12 +84,17 @@ Eine leere Tabelle und eine Person ohne Video sind gültig **(F)**. Beides entst
 
 ### Größe
 
-Eine Person braucht mit Namen und zehn IDs höchstens rund 300 Byte. 100 Personen sind rund 30 KiB und passen in die 64 KiB, die `POST /rules` und `PUT /rules/:id` annehmen (`src/channel/admin.ts`). Der Verlauf sichert bei jeder Änderung den Stand davor; bei 100 MiB Platz (`CHANGE_STATE_LIMIT_BYTES`) fällt das nicht ins Gewicht. In die Entscheidungsspur jedes Ereignisses kommt die Tabelle nicht: `addConditionValues` lässt das Soll bei Feldern mit Personenbezug weg (`isPersonalField`).
+Eine Zeile braucht meist rund 120 Byte, im äußersten Fall rund 300. 100 Personen sind also 12 bis 30 KiB.
+
+- `POST /rules` und `PUT /rules/:id` nehmen 64 KiB für die ganze Regel an (`src/channel/admin.ts`). Eine volle Tabelle zusammen mit sehr langen übrigen Bedingungen kann darüber liegen. Dann antwortet der Server wie heute mit `413 body_too_large`, und der Editor sagt: „Die Regel ist zu groß. Verteile die Personen auf zwei Regeln.“ Die Grenze bleibt **(F)**.
+- Der Import nimmt 8 MiB an (`IMPORT_MAX_BYTES`). Ein Kanal nahe allen Grenzen kann die schon heute überschreiten (100 Alerts zu je 72 KiB); Tabellen verschärfen das um höchstens 30 KiB je Regel. Diese Spec ändert daran nichts.
+- Der Verlauf sichert bei jeder Änderung den Stand davor; bei 100 MiB Platz (`CHANGE_STATE_LIMIT_BYTES`) fällt das nicht ins Gewicht.
+- In die Entscheidungsspur kommt die Tabelle nicht: `addConditionValues` lässt das Soll bei Feldern mit Personenbezug weg (`isPersonalField`).
 
 ### Je Ereignis
 
-- `plan.personal_media: { user_id, media_ids, choice? }`. `evaluate` trägt Person und Videos beim Treffer ein, aus der Zeile, deren `user_id` der Wert des Feldes ist. Das ist der Stand beim Auswerten: Wer die Tabelle danach ändert, ändert wartende Ereignisse nicht, wie bei den Aktionen im Plan.
-- `choice: { alert_id, layer_id, media_id }` ist die verbindliche Wahl, gesetzt beim Vorladen oder vor dem Abspielen.
+- `plan.personal_media: { user_id, media_ids, preload?, choice? }`. `evaluate` trägt Person und Videos beim Treffer ein, aus der Zeile, deren `user_id` der Wert des Feldes ist. Das ist der Stand beim Auswerten: Wer die Tabelle danach ändert, ändert wartende Ereignisse nicht, wie bei den Aktionen im Plan.
+- `preload` ist die ID, die das Vorladen vorgeschlagen hat. `choice: { alert_id, layer_id, media_id }` ist die verbindliche Wahl, gesetzt erst vor dem Abspielen.
 - `render.media_choice: { media_id, name, kind: "video", personal: true }` ist der Stand für das Event-Log. `playedMedia` und `summaryWithMedia` (`src/channel/media-choice.ts`) lesen ihn ohne Änderung; die Zusammenfassung heißt dann etwa „Sub-Alerts · a-1.mp4“.
 - Läuft kein persönliches Video, obwohl die Regel gegriffen hat, steht der Grund in `render` (`personal_media_issue: "no_video" | "no_layer"`). Das Detail im Event-Log zeigt dazu einen Satz.
 
@@ -104,6 +109,7 @@ Eine Person braucht mit Namen und zehn IDs höchstens rund 300 Byte. 100 Persone
 - Schon geöffnete Overlay-Seiten brauchen kein Neuladen: Die Szene hat dasselbe Format, `hello.caps` bekommt nichts Neues.
 - Ein schon geöffnetes Dashboard mit altem Code zeigt die Bedingung als unbekannt und schickt sie beim Speichern unverändert zurück (`rulePayload` in `src/dashboard/rules/rule-draft.ts`).
 - Rückfall auf einen älteren Worker: Die Regel greift nie, lässt sich dort nicht speichern (`operator`), und ein Export mit der Bedingung lässt sich dort nicht importieren.
+- **Lücke beim Rückfall:** Der ältere Worker kennt die Verweise aus Tabellen nicht und lässt ein nur dort zugeordnetes Video löschen. Weil die Schemaversion gleich bleibt, sperrt ihn auch `runsOnNewerSchema` nicht. Das Video liegt dann 30 Tage im Papierkorb; endgültig weg ist es erst danach oder wenn Besitzer oder Super-Admin den Papierkorb von Hand leeren. Der Schaden braucht also einen Rückfall, in dieser Zeit das Löschen genau eines zugeordneten Videos und 30 Tage ohne Zurückholen. Dafür lohnt keine Vorversion und keine Schemaversion **(F)**. Die Absicherung: Nach der Rückkehr zeigt der Editor an der Zeile „Video liegt im Papierkorb“ mit „Zurückholen“ (siehe [Löschen](#löschen-mediathek-alerts)), und die PR-Beschreibung nennt die Lücke als Hinweis für einen Rückfall.
 
 ## Auswertung
 
@@ -113,7 +119,7 @@ Eine Person braucht mit Namen und zehn IDs höchstens rund 300 Byte. 100 Persone
 
 - **Person nicht in der Tabelle:** Die Regel ist ein `miss`, Alertwerk prüft die nächste. Der Cooldown der Regel wird nicht berührt, weil er erst nach den Bedingungen geprüft wird.
 - **Cooldown aktiv:** Wie heute endet die Auswertung mit `cooldown`. Die nächste Regel wird **nicht** geprüft. Wer einer Person bei jedem Sub ihr Video zeigen will, lässt die Pause der Regel aus.
-- **Anonymes Geschenk:** `user_id` fehlt, die Bedingung trifft nicht zu. Das entspricht der Zusage „Anonyme Geschenke treffen nie eine persönliche Regel“ aus der Vorgänger-Spec.
+- **Anonymes Ereignis:** Mit `is_anonymous: true` trifft die Bedingung nie zu, auch wenn `user_id` trotzdem gesetzt ist. `parseEvent` (`src/events.ts`) lässt ein anonymes Geschenk mit ID durch, deshalb prüft der Zweig das Merkmal selbst und verlässt sich nicht auf eine fehlende ID.
 - **Gesperrte Person** (Sperrliste oder Sperrbegriff im Namen): Die Regel greift wie jede andere persönliche Regel, die Szene läuft im Zustand `neutral` **(F)**. Das Video ist vom Streamer gewählt, nicht von der Person; die Sperre schützt vor Name, Avatar und Nachricht, und die bleiben verborgen. Ist die Ziel-Ebene im Zustand `neutral` nicht sichtbar, läuft das Video nicht. Wer das nicht will, ergänzt die Bedingung „Auf Sperrliste: nein“. Siehe [Offene Fragen](#offene-fragen).
 - **Weitere Bedingungen** der Regel gelten zusätzlich (alle müssen zutreffen), etwa „Neuer Sub“.
 - **Person in zwei Regeln:** Die obere gewinnt, wie immer.
@@ -152,23 +158,27 @@ Eine freie Funktion in `src/shared/personal-media.ts` bestimmt aus dem Alert-Dok
 Ein neues Modul `src/channel/personal-media.ts` mit freien Funktionen und dem Kontext von `MediaChoiceContext`, ergänzt um `kv`. `chooseMedia` (`src/channel/media-choice.ts`) ruft es in seiner Transaktion zuerst auf:
 
 1. Kein `plan.personal_media`, keine Ziel-Ebene oder kein vorhandenes Video der Person (nicht im Papierkorb, Art `video`): Es gilt die Medienliste des Alerts wie bisher. Der Grund kommt in `render`.
-2. Steht schon eine `choice` für denselben Alert im Plan und ist ihr Video vorhanden, gilt sie weiter. Die Ebene wird neu bestimmt, sie kann inzwischen ersetzt worden sein.
-3. Sonst gleichverteilt unter den vorhandenen Videos der Person, ohne das zuletzt gespielte. Bei nur einem entfällt der Ausschluss.
-4. `choice` in `plan`, `media_choice` in `render` und „zuletzt gespielt“ schreiben. `plan.media_choice` der Liste entfällt.
+2. Steht schon eine `choice` für denselben Alert im Plan und ist ihr Video vorhanden, gilt sie weiter (Zustellwiederholung). Die Ebene wird neu bestimmt, sie kann inzwischen ersetzt worden sein.
+3. Sonst gilt der Vorschlag `preload`, wenn er vorhanden und nicht das zuletzt gespielte Video der Person ist.
+4. Sonst gleichverteilt unter den vorhandenen Videos der Person, ohne das zuletzt gespielte. Bei nur einem entfällt der Ausschluss.
+5. `choice` in `plan`, `media_choice` in `render` und „zuletzt gespielt“ schreiben. `plan.media_choice` der Liste entfällt.
+
+„Zuletzt gespielt“ wird nur hier geschrieben, nie beim Vorladen. Damit folgt für eine Person in der tatsächlichen Abspielfolge nie dasselbe Video auf sich selbst, auch wenn ein Ereignis mit Priorität überholt.
 
 - **Die Medienliste bleibt unberührt:** `media_last_id` und `media_next_id` des Alerts werden nicht gelesen und nicht geschrieben.
 - **Zustellwiederholung:** derselbe Eintrag, wie bei der Liste.
-- **Replay:** spielt die gespeicherte Szene, ändert nichts.
+- **Replay:** spielt die gespeicherte Szene, ändert nichts. Ist das Video inzwischen gelöscht, fehlt es im Replay, und das Log nennt es weiter; so ist es bei der Medienliste heute auch (`replayEvent`, `src/channel/admin.ts`).
 - **Regeltest:** durchläuft dieselben Schritte und zählt für „zuletzt gespielt“, wie ein zufälliger Test bei der Liste. Der Alert-Test im Alert-Editor (`force_alert_id`) läuft ohne Regel und kennt keine Person.
 - **Maßgeblich ist der Stand beim Wählen.** Wird das Video in den Sekunden danach gelöscht, fehlt es für dieses Mal, der Rest des Alerts läuft.
 - Der Zufall kommt aus `ctx.random` und ist für Tests austauschbar.
 
 ### Szene, Dauer, Zuschnitt, Stimme
 
-Die Wahl geht als `MediaChoice` (`layer_id`, `media_id`, `kind: "video"`) an `prepareAlertScene` (`src/channel/stage.ts`). `applyMediaChoice` setzt sie schon heute richtig ein, mit und ohne Liste. Für die Länge gilt:
+Wie die Wahl in die Szene kommt, hängt an der Medienliste:
 
-- **Alert mit Liste:** `exactVisual` (`src/shared/media-list.ts`) rechnet mit der Wahl, wie heute.
-- **Alert ohne Liste:** `exactVisual` liest `media_id` aus dem gespeicherten Dokument. Deshalb bekommt es hier das Dokument mit ersetzter `media_id` als `storedDoc` (`AlertSceneInput` in `src/channel/scene-media.ts`). Sonst zählte die Länge des Videos, das gar nicht läuft.
+- **Alert mit Liste:** Die Wahl geht als `MediaChoice` (`layer_id`, `media_id`, `kind: "video"`) an `prepareAlertScene` (`src/channel/stage.ts`), genau wie ein Listeneintrag. `applyMediaChoice`, `exactVisual` und der Sprachablauf rechnen damit wie heute.
+- **Alert ohne Liste:** Das Video wird im Dokument ersetzt (`media_id` der Ziel-Ebene), und es wird **keine** `MediaChoice` weitergegeben. Dieses Dokument ist `storedDoc` und `doc` der Szene (`AlertSceneInput`, `src/channel/scene-media.ts`). Der Grund: Eine `MediaChoice` heißt überall „dieser Eintrag entscheidet allein“. `sceneVideo` und `voicePartsTiming` (`src/shared/voice-parts-plan.ts`) ließen dann die übrigen Video-Ebenen aus Ende und Mindestlänge fallen; ein zweites, längeres Video würde vorzeitig angehalten. Ohne `MediaChoice` zählen alle Video-Ebenen wie bei einem Alert, der so gespeichert wurde.
+- Die Ziel-Ebene wird für das Event-Log getrennt geführt (heute `choiceLayerId` in `buildAndSendReservedAlert`), damit `render.media_choice` entfällt, wenn die Szene die Ebene nicht zeigt.
 
 | Dauer des Alerts | Mit dem Video der Person |
 |---|---|
@@ -179,22 +189,23 @@ Die Wahl geht als `MediaChoice` (`layer_id`, `media_id`, `kind: "video"`) an `pr
 Bei fester Dauer sagt der Editor an der Regel: „‚Sub-Alerts‘ läuft fest 8 s. Längere Videos werden abgeschnitten.“
 
 - **Zuschnitt** gehört zum Medium (`trim_start_ms`, `trim_end_ms`). `readSceneMedia` liest ihn für das ersetzte Video, es läuft also in seinem eigenen Ausschnitt.
-- **Sprachablauf (`tts.order`):** Die Anker hängen an den Ebenen „des Videos“ (`isVideoLayer`, `src/shared/voice-parts.ts`), nicht am Medium. Die Ziel-Ebene ist immer eine solche Ebene, der Zeitplan rechnet mit der Länge des ersetzten Videos. **(ungeprüft)** im Detail für `voice-parts-plan.ts`; ein Test mit „Ansage davor, Nachricht danach“ gehört zur Abnahme.
+- **Sprachablauf (`tts.order`):** Die Anker hängen an den Ebenen „des Videos“ (`isVideoLayer`, `src/shared/voice-parts.ts`), nicht am Medium. `sceneVideo` liest die Länge über `media_id` der Ebene, rechnet also mit dem ersetzten Video. Mit mehreren Video-Ebenen ohne Liste bestimmen alle gemeinsam das Ende, wie oben beschrieben.
 - **Frist:** unverändert aus der Szene (`sceneDeadlineMs`).
 
 ### Vorladen
 
-`planNextPrefetch` (`src/channel/prefetch.ts`) bindet für den Kopf der Warteschlange die Wahl ans Ereignis, mit denselben Schritten wie oben, und lädt dieses Video ganz vor. Es steht an erster Stelle, damit die Grenze von zehn Medien es nie verdrängt.
+Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/channel/prefetch.ts`) wählt für den Kopf der Warteschlange ein Video der Person, das nicht ihr zuletzt gespieltes ist, schreibt es als `preload` in den Plan und lädt es ganz vor. Es steht an erster Stelle, damit die Grenze von zehn Medien es nie verdrängt.
 
-- Anders als bei der Liste gehört die Vorauswahl dem Ereignis, nicht dem Alert: Die Kandidaten hängen an der Person. Überholt ein Ereignis mit höherer Priorität, hat es eine andere Person oder schließt wegen „zuletzt gespielt“ das gebundene Video aus.
-- Solange Topfi das Ereignis noch übernehmen kann (`topfiPending`), wird nichts gebunden und das persönliche Video nicht vorgeladen **(F)**.
-- `nextPrefetchKey` nimmt die gebundene Wahl auf. `prefetchOnce` (`src/channel/stage.ts`) liest den Schlüssel nach dem Versuch schon neu, es bleibt bei einem Vorladen je Stand der Warteschlange.
+- Beim Abspielen gilt der Vorschlag nur, wenn er dann noch nicht das zuletzt gespielte Video der Person ist (Schritt 3 der [Auswahl](#auswahl)). Hat ein Ereignis derselben Person überholt und genau dieses Video gespielt, wird neu gewählt. Das neue Video ist dann nicht vorgeladen und lädt beim Start, mit der Startreserve von 2 s bei „so lang wie das Video“. Die Abwechslung geht vor.
+- Steht schon ein `preload` im Plan und ist das Video vorhanden, bleibt er. `nextPrefetchKey` nimmt ihn auf; `prefetchOnce` (`src/channel/stage.ts`) liest den Schlüssel nach dem Versuch schon neu, es bleibt bei einem Vorladen je Stand der Warteschlange.
+- Solange Topfi das Ereignis noch übernehmen kann (`topfiPending`), gibt es keinen Vorschlag.
+- **Topfi-Ersatz:** `startLocalFallback` (`src/channel/topfi.ts`) setzt das Ereignis direkt auf Abspielen, an der Warteschlange und damit am Vorladen vorbei. Das Video der Person wird dann erst in `chooseMedia` gewählt und lädt beim Start. Das gilt heute genauso für den Listeneintrag eines Ersatz-Alerts.
 
 ## Löschen, Mediathek, Alerts
 
 - **Löschschutz:** `mediaReferences` (`src/channel/admin.ts`) zählt Videos aus Tabellen mit, Art `rule`. `DELETE /media/:id` antwortet dann `409 in_use` mit der Regel in `used_by`. Ein zugeordnetes Video kommt also gar nicht erst in den Papierkorb.
 - **„Benutzt von“** in den Medien nennt die Regel und die Person, etwa „Regel ‚Persönliche Videos‘ · Person_A“, und springt zur Regel. Bei mehreren Personen derselben Regel steht die Regel einmal mit „3 Personen“.
-- **Trotzdem fehlend** (nach Import mit fehlenden Medien, nach dem Zurückholen, nach einem Rückfall): Die Zeile bleibt, der Editor zeigt „Video fehlt“ und lässt es abwählen. Hat die Person noch andere Videos, laufen die. Hat sie keines mehr, greift die Regel weiter und der Alert spielt unverändert; das Event-Log nennt den Grund.
+- **Trotzdem fehlend** (nach Import mit fehlenden Medien, nach dem Zurückholen, nach einem Rückfall): Die Zeile bleibt. Liegt das Video im Papierkorb, zeigt der Editor „Video liegt im Papierkorb“ mit „Zurückholen“ (`POST /media/:id/restore`); ist es endgültig weg, „Video fehlt“ zum Abwählen. Hat die Person noch andere Videos, laufen die. Hat sie keines mehr, greift die Regel weiter und der Alert spielt unverändert; das Event-Log nennt den Grund.
 - **Datei ersetzt** (`POST /media/:id/file`): ID, Name und Verwendung bleiben, nichts zu tun.
 - **Alert gelöscht:** Der bestehende Ablauf stellt die Regel um (`planAlertReplacement`, `src/channel/alert-usage.ts`). Die Tabelle bleibt. Spielt keine Variante mehr einen Alert, sagt der Editor: „Diese Regel spielt keinen Alert. Die Videos laufen nicht.“
 - **Regel gelöscht:** Die Verweise fallen weg, die Videos bleiben in der Mediathek.
@@ -209,7 +220,8 @@ Bei fester Dauer sagt der Editor an der Regel: „‚Sub-Alerts‘ läuft fest 8
 **Zurückholen.** Wie bei Alerts:
 
 - Liegt ein Video der Tabelle im Papierkorb, kommt es mit zurück (der Weg über `need("media:…")` in `src/channel/changes/target.ts`).
-- Ist es endgültig weg, entfernt eine Funktion neben `repairDocument` (`src/channel/changes/repair.ts`) die ID aus der Zeile und meldet `media_missing`. Die Person bleibt, auch ohne Video. Die Bedingung bleibt immer, auch mit leerer Tabelle: Fiele sie weg, griffe die Regel für alle.
+- Ist es endgültig weg, entfällt die ID aus der Zeile, und der Plan meldet `media_missing`. Die Person bleibt, auch ohne Video. Die Bedingung bleibt immer, auch mit leerer Tabelle: Fiele sie weg, griffe die Regel für alle.
+- **Prüfen und Schreiben lösen gleich auf.** Ein geschützter Regelstand wird beim Schreiben neu aus dem Verlauf gelesen und über die festgehaltenen Antworten verbunden (`storedColumns` und `recordAnswers` in `src/channel/changes/plan-rules.ts`). Deshalb fragt die Regel ihre Medien über `RuleTargets` (`src/channel/changes/repair.ts`) ab, mit einer neuen Frage „gibt es dieses Medium danach?“, und `recordAnswers` hält die Antwort fest. Eine Reparatur nur in der Vorschau setzte beim Schreiben die gestrichene ID wieder ein.
 
 **Export.** Die Bedingung geht mit `conditions` unverändert in den Export. `EXPORT_VERSION` bleibt 1.
 
@@ -218,6 +230,7 @@ Bei fester Dauer sagt der Editor an der Regel: „‚Sub-Alerts‘ läuft fest 8
 - Die Medien-IDs der Tabelle werden wie die der Alerts über `mediaMap` umgeschrieben und zählen zu `referencedMedia`.
 - Fehlt ein Video im Zielkanal, steht es in `missing_media`, und der Import fragt nach (`409 missing_references`). Mit Bestätigung entfällt die ID, die Person bleibt.
 - Die Verweisprüfung läuft danach wie für jede Regel.
+- Zugeordnet wird wie bei Alerts nach Name, Art und Größe, der erste freie Treffer gewinnt. Zwei verschiedene Videos mit gleichem Namen und gleicher Bytezahl kann der Import deshalb vertauschen, in Tabellen ebenso wie heute in Ebenen und Medienlisten. Das bleibt so **(F)**; eine eindeutige Medienidentität wäre ein eigenes Vorhaben für den ganzen Import.
 
 ## Namen und Twitch
 
@@ -270,7 +283,7 @@ Videoauswahl:
 
 - Ein Dialog nach DESIGN.md (natives `<dialog>`, bis 520 px): Suchfeld, Liste aller Videos der Mediathek mit Länge und Vorschau `▷`, Haken, Zähler „2 gewählt“, „Übernehmen“ und „Abbrechen“. Sortierung: gewählte zuerst, dann die neuesten.
 - Die Liste ist der einzige Scrollbereich des Dialogs. Bausteine der Anhakliste aus `MediaChecklist.tsx` werden wiederverwendet, soweit sie nicht am Editor-Store hängen.
-- Fußzeile: „Neue Dateien in der Mediathek hochladen →“. Der Entwurf der Regel bleibt dabei erhalten (`kept-drafts.ts`) **(ungeprüft)** für diesen Abschnitt.
+- Fußzeile: „Neue Dateien in der Mediathek hochladen“ öffnet die Mediathek in einem neuen Tab **(F)**. Behaltene Entwürfe leben nur im Speicher der Seite (`kept-drafts.ts`); so bleibt der Entwurf sicher offen. Zurück im Tab lädt der Dialog die Medien neu.
 - Mehr als zehn angehakt: Der elfte Haken ist gesperrt, mit „Höchstens 10 Videos je Person.“
 
 Zustände und Texte:
@@ -279,14 +292,16 @@ Zustände und Texte:
 |---|---|
 | Tabelle leer | „Noch keine Person eingetragen. Die Regel greift nie.“ |
 | Zeile ohne Video | „Video wählen“ an der Zeile, Speichern ist gesperrt |
-| Video gelöscht | „Video fehlt“ an der Zeile, in der Auswahl als „Medium fehlt“ abwählbar |
+| Video im Papierkorb | „Video liegt im Papierkorb“ mit „Zurückholen“ |
+| Video endgültig weg | „Video fehlt“ an der Zeile, in der Auswahl als „Medium fehlt“ abwählbar |
+| Regel über 64 KiB | „Die Regel ist zu groß. Verteile die Personen auf zwei Regeln.“ |
 | 100 Personen | Feld gesperrt: „Höchstens 100 Personen je Regel. Lege für weitere eine zweite Regel an.“ |
 | Haken „Gilt auch für verschenkte Subs“ | darunter zusätzlich: „Verschenkt eine dieser Personen Subs, läuft ihr Video.“ |
 | Variante „Topfi spricht“ | an der Variante: „Übernimmt Topfi, läuft kein persönliches Video.“ |
 | Pause eingestellt | an der Pause: „In der Pause läuft für diese Personen nichts, auch nicht die nächste Regel.“ |
 | Alert ohne Ziel-Ebene, stumme Ebene, feste Dauer | die Sätze aus [Abspielen](#abspielen) unter der Alert-Auswahl |
 
-Die Sätze unter der Alert-Auswahl brauchen das Alert-Dokument; `AlertChoice.doc` (`src/dashboard/rules/rule-types.ts`) ist dafür vorgesehen. Ob die Regelseite es heute immer lädt, ist **(ungeprüft)**.
+Die Sätze unter der Alert-Auswahl brauchen das Alert-Dokument. Die Regelseite hat es schon: `GET /alerts` liefert `doc` mit, und `RulesSection.tsx` lädt genau diese Liste.
 
 Regelliste und Linienplan:
 
@@ -301,11 +316,14 @@ Regelliste und Linienplan:
 
 ### Test
 
-- Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile. Der Test schickt ID, Login und Anzeigename dieser Person als Testwerte (`fields`). So trägt die Szene ihren Namen, „Bedingungen prüfen“ trifft die Tabelle, und es läuft eines ihrer Videos.
-- Das ist nötig, weil ein Test mit `force_rule_id` die Bedingungen überspringt (`evaluateConditions` in `evaluate`): Ohne die Person als Testwert fände der Plan keine Zeile, und der Alert liefe unverändert.
-- `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung wie `in_list` und nimmt stattdessen die gewählte Person.
+- Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile.
+- **`/test` bekommt `force_person_id`**, nur zusammen mit `force_rule_id`. Der Kanal prüft die ID gegen die Tabelle der **gespeicherten** Regel (sonst `400`, Feld `force_person_id`, Code `not_in_table`) und trägt Videos dieser Zeile als `plan.personal_media` ein. Der Weg ist derselbe wie bei `force_media_id`: `src/index.ts` → `IngestOptions` → `evaluate`.
+- Das ist nötig, weil die echte ID nicht als Testwert durchkommt und nicht durchkommen soll: `makeTestFixture` (`src/index.ts`) ersetzt `user_id` bei jedem Test durch eine künstliche `test-…`-ID. Die hält Helix-Abfragen von echten Personen fern, und Topfi bekommt eine daraus abgeleitete Ziffernfolge (`topfiEnvelopeUserId`, `src/topfi.ts`). Das Ereignis behält diese künstliche Identität; die echte ID der Person wirkt nur auf die lokale Medienwahl und auf „zuletzt gespielt“. Außerdem überspringt ein Test mit `force_rule_id` die Bedingungen (`evaluateConditions` in `evaluate`).
+- Login und Anzeigename der Person gehen wie heute als Testwerte (`fields`) mit, damit die Szene ihren Namen trägt. Spricht im Test Topfi, sieht Topfi diesen Namen; das können Testwerte heute schon.
+- Ohne `force_person_id` läuft der Test der Regel ohne persönliches Video.
+- „Bedingungen prüfen“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
 - Mit „Als Geschenk“ ist die gewählte Person die schenkende.
-- **Berührung mit #274:** Dort werden die Testwerte einstellbar und die Knöpfe umbenannt. Die Auswahl „Person“ ist dann einer dieser Testwerte. Wer zuerst landet, bestimmt die Stelle; die zweite Arbeit zieht die Auswahl dorthin um. Diese Spec ändert weder Knopfnamen noch den Dialog der Testwerte.
+- **Berührung mit #274:** Dort werden die Testwerte einstellbar und die Knöpfe umbenannt. Die Auswahl „Person“ steht dann bei diesen Testwerten. Wer zuerst landet, bestimmt die Stelle; die zweite Arbeit zieht die Auswahl dorthin um. Diese Spec ändert weder Knopfnamen noch den Dialog der Testwerte.
 
 ### Event-Log
 
@@ -328,39 +346,41 @@ Regelliste und Linienplan:
 | Fall | Verhalten |
 |---|---|
 | Person nicht in der Tabelle | nächste Regel |
-| Anonymes Geschenk | trifft nie zu |
+| Anonymes Geschenk, auch mit gesetzter ID | trifft nie zu |
 | Person aus der Tabelle verschenkt Subs, Regel ohne Haken | Regel wird nicht geprüft |
 | Gesperrte Person | Regel greift, Szene `neutral` |
-| Zwei Videos, zwei Subs derselben Person hintereinander | zwei verschiedene Videos |
+| Zwei Videos, zwei Subs derselben Person hintereinander | zwei verschiedene Videos, auch wenn der zweite mit Priorität überholt; das überholte Ereignis lädt sein Video dann erst beim Start |
 | Ein Video | jedes Mal dasselbe |
 | Tabelle wird geändert, während ein Ereignis wartet | das Ereignis behält die Videos vom Auswerten |
 | Video nach dem Auswerten gelöscht | Wahl unter den übrigen; ohne übrige spielt der Alert unverändert |
 | Alert der Regel verliert seine Video-Ebene | Alert spielt unverändert, Event-Log nennt den Grund, Regelzeile warnt |
 | Alert nach dem Auswerten gespeichert | Ziel-Ebene wird beim Abspielen neu bestimmt |
 | Zustellwiederholung nach Verbindungsabbruch | dasselbe Video |
-| Replay | gespeicherte Szene, „zuletzt gespielt“ unverändert |
+| Replay | gespeicherte Szene, „zuletzt gespielt“ unverändert; ein inzwischen gelöschtes Video fehlt |
 | Topfi übernimmt | kein lokales Video; „zuletzt gespielt“ unverändert |
-| Topfi lehnt ab | Ersatz-Alert mit dem Video der Person |
+| Topfi lehnt ab | Ersatz-Alert mit dem Video der Person, nicht vorgeladen |
+| Alert ohne Liste mit zwei Videos, das der Person ist das kürzere | beide laufen zu Ende, das längere bestimmt die Länge |
 | Pause der Regel aktiv | nichts läuft, nächste Regel wird nicht geprüft |
 | Dasselbe Video bei zwei Personen | erlaubt |
 | Person in zwei Regeln | obere Regel gewinnt; „zuletzt gespielt“ gilt je Person über beide |
 | Import in einen Kanal ohne die Videos | Nachfrage; mit Bestätigung bleiben die Personen ohne Video |
-| Rückfall auf älteren Worker | Regel greift nie, allgemeine Regel übernimmt |
+| Rückfall auf älteren Worker | Regel greift nie, allgemeine Regel übernimmt; zugeordnete Videos sind dort nicht vor dem Löschen geschützt (Papierkorb, 30 Tage) |
 
 ## Tests
 
 Worker (`tests/worker`):
 
 - Prüfer der Bedingung: jede Zeile der Tabelle in [Validierung](#validierung), dazu leere Tabelle und Person ohne Video.
-- `evaluate`: trifft für Person in der Tabelle, `miss` sonst, anonymes Geschenk, gesperrte Person, weitere Bedingungen, Cooldown, Varianten, Plan trägt Person und Videos. Die Spur enthält die Tabelle nicht.
+- `evaluate`: trifft für Person in der Tabelle, `miss` sonst, anonymes Geschenk ohne und mit gesetzter ID, gesperrte Person, weitere Bedingungen, Cooldown, Varianten, Plan trägt Person und Videos. Die Spur enthält die Tabelle nicht.
 - Geschenk-Reihenfolge: Regel mit und ohne Haken, Person als Schenkende.
 - Ziel-Ebene: alle Zeilen der Tabelle in [Ziel-Ebene](#ziel-ebene).
-- Auswahl: nie dasselbe zweimal, ein Video, gelöschtes Video, Zustellwiederholung, Replay, Topfi-Ersatz, Liste des Alerts bleibt unberührt (`media_last_id`, `media_next_id`), parallel geschriebene Aktionsergebnisse bleiben erhalten.
-- Szene und Länge: mit und ohne Liste, mit `exact`, mit fester Dauer, mit Zuschnitt, mit `tts.order`.
-- Vorladen: genau das Video, das danach läuft; nichts gebunden, solange Topfi übernehmen kann; ein Vorladen je Stand.
+- Auswahl: nie dasselbe zweimal, auch wenn ein Ereignis derselben Person mit Priorität überholt; ein Video, gelöschtes Video, Zustellwiederholung, Replay, Topfi-Ersatz über `startLocalFallback`, Liste des Alerts bleibt unberührt (`media_last_id`, `media_next_id`), parallel geschriebene Aktionsergebnisse bleiben erhalten.
+- Szene und Länge: mit und ohne Liste, mit `exact`, mit fester Dauer, mit Zuschnitt. Ohne Liste mit zwei Videos (2 s für die Person, 12 s daneben) und `tts.order` „Ansage davor, Nachricht danach“: `visual_ms` bleibt 12 s, beide Ebenen stehen in `video.ends`.
+- Vorladen: Bei unveränderter Reihenfolge läuft das vorgeladene Video; der Vorschlag schreibt „zuletzt gespielt“ nicht; kein Vorschlag, solange Topfi übernehmen kann; ein Vorladen je Stand.
+- Öffentlicher Weg `POST …/test` mit `force_rule_id` und `force_person_id` bis zur Zustellung ans Overlay: Die Szene zeigt ein Video der Person, das Ereignis trägt die künstliche ID, eine Topfi-Hülle enthält die echte nicht. Unbekannte Person: `400`.
 - Löschschutz und „Benutzt von“; Verweise in `ruleReferences`.
-- Export und Import: IDs umgeschrieben, fehlendes Video mit und ohne Bestätigung.
-- Zurückholen: Video aus dem Papierkorb kommt mit, endgültig fehlendes entfällt, Bedingung bleibt.
+- Export und Import: IDs umgeschrieben, fehlendes Video mit und ohne Bestätigung. Regel über 64 KiB: `413`.
+- Zurückholen: Ein geschützter Regelstand mit einem Video im Papierkorb und einem endgültig fehlenden; die Regel nach dem Anwenden gleicht der Vorschau, die Bedingung bleibt.
 - `GET /users/lookup`: gefunden, nicht gefunden, Twitch nicht erreichbar; Inventur der Routen.
 - Ein älterer Stand der Auswertung ohne den Operator lässt die Regel nicht greifen (Test auf `conditionEvaluation` mit unbekanntem Operator).
 
@@ -375,19 +395,20 @@ Fixtures nutzen erfundene Namen und kurze IDs; keine langen Ziffernfolgen.
 - [ ] Eine Sub-Regel mit Tabelle greift nur für eingetragene Personen; alle anderen bekommen die nächste Regel.
 - [ ] Der Alert spielt mit dem Video der Person. Text, Farben, Stimme und Dauer-Einstellung stammen aus dem Alert, „Eigener Text“ aus der Regel.
 - [ ] Das Video steht nicht in der Medienliste des Alerts, und deren Abwechslung ist nach dem Abspielen unverändert.
-- [ ] Bei mindestens zwei Videos folgt für dieselbe Person nie dasselbe direkt auf sich selbst, ausgenommen die Zustellwiederholung.
-- [ ] Verschenkt eine Person aus der Tabelle Subs, läuft ihr Video nur mit dem Haken an der Regel. Anonyme Geschenke treffen nie.
+- [ ] Bei mindestens zwei Videos folgt für dieselbe Person nie dasselbe direkt auf sich selbst, auch nicht bei überholendem Prioritäts-Ereignis; ausgenommen ist nur die Zustellwiederholung.
+- [ ] Verschenkt eine Person aus der Tabelle Subs, läuft ihr Video nur mit dem Haken an der Regel. Anonyme Geschenke treffen nie, auch nicht mit gesetzter ID.
 - [ ] Eine umbenannte Person bekommt weiter ihr Video; der Editor zeigt den neuen Namen.
 - [ ] Videos mit 2 s, 12 s und 41 s laufen bei „so lang wie das Video“ 2 s, 12 s und 30 s, mit und ohne Medienliste im Alert.
 - [ ] Ein zugeschnittenes Video läuft in seinem Ausschnitt; ein Alert mit Sprachablauf endet nicht in der Frist.
-- [ ] Vorgeladen wird genau das Video, das danach läuft.
+- [ ] In einem Alert ohne Medienliste mit zwei Videos läuft das zweite neben einem kürzeren Video der Person zu Ende, mit und ohne Sprachablauf.
+- [ ] Ändert sich die Reihenfolge der Warteschlange nicht, läuft das vorgeladene Video.
 - [ ] Zustellwiederholung und Replay spielen das Video des Ereignisses.
 - [ ] Ein zugeordnetes Video lässt sich nicht löschen; die Mediathek nennt Regel und Person.
 - [ ] Hat der Alert keine Video-Ebene, speichert die Regel, warnt im Editor und in der Regelzeile, und der Alert spielt unverändert.
 - [ ] Die Tabelle übersteht Export und Import; ein fehlendes Video wird gemeldet und entfällt erst nach Bestätigung.
-- [ ] Zurückholen einer Regel bringt ihre Tabelle zurück, samt Videos aus dem Papierkorb.
+- [ ] Zurückholen einer Regel bringt ihre Tabelle zurück, samt Videos aus dem Papierkorb; die gespeicherte Regel gleicht der Vorschau.
 - [ ] Ein nicht auflösbarer Name und ein nicht erreichbares Twitch legen keine Zeile an und sagen, warum.
-- [ ] Im Test lässt sich die Person wählen; es läuft eines ihrer Videos mit ihrem Namen.
+- [ ] Im Test lässt sich die Person wählen; im Overlay läuft eines ihrer Videos mit ihrem Namen, und ihre Twitch-ID verlässt Alertwerk dabei nicht.
 - [ ] Die Regel trägt „Persönlich“; die Hinweise für verdeckte Regeln erscheinen in beiden Reitern.
 - [ ] Der Abschnitt ist vollständig per Tastatur bedienbar und bei 1519 × 739 und 360 px ohne seitliches oder doppeltes Scrollen.
 - [ ] Regeln ohne Tabelle verhalten sich in Auswertung, Abspielen, Export und Verlauf wie zuvor; es gibt keine Schemamigration.
@@ -395,7 +416,7 @@ Fixtures nutzen erfundene Namen und kurze IDs; keine langen Ziffernfolgen.
 
 ## Aufteilung in PRs
 
-1. **Server: Modell und Abspielen.** Vokabular, Prüfer, `evaluate` und Plan, Ziel-Ebene, Auswahl, Szene und Länge, Vorladen, Event-Log, Verweise mit Löschschutz und „Benutzt von“ (samt Auslagerung von `mediaReferences`), Export und Import, Zurückholen. Danach lässt sich das Feature über die API nutzen, und kein Weg verliert oder verfälscht die Tabelle.
+1. **Server: Modell und Abspielen.** Vokabular, Prüfer, `evaluate` und Plan, Ziel-Ebene, Auswahl, Szene und Länge, Vorladen, Event-Log, `force_person_id` in `/test`, Verweise mit Löschschutz und „Benutzt von“ (samt Auslagerung von `mediaReferences`), Export und Import, Zurückholen. Danach lässt sich das Feature über die API nutzen, und kein Weg verliert oder verfälscht die Tabelle.
 2. **Dashboard.** `GET /users/lookup`, Abschnitt im Regel-Editor, Videoauswahl, Vorlage, Regelliste und Hinweise, Test mit Person, Texte im Event-Log, Sprung aus „Benutzt von“. Dazu die Nachträge in `alertwerk-spec.md` (3.4, 4.1) und `docs/api/`.
 3. **Später: Raids.** Katalog, Typenliste, Abschnitt für den Typ, Testwerte. Eigenes Issue.
 
@@ -432,6 +453,9 @@ Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (17 Commits). 
 | Wahl schon beim Auswerten | Topfi und Priorität ändern danach noch, ob und wann das Ereignis spielt; die Rotation liefe ins Leere |
 | Bild-Ebene durch das Video ersetzen | läuft ohne Ton und Wiederholung, siehe [Ziel-Ebene](#ziel-ebene) |
 | Vorauswahl je Alert wie bei der Liste | Die Kandidaten hängen an der Person, nicht am Alert |
+| Wahl schon beim Vorladen fest binden | Überholt ein Ereignis derselben Person, spielt entweder der Überholer das laufende Video noch einmal oder beide dasselbe |
+| Echte ID der Person als Testwert durchreichen | `makeTestFixture` ersetzt sie absichtlich; sie ginge sonst an Helix und, als Ziffernfolge unverändert, an Topfi |
+| Vorversion oder Schemaversion nur als Löschschutz beim Rückfall | Aufwand und Konflikt mit Version 18 der Widgets für einen Schaden, der einen Rückfall, eine gezielte Löschung und 30 Tage braucht |
 | Name erst beim Speichern auflösen | Der Fehler käme spät und fern von der Zeile; der Server müsste im Speicherweg der Regel auf Twitch warten |
 
 ## Offene Fragen
