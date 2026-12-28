@@ -79,10 +79,12 @@ async function write(page: Page, lines: Array<[person: string, text: string]>): 
   expect(response.status(), await response.text()).toBe(204);
 }
 
-/** Wort und Anzahl je Zeile der Rangliste. */
-const ranking = (shown: Locator): Promise<Array<[string, string]>> =>
+/** Rang, Wort und Anzahl je Zeile, wie sie zu sehen sind: nach Rang, denn im Dokument wechselt keine Zeile ihren Platz. */
+const ranking = (shown: Locator): Promise<Array<[rank: string, word: string, count: string]>> =>
   shown.locator("[data-widget-row]").evaluateAll((rows) =>
-    rows.map((row) => [row.children[1]!.textContent!, row.lastElementChild!.textContent!]));
+    rows.map((row): [string, string, string] =>
+      [row.firstElementChild!.textContent!, row.children[1]!.textContent!, row.lastElementChild!.textContent!])
+      .sort(([a], [b]) => Number(a) - Number(b)));
 
 test.afterEach(async ({ page }) => { await removeWidgets(page); });
 
@@ -135,14 +137,16 @@ test("Hot Words counts the chat until the streamer stops it", async ({ page, con
   await api(page, "POST", `/widgets/${String(widget.id)}/show`);
   await expect(shown).toContainText("Schreib ein Wort in den Chat");
 
-  await write(page, [["5001", "nein"], ["5002", "ja"], ["5003", "Ja!"], ["5004", "nein, danke"], ["5005", "ich sage ja"],
-    ["5005", "ja"], ["5006", "vielleicht"], [STREAMER, "nein"]]);
-  await expect.poll(() => ranking(shown)).toEqual([["ja", "3"], ["nein", "2"]]);
+  // Der Streamer schreibt zuerst: Zählte er mit, stünde jeder spätere Stand bei einem „nein“ mehr.
+  await write(page, [[STREAMER, "nein"], ["5001", "nein"], ["5002", "ja"], ["5003", "Ja!"], ["5004", "nein, danke"],
+    ["5005", "ich sage ja"], ["5005", "ja"], ["5006", "vielleicht"]]);
+  await expect.poll(() => ranking(shown)).toEqual([["1", "ja", "3"], ["2", "nein", "2"]]);
   await expect(shown).toContainText("6 dabei");
 
   await write(page, [["5001", "!hotwords stop"]]);
   await write(page, [["5007", "nein"]]);
-  await expect.poll(() => ranking(shown)).toEqual([["ja", "3"], ["nein", "3"]]);
+  // „nein“ kam früher als „ja“ und steht bei gleicher Anzahl deshalb wieder oben.
+  await expect.poll(() => ranking(shown)).toEqual([["1", "nein", "3"], ["2", "ja", "3"]]);
   await write(page, [[STREAMER, "!hotwords stop"]]);
   await expect(shown).toHaveCount(0);
   expect(await api(page, "GET", "/widgets")).toMatchObject({ widgets: [{ live: null }] });
@@ -160,7 +164,7 @@ test("the longest ranking of Hot Words fits into its area", async ({ page, conte
   for (const [index, word] of words.entries()) {
     await write(page, Array.from({ length: 1009 - index }, (_, person) => [String(5000 + person), word]));
   }
-  await expect.poll(() => ranking(shown)).toEqual(words.map((word, index) => [word, String(1009 - index)]));
+  await expect.poll(() => ranking(shown)).toEqual(words.map((word, index) => [String(index + 1), word, String(1009 - index)]));
 
   const measure = () => shown.evaluate(async (element) => {
     await document.fonts.ready;
