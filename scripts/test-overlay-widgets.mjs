@@ -22,7 +22,7 @@ runInNewContext(bundle.outputFiles[0].text, pageContext);
 const { renderOverlayHtml, widgetKindInfo } = pageContext.Page;
 
 const HINT = "Schreib ein Wort in den Chat";
-const { size, v } = widgetKindInfo("hot_words");
+const { size, v, sample: SAMPLE } = widgetKindInfo("hot_words");
 const SCENE = { w: 1920, h: 1080 };
 const PLACE = { x: 3, y: 5, sw: 29 };
 const HOUR = 60 * 60 * 1000;
@@ -52,6 +52,21 @@ async function open(options) {
     openTimers: () => page.timers.filter((timer) => !timer.cancelled)
   });
 }
+
+/** Die Rangliste, wie sie zu sehen ist: nach Rang, nicht nach der Reihenfolge der Elemente. */
+const rowsOf = (page, id = 1) => [...page.widget(id).querySelectorAll("[data-widget-row]")].map((element) => {
+  const [rank, word, track, count] = element.children;
+  const bar = track.firstChild;
+  return { element, rank: rank.textContent, word, label: word.textContent, image: word.querySelector("img"), bar,
+    share: Number.parseFloat(bar.style.width), count: count.textContent,
+    top: Number(/^translateY\(([\d.]+)px\)$/u.exec(element.style.transform)[1]) };
+}).sort((a, b) => Number(a.rank) - Number(b.rank));
+/** Alles, was die Fläche an Text zeigt, ohne die Rangliste. */
+const headOf = (page, id = 1) => {
+  const text = page.widget(id).textContent;
+  return text.slice(0, text.length - rowsOf(page, id).map(({ element }) => element.textContent).join("").length);
+};
+const word = (label, n, emote_id = null) => ({ label, emote_id, n });
 
 const failures = [];
 async function check(name, run) {
@@ -100,6 +115,131 @@ await check("draws the name and the hint as text", async () => {
   page.show([{ name }]);
   assert.equal(page.widget(1).textContent, name + HINT);
   assert.equal(page.layer.querySelector("img, b"), null);
+  await page.close();
+});
+
+await check("the sample is a ranking with rank, word, bar and count", async () => {
+  const page = await open();
+  page.show([{ data: SAMPLE }]);
+  const rows = rowsOf(page);
+  assert.deepEqual(rows.map(({ rank, count }) => [rank, count]), [["1", "23"], ["2", "14"], ["3", "8"], ["4", "4"], ["5", "2"]]);
+  assert.deepEqual(rows.map(({ label, image }) => image ? image.alt : label), ["ja", "Kappa", "nein", "2", "vielleicht"]);
+  assert.equal(rows[0].share, 100);
+  for (const [index, { n }] of [...SAMPLE.rows].entries()) assert.ok(Math.abs(rows[index].share - n / 23 * 100) < 0.01, String(n));
+  assert.equal(new Set(rows.slice(1).map(({ bar }) => bar.style.backgroundColor)).size, 1);
+  assert.notEqual(rows[0].bar.style.backgroundColor, rows[1].bar.style.backgroundColor);
+  assert.equal(headOf(page), "Hot Words42 dabei");
+  await page.close();
+});
+
+await check("without rows the hint stays and the number of persons follows", async () => {
+  const page = await open();
+  page.show([{ data: { persons: 0, rows: [] } }]);
+  assert.equal(page.widget(1).textContent, `Hot Words0 dabei${HINT}`);
+  page.send({ t: "widget_data", id: 1, data: { persons: 3, rows: [] } });
+  assert.equal(page.widget(1).textContent, `Hot Words3 dabei${HINT}`);
+  page.send({ t: "widget_data", id: 1, data: { persons: 4, rows: [word("ja", 2)] } });
+  assert.equal(headOf(page), "Hot Words4 dabei");
+  assert.equal(rowsOf(page).length, 1);
+  page.send({ t: "widget_data", id: 1, data: { persons: 4, rows: [] } });
+  assert.equal(page.widget(1).textContent, `Hot Words4 dabei${HINT}`);
+  await page.close();
+});
+
+await check("an emote is an image, and its name if it does not load", async () => {
+  const page = await open();
+  page.show([{ data: { persons: 9, rows: [word("Kappa", 5, "25"), word("neu", 4, "emotesv2_a1B2"), word("ja", 3)] } }]);
+  const before = rowsOf(page);
+  assert.deepEqual(before.map(({ image }) => image?.src), ["25", "emotesv2_a1B2"]
+    .map((id) => `https://static-cdn.jtvnw.net/emoticons/v2/${id}/static/dark/2.0`).concat(undefined));
+  before[0].image.dispatchEvent(new page.window.Event("error"));
+  assert.deepEqual(rowsOf(page).map(({ label, image }) => [label, image !== null]), [["Kappa", false], ["", true], ["ja", false]]);
+  page.send({ t: "widget_data", id: 1, data: { persons: 9, rows: [word("Kappa", 6, "25"), word("neu", 5, "emotesv2_a1B2")] } });
+  assert.deepEqual(rowsOf(page).map(({ label, image }) => [label, image !== null]), [["Kappa", false], ["", true]],
+    "it is not asked for again with every update");
+  await page.close();
+});
+
+await check("an emote id with other characters is drawn as text", async () => {
+  const page = await open();
+  const ids = ["../../x", "25/", "2 5", "25?a=b", "", "x".repeat(65), "é", "25\n", 25, {}];
+  for (const id of ids) {
+    page.show([{ data: { persons: 2, rows: [word("Kappa", 2, id)] } }]);
+    assert.equal(page.layer.querySelector("img"), null, JSON.stringify(id));
+    assert.equal(rowsOf(page)[0].label, "Kappa", JSON.stringify(id));
+  }
+  await page.close();
+});
+
+await check("a word is never HTML", async () => {
+  const page = await open();
+  const label = "<img src=x onerror=a()>";
+  page.show([{ data: { persons: 2, rows: [word(label, 2), word("<b>x</b>", 1, "25")] } }]);
+  rowsOf(page)[1].image.dispatchEvent(new page.window.Event("error"));
+  assert.deepEqual(rowsOf(page).map((row) => row.label), [label, "<b>x</b>"]);
+  assert.equal(page.layer.querySelector("img, b"), null);
+  await page.close();
+});
+
+await check("an update moves the rows and keeps their elements", async () => {
+  const page = await open();
+  page.show([{ data: { persons: 9, rows: [word("ja", 5), word("Kappa", 4, "25"), word("Kappa", 3), word("nein", 2)] } }]);
+  const before = rowsOf(page);
+  const [yes, emote, text, no] = before;
+  const colours = before.map(({ bar }) => bar.style.backgroundColor);
+  const list = yes.element.parentNode;
+  const moved = [];
+  new page.window.MutationObserver((records) => moved.push(...records)).observe(list, { childList: true });
+  page.send({ t: "widget_data", id: 1, data: { persons: 12,
+    rows: [word("Kappa", 8, "25"), word("Kappa", 6), word("ja", 5), word("neu", 2)] } });
+  await page.advanceTo(page.now());
+  const rows = rowsOf(page);
+  assert.deepEqual(rows.slice(0, 3).map(({ element }) => element), [emote.element, text.element, yes.element]);
+  assert.equal(rows[0].image, emote.image, "the image is not loaded again");
+  assert.deepEqual(rows.map(({ rank, count, share }) => [rank, count, share]),
+    [["1", "8", 100], ["2", "6", 75], ["3", "5", 62.5], ["4", "2", 25]]);
+  assert.deepEqual(rows.map(({ top }) => top), before.map(({ top }) => top), "the places stay the same");
+  assert.deepEqual(rows.map(({ bar }) => bar.style.backgroundColor), colours, "the colour belongs to the rank");
+  // Wer ein Element umhängt, bricht seine laufende Bewegung ab.
+  assert.deepEqual(moved.flatMap((record) => [...record.addedNodes, ...record.removedNodes]).filter((node) => node !== rows[3].element),
+    [no.element], "only the new and the gone word touch the list");
+  assert.match(rows[0].element.style.transition, /transform 300ms/u);
+  assert.match(rows[0].bar.style.transition, /width 300ms/u);
+  await page.close();
+});
+
+await check("nothing moves for those who asked for less motion", async () => {
+  const page = await open();
+  page.window.matchMedia = (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" });
+  page.show([{ data: SAMPLE }]);
+  assert.equal([...page.widget(1).querySelectorAll("*")].some(({ style }) => /\d/u.test(style.transition)), false);
+  await page.close();
+});
+
+await check("no more rows than the settings name, and never more than fit", async () => {
+  const page = await open();
+  const data = { persons: 99, rows: Array.from({ length: 12 }, (_, index) => word(`w${String(index)}`, 20 - index)) };
+  for (const [settings, count] of [[{ entries: 3 }, 3], [{ entries: 10 }, 10], [{}, 10], [{ entries: 50 }, 10]]) {
+    page.show([{ settings, data }]);
+    assert.equal(rowsOf(page).length, count, JSON.stringify(settings));
+  }
+  await page.close();
+});
+
+await check("unreadable data never breaks the page", async () => {
+  const page = await open();
+  for (const data of [null, 7, "x", [], {}, { persons: "3", rows: "x" }, { persons: -1, rows: null }, { persons: null, rows: [null, 3, []] },
+    { rows: [{ label: "ja" }, { label: 5, n: 3 }, { label: "ja", n: "3" }, { label: "ja", n: 0 }] }]) {
+    for (const go of [() => page.show([{ data }]), () => page.send({ t: "widget_data", id: 1, data })]) {
+      go();
+      assert.equal(page.widget(1).textContent, `Hot Words${HINT}`, JSON.stringify(data));
+    }
+    page.send({ t: "widget_data", id: 1, data: SAMPLE });
+    page.send({ t: "widget_data", id: 1, data });
+    assert.equal(page.widget(1).textContent, `Hot Words${HINT}`, `${JSON.stringify(data)} after a ranking`);
+  }
+  page.send({ t: "widget_data", id: 1, data: { persons: 3, rows: [null, word("ja", 3), word("ja", 2), word("", 2), word("nein", 1)] } });
+  assert.deepEqual(rowsOf(page).map(({ rank, label }) => [rank, label]), [["1", "ja"], ["2", "nein"]], "what is readable is drawn");
   await page.close();
 });
 
