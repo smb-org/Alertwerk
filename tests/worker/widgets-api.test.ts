@@ -15,11 +15,15 @@ interface DirectoryRpc {
   addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<{ ok: boolean }>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<boolean>;
   setStatus(channelId: string, status: "suspended"): Promise<{ ok: boolean }>;
+  syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+  chatSlotCommitted(channelId: string): Promise<boolean>;
+  chatSlotReserved(channelId: string): Promise<boolean>;
 }
 
 interface ChannelRpc extends ChannelAlarmStub {
   suppressAlarmsForTest(suppress: boolean): Promise<void>;
   setActionEnvironmentForTest(patch: Record<string, string>): Promise<void>;
+  chatRuleState(): Promise<{ enabled: boolean }>;
 }
 
 const SUPER_ADMIN_ID = "9001";
@@ -178,5 +182,63 @@ describe("routes for widgets", () => {
 
     await send(channel.id, channel.manager, "DELETE", "/widgets/1", identity(moved!));
     expect(await list("?kind=widget&deleted=1")).toMatchObject({ deleted_count: 1, entries: [{ action: "delete" }] });
+  });
+});
+
+describe("the slot for chat of a channel that already needs it", () => {
+  const TOKEN = { authorization: `Bearer ${testEnv.ADMIN_TOKEN!}` };
+  const create = (channel: { id: string; owner: string }, name = "Wörter") =>
+    send(channel.id, channel.owner, "POST", "/widgets", { kind: "hot_words", name });
+  const slot = async (id: string) =>
+    ({ committed: await directory().chatSlotCommitted(id), reserved: await directory().chatSlotReserved(id) });
+
+  /** A channel with a rule for chat. It came with an import, which asks nobody for a slot. */
+  async function withImportedRule() {
+    const channel = await addChannel();
+    const path = `https://alertwerk.test/admin/c/${channel.id}`;
+    const file = await (await handleRequest(new Request(`${path}/export`, { headers: TOKEN }), testEnv)).json() as Json;
+    const rule = { event_type: "channel.chat.message", name: "Gruß", enabled: true, priority: 0, conditions: { v: 1, all: [] },
+      text_override: null, cooldown_s: 5, cooldown_scope: "rule", tts_user_text: null, always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "chat_reply", mode: "fixed", text: "Hallo" }] }] };
+    const response = await handleRequest(new Request(`${path}/import`, { method: "POST",
+      headers: { ...TOKEN, origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ ...file, rules: [...file.rules as Json[], rule] }) }), testEnv);
+    expect(response.status, await response.text()).toBe(200);
+    expect(await channelRpc(channel.id).chatRuleState()).toMatchObject({ enabled: true });
+    expect(await slot(channel.id)).toEqual({ committed: false, reserved: false });
+    return channel;
+  }
+
+  /** So many other channels hold a slot. */
+  async function occupy(count: number): Promise<void> {
+    for (let index = 0; index < count; index += 1) {
+      expect(await directory().syncChatSlot((await addChannel()).id, true, 1)).toBe(true);
+    }
+  }
+
+  it("refuses a widget if the need has no slot and others hold both", async () => {
+    const channel = await withImportedRule();
+    await occupy(2);
+    expect(await create(channel)).toEqual({ status: 409, body: { error: "chat_capacity" } });
+    expect(await send(channel.id, channel.owner, "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [] } });
+    expect(await slot(channel.id)).toEqual({ committed: false, reserved: false });
+  });
+
+  it("commits the free one for a need that has none", async () => {
+    const channel = await withImportedRule();
+    await occupy(1);
+    expect((await create(channel)).status).toBe(201);
+    expect(await slot(channel.id)).toEqual({ committed: true, reserved: false });
+  });
+
+  it("takes no second one if the channel has one of the two, and keeps it when a widget is refused", async () => {
+    const channel = await withImportedRule();
+    expect(await directory().syncChatSlot(channel.id, true, 1)).toBe(true);
+    await occupy(1);
+    expect((await create(channel)).status).toBe(201);
+    expect(await slot(channel.id)).toEqual({ committed: true, reserved: false });
+
+    expect(await create(channel, "Zweites")).toEqual({ status: 409, body: { error: "widget_kind_taken" } });
+    expect(await slot(channel.id)).toEqual({ committed: true, reserved: false });
   });
 });

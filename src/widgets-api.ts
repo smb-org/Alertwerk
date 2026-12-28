@@ -22,8 +22,8 @@ export async function handleWidgetsApi(request: Request, env: Env, channel: Widg
     const create = (): Promise<Response> => channel.fetch(channelRequest(path, request, { json: parsed.value, actor: caller.actor }));
     const { kind } = parsed.value;
     const needsChat = typeof kind === "string" && widgetKindInfo(kind)?.needsChat === true;
-    // A channel that already reads its chat has asked for its slot before, for a rule.
-    if (!needsChat || (await channel.chatRuleState()).enabled) return create();
+    // Also if the channel already needs the chat for a rule: one that came with an import can still wait for its slot.
+    if (!needsChat) return create();
     return createWithChatSlot(env.DIRECTORY.getByName("directory"), channel, channelId, create);
   }
   const widget = path.match(/^\/widgets\/[1-9][0-9]*$/u);
@@ -37,10 +37,10 @@ export async function handleWidgetsApi(request: Request, env: Env, channel: Widg
 }
 
 /**
- * Creates a widget that brings the need for a slot. The slot is reserved before, so that of two channels that ask for the
- * last one, one is refused and has nothing to take back. A channel that is only invited gets its widget without a slot, and
- * asks for one once it is active. One whose authorization at Twitch was withdrawn is still active for the directory: it can
- * take a slot here, as it can with a rule.
+ * Creates a widget that reads the chat. The slot is reserved before, so that of two channels that ask for the last one, one
+ * is refused and has nothing to take back. A channel that already has a slot needs no second one, and keeps it if this fails.
+ * One that is only invited gets its widget without a slot, and asks for one once it is active. One whose authorization at
+ * Twitch was withdrawn is still active for the directory: it can take a slot here, as it can with a rule.
  */
 async function createWithChatSlot(slots: ChatSlots, channel: WidgetsChannel, channelId: string,
   create: () => Promise<Response>): Promise<Response> {
