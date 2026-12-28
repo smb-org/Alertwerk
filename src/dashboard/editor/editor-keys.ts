@@ -1,3 +1,4 @@
+import { deleteKeys } from "../platform";
 import { arrowStep, groupSelection, moveLayers, removeLayers, ungroupSelection } from "./layer-actions";
 import type { EditorStore } from "./store";
 
@@ -59,7 +60,7 @@ export function attachEditorKeys(workspace: Element, store: EditorStore): () => 
       moveLayers(store, selectedLayerIds, step);
       return;
     }
-    if ((event.key !== "Delete" && event.key !== "Backspace") || event.shiftKey || event.repeat || target?.closest(FIELDS)) return;
+    if (!deleteKeys().includes(event.key) || event.shiftKey || event.repeat || target?.closest(FIELDS)) return;
     // An open menu or window of the editor has the keys, and so has the row of another layer.
     if ((target !== document.body && !workspace.contains(target)) || workspace.querySelector("details[open]")) return;
     const row = target?.closest<HTMLElement>("[data-layer-list] [data-layer-id]");

@@ -1,3 +1,4 @@
+import { deleteKeys } from "../platform";
 import { Icon } from "./AlertOverview";
 import { EditorIcon } from "./EditorIcon";
 import { useEditor } from "./hooks";
@@ -19,7 +20,7 @@ export function SelectionPanel({ store }: { store: EditorStore }) {
     {hasGroup(doc, ids) && <button type="button" data-selection-action="ungroup" title="Gruppe auflösen (Strg+Umschalt+G)"
       aria-keyshortcuts="Control+Shift+G Meta+Shift+G" onClick={() => ungroupSelection(store)}><EditorIcon name="ungroup" />Gruppe auflösen</button>}
     <button type="button" data-selection-action="duplicate" onClick={() => duplicateLayers(store, ids)}><Icon name="duplicate" />Duplizieren</button>
-    <button type="button" data-selection-action="remove" title="Löschen (Entf)" aria-keyshortcuts="Delete Backspace" disabled={locked !== null}
+    <button type="button" data-selection-action="remove" title="Löschen (Entf)" aria-keyshortcuts={deleteKeys().join(" ")} disabled={locked !== null}
       onClick={() => removeLayers(store, ids)}><Icon name="remove" />Löschen</button>
     {locked && <p className="spoken-text-help" data-selection-locked>{locked}</p>}
     {isWholeGroup(doc, ids) && <p className="spoken-text-help">Doppelklick wählt eine einzelne Ebene.</p>}

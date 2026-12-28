@@ -13,6 +13,7 @@ import { duplicateLayers, removeLayers } from "./layer-actions";
 import { MotionTiles } from "./MotionTiles";
 import { NAMELESS_HINT, type EditorMedia } from "./preview";
 import type { EditorStore, PanelTab, RevealTarget } from "./store";
+import { deleteKeys } from "../platform";
 import { useTabStrip } from "../shell/tab-strip";
 import { AlertSettings } from "./AlertSettings";
 import { EDGE_TEXTS, layerEdgeState, setLayerAnchor, VIDEO_EDGE_HINT, VOICE_END_HINT, type LayerEdge } from "./layer-order";
@@ -305,7 +306,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <button type="button" data-layer-action="duplicate" data-layer-action-id={selected.id} aria-label={`${selected.name} duplizieren`}
             title={`${selected.name} duplizieren`} onClick={() => duplicateLayers(store, [selected.id])}><Icon name="duplicate" /></button>
           <button type="button" data-layer-action="remove" data-layer-action-id={selected.id} aria-label={`${selected.name} löschen`}
-            title={`${selected.name} löschen (Entf)`} aria-keyshortcuts="Delete Backspace" onClick={() => removeLayers(store, [selected.id])}><Icon name="remove" /></button>
+            title={`${selected.name} löschen (Entf)`} aria-keyshortcuts={deleteKeys().join(" ")} onClick={() => removeLayers(store, [selected.id])}><Icon name="remove" /></button>
         </div>
         {/* Eine Zeile, damit „Ablauf“ auch mit den Hinweisen ohne Scrollen sichtbar bleibt. */}
         <div className="property-states">
