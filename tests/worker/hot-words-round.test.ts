@@ -111,8 +111,10 @@ describe("the limits", () => {
     for (let index = 1; index < HOT_WORDS_LIMITS.persons; index += 1) countWord(round, person(index), pick("ja"), NOW);
     expect(round.capped).toBe(false);
     expect(countWord(round, person(3000), pick("ja"), NOW)).toBe(true);
-    expect(round.capped).toBe(true);
+    expect(countWord(round, person(1), pick("ja"), NOW)).toBe(false);
+    expect(round.capped).toBe(false);
     expect(countWord(round, person(3001), pick("ja"), NOW)).toBe(false);
+    expect(round.capped).toBe(true);
     expect(countWord(round, person(1), pick("nein"), NOW)).toBe(true);
     expect(roundView(round, EVERY_WORD, [])).toMatchObject({ persons: 3000, rows: [{ n: 3000 }, { n: 1 }] });
   });
@@ -123,8 +125,9 @@ describe("the limits", () => {
     for (let index = 0; index < 9; index += 1) countWord(round, person(0), plain(`wort${String(index)}`), NOW);
     expect(round.capped).toBe(false);
     expect(countWord(round, person(0), plain("wort9"), NOW)).toBe(true);
-    expect(round.capped).toBe(true);
-    expect(countWord(round, person(0), plain("wort10"), NOW)).toBe(false);
+    for (const word of ["wort10", "neu"]) expect(countWord(round, person(0), plain(word), NOW)).toBe(false);
+    // One person who writes a lot is no reason for a notice.
+    expect(round.capped).toBe(false);
     expect(round.words.wort10!.n).toBe(1);
     expect(countWord(round, person(2), plain("wort10"), NOW)).toBe(true);
   });
@@ -134,11 +137,11 @@ describe("the limits", () => {
     for (let index = 1; index < HOT_WORDS_LIMITS.words; index += 1) {
       countWord(round, person(Math.floor(index / 5)), plain(`wort${String(index)}`), NOW);
     }
-    expect(round.capped).toBe(false);
     expect(countWord(round, person(200), plain("wort500"), NOW)).toBe(true);
-    expect(round.capped).toBe(true);
+    expect(round.capped).toBe(false);
     const { persons } = roundView(round, EVERY_WORD, []);
     expect(countWord(round, "neu", plain("wort501"), NOW)).toBe(false);
+    expect(round.capped).toBe(true);
     expect(roundView(round, EVERY_WORD, []).persons).toBe(persons);
     expect(countWord(round, "neu", plain("wort7"), NOW)).toBe(true);
     expect(round.words.wort7!.n).toBe(2);

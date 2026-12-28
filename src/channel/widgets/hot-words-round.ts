@@ -19,7 +19,7 @@ export interface HotWordsRound {
   /** The keys of the words that each person has been counted for. */
   persons: Record<string, string[]>;
   words: Record<string, HotWord>;
-  /** Whether a limit of `HOT_WORDS_LIMITS` is reached. */
+  /** Whether votes were lost: there was no room for another person or another word. */
   capped: boolean;
 }
 
@@ -27,27 +27,25 @@ export function startRound(): HotWordsRound {
   return { v: 1, persons: emptyRecord(), words: emptyRecord(), capped: false };
 }
 
-/** Counts a person once for each word. Returns whether it did; if not, the round is unchanged. */
+/** Counts a person once for each word. Returns whether it did; if not, nothing but `capped` can have changed. */
 export function countWord(round: HotWordsRound, userId: string, pick: HotWordPick, now: number): boolean {
   const own = round.persons[userId];
   const word = round.words[pick.key];
   if (own?.includes(pick.key)) return false;
   if (own && own.length >= HOT_WORDS_LIMITS.wordsPerPerson) return false;
-  const persons = own ? 0 : Object.keys(round.persons).length;
-  if (!own && persons >= HOT_WORDS_LIMITS.persons) return false;
   const others = word ? [] : Object.values(round.words);
-  if (!word && others.length >= HOT_WORDS_LIMITS.words) return false;
+  if (others.length >= HOT_WORDS_LIMITS.words || (!own && Object.keys(round.persons).length >= HOT_WORDS_LIMITS.persons)) {
+    round.capped = true;
+    return false;
+  }
 
   if (word) word.n += 1;
   else {
     const first_at = others.reduce((latest, { first_at: time }) => Math.max(latest, time + 1), now);
     round.words[pick.key] = { n: 1, label: pick.label, emote_id: pick.emote_id, first_at };
   }
-  const counted = own ?? (round.persons[userId] = []);
-  counted.push(pick.key);
-  // Set with the count that reaches the limit, not with the first one refused: only a count is saved.
-  if (counted.length >= HOT_WORDS_LIMITS.wordsPerPerson || persons + 1 >= HOT_WORDS_LIMITS.persons ||
-    others.length + 1 >= HOT_WORDS_LIMITS.words) round.capped = true;
+  if (own) own.push(pick.key);
+  else round.persons[userId] = [pick.key];
   return true;
 }
 

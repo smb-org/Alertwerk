@@ -31,6 +31,16 @@ describe("the word of a message", () => {
       expect(pickOf(text(message))).toBeNull();
     });
 
+  it.each([":D", ":3", ";P", "=D", ":-P", ":x", ";-)", ":)", "\uff1a\uff24", ":\u200bD"])("is not the smiley %s, but may follow it", (smiley) => {
+    expect(pickOf(text(smiley))).toBeNull();
+    expect(pickOf(text(`${smiley} ja`))).toEqual(word("ja", "ja"));
+  });
+
+  it.each([["xD", "xd", "xD"], ["<3", "<3", "<3"], ["+2", "+2", "+2"], ["-2", "2", "2"], [":Da", "da", "Da"], ["D:", "d", "D"]])(
+    "is still made of %s", (message, key, label) => {
+      expect(pickOf(text(message))).toEqual(word(key, label));
+    });
+
   it("is looked for in the first ten candidates only", () => {
     expect(pickOf(text(`${"und ".repeat(9)}ja`))).toEqual(word("ja", "ja"));
     for (const fillers of [10, 11]) expect(pickOf(text(`${"und ".repeat(fillers)}ja`))).toBeNull();

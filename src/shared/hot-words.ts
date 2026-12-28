@@ -64,6 +64,8 @@ const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\u2800]/gu
 /** Satzzeichen, Emojis, „^“ und „~“ am Rand eines Worts. Andere Symbole bleiben, sonst würde „<3“ zur Stimme für 3. */
 const EDGE = "\\p{P}^~\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\p{Regional_Indicator}";
 const EDGES = new RegExp(`^[\\p{M}${EDGE}]+|[\\p{Me}${EDGE}]+$`, "gu");
+/** „:D“, „:3“ oder „;-P“: Ohne Satzzeichen bliebe ein Buchstabe oder eine Zahl, die niemand gemeint hat. */
+const SMILEY = /^[:;=]-?[\p{L}\p{N}]$/u;
 const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
 /** Flagge, Landesteil oder Bild, auch aus bis zu vier Bildern zusammengesetzt wie eine Familie. */
 const PICTURE = "\\p{Extended_Pictographic}[\\uFE0F\\p{Emoji_Modifier}]{0,2}";
@@ -173,7 +175,9 @@ function splitWords(text: string): string[] {
 }
 
 function readWord(token: string): HotWordPick | null {
-  const word = token.replace(INVISIBLE, "").replace(EDGES, "");
+  const visible = token.replace(INVISIBLE, "");
+  if (SMILEY.test(visible)) return null;
+  const word = visible.replace(EDGES, "");
   if (!LETTER_OR_NUMBER.test(word)) {
     const emoji = EMOJI.exec(token)?.[0];
     return emoji === undefined ? null : { key: emoji.replace(EMOJI_VARIANT, ""), label: emoji, emote_id: null };

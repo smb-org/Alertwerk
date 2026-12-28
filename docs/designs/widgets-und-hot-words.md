@@ -231,7 +231,7 @@ Je Nachricht zählt das erste Wort, das kein Füllwort ist; je Person, Wort und 
 
 - **Ganze Nachricht zählt nicht:** vom Konto des Streamers **(N)** (es sendet auch Alertwerks eigene Chat-Antworten und die Texte des Stream Decks), von einem Login aus `ignored_logins`, von einer blockierten Person, aus einem fremden Kanal im geteilten Chat (`source_broadcaster_user_id` gesetzt und ungleich dem eigenen Kanal), oder wenn der Text mit `!`, `/` oder `.` beginnt (`startsWithChatCommand`).
 - **Zerlegung:** Die Fragmente werden der Reihe nach gelesen. `mention` (auch das `@Name` am Anfang einer Antwort), `cheermote` und `gif` werden übersprungen. Ein `emote` ist ein Kandidat mit dem Schlüssel seiner `emote.id`. Ein `text` wird an Leerraum getrennt.
-- **Wort säubern:** NFKC, Steuerzeichen entfernen, Satzzeichen am Anfang und Ende abschneiden; Bindestrich und Apostroph im Wort bleiben („geht's“, „e-sport“). Umlaute und ß bleiben, wie sie sind. **Zahlen sind Wörter**: „1“, „2“, „3“ sind der Hauptfall. Bleibt nichts übrig, aber das Token enthält ein Emoji, zählt das erste Emoji.
+- **Wort säubern:** NFKC, Steuerzeichen entfernen, Satzzeichen am Anfang und Ende abschneiden; Bindestrich und Apostroph im Wort bleiben („geht's“, „e-sport“). Umlaute und ß bleiben, wie sie sind. **Zahlen sind Wörter**: „1“, „2“, „3“ sind der Hauptfall. Bleibt nichts übrig, aber das Token enthält ein Emoji, zählt das erste Emoji. Smileys aus `:`, `;` oder `=`, wahlweise `-`, und genau einem Buchstaben oder einer Ziffer („:D“, „:3“, „;-P“) sind kein Wort und werden übersprungen.
 - **Übersprungen** wie ein Füllwort: Links (`hasUrlOrDomain`), Wörter über 25 Zeichen, Füllwörter. Nach zehn betrachteten Kandidaten zählt die Nachricht nicht.
 - **Schlüssel** ist das Wort in Kleinbuchstaben. **Gezeigt** wird die zuerst gesehene Schreibweise.
 - **Sperrbegriffe:** Trifft das gewählte Wort einen Sperrbegriff des Kanals, zählt die Nachricht nicht. Es rückt kein späteres Wort nach, sonst ließe sich die Sperre mit einem Vorsatz umgehen. Eine eigene Sperrliste hat das Widget nicht.
@@ -249,7 +249,7 @@ Je Nachricht zählt das erste Wort, das kein Füllwort ist; je Person, Wort und 
 | Verschiedene Wörter | 500 | neue Wörter zählen nicht, bekannte weiter |
 | Dauer | `auto_hide_min`, sonst 6 Stunden (N) | Runde endet, Widget blendet aus |
 
-Erreicht eine Runde eine Mengengrenze, sagt das Pult „Obergrenze erreicht“.
+Gehen einer Runde Stimmen verloren, weil die Grenze für Personen oder für verschiedene Wörter eine Zählung verhindert, sagt das Pult „Obergrenze erreicht“. Das Erreichen einer Grenze allein und die zehn Wörter einer Person lösen den Hinweis nicht aus.
 
 **Zwischenstand:** Das Objekt kann mitten in der Runde aus dem Speicher fallen (Deploy, Störung, Schlaf bei stillem Chat). Deshalb steht der ganze Stand als ein JSON in `widget_live.data`, **höchstens einmal je 5 Sekunden und nur, wenn sich etwas geändert hat**. Es schreibt allein der Zeitgeber im Speicher (6.5), spätestens 5 s nach der ersten ungesicherten Zählung, auch wenn danach niemand mehr schreibt. Nach einem Ausfall fehlen höchstens 5 s; weil Personen und Zähler im selben Stand stehen, zählt niemand doppelt. Der größte Stand liegt bei etwa 250 KB (geschätzt) und damit weit unter der Zeilengrenze von 2 MB, die Cloudflare für SQLite im Durable Object nennt **(U)**; üblich sind wenige KB.
 
