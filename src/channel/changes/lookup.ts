@@ -72,18 +72,22 @@ export function validateRuleReferences(lookup: ReferenceLookup, conditions: { al
 
 /**
  * The first video of a person table that is missing, in the trash or no video. Walks the value as it stands, not
- * through `readPersonalMedia`, which would shift the indices of the path.
+ * through `readPersonalMedia`, which would shift the indices of the path. Every video is looked up once, however many
+ * people share it.
  */
 function personalMediaReference(lookup: ReferenceLookup, value: unknown, path: string): { field: string; code: string } | null {
   const people: unknown[] = isRecord(value) && Array.isArray(value.people) ? value.people : [];
+  const videos = new Set<unknown>();
   for (const [personIndex, person] of people.entries()) {
     const ids: unknown[] = isRecord(person) && Array.isArray(person.media_ids) ? person.media_ids : [];
     for (const [index, id] of ids.entries()) {
+      if (videos.has(id)) continue;
       const kind = Number.isSafeInteger(id) ? lookup.mediaKind(id as number) : null;
       if (kind !== "video") {
         return { field: `${path}.people[${String(personIndex)}].media_ids[${String(index)}]`,
           code: kind === null ? "media_reference" : "media_kind" };
       }
+      videos.add(id);
     }
   }
   return null;

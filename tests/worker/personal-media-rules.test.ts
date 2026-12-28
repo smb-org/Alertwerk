@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
+import { validateRuleReferences, type ReferenceLookup } from "../../src/channel/changes/lookup";
 import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { boundDecisionTrace, evaluate, matchesCondition, type EvalEnv } from "../../src/rules";
@@ -170,6 +171,34 @@ describe("verschenkte Subs", () => {
   it("greift mit Haken für die schenkende Person, ohne Haken gar nicht", () => {
     expect(gift(true)).toMatchObject({ kind: "match", plan: { personal_media: { user_id: "1001" } } });
     expect(gift(false)).toMatchObject({ kind: "silent", trace: { rules: [] } });
+  });
+});
+
+describe("Verweise der Tabelle", () => {
+  /** Prüft die Regel und zählt mit, welche Medien nachgeschlagen werden. */
+  function check(kinds: Record<number, string>, ...people: unknown[]) {
+    const asked: number[] = [];
+    const lookup: ReferenceLookup = { alertExists: () => true, listExists: () => true, counterReserved: () => false,
+      webhookExists: () => true, mediaKind: (id) => { asked.push(id); return kinds[id] ?? null; } };
+    return { error: validateRuleReferences(lookup, { all: [table(...people)] }, [], []), asked };
+  }
+
+  it("schlägt jedes Video nur einmal nach", () => {
+    const people = Array.from({ length: 100 }, (_, index) => person(String(2000 + index), [12, 15]));
+    expect(check({ 12: "video", 15: "video", 16: "video" }, ...people, person("1001", [16, 12])))
+      .toEqual({ error: null, asked: [12, 15, 16] });
+  });
+
+  it.each<[string, Record<number, string>, string]>([
+    ["fehlt", {}, "media_reference"], ["keines ist", { 13: "image" }, "media_kind"]])(
+    "nennt die erste Stelle für ein Video, das %s, und fragt danach nichts mehr", (_name, kinds, code) => {
+      expect(check({ 12: "video", ...kinds }, person("1001", [12]), person("1002", [12, 13]), person("1003", [13, 14])))
+        .toEqual({ error: { field: "conditions.all[0].value.people[1].media_ids[1]", code }, asked: [12, 13] });
+    });
+
+  it("schlägt eine ungültige ID nicht nach", () => {
+    expect(check({ 12: "video" }, person("1001", [12, 0.5])))
+      .toEqual({ error: { field: "conditions.all[0].value.people[0].media_ids[1]", code: "media_reference" }, asked: [12] });
   });
 });
 
