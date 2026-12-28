@@ -6,8 +6,7 @@ export interface PropertyInputProps {
   label: string;
   name: string;
   value: string | number | boolean;
-  /** `color` ist ein Textfeld für `#rrggbb` oder `#rrggbbaa`; kurze Formen werden ergänzt. */
-  type?: "text" | "number" | "checkbox" | "color";
+  type?: "text" | "number" | "checkbox";
   step?: string | number;
   min?: number;
   max?: number;
@@ -23,13 +22,6 @@ export interface PropertyInputProps {
   /** Id of a text that describes the field. */
   describedBy?: string;
   onCommit: (value: string | number | boolean) => void;
-}
-
-/** Die Farbe in der Form, die das Dokument verlangt, oder `null`. */
-function fullHexColor(value: string): string | null {
-  const color = value.trim();
-  if (/^#(?:[\da-f]{6}|[\da-f]{8})$/iu.test(color)) return color;
-  return /^#[\da-f]{3,4}$/iu.test(color) ? color.replace(/[\da-f]/giu, "$&$&") : null;
 }
 
 export function PropertyInput({ label, name, value, type = "text", step, min, max, unit, multiline, immediate, maxLength, options,
@@ -62,15 +54,6 @@ export function PropertyInput({ label, name, value, type = "text", step, min, ma
       }
       setInvalid(false);
       onCommit(number);
-    } else if (type === "color") {
-      const color = fullHexColor(inputValue);
-      if (color === null) {
-        setInvalid(true);
-        toast(`${label}: Bitte als #rrggbb oder #rrggbbaa angeben.`, "error");
-        return;
-      }
-      setInvalid(false);
-      onCommit(color);
     } else onCommit(inputValue);
     if (finish) setEditing(false);
   };
@@ -92,5 +75,5 @@ export function PropertyInput({ label, name, value, type = "text", step, min, ma
   } };
 
   return <label className={fieldClass} data-unit={unit}>{label}{multiline ? <textarea {...props} maxLength={maxLength} placeholder={placeholder} /> : <input
-    {...props} type={type === "color" ? "text" : type} step={step} min={min} max={max} maxLength={maxLength} />}</label>;
+    {...props} type={type} step={step} min={min} max={max} maxLength={maxLength} />}</label>;
 }

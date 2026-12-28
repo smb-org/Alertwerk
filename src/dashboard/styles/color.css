@@ -1,0 +1,44 @@
+/* Farbfeld und Farbwähler (`color/`). Die Farben selbst kommen aus dem Bauteil, hier stehen nur Form und Karomuster. */
+.color-field{display:grid;grid-template-columns:minmax(0,1fr) 32px;align-items:end;gap:4px;min-width:0;margin-bottom:6px}
+.layer-effect-parameters>.color-field{margin-bottom:0}
+.color-field>.property-field.property-field{margin:0}
+.color-field input{padding-inline:8px}
+.color-field-open{position:relative;display:grid;place-items:center;width:100%;height:32px;min-height:32px;padding:0;border-color:transparent;background:transparent}
+.color-field-open:hover{background:var(--color-hover)}
+/* Karo zeigt die Deckkraft; mit erzwungenen Farben bleibt die Farbe stehen, sie ist hier der Inhalt. */
+.color-swatch,.color-slider i{forced-color-adjust:none;background:linear-gradient(var(--swatch),var(--swatch)),repeating-conic-gradient(var(--color-ink) 0 25%,var(--color-line-ctl) 0 50%) 0 0/8px 8px}
+.color-swatch{display:block;box-sizing:border-box;width:20px;height:20px;border:1px solid var(--color-ink);border-radius:4px}
+
+.color-picker{position:fixed;inset:auto;box-sizing:border-box;display:grid;gap:8px;width:280px;margin:0;overflow:visible;font-size:13px;-webkit-user-select:none;user-select:none}
+.color-picker.float{padding:12px}
+.color-picker.float .float-close{top:6px;right:6px}
+.color-picker:focus{outline:none}
+.color-picker>.float-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.color-slider{position:relative;display:grid;align-items:center;height:28px;border-radius:8px;cursor:pointer;touch-action:none}
+.color-slider:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.color-slider-track{height:12px;border-radius:8px;pointer-events:none;forced-color-adjust:none}
+.color-slider[data-color-slider=area]{height:120px;cursor:crosshair}
+.color-slider[data-color-slider=area] .color-slider-track{height:100%}
+.color-slider[data-color-slider=alpha]::before{content:"";position:absolute;inset:8px 0;border-radius:8px;background:repeating-conic-gradient(var(--color-ink) 0 25%,var(--color-line-ctl) 0 50%) 0 0/8px 8px;pointer-events:none}
+.color-slider[data-color-slider=alpha] .color-slider-track{position:relative}
+.color-slider i{position:absolute;top:50%;box-sizing:border-box;width:16px;height:16px;border:2px solid var(--color-ink);border-radius:50%;outline:1px solid var(--color-ground);transform:translate(-50%,-50%)}
+.color-picker-bars{display:grid;grid-template-columns:minmax(0,1fr) 40px;align-items:center;gap:0 12px}
+.color-picker-bars>.color-swatch{justify-self:end;width:40px}
+.color-picker-alpha{text-align:right;font-variant-numeric:tabular-nums}
+.color-picker-used{display:flex;flex-wrap:wrap;gap:4px}
+.color-picker-used h4{flex:0 0 100%;margin:0;color:var(--color-muted);font-size:12px;font-weight:600}
+.color-picker-used button{display:grid;place-items:center;width:28px;height:28px;min-height:28px;padding:0;border-color:transparent;background:transparent}
+.color-picker-used button[aria-pressed=true]{background:var(--color-picked)}
+
+@media(max-width:899px){
+.color-field{grid-template-columns:minmax(0,1fr) 44px}
+.color-field-open::before{content:"";position:absolute;inset:-6px 0}
+.color-picker{width:min(344px,calc(100vw - 16px))}
+.color-picker.float .float-close{top:0;right:0}
+.color-picker.float>.float-title{line-height:28px}
+.color-slider{height:44px}
+.color-slider[data-color-slider=alpha]::before{inset-block:16px}
+.color-picker-used{gap:2px}
+.color-picker-used button{width:44px;height:44px;min-height:44px}
+.color-picker-used .color-swatch{width:28px;height:28px}
+}

@@ -185,7 +185,6 @@
 .canvas-tools .layer-toolbar button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
 .toolbar-group{display:inline-flex;align-items:center;flex:none;gap:2px}
 .toolbar-value{min-width:32px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums}
-.toolbar-swatch{width:16px;height:16px;border:1px solid var(--color-ink);border-radius:4px}
 .toolbar-tag{display:flex;flex:1 1 0;flex-direction:column;min-width:0;padding-left:8px;font-size:12px;line-height:15px;overflow:hidden;white-space:nowrap}
 .toolbar-tag>span{overflow:hidden;text-overflow:ellipsis}
 .toolbar-tag>span:last-child{color:var(--color-muted);font-variant-numeric:tabular-nums}
