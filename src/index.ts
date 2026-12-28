@@ -1232,6 +1232,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
           (parsed.value.force_choice as number) < 0)) ||
         (parsed.value.force_rule_id !== undefined && (!Number.isSafeInteger(parsed.value.force_rule_id) ||
           (parsed.value.force_rule_id as number) <= 0)) ||
+        (parsed.value.force_person_id !== undefined && (parsed.value.force_rule_id === undefined ||
+          typeof parsed.value.force_person_id !== "string" || !isTwitchUserId(parsed.value.force_person_id))) ||
         (parsed.value.force_alert_id !== undefined && (!Number.isSafeInteger(parsed.value.force_alert_id) ||
           (parsed.value.force_alert_id as number) <= 0)) ||
         (parsed.value.force_alert_record_id !== undefined && (parsed.value.force_alert_id === undefined ||
@@ -1243,7 +1245,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
           parsed.value.force_choice !== undefined)) ||
         (parsed.value.run_fx !== undefined && typeof parsed.value.run_fx !== "boolean") ||
         Object.keys(parsed.value).some((key) => !["type", "event_type", "fixture", "fields", "force_choice",
-          "force_rule_id", "force_alert_id", "force_alert_record_id", "force_media_id", "run_fx"].includes(key))) {
+          "force_rule_id", "force_alert_id", "force_alert_record_id", "force_media_id", "force_person_id", "run_fx"].includes(key))) {
       return errorResponse("invalid_test_event", 400);
     }
     const type = requestedType as EventType;
@@ -1255,6 +1257,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
         isTest: true,
         ...(typeof parsed.value.force_choice === "number" ? { forceChoice: parsed.value.force_choice } : {}),
         ...(typeof parsed.value.force_rule_id === "number" ? { forceRuleId: parsed.value.force_rule_id } : {}),
+        ...(typeof parsed.value.force_person_id === "string" ? { forcePersonId: parsed.value.force_person_id } : {}),
         ...(typeof parsed.value.force_alert_id === "number" ? { forceAlertId: parsed.value.force_alert_id } : {}),
         ...(typeof parsed.value.force_alert_record_id === "string" ? { forceAlertRecordId: parsed.value.force_alert_record_id } : {}),
         ...(typeof parsed.value.force_media_id === "number" ? { forceMediaId: parsed.value.force_media_id } : {}),
@@ -1266,6 +1269,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       fields: [{ field: "force_choice", code: "range" }] }, { status: 400, headers: noStoreHeaders() });
     if (result === "force_rule_mismatch") return Response.json({ error: "validation_failed",
       fields: [{ field: "force_rule_id", code: "event_type" }] }, { status: 400, headers: noStoreHeaders() });
+    if (result === "force_person_mismatch") return Response.json({ error: "validation_failed",
+      fields: [{ field: "force_person_id", code: "not_in_table" }] }, { status: 400, headers: noStoreHeaders() });
     if (result === "force_alert_missing") return Response.json({ error: "validation_failed",
       fields: [{ field: "force_alert_id", code: "not_found" }] }, { status: 400, headers: noStoreHeaders() });
     if (result === "force_media_mismatch") return Response.json({ error: "validation_failed",

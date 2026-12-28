@@ -1,5 +1,6 @@
 import { mediaKindsForValidation } from "../../media";
 import { validateComposition } from "../../shared/compose";
+import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { docMediaIds } from "../config-transfer";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
@@ -40,6 +41,10 @@ export function tableLookup(ctx: Pick<ChangeContext, "sql" | "readKv">,
 export function validateRuleReferences(lookup: ReferenceLookup, conditions: { all: ReadonlyArray<{ op: string; value?: unknown }> },
   always: unknown, choices: unknown): { field: string; code: string } | null {
   for (const [index, condition] of conditions.all.entries()) {
+    if (isPersonalMediaCondition(condition)) {
+      const error = personalMediaReference(lookup, condition.value, `conditions.all[${String(index)}].value`);
+      if (error) return error;
+    }
     if (condition.op !== "in_list" && condition.op !== "not_in_list") continue;
     const listId = isRecord(condition.value) ? condition.value.list_id : null;
     if (!lookup.listExists(listId as number)) {
@@ -60,6 +65,29 @@ export function validateRuleReferences(lookup: ReferenceLookup, conditions: { al
     if (alertId !== null && !lookup.alertExists(alertId as number)) return { field: path, code: "alert_reference" };
     if (action.type === "webhook" && (typeof action.target_id !== "string" || !lookup.webhookExists(action.target_id))) {
       return { field: `${path}.target_id`, code: "webhook_target_reference" };
+    }
+  }
+  return null;
+}
+
+/**
+ * The first video of a person table that is missing, in the trash or no video. Walks the value as it stands, not
+ * through `readPersonalMedia`, which would shift the indices of the path. Every video is looked up once, however many
+ * people share it.
+ */
+function personalMediaReference(lookup: ReferenceLookup, value: unknown, path: string): { field: string; code: string } | null {
+  const people: unknown[] = isRecord(value) && Array.isArray(value.people) ? value.people : [];
+  const videos = new Set<unknown>();
+  for (const [personIndex, person] of people.entries()) {
+    const ids: unknown[] = isRecord(person) && Array.isArray(person.media_ids) ? person.media_ids : [];
+    for (const [index, id] of ids.entries()) {
+      if (videos.has(id)) continue;
+      const kind = Number.isSafeInteger(id) ? lookup.mediaKind(id as number) : null;
+      if (kind !== "video") {
+        return { field: `${path}.people[${String(personIndex)}].media_ids[${String(index)}]`,
+          code: kind === null ? "media_reference" : "media_kind" };
+      }
+      videos.add(id);
     }
   }
   return null;

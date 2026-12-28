@@ -1,6 +1,7 @@
 import { findMediaListLayer, type ListMediaKind, type MediaChoice } from "../shared/media-list";
 import type { AlertDocument } from "../shared/types";
 import { isRecord, parseJson } from "./helpers";
+import { pickPersonalMedia } from "./personal-media";
 
 export interface MediaChoiceContext {
   sql: SqlStorage;
@@ -15,6 +16,9 @@ export interface StoredMediaChoice {
   media_id: number;
   forced?: true;
 }
+
+/** Video that takes the place of the one in a layer of an alert without a media list. */
+export interface LayerVideo { layer_id: string; media_id: number }
 
 interface ListEntry extends Record<string, string | number> { id: number; kind: ListMediaKind; name: string }
 
@@ -64,18 +68,21 @@ function draw(entries: readonly ListEntry[], random: () => number): ListEntry | 
 }
 
 /**
- * Binds the event to one entry of its alert's media list before anything is played. Reads `plan` and `render` anew,
- * because actions running in parallel write the same columns; callers must go on with the returned plan.
+ * Binds the event to one entry of its alert's media list before anything is played, or to a video of its person
+ * (`plan.personal_media`), which leaves the rotation of the list alone. Without a list that video comes as `replace`
+ * instead of `choice`: a choice would decide the end of the scene alone, with `replace` every video layer counts.
+ * Reads `plan` and `render` anew, because actions running in parallel write the same columns; callers must go on with
+ * the returned plan.
  */
 export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
-  plan: Record<string, unknown> | null; choice: MediaChoice | null
+  plan: Record<string, unknown> | null; choice: MediaChoice | null; replace?: LayerVideo
 } {
   return ctx.transactionSync(() => {
-    const row = ctx.sql.exec<{ plan: string | null; render: string | null }>(
-      "SELECT plan, render FROM event WHERE seq = ?", seq).toArray()[0];
+    const row = ctx.sql.exec<{ plan: string | null; render: string | null; delivery_attempts: number }>(
+      "SELECT plan, render, delivery_attempts FROM event WHERE seq = ?", seq).toArray()[0];
     const plan = parseJson(row?.plan ?? null);
-    if (!isRecord(plan)) return { plan: null, choice: null };
-    const storedRender = parseJson(row?.render ?? null);
+    if (!row || !isRecord(plan)) return { plan: null, choice: null };
+    const storedRender = parseJson(row.render);
     const render = isRecord(storedRender) ? storedRender : {};
     const save = (): void => {
       ctx.sql.exec("UPDATE event SET plan = ?, render = ? WHERE seq = ?",
@@ -83,6 +90,25 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
     };
 
     const alertId = alertIdFromPlan(plan);
+    // Only a return to the queue after sending counts as an attempt, an owner change during preparation does not.
+    const personal = pickPersonalMedia(ctx, plan, alertId, row.delivery_attempts > 0);
+    if (personal && alertId !== null) {
+      const rest = { ...plan.personal_media as Record<string, unknown> };
+      delete rest.choice;
+      if (personal.issue === null) {
+        const { target, video } = personal;
+        const bound: LayerVideo = { layer_id: target.layer_id, media_id: video.id };
+        plan.personal_media = { ...rest, choice: { alert_id: alertId, ...bound } };
+        delete plan.media_choice;
+        render.media_choice = { media_id: video.id, name: video.name, kind: "video", personal: true };
+        delete render.personal_media_issue;
+        save();
+        return target.via === "list" ? { plan, choice: { ...bound, kind: "video" } } : { plan, choice: null, replace: bound };
+      }
+      plan.personal_media = rest;
+      render.personal_media_issue = personal.issue;
+      save();
+    }
     const list = readMediaList(ctx.sql, alertId);
     const stored = isRecord(plan.media_choice) ? plan.media_choice : null;
     const forced = list !== null && stored?.forced === true;
@@ -141,11 +167,13 @@ export function reserveNextMedia(ctx: MediaChoiceContext, alertId: number): Medi
 }
 
 /** Entry the event played, as stored in `render`; replays copy it along. */
-export function playedMedia(render: unknown): { media_id: number; name: string; kind: ListMediaKind } | null {
+export function playedMedia(render: unknown):
+{ media_id: number; name: string; kind: ListMediaKind; personal?: true } | null {
   const stored = isRecord(render) ? render.media_choice : null;
   if (!isRecord(stored) || !Number.isSafeInteger(stored.media_id) || typeof stored.name !== "string" ||
       stored.name === "" || (stored.kind !== "video" && stored.kind !== "image")) return null;
-  return { media_id: stored.media_id as number, name: stored.name, kind: stored.kind };
+  return { media_id: stored.media_id as number, name: stored.name, kind: stored.kind,
+    ...(stored.personal === true ? { personal: true as const } : {}) };
 }
 
 /** Event-log summary with the played entry appended. */

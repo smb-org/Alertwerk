@@ -1,5 +1,7 @@
 import type { RuleCondition } from "../../shared/types";
 import type { FieldDescriptor } from "../../shared/catalog";
+import { readPersonalMedia } from "../../shared/personal-media";
+import { operatorLabels } from "../labels";
 
 export function displayConditionValue(value: unknown): string {
   if (Array.isArray(value)) return value.join(", ");
@@ -9,6 +11,12 @@ export function displayConditionValue(value: unknown): string {
 
 export function isListCondition(condition: RuleCondition): boolean {
   return condition.op === "in_list" || condition.op === "not_in_list";
+}
+
+/** Die Tabelle „Video je Person“ in Worten: nur die Zahl der Personen, weder Namen noch IDs. */
+export function personalMediaText(condition: RuleCondition): string {
+  const count = readPersonalMedia({ all: [condition] }).length;
+  return `${operatorLabels.personal_media}: ${count} ${count === 1 ? "Person" : "Personen"}`;
 }
 
 export function normalizeRangeBound(value: unknown, descriptor?: FieldDescriptor): unknown {

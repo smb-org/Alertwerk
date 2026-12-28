@@ -1,6 +1,7 @@
 import type { EventType, Rule } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
+import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
 import { fixtureFor, mergeFixtureFields } from "../../fixtures";
 
@@ -31,7 +32,7 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
       "ctx.previous_tier": upgrade ? "1000" : null, "ctx.duration_months": 1 });
   }
   for (const condition of conditions) {
-    if (condition.op === "in_list" || condition.op === "not_in_list") continue;
+    if (condition.op === "in_list" || condition.op === "not_in_list" || isPersonalMediaCondition(condition)) continue;
     const isTwitchField = condition.field.startsWith("twitch.");
     const isUpgradeField = rule.event_type === "alertwerk.sub" && condition.field !== "ctx.sub_kind" &&
       ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"].includes(condition.field);

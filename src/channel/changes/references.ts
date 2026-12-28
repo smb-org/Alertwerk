@@ -1,4 +1,5 @@
 import { showsNoMedia } from "../../shared/compose";
+import { readPersonalMedia } from "../../shared/personal-media";
 import { isRecord } from "../helpers";
 
 export type ReferenceKind = "alert" | "fallback_alert" | "list" | "counter" | "media";
@@ -30,6 +31,7 @@ export function ruleReferences(rule: { conditions?: unknown; always_actions?: un
       counts.add("list", condition.value.list_id);
     }
   }
+  for (const person of readPersonalMedia(conditions)) for (const id of person.media_ids) counts.add("media", id);
   for (const actions of [always, ...choices.map((choice: unknown) => isRecord(choice) ? choice.actions : null)]) {
     if (!Array.isArray(actions)) return null;
     for (const action of actions as unknown[]) {

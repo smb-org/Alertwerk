@@ -28,6 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
+import { readPersonalMedia } from "../shared/personal-media";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
@@ -66,7 +67,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     firstDeliveryTs: unknown,
     event: unknown,
     opts: unknown = {}
-  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
+  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_person_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
     if (type === "channel.subscription.end" || type === "channel.chat.notification") {
       return this.ingestSubSignal(type, version, messageId, firstDeliveryTs, event, opts);
     }
@@ -77,6 +78,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         (opts.runFx !== undefined && typeof opts.runFx !== "boolean") ||
         (opts.forceChoice !== undefined && (!Number.isInteger(opts.forceChoice) || (opts.forceChoice as number) < 0)) ||
         (opts.forceRuleId !== undefined && (!Number.isInteger(opts.forceRuleId) || (opts.forceRuleId as number) <= 0)) ||
+        (opts.forcePersonId !== undefined && (opts.isTest !== true || opts.forceRuleId === undefined ||
+          !isTwitchId(opts.forcePersonId))) ||
         (opts.forceAlertId !== undefined && (!Number.isInteger(opts.forceAlertId) || (opts.forceAlertId as number) <= 0)) ||
         (opts.forceMediaId !== undefined && (!Number.isInteger(opts.forceMediaId) || (opts.forceMediaId as number) <= 0)) ||
         (opts.forceMediaId !== undefined && opts.forceAlertId === undefined) ||
@@ -88,17 +91,21 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       (opts.fields !== undefined && !isRecord(opts.fields)) ||
       (opts.eventSub !== undefined && (!isRecord(opts.eventSub) || typeof opts.eventSub.subscriptionId !== "string" ||
         !isRecord(opts.eventSub.condition))) ||
-      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forceAlertId", "forceAlertRecordId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
+      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forcePersonId", "forceAlertId", "forceAlertRecordId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
       return "invalid_input";
     }
     if (this.isSuspended()) return "suspended";
     if (typeof opts.forceRuleId === "number") {
-      const forced = this.ctx.storage.sql.exec<{ event_type: string; include_gifts: number }>(
-        "SELECT event_type, include_gifts FROM rule WHERE id = ?", opts.forceRuleId
+      const forced = this.ctx.storage.sql.exec<{ event_type: string; include_gifts: number; conditions: string }>(
+        "SELECT event_type, include_gifts, conditions FROM rule WHERE id = ?", opts.forceRuleId
       ).toArray()[0];
       const takesGifts = type === "channel.subscription.gift" && forced?.event_type === "alertwerk.sub" &&
         forced.include_gifts === 1;
       if (!forced || forced.event_type !== ruleEventTypeFor(type) && !takesGifts) return "force_rule_mismatch";
+      if (typeof opts.forcePersonId === "string" &&
+          !readPersonalMedia(parseJson(forced.conditions)).some((row) => row.user_id === opts.forcePersonId)) {
+        return "force_person_mismatch";
+      }
     }
     const resolveForcedAlert = () => typeof opts.forceAlertId === "number"
       ? resolveAlertTest(this.ctx.storage.sql, opts.forceAlertId,
@@ -129,6 +136,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       runFx: opts.runFx === true,
       ...(typeof opts.forceChoice === "number" ? { forceChoice: opts.forceChoice } : {}),
       ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {}),
+      ...(typeof opts.forcePersonId === "string" ? { forcePersonId: opts.forcePersonId } : {}),
       ...(typeof opts.forceAlertId === "number" ? { forceAlertId: opts.forceAlertId } : {}),
       ...(typeof opts.forceAlertRecordId === "string" ? { forceAlertRecordId: opts.forceAlertRecordId } : {}),
       ...(typeof opts.forceMediaId === "number" ? { forceMediaId: opts.forceMediaId } : {}),

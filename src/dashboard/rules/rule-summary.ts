@@ -1,11 +1,13 @@
 import type { RuleAction, RuleCondition, RuleEventType } from "../../shared/types";
 import { fieldForCondition, type FieldDescriptor } from "../../shared/catalog";
+import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { catalog, enumValueLabels, operatorLabels } from "../labels";
-import { conditionObject, conditionUnit, displayConditionValue, isRecordValue } from "./rule-conditions";
+import { conditionObject, conditionUnit, displayConditionValue, isRecordValue, personalMediaText } from "./rule-conditions";
 import type { RuleListItem } from "./rule-types";
 
 export function conditionSummary(condition: RuleCondition, fields: FieldDescriptor[], lists: RuleListItem[]): string {
   const descriptor = fields.find((field) => field.field === condition.field);
+  if (isPersonalMediaCondition(condition)) return personalMediaText(condition);
   const op = operatorLabels[condition.op] ?? "ist";
   if (condition.field === "ctx.local_time") {
     const value = conditionObject(condition.value);
@@ -103,6 +105,7 @@ export function shortCondition(eventType: RuleEventType, { field, op, value }: R
 
 /** Der eine Bedingungssatz für Editor, Liste, Linienplan, Prüfergebnis und Ereignisdetails. */
 export function conditionText(eventType: RuleEventType, condition: RuleCondition, lists: RuleListItem[]): string {
+  if (isPersonalMediaCondition(condition)) return personalMediaText(condition);
   const fields = catalog[eventType];
   const descriptor = fields.find((field) => field.field === condition.field);
   // Felder, die nur der Server einstellt, tragen trotzdem ihren Namen aus dem Katalog.

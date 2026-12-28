@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
 import { Icon, type IconName } from "../shell/icons";
 import type { FieldDescriptor } from "../../shared/catalog";
+import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { ConditionEditor } from "./ConditionEditor";
 import { GiftRuleOption } from "./GiftRuleOption";
 import { conditionText } from "./rule-summary";
@@ -28,7 +29,8 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
             onChange={(next) => onConditionChange(index, next)} onRemove={() => { setOpenAt(null); onConditionRemove(index); }} />;
           const key = (ruleId ?? "new") + ":" + eventType + ":" + index;
           // Nur über den Server einstellbar: nichts zu öffnen, die Zeile steht so da.
-          const editable = fields.find((field) => field.field === condition.field)?.operators.includes(condition.op);
+          const editable = !isPersonalMediaCondition(condition) &&
+            fields.find((field) => field.field === condition.field)?.operators.includes(condition.op);
           if (!editable) return <div className="bench-cond" key={key}>{index > 0 && <span className="bench-and">und</span>}{editor}</div>;
           // Immer nur eine offen. Verlassen schließt nicht: Die Zeilen rückten sonst unter dem Zeiger weg. `name` taugt nicht: Eine neu eingefügte ginge zu.
           return <details className="bench-cond" key={key} open={openAt === index ? true : undefined}

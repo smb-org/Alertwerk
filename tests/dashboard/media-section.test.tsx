@@ -960,6 +960,18 @@ describe("Medien usage links", () => {
     expect(list.querySelector("button")).toBeNull();
   });
 
+  it("names a rule with a person table as text, without a link", async () => {
+    const onJump = await openCard([
+      { kind: "alert", id: 9, name: "Sub Alerts" },
+      { kind: "rule", id: 9, name: "Persönliche Videos", people: ["Person_A", "Person_B"] }
+    ]);
+    const list = screen.getByRole("list", { name: "Benutzt von" });
+    expect([...list.children].map((entry) => entry.textContent)).toEqual(["Sub Alerts", "Persönliche Videos"]);
+    expect(list.querySelectorAll("button")).toHaveLength(1);
+    expect(screen.queryByText("Nicht verwendet")).toBeNull();
+    expect(onJump).not.toHaveBeenCalled();
+  });
+
   it("says when a medium is not used", async () => {
     await openCard([]);
     expect(screen.getByText("Nicht verwendet")).toBeVisible();

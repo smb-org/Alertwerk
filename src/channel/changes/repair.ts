@@ -1,5 +1,6 @@
 import type { RestoreIssue } from "../../shared/changes";
 import { primaryMediaId, type MediaKind } from "../../shared/media-list";
+import { isPersonalMediaCondition, readPersonalMedia, validatePersonalMedia } from "../../shared/personal-media";
 import { mapRuleActions } from "../config-transfer";
 import { isRecord, parseJson } from "../helpers";
 import { statePrint } from "./state";
@@ -47,6 +48,15 @@ export interface RuleTargets {
   provideCounter(name: string): boolean;
   counterName(name: string): string | undefined;
   webhookExists(id: string): boolean;
+  /** The kind of the medium with this id. */
+  provideMedia(id: number): string | null;
+}
+
+/** The last known names of what a rule lost, for its issues. */
+export interface LostNames {
+  /** Knows alerts that the stored references do not name. */
+  alert(recordId: string): string | undefined;
+  media(id: number): string | undefined;
 }
 
 const RECORD = "record:";
@@ -87,10 +97,10 @@ export function rulePrint(row: StateRow, refs: unknown): string {
 /**
  * The row of a rule with the ids of the state afterwards. `choices` are its variants, as `namedChoices` gives them. An
  * action without its target is left out and its variant stays; without its list a rule is switched off, because without the
- * condition it would match too many. `alertName` knows alerts that `refs` does not name.
+ * condition it would match too many. A table of people always stays, even if it is empty, and only loses its missing videos.
  */
 export function connectRule(row: StateRow, refs: unknown, choices: ReadonlyArray<{ weight_pct: number; actions: readonly unknown[] }>,
-  targets: RuleTargets, alertName: (recordId: string) => string | undefined): { row: StateRow; issues: RestoreIssue[] } {
+  targets: RuleTargets, names: LostNames): { row: StateRow; issues: RestoreIssue[] } {
   const issues: RestoreIssue[] = [];
   const add = (code: RestoreIssue["code"], name: unknown): void => {
     const issue: RestoreIssue = typeof name === "string" ? { code, name } : { code };
@@ -101,6 +111,9 @@ export function connectRule(row: StateRow, refs: unknown, choices: ReadonlyArray
   const conditions = parseJson(row.conditions as string) as { all: unknown[] };
   let enabled = row.enabled;
   const all = conditions.all.flatMap((condition) => {
+    if (isRecord(condition) && isPersonalMediaCondition(condition)) {
+      return [withoutLostVideos(condition, targets, (id) => { add("media_missing", names.media(id)); })];
+    }
     if (!isRecord(condition) || (condition.op !== "in_list" && condition.op !== "not_in_list") || !isRecord(condition.value)) {
       return [condition];
     }
@@ -119,7 +132,7 @@ export function connectRule(row: StateRow, refs: unknown, choices: ReadonlyArray
       const recordId = namedRecord(action[field]);
       const id = recordId === null ? null : targets.alertId(recordId);
       if (id !== null) return { ...action, [field]: id };
-      add("alert_missing", recordId === null ? undefined : alertName(recordId) ??
+      add("alert_missing", recordId === null ? undefined : names.alert(recordId) ??
         references(refs, "alerts").find((alert) => alert.record_id === recordId)?.name);
       return null;
     }
@@ -134,6 +147,20 @@ export function connectRule(row: StateRow, refs: unknown, choices: ReadonlyArray
   });
   return { issues, row: { ...row, enabled, conditions: JSON.stringify({ ...conditions, all }),
     always_actions: JSON.stringify(rule.always_actions), choices: JSON.stringify(rule.choices) } };
+}
+
+/**
+ * A table of people without the videos there will not be; `onLost` gets each of them once. A table that is not valid stays
+ * as it is, so that the rule is refused and not tidied up.
+ */
+function withoutLostVideos(condition: Record<string, unknown>, targets: RuleTargets, onLost: (id: number) => void): Record<string, unknown> {
+  if (validatePersonalMedia(condition.value, "value") !== null) return condition;
+  const people = readPersonalMedia({ all: [condition] });
+  const lost = new Set([...new Set(people.flatMap((person) => person.media_ids))].filter((id) => targets.provideMedia(id) !== "video"));
+  if (lost.size === 0) return condition;
+  lost.forEach(onLost);
+  return { ...condition, value: { people: people.map((person) =>
+    ({ ...person, media_ids: person.media_ids.filter((id) => !lost.has(id)) })) } };
 }
 
 /** Stored references can lack a kind or be unreadable. */

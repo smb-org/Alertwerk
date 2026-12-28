@@ -1,5 +1,6 @@
 import type { AlertDocument, ResolvedScene, RuleAction } from "../shared/types";
-import { applyMediaChoice, type MediaChoice } from "../shared/media-list";
+import { applyMediaChoice } from "../shared/media-list";
+import { replaceLayerVideo } from "../shared/personal-media";
 import { applySceneTrim, parseSceneTrim } from "../shared/scene-trim";
 import { playableVoiceOrder, withoutVoiceOrder } from "../shared/voice-parts";
 import { parsePersistedEvent } from "../events";
@@ -19,6 +20,7 @@ import {
 import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
 import { prepareAlertSpeech, type AlertSpeech } from "./alert-speech";
 import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
+import { markPersonalMediaPlayed } from "./personal-media";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
 import { sceneForPage, supportsTrim, supportsVoiceParts } from "./overlay-caps";
 import { composeAlertScene, readSceneMedia, type AlertScene, type AlertSceneInput } from "./scene-media";
@@ -623,9 +625,8 @@ export abstract class ChannelStage extends ChannelTopfi {
       } else {
         // From here on only the plan read by the choice counts, row.plan may be outdated.
         const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
-        choiceLayerId = chosen.choice?.layer_id ?? null;
-        prepared = await this.prepareAlertScene(row, chosen.plan, chosen.choice, supportsVoiceParts(owner),
-          deadlineAt, fetcher);
+        choiceLayerId = (chosen.choice ?? chosen.replace)?.layer_id ?? null;
+        prepared = await this.prepareAlertScene(row, chosen, supportsVoiceParts(owner), deadlineAt, fetcher);
       }
     } catch {
       fail(replay ? "replay_scene_unavailable" : "scene_build_failed");
@@ -691,6 +692,7 @@ export abstract class ChannelStage extends ChannelTopfi {
          deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
       deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
+    markPersonalMediaPlayed(this.ctx.storage.sql, parseJson(current.plan), render);
     send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: sent.deadlineMs,
       scene: sceneForPage(sent.scene, owner) });
     this.prefetchIfDue();
@@ -700,13 +702,15 @@ export abstract class ChannelStage extends ChannelTopfi {
    * Network part of a new scene: avatar, raid category, AI text and speech. Reads no media lengths and no trim.
    * `voiceParts`: whether the page can play `tts.order`; read before the synthesis, because it decides on the text.
    */
-  private async prepareAlertScene(row: EventSqlRow, planValue: Record<string, unknown> | null,
-    choice: MediaChoice | null, voiceParts: boolean, deadlineAt: number, fetcher: typeof fetch): Promise<PreparedAlert> {
+  private async prepareAlertScene(row: EventSqlRow, { plan: planValue, choice, replace }: ReturnType<typeof chooseMedia>,
+    voiceParts: boolean, deadlineAt: number, fetcher: typeof fetch): Promise<PreparedAlert> {
     const alertId = alertIdFromPlan(planValue);
     if (alertId === null) throw new Error("alert_not_selected");
     const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
-    const savedDoc = JSON.parse(alertRow.doc) as AlertDocument;
+    const alertDoc = JSON.parse(alertRow.doc) as AlertDocument;
+    // Ohne Medienliste gilt der Alert, als wäre er mit dem Video der Person gespeichert: Alle Videos zählen für das Ende.
+    const savedDoc = replace ? replaceLayerVideo(alertDoc, replace.layer_id, replace.media_id) : alertDoc;
     // Kann die Seite `tts.order` nicht oder ist es ungültig, gilt der Alert wie ohne das Feld.
     const storedDoc = voiceParts && playableVoiceOrder(savedDoc) ? savedDoc : withoutVoiceOrder(savedDoc);
     const doc = applyMediaChoice(storedDoc, choice);
