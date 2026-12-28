@@ -37,6 +37,7 @@ import { recordFallbackTrash } from "./channel/changes/trash";
 import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
+import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
 export { runVersionedMigrations } from "./channel/schema";
@@ -82,6 +83,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
   addCandidate(candidates, work.fxAt);
   addCandidate(candidates, work.cleanupAt);
   addCandidate(candidates, work.prefetchAt);
+  addCandidate(candidates, work.widgetHideAt);
   if (work.hasPendingEval) candidates.push(now);
   if (work.queued?.oldestReceivedAt != null) {
     if (work.queued.deliverable) candidates.push(now);
@@ -105,6 +107,8 @@ export class ChannelObject extends ChannelTestHooks {
       // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
       recordFallbackTrash(this.changeContext(), Date.now());
       if (this.appTokenOnly) return;
+      // Before anything can be sent: the alarm for these may have been missed. Pages can still be connected from before.
+      if (hideDueWidgets(this.changeContext(), Date.now()) > 0) this.notifyWidgets();
       await this.ensureSeeded();
       this.invalidateRuleCache();
       const channelId = this.readKv("channel_id");
@@ -168,6 +172,8 @@ export class ChannelObject extends ChannelTestHooks {
       return;
     }
     const now = Date.now();
+    // Before any network work, and also while a suspension is unfinished.
+    if (hideDueWidgets(this.changeContext(), now) > 0) this.notifyWidgets();
     await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
     const recoveryRecord = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
@@ -311,6 +317,7 @@ export class ChannelObject extends ChannelTestHooks {
       this.sendTopfiState(socket);
       this.trackBackgroundWork(this.sendTopfiConfig(socket));
     }
+    if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.trackBackgroundWork(this.nextWake());
@@ -749,10 +756,12 @@ export class ChannelObject extends ChannelTestHooks {
     const changeDueAt = Math.min(nextChangeDueAt(this.changeContext(), now, isPurging) ?? Number.POSITIVE_INFINITY,
       nextUploadCleanupAt(this.changeContext(), now, isPurging) ?? Number.POSITIVE_INFINITY);
     const chatSlotAt = nextChatSlotAt(this.changeContext()) ?? Number.POSITIVE_INFINITY;
+    const widgetHideAt = nextWidgetDueAt(this.changeContext());
     if (this.isSuspended()) {
-      // Nothing but unfinished work of the suspension, what expires in the history and the trash, leftovers of uploads,
-      // and rules that wait for a slot they cannot get any more.
-      const next = Math.min(changeDueAt, chatSlotAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
+      // Nothing but unfinished work of the suspension, widgets that are shown until it is done, what expires in the history
+      // and the trash, leftovers of uploads, and rules that wait for a slot they cannot get any more.
+      const next = Math.min(changeDueAt, chatSlotAt, widgetHideAt ?? Number.POSITIVE_INFINITY,
+        this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
         : this.hasPendingEpochInvalidation() ? now + CLEANUP_INTERVAL_MS : Number.POSITIVE_INFINITY);
       if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(now, next));
       else await this.ctx.storage.deleteAlarm();
@@ -819,7 +828,8 @@ export class ChannelObject extends ChannelTestHooks {
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
       cleanupAt,
-      prefetchAt: this.prefetchTarget(now, syncOwner) ? now : null
+      prefetchAt: this.prefetchTarget(now, syncOwner) ? now : null,
+      widgetHideAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);

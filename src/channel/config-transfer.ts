@@ -9,7 +9,7 @@ export const EXPORT_VERSION = 1;
 export const IMPORT_MAX_BYTES = 8 * 1024 * 1024;
 
 export const EXPORT_KEYS = ["format", "version", "rules", "alerts", "lists", "counters", "webhook_targets", "media",
-  "settings"] as const;
+  "widgets", "settings"] as const;
 
 export interface TransferResult { status: number; body: Record<string, unknown> }
 

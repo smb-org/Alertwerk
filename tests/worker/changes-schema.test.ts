@@ -66,6 +66,12 @@ function schemaOf(id: string): Promise<Record<string, TableSchema>> {
   });
 }
 
+/** The fixed schema 17 knows nothing of the widget tables that migration 18 adds. */
+async function schemaWithoutWidgets(id: string): Promise<Record<string, TableSchema>> {
+  const widgets = new Set(["widget", "widget_live", "widget_place"]);
+  return Object.fromEntries(Object.entries(await schemaOf(id)).filter(([name]) => !widgets.has(name)));
+}
+
 const DATA_TABLES = ["alert", "rule", "user_list", "list_member", "counter", "media", "kv"] as const;
 
 /** All configuration, without what the migration itself adds and what a start notes about its EventSub reconcile. */
@@ -111,8 +117,8 @@ describe("migration to schema 17", () => {
     const expected = await schemaOf(reference);
     expect(Object.keys(expected.change_element!.indexes).sort())
       .toEqual(["change_element_evictable", "change_element_key", "change_element_seq"]);
-    expect(await schemaOf(migrated)).toEqual(expected);
-    expect(await schemaVersion(migrated)).toBe("17");
+    expect(await schemaWithoutWidgets(migrated)).toEqual(expected);
+    expect(await schemaVersion(migrated)).toBe("18");
     expect(await schemaVersion(reference)).toBe("17");
   });
 
@@ -129,7 +135,7 @@ describe("migration to schema 17", () => {
     }
   });
 
-  it("leaves a channel on schema 17 alone when it is prepared again", async () => {
+  it("leaves a channel on schema 18 alone when schema 17 is prepared", async () => {
     const id = await addChannel();
     await sql(id, "INSERT INTO change_entry (at, expires_at, actor_kind, action) VALUES (1, 2, 'unknown', 'delete')");
     const before = await schemaOf(id);
@@ -147,7 +153,7 @@ describe("migration to schema 17", () => {
 
     // A real start, as after a deploy.
     await evictDurableObject(env.CHANNEL.getByName(id));
-    expect(await schemaVersion(id)).toBe("17");
+    expect(await schemaVersion(id)).toBe("18");
     expect(await configuration(id)).toEqual(before);
     expect(await sql(id, `SELECT id FROM rule WHERE activation_state IS NOT NULL OR activation_revision IS NOT NULL
       OR activation_operation IS NOT NULL`)).toEqual([]);
@@ -178,7 +184,7 @@ describe("migration to schema 17", () => {
 
     await sql(id, "ALTER TABLE rule DROP COLUMN activation_operation");
     await channelStub(id).runMigrationsForTest(false);
-    expect(await schemaVersion(id)).toBe("17");
+    expect(await schemaVersion(id)).toBe("18");
     expect(await configuration(id)).toEqual(before);
   });
 
@@ -194,8 +200,9 @@ describe("migration to schema 17", () => {
     const schemaBefore = await schemaOf(id);
 
     await evictDurableObject(env.CHANNEL.getByName(id));
-    expect(await schemaVersion(id)).toBe("17");
-    expect(await schemaOf(id)).toEqual(schemaBefore);
+    expect(await schemaVersion(id)).toBe("18");
+    expect(await schemaWithoutWidgets(id)).toEqual(schemaBefore);
+    expect(Object.keys(await schemaOf(id))).toEqual(expect.arrayContaining(["widget", "widget_live", "widget_place"]));
     expect(await sql(id, "SELECT pending_deletion, trashed_at FROM media WHERE name = 'Clip'"))
       .toEqual([{ pending_deletion: 1, trashed_at: trashedAt }]);
     const highWater = (): Promise<Row[]> => sql(id, "SELECT value FROM kv WHERE key = 'revision_high_water'");

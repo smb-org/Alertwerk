@@ -1,0 +1,70 @@
+import type { ChangeActor } from "../../shared/changes";
+import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
+import type { WidgetContext } from "./context";
+import { hideWidget, sendWidgets, showWidget } from "./live";
+import { createWidget, deleteWidget, listWidgets, updateWidget, type WidgetResult } from "./store";
+
+const MAX_BYTES = 16 * 1024;
+
+/** The routes for widgets, or null for any other path. The caller plans the alarm after a write. */
+export async function handleWidgetRoute(ctx: WidgetContext, request: Request, path: string,
+  actor: ChangeActor): Promise<Response | null> {
+  if (path === "/widgets" && request.method === "GET") return apiJson({ widgets: listWidgets(ctx) });
+  if (path === "/widgets" && request.method === "POST") {
+    const body = await readBody(request, ["kind", "name", "settings"]);
+    if (body instanceof Response) return body;
+    return answer(createWidget(ctx, { kind: text(body.kind), name: text(body.name), settings: body.settings }, actor, Date.now()), 201);
+  }
+  const widget = path.match(/^\/widgets\/([1-9][0-9]*)$/u);
+  if (widget && request.method === "PUT") {
+    const body = await readBody(request, ["name", "settings", "place", "expected_revision", "expected_record_id"]);
+    if (body instanceof Response) return body;
+    const result = updateWidget(ctx, Number(widget[1]), { ...(body.name === undefined ? {} : { name: text(body.name) }),
+      settings: body.settings, place: body.place, expected_revision: body.expected_revision,
+      expected_record_id: body.expected_record_id }, actor, Date.now());
+    if (result.ok && result.widget.live) sendWidgets(ctx);
+    return answer(result, 200);
+  }
+  if (widget && request.method === "DELETE") {
+    const body = await readBody(request, ["expected_revision", "expected_record_id"]);
+    if (body instanceof Response) return body;
+    const result = deleteWidget(ctx, Number(widget[1]), { expected_revision: body.expected_revision,
+      expected_record_id: body.expected_record_id }, actor, Date.now());
+    // As it was: a widget that was shown is gone from the pages, too.
+    if (result.ok && result.widget.live) sendWidgets(ctx);
+    return result.ok ? done() : answer(result, 200);
+  }
+  const shown = path.match(/^\/widgets\/([1-9][0-9]*)\/show$/u);
+  if (shown && request.method === "POST") {
+    const result = showWidget(ctx, Number(shown[1]), Date.now());
+    return result.ok ? done() : apiError(result.error, result.status);
+  }
+  const hidden = path.match(/^\/widgets\/([1-9][0-9]*)\/hide$/u);
+  if (hidden && request.method === "POST") {
+    hideWidget(ctx, Number(hidden[1]));
+    return done();
+  }
+  return null;
+}
+
+async function readBody(request: Request, allowed: readonly string[]): Promise<Record<string, unknown> | Response> {
+  const parsed = await readApiJson(request, MAX_BYTES);
+  if (!parsed.ok) return apiError(parsed.error, parsed.status);
+  const unknown = Object.keys(parsed.value).find((key) => !allowed.includes(key));
+  return unknown === undefined ? parsed.value : apiValidation([{ field: unknown, code: "unknown_key" }]);
+}
+
+/** Anything but a text counts as an empty one, which neither a kind nor a name can be. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function done(): Response {
+  return new Response(null, { status: 204, headers: noStoreHeaders() });
+}
+
+function answer(result: WidgetResult, status: number): Response {
+  if (result.ok) return apiJson(result.widget, status);
+  const { error, status: failed, fields, revision, record_id } = result;
+  return apiError(error, failed, { fields, revision, record_id });
+}

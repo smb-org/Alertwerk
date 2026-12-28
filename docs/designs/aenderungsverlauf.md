@@ -123,7 +123,7 @@ Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem 
 |---|---|---|---|
 | Alert ändern, löschen | ja | ja | – |
 | Alert löschen und seine Regeln umstellen (6.1) | ja, **ein** Eintrag je Vorgang **(N)** | ja, alles zusammen oder einzelne Elemente daraus | – |
-| Alert, Regel, Liste, Zähler anlegen | ja | nein, reguläres Löschen genügt | – |
+| Alert, Regel, Liste, Zähler, Widget anlegen | ja | nein, reguläres Löschen genügt | – |
 | Regel ändern (auch Schalter), löschen | ja | ja | – (Webhook-Aktionen enthalten nur `target_id` und Text) |
 | Regeln sortieren | ja, ein Eintrag je Ereignistyp | ja, Reihenfolge | – |
 | Liste umbenennen, löschen | ja | ja, samt Mitgliedern | – |
@@ -135,6 +135,8 @@ Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem 
 | Zähler: Name, Ziel, Löschen, auf 0 setzen | ja | ja **(F)**, siehe 6.5 | – |
 | Zählerstand durch Ereignisse | nein | – | – |
 | Zähler durch Ereignis automatisch angelegt | ja, als System | nein | – |
+| Widget ändern (Name, Einstellungen, Platz), löschen | ja | ja, samt allen Plätzen | – |
+| Widget ein- oder ausblenden, auch von selbst | nein, Betrieb | – | – |
 | Konfiguration importieren (`POST /admin/c/<id>/import`) | ja, **ein** Eintrag mit allen vorherigen Ständen **(I)** | ja, siehe 6.7 | – |
 | Medium hochladen | ja | nein | R2-Schlüssel |
 | Medium umbenennen, zuschneiden | ja | ja | R2-Schlüssel |
@@ -202,13 +204,13 @@ Die Prüfung liefert je Element `vollständig`, `mit Einschränkung` (mit Liste)
 
 **Identität (F):** Ein wiederhergestelltes Element behält seine `record_id`. Seine alte ID bekommt es nur, wenn sie frei ist. Verweise werden **immer über `refs` aufgelöst**, nie über die nackte Zahl: Gehört die alte Alert-ID inzwischen einem anderen Alert, zeigt die Regel nach dem Zurückholen auf die neue ID des richtigen Alerts, nie auf den fremden.
 
-**Revision (F):** Sie steigt je `record_id` immer und wird nie wiederverwendet. Dafür hält `kv` einen Höchststand für den ganzen Kanal. Jedes Löschen eines Alerts, einer Regel oder Liste hebt ihn mindestens auf deren Revision. Ein neu eingefügtes Element bekommt Höchststand + 1 und hebt ihn ebenfalls, in derselben Transaktion; jede wiederhergestellte Änderung an einer vorhandenen Zeile mit Revision bekommt deren aktuelle + 1, nie die gespeicherte alte. Das gilt auch für jede Regel, die beim Zurückholen einer Reihenfolge ihren Platz wechselt, für Listen bei Änderungen an Mitgliedern und für die Revision der Einstellungen. Der Wert hängt an keinem Verlaufseintrag und übersteht jede Bereinigung. Ein alter Tab erhält damit immer einen Konflikt.
+**Revision (F):** Sie steigt je `record_id` immer und wird nie wiederverwendet. Dafür hält `kv` einen Höchststand für den ganzen Kanal. Jedes Löschen eines Alerts, einer Regel, einer Liste oder eines Widgets hebt ihn mindestens auf deren Revision. Ein neu eingefügtes Element bekommt Höchststand + 1 und hebt ihn ebenfalls, in derselben Transaktion; jede wiederhergestellte Änderung an einer vorhandenen Zeile mit Revision bekommt deren aktuelle + 1, nie die gespeicherte alte. Das gilt auch für jede Regel, die beim Zurückholen einer Reihenfolge ihren Platz wechselt, für Listen bei Änderungen an Mitgliedern und für die Revision der Einstellungen. Der Wert hängt an keinem Verlaufseintrag und übersteht jede Bereinigung. Ein alter Tab erhält damit immer einen Konflikt.
 
 **Geprüft wird gegen den Zielzustand (F):** Die Prüfung rechnet rein lesend mit dem Stand, der nach dem Anwenden gälte: Medien aus der Auswahl sind verfügbar, gelöschte Alerts, Listen und Zähler vorhanden, ihre künftigen IDs festgelegt. Alle Verweise werden gegen diesen einen Zustand geprüft, und das Anwenden benutzt genau ihn.
 
 **Benötigtes** (Regel → Alert, Liste, Zähler; Alert → Medien; Hintergrund und Vorschaubild → Medium) wird automatisch mitgeholt, wenn es gelöscht und noch vorhanden ist, und im Prüfergebnis genannt.
 
-**Reihenfolge beim Anwenden:** Medien → Listen und Zähler → Alerts → Regeln → Reihenfolgen → Einstellungen. Innerhalb einer Art das zuletzt Geänderte zuerst. Betreffen mehrere gewählte Einträge dieselbe Regel, werden sie so nacheinander zurückgenommen und ergeben den Stand vor dem ältesten.
+**Reihenfolge beim Anwenden:** Medien → Listen und Zähler → Widgets → Alerts → Regeln → Reihenfolgen → Einstellungen. Innerhalb einer Art das zuletzt Geänderte zuerst. Betreffen mehrere gewählte Einträge dieselbe Regel, werden sie so nacheinander zurückgenommen und ergeben den Stand vor dem ältesten.
 
 **Danach:** Regel-Cache, EventSub-Abgleich, Chat-Regel-Revision, `applySubscriptionCoverageChange`, Topfi-Overlay-Version und `nextWake()` laufen wie beim normalen Speichern, je Vorgang einmal.
 
@@ -233,10 +235,10 @@ Weicht nur das Gewicht ab, ist das keine eigene Fassung, weil jedes Entfernen ei
 
 | Fall | Verhalten |
 |---|---|
-| Alert-, Listen- oder Zählername inzwischen vergeben | Zusatz „ wiederhergestellt“, dann „ wiederhergestellt 2“ …, passend gekürzt (80, 40, 50 Zeichen); steht im Prüfergebnis. Ohne Klammern, weil Listennamen keine erlauben. Regel- und Mediennamen dürfen doppelt sein |
+| Alert-, Listen-, Zähler- oder Widgetname inzwischen vergeben | Zusatz „ wiederhergestellt“, dann „ wiederhergestellt 2“ …, passend gekürzt (80, 40, 50, 40 Zeichen); steht im Prüfergebnis. Ohne Klammern, weil Listennamen keine erlauben. Regel- und Mediennamen dürfen doppelt sein |
 | Position einer gelöschten Regel | alte Position, höchstens direkt vor „Sonst“ bzw. der migrierten Verlängerungsregel; die folgenden rücken nach |
 | Alte Reihenfolge, Regeln kamen hinzu oder fehlen | Vorhandene in alter Reihenfolge; neue bleiben hinter ihrem jetzigen Vorgänger; „Sonst“ bleibt am Ende |
-| Höchstzahl erreicht (100 Alerts, 100 Regeln je Ereignistyp, 100 Listen, 5.000 Mitglieder) | gezählt über die ganze Auswahl; was nicht passt, ist `nicht möglich` mit „Noch Platz für n“. Hier werden nicht einfach die übrigen angewendet: Der Knopf ist gesperrt, bis die Auswahl passt, damit der Nutzer entscheidet, was wegfällt |
+| Höchstzahl erreicht (100 Alerts, 100 Regeln je Ereignistyp, 100 Listen, 5.000 Mitglieder, 20 Widgets, von manchen Arten eines) | gezählt über die ganze Auswahl; was nicht passt, ist `nicht möglich` mit „Noch Platz für n“. Hier werden nicht einfach die übrigen angewendet: Der Knopf ist gesperrt, bis die Auswahl passt, damit der Nutzer entscheidet, was wegfällt |
 | Medien-Kontingent | kein Problem, der Papierkorb zählt durchgehend mit |
 | Element (außer Regeln, 6.3) inzwischen geändert | Hinweis mit Person und Zeit der letzten Änderung; Zurücksetzen überschreibt nach Bestätigung, der überschriebene Stand steht im Verlauf |
 | Element nach einer Änderung gelöscht | „Zurücksetzen“ auf den älteren Stand legt es mit diesem Stand neu an |
@@ -265,7 +267,7 @@ Zähler kommen hinzu, weil eine Regel mit Zähler-Aktion ohne ihn nicht speicher
 
 ### 6.7 Import (I)
 
-**Sichern:** Der Import schreibt in seiner Transaktion einen Eintrag mit dem Stand jedes Datensatzes, den er löscht oder ändert: Alerts, Regeln samt „Sonst“, Listen mit Mitgliedern, geänderte Mitglieder der Blockliste, Zähler, geänderte Einstellungsgruppen, Stimme. Dazu nennt er jedes importierte Element ohne Stand, aber mit `after_print`. Alles gilt als Löschung und ist vor dem Verdrängen geschützt. Passt es nicht in die Obergrenze aus 8.3, wird der Import mit `409 change_history_full` abgelehnt, und nichts ist geändert. Importierte Datensätze bekommen Höchststand + 1 als Revision.
+**Sichern:** Der Import schreibt in seiner Transaktion einen Eintrag mit dem Stand jedes Datensatzes, den er löscht oder ändert: Alerts, Regeln samt „Sonst“, Listen mit Mitgliedern, geänderte Mitglieder der Blockliste, Zähler, Widgets, geänderte Einstellungsgruppen, Stimme. Dazu nennt er jedes importierte Element ohne Stand, aber mit `after_print`. Alles gilt als Löschung und ist vor dem Verdrängen geschützt. Passt es nicht in die Obergrenze aus 8.3, wird der Import mit `409 change_history_full` abgelehnt, und nichts ist geändert. Importierte Datensätze bekommen Höchststand + 1 als Revision.
 
 **Zurückholen** läuft über denselben Weg wie alles andere, für einzelne Elemente oder den ganzen Eintrag, immer mit Prüfansicht:
 
@@ -473,7 +475,7 @@ Bedienung per Tastatur, Fokus und Kontrast nach DESIGN.md. Beim Umsetzen DESIGN.
 26. Über 100 MB verlieren nur gewöhnliche Änderungen ihren Stand, nie Löschungen oder Regelstände mit entfernten Varianten. Reicht der Platz nicht, wird das Löschen abgelehnt, nie aber die Rücknahme einer Chat-Regel.
 27. Bei 1519 × 739 px gibt es genau eine Bildlaufleiste, kein Element klebt zusätzlich, und Laden oder Fehler verschieben nichts.
 28. Bei vollem Kontingent: ein Medium löschen, endgültig löschen, danach gelingt ein Upload. Ein Manager kann zurückholen, aber nicht endgültig löschen.
-29. **Import:** Ein Kanal mit Alerts, Regeln samt „Sonst“, Listen, Zählern, Einstellungen und Stimme wird durch einen Import ersetzt. Es entsteht genau ein Eintrag. Wird er ganz zurückgeholt, ist die Konfiguration inhaltsgleich mit vorher, und nach dem Import Geändertes ist noch da. Passt die Sicherung nicht, ändert der Import nichts. Ein Editor von vor dem Import bekommt einen Konflikt.
+29. **Import:** Ein Kanal mit Alerts, Regeln samt „Sonst“, Listen, Zählern, Widgets, Einstellungen und Stimme wird durch einen Import ersetzt. Es entsteht genau ein Eintrag. Wird er ganz zurückgeholt, ist die Konfiguration inhaltsgleich mit vorher, und nach dem Import Geändertes ist noch da. Passt die Sicherung nicht, ändert der Import nichts. Ein Editor von vor dem Import bekommt einen Konflikt.
 
 ## 12 Lieferschritte
 

@@ -343,11 +343,11 @@ describe("replace and delete a used alert", () => {
     const { channel, old, next } = await setup();
     const list = chosen(await usage(channel, old), next);
     const untouched = await rules(channel);
-    await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
     const response = await remove(channel, old, list);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "delete_locked" });
     expect(await rules(channel)).toEqual(untouched);
-    await sql(channel, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
   });
 });

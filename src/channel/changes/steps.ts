@@ -1,4 +1,4 @@
-import type { StoredListMember } from "./state";
+import type { StoredListMember, StoredWidgetPlace } from "./state";
 
 /**
  * What applying a plan has to write, in this order. `source_seq` is the entry whose state comes back, for
@@ -9,7 +9,8 @@ import type { StoredListMember } from "./state";
  * `doc`, `columns`, `upsert` and `remove` can be large, and together larger than the memory of the object. So they may be
  * read from the history each time they are asked for: take each one once, right before it is written.
  */
-export type RestoreStep = RemoveStep | MediaStep | CounterStep | ListStep | ListMembersStep | AlertStep | RuleStep | RuleOrderStep | SettingsStep;
+export type RestoreStep = RemoveStep | MediaStep | CounterStep | WidgetStep | ListStep | ListMembersStep | AlertStep | RuleStep | RuleOrderStep |
+  SettingsStep;
 
 interface Step { key: string; source_seq: number }
 
@@ -20,7 +21,7 @@ interface Step { key: string; source_seq: number }
 export interface RemoveStep extends Step { kind: "remove"; element_kind: ImportedKind; source_seqs: number[] }
 
 /** Of these an import creates new ones. */
-export type ImportedKind = "rule" | "alert" | "list" | "counter";
+export type ImportedKind = "rule" | "alert" | "list" | "counter" | "widget";
 
 /** `untrash` takes it out of the trash, `values` are written if they are not null. */
 export interface MediaStep extends Step {
@@ -61,6 +62,17 @@ export interface ListMembersStep extends Step, MemberChanges { kind: "list_membe
 
 export interface AlertStep extends Step { kind: "alert"; op: "insert" | "update"; id: number; name: string; doc: string }
 
+/** `settings` is the text for the column, `places` are all places of the widget. */
+export interface WidgetStep extends Step {
+  kind: "widget";
+  op: "insert" | "update";
+  id: number;
+  name: string;
+  widget_kind: string;
+  settings: string;
+  places: StoredWidgetPlace[];
+}
+
 /** The columns of a rule that are content, as they are stored. */
 export interface RuleColumns {
   event_type: string;
@@ -96,9 +108,9 @@ export interface RuleOrderStep { kind: "rule_order"; key: string; source_seq: nu
 export interface SettingsStep extends Step { kind: "settings"; values: Record<string, unknown> }
 
 const ORDER: ReadonlyArray<RestoreStep["kind"]> =
-  ["remove", "media", "list", "list_members", "counter", "alert", "rule", "rule_order", "settings"];
+  ["remove", "media", "list", "list_members", "counter", "widget", "alert", "rule", "rule_order", "settings"];
 
-const REMOVAL_ORDER: readonly ImportedKind[] = ["rule", "alert", "list", "counter"];
+const REMOVAL_ORDER: readonly ImportedKind[] = ["rule", "alert", "list", "counter", "widget"];
 
 /** Sets a property that is read each time by `read`, or right now if its source can get lost until then. */
 export function setContent<T>(step: T, name: keyof T & string, isKept: boolean, read: () => unknown): void {

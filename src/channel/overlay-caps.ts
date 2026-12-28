@@ -2,7 +2,7 @@ import type { ResolvedScene } from "../shared/types";
 import { readAttachment } from "./helpers";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
-export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts"] as const;
+export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
 const MAX_CAPS = 8;
@@ -32,6 +32,10 @@ export function supportsVoiceParts(socket: WebSocket | null): boolean {
   return supports(socket, "voice_parts");
 }
 
+export function supportsWidgets(socket: WebSocket | null): boolean {
+  return supports(socket, "widgets");
+}
+
 /** Die Szene, wie die Seite sie bekommt: ohne `voice_parts` nie mit `voice_order`, dann spielt sie nur `scene.tts`. */
 export function sceneForPage(scene: ResolvedScene, socket: WebSocket): ResolvedScene {
   if (!scene.voice_order || supportsVoiceParts(socket)) return scene;
@@ -46,6 +50,12 @@ export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): b
   return sql.exec(
     "SELECT 1 FROM media WHERE pending_deletion = 0 AND kind = 'video' AND (trim_start_ms IS NOT NULL OR trim_end_ms IS NOT NULL) LIMIT 1"
   ).toArray().length > 0;
+}
+
+/** A connected owner without `widgets` while at least one widget is shown. */
+export function overlayWidgetsOutdated(sql: SqlStorage, owner: WebSocket | null): boolean {
+  if (owner === null || supportsWidgets(owner)) return false;
+  return sql.exec("SELECT 1 FROM widget_live LIMIT 1").toArray().length > 0;
 }
 
 /**

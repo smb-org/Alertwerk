@@ -9,6 +9,7 @@ export interface AlarmWork {
   queued?: { oldestReceivedAt: number | null; deliverable: boolean } | null;
   cleanupAt?: number | null;
   prefetchAt?: number | null;
+  widgetHideAt?: number | null;
 }
 
 export interface SocketAttachment {

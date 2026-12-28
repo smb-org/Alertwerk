@@ -11,8 +11,9 @@ export type StateRow = Record<string, unknown>;
 
 type JsonColumns = Partial<Record<ChangeElementKind, readonly string[]>>;
 
-/** Those of `FIRST_STATE_VERSION`. */
-const JSON_COLUMNS: JsonColumns = { alert: ["doc"], rule: ["conditions", "always_actions", "choices"] };
+/** Those of the version that first stored the kind: 18 for widgets, `FIRST_STATE_VERSION` for all others. */
+const JSON_COLUMNS: JsonColumns = { alert: ["doc"], rule: ["conditions", "always_actions", "choices"],
+  widget: ["settings"] };
 
 /**
  * What a migration to `version` changed in the stored form of an element. `upgrade` gets every kind and returns the ones it
@@ -87,6 +88,8 @@ function hasForm(kind: ChangeElementKind, row: StateRow): boolean {
       return isTextList(row.user_ids) && isMemberList(row.members);
     case "counter":
       return texts("name", "label") && numbers("value") && optional("number", "goal");
+    case "widget":
+      return texts("record_id", "kind", "name", "settings") && numbers("id", "revision") && isPlaceList(row.places);
     case "media":
       return texts("name", "kind") && numbers("id") && optional("number", "trim_start_ms", "trim_end_ms");
     case "settings":
@@ -99,6 +102,12 @@ function hasForm(kind: ChangeElementKind, row: StateRow): boolean {
 
 function isTextList(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/** See `StoredWidgetPlace`. */
+function isPlaceList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((place: unknown) => Array.isArray(place) && place.length === 4 &&
+    typeof place[0] === "string" && place.slice(1).every((number) => Number.isFinite(number)));
 }
 
 /** See `StoredListMember`. */

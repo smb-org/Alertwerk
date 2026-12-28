@@ -32,7 +32,7 @@ import {
   isRecord, parseJson, isTwitchId, numberInRange,
   getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
-  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson, send
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
@@ -45,6 +45,10 @@ import { tableLookup, validateAlertDocument, validateRuleReferences, type Refere
 import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
+import type { WidgetContext } from "./widgets/context";
+import { sendWidgets, shownWidgets } from "./widgets/live";
+import { handleWidgetRoute } from "./widgets/routes";
+import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
@@ -347,7 +351,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return deleteList(this.changeContext(), Number(listMatch[1]), parsed.value, actor!);
     }
-    return apiError("not_found", 404);
+    return await this.handleWidgets(request, path, actor!) ?? apiError("not_found", 404);
+  }
+
+  private async handleWidgets(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
+    const response = await handleWidgetRoute(this.widgetContext(), request, path, actor);
+    // Showing, hiding and deleting move the time at which the next widget has to be hidden.
+    if (response?.ok && request.method !== "GET") await this.nextWake();
+    return response;
   }
 
   private listEventLog(url: URL): Response {
@@ -1098,7 +1109,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
       this.writeKv("settings_revision", String(currentRevision + 1));
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     };
-    return { save, announce: () => { if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged(); },
+    const announce = (): void => {
+      if (!sceneSizeChanged) return;
+      this.notifyTopfiOverlayConfigChanged();
+      // The places of widgets are relative to the scene.
+      if (shownWidgets(this.widgetContext()) !== null) this.notifyWidgets();
+    };
+    return { save, announce,
       saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
   }
 
@@ -1732,7 +1749,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const counter = this.readCounter(name);
         if (counter) this.broadcastCounter(counter);
       },
-      broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name)
+      broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
+      shownWidgets: () => shownWidgets(this.widgetContext()),
+      notifyWidgets: () => { this.notifyWidgets(); }
     }, input);
     if (answer.status === 200) await this.nextWake();
     return { status: answer.status, json: JSON.stringify(answer.body) };
@@ -1751,10 +1770,22 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return answer && JSON.stringify(answer);
   }
 
+  protected widgetContext(): WidgetContext {
+    return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
+      overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
+      send, testMode: this.actionEnvironment().TEST_MODE === "1" };
+  }
+
+  /** Tells every open overlay which widgets are shown. */
+  protected notifyWidgets(): void {
+    sendWidgets(this.widgetContext());
+  }
+
   private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {
     return { ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
       validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
-        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response) };
+        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response),
+      widgetKindUsable: (kind) => widgetKindUsable(kind, this.widgetContext().testMode) };
   }
 
   private configTransferContext(): ConfigTransferContext {
@@ -1771,6 +1802,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
       broadcastCounter: (counter) => this.broadcastCounter(counter),
       broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
+      testMode: this.widgetContext().testMode,
+      shownWidgets: () => shownWidgets(this.widgetContext()),
+      notifyWidgets: () => { this.notifyWidgets(); },
       wake: () => this.trackBackgroundWork(this.nextWake())
     };
   }

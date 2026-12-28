@@ -3,6 +3,7 @@ import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElem
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { isRecord, parseJson } from "../helpers";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
+import { removeWidgetRows } from "../widgets/store";
 import { ACTOR_MISSING, isChangeActor } from "./actor";
 import { AuthorizationError, type CheckedSession } from "./authorize";
 import { CHAT_EVENT_TYPE, followRuleNeeds, KEEP_ACTIVATION, needsChatSlot, noteActivation, reliableChatSlot, ruleNeeds,
@@ -17,7 +18,7 @@ import { nextRestoredRevision, raiseRevisionHighWater } from "./revision";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from "./settings";
 import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
 import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
-  RuleOrderStep, RuleStep, SettingsStep } from "./steps";
+  RuleOrderStep, RuleStep, SettingsStep, WidgetStep } from "./steps";
 import { restoreMedia } from "./trash";
 import { eventsUsingAlerts, eventsUsingCounters } from "./usage";
 
@@ -41,6 +42,10 @@ export interface RestoreEntryContext extends ApplyContext, RuleNeedsContext, Omi
   notifyTopfiOverlay(): void;
   broadcastCounter(name: string): void;
   broadcastCounterRemoved(name: string): void;
+  /** What the overlays show of the widgets, as a text to compare; null if no widget is shown. */
+  shownWidgets(): string | null;
+  /** Every overlay gets the widgets that are shown now. */
+  notifyWidgets(): void;
 }
 
 export interface ApplyRestoreInput {
@@ -80,6 +85,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
   const now = Date.now();
   const needsBefore = ruleNeeds(ctx);
   const overlayVersion = ctx.readKv("topfi_overlay_config_version");
+  const widgets = ctx.shownWidgets();
   let applied: Planned | null = null;
   let answer: RestoreAnswer;
   try {
@@ -108,7 +114,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
     if (error instanceof ChangeLogError) return fail(error.code, changeErrorStatus(error));
     throw error;
   }
-  if (applied) followUp(ctx, applied, needsBefore, overlayVersion);
+  if (applied) followUp(ctx, applied, { needs: needsBefore, overlayVersion, widgets });
   return answer;
 }
 
@@ -123,16 +129,18 @@ function eventsUsing(ctx: ChangeContext, steps: readonly RestoreStep[]): EventUs
   return [...new Map(found.map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id);
 }
 
-/** What follows from any saved change, once for the whole restore and only after its transaction. */
-function followUp(ctx: RestoreEntryContext, { steps }: Planned, needsBefore: RuleNeeds, overlayVersion: string | null): void {
+/** What follows from any saved change, once for the whole restore and only after its transaction. `before` is from before it. */
+function followUp(ctx: RestoreEntryContext, { steps }: Planned,
+  before: { needs: RuleNeeds; overlayVersion: string | null; widgets: string | null }): void {
   forgetMediaDue(ctx);
   ctx.invalidateRuleCache();
-  followRuleNeeds(ctx, needsBefore);
-  if (ctx.readKv("topfi_overlay_config_version") !== overlayVersion) ctx.notifyTopfiOverlay();
+  followRuleNeeds(ctx, before.needs);
+  if (ctx.readKv("topfi_overlay_config_version") !== before.overlayVersion) ctx.notifyTopfiOverlay();
   for (const step of steps) {
     if (step.kind === "counter") ctx.broadcastCounter(step.key);
     if (step.kind === "remove" && step.element_kind === "counter") ctx.broadcastCounterRemoved(step.key);
   }
+  if (ctx.shownWidgets() !== before.widgets) ctx.notifyWidgets();
 }
 
 /** Whether the plan brings back a rule for chat that is on, so that the channel needs its slot. */
@@ -212,6 +220,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         details = { source_seqs: step.source_seqs,
           value: ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one().value };
         break;
+      case "widget": writeWidget(ctx, step, now); break;
       case "alert": writeAlert(ctx, step, now); break;
       case "rule": {
         const { columns } = step;
@@ -237,13 +246,14 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
   if (isOverlayChanged) ctx.bumpTopfiOverlayVersion();
 }
 
-const TABLES = { rule: "rule", alert: "alert", list: "user_list" } as const;
+const TABLES = { rule: "rule", alert: "alert", list: "user_list", widget: "widget" } as const;
 
 /** Deletes something an import created, as its own route would do it. */
 function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep): ElementChange {
   const before = recording(() => readElementState(ctx, kind, key));
   if (!before) throw new Error("imported_element_missing");
   if (kind === "counter") ctx.sql.exec("DELETE FROM counter WHERE name = ?", key);
+  else if (kind === "widget") removeWidgetRows(ctx, Number(before.row.id), Number(before.row.revision));
   else {
     raiseRevisionHighWater(ctx, Number(before.row.revision));
     ctx.sql.exec(`DELETE FROM ${TABLES[kind]} WHERE record_id = ?`, key);
@@ -296,7 +306,7 @@ function readBefore(ctx: ChangeContext, step: WrittenStep, early: EarlyStates, n
   if (!state) return null;
   if (step.kind === "rule") return { ...state, refs: early.refs.get(step) ?? null };
   const name = names.get(step);
-  if (name === undefined || (step.kind !== "alert" && step.kind !== "list")) return state;
+  if (name === undefined || !isRenamed(step)) return state;
   const row = { ...state.row, name };
   return { ...state, name, row, print: statePrint(step.kind, row) };
 }
@@ -318,11 +328,16 @@ Pick<RestoreChatRule, "state" | "reason"> | null {
   return { state: "off", ...(reason ? { reason } : {}) };
 }
 
+/** Kinds with unique names that a restore can swap between two records. */
+function isRenamed(step: RestoreStep): step is AlertStep | ListStep | WidgetStep {
+  return step.kind === "alert" || step.kind === "list" || step.kind === "widget";
+}
+
 /** Names are unique. Records that get another one give theirs up first, so that two of them can swap. Returns those names. */
 function freeNames(ctx: ChangeContext, steps: readonly RestoreStep[]): Map<RestoreStep, string> {
   const names = new Map<RestoreStep, string>();
   for (const step of steps) {
-    if ((step.kind !== "alert" && step.kind !== "list") || step.op !== "update") continue;
+    if (!isRenamed(step) || step.op !== "update") continue;
     const { name } = ctx.sql.exec<{ name: string }>(`SELECT name FROM ${TABLES[step.kind]} WHERE id = ?`, step.id).one();
     if (name === step.name) continue;
     names.set(step, name);
@@ -393,6 +408,19 @@ function writeAlert(ctx: ChangeContext, step: AlertStep, now: number): void {
     step.id, step.name, step.doc, now, step.key, nextRestoredRevision(ctx));
   else ctx.sql.exec("UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
     step.name, step.doc, now, step.id);
+}
+
+/** Whether it is shown stays as it is. */
+function writeWidget(ctx: ChangeContext, step: WidgetStep, now: number): void {
+  if (step.op === "insert") ctx.sql.exec(
+    "INSERT INTO widget (id, record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    step.id, step.key, step.widget_kind, step.name, step.settings, nextRestoredRevision(ctx), now);
+  else ctx.sql.exec("UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+    step.name, step.settings, now, step.id);
+  ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ?", step.id);
+  for (const [overlay, x, y, sw] of step.places) {
+    ctx.sql.exec("INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)", step.id, overlay, x, y, sw);
+  }
 }
 
 /** A new rule gets its place from the order of its event type, which follows. */

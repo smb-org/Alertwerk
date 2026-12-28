@@ -34,8 +34,8 @@ export interface ElementState {
   key: string;
   name: string;
   /**
-   * All columns as stored; JSON columns stay text, so a broken one is kept as it is. Lists also have `members`. The
-   * order of the rules of an event type has only `record_ids`, from the first rule to the last. Settings have their keys.
+   * All columns as stored; JSON columns stay text, so a broken one is kept as it is. Lists also have `members`, widgets
+   * `places`. The order of the rules of an event type has only `record_ids`, from the first rule to the last. Settings have their keys.
    * Some members of a list have `user_ids`, whom a change was about, and `members`, who of them was on the list.
    */
   row: Record<string, unknown>;
@@ -46,6 +46,9 @@ export interface ElementState {
 
 /** A member of a list in a stored state: user id, login, display name, time added. */
 export type StoredListMember = [userId: string, login: string, displayName: string, addedAt: number];
+
+/** The place of a widget in a stored state: overlay, left, top, width in percent of the scene. */
+export type StoredWidgetPlace = [overlay: string, x: number, y: number, sw: number];
 
 export type RemovedVariant =
   /** A variant with an alert that is gone or has other actions now; `index` is its place before the change. */
@@ -67,6 +70,7 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
   rule: { table: "rule", keyColumn: "record_id", nameColumn: "name", omitted: [], json: ["conditions", "always_actions", "choices"] },
   list: { table: "user_list", keyColumn: "record_id", nameColumn: "name", omitted: [], json: [] },
   counter: { table: "counter", keyColumn: "name", nameColumn: "label", omitted: [], json: [] },
+  widget: { table: "widget", keyColumn: "record_id", nameColumn: "name", omitted: [], json: ["settings"] },
   media: { table: "media", keyColumn: "id", nameColumn: "name", omitted: ["r2_key"], json: [] }
 };
 
@@ -102,8 +106,8 @@ export function effectivePrint(kind: ChangeElementKind, row: Record<string, unkn
 }
 
 /**
- * The current state of an alert, a rule, a list with its members, a counter, a medium, a group of settings or the order of
- * the rules of an event type; null if it does not exist, but an order and settings always do. The key is the `record_id`,
+ * The current state of an alert, a rule, a list with its members, a counter, a widget with its places, a medium, a group
+ * of settings or the order of the rules of an event type; null if it does not exist, but an order and settings always do. The key is the `record_id`,
  * the name of a counter, the id of a medium, the `SettingsGroup` or the event type. For some members of a list there is
  * `readMembersState`. Read it before anything it points to is deleted.
  */
@@ -121,6 +125,7 @@ export function readElementState(ctx: ReadContext, kind: ChangeElementKind, key:
   const row: Record<string, unknown> = Object.fromEntries(
     Object.entries(stored).filter(([column]) => !source.omitted.includes(column)));
   if (kind === "list") row.members = readMembers(ctx, Number(row.id), null);
+  if (kind === "widget") row.places = readPlaces(ctx, Number(row.id));
   return { key, name: String(row[source.nameColumn]), row, print: contentPrint(elementContent(kind, row)),
     refs: elementRefs(ctx, kind, row) };
 }
@@ -203,6 +208,12 @@ function readMembers(ctx: SqlContext, listId: number, userIds: readonly string[]
      ${userIds ? "AND user_id IN (SELECT value FROM json_each(?))" : ""} ORDER BY user_id`,
     listId, ...(userIds ? [JSON.stringify(userIds)] : [])
   ).toArray().map((member) => [member.user_id, member.login, member.display_name, member.added_at]);
+}
+
+function readPlaces(ctx: SqlContext, widgetId: number): StoredWidgetPlace[] {
+  return ctx.sql.exec<{ overlay: string; x: number; y: number; sw: number }>(
+    "SELECT overlay, x, y, sw FROM widget_place WHERE widget_id = ? ORDER BY overlay", widgetId
+  ).toArray().map((place) => [place.overlay, place.x, place.y, place.sw]);
 }
 
 function readRuleOrder(ctx: SqlContext, eventType: string): ElementState {

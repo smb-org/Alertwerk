@@ -168,11 +168,11 @@ afterEach(async () => {
 });
 
 describe("schema 17 and the fallback from a later schema", () => {
-  it("starts on schema 17 without migrating", async () => {
+  it("starts on schema 18 without migrating", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    expect(await schemaVersion(channel)).toBe("17");
+    expect(await schemaVersion(channel)).toBe("18");
 
     const alert = await createAlert(channel, "Rückfall-Alert");
     const saved = await apiJson(channel, `/alerts/${alert.id}`, "PUT",
@@ -184,13 +184,13 @@ describe("schema 17 and the fallback from a later schema", () => {
       { isTest: true })).toBe("accepted");
     expect(await sql(channel, "SELECT status, rule_id FROM event WHERE message_id = 'fallback-event'"))
       .toEqual([{ status: "queued", rule_id: rule.id }]);
-    expect(await schemaVersion(channel)).toBe("17");
+    expect(await schemaVersion(channel)).toBe("18");
   });
 
-  it("rejects schema 18", async () => {
+  it("rejects schema 19", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
-    await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
     const outcome = await runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: unknown) => {
       try {
@@ -201,7 +201,7 @@ describe("schema 17 and the fallback from a later schema", () => {
       }
     });
     expect(outcome).toBe("invalid_schema_version");
-    await sql(channel, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
   });
 
   it("loses nothing while the history of a later version is out of reach", async () => {
@@ -291,7 +291,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(added).toHaveLength(videos.length);
   });
 
-  it("moves media to the trash on schema 17", async () => {
+  it("moves media to the trash on schema 18", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
     const media = await addMedia(channel, "papierkorb.png");

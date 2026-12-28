@@ -20,6 +20,7 @@ import { fixtureFor, mergeFixtureFields } from "./fixtures";
 import { serveMedia } from "./media";
 import { channelRequest } from "./channel-request";
 import { handleChangesApi } from "./changes-api";
+import { handleWidgetsApi } from "./widgets-api";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
@@ -1284,6 +1285,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   const changes = await handleChangesApi(request, env, env.CHANNEL.getByName(channelId), channelId, channelPath,
     { role, actor, epoch: session.epoch });
   if (changes) return changes;
+  const widgets = await handleWidgetsApi(request, env, env.CHANNEL.getByName(channelId), channelId, channelPath,
+    { role, actor, epoch: session.epoch });
+  if (widgets) return widgets;
   const ruleWrite = request.method === "POST" && channelPath === "/rules" ||
     request.method === "PUT" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath) ||
     request.method === "DELETE" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath);
