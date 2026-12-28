@@ -290,6 +290,16 @@ describe("the command with answers", () => {
       expect(commandOf(text(`!hotwords ${addition}`))).toBeNull();
     });
 
+  it("reads no further than the first answer that is too many", () => {
+    const unread = { type: "text", get text(): string { throw new Error("read"); } };
+    const command = (addition: string) =>
+      parseHotWordsCommand({ text: `!hotwords ${addition}`, fragments: [text(`!hotwords ${addition}`), unread] });
+    expect(command(Array.from({ length: 50_000 }, (_, index) => `w${String(index)}`).join(" "))).toBeNull();
+    expect(() => command(numbers(10).join(" "))).toThrow("read");
+    // The same few answers again and again are not too many.
+    expect(answersOf(text(`!hotwords ${"ja nein ".repeat(25_000)}`))).toEqual(["ja", "nein"]);
+  });
+
   it("takes emotes, but nothing else that is no text", () => {
     expect(commandOf(text("!hotwords "), emote("25"), text(" nein"))).toEqual({ type: "answers",
       answers: [{ key: "emote 25", label: "Kappa", emote_id: "25" }, word("nein", "nein")] });

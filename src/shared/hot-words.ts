@@ -212,21 +212,29 @@ export function parseHotWordsCommand({ text, fragments }: ChatText): HotWordsCom
   if (first === undefined) return { type: "toggle" };
   if (first === "stop") return rest.length === 0 ? { type: "stop" } : null;
   if (!fragments.every((fragment) => isRecord(fragment) && (fragment.type === "text" || fragment.type === "emote"))) return null;
-  // Ohne den Command selbst.
-  const words = [...candidates(fragments)].slice(1);
-  if (first === "weg") return words.length === 2 && words[1] ? { type: "remove", word: words[1] } : null;
+  const words = candidates(fragments);
+  // Der Command selbst.
+  words.next();
+  if (first === "weg") {
+    words.next();
+    const word = words.next().value;
+    return word && words.next().done ? { type: "remove", word } : null;
+  }
   const answers: HotWordPick[] = [];
   for (const word of words) {
     if (!word) return null;
-    if (!answers.some((answer) => isSameAnswer(answer, word))) answers.push(word);
+    if (answers.some((answer) => isSameAnswer(answer, word))) continue;
+    // Jede Person kann das schreiben, also hier abbrechen und nicht erst am Ende der Nachricht.
+    if (answers.length >= HOT_WORDS_LIMITS.answers) return null;
+    answers.push(word);
   }
   // Auch mit Satzzeichen, etwa „weg:“, ist das keine Antwort.
   if (answers[0]?.key === "stop" || answers[0]?.key === "weg") return null;
-  return answers.length >= 2 && answers.length <= HOT_WORDS_LIMITS.answers ? { type: "answers", answers } : null;
+  return answers.length >= 2 ? { type: "answers", answers } : null;
 }
 
 /** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers, GIFs und Unsichtbares fehlen. */
-function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
+function* candidates(fragments: unknown[]): Generator<HotWordPick | null, undefined> {
   for (const fragment of fragments) {
     if (!isRecord(fragment) || typeof fragment.text !== "string") continue;
     const emoteId = fragment.type === "emote" && isRecord(fragment.emote) ? fragment.emote.id : null;
