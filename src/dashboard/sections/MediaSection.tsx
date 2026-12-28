@@ -12,6 +12,7 @@ import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
 import { MediaTrash, trashHeadingId, useLoadedTrash } from "./MediaTrash";
 import { MediaUsage, type ReportedUsage } from "./MediaUsage";
+import { personCountText } from "../rules/personal-media-draft";
 import { revealStacked } from "./stacked";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 import { confirmLive } from "../shell/live-ask";
@@ -25,6 +26,8 @@ interface MediaUse {
   name: string;
   kind?: "alert" | "scene" | "topfi" | string;
   id?: number;
+  /** Nur bei `rule`: Anzeigenamen der Personen, deren Zeile das Medium nennt. */
+  people?: string[];
 }
 
 interface MediaItem {
@@ -208,8 +211,8 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
     const apiError = error instanceof ApiError ? error : null;
     const references = apiError?.data?.used_by;
     if (Array.isArray(references) && references.length > 0) {
-      const names = references.map((reference) => isRecord(reference) && typeof reference.name === "string" ? reference.name : "")
-        .filter(Boolean).join(", ");
+      const names = references.map((reference) => !isRecord(reference) || typeof reference.name !== "string" || !reference.name
+        ? "" : reference.kind === "rule" ? ruleName(reference.name) : reference.name).filter(Boolean).join(", ");
       toast(names ? `Medium wird noch verwendet: ${names}` : displayError(error), "error");
       return;
     }
@@ -354,7 +357,17 @@ function jumpOf({ kind, id }: MediaUse): { target: JumpTarget; label: (name: str
   if (kind === "alert") return { target: { kind: "alert", alertId: id }, label: (name) => `Alert ${name} öffnen` };
   if (kind === "scene") return { target: { kind: "view", view: "scene" }, label: () => "Szene öffnen" };
   if (kind === "topfi") return { target: { kind: "view", view: "topfi" }, label: () => "Topfi-Einstellungen öffnen" };
+  if (kind === "rule") return { target: { kind: "rule", ruleId: id }, label: (name) => `Regel ${name} öffnen` };
   return null;
+}
+
+const ruleName = (name: string): string => `Regel „${name}“`;
+
+/** Eine Regel nennt dazu die Person, ab zwei die Anzahl. */
+function usageText({ kind, name, people }: MediaUse): string {
+  if (kind !== "rule") return name;
+  const who = people?.length === 1 ? people[0] : people?.length ? personCountText(people.length) : null;
+  return who ? `${ruleName(name)} · ${who}` : ruleName(name);
 }
 
 /** Jede Stelle steht nur einmal da, auch wenn sie das Medium mehrfach nutzt. */
@@ -366,8 +379,8 @@ function UsedBy({ uses, onJump }: { uses: MediaUse[]; onJump: (target: JumpTarge
       {unique.map(([key, use]) => {
         const link = jumpOf(use);
         return <li key={key}>{link
-          ? <button type="button" className="mt-link" aria-label={link.label(use.name)} onClick={() => onJump(link.target)}>{use.name}</button>
-          : use.name}</li>;
+          ? <button type="button" className="mt-link" aria-label={link.label(use.name)} onClick={() => onJump(link.target)}>{usageText(use)}</button>
+          : usageText(use)}</li>;
       })}
     </ul>
   </div>;

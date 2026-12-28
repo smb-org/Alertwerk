@@ -4,6 +4,7 @@ import type {
   RestoreIssue, RestoreStatus
 } from "../../shared/changes";
 import { isPlaybackAction } from "../rules/rule-preview";
+import { personalMediaChange } from "./personal-media-text";
 import type { RuleAction } from "../../shared/types";
 import { eventLabels, roleLabels } from "../labels";
 import { mediaKindLabels, mediaSize } from "../sections/MediaPreview";
@@ -146,7 +147,8 @@ export function issueText(issue: RestoreIssue, element: Pick<RestoreElement, "ne
     case "list_missing": return `${named("Die Liste")} ist nicht mehr da. Was sie brauchte, entfällt oder bleibt ausgeschaltet.`;
     case "webhook_missing": return `${named("Den Webhook")} gibt es nicht mehr. Die Aktion entfällt.`;
     case "trim_exceeds_file": return "Der Zuschnitt passt nicht mehr in die neue Datei.";
-    case "media_missing": return `${named("Das Medium")} ist endgültig gelöscht. Es fehlt danach.`;
+    case "media_missing": return `${named("Das Medium")} kommt nicht mit zurück: ` +
+      "Es ist endgültig gelöscht oder vom Zurückholen ausgenommen. Es fehlt danach.";
     case "counter_missing": return `${named("Den Zähler")} gibt es nicht mehr. Die Aktion entfällt.`;
     case "limit_reached": return `Die Höchstzahl ist erreicht: Platz für ${String(issue.free ?? 0)}.`;
     case "fallback_exists": return "Für dieses Ereignis gibt es inzwischen eine andere Regel „Sonst“.";
@@ -222,7 +224,9 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (value === null || value === undefined || value === "") return "keine Angabe";
   const { alerts, lists } = refNames(refs);
   if (field === "conditions" && record(value) && Array.isArray(value.all)) {
-    return conditionsText({ ...state, conditions: value, is_fallback: false, is_legacy_fallback: false } as unknown as StoredRule, lists);
+    try {
+      return conditionsText({ ...state, conditions: value, is_fallback: false, is_legacy_fallback: false } as unknown as StoredRule, lists);
+    } catch { return "eigene Angaben"; }
   }
   if ((field === "choices" || field === "always_actions") && Array.isArray(value)) {
     try {
@@ -255,15 +259,20 @@ export function memberNames(members: unknown[]): string {
 
 export interface FieldRow { field: string; label: string; before: string; after: string }
 
-/** Die Felder, die sich geändert haben, vorher und nachher. */
-export function changedRows(element: ChangeDetailElement): FieldRow[] {
+/** Die Felder, die sich geändert haben, vorher und nachher. `mediaNames` nennt die Videos der Tabelle je Person. */
+export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMap<number, string> = new Map()): FieldRow[] {
   const listed = Array.isArray(element.summary.fields) ? element.summary.fields.map(String) :
     element.kind === "list_members" ? ["members"] : [];
   const side = (field: string, state: ChangeState | null): string =>
     !element.available && state === null ? "nicht mehr vorhanden" : fieldValue(field, state, element.refs);
-  return listed.map((field) => {
-    const before = side(field, element.before), after = side(field, element.after);
+  const row = (field: string, label: string, before: string, after: string): FieldRow =>
     // Gleiche Worte für verschiedene Stände sagen nichts.
-    return { field, label: fieldLabel(field), before, after: before === after ? `${after}, anderer Inhalt` : after };
+    ({ field, label, before, after: before === after ? `${after}, anderer Inhalt` : after });
+  return listed.flatMap((field) => {
+    const plain = () => row(field, fieldLabel(field), side(field, element.before), side(field, element.after));
+    const table = field === "conditions" ? personalMediaChange(element.before, element.after, mediaNames) : null;
+    if (!table) return [plain()];
+    const people = row("conditions.personal_media", "Video je Person", table.before, table.after);
+    return table.others ? [plain(), people] : [people];
   });
 }
