@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
 import { CloseButton } from "../shell/close-details";
 import { Icon } from "../shell/icons";
+import type { PersonalMediaPerson } from "../../shared/personal-media";
+import { personLabel } from "./personal-media-draft";
+import { effectiveTestPerson } from "./rule-test-person";
 import { isListCondition } from "./rule-conditions";
 import { conditionText, conditionValueText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
@@ -61,11 +64,15 @@ export function testSummary(values: Record<string, unknown>, fields: FieldDescri
 
 /** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection, weil jede Entwurfsänderung sie verwirft. */
 export function RuleTestPanel({ target, pane, summary, preview, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
-  runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend }: {
+  runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend,
+  people = [], personId = null, onPerson }: {
   target: string; pane: "list" | "edit"; summary: string; preview: RuleCheckResult | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
   runActions: boolean; onRunActions: (value: boolean) => void; dirty: boolean; confirmed: boolean; checkable: boolean; loaded: boolean;
   busy: boolean; testReady: boolean; testing: boolean | undefined; onCheck: () => Promise<void>; onSend: () => Promise<void>;
+  /** Personen der Tabelle „Video je Person“; ohne sie gibt es die Auswahl nicht. */
+  people?: readonly PersonalMediaPerson[] | undefined; personId?: string | null | undefined;
+  onPerson?: ((userId: string) => void) | undefined;
 }) {
   const values = useRef<HTMLDetailsElement>(null);
   const check = useRef<HTMLButtonElement>(null);
@@ -138,6 +145,10 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
             </div>;
           })}
         </div>
+        {people.length > 0 && <label>Person<select data-test-person value={effectiveTestPerson(people, personId)!.user_id}
+          onChange={(event) => onPerson?.(event.currentTarget.value)}>
+          {people.map((person) => <option key={person.user_id} value={person.user_id}>{personLabel(person)}</option>)}
+        </select></label>}
         <label>Ausgang erzwingen<select data-force-choice value={forceValue}
           onChange={(event) => onForceChoice(event.currentTarget.value)}>
           <option value="">Zufällig wählen</option>
