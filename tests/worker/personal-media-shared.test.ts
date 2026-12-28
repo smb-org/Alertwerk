@@ -160,6 +160,17 @@ describe("Ziel-Ebene", () => {
     ["die hörbare", doc(video("a", { w: 90, h: 90 }), video("b", { audio: true })), { layer_id: "b", via: "layer" }],
     ["keine hörbar: größte Fläche", doc(video("a", { z: 5 }), video("b", { w: 30, h: 5 })), { layer_id: "b", via: "layer" }],
     ["gleiche Fläche: oberste", doc(video("a", { z: 3 }), video("b", { w: 20, h: 5, z: 1 })), { layer_id: "a", via: "layer" }],
+    ["hörbar nur für gesperrte Personen", doc(video("a", { states: ["normal"] }),
+      video("b", { audio: true, w: 90, h: 90, z: 5, states: ["neutral"] })), { layer_id: "a", via: "layer" }],
+    ["im Zustand normal: die hörbare", doc(video("a", { w: 90, h: 90, states: ["normal"] }),
+      video("b", { audio: true, states: ["normal", "neutral"] }), video("c", { w: 95, h: 95, states: ["neutral"] })),
+    { layer_id: "b", via: "layer" }],
+    ["im Zustand normal: größte Fläche, dann oberste", doc(video("a", { z: 1, states: ["normal"] }),
+      video("b", { z: 2, states: ["normal"] }), video("c", { w: 90, z: 9, states: ["neutral"] })), { layer_id: "b", via: "layer" }],
+    ["alle nur für gesperrte Personen", doc(video("a", { w: 90, states: ["neutral"] }),
+      video("b", { audio: true, states: ["neutral"] })), { layer_id: "b", via: "layer" }],
+    ["Liste nur für gesperrte Personen", doc(video("a", { ...list, states: ["neutral"] }), video("b", { states: ["normal"] })),
+      { layer_id: "a", via: "list" }],
     ["nur Bilder", doc(image("a")), null],
     ["kein Medium", doc(), null]
   ])("%s", (_name, document, expected) => {

@@ -96,8 +96,11 @@ export function validatePersonalMediaRule(conditions: readonly unknown[], eventT
 export function personalMediaTarget(doc: AlertDocument): PersonalMediaTarget | null {
   const listLayer = findMediaListLayer(doc);
   if (listLayer) return listLayer.type === "video" ? { layer_id: listLayer.id, via: "list" } : null;
-  const videos = doc.layers.filter((layer): layer is VideoLayer => layer.type === "video");
-  if (videos.length === 0) return null;
+  const all = doc.layers.filter((layer): layer is VideoLayer => layer.type === "video");
+  if (all.length === 0) return null;
+  // Eine Ebene nur für gesperrte Personen fehlt in der normalen Szene und zählt deshalb erst, wenn es keine andere gibt.
+  const normal = all.filter(({ states }) => Array.isArray(states) && states.includes("normal"));
+  const videos = normal.length > 0 ? normal : all;
   // Höchstens eine Video-Ebene ist hörbar; sonst zählt die Fläche, bei Gleichstand das größere `z`.
   const layer = videos.find((video) => video.audio) ?? videos.reduce((best, video) => {
     const difference = video.w * video.h - best.w * best.h;

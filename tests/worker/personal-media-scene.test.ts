@@ -107,6 +107,31 @@ describe("Szene mit dem Video der Person", () => {
   });
 });
 
+describe("Alert mit eigenen Ebenen für gesperrte Personen", () => {
+  it("zeigt das Video der Person in der Ebene für nicht gesperrte", async () => {
+    const test = await setupPersonalMedia();
+    const shown = await test.video("shown"), covered = await test.video("covered"), video = await test.video("a");
+    const alertId = await test.createAlert(mediaDocument([videoLayer(shown, { states: ["normal"] }),
+      videoLayer(covered, { id: "covered", name: "Gesperrt", audio: true, w: 100, h: 100, states: ["neutral"] })]));
+    await test.addRule([{ type: "alert", alert_id: alertId }], [person("1001", [video])]);
+    const videoLayers = (alert: Awaited<ReturnType<typeof test.play>>) =>
+      alert.scene.layers.filter((layer) => layer.type === "video").map((layer) => layer.id);
+
+    const alert = await test.play("open");
+    expect(videoLayers(alert)).toEqual(["clip"]);
+    expect(mediaUrl(alert)).toContain("media%2Fa?");
+    expect((await test.render("open")).media_choice).toEqual({ media_id: video, name: "a", kind: "video", personal: true });
+    expect(await test.lastPlayed()).toEqual([["1001", video]]);
+
+    // Die Ebene für gesperrte Personen behält ihr eigenes Video.
+    await test.instance.setBlocklistedUserForTest("1001", true);
+    const blocked = await test.play("blocked");
+    expect(videoLayers(blocked)).toEqual(["covered"]);
+    expect(mediaUrl(blocked, "covered")).toContain("media%2Fcovered?");
+    expect(await test.render("blocked")).not.toHaveProperty("media_choice");
+  });
+});
+
 describe("Alert ohne Medienliste mit zwei Videos", () => {
   /** Das Video der Person ersetzt die hörbare Ebene `clip`, daneben läuft `side` mit 12 s. */
   async function twoVideos(doc: Partial<AlertDocument>, personMs: number) {

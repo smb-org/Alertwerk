@@ -150,6 +150,7 @@ Eine freie Funktion in `src/shared/personal-media.ts` bestimmt aus dem Alert-Dok
 | nur Bilder oder gar kein Medium | keine | Warnung: „‚Sub-Alerts‘ hat keine Video-Ebene. Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.“ |
 
 - Hat der Alert eine Medienliste, kommt nur deren Ebene in Frage. So gibt es je Ereignis nie zwei Wahlen.
+- Ohne Liste kommen zuerst nur die Video-Ebenen in Frage, die im Zustand `normal` sichtbar sind, und nur wenn es keine solche gibt, alle. Sonst träfe die Wahl bei einem Alert mit eigenen Ebenen für gesperrte Personen eine Ebene, die in der normalen Szene fehlt.
 - Eine Bild-Ebene wird nicht zur Video-Ebene gemacht **(F)**: `applyMediaChoice` gäbe ihr weder Ton noch Wiederholung, ein stummes persönliches Video wäre eine Überraschung.
 - Ohne Ziel-Ebene speichert die Regel trotzdem. Der Alert kann sich jederzeit ändern, die Laufzeit muss den Fall ohnehin tragen. Dann spielt der Alert unverändert, mit seiner eigenen Medienwahl, und das Event-Log nennt den Grund.
 - Ton, Wiederholung, Position, Größe, Animation und Zustände kommen von der Ebene. Ist sie stumm, sagt der Editor: „Die Ebene ‚Hauptvideo‘ ist stumm. Das Video der Person läuft ohne Ton.“
