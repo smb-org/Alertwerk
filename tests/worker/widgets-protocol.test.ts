@@ -8,9 +8,10 @@ import { sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/chan
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
+import { SETTINGS, STORED_SETTINGS, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
+withoutReconciliation();
 
 const HOT_WORDS = widgetKindInfo("hot_words")!;
 const PLACE = { x: 10, y: -20.5, sw: 40 };

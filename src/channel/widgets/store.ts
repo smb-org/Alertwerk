@@ -137,6 +137,12 @@ export function removeWidgetRows(ctx: Pick<ChangeContext, "sql" | "readKv" | "wr
   ctx.sql.exec("DELETE FROM widget WHERE id = ?", id);
 }
 
+/** Whether the channel has to read its chat for a widget, shown or not: it may be shown by a command. */
+export function hasChatWidget(ctx: Pick<ChangeContext, "sql">): boolean {
+  return ctx.sql.exec<{ kind: string }>("SELECT DISTINCT kind FROM widget").toArray()
+    .some(({ kind }) => widgetKindInfo(kind)?.needsChat === true);
+}
+
 /** All widgets, or the one with this id. */
 export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): WidgetRow[] {
   return ctx.sql.exec<WidgetRow>(

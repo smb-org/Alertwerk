@@ -64,8 +64,8 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
   return null;
 }
 
-/** What a restore needs of the `DirectoryObject`. */
-interface ChatSlots {
+/** What a restore, or a new widget, needs of the `DirectoryObject`. */
+export interface ChatSlots {
   chatSlotState(channelId: string): Promise<ChatSlotState>;
   reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
   commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;

@@ -1,19 +1,25 @@
 import type { ChangeActor } from "../../shared/changes";
+import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "../changes/chat-activation";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
 import type { WidgetContext } from "./context";
 import { hideWidget, sendWidgets, showWidget } from "./live";
 import { createWidget, deleteWidget, listWidgets, updateWidget, type WidgetResult } from "./store";
 
-const MAX_BYTES = 16 * 1024;
+export const WIDGET_REQUEST_BYTES = 16 * 1024;
+
+export interface WidgetRouteContext extends WidgetContext, RuleNeedsContext {
+  invalidateRuleCache(): void;
+}
 
 /** The routes for widgets, or null for any other path. The caller plans the alarm after a write. */
-export async function handleWidgetRoute(ctx: WidgetContext, request: Request, path: string,
+export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Request, path: string,
   actor: ChangeActor): Promise<Response | null> {
   if (path === "/widgets" && request.method === "GET") return apiJson({ widgets: listWidgets(ctx) });
   if (path === "/widgets" && request.method === "POST") {
     const body = await readBody(request, ["kind", "name", "settings"]);
     if (body instanceof Response) return body;
-    return answer(createWidget(ctx, { kind: text(body.kind), name: text(body.name), settings: body.settings }, actor, Date.now()), 201);
+    const input = { kind: text(body.kind), name: text(body.name), settings: body.settings };
+    return answer(followingNeeds(ctx, () => createWidget(ctx, input, actor, Date.now())), 201);
   }
   const widget = path.match(/^\/widgets\/([1-9][0-9]*)$/u);
   if (widget && request.method === "PUT") {
@@ -28,8 +34,8 @@ export async function handleWidgetRoute(ctx: WidgetContext, request: Request, pa
   if (widget && request.method === "DELETE") {
     const body = await readBody(request, ["expected_revision", "expected_record_id"]);
     if (body instanceof Response) return body;
-    const result = deleteWidget(ctx, Number(widget[1]), { expected_revision: body.expected_revision,
-      expected_record_id: body.expected_record_id }, actor, Date.now());
+    const expected = { expected_revision: body.expected_revision, expected_record_id: body.expected_record_id };
+    const result = followingNeeds(ctx, () => deleteWidget(ctx, Number(widget[1]), expected, actor, Date.now()));
     // As it was: a widget that was shown is gone from the pages, too.
     if (result.ok && result.widget.live) sendWidgets(ctx);
     return result.ok ? done() : answer(result, 200);
@@ -47,8 +53,19 @@ export async function handleWidgetRoute(ctx: WidgetContext, request: Request, pa
   return null;
 }
 
+/** For a change of which widgets there are: a widget can need the chat, as a rule can. */
+function followingNeeds(ctx: WidgetRouteContext, change: () => WidgetResult): WidgetResult {
+  const before = ruleNeeds(ctx);
+  const result = change();
+  if (result.ok) {
+    ctx.invalidateRuleCache();
+    followRuleNeeds(ctx, before);
+  }
+  return result;
+}
+
 async function readBody(request: Request, allowed: readonly string[]): Promise<Record<string, unknown> | Response> {
-  const parsed = await readApiJson(request, MAX_BYTES);
+  const parsed = await readApiJson(request, WIDGET_REQUEST_BYTES);
   if (!parsed.ok) return apiError(parsed.error, parsed.status);
   const unknown = Object.keys(parsed.value).find((key) => !allowed.includes(key));
   return unknown === undefined ? parsed.value : apiValidation([{ field: unknown, code: "unknown_key" }]);

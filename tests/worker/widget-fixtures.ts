@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { expect, vi } from "vitest";
+import { beforeEach, expect, vi } from "vitest";
+import { ChannelObject } from "../../src/channel";
 import { handleRequest } from "../../src/index";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { call, identity, openOverlay, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
@@ -58,6 +59,17 @@ export async function openPage(channel: Channel): Promise<() => Promise<Json[]>>
     await vi.waitFor(() => expect(messages.some((message) => message.mark === mark)).toBe(true));
     return messages.splice(0).filter((message) => message.t === "widgets" || message.t === "widget_data");
   };
+}
+
+/**
+ * Call it once per file, for tests of the alarm: a widget that comes or goes has the EventSub subscriptions reconciled, which
+ * is due at once and asks Twitch. `widgets-chat-need.test.ts` is about that.
+ */
+export function withoutReconciliation(): void {
+  beforeEach(() => {
+    vi.spyOn(ChannelObject.prototype as unknown as { queueEventSubReconcile(): Promise<void> }, "queueEventSubReconcile")
+      .mockResolvedValue();
+  });
 }
 
 /** The channel plans its alarms again, as outside of tests. */

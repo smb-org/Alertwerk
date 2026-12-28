@@ -356,7 +356,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private async handleWidgets(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
-    const response = await handleWidgetRoute(this.widgetContext(), request, path, actor);
+    const response = await handleWidgetRoute({ ...this.chatActivationContext(), ...this.widgetContext() }, request, path, actor);
     // Showing, hiding and deleting move the time at which the next widget has to be hidden.
     if (response?.ok && request.method !== "GET") await this.nextWake();
     return response;

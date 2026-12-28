@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, call, check, identity, lastSeq, manageChannels, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
 import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, SETTINGS, show,
-  stored, widgets } from "./widget-fixtures";
+  stored, widgets, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
+withoutReconciliation();
 
 const HOT_WORDS = widgetKindInfo("hot_words")!;
 

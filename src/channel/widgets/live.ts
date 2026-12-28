@@ -17,8 +17,8 @@ import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
 
 type Sql = Pick<ChangeContext, "sql">;
 
-/** The version that brought `widget_live`. */
-const WIDGET_SCHEMA_VERSION = 18;
+/** The version that brought the tables for widgets. */
+export const WIDGET_SCHEMA_VERSION = 18;
 
 /** Always begins anew, also for a widget that is already shown. */
 export function showWidget(ctx: WidgetContext, id: number, now: number):

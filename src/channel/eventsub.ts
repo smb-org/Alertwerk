@@ -8,12 +8,14 @@ import { isRecord, parseJson, isTwitchId, readGeneration, closeSocket } from "./
 import { EVENTSUB_RECONCILE_DELAYS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
 import { CHAT_EVENT_TYPE, ruleNeeds, type ChatActivationContext } from "./changes/chat-activation";
+import { storedSchemaVersion } from "./changes/context";
 import { changeRefusal, tryChange } from "./changes/record";
 import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
 import type { ChangeActor } from "../shared/changes";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
-import { clearWidgetLive } from "./widgets/live";
+import { clearWidgetLive, WIDGET_SCHEMA_VERSION } from "./widgets/live";
+import { hasChatWidget } from "./widgets/store";
 
 const SUBSCRIPTION_COVERAGE_TYPES = new Set([
   "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
@@ -110,9 +112,17 @@ export abstract class ChannelEventSub extends ChannelStage {
       useful.add("channel.subscription.end");
       useful.add("channel.chat.notification");
     }
+    if (this.widgetsWantChat()) useful.add(CHAT_EVENT_TYPE);
     return EVENTSUB_DEFINITIONS.filter((definition) => useful.has(definition.type))
       .sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")))
       .map((definition) => definition.type);
+  }
+
+  /** The migrations ask before there is a table for widgets, and that answer must not outlive them. */
+  private widgetsWantChat(): boolean {
+    if (storedSchemaVersion(this.changeContext()) < WIDGET_SCHEMA_VERSION) return false;
+    this.widgetChatWanted ??= hasChatWidget({ sql: this.ctx.storage.sql });
+    return this.widgetChatWanted;
   }
 
   private requiredSubscriptionCoverageTypes(types = this.eventSubTypes()): string[] {

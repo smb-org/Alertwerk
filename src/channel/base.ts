@@ -68,6 +68,8 @@ export abstract class ChannelBase extends DurableObject<Env> {
   private userRefreshPromiseFetcher: typeof fetch | null = null;
   protected overlayMediaTokenWrites = 0;
   private chatRulesCache: Rule[] | null = null;
+  /** Whether a widget needs the chat; null to read it again. Only `widgetsWantChat` fills it. */
+  protected widgetChatWanted: boolean | null = null;
   private readonly mediaDue: MediaDueCache = {};
   protected readonly unplannedEntries: UnplannedEntries = {};
   protected fetchFixtures: Array<{ path?: string; bodyIncludes?: string; status?: number; body?: unknown; headers?: Record<string, string>;
@@ -133,8 +135,10 @@ export abstract class ChannelBase extends DurableObject<Env> {
     };
   }
 
+  /** Call it after every change of rules, and after everything that adds or removes a widget. */
   protected invalidateRuleCache(): void {
     this.chatRulesCache = null;
+    this.widgetChatWanted = null;
     this.readRules("channel.chat.message");
   }
 

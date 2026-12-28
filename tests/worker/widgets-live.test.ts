@@ -16,8 +16,10 @@ import {
   type Channel, type Json
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
+import { withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
+withoutReconciliation();
 
 const NOW = Date.UTC(2026, 11, 28);
 const HOT_WORDS = widgetKindInfo("hot_words")!;
