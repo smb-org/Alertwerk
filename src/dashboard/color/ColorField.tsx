@@ -13,11 +13,14 @@ interface ColorFieldProps extends ColorEvents, Pick<ColorPickerProps, "used" | "
   value: string;
 }
 
-const openers = new WeakMap<Element, (returnTo: HTMLElement) => void>();
+/** Meldet einem fremden Knopf, dass sein Farbwähler zu sehen ist und wie er ihn schließt; `null`, sobald er es nicht mehr ist. */
+export type ColorFieldReport = (open: { close: () => void } | null) => void;
+
+const openers = new WeakMap<Element, (by: HTMLElement, report: ColorFieldReport) => void>();
 
 /** Öffnet den Farbwähler eines Felds von einem anderen Knopf aus; der bekommt beim Schließen den Fokus zurück. */
-export function openColorField(input: Element, returnTo: HTMLElement): void {
-  openers.get(input)?.(returnTo);
+export function openColorField(input: Element, by: HTMLElement, report: ColorFieldReport): void {
+  openers.get(input)?.(by, report);
 }
 
 /**
@@ -34,12 +37,15 @@ export function ColorField({ label, name, value, used, usedTitle, onPreview, onC
   const [invalid, setInvalid] = useState(false);
   const skipBlurCommit = useRef(false);
   /** Offen, mit dem Element, das ihn geöffnet hat, und ob der Fokus hineingeht. */
-  const [opened, setOpened] = useState<{ by: HTMLElement; focus: boolean } | null>(null);
+  const [opened, setOpened] = useState<{ by: HTMLElement; focus: boolean; report?: ColorFieldReport } | null>(null);
   const isOpen = opened !== null;
+  /** Der offene Farbwähler lässt dem Feld den Platz, solange darin getippt wird. */
+  const [hidden, setHidden] = useState(false);
+  const isShown = isOpen && !hidden;
   // Was schon als Farbe lesbar ist, zeigen Fläche und Farbwähler sofort.
   const shown = (editing ? fullHexColor(raw) : null) ?? value;
 
-  const openFrom = useCallback((by: HTMLElement) => setOpened({ by, focus: true }), []);
+  const openFrom = useCallback((by: HTMLElement, report?: ColorFieldReport) => setOpened({ by, focus: true, report }), []);
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
@@ -48,17 +54,28 @@ export function ColorField({ label, name, value, used, usedTitle, onPreview, onC
   }, [openFrom]);
 
   useEffect(() => {
-    if (opened?.focus) rootRef.current?.querySelector<HTMLElement>("[data-color-slider]")?.focus({ preventScroll: true });
+    if (!opened?.focus) return;
+    // Aus dem Textfeld heraus: Ein verborgener Farbwähler zeigt sich erst danach und nimmt vorher keinen Fokus an.
+    if (document.activeElement === inputRef.current) opened.by.focus({ preventScroll: true });
+    rootRef.current?.querySelector<HTMLElement>("[data-color-slider]")?.focus({ preventScroll: true });
   }, [opened]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isShown || !opened?.report) return;
+    const { by, report } = opened;
+    report({ close: () => { by.focus(); setOpened(null); } });
+    return () => report(null);
+  }, [isShown, opened]);
+
+  useEffect(() => {
+    if (!opened) return;
     const closeOutside = (event: Event): void => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpened(null);
+      // Der Knopf, der ihn geöffnet hat, schließt ihn mit seinem Klick selbst.
+      if (![rootRef.current, opened.by].some((part) => part?.contains(event.target as Node))) setOpened(null);
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () => document.removeEventListener("pointerdown", closeOutside, true);
-  }, [isOpen]);
+  }, [opened]);
 
   function close(): void {
     opened?.by.focus();
@@ -84,21 +101,26 @@ export function ColorField({ label, name, value, used, usedTitle, onPreview, onC
 
   function onFieldKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
     if (event.key === "Enter") { event.preventDefault(); commit(true); }
-    // Bei offenem Farbwähler schließt Escape erst ihn, siehe unten.
-    if (event.key === "Escape" && !isOpen) { setRaw(value); setEditing(false); skipBlurCommit.current = true; event.currentTarget.blur(); }
+    // Ist der Farbwähler zu sehen, schließt Escape erst ihn, siehe unten; das gehaltene verwirft danach nichts.
+    if (event.key === "Escape" && !isShown && !event.repeat) {
+      setOpened(null); setRaw(value); setEditing(false); skipBlurCommit.current = true; event.currentTarget.blur();
+    }
   }
 
-  /** Solange der Farbwähler offen ist, gehören ihm alle Tasten ohne Strg und Cmd, nicht der gewählten Ebene. */
+  /** Solange der Farbwähler zu sehen ist, gehören ihm alle Tasten ohne Strg und Cmd, nicht der gewählten Ebene. */
   function onKeyDown(event: KeyboardEvent): void {
-    if (!isOpen || event.ctrlKey || event.metaKey) return;
+    if (!isShown || event.ctrlKey || event.metaKey) return;
     event.stopPropagation();
     if (event.key !== "Escape") return;
     event.preventDefault();
-    close();
+    // Ein gehaltenes Escape hat schon den Zug verworfen.
+    if (event.repeat) return;
+    // Wer tippt, bleibt im Feld: Dessen Text ist weder übernommen noch verworfen.
+    if (event.target === inputRef.current) setOpened(null); else close();
   }
 
   return <div ref={rootRef} className="color-field" onKeyDown={onKeyDown} onBlur={(event) => {
-    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpened(null);
+    if (event.relatedTarget && event.relatedTarget !== opened?.by && !event.currentTarget.contains(event.relatedTarget)) setOpened(null);
   }}>
     <label className="property-field">{label}<input ref={inputRef} type="text" data-property={name} aria-invalid={invalid || undefined}
       value={editing ? raw : value} onFocus={() => setRaw(value)}
@@ -109,9 +131,11 @@ export function ColorField({ label, name, value, used, usedTitle, onPreview, onC
       }}
       onChange={(event) => { setEditing(true); setRaw(event.currentTarget.value); setInvalid(false); }} onKeyDown={onFieldKeyDown} /></label>
     <button type="button" className="color-field-open float-trigger" data-color-open aria-label={`${label} wählen`} title="Farbe wählen"
-      aria-haspopup="dialog" aria-expanded={isOpen} aria-controls={isOpen ? pickerId : undefined}
-      onClick={(event) => { if (opened?.by === event.currentTarget) close(); else openFrom(event.currentTarget); }}><ColorSwatch color={shown} /></button>
+      aria-haspopup="dialog" aria-expanded={isShown} aria-controls={isOpen ? pickerId : undefined}
+      // Sonst verließe schon das Drücken das Textfeld, und der dadurch gezeigte Farbwähler läge vor dem Loslassen über dem Knopf.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => { if (isShown && opened.by === event.currentTarget) close(); else openFrom(event.currentTarget); }}><ColorSwatch color={shown} /></button>
     {isOpen && <ColorPicker id={pickerId} title={label} value={shown} used={used} usedTitle={usedTitle} anchor={rootRef}
-      onPreview={picked(onPreview)} onCommit={picked(onCommit)} onCancel={onCancel} onClose={close} />}
+      onPreview={picked(onPreview)} onCommit={picked(onCommit)} onCancel={onCancel} onHidden={setHidden} onClose={close} />}
   </div>;
 }

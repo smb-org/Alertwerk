@@ -78,6 +78,24 @@ describe("Farbfeld", () => {
     stop();
   });
 
+  it.each([["#ff0000", "Farbe"], ["rot", "kein Farbwert"]])("schließt mit Escape im Feld nur den Farbwähler, erst das zweite verwirft „%s“ (%s)", (typed) => {
+    show("#0000ff");
+    fireEvent.click(swatch());
+    act(() => input().focus());
+    fireEvent.click(input());
+    fireEvent.change(input(), { target: { value: typed } });
+    press(input(), "Escape");
+    expect(picker()).toBeNull();
+    expect(document.activeElement).toBe(input());
+    expect(input().value).toBe(typed);
+    expect(input().getAttribute("aria-invalid")).toBeNull();
+    press(input(), "Escape", { repeat: true });
+    expect(input().value).toBe(typed);
+    press(input(), "Escape");
+    expect(input().value).toBe("#0000ff");
+    expect(calls.commit).not.toHaveBeenCalled();
+  });
+
   it("schließt beim Klick daneben und wenn der Fokus weiterwandert", () => {
     show();
     fireEvent.click(swatch());
@@ -137,6 +155,19 @@ describe("Farbfeld", () => {
     expect(picker()).toBeNull();
   });
 
+  it("bleibt offen, solange das Escape gehalten wird, das den Zug verworfen hat", () => {
+    const { outer, stop } = show();
+    fireEvent.click(swatch());
+    point("area", "Down", 10, 10);
+    press(slider("area"), "Escape");
+    for (let count = 0; count < 3; count += 1) press(slider("area"), "Escape", { repeat: true });
+    expect(picker()).not.toBeNull();
+    expect(outer).not.toHaveBeenCalled();
+    press(slider("area"), "Escape");
+    expect(picker()).toBeNull();
+    stop();
+  });
+
   it("fasst gehaltene Pfeiltasten zu einer Übernahme zusammen, Umschalt macht große Schritte", () => {
     const { outer, stop } = show("#ff0000");
     fireEvent.click(swatch());
@@ -176,6 +207,32 @@ describe("Farbfeld", () => {
     act(() => input().blur());
     resize(740);
     expect(picker()!.style.visibility).toBe("");
+    vi.unstubAllGlobals();
+  });
+
+  it("zeigt sich im niedrigen Fenster, sobald die Farbfläche statt des Felds an der Reihe ist, und ist nie höher als das Bild", () => {
+    vi.stubGlobal("visualViewport", Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 760, height: 370 }));
+    show();
+    query(".color-field").getBoundingClientRect = () => new DOMRect(18, 192, 724, 51);
+    act(() => input().focus());
+    fireEvent.click(input());
+    Object.defineProperties(picker()!, { offsetWidth: { value: 344 }, offsetHeight: { value: 349 } });
+    fireEvent.scroll(document);
+    expect(picker()!.style.visibility).toBe("hidden");
+    expect(picker()!.style.maxHeight).toBe("354px");
+    expect(swatch().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(swatch());
+    expect(picker()!.style.visibility).toBe("");
+    expect(document.activeElement).toBe(slider("area"));
+    expect(swatch().getAttribute("aria-expanded")).toBe("true");
+    act(() => input().focus());
+    expect(picker()!.style.visibility).toBe("hidden");
+    // Was niemand sieht, muss auch niemand erst schließen.
+    fireEvent.change(input(), { target: { value: "#ff0000" } });
+    press(input(), "Escape");
+    expect(picker()).toBeNull();
+    expect(input().value).toBe("#0000ff80");
+    expect(calls.commit).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 
@@ -383,6 +440,25 @@ describe("Farbwähler im Alert-Editor", () => {
     expect(store.getSnapshot()).toMatchObject({ dirty: false, canUndo: false });
   });
 
+  it("zeigt nach dem Neuladen mitten im Zug die Farbe im Dokument; der nächste Regler ändert nur sich", () => {
+    const store = editor();
+    open("color");
+    point("hue", "Down", 0);
+    act(() => { store.actions.setDocument({ ...store.getSnapshot().doc!, layers: [text("a", "#00ff00")] }, "Alert", { id: 1, recordId: "r", revision: 2 }); });
+    const shown = () => [slider("hue").getAttribute("aria-valuetext"), slider("alpha").getAttribute("aria-valuetext")];
+    expect(shown()).toEqual(["Grün, 120 Grad", "100 %"]);
+    point("hue", "Move", 180);
+    expect(shown()).toEqual(["Grün, 120 Grad", "100 %"]);
+    point("hue", "Up");
+    expect(shown()).toEqual(["Grün, 120 Grad", "100 %"]);
+    point("alpha", "Down", SIZE / 2);
+    point("alpha", "Up");
+    expect(layerOf<TextLayer>(store, "a").color).toBe("#00ff0080");
+    act(() => { store.actions.undo(); });
+    expect(layerOf<TextLayer>(store, "a").color).toBe("#00ff00");
+    expect(store.getSnapshot().canUndo).toBe(false);
+  });
+
   it("lässt Pfeiltasten, Rücktaste und Entf nicht an die Ebene", () => {
     const store = editor();
     open("color");
@@ -404,14 +480,43 @@ describe("Farbwähler im Alert-Editor", () => {
       act(() => { store.actions.setSelectedLayer(id); store.actions.setPanelTab("alert"); });
       const button = query('[data-toolbar-action="color"]');
       fireEvent.click(button);
-      await vi.waitFor(() => expect(picker()).not.toBeNull());
+      await vi.waitFor(() => {
+        expect(picker()).not.toBeNull();
+        expect(document.activeElement).toBe(slider("area"));
+      });
       expect(store.getSnapshot().panelTab).toBe("layer");
       expect(picker()!.closest(".color-field")!.querySelector(`[data-property="${property}"]`)).not.toBeNull();
       expect(document.getElementById(picker()!.getAttribute("aria-labelledby")!)!.textContent).toBe(title);
-      expect(document.activeElement).toBe(slider("area"));
       press(slider("area"), "Escape");
       expect(document.activeElement).toBe(button);
     }
+  });
+
+  it("schließt mit einem zweiten Klick auf den Knopf der Leiste, der sagt, ob der Farbwähler offen ist", async () => {
+    const store = editor();
+    const button = query('[data-toolbar-action="color"]');
+    const click = (): void => {
+      fireEvent.pointerDown(button);
+      act(() => button.focus());
+      fireEvent.click(button);
+    };
+    const frame = () => act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    for (let round = 0; round < 2; round += 1) {
+      click();
+      await vi.waitFor(() => expect(document.activeElement).toBe(slider("area")));
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      click();
+      await frame();
+      expect(picker()).toBeNull();
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(button);
+    }
+    click();
+    await vi.waitFor(() => expect(picker()).not.toBeNull());
+    act(() => { store.actions.setSelectedLayer("b"); });
+    expect(picker()).toBeNull();
+    expect(query('[data-toolbar-action="color"]').getAttribute("aria-expanded")).toBe("false");
   });
 
   it("ändert jede Farbe einer Ebene an ihrer Stelle", () => {

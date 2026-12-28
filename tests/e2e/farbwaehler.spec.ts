@@ -25,8 +25,24 @@ const onStage = (page: Page, id: string): Promise<string> => page.locator(`[data
   .evaluate((layer) => getComputedStyle(layer.querySelector("span") ?? layer).color);
 const undo = (page: Page): Locator => page.locator("[data-editor-undo]");
 
-async function openAlert(page: Page): Promise<void> {
-  const id = await createAlert(page, twoTexts);
+/** Mehr Farben, als der Farbwähler zeigt: 13 Ebenen mit je zwei eigenen. */
+const manyColors: AlertDocument = { ...twoTexts, layers: Array.from({ length: 13 }, (_, index) => {
+  const shade = (10 + index * 9).toString(16).padStart(2, "0");
+  return { ...text(index === 0 ? "main" : `t${String(index)}`, `Text ${String(index)}`, index * 6, `#${shade}40c0`),
+    shadow: { color: `#c040${shade}`, blur_pct: 1, dx_pct: 0, dy_pct: 0.2 } };
+}) };
+
+/** Wo der Farbwähler steht, ob er rollt und ob Griffe und Fokusringe darin Platz haben. */
+const measure = (page: Page) => picker(page).evaluate((element) => {
+  const box = element.getBoundingClientRect();
+  const rings = [...element.querySelectorAll("[data-color-slider], [data-color-slider] i, [data-color-used]")].map((item) => item.getBoundingClientRect());
+  return { inView: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+    scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, overWide: element.scrollWidth - element.clientWidth,
+    ringsFit: rings.every((ring) => ring.left - 4 >= box.left + 1 && ring.right + 4 <= box.left + 1 + element.clientWidth) };
+});
+
+async function openAlert(page: Page, doc = twoTexts): Promise<void> {
+  const id = await createAlert(page, doc);
   await page.reload();
   await openView(page, "alerts");
   await page.locator(`[data-alert-open="${String(id)}"]`).first().click();
@@ -142,6 +158,99 @@ test.describe("am Rechner", () => {
     await expect(property(page, "color")).toHaveValue("#ffffff");
     await expect(undo(page)).toBeDisabled();
   });
+
+  test("Der Knopf der Leiste schließt mit einem zweiten Klick wieder", async ({ page }) => {
+    const button = page.locator('[data-toolbar-action="color"]');
+    await button.click();
+    await expect(slider(page, "area")).toBeFocused();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await button.click();
+    await expect(picker(page)).toHaveCount(0);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(button).toBeFocused();
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+    await expect(picker(page)).toHaveCount(0);
+  });
+
+  for (const from of ["Farbfläche", "Leiste"]) {
+    test(`Escape im Feld schließt nur den Farbwähler, das zweite verwirft das Getippte (geöffnet über die ${from})`, async ({ page }) => {
+      await (from === "Leiste" ? page.locator('[data-toolbar-action="color"]') : swatch(page, "color")).click();
+      await expect(slider(page, "area")).toBeFocused();
+      await property(page, "color").click();
+      await property(page, "color").fill("#ff0000");
+      await page.keyboard.press("Escape");
+      await expect(picker(page)).toHaveCount(0);
+      await expect(property(page, "color")).toBeFocused();
+      await expect(property(page, "color")).toHaveValue("#ff0000");
+      await page.keyboard.press("Escape");
+      await expect(property(page, "color")).toHaveValue("#0000ff80");
+      await expect(undo(page)).toBeDisabled();
+    });
+  }
+});
+
+test("Auch mit 24 benutzten Farben rollt der Farbwähler bei 1519 × 739 nicht", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openAlert(page, manyColors);
+  for (const place of ["start", "center", "end"] as const) {
+    await scrollTo(property(page, "color"), place);
+    for (const target of [property(page, "color"), swatch(page, "color")]) {
+      await target.click();
+      await expect(picker(page)).toBeVisible();
+      await expect(page.locator("[data-color-used]")).toHaveCount(24);
+      const seen = await measure(page);
+      expect(seen, place).toMatchObject({ inView: true, overWide: 0, ringsFit: true, scrollHeight: seen.clientHeight });
+      await page.keyboard.press("Escape");
+    }
+  }
+});
+
+test("Im niedrigen Fenster ist er so hoch wie das Bild und rollt in sich", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 300 });
+  await openAlert(page, manyColors);
+  await property(page, "color").click();
+  await expect(picker(page)).toBeVisible();
+  await expect(swatch(page, "color")).toHaveAttribute("aria-expanded", "true");
+  const seen = await measure(page);
+  expect(seen).toMatchObject({ inView: true, overWide: 0, ringsFit: true });
+  expect(seen.scrollHeight).toBeGreaterThan(seen.clientHeight);
+  await picker(page).hover({ position: { x: 100, y: 6 } });
+  await page.mouse.wheel(0, 2_000);
+  await expect(page.locator("[data-color-used]").last()).toBeInViewport({ ratio: 1 });
+  await page.locator("[data-color-used]").last().click();
+  await expect(property(page, "color")).toHaveValue(/^#c040/u);
+  // Rollt das Panel dahinter, rückt er nach und bleibt gerollt.
+  const moved = await property(page, "color").evaluate((element) => {
+    const area = element.closest(".editor-column-scroll")!;
+    const before = area.scrollTop;
+    area.scrollTop += 20;
+    return area.scrollTop - before;
+  });
+  expect(moved).toBe(20);
+  await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+  await expect(page.locator("[data-color-used]").last()).toBeInViewport({ ratio: 1 });
+});
+
+test.describe("760 × 370", () => {
+  test.use({ viewport: { width: 760, height: 370 } });
+
+  test("Beim Tippen macht der Farbwähler dem Feld Platz, ein Klick auf die Farbfläche zeigt ihn mit dem Fokus darin", async ({ page }) => {
+    await openAlert(page);
+    await property(page, "color").click();
+    await expect(picker(page)).toBeHidden();
+    await expect(swatch(page, "color")).toHaveAttribute("aria-expanded", "false");
+    await expect(property(page, "color")).toBeFocused();
+    await swatch(page, "color").click();
+    await expect(picker(page)).toBeVisible();
+    await expect(slider(page, "area")).toBeFocused();
+    await expect(swatch(page, "color")).toHaveAttribute("aria-expanded", "true");
+    expect(await measure(page)).toMatchObject({ inView: true, overWide: 0, ringsFit: true });
+    await page.keyboard.press("ArrowDown");
+    await expect(property(page, "color")).not.toHaveValue("#0000ff80");
+    await page.keyboard.press("Escape");
+    await expect(picker(page)).toHaveCount(0);
+    await expect(swatch(page, "color")).toBeFocused();
+  });
 });
 
 for (const size of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
@@ -163,7 +272,7 @@ for (const size of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) 
           const field = element.closest(".color-field")!.getBoundingClientRect();
           return { inView: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
             onTop: [[box.left + 9, box.top + 9], [box.right - 9, box.bottom - 9]].every(([x, y]) => inset(x!, y!)),
-            scrolls: element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth,
+            scrolls: element.scrollHeight !== element.clientHeight || element.scrollWidth > element.clientWidth,
             coversStage: box.left < stage.right && box.right > stage.left && box.top < stage.bottom && box.bottom > stage.top,
             coversField: box.top < field.bottom && box.bottom > field.top };
         });

@@ -1,7 +1,7 @@
 export interface Edges { left: number; top: number; right: number; bottom: number }
 
 /** Abstand zum Auslöser und zum Rand des Bildes. */
-const GAP = 8;
+export const GAP = 8;
 
 /**
  * Platz für ein Fenster an seinem Feld: darunter, sonst darüber, sonst daneben, immer ganz im sichtbaren Ausschnitt.

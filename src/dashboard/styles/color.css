@@ -9,7 +9,7 @@
 .color-swatch,.color-slider i{forced-color-adjust:none;background:linear-gradient(var(--swatch),var(--swatch)),repeating-conic-gradient(var(--color-ink) 0 25%,var(--color-line-ctl) 0 50%) 0 0/8px 8px}
 .color-swatch{display:block;box-sizing:border-box;width:20px;height:20px;border:1px solid var(--color-ink);border-radius:4px}
 
-.color-picker{position:fixed;inset:auto;box-sizing:border-box;display:grid;gap:8px;width:280px;margin:0;overflow:visible;font-size:13px;-webkit-user-select:none;user-select:none}
+.color-picker{position:fixed;inset:auto;box-sizing:border-box;display:grid;gap:8px;width:280px;margin:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding:12px;font-size:13px;-webkit-user-select:none;user-select:none}
 .color-picker.float{padding:12px}
 .color-picker.float .float-close{top:6px;right:6px}
 .color-picker:focus{outline:none}
@@ -21,7 +21,8 @@
 .color-slider[data-color-slider=area] .color-slider-track{height:100%}
 .color-slider[data-color-slider=alpha]::before{content:"";position:absolute;inset:8px 0;border-radius:8px;background:repeating-conic-gradient(var(--color-ink) 0 25%,var(--color-line-ctl) 0 50%) 0 0/8px 8px;pointer-events:none}
 .color-slider[data-color-slider=alpha] .color-slider-track{position:relative}
-.color-slider i{position:absolute;top:50%;box-sizing:border-box;width:16px;height:16px;border:2px solid var(--color-ink);border-radius:50%;outline:1px solid var(--color-ground);transform:translate(-50%,-50%)}
+/* Über dem Schließen-Knopf, der sonst den Griff in der oberen Ecke anschneidet. */
+.color-slider i{position:absolute;z-index:2;top:50%;box-sizing:border-box;width:16px;height:16px;border:2px solid var(--color-ink);border-radius:50%;outline:1px solid var(--color-ground);transform:translate(-50%,-50%)}
 .color-picker-bars{display:grid;grid-template-columns:minmax(0,1fr) 40px;align-items:center;gap:0 12px}
 .color-picker-bars>.color-swatch{justify-self:end;width:40px}
 .color-picker-alpha{text-align:right;font-variant-numeric:tabular-nums}

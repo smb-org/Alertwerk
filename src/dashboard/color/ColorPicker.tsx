@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent, RefObject } from "react";
 import { CloseButton } from "../shell/close-details";
 import { hueName, keepHue, sameColor, toHex, toHsva, type Hsva } from "./color";
-import { placeBeside } from "./placement";
+import { GAP, placeBeside } from "./placement";
 
 /** Was ein Farbwähler meldet. Auf jede Vorschau folgt genau ein `onCommit` oder `onCancel`. */
 export interface ColorEvents {
@@ -24,6 +24,8 @@ export interface ColorPickerProps extends ColorEvents {
   usedTitle: string;
   /** Das Feld samt Beschriftung, an dem das Fenster steht. */
   anchor: RefObject<HTMLElement | null>;
+  /** Ob das offene Fenster verborgen ist, weil es das Feld verdecken würde, in dem gerade getippt wird. */
+  onHidden: (hidden: boolean) => void;
   onClose: () => void;
 }
 
@@ -47,19 +49,17 @@ export function ColorSwatch({ color }: { color: string }) {
 }
 
 /** Das schwebende Fenster mit Reglern und benutzten Farben. Geöffnet und geschlossen wird es vom `ColorField`. */
-export function ColorPicker({ id, title, value, used, usedTitle, anchor, onPreview, onCommit, onCancel, onClose }: ColorPickerProps) {
+export function ColorPicker({ id, title, value, used, usedTitle, anchor, onPreview, onCommit, onCancel, onHidden, onClose }: ColorPickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [hsva, setHsva] = useState(() => toHsva(value));
-  const [seen, setSeen] = useState(value);
   // Die Liste steht, solange das Fenster offen ist: Nichts rückt, und die bisherige Farbe bleibt zum Zurückgehen da.
   const [shownUsed] = useState(used);
   /** Der laufende Zug; `from` und `before` gelten seit seinem Beginn. */
   const drag = useRef<{ from: string; before: Hsva; last: string; previewed: boolean } | null>(null);
-  if (value !== seen) {
-    setSeen(value);
-    if (!sameColor(value, toHex(hsva))) setHsva(keepHue(toHsva(value), hsva));
-  }
+  // Die Regler zeigen immer `value`, nur feiner. Kommt ein Zug dort nicht mehr an, etwa nach dem Neuladen, bleiben sie stehen.
+  const given = toHsva(value);
+  if (toHex(given) !== toHex(hsva)) setHsva(keepHue(given, hsva));
 
   function change(next: Partial<Hsva>): void {
     const target = { ...hsva, ...next };
@@ -101,28 +101,41 @@ export function ColorPicker({ id, title, value, used, usedTitle, anchor, onPrevi
       if (!field || drag.current) return false;
       const visible = window.visualViewport;
       const [left, top] = [visible?.offsetLeft ?? 0, visible?.offsetTop ?? 0];
+      const height = visible?.height ?? window.innerHeight;
+      // Höher als das Bild wird es nie, dann rollt es in sich. Das Messen darf es dabei nicht zurückrollen.
+      const rolled = root.scrollTop;
+      root.style.maxHeight = `${String(height - 2 * GAP)}px`;
       const spot = placeBeside(field.getBoundingClientRect(), { width: root.offsetWidth, height: root.offsetHeight },
-        { left, top, right: left + (visible?.width ?? window.innerWidth), bottom: top + (visible?.height ?? window.innerHeight) });
+        { left, top, right: left + (visible?.width ?? window.innerWidth), bottom: top + height });
+      root.scrollTop = rolled;
       root.style.left = `${String(spot.left)}px`;
       root.style.top = `${String(spot.top)}px`;
       // Neben der Bildschirmtastatur ist oft nur Platz für eines: Wer tippt, sieht sein Feld.
-      root.style.visibility = spot.covers && document.activeElement?.matches("input") && field.contains(document.activeElement) ? "hidden" : "";
+      const hidden = spot.covers && document.activeElement !== null && document.activeElement.matches("input") && field.contains(document.activeElement);
+      root.style.visibility = hidden ? "hidden" : "";
+      onHidden(hidden);
       return spot.covers;
     };
+    const field = anchor.current;
     // Am Handy ist mitten im Bild weder darüber noch darunter Platz; am oberen Rand schon.
     if (place()) {
-      scrollToTop(anchor.current!);
+      scrollToTop(field!);
       place();
     }
     window.addEventListener("resize", place);
     window.visualViewport?.addEventListener("resize", place);
     document.addEventListener("scroll", place, true);
+    // `focusout` zusätzlich, weil Safari Knöpfe beim Klick nicht fokussiert.
+    field?.addEventListener("focusin", place);
+    field?.addEventListener("focusout", place);
     return () => {
       window.removeEventListener("resize", place);
       window.visualViewport?.removeEventListener("resize", place);
       document.removeEventListener("scroll", place, true);
+      field?.removeEventListener("focusin", place);
+      field?.removeEventListener("focusout", place);
     };
-  }, [anchor]);
+  }, [anchor, onHidden]);
 
   const solid = toHex({ ...hsva, a: 1 });
   const shared = { onEnd: finish, onCancel: cancel };

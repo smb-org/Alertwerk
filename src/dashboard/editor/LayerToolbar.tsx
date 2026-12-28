@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { CompositionLayer } from "../../shared/types";
 import { openColorField } from "../color/ColorField";
 import { ColorSwatch } from "../color/ColorPicker";
@@ -46,6 +47,8 @@ function reveal(from: HTMLElement, selector: string, then = (target: HTMLElement
 
 /** The actions of the selected layer, in a fixed row above the canvas so they never cover the alert. */
 export function LayerToolbar({ store, media }: { store: EditorStore; media: readonly EditorMedia[] }) {
+  /** Der Farbwähler, den der Knopf hier geöffnet hat. */
+  const [openPicker, setOpenPicker] = useState<{ close: () => void } | null>(null);
   const layer = useEditor(store, (snapshot) => snapshot.doc?.layers.find((item) => item.id === snapshot.selectedLayerId) ?? null);
   const hidden = useEditor(store, (snapshot) => layer !== null && snapshot.hiddenLayers.has(layer.id));
   const locked = useEditor(store, (snapshot) => layer !== null && snapshot.lockedLayers.has(layer.id));
@@ -89,10 +92,12 @@ export function LayerToolbar({ store, media }: { store: EditorStore; media: read
           });
         }}>{label}</button>)}</div>
     </details>
-    {color && <button type="button" data-toolbar-action="color" aria-label="Farbe wählen" title="Farbe wählen" aria-haspopup="dialog" onClick={(event) => {
+    {color && <button type="button" className="float-trigger" data-toolbar-action="color" aria-label="Farbe wählen" title="Farbe wählen"
+      aria-haspopup="dialog" aria-expanded={openPicker !== null} onClick={(event) => {
+      if (openPicker) { openPicker.close(); return; }
       const button = event.currentTarget;
       store.actions.setPanelTab("layer");
-      reveal(button, `[data-property="${color.property}"]`, (input) => openColorField(input, button));
+      reveal(button, `[data-property="${color.property}"]`, (input) => openColorField(input, button, setOpenPicker));
     }}><ColorSwatch color={color.color} /></button>}
     {layer.type === "text" && <span className="toolbar-group">
       {button("smaller", "minus", "Schrift kleiner", () => resize(-0.5))}
