@@ -32,7 +32,7 @@ import {
   isRecord, parseJson, isTwitchId, numberInRange,
   getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
-  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson, send
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
@@ -45,6 +45,8 @@ import { tableLookup, validateAlertDocument, validateRuleReferences, type Refere
 import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
+import type { WidgetContext } from "./widgets/context";
+import { handleWidgetRoute } from "./widgets/routes";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
@@ -347,7 +349,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return deleteList(this.changeContext(), Number(listMatch[1]), parsed.value, actor!);
     }
-    return apiError("not_found", 404);
+    return await handleWidgetRoute(this.widgetContext(), request, path, actor!) ?? apiError("not_found", 404);
   }
 
   private listEventLog(url: URL): Response {
@@ -1749,6 +1751,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     await this.nextWake();
     const answer = readRestoreResponse(ctx, operationId);
     return answer && JSON.stringify(answer);
+  }
+
+  protected widgetContext(): WidgetContext {
+    return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
+      send, testMode: this.actionEnvironment().TEST_MODE === "1" };
   }
 
   private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {

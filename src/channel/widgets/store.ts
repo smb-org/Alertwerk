@@ -1,0 +1,185 @@
+import type { ChangeActor } from "../../shared/changes";
+import {
+  DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo,
+  type WidgetKindInfo, type WidgetPlace, type WidgetView
+} from "../../shared/widgets";
+import type { ChangeContext } from "../changes/context";
+import { changeElement } from "../changes/element";
+import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
+import { isRecord, parseJson } from "../helpers";
+import type { WidgetContext } from "./context";
+
+/** The only overlay there is; `widget_place` is ready for more. */
+const OVERLAY = "main";
+
+interface WidgetFailure {
+  ok: false;
+  error: string;
+  status: number;
+  fields?: Array<{ field: string; code: string }>;
+  /** Of the widget as it is now, for a conflict. */
+  revision?: number;
+  record_id?: string;
+}
+
+export type WidgetResult = { ok: true; widget: WidgetView } | WidgetFailure;
+
+interface ExpectedIdentity { expected_revision: unknown; expected_record_id: unknown }
+
+type WidgetRow = {
+  id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
+  x: number | null; y: number | null; sw: number | null; shown_at: number | null; hide_at: number | null;
+};
+
+/** Whether a widget of this kind may be created, on every way that creates one. */
+export function widgetKindUsable(kind: string, testMode: boolean): boolean {
+  const info = widgetKindInfo(kind);
+  return info !== null && (info.available || testMode);
+}
+
+/** The text for `widget.settings`. Its `v` stays in the database: nothing outside of it carries one. */
+export function encodeWidgetSettings(info: Pick<WidgetKindInfo, "v">, settings: Record<string, unknown>): string {
+  return JSON.stringify({ v: info.v, ...settings });
+}
+
+/** The way back; null for a text that is no object. Without `v` it is version 1. */
+export function decodeWidgetSettings(text: string): { v: number; settings: Record<string, unknown> } | null {
+  const stored = parseJson(text);
+  if (!isRecord(stored)) return null;
+  const { v, ...settings } = stored;
+  return { v: typeof v === "number" ? v : 1, settings };
+}
+
+export function listWidgets(ctx: Pick<ChangeContext, "sql">): WidgetView[] {
+  return readWidgets(ctx, null).map(widgetView);
+}
+
+export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
+  actor: ChangeActor, now: number): WidgetResult {
+  const info = widgetKindInfo(input.kind);
+  if (!info) return failure("widget_kind_unknown", 400);
+  if (!widgetKindUsable(input.kind, ctx.testMode)) return failure("widget_kind_unavailable", 409);
+  const name = input.name.trim();
+  const nameIssue = nameProblem(ctx, name, null);
+  if (nameIssue) return nameIssue;
+  const settings = input.settings === undefined ? { ok: true as const, settings: info.defaults() } : info.validate(input.settings);
+  if (!settings.ok) return invalid(settings.fields);
+  const kinds = ctx.sql.exec<{ kind: string }>("SELECT kind FROM widget").toArray();
+  if (kinds.length >= WIDGET_LIMIT) return failure("widget_limit", 409);
+  if (info.single && kinds.some(({ kind }) => kind === info.kind)) return failure("widget_kind_taken", 409);
+
+  const recordId = crypto.randomUUID();
+  let id = 0;
+  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: recordId, actor, now }, () => {
+    // The id can be that of a deleted widget, so the revision has to be one the channel never had.
+    id = ctx.sql.exec<{ id: number }>(
+      "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+      recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), nextRestoredRevision(ctx), now).one().id;
+    writePlace(ctx, id, DEFAULT_WIDGET_PLACE);
+  }));
+  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!) };
+}
+
+/** Changes only what `patch` names. Settings are replaced as a whole. */
+export function updateWidget(ctx: WidgetContext, id: number,
+  patch: { name?: string; settings?: unknown; place?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
+  const row = readWidgets(ctx, id)[0];
+  if (!row) return failure("widget_not_found", 404);
+  const conflict = identityConflict(row, patch);
+  if (conflict) return conflict;
+  const name = patch.name === undefined ? row.name : patch.name.trim();
+  const nameIssue = patch.name === undefined ? null : nameProblem(ctx, name, id);
+  if (nameIssue) return nameIssue;
+  let settings = row.settings;
+  if (patch.settings !== undefined) {
+    const info = widgetKindInfo(row.kind);
+    if (!info) return failure("widget_kind_unknown", 400);
+    const checked = info.validate(patch.settings);
+    if (!checked.ok) return invalid(checked.fields);
+    settings = encodeWidgetSettings(info, checked.settings);
+  }
+  const place = patch.place === undefined ? null : validateWidgetPlace(patch.place);
+  if (patch.place !== undefined && place === null) return invalid([{ field: "place", code: "range" }]);
+
+  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
+    ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
+      WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
+    if (place) writePlace(ctx, id, place);
+  }));
+  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!) };
+}
+
+/** Returns the widget as it was. */
+export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedIdentity, actor: ChangeActor,
+  now: number): WidgetResult {
+  const row = readWidgets(ctx, id)[0];
+  if (!row) return failure("widget_not_found", 404);
+  const conflict = identityConflict(row, expected);
+  if (conflict) return conflict;
+  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
+    removeWidgetRows(ctx, id, row.revision);
+  }));
+  return { ok: true, widget: widgetView(row) };
+}
+
+/**
+ * Removes a widget with its places, and hides it. `revision` is its last one: no later widget with this id gets it.
+ * Checks nothing. Call it inside the transaction that records the deletion.
+ */
+export function removeWidgetRows(ctx: Pick<ChangeContext, "sql" | "readKv" | "writeKv">, id: number, revision: number): void {
+  raiseRevisionHighWater(ctx, revision);
+  ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ?", id);
+  ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ?", id);
+  ctx.sql.exec("DELETE FROM widget WHERE id = ?", id);
+}
+
+/** All widgets, or the one with this id. `widget_live.data` stays out: it is not meant for anybody outside. */
+function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): WidgetRow[] {
+  return ctx.sql.exec<WidgetRow>(
+    `SELECT widget.id, widget.record_id, widget.kind, widget.name, widget.settings, widget.revision,
+       place.x, place.y, place.sw, live.shown_at, live.hide_at
+     FROM widget LEFT JOIN widget_place AS place ON place.widget_id = widget.id AND place.overlay = ?
+       LEFT JOIN widget_live AS live ON live.widget_id = widget.id
+     ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, OVERLAY, ...(id === null ? [] : [id])).toArray();
+}
+
+function widgetView(row: WidgetRow): WidgetView {
+  const { id, record_id, revision, kind, name, x, y, sw, shown_at, hide_at } = row;
+  return {
+    id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
+    place: x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw },
+    // No kind has a notice, needs the chat or can be too new for a page yet.
+    live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: null },
+    chat: "not_needed", overlay_outdated: false
+  };
+}
+
+function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, place: WidgetPlace): void {
+  ctx.sql.exec(`INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (widget_id, overlay) DO UPDATE SET x = excluded.x, y = excluded.y, sw = excluded.sw`,
+  id, OVERLAY, place.x, place.y, place.sw);
+}
+
+/** Taken names are asked for beforehand, so that no other error can look like one. */
+function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: number | null): WidgetFailure | null {
+  if (name.length === 0 || name.length > WIDGET_NAME_MAX) return invalid([{ field: "name", code: "text" }]);
+  const others = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
+  return others.some((other) => other.id !== ownId) ? invalid([{ field: "name", code: "duplicate" }]) : null;
+}
+
+/** The same order and codes as for rules and alerts. */
+function identityConflict(row: Pick<WidgetRow, "revision" | "record_id">, expected: ExpectedIdentity): WidgetFailure | null {
+  const { revision, record_id } = row;
+  const wanted = expected.expected_revision;
+  if (!Number.isSafeInteger(wanted) || (wanted as number) < 0) return failure("invalid_expected_revision", 400);
+  if (wanted !== revision) return { ...failure("revision_conflict", 409), revision };
+  return expected.expected_record_id === record_id ? null : { ...failure("record_identity_conflict", 409), revision, record_id };
+}
+
+function failure(error: string, status: number): WidgetFailure {
+  return { ok: false, error, status };
+}
+
+function invalid(fields: Array<{ field: string; code: string }>): WidgetFailure {
+  return { ...failure("validation_failed", 400), fields };
+}

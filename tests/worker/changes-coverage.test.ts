@@ -2,7 +2,9 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import adminSource from "../../src/channel/admin.ts?raw";
 import apiSource from "../../src/changes-api.ts?raw";
+import widgetRoutesSource from "../../src/channel/widgets/routes.ts?raw";
 import indexSource from "../../src/index.ts?raw";
+import widgetsApiSource from "../../src/widgets-api.ts?raw";
 import { createSessionCookie } from "../../src/crypto";
 import { DirectoryObject } from "../../src/directory";
 import { activateChannel, ChannelObject, handleRequest, type WorkerEnvironment } from "../../src/index";
@@ -85,6 +87,16 @@ const CHANGES_ROUTES: Record<string, Coverage> = {
   "POST /media/*/(restore|purge)": logged("Medium zurückholen", "Medium endgültig löschen")
 };
 
+const WIDGET_WRITES: Record<string, Coverage> = {
+  "POST /widgets": logged("Widget anlegen"), "PUT /widgets/*": logged("Widget ändern"), "DELETE /widgets/*": logged("Widget löschen")
+};
+
+/** `src/widgets-api.ts`. */
+const WIDGETS_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, ...WIDGET_WRITES };
+
+/** `src/channel/widgets/routes.ts`: what `handleRulesCrud` hands on. */
+const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, ...WIDGET_WRITES };
+
 /** `handleRulesCrud`: everything the Worker passes on. */
 const CHANNEL_ROUTES: Record<string, Coverage> = {
   "GET /alerts": READS, "GET /alerts/*": READS, "GET /alerts/*/usage": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
@@ -142,7 +154,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
 /** Reached only from within the object, so the Worker cannot be seen calling them. */
 const INTERNAL_METHODS = ["alarm", "getUserAccessToken"];
 
-const INVENTORY = { WORKER_ROUTES, CHANGES_ROUTES, CHANNEL_ROUTES, CHANNEL_METHODS };
+const INVENTORY = { WORKER_ROUTES, CHANGES_ROUTES, WIDGETS_ROUTES, CHANNEL_ROUTES, CHANNEL_WIDGET_ROUTES, CHANNEL_METHODS };
 
 const SUPER_ADMIN_ID = "9001";
 const DAY = 24 * 60 * 60 * 1000;
@@ -279,6 +291,7 @@ const ruleBody = (values: Json = {}): Json => ({ event_type: "channel.cheer", na
 const newRule = (channel: Channel, values?: Json): Promise<Json> =>
   call(channel, "POST", "/rules", { ...ruleBody(values), expected_revision: 0 });
 const newList = (channel: Channel): Promise<Json> => call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
+const newWidget = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
 const MEMBER = { user_id: "71", login: "gast", display_name: "Gast" };
 const newMedium = async (channel: Channel): Promise<string> =>
   `/media/${String((await call(channel, "POST", "/media", undefined, true)).id)}`;
@@ -405,6 +418,16 @@ const CALLS: Record<string, Call> = {
     const { revision } = await call(channel, "POST", path, { ...MEMBER, ...identity(list) });
     return { method: "DELETE", path: `${path}/${MEMBER.user_id}`,
       body: { expected_revision: revision, expected_record_id: list.record_id } };
+  } },
+  "Widget anlegen": { action: "create", kinds: ["widget"], write: async () =>
+    ({ method: "POST", path: "/widgets", body: { kind: "hot_words", name: "Neu" } }) },
+  "Widget ändern": { action: "update", kinds: ["widget"], write: async (channel) => {
+    const widget = await newWidget(channel);
+    return { method: "PUT", path: `/widgets/${String(widget.id)}`, body: { name: "Umbenannt", ...identity(widget) } };
+  } },
+  "Widget löschen": { action: "delete", kinds: ["widget"], write: async (channel) => {
+    const widget = await newWidget(channel);
+    return { method: "DELETE", path: `/widgets/${String(widget.id)}`, body: identity(widget) };
   } },
   "Einstellungen": { action: "update", kinds: ["settings"], write: async (channel) => ({ method: "PUT", path: "/config",
     body: { queue_max: 7, expected_revision: (await call(channel, "GET", "/config")).revision } }) },
@@ -560,7 +583,9 @@ const channelSources = import.meta.glob<string>(["../../src/channel.ts", "../../
 const ROUTES: Record<Exclude<keyof typeof INVENTORY, "CHANNEL_METHODS">, Route[]> = {
   WORKER_ROUTES: readRoutes(indexSource),
   CHANGES_ROUTES: readRoutes(apiSource),
-  CHANNEL_ROUTES: readRoutes(readFunction(adminSource, "protected async handleRulesCrud("))
+  WIDGETS_ROUTES: readRoutes(widgetsApiSource),
+  CHANNEL_ROUTES: readRoutes(readFunction(adminSource, "protected async handleRulesCrud(")),
+  CHANNEL_WIDGET_ROUTES: readRoutes(widgetRoutesSource)
 };
 
 /** All methods of the class and what it inherits, without what TypeScript hides and without the hooks for tests. */
@@ -590,7 +615,7 @@ function expectPassed(name: string, sent: Passed, reached: Passed): void {
     }
     const route = ROUTES[table].find((item) => item.key === row)!;
     if (row.includes(" in ")) continue;
-    const paths = [...table === "CHANNEL_ROUTES" ? reached : sent].filter((item) => item.startsWith(`${route.method} `))
+    const paths = [...table === "CHANNEL_ROUTES" || table === "CHANNEL_WIDGET_ROUTES" ? reached : sent].filter((item) => item.startsWith(`${route.method} `))
       .map((item) => item.slice(route.method.length + 1));
     expect(paths.some(route.matches), `${row} by ${paths.join(", ")}`).toBe(true);
   }
@@ -612,7 +637,7 @@ afterEach(async () => {
 });
 
 describe("Inventur", () => {
-  for (const table of ["WORKER_ROUTES", "CHANGES_ROUTES", "CHANNEL_ROUTES"] as const) {
+  for (const table of ["WORKER_ROUTES", "CHANGES_ROUTES", "WIDGETS_ROUTES", "CHANNEL_ROUTES", "CHANNEL_WIDGET_ROUTES"] as const) {
     it(`jede Route im Quelltext ist zugeordnet, und nichts Erfundenes (${table})`, () => {
       expect(ROUTES[table].map((route) => route.key).sort()).toEqual(Object.keys(INVENTORY[table]).sort());
     });
@@ -777,7 +802,8 @@ describe("Wirkung", () => {
     expect(await configuration()).toEqual(before);
     expect(await entriesAfter(channel, entry)).toEqual([]);
     // Every writing route without an entry has been sent, so a new one has to be added here too.
-    const silent = [["WORKER_ROUTES", WORKER_ROUTES], ["CHANNEL_ROUTES", CHANNEL_ROUTES]] as const;
+    const silent = [["WORKER_ROUTES", WORKER_ROUTES], ["CHANNEL_ROUTES", CHANNEL_ROUTES],
+      ["WIDGETS_ROUTES", WIDGETS_ROUTES], ["CHANNEL_WIDGET_ROUTES", CHANNEL_WIDGET_ROUTES]] as const;
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);

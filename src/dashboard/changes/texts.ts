@@ -21,6 +21,7 @@ export const kindInfo: Record<ChangeElementKind, { one: string; many: string; ic
   counter: { one: "Zähler", many: "Zähler", icon: "counter" },
   list: { one: "Liste", many: "Listen", icon: "list" },
   list_members: { one: "Mitglieder der Liste", many: "Mitgliederlisten", icon: "list" },
+  widget: { one: "Widget", many: "Widgets", icon: "layers" },
   settings: { one: "Einstellung", many: "Einstellungen", icon: "sliders" },
   topfi_secret: { one: "Topfi-Zugang", many: "Topfi-Zugänge", icon: "topfi" },
   webhook_target: { one: "Webhook", many: "Webhooks", icon: "plug" },
