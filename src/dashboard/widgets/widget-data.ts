@@ -22,14 +22,18 @@ export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<str
 
 const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
 
+export const widgetsQueryOptions = (channelId: string) => ({
+  queryKey: keys.widgets(channelId),
+  queryFn: async ({ signal }: { signal: AbortSignal }) =>
+    (await request<{ widgets?: WidgetView[] }>(`${channelApi(channelId)}/widgets`, { signal })).widgets ?? [],
+  staleTime: 0
+});
+
 /** `poll` fragt alle 5 s neu ab, für Pult und Seite, solange sie sichtbar sind. */
 export function useWidgets(channelId: string, { enabled = true, poll = false }: { enabled?: boolean; poll?: boolean } = {}) {
   return useQuery({
-    queryKey: keys.widgets(channelId),
-    queryFn: async ({ signal }) =>
-      (await request<{ widgets?: WidgetView[] }>(`${channelApi(channelId)}/widgets`, { signal })).widgets ?? [],
+    ...widgetsQueryOptions(channelId),
     enabled,
-    staleTime: 0,
     refetchInterval: enabled && poll ? POLL_MS : false
   });
 }
@@ -99,4 +103,9 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   });
 
   return { createWidget, saveWidget, deleteWidget, showWidget, hideWidget, retryChat };
+}
+
+/** Hält einen Platz in den Grenzen von `validateWidgetPlace`, wie bei Alerts. */
+export function clampWidgetPlace({ x, y, sw }: WidgetPlace): WidgetPlace {
+  return { x: Math.max(-50, Math.min(150, x)), y: Math.max(-50, Math.min(150, y)), sw: Math.max(1, Math.min(150, sw)) };
 }

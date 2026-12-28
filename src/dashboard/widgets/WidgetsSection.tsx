@@ -16,7 +16,12 @@ const noWidgets: WidgetView[] = [];
 const kinds = Object.keys({ hot_words: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
-export function WidgetsSection({ channelId, active, role }: { channelId: string; active: boolean; role: string }) {
+export function WidgetsSection({ channelId, active, role, onPlaceInScene = () => undefined }: {
+  channelId: string;
+  active: boolean;
+  role: string;
+  onPlaceInScene?: (id: number) => void;
+}) {
   const query = useWidgets(channelId, { enabled: active, poll: true });
   const { createWidget, deleteWidget } = useWidgetWrites(channelId);
   const [addError, setAddError] = useState("");
@@ -59,8 +64,11 @@ export function WidgetsSection({ channelId, active, role }: { channelId: string;
     {isFormShown ? <article className="wg-widget">
       <div className="mt-title">
         <h2>{widget?.name ?? editor.draft?.name}</h2>
-        {widget && <button type="button" className="mt-link mt-danger mt-push" disabled={deleteWidget.isPending}
-          onClick={() => { void remove(widget); }}>Widget löschen</button>}
+        {widget && <>
+          <button type="button" className="mt-link mt-push" onClick={() => onPlaceInScene(widget.id)}>In der Szene platzieren</button>
+          <button type="button" className="mt-link mt-danger" disabled={deleteWidget.isPending}
+            onClick={() => { void remove(widget); }}>Widget löschen</button>
+        </>}
       </div>
       {widget
         ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} />

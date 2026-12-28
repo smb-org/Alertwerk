@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
+import type { WidgetPlace, WidgetView } from "../../shared/widgets";
 import { BoxSettings } from "./BoxSettings";
 import { EventIcon, SceneView } from "./SceneView";
 import type { SceneRequest, SceneTarget } from "./SceneView";
@@ -52,12 +53,17 @@ interface AlertOverviewProps {
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
   topfiWidgetStatus: TopfiWidgetStatus;
+  widgets: readonly WidgetView[];
+  pendingWidgetPlace: { id: number; place: WidgetPlace } | null;
+  widgetPlacementReady: boolean;
+  widgetPlacementPending: boolean;
   sceneBackground?: SceneBackground;
   backgroundPending: boolean;
   onBackgroundChange: (value: SceneBackground) => void;
   onRetryPlacements: () => void;
   onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"], confirmed?: true) => unknown;
   onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
+  onWidgetPlacementCommit: (start: WidgetView, place: WidgetPlace) => unknown;
   /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
   onNudgeChange: (flush: (() => unknown) | null) => void;
   onSceneSelect: () => void;
@@ -69,6 +75,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   onDelete, onReloadAlert, alertReloading, onReloadConfig, onRetryAlerts, alertsLoadError, alertsLoading, configReloading, pendingSceneFrames,
   topfiFrame, topfiSubtitles, sceneBackground, backgroundPending,
   topfiPreviewUrl, topfiWidgetStatus, deletePending, scenePlacementReady, topfiPlacementReady, scenePlacementMessage, scenePlacementError, scenePlacementRetrying, scenePlacementBusyIds, topfiPlacementPending,
+  widgets, pendingWidgetPlace, widgetPlacementReady, widgetPlacementPending, onWidgetPlacementCommit,
   onBackgroundChange, onRetryPlacements, onAlertPlacementCommit, onTopfiPlacementCommit, onNudgeChange, onSceneSelect, onOpenTopfiSettings }: AlertOverviewProps) {
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const [query, setQuery] = useState("");
@@ -86,44 +93,46 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   const showTopfi = !activeFilter && matches("Topfi");
   const editorConflict = useEditor(store, (snapshot) => snapshot.editorConflict);
   const [selectedSceneId, setSelectedSceneId] = useState<SceneTarget | null>(null);
-  const [visibilityState, setVisibilityState] = useState<{ alerts: readonly EditorAlert[]; hiddenKeys: ReadonlySet<string> }>(() =>
-    ({ alerts, hiddenKeys: new Set() }));
-  if (visibilityState.alerts !== alerts) {
-    const targets: SceneTarget[] = [...alerts.map((alert) => alert.id), "topfi"];
-    const targetKey = (target: SceneTarget): string => target === "topfi" ? topfiVisibilityKey
-      : alertVisibilityKey(alerts.find((alert) => alert.id === target)!);
-    const hasVisibleTarget = targets.some((target) => !visibilityState.hiddenKeys.has(targetKey(target)));
+  const [visibilityState, setVisibilityState] = useState<{ alerts: readonly EditorAlert[]; widgets: readonly WidgetView[];
+    hiddenKeys: ReadonlySet<string> }>(() => ({ alerts, widgets, hiddenKeys: new Set() }));
+  /** Jedes Ziel in der Reihenfolge der Liste mit dem Schlüssel, unter dem es ausgeblendet ist. */
+  const visibilityKeys = useMemo(() => new Map<SceneTarget, string>([
+    ...alerts.map((alert) => [alert.id, alertVisibilityKey(alert)] as const),
+    ["topfi", topfiVisibilityKey],
+    ...widgets.map((widget) => [`widget:${widget.id}`, `widget:${widget.record_id}`] as const)
+  ]), [alerts, widgets]);
+  if (visibilityState.alerts !== alerts || visibilityState.widgets !== widgets) {
+    const keys = [...visibilityKeys.values()];
     let hiddenKeys = visibilityState.hiddenKeys;
-    if (!hasVisibleTarget) {
-      const firstTarget = targets[0]!;
+    if (keys.every((key) => hiddenKeys.has(key))) {
       const next = new Set(hiddenKeys);
-      next.delete(targetKey(firstTarget));
+      next.delete(keys[0]!);
       hiddenKeys = next;
     }
-    setVisibilityState({ alerts, hiddenKeys });
+    setVisibilityState({ alerts, widgets, hiddenKeys });
   }
   const [shownRequestId, setShownRequestId] = useState<number | undefined>();
   if (sceneRequest && sceneRequest.id !== shownRequestId) {
     setShownRequestId(sceneRequest.id);
     setSelectedSceneId(sceneRequest.target);
-    if (sceneRequest.target === "topfi") setVisibilityState((current) => ({ ...current,
-      hiddenKeys: new Set([...current.hiddenKeys].filter((key) => key !== topfiVisibilityKey)) }));
+    if (typeof sceneRequest.target !== "number") {
+      const shownKey = visibilityKeys.get(sceneRequest.target);
+      setVisibilityState((current) => ({ ...current,
+        hiddenKeys: new Set([...current.hiddenKeys].filter((key) => key !== shownKey)) }));
+    }
   }
   const hiddenVisibilityKeys = visibilityState.hiddenKeys;
-  const hiddenTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([
-    ...alerts.filter((alert) => hiddenVisibilityKeys.has(alertVisibilityKey(alert))).map((alert) => alert.id),
-    ...(hiddenVisibilityKeys.has(topfiVisibilityKey) ? ["topfi" as const] : [])
-  ]), [alerts, hiddenVisibilityKeys]);
+  const hiddenTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...visibilityKeys]
+    .filter(([, key]) => hiddenVisibilityKeys.has(key)).map(([target]) => target)), [hiddenVisibilityKeys, visibilityKeys]);
   const focusedRequestId = useRef<number | undefined>(undefined);
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
-  const sceneTargets = useMemo<SceneTarget[]>(() => [...alerts.map((alert) => alert.id), "topfi"], [alerts]);
+  const sceneTargets = useMemo(() => [...visibilityKeys.keys()], [visibilityKeys]);
   const visibleTargets = useMemo(() => sceneTargets.filter((target) => !hiddenTargets.has(target)), [hiddenTargets, sceneTargets]);
   const focusedTarget = selectedSceneId !== null && visibleTargets.includes(selectedSceneId)
     ? selectedSceneId : visibleTargets[0] ?? null;
 
   function toggleSceneVisibility(target: SceneTarget): void {
-    const alert = target === "topfi" ? null : alerts.find((item) => item.id === target);
-    const visibilityKey = target === "topfi" ? topfiVisibilityKey : alert ? alertVisibilityKey(alert) : null;
+    const visibilityKey = visibilityKeys.get(target);
     if (!visibilityKey) return;
     if (hiddenVisibilityKeys.has(visibilityKey)) {
       setVisibilityState((current) => ({ ...current,
@@ -141,9 +150,10 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   }
 
   useEffect(() => {
-    if (activeSection !== "scene" || sceneRequest?.target !== "topfi" || focusedRequestId.current === sceneRequest.id) return;
+    if (activeSection !== "scene" || !sceneRequest || typeof sceneRequest.target === "number" ||
+        focusedRequestId.current === sceneRequest.id) return;
     focusedRequestId.current = sceneRequest.id;
-    const topfi = document.querySelector<HTMLElement>("[data-scene-topfi]");
+    const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${sceneRequest.target}"]`);
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
     if (stage) {
       const bounds = stage.getBoundingClientRect();
@@ -161,8 +171,8 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
         : afterScroll.bottom > window.innerHeight ? afterScroll.bottom - window.innerHeight : 0;
       if (delta !== 0) window.scrollBy({ top: delta, left: 0 });
     }
-    const locked = !topfi || topfi.getAttribute("aria-disabled") === "true";
-    (locked ? sceneHeadingRef.current : topfi)?.focus({ preventScroll: true });
+    const locked = !frame || frame.getAttribute("aria-disabled") === "true";
+    (locked ? sceneHeadingRef.current : frame)?.focus({ preventScroll: true });
   }, [activeSection, sceneRequest]);
 
   async function copyOverlayUrl(): Promise<void> {
@@ -246,15 +256,15 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
           hiddenTargets={hiddenTargets} visibleTargetCount={visibleTargets.length}
           placementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} disabledAlertIds={scenePlacementBusyIds} topfiDisabled={topfiPlacementPending}
           active={activeSection === "scene"} topfiFrame={topfiFrame} topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
+          widgets={widgets} pendingWidgetPlace={pendingWidgetPlace} widgetPlacementReady={widgetPlacementReady}
+          widgetsDisabled={widgetPlacementPending} onWidgetPlacementCommit={onWidgetPlacementCommit}
           background={sceneBackground}
           onSelect={(target) => {
             onSceneSelect();
             if (!hiddenTargets.has(target)) setSelectedSceneId(target);
           }} onToggleVisibility={toggleSceneVisibility} onShowAll={() => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set() }))}
-          onShowOnly={(only) => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set([
-            ...alerts.filter((alert) => alert.id !== only).map(alertVisibilityKey),
-            ...(only === "topfi" ? [] : [topfiVisibilityKey])
-          ]) }))}
+          onShowOnly={(only) => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set([...visibilityKeys]
+            .filter(([target]) => target !== only).map(([, key]) => key)) }))}
           onOpen={onOpenSceneAlert} onAlertPlacementCommit={onAlertPlacementCommit} onTopfiPlacementCommit={onTopfiPlacementCommit}
           onNudgeChange={onNudgeChange} />
       </div>
