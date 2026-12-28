@@ -35,10 +35,14 @@ export function useWidgets(channelId: string, { enabled = true, poll = false }: 
 }
 
 /**
- * Jedes `run` liefert `undefined`, wenn die Rückfrage abgelehnt wurde, und wirft nach der Meldung, wenn der Server
- * ablehnt. `draftSection`: der Entwurf, den „Neu laden“ nach einem Konflikt beim Speichern verwirft.
+ * Jedes `run` liefert `undefined`, wenn die Rückfrage abgelehnt wurde oder derselbe Schreibvorgang schon läuft, und wirft,
+ * wenn der Server ablehnt. Vor dem Wurf meldet `useWrite` den Fehler, bei einem Konflikt mit „Neu laden“, das den Entwurf
+ * der Seite „Widgets“ verwirft.
+ *
+ * `onSaveError` ersetzt diese Behandlung für `saveWidget` ganz: keine Meldung, kein „Neu laden“, kein verworfener Entwurf.
+ * Melden und `keys.widgets` neu laden muss dann der Aufrufer; `run` wirft weiterhin.
  */
-export function useWidgetWrites(channelId: string, { draftSection }: { draftSection?: string } = {}) {
+export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveError?: (error: unknown, variables: WidgetSave) => void } = {}) {
   const queryClient = useQueryClient();
   const api = channelApi(channelId);
   const shared = { channelId, resource: "widgets", errorText: widgetErrorText };
@@ -61,7 +65,7 @@ export function useWidgetWrites(channelId: string, { draftSection }: { draftSect
   });
   const saveWidget = useWrite<WidgetSave, WidgetView>({
     ...shared,
-    draftSection,
+    onError: onSaveError,
     fn: ({ id, ...body }) => send(`/${String(id)}`, "PUT", body)
   });
   const deleteWidget = useWrite<WidgetIdentity, null>({
@@ -79,15 +83,17 @@ export function useWidgetWrites(channelId: string, { draftSection }: { draftSect
     ask: false,
     fn: ({ id }) => send(`/${String(id)}/hide`, "POST", {})
   });
-  // Derselbe Abgleich wie unter „Verbindung“.
+  // Derselbe Abgleich wie unter „Verbindung“. Er wartet auf Twitch, „Ausblenden“ darf dahinter nicht anstehen.
   const retryChat = useWrite<void, unknown>({
     ...shared,
+    parallel: true,
     errorText: channelError,
     fn: async () => {
       try {
         return await request(`${api}/subscriptions/reconcile`, { method: "POST", body: {} });
       } finally {
         void queryClient.invalidateQueries({ queryKey: keys.subscriptions(channelId) });
+        void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
       }
     }
   });

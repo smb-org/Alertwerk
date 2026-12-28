@@ -4,6 +4,7 @@ import { ApiError, displayError } from "../../src/dashboard/data/api";
 import { keys } from "../../src/dashboard/data/keys";
 import { channelError } from "../../src/dashboard/sections/channel-errors";
 import { confirmLive, LiveAsk } from "../../src/dashboard/shell/live-ask";
+import { registerDraft } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { places, viewFromHash } from "../../src/dashboard/shell/views";
@@ -143,27 +144,29 @@ describe("reading and writing", () => {
   type Writes = ReturnType<typeof useWidgetWrites>;
   let writes: Writes;
   let listed: ReturnType<typeof useWidgets>;
+  let options: Parameters<typeof useWidgetWrites>[1];
 
   function Harness() {
     listed = useWidgets("1234");
-    writes = useWidgetWrites("1234");
+    writes = useWidgetWrites("1234", options);
     return <Toasts />;
   }
 
   const sent: Array<{ method: string; path: string; body: unknown }> = [];
   let reads = 0;
-  let answer: () => Response;
+  let answer: (path: string) => Response | Promise<Response>;
 
   beforeEach(() => {
     sent.length = 0;
     reads = 0;
+    options = undefined;
     answer = () => new Response(null, { status: 204 });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       const method = init?.method ?? "GET";
       if (method === "GET") { reads += 1; return Response.json({}); }
       sent.push({ method, path, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) as unknown });
-      return answer();
+      return answer(path);
     }));
   });
 
@@ -224,6 +227,65 @@ describe("reading and writing", () => {
     expect(screen.getByRole("button", { name: "Neu laden" })).toBeInTheDocument();
   });
 
+  const conflictAnswer = () => Response.json({ error: "revision_conflict" }, { status: 409 });
+  const registerSpyDraft = (section: string) => {
+    const discard = vi.fn();
+    const unregister = registerDraft(section, { dirty: true, valid: true, save: async () => {}, discard });
+    return { discard, unregister };
+  };
+
+  it("discards only the draft of the widgets page on reload", async () => {
+    const page = registerSpyDraft("widgets");
+    const scene = registerSpyDraft("scene");
+    await setup();
+    answer = conflictAnswer;
+
+    await expect(writes.saveWidget.run({ id: 7, name: "Neu", ...expected })).rejects.toThrow();
+    fireEvent.click(await screen.findByRole("button", { name: "Neu laden" }));
+
+    await waitFor(() => expect(page.discard).toHaveBeenCalled());
+    expect(scene.discard).not.toHaveBeenCalled();
+    page.unregister();
+    scene.unregister();
+  });
+
+  it("leaves a failed save to a caller that handles it, without reload offer or discarded draft", async () => {
+    const onSaveError = vi.fn();
+    options = { onSaveError };
+    const page = registerSpyDraft("widgets");
+    const scene = registerSpyDraft("scene");
+    await setup();
+    answer = conflictAnswer;
+
+    await expect(writes.saveWidget.run({ id: 7, name: "Neu", ...expected })).rejects.toThrow("revision_conflict");
+
+    expect(onSaveError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revision_conflict" }),
+      { id: 7, name: "Neu", ...expected });
+    expect(screen.queryByRole("button", { name: "Neu laden" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Konflikt/u)).not.toBeInTheDocument();
+    expect(page.discard).not.toHaveBeenCalled();
+    expect(scene.discard).not.toHaveBeenCalled();
+    page.unregister();
+    scene.unregister();
+  });
+
+  it("hides while a reconciliation is still running", async () => {
+    await setup();
+    let finish!: (response: Response) => void;
+    answer = (path) => path.endsWith("/reconcile")
+      ? new Promise<Response>((resolve) => { finish = resolve; })
+      : new Response(null, { status: 204 });
+    const retried = writes.retryChat.run();
+    await waitFor(() => expect(sent).toHaveLength(1));
+
+    const hidden = writes.hideWidget.run({ id: 7 });
+
+    await waitFor(() => expect(sent.map(({ path }) => path)).toContain("/api/c/1234/widgets/7/hide"));
+    await hidden;
+    finish(new Response(null, { status: 204 }));
+    await retried;
+  });
+
   it("explains a failed reconciliation like the connection page", async () => {
     const { invalidated } = await setup();
     answer = () => Response.json({ error: "eventsub_reconcile_failed" }, { status: 502 });
@@ -232,6 +294,8 @@ describe("reading and writing", () => {
 
     expect(await screen.findByText(channelError(new ApiError(502, "eventsub_reconcile_failed")))).toBeInTheDocument();
     expect(invalidated()).toContainEqual(keys.subscriptions("1234"));
+    // Der Server speichert auch beim Scheitern einen neuen Stand, aus dem `chat` folgt.
+    expect(invalidated()).toContainEqual(keys.widgets("1234"));
   });
 });
 
