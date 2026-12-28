@@ -1,7 +1,9 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, onTestFinished, vi } from "vitest";
 import { ChannelObject } from "../../src/channel";
+import { countWord, type HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { handleRequest } from "../../src/index";
+import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { call, identity, openOverlay, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 
@@ -88,6 +90,20 @@ export function withoutReconciliation(): void {
 /** Until the object restarts, counts stay in memory: nobody sends or saves them by itself. */
 export async function withoutWidgetTimer(channel: Channel): Promise<void> {
   await channel.rpc.setWidgetTimingForTest!({ sendMs: Infinity, saveMs: Infinity });
+}
+
+/** The words that each person has been counted for; null for one that is no longer in the round. */
+export function votesOf({ persons, words }: HotWordsRound): Record<string, Array<string | null>> {
+  const keys = new Map(Object.entries(words).map(([key, { id }]) => [id, key]));
+  return Object.fromEntries(Object.entries(persons).map(([person, ids]) => [person, ids.map((id) => keys.get(id) ?? null)]));
+}
+
+/** Takes the room that is left for words. Each one has two persons, so that none of them gives way to another. */
+export function fillWords(round: HotWordsRound): void {
+  for (let index = Object.keys(round.words).length; index < HOT_WORDS_LIMITS.words; index += 1) {
+    const word = { key: `wort${String(index)}`, label: "wort", emote_id: null };
+    for (const side of ["a", "b"]) expect(countWord(round, `${side}${String(index % 100)}`, word)).toBe(true);
+  }
 }
 
 /** The channel plans its alarms again, as outside of tests. */

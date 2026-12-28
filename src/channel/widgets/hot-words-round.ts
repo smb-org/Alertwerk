@@ -4,11 +4,11 @@ import {
 import { isRecord } from "../helpers";
 
 interface HotWord {
+  /** Its number in the round. The lower one was counted first: it decides between words with the same `n`. */
+  id: number;
   n: number;
   label: string;
   emote_id: string | null;
-  /** When it was counted first, a different time for every word: it decides between words with the same number. */
-  first_at: number;
 }
 
 /**
@@ -17,44 +17,70 @@ interface HotWord {
  */
 export interface HotWordsRound {
   v: 1;
-  /** The keys of the words that each person has been counted for. */
-  persons: Record<string, string[]>;
+  /** The number for the next new word. It only grows, so that the number of a word that lost its place never comes back. */
+  next: number;
+  /**
+   * The numbers of the words that each person has been counted for, instead of the words, which can be long. One that belongs
+   * to no word is of a word that lost its place. It still counts for `wordsPerPerson`: otherwise a single person could push
+   * out words without end.
+   */
+  persons: Record<string, number[]>;
   words: Record<string, HotWord>;
-  /** Whether votes were lost: there was no room for another person or another word. */
+  /** Whether votes were lost: there was no room for another person or another word, or a word lost its place. */
   capped: boolean;
 }
 
 export function startRound(): HotWordsRound {
-  return { v: 1, persons: emptyRecord(), words: emptyRecord(), capped: false };
+  return { v: 1, next: 0, persons: emptyRecord(), words: emptyRecord(), capped: false };
 }
 
-/** Counts a person once for each word. Returns whether it did; if not, nothing but `capped` can have changed. */
-export function countWord(round: HotWordsRound, userId: string, pick: HotWordPick, now: number): boolean {
+/** Whether the person is one of those that `n` of this word stands for. */
+export function hasCounted(round: HotWordsRound, userId: string, key: string): boolean {
+  const word = round.words[key];
+  return word !== undefined && round.persons[userId]?.includes(word.id) === true;
+}
+
+/**
+ * Counts a person once for each word. Returns whether it did; if not, nothing but `capped` can have changed. If there is no
+ * room for a new word, the oldest one that only one person wrote loses its place, but never for a vote that does not count.
+ */
+export function countWord(round: HotWordsRound, userId: string, pick: HotWordPick): boolean {
   const own = round.persons[userId];
-  const word = round.words[pick.key];
-  if (own?.includes(pick.key)) return false;
+  if (hasCounted(round, userId, pick.key)) return false;
   if (own && own.length >= HOT_WORDS_LIMITS.wordsPerPerson) return false;
-  const others = word ? [] : Object.values(round.words);
-  if (others.length >= HOT_WORDS_LIMITS.words || (!own && Object.keys(round.persons).length >= HOT_WORDS_LIMITS.persons)) {
+  if (!own && Object.keys(round.persons).length >= HOT_WORDS_LIMITS.persons) {
     round.capped = true;
     return false;
   }
-
-  if (word) word.n += 1;
-  else {
-    const first_at = others.reduce((latest, { first_at: time }) => Math.max(latest, time + 1), now);
-    round.words[pick.key] = { n: 1, label: pick.label, emote_id: pick.emote_id, first_at };
+  let word = round.words[pick.key];
+  if (!word) {
+    if (Object.keys(round.words).length >= HOT_WORDS_LIMITS.words) {
+      round.capped = true;
+      if (!dropOldestSingle(round)) return false;
+    }
+    word = { id: round.next, n: 0, label: pick.label, emote_id: pick.emote_id };
+    round.words[pick.key] = word;
+    round.next += 1;
   }
-  if (own) own.push(pick.key);
-  else round.persons[userId] = [pick.key];
+
+  word.n += 1;
+  if (own) own.push(word.id);
+  else round.persons[userId] = [word.id];
   return true;
+}
+
+/** Returns whether there was a word that only one person wrote. */
+function dropOldestSingle({ words }: HotWordsRound): boolean {
+  let oldest: { key: string; id: number } | null = null;
+  for (const [key, { id, n }] of Object.entries(words)) if (n === 1 && (!oldest || id < oldest.id)) oldest = { key, id };
+  return oldest !== null && Reflect.deleteProperty(words, oldest.key);
 }
 
 /** What the overlay gets. A term that was blocked after a word was counted hides it as well. */
 export function roundView(round: HotWordsRound, settings: HotWordsSettings, blockTerms: readonly string[]): HotWordsData {
   const rows: HotWordsData["rows"] = [];
   const ranking = Object.values(round.words).filter(({ n }) => n >= settings.min_persons)
-    .sort((a, b) => b.n - a.n || a.first_at - b.first_at);
+    .sort((a, b) => b.n - a.n || a.id - b.id);
   for (const { label, emote_id, n } of ranking) {
     if (rows.length >= settings.entries) break;
     if (!matchesHotWordBlockTerms(label, blockTerms)) rows.push({ label, emote_id, n });
@@ -65,19 +91,28 @@ export function roundView(round: HotWordsRound, settings: HotWordsSettings, bloc
 /** A copy of a stored round, or null if it is none. */
 export function parseRound(raw: unknown): HotWordsRound | null {
   if (!isRecord(raw) || raw.v !== 1 || typeof raw.capped !== "boolean" || !isRecord(raw.persons) || !isRecord(raw.words)) return null;
-  const round = { ...startRound(), capped: raw.capped };
-  for (const [id, keys] of Object.entries(raw.persons)) {
-    if (!Array.isArray(keys) || !keys.every((key) => typeof key === "string")) return null;
-    round.persons[id] = [...keys];
+  const { next } = raw;
+  if (!isCount(next)) return null;
+  const isId = (value: unknown): value is number => isCount(value) && value < next;
+  const round: HotWordsRound = { ...startRound(), next, capped: raw.capped };
+  for (const [person, ids] of Object.entries(raw.persons)) {
+    if (!Array.isArray(ids) || !ids.every(isId)) return null;
+    round.persons[person] = [...ids];
   }
+  const known = new Set<number>();
   for (const [key, word] of Object.entries(raw.words)) {
     if (!isRecord(word)) return null;
-    const { n, label, emote_id, first_at } = word;
-    if (!Number.isSafeInteger(n) || (n as number) < 1 || typeof label !== "string" || label === "" ||
-      (emote_id !== null && !isEmoteId(emote_id)) || typeof first_at !== "number" || !Number.isFinite(first_at)) return null;
-    round.words[key] = { n: n as number, label, emote_id, first_at };
+    const { id, n, label, emote_id } = word;
+    if (!isId(id) || known.has(id) || !isCount(n) || n < 1 || typeof label !== "string" || label === "" ||
+      (emote_id !== null && !isEmoteId(emote_id))) return null;
+    known.add(id);
+    round.words[key] = { id, n, label, emote_id };
   }
   return round;
+}
+
+function isCount(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 function emptyRecord<T>(): Record<string, T> {

@@ -5,11 +5,12 @@ import type { WidgetContext } from "../../src/channel/widgets/context";
 import { countWord, startRound, type HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { hideDueWidgets, hideWidget, sendWidgetData, showWidget } from "../../src/channel/widgets/live";
 import { ChannelObject } from "../../src/channel";
-import { HOT_WORDS_FILLERS, HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
+import { HOT_WORDS_FILLERS } from "../../src/shared/hot-words";
 import { addChannel, call, chat, identity, manageChannels, newRule, remove, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
-  changeWidget, exportOf, importInto, newWidget, openPage, SETTINGS, show, widgets, withoutReconciliation, withoutWidgetTimer
+  changeWidget, exportOf, fillWords, importInto, newWidget, openPage, SETTINGS, show, votesOf, widgets, withoutReconciliation,
+  withoutWidgetTimer
 } from "./widget-fixtures";
 
 // Hot Words listens to the chat right before a message without a rule is dropped. The rules must not notice.
@@ -178,7 +179,7 @@ describe("in a round", () => {
     await write(channel, BEN, "JA");
     await write(channel, BEN, "nein");
     expect(await counts(channel)).toEqual({ ja: 2, nein: 1 });
-    expect((await runtimeOf(channel)).round!.persons).toEqual({ [ANNA]: ["ja"], [BEN]: ["ja", "nein"] });
+    expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [ANNA]: ["ja"], [BEN]: ["ja", "nein"] });
   });
 
   it("counts a message that is delivered twice once", async () => {
@@ -246,15 +247,12 @@ describe("in a round", () => {
     await write(channel, channel.id, "neu");
     expect(isBlocked).not.toHaveBeenCalled();
     // A blocked person must not reach the limits either: „capped“ would tell of votes that never were any.
-    await within(channel, ({ runtime }) => {
-      for (let index = 0; index < HOT_WORDS_LIMITS.words; index += 1) {
-        runtime.round!.words[`wort${String(index)}`] = { n: 1, label: "wort", emote_id: null, first_at: index };
-      }
-    });
+    await within(channel, ({ runtime }) => { fillWords(runtime.round!); });
     isBlocked.mockReturnValue(true);
     await write(channel, BEN, "neu");
     expect(isBlocked).toHaveBeenCalledTimes(1);
     expect((await runtimeOf(channel)).round!.capped).toBe(false);
+    expect(await counts(channel)).toMatchObject({ ja: 1 });
     isBlocked.mockReturnValue(false);
     await write(channel, BEN, "neu");
     expect((await runtimeOf(channel)).round!.capped).toBe(true);
@@ -273,9 +271,7 @@ describe("in a round", () => {
     expect(await runtimeOf(channel)).toMatchObject({ unsavedSince });
 
     await within(channel, ({ runtime }) => {
-      for (let index = 0; index < HOT_WORDS_LIMITS.words; index += 1) {
-        runtime.round!.words[`wort${String(index)}`] = { n: 1, label: "wort", emote_id: null, first_at: index };
-      }
+      fillWords(runtime.round!);
       runtime.unsavedSince = null;
     });
     await write(channel, ANNA, "neu");
@@ -400,14 +396,14 @@ describe("the round in memory", () => {
     const channel = await addChannel();
     await running(channel);
     expect(JSON.parse((await sql(channel, "SELECT data FROM widget_live"))[0]!.data as string))
-      .toEqual({ v: 1, persons: {}, words: {}, capped: false });
+      .toEqual({ v: 1, next: 0, persons: {}, words: {}, capped: false });
     expect(await widgets(channel)).toMatchObject([{ live: { notice: null } }]);
   });
 
   it("goes on after a restart with what was saved: nobody counts twice", async () => {
     const channel = await addChannel();
     await running(channel);
-    await saved(channel, (round) => { countWord(round, ANNA, ja, 1); });
+    await saved(channel, (round) => { countWord(round, ANNA, ja); });
     await write(channel, ANNA, "ja");
     expect(await counts(channel)).toEqual({ ja: 1 });
     await write(channel, BEN, "ja");
@@ -476,7 +472,7 @@ describe("the round in memory", () => {
       expect(ctx.runtime.round!.words.ja!.n).toBe(1);
       showWidget(ctx, id as number, now);
       tap(BEN);
-      expect(ctx.runtime.round!.persons).toEqual({ [BEN]: ["ja"] });
+      expect(votesOf(ctx.runtime.round!)).toEqual({ [BEN]: ["ja"] });
       hideWidget(ctx, id as number);
       expect(ctx.runtime).toMatchObject({ owner: null, round: null, unsavedSince: null, filter: null });
       tap(ANNA);
@@ -526,7 +522,9 @@ describe("the round in memory", () => {
     expect(identity(other!)).not.toEqual(identity(widget));
     await show(channel, other!);
     await write(channel, BEN, "nein");
-    expect(await runtimeOf(channel)).toMatchObject({ owner: { record_id: other!.record_id }, round: { persons: { [BEN]: ["nein"] } } });
+    const { owner, round } = await runtimeOf(channel);
+    expect(owner).toMatchObject({ record_id: other!.record_id });
+    expect(votesOf(round!)).toEqual({ [BEN]: ["nein"] });
     expect(await counts(channel)).toEqual({ nein: 1 });
   });
 });

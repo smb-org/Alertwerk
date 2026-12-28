@@ -5,15 +5,18 @@ import { describe, expect, it, vi } from "vitest";
 import { ChannelObject } from "../../src/channel";
 import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
+import type { HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { serverKind } from "../../src/channel/widgets/kinds";
 import { writeWidgetLiveData } from "../../src/channel/widgets/live";
-import { HOT_WORDS_LIMITS, HOT_WORDS_TIMING } from "../../src/shared/hot-words";
+import { HOT_WORDS_TIMING } from "../../src/shared/hot-words";
 import { testActor } from "./actor";
 import {
   addChannel, call, chat, check, identity, lastSeq, manageChannels, newRule, remove, sql, type Channel, type Json
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
-import { changeWidget, exportOf, importInto, newWidget, openPage, SETTINGS, show, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  changeWidget, exportOf, fillWords, importInto, newWidget, openPage, SETTINGS, show, votesOf, widgets, withoutReconciliation
+} from "./widget-fixtures";
 
 // What the timer in memory does with the counts: it sends and saves them, nobody else does.
 
@@ -111,7 +114,8 @@ async function running(settings: Json = {}): Promise<{ channel: Channel; widget:
 
 const live = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_live");
 /** Who was counted for what, as it is saved. */
-const savedPersons = async (channel: Channel): Promise<Json> => (JSON.parse((await live(channel))[0]!.data as string) as Json).persons as Json;
+const savedPersons = async (channel: Channel): Promise<Json> =>
+  votesOf(JSON.parse((await live(channel))[0]!.data as string) as HotWordsRound);
 const row = (label: string, n: number): Json => ({ label, emote_id: null, n });
 
 /** From now on every save is noted, with its time. */
@@ -468,7 +472,7 @@ describe("once its time is over, before an alarm has hidden it", () => {
     await time.pass(channel, 1);
     await show(channel, widget);
     await write(channel, CARO, "ja");
-    expect((await runtimeOf(channel)).round!.persons).toEqual({ [CARO]: ["ja"] });
+    expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [CARO]: ["ja"] });
   });
 
   it("counts until the very last moment", async () => {
@@ -476,7 +480,7 @@ describe("once its time is over, before an alarm has hidden it", () => {
     holdTime();
     await sql(channel, "UPDATE widget_live SET hide_at = ?", Date.now() + 1);
     await write(channel, ANNA, "ja");
-    expect((await runtimeOf(channel)).round!.persons).toEqual({ [ANNA]: ["ja"] });
+    expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [ANNA]: ["ja"] });
   });
 });
 
@@ -569,11 +573,7 @@ describe("what leaves the server", () => {
     const time = holdTime();
     const notice = async (): Promise<unknown> => (await widgets(channel))[0]!.live.notice;
     await write(channel, ANNA, "wort");
-    await inside(channel, ({ runtime }) => {
-      for (let index = 1; index < HOT_WORDS_LIMITS.words; index += 1) {
-        runtime.round!.words[`wort${String(index)}`] = { n: 1, label: "wort", emote_id: null, first_at: index };
-      }
-    });
+    await inside(channel, ({ runtime }) => { fillWords(runtime.round!); });
     await write(channel, BEN, "wort");
     expect(await notice()).toBeNull();
     await time.pass(channel, saveMs);

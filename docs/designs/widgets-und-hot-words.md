@@ -243,18 +243,18 @@ Je Nachricht zählt das erste Wort, das kein Füllwort ist; je Person, Wort und 
 
 ### 6.4 Runde, Zwischenstand und Löschen (F)
 
-**Im Speicher:** je Person (Twitch-ID) die Menge ihrer Wörter, je Wort Anzahl, Schreibweise, Emote-ID und der Zeitpunkt der ersten Zählung.
+**Im Speicher:** je Wort eine laufende Nummer, Anzahl, Schreibweise und Emote-ID, je Person (Twitch-ID) die Nummern ihrer Wörter, dazu die nächste freie Nummer. Eine Nummer kommt in einer Runde nie wieder, auch wenn ihr Wort herausfällt.
 
 | Grenze | Wert | Darüber |
 |---|---|---|
 | Personen je Runde | 3 000 | neue Personen zählen nicht mehr |
-| Wörter je Person | 10 | weitere neue Wörter dieser Person zählen nicht |
-| Verschiedene Wörter | 500 | neue Wörter zählen nicht, bekannte weiter |
+| Wörter je Person | 10 | weitere neue Wörter dieser Person zählen nicht; ein herausgefallenes Wort behält seinen Platz unter den zehn |
+| Verschiedene Wörter | 500 | ein neues Wort verdrängt das älteste, das nur eine Person geschrieben hat; haben alle mindestens zwei, zählt das neue nicht. Bekannte zählen weiter |
 | Dauer | `auto_hide_min`, sonst 6 Stunden (N) | Runde endet, Widget blendet aus |
 
-Gehen einer Runde Stimmen verloren, weil die Grenze für Personen oder für verschiedene Wörter eine Zählung verhindert, sagt das Pult „Obergrenze erreicht“. Das Erreichen einer Grenze allein und die zehn Wörter einer Person lösen den Hinweis nicht aus.
+Gehen einer Runde Stimmen verloren, weil die Grenze für Personen oder für verschiedene Wörter eine Zählung verhindert oder ein Wort herausfällt, sagt das Pult „Obergrenze erreicht“. Das Erreichen einer Grenze allein und die zehn Wörter einer Person lösen den Hinweis nicht aus. Eine Stimme, die ohnehin nicht zählt, verdrängt nie ein Wort. Schreibt jemand ein herausgefallenes Wort noch einmal, beginnt es als neues bei eins.
 
-**Zwischenstand:** Das Objekt kann mitten in der Runde aus dem Speicher fallen (Deploy, Störung, Schlaf bei stillem Chat). Deshalb steht der ganze Stand als ein JSON in `widget_live.data`, **höchstens einmal je 5 Sekunden und nur, wenn sich etwas geändert hat**. Es schreibt allein der Zeitgeber im Speicher (6.5), spätestens 5 s nach der ersten ungesicherten Zählung, auch wenn danach niemand mehr schreibt. Nach einem Ausfall fehlen höchstens 5 s; weil Personen und Zähler im selben Stand stehen, zählt niemand doppelt. Der größte Stand liegt bei etwa 250 KB (geschätzt) und damit weit unter der Zeilengrenze von 2 MB, die Cloudflare für SQLite im Durable Object nennt **(U)**; üblich sind wenige KB.
+**Zwischenstand:** Das Objekt kann mitten in der Runde aus dem Speicher fallen (Deploy, Störung, Schlaf bei stillem Chat). Deshalb steht der ganze Stand als ein JSON in `widget_live.data`, **höchstens einmal je 5 Sekunden und nur, wenn sich etwas geändert hat**. Es schreibt allein der Zeitgeber im Speicher (6.5), spätestens 5 s nach der ersten ungesicherten Zählung, auch wenn danach niemand mehr schreibt. Nach einem Ausfall fehlen höchstens 5 s; weil Personen und Zähler im selben Stand stehen, zählt niemand doppelt. Der größte Stand bleibt unter 500 KB (ein Test belegt es) und damit weit unter der Zeilengrenze von 2 MB, die Cloudflare für SQLite im Durable Object nennt **(U)**; üblich sind wenige KB.
 
 **Regel 11 der Spec (Schreibdisziplin) wird ergänzt:** Chat ohne passende Regel schreibt weiter nichts, mit einer Ausnahme: Während einer Runde schreibt er höchstens eine Zeile je 5 s. Außerhalb einer Runde bleibt es bei null.
 
@@ -279,7 +279,7 @@ Weil `hide_at` immer gesetzt und Teil der Zeile ist, bleibt auch nach einem Abst
 - Nach einer Zählung, die die sichtbare Rangliste oder die Zahl der Teilnehmer ändert, geht `widget_data` hinaus, **höchstens einmal je Sekunde**. Verglichen wird die fertige Anzeige aus beidem; schreibt jemand, der schon mitmacht, ein weiteres Wort unterhalb der Liste, geht nichts hinaus.
 - Fällt die letzte Änderung in die Sperrsekunde, sendet ein **Zeitgeber im Speicher** (`setTimeout`, höchstens 1 s) den Rest. Derselbe Zeitgeber schreibt den Zwischenstand (6.4). Er läuft nicht über den Alarm: Jede Alarmzeit kostet einen Aufruf und nach Cloudflares Abrechnung eine Schreibzeile **(U)**, und geht der Zeitgeber bei einem Ausfall verloren, heilt das nächste `hello` den Stand.
 - Ein ausstehender Zeitgeber hält das Objekt im Speicher: Laut Cloudflare verhindern anstehende `setTimeout` sowohl den Ruhezustand als auch das Entfernen aus dem Speicher ([Lifecycle of a Durable Object](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)). Der Zeitgeber steht nie länger als 5 s. Mit dem Ausblenden ist er gelöscht; endet die Runde anders und ist keine Seite offen, löst er höchstens noch einmal aus, ohne zu senden oder zu schreiben.
-- `data` für das Overlay: `{persons, rows:[{label, emote_id|null, n}]}`, höchstens `entries` Zeilen, nur Wörter ab `min_persons`. Sortiert nach Anzahl, bei Gleichstand das früher gezählte Wort zuerst, damit Zeilen nicht flattern.
+- `data` für das Overlay: `{persons, rows:[{label, emote_id|null, n}]}`, höchstens `entries` Zeilen, nur Wörter ab `min_persons`. Sortiert nach Anzahl, bei Gleichstand das früher gezählte Wort (kleinere Nummer) zuerst, damit Zeilen nicht flattern.
 
 ### 6.6 Emotes (F)
 
@@ -345,7 +345,7 @@ In der Rechenweise von 11.1 und 11.3 der Spec.
 | WebSocket | nur ausgehend, höchstens eine Nachricht je Sekunde und Seite; eingehende gibt es nicht, also keine gewichteten DO-Requests |
 | Alarm | einer je Runde für `hide_at` |
 | Laufzeit | In einer Runde hält der Zeitgeber das Objekt bis höchstens 5 s nach der letzten Zählung wach; ohne Runde ändert sich nichts |
-| CPU | Zerlegen einer Nachricht und gelegentlich ein JSON bis 250 KB, weit unter den Grenzen; im deployten Worker gegenmessen **(U)** |
+| CPU | Zerlegen einer Nachricht und gelegentlich ein JSON bis 500 KB, weit unter den Grenzen; im deployten Worker gegenmessen **(U)** |
 | Subrequests, R2, Twitch-Abos | keine zusätzlichen; das eine Chat-Abo zählt nicht doppelt |
 
 Der Betreiber sollte wissen: Ein Hot-Words-Widget auf einem Kanal ohne Chat-Regel schaltet dessen Chat-Last ein und belegt einen der zwei Chat-Plätze.
@@ -381,7 +381,7 @@ Der Betreiber sollte wissen: Ein Hot-Words-Widget auf einem Kanal ohne Chat-Rege
 19. Außerhalb einer Runde schreiben 100 Nachrichten keine Zeile. In einer Runde von 12 s mit Dauerchat höchstens drei Zwischenstände.
 20. Objekt mitten in der Runde neu erzeugen: Stand höchstens 5 s alt, niemand zählt doppelt. Mit abgelaufenem `hide_at`: Zeile weg, nichts geladen. Dieselbe `message_id` eines angenommenen `!hotwords` und eines `!hotwords stop` erneut zustellen, auch nach einem Neustart und nach einem Abbruch der Regelauswertung: Der Zustand bleibt. Eine Regel läuft höchstens einmal; nach einem Abbruch holt sie das erst nach einem Neustart nach.
 21. Nach `hide` enthält `widget_live` keine Zeile, und nichts, was Hot Words geschrieben hat, enthält eine ID oder ein Wort der Runde. Der Eintrag, den eine Chat-Regel zur selben Nachricht abgelegt hat, bleibt.
-22. Grenzen: Person 3 001, elftes Wort einer Person und Wort 501 zählen nicht.
+22. Grenzen: Person 3 001 und das elfte Wort einer Person zählen nicht. Wort 501 verdrängt das älteste mit nur einer Person; gibt es keines, zählt es nicht. Der größte Stand bleibt unter 512 KiB.
 23. Drosselung: 50 Zählungen in einer Sekunde ergeben höchstens zwei `widget_data`; ein weiteres Wort unterhalb der Liste von jemandem, der schon mitmacht, keine. Eine neue Person ändert die Zahl der Teilnehmer auch bei unveränderter Liste. Ohne weitere Nachricht sendet der Zeitgeber den Rest binnen 1 s und schreibt den Stand binnen 5 s.
 
 **Dashboard und E2E**

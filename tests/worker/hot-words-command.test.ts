@@ -8,7 +8,8 @@ import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
-  alarmAt, changeWidget, newWidget, openPage, planAlarms, SETTINGS, show, widgets, withoutReconciliation, withoutWidgetTimer
+  alarmAt, changeWidget, newWidget, openPage, planAlarms, SETTINGS, show, votesOf, widgets, withoutReconciliation,
+  withoutWidgetTimer
 } from "./widget-fixtures";
 
 // `!hotwords` in the chat, the way Twitch delivers it.
@@ -18,7 +19,7 @@ withoutReconciliation();
 
 const CHAT = "channel.chat.message";
 const [VIEWER, MOD] = [uniqueTwitchId(), uniqueTwitchId()];
-const EMPTY_ROUND = { v: 1, persons: {}, words: {}, capped: false };
+const EMPTY_ROUND = { v: 1, next: 0, persons: {}, words: {}, capped: false };
 const MINUTE = 60_000;
 
 /** Sets the clock that the channel reads. */
@@ -197,13 +198,13 @@ describe("switching", () => {
     const { at } = clock();
     await write(channel, MOD, "!hotwords");
     await write(channel, VIEWER, "ja");
-    expect((await runtimeOf(channel)).round!.persons).toEqual({ [VIEWER]: ["ja"] });
+    expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [VIEWER]: ["ja"] });
     at(4_000);
     await write(channel, MOD, "!hotwords");
     at(8_000);
     await write(channel, MOD, "!hotwords");
     await write(channel, VIEWER, "nein");
-    expect((await runtimeOf(channel)).round!.persons).toEqual({ [VIEWER]: ["nein"] });
+    expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [VIEWER]: ["nein"] });
   });
 
   it("shows one again whose time is over although no alarm has hidden it yet", async () => {
@@ -359,7 +360,8 @@ describe("if the switch cannot be saved", () => {
       await write(channel, VIEWER, "ja");
       const news = await openPage(channel);
       const [rows, runtime] = [await live(channel), await runtimeOf(channel)];
-      expect(runtime).toMatchObject({ round: { persons: { [VIEWER]: ["ja"] } }, unsavedSince: Date.now() });
+      expect(votesOf(runtime.round!)).toEqual({ [VIEWER]: ["ja"] });
+      expect(runtime).toMatchObject({ unsavedSince: Date.now() });
       vi.spyOn(console, "error").mockImplementation(() => undefined);
       await breakSwitching(channel);
       at(10_000);
@@ -368,7 +370,7 @@ describe("if the switch cannot be saved", () => {
       expect(await runtimeOf(channel)).toEqual(runtime);
       expect(await news()).toEqual([]);
       await write(channel, MOD, "nein");
-      expect((await runtimeOf(channel)).round!.persons).toEqual({ [VIEWER]: ["ja"], [MOD]: ["nein"] });
+      expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [VIEWER]: ["ja"], [MOD]: ["nein"] });
     });
   }
 });
