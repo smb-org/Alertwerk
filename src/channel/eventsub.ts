@@ -13,6 +13,7 @@ import { recordRelease, recordSuspension, rememberSuspension } from "./changes/s
 import type { ChangeActor } from "../shared/changes";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
+import { clearWidgetLive } from "./widgets/live";
 
 const SUBSCRIPTION_COVERAGE_TYPES = new Set([
   "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
@@ -306,6 +307,7 @@ export abstract class ChannelEventSub extends ChannelStage {
         this.ctx.storage.transactionSync(() => {
           this.writeKv("admin", JSON.stringify(admin));
           this.writeKv("suspension_cleanup_pending", "null");
+          clearWidgetLive(this.changeContext());
           recordSuspension(this.changeContext(), Date.now());
         });
         for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");

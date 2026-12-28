@@ -350,7 +350,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return deleteList(this.changeContext(), Number(listMatch[1]), parsed.value, actor!);
     }
-    return await handleWidgetRoute(this.widgetContext(), request, path, actor!) ?? apiError("not_found", 404);
+    return await this.handleWidgets(request, path, actor!) ?? apiError("not_found", 404);
+  }
+
+  private async handleWidgets(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
+    const response = await handleWidgetRoute(this.widgetContext(), request, path, actor);
+    // Showing, hiding and deleting move the time at which the next widget has to be hidden.
+    if (response?.ok && request.method !== "GET") await this.nextWake();
+    return response;
   }
 
   private listEventLog(url: URL): Response {

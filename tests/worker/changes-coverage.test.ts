@@ -87,15 +87,17 @@ const CHANGES_ROUTES: Record<string, Coverage> = {
   "POST /media/*/(restore|purge)": logged("Medium zurückholen", "Medium endgültig löschen")
 };
 
+const OPERATION: Coverage = { not: "Betrieb, keine Konfiguration" };
 const WIDGET_WRITES: Record<string, Coverage> = {
   "POST /widgets": logged("Widget anlegen"), "PUT /widgets/*": logged("Widget ändern"), "DELETE /widgets/*": logged("Widget löschen")
 };
 
 /** `src/widgets-api.ts`. */
-const WIDGETS_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, ...WIDGET_WRITES };
+const WIDGETS_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, "POST /widgets/*/(show|hide)": OPERATION, ...WIDGET_WRITES };
 
 /** `src/channel/widgets/routes.ts`: what `handleRulesCrud` hands on. */
-const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, ...WIDGET_WRITES };
+const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, "POST /widgets/*/show": OPERATION,
+  "POST /widgets/*/hide": OPERATION, ...WIDGET_WRITES };
 
 /** `handleRulesCrud`: everything the Worker passes on. */
 const CHANNEL_ROUTES: Record<string, Coverage> = {
@@ -774,10 +776,11 @@ describe("Wirkung", () => {
     await call(channel, "PUT", "/topfi/secrets", TOPFI);
     await call(channel, "PUT", "/topfi", { enabled: true });
     const rule = await newRule(channel);
+    const widget = await newWidget(channel);
     const configuration = (): Promise<Json[][]> => Promise.all([
       "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id", "SELECT * FROM rule ORDER BY id",
       "SELECT * FROM user_list ORDER BY id", "SELECT * FROM list_member ORDER BY list_id, user_id", "SELECT * FROM counter ORDER BY name",
-      "SELECT * FROM media ORDER BY id",
+      "SELECT * FROM media ORDER BY id", "SELECT * FROM widget ORDER BY id", "SELECT * FROM widget_place ORDER BY widget_id, overlay",
       `SELECT key, value FROM kv WHERE key IN ('config', 'block_terms', 'settings_revision', 'voice_default', 'topfi', 'topfi_secret',
         'webhook_targets', 'link_gen', 'user_token', 'admin', 'channel_active', 'oauth_status', 'counter_name_tombstones') ORDER BY key`
     ].map((query) => sql(channel, query)));
@@ -797,6 +800,7 @@ describe("Wirkung", () => {
     expect(await post("/topfi/test")).toBe(202);
     // Without Twitch, Google and a played scene these end early; what they write before is part of the comparison.
     for (const path of ["/subscriptions/reconcile", "/voices/preview", `/events/${String(seq)}/replay`]) await post(path);
+    for (const action of ["show", "hide"]) expect(await post(`/widgets/${String(widget.id)}/${action}`)).toBe(204);
     await alarm(channel);
 
     expect(await configuration()).toEqual(before);

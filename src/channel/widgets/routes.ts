@@ -1,11 +1,12 @@
 import type { ChangeActor } from "../../shared/changes";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
 import type { WidgetContext } from "./context";
+import { hideWidget, showWidget } from "./live";
 import { createWidget, deleteWidget, listWidgets, updateWidget, type WidgetResult } from "./store";
 
 const MAX_BYTES = 16 * 1024;
 
-/** The routes for widgets, or null for any other path. */
+/** The routes for widgets, or null for any other path. The caller plans the alarm after a write. */
 export async function handleWidgetRoute(ctx: WidgetContext, request: Request, path: string,
   actor: ChangeActor): Promise<Response | null> {
   if (path === "/widgets" && request.method === "GET") return apiJson({ widgets: listWidgets(ctx) });
@@ -27,7 +28,17 @@ export async function handleWidgetRoute(ctx: WidgetContext, request: Request, pa
     if (body instanceof Response) return body;
     const result = deleteWidget(ctx, Number(widget[1]), { expected_revision: body.expected_revision,
       expected_record_id: body.expected_record_id }, actor, Date.now());
-    return result.ok ? new Response(null, { status: 204, headers: noStoreHeaders() }) : answer(result, 200);
+    return result.ok ? done() : answer(result, 200);
+  }
+  const shown = path.match(/^\/widgets\/([1-9][0-9]*)\/show$/u);
+  if (shown && request.method === "POST") {
+    const result = showWidget(ctx, Number(shown[1]), Date.now());
+    return result.ok ? done() : apiError(result.error, result.status);
+  }
+  const hidden = path.match(/^\/widgets\/([1-9][0-9]*)\/hide$/u);
+  if (hidden && request.method === "POST") {
+    hideWidget(ctx, Number(hidden[1]));
+    return done();
   }
   return null;
 }
@@ -42,6 +53,10 @@ async function readBody(request: Request, allowed: readonly string[]): Promise<R
 /** Anything but a text counts as an empty one, which neither a kind nor a name can be. */
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function done(): Response {
+  return new Response(null, { status: 204, headers: noStoreHeaders() });
 }
 
 function answer(result: WidgetResult, status: number): Response {

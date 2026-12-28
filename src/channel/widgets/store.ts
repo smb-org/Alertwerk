@@ -8,6 +8,7 @@ import { changeElement } from "../changes/element";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { isRecord, parseJson } from "../helpers";
 import type { WidgetContext } from "./context";
+import { serverKind } from "./kinds";
 
 /** The only overlay there is; `widget_place` is ready for more. */
 const OVERLAY = "main";
@@ -29,6 +30,7 @@ interface ExpectedIdentity { expected_revision: unknown; expected_record_id: unk
 type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
   x: number | null; y: number | null; sw: number | null; shown_at: number | null; hide_at: number | null;
+  data: string | null;
 };
 
 /** Whether a widget of this kind may be created, on every way that creates one. */
@@ -133,23 +135,24 @@ export function removeWidgetRows(ctx: Pick<ChangeContext, "sql" | "readKv" | "wr
   ctx.sql.exec("DELETE FROM widget WHERE id = ?", id);
 }
 
-/** All widgets, or the one with this id. `widget_live.data` stays out: it is not meant for anybody outside. */
+/** All widgets, or the one with this id. */
 function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): WidgetRow[] {
   return ctx.sql.exec<WidgetRow>(
     `SELECT widget.id, widget.record_id, widget.kind, widget.name, widget.settings, widget.revision,
-       place.x, place.y, place.sw, live.shown_at, live.hide_at
+       place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data
      FROM widget LEFT JOIN widget_place AS place ON place.widget_id = widget.id AND place.overlay = ?
        LEFT JOIN widget_live AS live ON live.widget_id = widget.id
      ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, OVERLAY, ...(id === null ? [] : [id])).toArray();
 }
 
+/** Of `widget_live.data` only the notice: the rest is not meant for anybody outside. */
 function widgetView(row: WidgetRow): WidgetView {
-  const { id, record_id, revision, kind, name, x, y, sw, shown_at, hide_at } = row;
+  const { id, record_id, revision, kind, name, x, y, sw, shown_at, hide_at, data } = row;
   return {
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
     place: x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw },
-    // No kind has a notice, needs the chat or can be too new for a page yet.
-    live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: null },
+    live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(parseJson(data)) },
+    // No kind needs the chat or can be too new for a page yet.
     chat: "not_needed", overlay_outdated: false
   };
 }
