@@ -1,5 +1,5 @@
 /** Abfrage und Schreibwege der Widgets für Seite, Pult und Szene. */
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -22,10 +22,12 @@ export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<str
 
 const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
 
+const readWidgets = async (channelId: string, signal?: AbortSignal): Promise<WidgetView[]> =>
+  (await request<{ widgets?: WidgetView[] }>(`${channelApi(channelId)}/widgets`, { signal })).widgets ?? [];
+
 export const widgetsQueryOptions = (channelId: string) => ({
   queryKey: keys.widgets(channelId),
-  queryFn: async ({ signal }: { signal: AbortSignal }) =>
-    (await request<{ widgets?: WidgetView[] }>(`${channelApi(channelId)}/widgets`, { signal })).widgets ?? [],
+  queryFn: ({ signal }: { signal: AbortSignal }) => readWidgets(channelId, signal),
   staleTime: 0
 });
 
@@ -36,6 +38,15 @@ export function useWidgets(channelId: string, { enabled = true, poll = false }: 
     enabled,
     refetchInterval: enabled && poll ? POLL_MS : false
   });
+}
+
+/**
+ * Den gespeicherten Stand übernehmen, falls das Nachladen scheiterte oder die Abfrage ruht: Ein offener Entwurf der Seite
+ * „Widgets“ gälte sonst weiter als ungespeichert.
+ */
+export function adoptSavedWidget(queryClient: QueryClient, channelId: string, saved: WidgetView): void {
+  queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) => current?.map((item) =>
+    item.record_id === saved.record_id && item.revision < saved.revision ? saved : item));
 }
 
 /**
@@ -70,6 +81,7 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   const saveWidget = useWrite<WidgetSave, WidgetView>({
     ...shared,
     onError: onSaveError,
+    onSaved: (saved) => adoptSavedWidget(queryClient, channelId, saved),
     fn: ({ id, ...body }) => send(`/${String(id)}`, "PUT", body)
   });
   const deleteWidget = useWrite<WidgetIdentity, null>({
@@ -80,7 +92,13 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   const showWidget = useWrite<{ id: number }, null>({
     ...shared,
     ask: "show",
-    fn: ({ id }) => send(`/${String(id)}/show`, "POST", {})
+    fn: async ({ id }) => {
+      // `show` beginnt immer neu. Hat inzwischen `!hotwords` im Chat eingeblendet, liefe die Runde sonst wieder bei null
+      // los. Ohne `fetchQuery`, damit kein `cancelQueries` das Nachsehen abbricht.
+      const widgets = await readWidgets(channelId);
+      if (widgets.some((widget) => widget.id === id && widget.live !== null)) return null;
+      return send(`/${String(id)}/show`, "POST", {});
+    }
   });
   const hideWidget = useWrite<{ id: number }, null>({
     ...shared,

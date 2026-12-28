@@ -27,6 +27,9 @@ interface Sent { method: string; path: string; body: Record<string, unknown> }
 let stored: WidgetView[];
 let refuse: (() => Response | null) | null;
 let isListFailing: boolean;
+/** Hält die Szenengröße auf; die Antwort steht erst danach fest. */
+let configGate: Promise<void> | null;
+let isConfigFailing: boolean;
 let liveSince: number | null;
 let sent: Sent[];
 let topfi: { scene_place: { x: number; y: number; sw: number } };
@@ -57,6 +60,8 @@ beforeEach(() => {
   stored = [widget()];
   refuse = null;
   isListFailing = false;
+  configGate = null;
+  isConfigFailing = false;
   liveSince = null;
   sent = [];
   topfi = { scene_place: { x: 60, y: 30, sw: 20 } };
@@ -75,7 +80,7 @@ beforeEach(() => {
         { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }] });
       case "/widgets": return isListFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ widgets: stored });
       case "/alerts": return Response.json({ alerts: [alert] });
-      case "/config": return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
+      case "/config": await configGate; return isConfigFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
       case "/topfi": return Response.json(topfi);
       case "/status": return Response.json({ configured: {}, unconfigured: [], live_since: liveSince });
       case "/rules": return Response.json({ rules: [] });
@@ -419,5 +424,45 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     fireEvent.click(await button());
     await waitFor(() => expect(frame()).toHaveFocus());
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
+  });
+
+  describe("„In der Szene platzieren“, solange die Szenengröße lädt", () => {
+    const heading = () => screen.getByRole("heading", { name: "Szene" });
+    let finish: () => void;
+
+    beforeEach(async () => {
+      configGate = new Promise((resolve) => { finish = resolve; });
+      window.history.replaceState(null, "", "#widgets");
+      renderDashboard(<SettingsPage channelId="1234" />);
+      fireEvent.click(await screen.findByRole("button", { name: "In der Szene platzieren" }));
+      await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "true"));
+      expect(heading()).toHaveFocus();
+    });
+    const settle = () => act(async () => { finish(); await new Promise((done) => { setTimeout(done, 0); }); });
+
+    it("fokussiert das Widget, sobald es bereit ist, und nur einmal", async () => {
+      await settle();
+      await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+      expect(frame()).toHaveFocus();
+      row("41").focus();
+      drag(frame(), [50, 0]);
+      await waitFor(() => expect(stored[0]!.revision).toBe(4));
+      await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+      expect(row("41")).toHaveFocus();
+    });
+
+    it("nimmt den Fokus nicht weg, wenn er inzwischen woanders steht", async () => {
+      row("41").focus();
+      await settle();
+      await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+      expect(row("41")).toHaveFocus();
+    });
+
+    it("bleibt auf der Überschrift, wenn das Laden scheitert", async () => {
+      isConfigFailing = true;
+      await settle();
+      await waitFor(() => expect(document.querySelector(".scene-placement-status")).toHaveTextContent("konnten nicht geladen werden"));
+      expect(heading()).toHaveFocus();
+    });
   });
 });

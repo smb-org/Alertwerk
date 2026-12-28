@@ -31,6 +31,8 @@ let refuse: ((sent: Sent) => Response | null) | null;
 let sent: Sent[];
 let reads: number;
 let isListFailing: boolean;
+/** Unter 500 wiederholt auch der Client der Kanalseite nicht. */
+let failingStatus: number;
 let liveSince: number | null;
 let role: string;
 
@@ -75,6 +77,7 @@ beforeEach(() => {
   sent = [];
   reads = 0;
   isListFailing = false;
+  failingStatus = 500;
   liveSince = null;
   role = "owner";
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -85,7 +88,7 @@ beforeEach(() => {
     ] });
     if (method === "GET" && path === "/widgets") {
       reads += 1;
-      return isListFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ widgets: stored });
+      return isListFailing ? Response.json({ error: "internal" }, { status: failingStatus }) : Response.json({ widgets: stored });
     }
     if (method === "GET" && path === "/status") return Response.json({ configured: {}, unconfigured: [], live_since: liveSince });
     if (method === "GET" && path === "/rules") return Response.json({ rules: [] });
@@ -287,6 +290,22 @@ describe("the settings", () => {
     expect(puts()[0]!.body).toEqual({ name: "Chat-Trends", ...expected });
     expect(await panel().findByRole("heading", { name: "Chat-Trends" })).toBeInTheDocument();
     expect(field("Name, auch im Overlay")).toHaveValue("Chat-Trends");
+  });
+
+  it("counts as saved when only the reading afterwards fails", async () => {
+    await openForm();
+    type("Name, auch im Overlay", "Wörter");
+    refuse = () => { isListFailing = true; failingStatus = 403; return null; };
+    const before = reads;
+    save();
+
+    expect(await screen.findByText("Änderungen gespeichert.")).toBeInTheDocument();
+    expect(reads).toBeGreaterThan(before);
+    expect(await screen.findByText("Alle Änderungen gespeichert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+    expect(field("Name, auch im Overlay")).toHaveValue("Wörter");
+    expect(panel().getByRole("heading", { level: 2 })).toHaveTextContent("Wörter");
+    expect(puts()).toHaveLength(1);
   });
 
   it("empties the field for hiding to go back to the limit of 6 hours", async () => {

@@ -84,8 +84,6 @@ describe("texts", () => {
     expect(chatStateText(state, canRetry)).toEqual({ text, action, blocksShow });
   });
 
-  const conflict = "Konflikt: Das Widget wurde zwischenzeitlich geändert.";
-
   it.each([
     ["chat_capacity", "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat."],
     ["widget_kind_taken", "Hot Words gibt es in diesem Kanal schon."],
@@ -93,9 +91,7 @@ describe("texts", () => {
     ["widget_kind_unknown", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_kind_unavailable", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_not_found", "Das Widget gibt es nicht mehr."],
-    ["chat_unavailable", "Der Chat ist gerade nicht verbunden."],
-    ["revision_conflict", conflict],
-    ["record_identity_conflict", conflict]
+    ["chat_unavailable", "Der Chat ist gerade nicht verbunden."]
   ])("has a text for %s", (code, text) => {
     expect(widgetErrorText(new ApiError(409, code))).toBe(text);
   });
@@ -214,7 +210,8 @@ describe("reading and writing", () => {
     await expect(writes.showWidget.run({ id: 7 })).rejects.toThrow(code);
 
     expect(await screen.findByText(widgetErrorText(new ApiError(409, code)))).toBeInTheDocument();
-    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    // Vor dem Einblenden liest der Schreibweg einmal selbst nach.
+    await waitFor(() => expect(reads).toBeGreaterThan(before + 1));
   });
 
   it("offers to reload after a conflict", async () => {

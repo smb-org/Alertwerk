@@ -945,10 +945,6 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const saved = await saveWidget.run({ id: start.id, place, expected_revision: start.revision,
         expected_record_id: start.record_id }, true);
       if (!saved) return;
-      // Außerhalb der Szene ruht die Abfrage, und das Nachladen kann scheitern. Den neuen Stand braucht auch ein offener
-      // Entwurf der Seite „Widgets“.
-      queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) => current?.map((item) =>
-        item.record_id === saved.record_id && item.revision < saved.revision ? saved : item));
       return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
@@ -1022,6 +1018,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onDelete={(body) => remove(deleteTarget, body)} onClose={() => setDeleteTarget(null)} />}
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
       sceneRequest={sceneRequest}
+      sceneRequestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
       alertsLoadError={Boolean(alertsQuery.error)} alertsLoading={alertsQuery.isPending} onRetryAlerts={() => { void alertsQuery.refetch(); }}

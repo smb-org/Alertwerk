@@ -25,6 +25,8 @@ let stored: WidgetView[];
 let sent: string[];
 let reads: number;
 let isListFailing: boolean;
+/** Hält das Lesen der Widgets auf, solange es offen ist. */
+let listGate: Promise<void> | null;
 let liveSince: number | null;
 let isStatusFailing: boolean;
 let role: string;
@@ -36,6 +38,7 @@ beforeEach(() => {
   sent = [];
   reads = 0;
   isListFailing = false;
+  listGate = null;
   liveSince = null;
   isStatusFailing = false;
   role = "owner";
@@ -48,6 +51,7 @@ beforeEach(() => {
     ] });
     if (method === "GET" && path === "/widgets") {
       reads += 1;
+      if (listGate) await listGate;
       return isListFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ widgets: stored });
     }
     if (method === "GET" && path === "/status") {
@@ -123,6 +127,33 @@ describe("widgets on the desk", () => {
     expect(sent).toEqual(["/widgets/7/show", "/widgets/7/hide"]);
   });
 
+  it.each([["before the click", null], ["while the question is open", Date.now() - 60_000]])(
+    "leaves a round alone that the chat started %s", async (_, since) => {
+    liveSince = since;
+    await open();
+    const startInChat = () => { stored = [widget({ live })]; };
+    if (since === null) startInChat();
+    fireEvent.click(show());
+    if (since !== null) {
+      const confirm = await screen.findByRole("button", { name: "Trotzdem einblenden" });
+      startInChat();
+      fireEvent.click(confirm);
+    }
+
+    await waitFor(() => expect(hide()).toBeEnabled());
+    expect(sent).toEqual([]);
+  });
+
+  it("does not show without knowing whether a round is running", async () => {
+    await open();
+    isListFailing = true;
+    fireEvent.click(show());
+
+    expect(await screen.findByText("Die Änderung konnte nicht gespeichert werden.")).toBeInTheDocument();
+    expect(sent).toEqual([]);
+    expect(show()).toBeEnabled();
+  });
+
   const blocking: Array<[WidgetView["chat"], string]> = [
     ["pending", "Chat wird eingerichtet …"],
     ["unauthorized", "Kanal ist nicht autorisiert"],
@@ -196,13 +227,40 @@ describe("widgets on the desk", () => {
     expect(side.lastElementChild!.previousElementSibling).toBe(screen.getByRole("region", { name: "Ereignisstrom" }));
   });
 
-  it.each([["without a widget", false], ["when the list cannot be read", true]])(
-    "adds nothing %s", async (_, isFailing) => {
-    stored = isFailing ? [widget()] : [];
-    isListFailing = isFailing;
+  it.each([["without a widget", false], ["while the list loads for the first time", true]])(
+    "adds nothing %s", async (_, isLoading) => {
+    stored = isLoading ? [widget()] : [];
+    let finish = () => {};
+    if (isLoading) listGate = new Promise((resolve) => { finish = resolve; });
     await open();
     expect(screen.queryByRole("region", { name: "Widgets" })).not.toBeInTheDocument();
     expect(document.querySelector(".lv-side")!.children).toHaveLength(2);
+    finish();
+    await flush();
+  });
+
+  it("says that the list cannot be read, keeps saying so during the next read, and loads again", async () => {
+    isListFailing = true;
+    const { client } = await open();
+    expect(row().getByRole("heading", { name: "Widgets" })).toBeInTheDocument();
+    expect(row().getByText("Widgets konnten nicht geladen werden.")).toBeInTheDocument();
+    expect(document.querySelector(".lv-side")!.lastElementChild).toBe(screen.getByRole("region", { name: "Widgets" }));
+    const button = row().getByRole("button", { name: "Neu laden" });
+
+    let finish!: () => void;
+    listGate = new Promise((resolve) => { finish = resolve; });
+    act(() => { void client.refetchQueries({ queryKey: keys.widgets("1234") }); });
+    await flush();
+    expect(row().getByRole("button", { name: "Neu laden" })).toBe(button);
+    finish();
+    await flush();
+    expect(row().getByRole("button", { name: "Neu laden" })).toBe(button);
+
+    listGate = null;
+    isListFailing = false;
+    fireEvent.click(button);
+    await waitFor(() => expect(show()).toBeEnabled());
+    expect(row().queryByText("Widgets konnten nicht geladen werden.")).not.toBeInTheDocument();
   });
 
   it("keeps the last state when a later read fails", async () => {

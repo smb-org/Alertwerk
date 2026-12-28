@@ -22,6 +22,8 @@ interface AlertOverviewProps {
   activeSection: "inactive" | "alerts" | "scene";
   children?: ReactNode;
   sceneRequest?: SceneRequest;
+  /** Ob noch offen ist, wann und ob das verlangte Ziel bereit wird. */
+  sceneRequestLoading: boolean;
   alerts: readonly EditorAlert[];
   media: readonly EditorMedia[];
   savedSceneSize: CanvasSize;
@@ -70,7 +72,7 @@ interface AlertOverviewProps {
   onOpenTopfiSettings: () => void;
 }
 
-export function AlertOverview({ store, activeSection, children, alerts, media, savedSceneSize, overlayUrl, pendingIds, sceneRequest, onCreate, onOpen,
+export function AlertOverview({ store, activeSection, children, alerts, media, savedSceneSize, overlayUrl, pendingIds, sceneRequest, sceneRequestLoading, onCreate, onOpen,
   onOpenSceneAlert, onOpenScene, onDuplicate,
   onDelete, onReloadAlert, alertReloading, onReloadConfig, onRetryAlerts, alertsLoadError, alertsLoading, configReloading, pendingSceneFrames,
   topfiFrame, topfiSubtitles, sceneBackground, backgroundPending,
@@ -125,6 +127,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   const hiddenTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...visibilityKeys]
     .filter(([, key]) => hiddenVisibilityKeys.has(key)).map(([target]) => target)), [hiddenVisibilityKeys, visibilityKeys]);
   const focusedRequestId = useRef<number | undefined>(undefined);
+  const waitingRequestId = useRef<number | undefined>(undefined);
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
   const sceneTargets = useMemo(() => [...visibilityKeys.keys()], [visibilityKeys]);
   const visibleTargets = useMemo(() => sceneTargets.filter((target) => !hiddenTargets.has(target)), [hiddenTargets, sceneTargets]);
@@ -152,7 +155,11 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   useEffect(() => {
     if (activeSection !== "scene" || !sceneRequest || typeof sceneRequest.target === "number" ||
         focusedRequestId.current === sceneRequest.id) return;
-    focusedRequestId.current = sceneRequest.id;
+    // Solange das Ziel lädt, hält die Überschrift den Fokus. Steht er danach woanders, bleibt er dort.
+    const isTaken = waitingRequestId.current === sceneRequest.id && document.activeElement !== sceneHeadingRef.current;
+    if (sceneRequestLoading) waitingRequestId.current = sceneRequest.id;
+    if (!sceneRequestLoading || isTaken) focusedRequestId.current = sceneRequest.id;
+    if (isTaken) return;
     const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${sceneRequest.target}"]`);
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
     if (stage) {
@@ -173,7 +180,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
     }
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
     (locked ? sceneHeadingRef.current : frame)?.focus({ preventScroll: true });
-  }, [activeSection, sceneRequest]);
+  }, [activeSection, sceneRequest, sceneRequestLoading]);
 
   async function copyOverlayUrl(): Promise<void> {
     if (!overlayUrl) return;

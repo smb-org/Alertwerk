@@ -8,8 +8,8 @@ const IGNORED_LOGINS_LIMIT = 50;
 
 /** Beschriftung der Einstellungen von Hot Words, im Formular und in „Änderungen“. */
 export const hotWordsLabels = {
-  entries: "Einträge", min_persons: "Wort erscheint ab", operators: "Im Chat bedienen",
-  auto_hide_min: "Selbst ausblenden nach", extra_fillers: "Eigene Füllwörter", ignored_logins: "Bots, die nicht zählen"
+  entries: "Einträge", min_persons: "Wort erscheint ab", auto_hide_min: "Selbst ausblenden nach",
+  operators: "Im Chat bedienen", extra_fillers: "Eigene Füllwörter", ignored_logins: "Bots, die nicht zählen"
 } as const;
 export const operatorLabels = { mods: "Streamer und Mods", broadcaster: "nur Streamer" } as const;
 /** So bald geht ein Widget ohne eigene Frist aus. */
@@ -57,8 +57,6 @@ export const widgetGoneText = "Das Widget gibt es nicht mehr.";
 export const kindTakenText = "Hot Words gibt es in diesem Kanal schon.";
 
 const kindRefused = "Diese Art lässt sich hier nicht anlegen.";
-/** Wie in `writes.tsx`, das dazu „Neu laden“ anbietet. */
-const conflict = "Konflikt: Das Widget wurde zwischenzeitlich geändert.";
 
 const errors: Record<string, string> = {
   chat_capacity: "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.",
@@ -67,9 +65,7 @@ const errors: Record<string, string> = {
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
   widget_not_found: widgetGoneText,
-  chat_unavailable: "Der Chat ist gerade nicht verbunden.",
-  revision_conflict: conflict,
-  record_identity_conflict: conflict
+  chat_unavailable: "Der Chat ist gerade nicht verbunden."
 };
 
 export function widgetErrorText(error: unknown): string {

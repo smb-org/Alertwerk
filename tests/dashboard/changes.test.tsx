@@ -398,8 +398,8 @@ describe("Widgets", () => {
       ["Name", "Hot Words", "Wörter"],
       ["Einträge", "5", "8"],
       ["Wort erscheint ab", "2 Personen", "1 Person"],
-      ["Im Chat bedienen", "Streamer und Mods", "nur Streamer"],
       ["Selbst ausblenden nach", "nach 6 Stunden", "30 Minuten"],
+      ["Im Chat bedienen", "Streamer und Mods", "nur Streamer"],
       ["Eigene Füllwörter", "keine", "halt, so"],
       ["Bots, die nicht zählen", "fossabot", "keine"],
       ["Platz", "X 3 %, Y 5 %, Breite 29 %", "X 10,5 %, Y 20 %, Breite 40 %"]
@@ -425,8 +425,8 @@ describe("Widgets", () => {
     const state = stored();
     const side = await detail(widget(action), action === "delete" ? state : null, action === "create" ? state : null);
     expect(facts(side)).toEqual([
-      ["Name", "Hot Words"], ["Einträge", "5"], ["Wort erscheint ab", "2 Personen"], ["Im Chat bedienen", "Streamer und Mods"],
-      ["Selbst ausblenden nach", "nach 6 Stunden"], ["Eigene Füllwörter", "keine"], ["Bots, die nicht zählen", "fossabot"],
+      ["Name", "Hot Words"], ["Einträge", "5"], ["Wort erscheint ab", "2 Personen"], ["Selbst ausblenden nach", "nach 6 Stunden"],
+      ["Im Chat bedienen", "Streamer und Mods"], ["Eigene Füllwörter", "keine"], ["Bots, die nicht zählen", "fossabot"],
       ["Platz", "X 3 %, Y 5 %, Breite 29 %"]
     ]);
   });
