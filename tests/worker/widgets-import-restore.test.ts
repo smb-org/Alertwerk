@@ -125,4 +125,24 @@ describe("taking back an import", () => {
     const plan = await check(channel, [seq]);
     expect(element(plan, a.record_id as string)).toMatchObject({ status: "impossible", issues: [{ code: "limit_reached", free: 0 }] });
   });
+
+  it("counts an import of which only a changed widget is left, as it does for an alert", async () => {
+    for (const what of ["widget", "alert"]) {
+      const channel = await addChannel();
+      const base: Json = { ...await exportOf(channel), counters: [{ name: "neu", label: "Neu", value: 1, goal: null }] };
+      const importMore = async (more: Json): Promise<number> => {
+        const { status, body } = await importInto(channel, { ...base, ...more });
+        expect(status, JSON.stringify(body)).toBe(200);
+        return lastSeq(channel);
+      };
+      const first = await importMore({});
+      // The same counter again: it leaves no entry, so only what is left of this import tells of it.
+      const second = await importMore(what === "widget" ? { widgets: [exported()] }
+        : { alerts: [...base.alerts as Json[], { ...(base.alerts as Json[])[0], id: 900, name: "Importiert" }] });
+      await sql(channel, `UPDATE ${what} SET name = 'Umbenannt' WHERE name = 'Importiert'`);
+      expect((await takeBack(channel, second)).imported, what).toMatchObject([{ kept: [{ kind: what, name: "Umbenannt", reason: "changed" }] }]);
+      expect((await check(channel, [first], without(first))).imported, what)
+        .toMatchObject([{ seq: first, kept: [{ kind: "counter", name: "Neu", reason: "changed" }] }]);
+    }
+  });
 });

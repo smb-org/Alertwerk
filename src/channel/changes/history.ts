@@ -166,7 +166,8 @@ function hasCreatedLeft(ctx: HistoryContext, seq: number): boolean {
        WHEN 'rule' THEN EXISTS (SELECT 1 FROM rule WHERE record_id = element_key)
        WHEN 'alert' THEN EXISTS (SELECT 1 FROM alert WHERE record_id = element_key)
        WHEN 'list' THEN EXISTS (SELECT 1 FROM user_list WHERE record_id = element_key)
-       WHEN 'counter' THEN EXISTS (SELECT 1 FROM counter WHERE name = element_key) ELSE 0 END LIMIT 1`, seq).toArray().length > 0;
+       WHEN 'counter' THEN EXISTS (SELECT 1 FROM counter WHERE name = element_key)
+       WHEN 'widget' THEN EXISTS (SELECT 1 FROM widget WHERE record_id = element_key) ELSE 0 END LIMIT 1`, seq).toArray().length > 0;
 }
 
 /** All elements of these entries, the oldest first. */
