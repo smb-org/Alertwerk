@@ -1746,13 +1746,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
       runtime: this.widgetRuntime, blockTerms: () => this.blockTerms() };
   }
 
-  protected tapChat(event: Record<string, unknown>, messageId: string, now: number): void {
+  protected tapChat(event: Record<string, unknown>, messageId: string, sentAt: number | null, now: number): void {
     try {
       // What is remembered comes first: without a widget a message must cost nothing, not even the question for the version.
       if (!(this.widgetChatWanted ?? this.widgetsWantChat())) return;
       tapChat({ ...this.widgetContext(), channelId: () => this.readKv("channel_id"),
         isBlocked: (actor) => this.isBlockedActor(actor),
-        wake: () => this.trackBackgroundWork(this.nextWake(now)) }, event, messageId, now);
+        wake: () => this.trackBackgroundWork(this.nextWake(now)) }, event, messageId, sentAt, now);
     } catch (error) {
       console.error(`widget_chat_tap_failed: ${error instanceof Error ? error.name : "unknown"}`);
     }

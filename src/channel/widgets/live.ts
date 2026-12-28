@@ -73,6 +73,8 @@ export function announceSwitch(ctx: WidgetContext, id: number): void {
 /** The round that runs, and the settings of its widget as they are stored: as a text it is easy to see that they changed. */
 export interface RunningRound {
   round: HotWordsRound;
+  /** When it began, from the row that the round belongs to. */
+  shownAt: number;
   settings: string;
 }
 
@@ -83,10 +85,11 @@ export interface RunningRound {
 export function roundInMemory(ctx: RoundContext, now: number): RunningRound | null {
   const { owner, round } = ctx.runtime;
   if (!owner || !round) return null;
-  const row = ctx.sql.exec<{ settings: string }>(`SELECT widget.settings FROM widget_live JOIN widget ON widget.id = widget_live.widget_id
+  const row = ctx.sql.exec<{ settings: string; shown_at: number }>(`SELECT widget.settings, widget_live.shown_at
+    FROM widget_live JOIN widget ON widget.id = widget_live.widget_id
     WHERE widget_live.widget_id = ? AND widget_live.shown_at = ? AND widget_live.hide_at > ? AND widget.record_id = ?`,
   owner.widget_id, owner.shown_at, now, owner.record_id).toArray()[0];
-  if (row) return { round, settings: row.settings };
+  if (row) return { round, shownAt: row.shown_at, settings: row.settings };
   dropRound(ctx.runtime);
   return null;
 }
@@ -106,7 +109,7 @@ export function runningRound(ctx: RoundContext, now: number): RunningRound | nul
   const round = parseRound(parseJson(row.data)) ?? startRound();
   runtime.owner = { widget_id, record_id, shown_at };
   runtime.round = round;
-  return { round, settings };
+  return { round, shownAt: shown_at, settings };
 }
 
 /** For a widget that was just shown or hidden. `shown_at` alone would not tell two showings in the same millisecond apart. */

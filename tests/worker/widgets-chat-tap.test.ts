@@ -158,8 +158,11 @@ describe("beside a rule for chat", () => {
       const before = effects(await untapped(start, true));
       const channel = await addChannel();
       await chatRule(channel);
-      if (isRunning) await running(channel);
-      else await newWidget(channel);
+      if (isRunning) {
+        await running(channel);
+        // The messages are as old as `start`, however long it took to get here.
+        await sql(channel, "UPDATE widget_live SET shown_at = ?", start);
+      } else await newWidget(channel);
       const now = effects(await trace(channel, start));
       expect(now).toEqual(before);
       expect(now.answers).toContain("accepted");
@@ -189,6 +192,47 @@ describe("in a round", () => {
       await channel.rpc.ingest!(CHAT, "1", "doppelt", Date.now(), message(channel, ANNA, "ja"));
     }
     expect(await counts(channel)).toEqual({ ja: 1 });
+  });
+
+  it("counts what was written since it began, not what was written before and comes late", async () => {
+    const channel = await addChannel();
+    const widget = await running(channel);
+    const shownAt = async (): Promise<number> => (await sql(channel, "SELECT shown_at FROM widget_live"))[0]!.shown_at as number;
+    const deliver = (id: string, person: string, text: string, sentAt: number): Promise<unknown> =>
+      channel.rpc.ingest!(CHAT, "1", id, sentAt, message(channel, person, text));
+    const first = await shownAt();
+    await deliver("alt", ANNA, "vorher", first - 1);
+    expect(await counts(channel)).toEqual({});
+    await deliver("genau", ANNA, "ja", first);
+    await deliver("danach", BEN, "nein", first + 1);
+    expect(await counts(channel)).toEqual({ ja: 1, nein: 1 });
+
+    // Delivered again in the next round, which goes by its own beginning, also after a restart.
+    await vi.waitFor(() => { expect(Date.now()).toBeGreaterThan(first + 1); });
+    await show(channel, widget);
+    for (const restart of [false, true]) {
+      if (restart) await evictDurableObject(env.CHANNEL.getByName(channel.id));
+      await deliver("danach", BEN, "nein", first + 1);
+      expect(await counts(channel)).toEqual({});
+    }
+    await deliver("neu", BEN, "nein", await shownAt());
+    expect(await counts(channel)).toEqual({ nein: 1 });
+  });
+
+  it("counts a message of which nobody knows when it was written", async () => {
+    const channel = await addChannel();
+    await running(channel);
+    await inside(channel, (object) => {
+      (object as unknown as { tapChatForTest(event: unknown, messageId: string): void }).tapChatForTest(message(channel, ANNA, "ja"), "ohne");
+    });
+    expect(await counts(channel)).toEqual({ ja: 1 });
+  });
+
+  it("obeys a command that was written before the round began", async () => {
+    const channel = await addChannel();
+    await running(channel);
+    await channel.rpc.ingest!(CHAT, "1", "befehl", 1, message(channel, channel.id, "!hotwords stop"));
+    expect(await sql(channel, "SELECT * FROM widget_live")).toEqual([]);
   });
 
   it("does not count the streamer, an ignored login, or a blocked person", async () => {

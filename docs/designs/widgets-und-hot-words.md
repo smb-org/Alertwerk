@@ -226,6 +226,7 @@ Der Abgriff sitzt in `ingest` unmittelbar **vor** der Stelle, an der Chat ohne R
 - Der Abgriff ruft weder `chatSpamGuard` noch `trackChatMessage` noch `consumeChatActionCapacity`. Tabellen, Statistik und Grenzen der Regeln bleiben unberührt. Die Sekundensperre je Person wäre für das Zählen auch falsch: Sie soll Regeln schonen, hier schützt „je Person und Wort einmal“.
 - Außerhalb einer Runde prüft der Abgriff nur, ob die Nachricht `!hotwords` ist. Ob eine Runde läuft, fragt er die Datenbank einmal nach dem Start des Objekts und nach jedem Ein- oder Ausblenden. Ob ein Widget Chat will, steht in einem Merker im Speicher neben dem Regel-Cache, der mit ihm verfällt (`invalidateRuleCache`).
 - **Doppelt zugestellte Nachrichten** braucht der Abgriff nicht eigens zu erkennen: Gezählt wird je Person und Wort ohnehin einmal, und Commands haben einen eigenen Schlüssel (6.7).
+- **Verspätete Nachrichten** zählen nicht: Liegt der Zeitpunkt der ersten Zustellung vor `shown_at` der laufenden Runde, gehört die Nachricht nicht zu ihr. Für Commands gilt das nicht.
 - **Blockierte Personen** (`isBlockedActor`) zählen nicht. Die Prüfung liest SQL und läuft deshalb erst, wenn die Nachricht sonst zählen würde.
 
 ### 6.3 Was zählt
@@ -328,7 +329,7 @@ Fläche in `deck` mit 12 px Radius, Schrift des Overlays. Der Balken des ersten 
 | Sperrbegriff in der Runde ergänzt | gilt für neue Nachrichten und beim Erzeugen der Anzeige: Das Wort verschwindet sofort |
 | Dieselbe Person schreibt „Ja“, „ja!“ und „JA“ | ein Zähler, einmal |
 | Nachricht nur aus Füllwörtern, Links oder Erwähnungen | zählt nicht |
-| Twitch stellt eine Nachricht doppelt zu | Sie zählt einmal, weil je Person und Wort einmal gilt. Beginnt dazwischen eine neue Runde, kann sie dort einmal zählen |
+| Twitch stellt eine Nachricht doppelt zu | Sie zählt einmal, weil je Person und Wort einmal gilt. Beginnt dazwischen eine neue Runde, zählt sie dort nicht: Sie ist älter als die Runde |
 | Fehler nach dem Release | Es geht nach vorn, einen Rückfallstand gibt es nicht (5.1) |
 | Kanal nicht autorisiert oder inaktiv | Widgets lassen sich einstellen und platzieren; `chat` ist `unauthorized`, `show` einer Chat-Art antwortet `chat_unavailable` |
 
@@ -379,7 +380,7 @@ Der Betreiber sollte wissen: Ein Hot-Words-Widget auf einem Kanal ohne Chat-Rege
 17. `!hotwords` vom Zuschauer: nichts. Vom Mod bei `operators: broadcaster`: nichts. Vom Streamer: an, zweites nach 1 s: nichts, nach 4 s: aus. `!hotwords stop` immer aus. `!hotwords 1 2 3`: nichts.
 18. Command ohne Chat-Regel wirkt. Chat-Regeln laufen neben Hot Words wie zuvor, auch eine auf `!hotwords`: `chatSpamGuard`, `trackChatMessage` und das Minutenlimit sind vom Abgriff unberührt (Zähler vorher und nachher gleich).
 19. Außerhalb einer Runde schreiben 100 Nachrichten keine Zeile. In einer Runde von 12 s mit Dauerchat höchstens drei Zwischenstände.
-20. Objekt mitten in der Runde neu erzeugen: Stand höchstens 5 s alt, niemand zählt doppelt. Mit abgelaufenem `hide_at`: Zeile weg, nichts geladen. Dieselbe `message_id` eines angenommenen `!hotwords` und eines `!hotwords stop` erneut zustellen, auch nach einem Neustart und nach einem Abbruch der Regelauswertung: Der Zustand bleibt. Eine Regel läuft höchstens einmal; nach einem Abbruch holt sie das erst nach einem Neustart nach.
+20. Eine Nachricht von vor dem Einblenden, die spät ankommt, zählt nicht, auch nach einem Neustart. Objekt mitten in der Runde neu erzeugen: Stand höchstens 5 s alt, niemand zählt doppelt. Mit abgelaufenem `hide_at`: Zeile weg, nichts geladen. Dieselbe `message_id` eines angenommenen `!hotwords` und eines `!hotwords stop` erneut zustellen, auch nach einem Neustart und nach einem Abbruch der Regelauswertung: Der Zustand bleibt. Eine Regel läuft höchstens einmal; nach einem Abbruch holt sie das erst nach einem Neustart nach.
 21. Nach `hide` enthält `widget_live` keine Zeile, und nichts, was Hot Words geschrieben hat, enthält eine ID oder ein Wort der Runde. Der Eintrag, den eine Chat-Regel zur selben Nachricht abgelegt hat, bleibt.
 22. Grenzen: Person 3 001 und das elfte Wort einer Person zählen nicht. Wort 501 verdrängt das älteste mit nur einer Person; gibt es keines, zählt es nicht. Der größte Stand bleibt unter 512 KiB.
 23. Drosselung: 50 Zählungen in einer Sekunde ergeben höchstens zwei `widget_data`; ein weiteres Wort unterhalb der Liste von jemandem, der schon mitmacht, keine. Eine neue Person ändert die Zahl der Teilnehmer auch bei unveränderter Liste. Ohne weitere Nachricht sendet der Zeitgeber den Rest binnen 1 s und schreibt den Stand binnen 5 s.

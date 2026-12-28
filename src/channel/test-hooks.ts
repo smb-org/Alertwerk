@@ -741,11 +741,11 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.writeKv("block_terms", JSON.stringify(terms));
   }
 
-  /** A chat message as the widgets get it, without the rules. */
+  /** A chat message as the widgets get it, without the rules and without the time at which it was written. */
   tapChatForTest(event: unknown, messageId: string): void {
     this.requireTestMode();
     if (!isRecord(event)) throw new TypeError("invalid_event_fixture");
-    this.tapChat(event, messageId, Date.now());
+    this.tapChat(event, messageId, null, Date.now());
   }
 
   /** Only what `timing` names is different, and only in this object until it restarts. `Infinity` switches the timer off. */
