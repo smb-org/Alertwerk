@@ -47,7 +47,7 @@ async function bundleClientScript(entry) {
 
 /**
  * Returns the harness:
- * - `send(message)` delivers a server message on the channel socket (opening it first),
+ * - `send(message, socket)` delivers a server message on that socket, or on the first one (opening it first),
  * - `await advanceTo(ms)` runs the timers up to that time, each with the promises it settles, and then the pending
  *   animation frames once; `now()` is the clock,
  * - `sent` lists the messages the page sent on the channel socket, each with its time `at`,
@@ -294,9 +294,9 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     sent,
     now: () => currentTime,
     reloads: () => reloads,
-    send(message) {
-      if (link.readyState !== BrowserSocket.OPEN) link.dispatch("open");
-      link.dispatch("message", { data: JSON.stringify(message) });
+    send(message, socket = link) {
+      if (socket.readyState !== BrowserSocket.OPEN) socket.dispatch("open");
+      socket.dispatch("message", { data: JSON.stringify(message) });
       observeStage();
     },
     async advanceTo(targetTime) {

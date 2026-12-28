@@ -1425,12 +1425,16 @@ function socketClientRuntime(): string {
       try{socket.send('ping');}catch{try{socket.close();}catch{}}
     };
     const checkPong=()=>{if(socket&&socket.readyState===WebSocket.OPEN&&Date.now()-lastPong>45000){try{socket.close(4000,'heartbeat_timeout');}catch{}}};
-    // Fragt, ob es die Seite noch gibt. Neu laden darf nur die erste Nachfrage, die späteren suchen allein nach dem 404.
+    // Fragt, ob es die Seite noch gibt. Nur die erste Nachfrage darf neu laden oder das Verbinden beenden. Die übrigen melden
+    // allein das 404, und nur, solange die Seite nicht wieder verbunden ist.
     const probeReload=async(mayReload)=>{
       if(stopped)return;
       try{
         const response=await fetch(location.href,{cache:'no-store'});
-        if(response.status===404){stopped=true;if(handlers.onGone)handlers.onGone();return;}
+        if(response.status===404){
+          if(mayReload)stopped=true;else if(socket&&socket.readyState===WebSocket.OPEN)return;
+          if(handlers.onGone)handlers.onGone();return;
+        }
         if(!mayReload)return;
         if(response.status===200)requestReload(true);
       }catch{}

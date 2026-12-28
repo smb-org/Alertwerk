@@ -45,7 +45,8 @@ async function open(options) {
     hide_at: loadedAt + hide, settings: {}, data: null, ...values });
   return Object.assign(page, {
     layer,
-    show: (items, scene = SCENE) => page.send({ t: "widgets", scene, items: items.map(item) }),
+    show: (items, scene = SCENE, socket = page.link) =>
+      page.send({ t: "widgets", scene, items: items.map(item) }, socket),
     widget: (id) => layer.querySelector(`[data-widget-id="${String(id)}"]`),
     shown: () => [...layer.children].map((element) => Number(element.dataset.widgetId)),
     openTimers: () => page.timers.filter((timer) => !timer.cancelled)
@@ -187,9 +188,11 @@ for (const [status, kept] of [[404, []], [503, [1, 2]]]) {
   });
 }
 
-// Scheitert die erste Nachfrage oder hat die Seite gerade erst neu geladen, erfährt sie es trotzdem. Neu laden darf sie nur
-// nach der ersten: `answers` sind die Antworten der Reihe nach, `null` steht für einen Abruf ohne Netz.
-for (const [name, { answers, marked = false, gone, reloads = 0 }] of Object.entries({
+// Scheitert die erste Nachfrage oder hat die Seite gerade erst neu geladen, erfährt sie es trotzdem. Neu laden oder aufgeben
+// darf sie nur nach der ersten, sonst verbindet sie sich weiter und zeigt nach dem nächsten `hello` wieder alles: `answers`
+// sind die Antworten der Reihe nach, `null` steht für einen Abruf ohne Netz.
+for (const [name, { answers, marked = false, gone, stops = false, reloads = 0 }] of Object.entries({
+  "404 at once": { answers: [404], gone: true, stops: true },
   "no network, then 404": { answers: [null, 404], gone: true },
   "503, then 404": { answers: [503, 404], gone: true },
   "503 twice, then 404": { answers: [503, 503, 404], gone: true },
@@ -197,7 +200,7 @@ for (const [name, { answers, marked = false, gone, reloads = 0 }] of Object.entr
   "200 right after a reload, then 404": { answers: [200, 404], marked: true, gone: true },
   "200 right after a reload, again and again": { answers: [200, 200, 200], marked: true, gone: false },
   "no network, then 200": { answers: [null, 200, 200], gone: false },
-  "200 at once": { answers: [200], gone: false, reloads: 1 }
+  "200 at once": { answers: [200], gone: false, stops: true, reloads: 1 }
 })) {
   await check(`asking for the page while reconnecting fails: ${name}`, async () => {
     const probes = [];
@@ -207,22 +210,52 @@ for (const [name, { answers, marked = false, gone, reloads = 0 }] of Object.entr
       probes.push(failure);
       return status === null ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve({ status });
     } });
+    const connections = () => page.sockets.filter(({ url }) => url.includes("/ws?r="));
+    const disconnect = async () => {
+      connections().at(-1).dispatch("close", { code: 1006, reason: "" });
+      await page.advanceTo(page.now() + 31_000);
+    };
     page.show([{ id: 1 }, { id: 2 }]);
-    let now = 0;
     for (failure = 1; failure <= answers.length * 5; failure += 1) {
       assert.deepEqual(page.shown(), [1, 2], `before failure ${String(failure)}`);
-      page.sockets.filter(({ url }) => url.includes("/ws?r=")).at(-1).dispatch("close", { code: 1006, reason: "" });
-      await page.advanceTo(now += 31_000);
+      assert.equal(connections().length, failure, "every failure is followed by another attempt");
+      await disconnect();
     }
     assert.deepEqual(probes, answers.map((_, index) => (index + 1) * 5));
     assert.deepEqual(page.shown(), gone ? [] : [1, 2]);
     assert.equal(page.reloads(), reloads);
-    const opened = page.sockets.length;
-    await page.advanceTo(now + 62_000);
-    assert.equal(page.sockets.length, opened, "nothing is left that connects again");
+    assert.equal(page.openTimers().some((timer) => timer.delay > HOUR / 2), !gone, "the timer for hide_at");
+    const tried = answers.length * 5;
+    assert.equal(connections().length, stops ? tried : tried + 1);
+    if (!stops) {
+      await disconnect();
+      assert.equal(connections().length, tried + 2, "it goes on");
+      const socket = connections().at(-1);
+      socket.dispatch("open");
+      assert.deepEqual(socket.sent.map((text) => JSON.parse(text).t), ["hello"]);
+      page.show([{ id: 1 }, { id: 2 }], SCENE, socket);
+      assert.deepEqual(page.shown(), [1, 2]);
+    }
     await page.close();
   });
 }
+
+await check("a 404 that comes after the page is connected again does not clear the layer", async () => {
+  let answer;
+  const page = await open({ session: { "alertwerk.reload.overlay": String(Date.now()) },
+    fetch: () => new Promise((resolve) => { answer = resolve; }) });
+  const last = () => page.sockets.filter(({ url }) => url.includes("/ws?r=")).at(-1);
+  for (let failure = 0; failure < 5; failure += 1) {
+    last().dispatch("close", { code: 1006, reason: "" });
+    await page.advanceTo(page.now() + 31_000);
+  }
+  last().dispatch("open");
+  page.show([{ id: 1 }], SCENE, last());
+  answer({ status: 404 });
+  await page.advanceTo(page.now());
+  assert.deepEqual(page.shown(), [1]);
+  await page.close();
+});
 
 // Auch mit falscher Uhr des Rechners: Die Seite rechnet mit der Serverzeit, zu der sie ausgeliefert wurde.
 for (const clientClockSkewMs of [0, 3 * HOUR, -3 * HOUR]) {
