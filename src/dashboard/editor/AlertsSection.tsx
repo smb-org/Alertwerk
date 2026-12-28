@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { compositionLayerIndexFromErrorPath, uniqueAlertCopyName } from "../../composition-editor-utils";
 import { validateComposition } from "../../shared/compose";
+import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
 import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, historyError, request } from "../data/api";
@@ -26,6 +27,8 @@ import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSn
 import { withDerivedAnchors } from "./voice-setting";
 import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
+import { clampWidgetPlace, useWidgets, useWidgetWrites, widgetsQueryOptions } from "../widgets/widget-data";
+import { widgetErrorText } from "../widgets/widget-texts";
 
 interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -63,6 +66,8 @@ type ConfigSaveVariables = { kind: "box"; w: number; h: number; preset: string; 
 const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
+/** `commitWidgetPlacement` meldet selbst; ohne diese Angabe böte `useWrite` an, den Entwurf der Seite „Widgets“ zu verwerfen. */
+const handledByCaller = { onSaveError: () => undefined };
 
 export function AlertsSection({ channelId, active = true, editorActive = active, sceneRequest, onOpenScene = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
@@ -99,8 +104,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     setNudgePending(flush !== null);
   }, []);
   // Laufende Platzierungen; jede liefert, ob sie geschrieben ist.
-  const placements = useRef(new Map<Promise<boolean>, number | "topfi">());
-  const trackPlacement = useCallback((id: number | "topfi", write: Promise<unknown>): Promise<boolean> => {
+  const placements = useRef(new Map<Promise<boolean>, SceneTarget>());
+  const trackPlacement = useCallback((id: SceneTarget, write: Promise<unknown>): Promise<boolean> => {
     const written: Promise<boolean> = write.then((result) => result === true)
       .finally(() => { placements.current.delete(written); });
     placements.current.set(written, id);
@@ -118,6 +123,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     cancelOpen();
   }, [activeSection, cancelOpen]);
   const [pendingTopfiFrame, setPendingTopfiFrame] = useState<{ x: number; y: number; sw: number } | null>(null);
+  const [pendingWidgetPlace, setPendingWidgetPlace] = useState<{ id: number; place: WidgetPlace } | null>(null);
+  const [widgetPlacementBusy, setWidgetPlacementBusy] = useState(false);
   const [backgroundPending, setBackgroundPending] = useState(false);
   const [manualSavePending, setManualSavePending] = useState(false);
   const [sceneSavePending, setSceneSavePending] = useState(false);
@@ -133,6 +140,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const sceneSaveInFlight = useRef(false);
   const scenePlacementBusyIdsRef = useRef(new Set<number>());
   const topfiPlacementBusyRef = useRef(false);
+  const widgetPlacementBusyRef = useRef(false);
   const backgroundInFlight = useRef(false);
   const placementRetryInFlight = useRef(false);
   const configReloadInFlight = useRef(false);
@@ -186,6 +194,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal })
   });
   const topfiStatusQuery = useQuery(topfiStatusQueryOptions(channelId));
+  const widgetsQuery = useWidgets(channelId, { enabled: activeSection === "scene" });
+  const { saveWidget } = useWidgetWrites(channelId, handledByCaller);
+  // Was diese Fassung nicht zeichnen kann, lässt sich hier auch nicht platzieren.
+  const widgets = useMemo(() => (widgetsQuery.data ?? []).filter(({ kind }) => widgetKindInfo(kind) !== null), [widgetsQuery.data]);
 
   const configSize = readSceneSize(configQuery.data?.config);
   const hasConfigSize = configSize !== null;
@@ -202,7 +214,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const scenePlacementReady = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !scenePlacementError;
   // Topfi braucht nur die eigene Platzierung und die gespeicherte Szenengröße. Alert-Rahmen ersetzen die Größe hier nicht.
   const topfiPlacementReady = hasLoadedTopfi && hasConfigSize && !configQuery.error && !topfiQuery.error;
-  const scenePlacementMessage = scenePlacementReady ? undefined : scenePlacementError
+  // Widgets sperren nichts anderes: Ohne sie bleiben Alerts und Topfi platzierbar.
+  const widgetPlacementReady = widgetsQuery.data !== undefined && hasConfigSize && !configQuery.error && !widgetsQuery.error;
+  const scenePlacementMessage = scenePlacementReady
+    ? widgetsQuery.error ? "Widgets konnten nicht geladen werden." : undefined : scenePlacementError
     ? alertsQuery.error && topfiPlacementReady
       ? "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren."
       : "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
@@ -228,6 +243,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const refetchAlerts = alertsQuery.refetch;
   const refetchConfig = configQuery.refetch;
   const refetchTopfi = topfiQuery.refetch;
+  const shouldRetryWidgets = Boolean(widgetsQuery.error);
+  const refetchWidgets = widgetsQuery.refetch;
   const retryScenePlacements = useCallback(async (): Promise<void> => {
     if (placementRetryInFlight.current) return;
     placementRetryInFlight.current = true;
@@ -236,9 +253,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (shouldRetryAlerts) retries.push(refetchAlerts());
     if (shouldRetryConfig) retries.push(refetchConfig());
     if (shouldRetryTopfi) retries.push(refetchTopfi());
+    if (shouldRetryWidgets) retries.push(refetchWidgets());
     try { await Promise.all(retries); }
     finally { placementRetryInFlight.current = false; setPlacementRetrying(false); }
-  }, [refetchAlerts, refetchConfig, refetchTopfi, shouldRetryAlerts, shouldRetryConfig, shouldRetryTopfi]);
+  }, [refetchAlerts, refetchConfig, refetchTopfi, refetchWidgets, shouldRetryAlerts, shouldRetryConfig, shouldRetryTopfi,
+    shouldRetryWidgets]);
 
   const alertSaveWrite = useWrite<AlertSaveVariables, EditorAlert>({
     channelId, resource: "alerts",
@@ -624,7 +643,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     const unregisterScene = registerDraft("scene", {
       dirty: snapshot.boxDirty,
-      pending: nudgePending || scenePlacementBusyIds.size > 0 || topfiPlacementBusy || backgroundPending || sceneSavePending,
+      pending: nudgePending || scenePlacementBusyIds.size > 0 || topfiPlacementBusy || widgetPlacementBusy || backgroundPending ||
+        sceneSavePending,
       valid: !configWrite.isPending && !sceneSavePending,
       save: saveScene,
       discard: discardScene
@@ -632,7 +652,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     return () => { unregisterAlerts(); unregisterScene(); };
   }, [alertDraftDirty, alertSaveWrite.isPending, backgroundPending, configWrite.isPending, deleteWrite.isPending, discard,
     discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
-    snapshot.editorOpen, topfiPlacementBusy]);
+    snapshot.editorOpen, topfiPlacementBusy, widgetPlacementBusy]);
 
   function setPending(id: number, value: boolean): void {
     if (value) pendingIdsRef.current.add(id); else pendingIdsRef.current.delete(id);
@@ -912,6 +932,35 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
   }
 
+  async function commitWidgetPlacement(start: WidgetView, wanted: WidgetPlace): Promise<boolean | void> {
+    if (!widgetPlacementReady || widgetPlacementBusyRef.current) return;
+    const place = clampWidgetPlace(wanted);
+    if (place.x === start.place.x && place.y === start.place.y && place.sw === start.place.sw) return true;
+    setPendingWidgetPlace({ id: start.id, place });
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) { setPendingWidgetPlace(null); return; }
+    widgetPlacementBusyRef.current = true;
+    setWidgetPlacementBusy(true);
+    try {
+      const saved = await saveWidget.run({ id: start.id, place, expected_revision: start.revision,
+        expected_record_id: start.record_id }, true);
+      if (!saved) return;
+      return true;
+    } catch (error) {
+      if (isPlacementConflict(error)) {
+        toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
+        try {
+          await queryClient.cancelQueries({ queryKey: keys.widgets(channelId) });
+          await queryClient.fetchQuery(widgetsQueryOptions(channelId));
+        } catch { toast("Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.", "error"); }
+      } else toast(widgetErrorText(error), "error");
+    } finally {
+      setPendingWidgetPlace(null);
+      widgetPlacementBusyRef.current = false;
+      setWidgetPlacementBusy(false);
+    }
+  }
+
   async function changeBackground(value: SceneBackground): Promise<void> {
     if (backgroundInFlight.current) return;
     const seen = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
@@ -969,12 +1018,16 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onDelete={(body) => remove(deleteTarget, body)} onClose={() => setDeleteTarget(null)} />}
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
       sceneRequest={sceneRequest}
+      sceneRequestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
       alertsLoadError={Boolean(alertsQuery.error)} alertsLoading={alertsQuery.isPending} onRetryAlerts={() => { void alertsQuery.refetch(); }}
-      scenePlacementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
+      scenePlacementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} scenePlacementMessage={scenePlacementMessage}
+      scenePlacementError={scenePlacementError || widgetsQuery.isError}
       scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
       topfiPlacementPending={topfiPlacementBusy}
+      widgets={widgets} pendingWidgetPlace={pendingWidgetPlace} widgetPlacementReady={widgetPlacementReady}
+      widgetPlacementPending={widgetPlacementBusy}
       onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { if (!deleteInFlight.current && !pendingIdsRef.current.has(alert.id)) setDeleteTarget(alert); }}
       onReloadConfig={() => { void reloadConfig(); }} configReloading={configReloading} pendingSceneFrames={pendingSceneFrames}
       onRetryPlacements={() => { void retryScenePlacements(); }} topfiFrame={topfiFrame}
@@ -992,6 +1045,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onAlertPlacementCommit={(alert, frame, doc, confirmed) =>
         trackPlacement(alert.id, commitAlertPlacement(alert, frame, doc, confirmed))}
       onTopfiPlacementCommit={(start, frame) => trackPlacement("topfi", commitTopfiPlacement(start, frame))}
+      onWidgetPlacementCommit={(start, place) => trackPlacement(`widget:${start.id}`, commitWidgetPlacement(start, place))}
       onSceneSelect={cancelOpen}
       onNudgeChange={handleNudgeChange}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}

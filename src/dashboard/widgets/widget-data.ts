@@ -1,0 +1,129 @@
+/** Abfrage und Schreibwege der Widgets für Seite, Pult und Szene. */
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
+import { ApiError, request } from "../data/api";
+import { keys } from "../data/keys";
+import { useWrite } from "../data/writes";
+import { channelError } from "../sections/channel-errors";
+import { widgetErrorText } from "./widget-texts";
+
+const POLL_MS = 5_000;
+/** Bei diesen Codes stimmt der gezeigte Stand nicht mehr. */
+const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind_taken"]);
+
+/** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. */
+export interface WidgetIdentity {
+  id: number;
+  expected_revision: number;
+  expected_record_id: string;
+}
+
+export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown>; place?: WidgetPlace };
+
+const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
+
+const readWidgets = async (channelId: string, signal?: AbortSignal): Promise<WidgetView[]> =>
+  (await request<{ widgets?: WidgetView[] }>(`${channelApi(channelId)}/widgets`, { signal })).widgets ?? [];
+
+export const widgetsQueryOptions = (channelId: string) => ({
+  queryKey: keys.widgets(channelId),
+  queryFn: ({ signal }: { signal: AbortSignal }) => readWidgets(channelId, signal),
+  staleTime: 0
+});
+
+/** `poll` fragt alle 5 s neu ab, für Pult und Seite, solange sie sichtbar sind. */
+export function useWidgets(channelId: string, { enabled = true, poll = false }: { enabled?: boolean; poll?: boolean } = {}) {
+  return useQuery({
+    ...widgetsQueryOptions(channelId),
+    enabled,
+    refetchInterval: enabled && poll ? POLL_MS : false
+  });
+}
+
+/**
+ * Den gespeicherten Stand übernehmen, falls das Nachladen scheiterte oder die Abfrage ruht: Ein offener Entwurf der Seite
+ * „Widgets“ gälte sonst weiter als ungespeichert.
+ */
+export function adoptSavedWidget(queryClient: QueryClient, channelId: string, saved: WidgetView): void {
+  queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) => current?.map((item) =>
+    item.record_id === saved.record_id && item.revision < saved.revision ? saved : item));
+}
+
+/**
+ * Jedes `run` liefert `undefined`, wenn die Rückfrage abgelehnt wurde oder derselbe Schreibvorgang schon läuft, und wirft,
+ * wenn der Server ablehnt. Vor dem Wurf meldet `useWrite` den Fehler, bei einem Konflikt mit „Neu laden“, das den Entwurf
+ * der Seite „Widgets“ verwirft.
+ *
+ * `onSaveError` ersetzt diese Behandlung für `saveWidget` ganz: keine Meldung, kein „Neu laden“, kein verworfener Entwurf.
+ * Melden und `keys.widgets` neu laden muss dann der Aufrufer; `run` wirft weiterhin.
+ */
+export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveError?: (error: unknown, variables: WidgetSave) => void } = {}) {
+  const queryClient = useQueryClient();
+  const api = channelApi(channelId);
+  const shared = { channelId, resource: "widgets", errorText: widgetErrorText };
+
+  async function send<T>(path: string, method: string, body: unknown): Promise<T> {
+    try {
+      return await request<T>(`${api}/widgets${path}`, { method, body });
+    } catch (error) {
+      if (error instanceof ApiError && staleCodes.has(error.code)) {
+        void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
+      }
+      throw error;
+    }
+  }
+
+  const createWidget = useWrite<{ kind: string }, WidgetView>({
+    ...shared,
+    ask: false,
+    fn: ({ kind }) => send("", "POST", { kind, name: widgetKindInfo(kind)?.label ?? kind })
+  });
+  const saveWidget = useWrite<WidgetSave, WidgetView>({
+    ...shared,
+    onError: onSaveError,
+    onSaved: (saved) => adoptSavedWidget(queryClient, channelId, saved),
+    fn: ({ id, ...body }) => send(`/${String(id)}`, "PUT", body)
+  });
+  const deleteWidget = useWrite<WidgetIdentity, null>({
+    ...shared,
+    ask: "delete",
+    fn: ({ id, ...body }) => send(`/${String(id)}`, "DELETE", body)
+  });
+  const showWidget = useWrite<{ id: number }, null>({
+    ...shared,
+    ask: "show",
+    fn: async ({ id }) => {
+      // `show` beginnt immer neu. Hat inzwischen `!hotwords` im Chat eingeblendet, liefe die Runde sonst wieder bei null
+      // los. Ohne `fetchQuery`, damit kein `cancelQueries` das Nachsehen abbricht.
+      const widgets = await readWidgets(channelId);
+      if (widgets.some((widget) => widget.id === id && widget.live !== null)) return null;
+      return send(`/${String(id)}/show`, "POST", {});
+    }
+  });
+  const hideWidget = useWrite<{ id: number }, null>({
+    ...shared,
+    ask: false,
+    fn: ({ id }) => send(`/${String(id)}/hide`, "POST", {})
+  });
+  // Derselbe Abgleich wie unter „Verbindung“. Er wartet auf Twitch, „Ausblenden“ darf dahinter nicht anstehen.
+  const retryChat = useWrite<void, unknown>({
+    ...shared,
+    parallel: true,
+    errorText: channelError,
+    fn: async () => {
+      try {
+        return await request(`${api}/subscriptions/reconcile`, { method: "POST", body: {} });
+      } finally {
+        void queryClient.invalidateQueries({ queryKey: keys.subscriptions(channelId) });
+        void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
+      }
+    }
+  });
+
+  return { createWidget, saveWidget, deleteWidget, showWidget, hideWidget, retryChat };
+}
+
+/** Hält einen Platz in den Grenzen von `validateWidgetPlace`, wie bei Alerts. */
+export function clampWidgetPlace({ x, y, sw }: WidgetPlace): WidgetPlace {
+  return { x: Math.max(-50, Math.min(150, x)), y: Math.max(-50, Math.min(150, y)), sw: Math.max(1, Math.min(150, sw)) };
+}

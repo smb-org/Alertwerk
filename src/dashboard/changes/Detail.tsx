@@ -9,8 +9,8 @@ import { Icon } from "../shell/icons";
 import { AlertPreview } from "../sections/AlertPreview";
 import { channelApi, planRestore, type CheckEntry } from "./restore";
 import {
-  actorText, canRestore, changedRows, elementName, entryTitle, fieldLabel, fieldValue, fullTime, isBringBack, issueText,
-  kindOf, lastChangeText, noRestoreText, remainingText, ruleSentence
+  actorText, canRestore, changedRows, elementName, entryTitle, fieldLabel, fieldValue, flatState, fullTime, isBringBack,
+  issueText, kindOf, lastChangeText, noRestoreText, remainingText, ruleSentence, widgetFields
 } from "./texts";
 
 export function Detail({ channelId, seq, foreign, working, primary, focus, onBack, onBringBack }: {
@@ -105,7 +105,8 @@ function Element({ channelId, element, single, compact, showPreview }: {
 }
 
 const factFields: Partial<Record<string, readonly string[]>> = {
-  counter: ["label", "value", "goal"], list_members: ["members"], list: ["members"], media: ["kind", "bytes"]
+  counter: ["label", "value", "goal"], list_members: ["members"], list: ["members"], media: ["kind", "bytes"],
+  widget: widgetFields
 };
 
 function ElementBody({ channelId, element, showPreview }: { channelId: string; element: ChangeDetailElement; showPreview: boolean }) {
@@ -113,7 +114,7 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
   const { before, after, refs, available } = element;
   const changed = before !== null && after !== null;
   const rows = changedRows(element);
-  const facts = !changed && element.kind in factFields ? before ?? after : null;
+  const facts = !changed && element.kind in factFields ? flatState(element.kind, before ?? after) : null;
   const sentences = element.kind === "rule" && !changed
     ? [before !== null ? ["Vorher", ruleSentence(before, refs)] : null, after !== null ? ["Nachher", ruleSentence(after, refs)] : null]
       .filter((item): item is [string, string | null] => item !== null) : [];

@@ -34,7 +34,7 @@
 .scene-stage-wrap{display:grid;place-items:start center;min-width:0;height:var(--scene-height);min-height:280px;container-type:size}
 .scene-stage{position:relative;width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px;outline:1px solid var(--color-signal);isolation:isolate}
 .scene-stage[data-bg=image]{background-repeat:no-repeat;background-size:100% 100%}
-.scene-frame,.scene-topfi{position:absolute;box-sizing:border-box;overflow:hidden;touch-action:none;user-select:none}
+.scene-frame,.scene-topfi,.scene-widget{position:absolute;box-sizing:border-box;overflow:hidden;touch-action:none;user-select:none}
 .scene-frame{border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);background:var(--color-scrim-soft);cursor:move}
 .scene-frame.is-outline{background:transparent}
 .scene-frame.is-selected,.scene-topfi.is-selected{outline:2px solid var(--color-signal);outline-offset:-2px}
@@ -46,6 +46,12 @@
 .scene-topfi{z-index:3;border:2px solid var(--color-ev-points);border-radius:12px;background:linear-gradient(145deg,var(--color-topfi-from),var(--color-topfi-to));color:var(--color-ink);cursor:move;container-type:inline-size}
 .scene-topfi.is-outline{border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);background:transparent}
 .scene-topfi .scene-frame-name{color:var(--color-topfi-mint)}
+/* Kein border: Die Schicht darin muss genau so breit sein wie der Platz im Overlay. Die Linie liegt über der Zeichnung. */
+.scene-widget{cursor:move}
+.scene-widget::after{position:absolute;inset:0;border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);pointer-events:none;content:""}
+.scene-widget.is-selected{outline:none}
+.scene-widget.is-selected::after{border:2px solid var(--color-signal)}
+.scene-widget-layer{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:none}
 /* Helle Quadrate innen in den Ecken; außen würde der Rahmen sie abschneiden. */
 .scene-resize-handle{position:absolute;z-index:12;width:14px;height:14px;min-height:0;padding:0;border:1px solid var(--color-ground);border-radius:4px;background:var(--color-ink);touch-action:none}
 .scene-resize-handle:hover:not(:disabled){background:var(--color-ink)}
@@ -111,7 +117,7 @@
   .scene-view-layout{grid-template-columns:minmax(0,1fr);gap:8px}
   .scene-stage-wrap{display:block;container-type:normal;height:auto;min-height:0}
   .scene-stage{width:100%;height:auto;max-width:none;aspect-ratio:var(--scene-ratio)}
-  .scene-stage,.scene-frame,.scene-topfi{pointer-events:auto;touch-action:pan-y}
+  .scene-stage,.scene-frame,.scene-topfi,.scene-widget{pointer-events:auto;touch-action:pan-y}
 }
 @media(max-width:600px){
   .scene-toolbar-background-row .scene-bg-control{display:flex;flex-wrap:wrap;width:100%;padding:0}

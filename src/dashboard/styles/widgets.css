@@ -1,0 +1,56 @@
+/* Seite „Widgets“ und der Schalter eines Widgets, den auch das Pult zeigt. Nur die Tokens aus app.css. */
+
+.wg-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.mt-page .wg-widget{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
+.wg-widget>.mt-title h2{font-size:26px;font-weight:800}
+
+/* Hinzufügen */
+.wg-add{position:relative;flex:none}
+.wg-add>summary{display:flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);font-size:14px;font-weight:600;list-style:none;cursor:pointer}
+.wg-add>summary::-webkit-details-marker{display:none}
+.wg-add>summary:hover{border-color:var(--color-line-ctl)}
+.wg-add>summary:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.wg-add>div{position:absolute;right:0;top:calc(100% + 8px);z-index:20;display:grid;gap:2px;width:max-content;min-width:100%;max-width:min(300px,calc(100vw - 32px))}
+.mt-state .wg-add>div{right:auto;left:0}
+.wg-add>div button{display:grid;align-content:center;gap:2px;min-height:36px;padding:6px 10px;border:0;background:transparent;font-size:14px;text-align:left}
+.wg-add>div button:hover:not(:disabled){background:var(--color-raised)}
+.wg-add small{font-size:12px}
+
+/* Schalter: Der Knopf steht vorn und ist immer gleich breit, der Zustand daneben darf länger werden. */
+.wg-switch{display:flex;align-items:flex-start;gap:4px 12px;min-height:44px;min-width:0;margin:0}
+.wg-switch .wg-toggle{flex:none;width:112px;height:36px;min-height:36px;padding:0;font-size:14px;font-weight:600}
+.wg-state{display:flex;flex:1 1 0;flex-wrap:wrap;align-items:center;gap:0 12px;min-width:0;min-height:36px;font-size:14px}
+.wg-state p{min-width:0;margin:0}
+.wg-switch .wg-link{min-height:32px;padding:0 2px;border:0;background:transparent;color:var(--color-ink);font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.wg-switch .wg-link:disabled{color:var(--color-muted)}
+.wg-outdated{display:flex;flex-basis:100%;align-items:center;gap:6px;color:var(--color-signal);font-size:13px}
+.wg-outdated svg{flex:none}
+
+/* Einstellungen von Hot Words */
+.wg-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 48px;align-items:start}
+.wg-column{display:grid;gap:12px;align-content:start;grid-template-columns:minmax(0,1fr);min-width:0}
+.wg-field{display:grid;gap:4px;align-content:start;min-width:0}
+.wg-field>label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
+.wg-input{display:flex;align-items:center;gap:8px;min-width:0}
+.wg-input input{flex:1 1 0;max-width:420px}
+.mt-page .wg-input .wg-number{flex:none;width:72px;font-variant-numeric:tabular-nums}
+.wg-input button{flex:none;height:36px;min-height:36px}
+.wg-input [aria-invalid=true]{border-color:var(--color-danger)}
+.mt-page .wg-help{min-height:20px}
+.wg-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}
+.wg-operators{display:flex;flex-wrap:wrap;gap:0 24px;min-width:0;margin:0;padding:0;border:0}
+.wg-operators label{display:flex;align-items:center;gap:8px;min-height:36px;color:var(--color-ink);font-size:14px;cursor:pointer}
+.mt-page .wg-operators input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--color-signal)}
+.wg-list{display:grid;gap:4px;min-width:0}
+.wg-list .term-chip>span{min-width:0}
+
+@media(max-width:899px){
+  .wg-form{grid-template-columns:minmax(0,1fr)}
+  .wg-add>summary,.wg-add>div button,.wg-operators label{min-height:44px}
+  .wg-switch .wg-toggle,.wg-input button,.mt-page .wg-input input{height:44px;min-height:44px}
+  .wg-state,.wg-switch .wg-link{min-height:44px}
+  /* Der Grund an einem Listenfeld oder halb breiten Feld braucht hier zwei Zeilen. */
+  :is(.wg-list,.wg-pair) .wg-help{min-height:40px}
+  .wg-list .wg-help{scroll-margin-bottom:150px}
+  .wg-form .term-chip,.wg-form .term-chip-remove{min-width:44px;min-height:44px}
+}

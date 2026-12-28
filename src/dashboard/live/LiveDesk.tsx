@@ -4,13 +4,14 @@ import { followView } from "../shell/Rail";
 import { hashOf, type ViewId } from "../shell/views";
 import { EventStream } from "./EventStream";
 import { LiveCounters } from "./LiveCounters";
+import { LiveWidgets } from "./LiveWidgets";
 import { Stage } from "./Stage";
 import { TestDesk } from "./TestDesk";
 import "../styles/live.css";
 
-export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, admin = false, onJump = () => undefined }: {
+export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, role = "manager", admin = false, onJump = () => undefined }: {
   channelId: string; active: boolean; onOpenEvent: (seq: number) => void; onOpenView: (view: ViewId) => void;
-  admin?: boolean; onJump?: (target: JumpTarget) => void;
+  role?: string; admin?: boolean; onJump?: (target: JumpTarget) => void;
 }) {
   // Liest nur mit: abgefragt wird der Status vom Kopf.
   const { since, failed, status } = useLiveSince(channelId, false);
@@ -31,6 +32,7 @@ export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, admin = f
       <div className="lv-side">
         <LiveCounters channelId={channelId} active={active} onOpenCounters={() => onOpenView("counters")} />
         <EventStream channelId={channelId} active={active} onOpenEvent={onOpenEvent} admin={admin} onJump={onJump} />
+        <LiveWidgets channelId={channelId} active={active} canRetry={role === "owner" || role === "admin"} />
       </div>
     </div>
   </div>;

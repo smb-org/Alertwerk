@@ -1,6 +1,6 @@
 ---
 name: Alertwerk
-description: Dashboard „Stellwerk" für selbst betriebene Twitch-Alerts. Sechs Orte, Linienplan, ruhige Flächen.
+description: Dashboard „Stellwerk" für selbst betriebene Twitch-Alerts. Sieben Orte, Linienplan, ruhige Flächen.
 colors:
   ground: "#10201f"
   deck: "#182c2b"
@@ -189,7 +189,7 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 
 **Key Characteristics:**
 
-- Sechs Orte: Live, Regeln, Alerts, Material, Kanal, Änderungen. Jeder hat eine Adresse.
+- Sieben Orte: Live, Regeln, Alerts, Widgets, Material, Kanal, Änderungen. Jeder hat eine Adresse.
 - Gefüllt ist nur, was gewählt ist, und die eine Hauptaktion. Alles andere trennen Text, Linie und Abstand.
 - Die Farbe eines Ereignisses ist überall dieselbe und steht nie allein: Name oder Icon stehen dabei.
 - Zwei Radien: 8px für Bedienelemente, 12px für Flächen.
@@ -453,6 +453,14 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 - **Zähler:** große Zahl (28px) mit plus/minus, Ziel als 6px-Balken in `ink`.
 - **Medien:** Kacheln mit Vorschau und Name; Abspielen ist ein Knopf, nichts startet von selbst. Upload-Fortschritt, Kontingent und Verwendung sind sichtbar.
 
+### Widgets
+
+- **Seite:** „Widget hinzufügen“ steht im Kopf, ohne Widget unter „Noch kein Widget.“. Eine Art, die nur einmal geht, bleibt danach mit Grund gesperrt im Menü. Neben dem Namen stehen „In der Szene platzieren“ und „Widget löschen“ als Text.
+- **Schalter** (Seite und Pult): „Einblenden“ oder „Ausblenden“, immer gleich breit, daneben der Zustand in Worten („Ausgeblendet · Chat verbunden“). Ist das Einblenden gesperrt, steht dort der Grund. Ausblenden geht immer und fragt nie nach.
+- **Einstellungen:** zwei Spalten, bis 899px eine. Listen von Wörtern sind Chips unter ihrem Eingabefeld. Gespeichert wird über den Speicherstand im Kopf.
+- **Szene:** Das Widget steht unter den Alerts, gezeichnet wie im Overlay mit Beispieldaten. Ein Namensschild hat es nicht, es zeigt seinen Namen selbst.
+- **Pult:** Die Zeile steht als Letztes unter dem Ereignisstrom, der dafür nur ab 1100px Breite Höhe abgibt; darüber rückt nichts. Ohne Widget fehlt sie.
+
 ### Dialoge, Rückfragen, Meldungen
 
 - **Dialog:** natives `<dialog>`, bis 520px, 12px, `deck`, Rand `float-line`, Schatten `--shadow`; Escape ist „Abbrechen", Fehler in reservierter Zeile. Einfache Fragen (Regeländerungen verwerfen, Liste ohne Regel löschen, Manager entfernen) nutzen `window.confirm`.
@@ -489,7 +497,7 @@ Deutsch, du-Form, kurz. Knöpfe nennen die Handlung („Speichern", „Zu deinem
 
 ### Änderungen
 
-Der Verlauf ist der sechste Ort der Leiste; am Handy öffnet ihn das Uhr-Symbol im Kopf. Liste und Einzelheiten stehen nebeneinander, unter 1200 px nacheinander mit „Zurück“. Kopf und Fuß beider Spalten bleiben stehen, nur der Inhalt rollt.
+Der Verlauf ist der siebte Ort der Leiste; am Handy öffnet ihn das Uhr-Symbol im Kopf. Liste und Einzelheiten stehen nebeneinander, unter 1200 px nacheinander mit „Zurück“. Kopf und Fuß beider Spalten bleiben stehen, nur der Inhalt rollt.
 
 - **Zeile:** Zeit, Art-Symbol, was passiert ist, wer mit Rolle, Restzeit. Einen Haken hat nur, was zurückgeholt werden kann. „Zurückholen“ steht nur an Zeilen mit Gelöschtem, als Textlink. Die gezeigte Zeile liegt auf `--picked`.
 - **Vorher und Nachher:** geänderte Felder in Worten, der alte Wert durchgestrichen, der neue unterstrichen. Regeln als Satz, Alerts als Vorschau.

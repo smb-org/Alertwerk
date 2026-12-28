@@ -75,11 +75,11 @@ test("SPA shell keeps its frame and head in place while views change", async ({ 
     { id: "rules", name: "Regeln" }, { id: "alerts", name: "Galerie" }, { id: "scene", name: "Szene" },
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
-    { id: "team", name: "Team" },
+    { id: "team", name: "Team" }, { id: "widgets", name: "Widgets" },
     { id: "desk", name: "Pult" }, { id: "event-log", name: "Ereignisse" }, { id: "changes", name: "Änderungen" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
-  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal", "Änderungen"]);
+  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
   await expect(page.locator("[data-panel]")).toHaveCount(sections.length);
   const frame = async () => ({ rail: await rail.boundingBox(), header: await page.locator(".channel-header").boundingBox(),
     live: await page.locator("[data-live-status]").boundingBox(), overlay: await page.locator("[data-shell-status]").boundingBox() });
@@ -964,7 +964,7 @@ test.describe("full-width sections", () => {
     await expect(page.locator(`[data-panel=${id}]`)).toBeVisible();
   }
 
-  for (const id of ["topfi", "voice", "connection", "team", "lists", "counters", "media"]) {
+  for (const id of ["topfi", "voice", "connection", "team", "lists", "counters", "media", "widgets"]) {
     test(`changed sections fit a 360 px wide window: ${id}`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 740 });
       await openSection(page, id);
