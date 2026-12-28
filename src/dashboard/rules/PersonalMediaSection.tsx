@@ -49,9 +49,7 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const { restore, isPending: restoring } = useRestoreMedia(channelId);
 
-  const [seenVersion, setSeenVersion] = useState(editVersion);
-  if (seenVersion !== editVersion) {
-    setSeenVersion(editVersion);
+  function clearInput(): void {
     setLogin("");
     setQuery("");
     setBusy(false);
@@ -59,10 +57,18 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
     setPicking(null);
     setAnnouncement({ text: "", count: 0 });
   }
-  useLayoutEffect(() => () => {
+
+  function cancelLookup(): void {
     pending.current?.abort();
     pending.current = null;
-  }, [channelId, editVersion]);
+  }
+
+  const [seenVersion, setSeenVersion] = useState(editVersion);
+  if (seenVersion !== editVersion) {
+    setSeenVersion(editVersion);
+    clearInput();
+  }
+  useLayoutEffect(() => cancelLookup, [channelId, editVersion]);
 
   useLayoutEffect(() => {
     if (!focusTarget) return;
@@ -126,7 +132,8 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
       return;
     }
     const known = checkNewPerson(refreshPersonNames(draftRef.current, names), { login: wanted });
-    if (known?.issue === "duplicate") { showExisting(known.person); return; }
+    // Ohne Abfrage nur, wenn Twitch den Namen heute bestätigt hat: Ein gespeicherter kann inzwischen jemand anderem gehören.
+    if (known?.issue === "duplicate" && names.has(known.person.user_id)) { showExisting(known.person); return; }
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
@@ -137,8 +144,10 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
     pending.current = null;
     setBusy(false);
     // Wer inzwischen in einem anderen Feld ist, bleibt dort. `body`: „Hinzufügen“ verliert den Fokus, wenn es sperrt.
+    // Ist die Ansicht versteckt (sie bleibt eingehängt), bleibt es beim Eintragen: kein Fokus, kein Dialog über der anderen.
+    const hidden = Boolean(rootRef.current?.closest("[hidden]"));
     const focused = document.activeElement;
-    const moveFocus = !focused || [fieldRef.current, addRef.current, document.body].some((element) => element === focused);
+    const moveFocus = !hidden && (!focused || [fieldRef.current, addRef.current, document.body].some((element) => element === focused));
     if (answer.state !== "found") {
       fail(answer.state === "not_found" ? `Kein Twitch-Konto mit dem Namen „${wanted}“ gefunden.`
         : "Twitch antwortet gerade nicht. Der Name wurde nicht eingetragen.");
@@ -161,7 +170,7 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
     setLogin("");
     setQuery("");
     // Eine inzwischen geöffnete Auswahl bleibt; die neue Zeile sagt selbst, dass ihr ein Video fehlt.
-    setPicking((open) => open ?? { userId: user_id, added: true });
+    if (!hidden) setPicking((open) => open ?? { userId: user_id, added: true });
     announce(`${personLabel(person)} hinzugefügt. ${personCountText(personalPeople(current).length + 1)}.`);
   }
 
@@ -196,6 +205,9 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
       <button type="button" className="satz-link" onClick={() => {
         // Nur eine leere Tabelle: Sonst griffe die Regel mit einem Klick für alle.
         onChange((rule) => personalPeople(rule).length === 0 ? removePersonalTable(rule) : rule);
+        // Eine laufende Abfrage gehört zur alten Tabelle, nicht zu einer danach neu angelegten.
+        cancelLookup();
+        clearInput();
         setFocusTarget({ at: "entry" });
       }}>Tabelle entfernen</button></div>}
     {people.length > 0 && visible.length === 0 && <p className="personal-none">Keine Person gefunden.</p>}

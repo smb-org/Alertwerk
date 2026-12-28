@@ -61,7 +61,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 /** Was der Editor um den Abschnitt herum tut: Entwurf, Bearbeitungsstand, „Entwurf ändern“ am heutigen Entwurf. */
-const editor = {} as { draft: Rule; changes: number; set: (apply: (rule: Rule) => Rule) => void; bump: (next?: Rule) => void };
+const editor = {} as { draft: Rule; names: ReadonlyMap<string, unknown>; changes: number; set: (apply: (rule: Rule) => Rule) => void; bump: (next?: Rule) => void };
 
 function Editor({ rule, stored }: { rule: Rule; stored: Rule | undefined }) {
   const [draft, setDraft] = useState(rule);
@@ -81,6 +81,7 @@ function Editor({ rule, stored }: { rule: Rule; stored: Rule | undefined }) {
   });
   const source = usePersonalMediaLibrary("fixture", hasPersonalTable(draft));
   const names = usePersonNames("fixture", stored, true);
+  useLayoutEffect(() => { editor.names = names; }, [names]);
   return <PersonalMediaSection channelId="fixture" draft={draft} onChange={change} editVersion={version}
     lostTable={lostTableNote(stored, draft)} limitReached={conditionLimitReached(draft)} source={source} names={names} />;
 }
@@ -104,6 +105,12 @@ function enter(name: string): void {
   fireEvent.change(field(), { target: { value: name } });
   fireEvent.keyDown(field(), { key: "Enter" });
 }
+/** Twitch nennt für `ids` diese Personen, ihre Namen gelten also heute. Ein Name aus dem Feld führt zu `asked`. */
+function confirmNames(confirmed: PersonalMediaPerson[], asked: UserLookupResult["users"][number] = userD): void {
+  lookup = (query) => query.has("ids")
+    ? found(...confirmed.map(({ user_id, login, display_name }) => ({ user_id, login, display_name }))) : found(asked);
+}
+const namesLoaded = () => waitFor(() => expect(editor.names.size).toBeGreaterThan(0));
 function gate(): { release: (response: Response) => Promise<void> } {
   let open!: (response: Response) => void;
   const waiting = new Promise<Response>((resolve) => { open = resolve; });
@@ -229,14 +236,29 @@ describe("PersonalMediaSection: Hinzufügen", () => {
     expect(field()).not.toHaveAttribute("aria-invalid");
   });
 
-  it("führt bei einer schon eingetragenen Person zu ihrer Zeile, ohne Twitch zu fragen", () => {
-    show(makeRule([table([personA, personB])]));
+  it("führt bei einer schon eingetragenen Person mit heute bestätigtem Namen zu ihrer Zeile, ohne Twitch zu fragen", async () => {
+    confirmNames([personA, personB]);
+    const stored = makeRule([table([personA, personB])]);
+    show(stored, stored);
+    await namesLoaded();
     enter("PERSON_B");
     expect(line()).toHaveTextContent("Person_B steht schon in der Tabelle.");
     expect(field()).toHaveAttribute("aria-invalid", "true");
     expect(videosOf("Person_B")).toHaveFocus();
     expect(lookups()).toHaveLength(0);
     expect(people()).toHaveLength(2);
+  });
+
+  it("trägt den neuen Besitzer eines Namens ein, dessen altes Konto Twitch nicht mehr nennt", async () => {
+    const heir = { user_id: "1005", login: "person_b", display_name: "Person_B" };
+    confirmNames([personA], heir);
+    const stored = makeRule([table([personA, personB])]);
+    show(stored, stored);
+    await namesLoaded();
+    enter("person_b");
+    expect(lookups()).toEqual(["GET /users/lookup?login=person_b"]);
+    await pickerOf("Person_B");
+    expect(people()).toEqual([personA, personB, { ...heir, media_ids: [] }]);
   });
 
   it("erkennt eine umbenannte Person nach der Antwort an ihrer ID", async () => {
@@ -293,6 +315,36 @@ describe("PersonalMediaSection: Hinzufügen", () => {
     videosOf("Person_A").focus();
     await twitch.release(found(userD));
     expect(await pickerOf("Person_D")).toBeInTheDocument();
+  });
+
+  it("trägt im versteckten Bereich nur die Zeile ein: kein Dialog, kein Fokuswechsel", async () => {
+    const twitch = gate();
+    const { container } = show(makeRule([table([personA])]));
+    field().focus();
+    enter("person_d");
+    field().blur();
+    container.hidden = true;
+    await twitch.release(found(userD));
+    expect(people()).toEqual([personA, { ...userD, media_ids: [] }]);
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.body).toHaveFocus();
+    // Auch beim Zurückkommen öffnet sich nichts von selbst; die Zeile sagt, was fehlt.
+    container.hidden = false;
+    await act(() => new Promise<void>((done) => setTimeout(done, 0)));
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Video wählen für Person_D" })).toBeInTheDocument();
+  });
+
+  it.each(refusals)("zieht im versteckten Bereich keinen Fokus: %s", async (_name, respond, text) => {
+    const twitch = gate();
+    const { container } = show(makeRule([table([personA, personB])]));
+    field().focus();
+    enter("person_d");
+    field().blur();
+    container.hidden = true;
+    await twitch.release(respond());
+    expect(line()).toHaveTextContent(text);
+    expect(document.body).toHaveFocus();
   });
 
   it("sperrt das Feld bei 100 Personen", async () => {
@@ -360,6 +412,26 @@ describe("PersonalMediaSection: Abläufe mit Zeit", () => {
     expect(editor.draft.conditions.all).toEqual([months]);
     expect(editor.changes).toBe(0);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("bricht die Abfrage mit „Tabelle entfernen“ ab und trägt nichts in eine neue Tabelle ein", async () => {
+    const twitch = gate();
+    show(makeRule([table([])]));
+    enter("person_d");
+    fireEvent.click(screen.getByRole("button", { name: "Tabelle entfernen" }));
+    expect(screen.getByRole("button", { name: "+ Video je Person" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "+ Video je Person" }));
+    expect(field()).not.toHaveAttribute("readonly");
+    expect(field()).toHaveValue("");
+    expect(line()).toBeEmptyDOMElement();
+    await twitch.release(found(userD));
+    expect(people()).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Die neue Tabelle nimmt sofort wieder Namen an.
+    lookup = () => found(userD);
+    enter("person_d");
+    await pickerOf("Person_D");
+    expect(people()).toEqual([{ ...userD, media_ids: [] }]);
   });
 
   it("ersetzt eine inzwischen offene Auswahl nicht", async () => {
@@ -527,8 +599,11 @@ describe("PersonalMediaSection: Suche", () => {
     expect(list()).toHaveLength(7);
   });
 
-  it("wird geleert, wenn eine ausgeblendete Zeile den Fokus bekommt", () => {
-    show(makeRule([table([...crowd(8), personA])]));
+  it("wird geleert, wenn eine ausgeblendete Zeile den Fokus bekommt", async () => {
+    confirmNames([personA]);
+    const stored = makeRule([table([...crowd(8), personA])]);
+    show(stored, stored);
+    await namesLoaded();
     fireEvent.change(search(), { target: { value: "gast" } });
     enter("person_a");
     expect(search()).toHaveValue("");

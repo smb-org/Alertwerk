@@ -5,7 +5,7 @@ import type { FieldDescriptor } from "../../shared/catalog";
 import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { ConditionEditor } from "./ConditionEditor";
 import { GiftRuleOption } from "./GiftRuleOption";
-import { allowsPersonalTable, conditionLimitReached, visibleConditions } from "./personal-media-draft";
+import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, visibleConditions } from "./personal-media-draft";
 import { conditionText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
 
@@ -54,7 +54,8 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
           </details>;
         })}
       </div>
-      {shown.length === 0 && <p className="satz-fixed">Immer bei {eventLabel}, ohne weitere Bedingung.</p>}
+      {shown.length === 0 && <p className="satz-fixed">
+        {hasPersonalTable(draft) ? "Ohne weitere Bedingung." : `Immer bei ${eventLabel}, ohne weitere Bedingung.`}</p>}
       <button type="button" className="satz-link" id="add-condition"
         disabled={conditionLimitReached(draft)}
         onClick={() => { setOpenAt(shown.length); onConditionAdd(); }}>+ Bedingung</button>

@@ -247,7 +247,7 @@ In der Ansicht „Änderungen“ hat die Tabelle eine eigene Zeile „Video je P
 - **Speichern:** Das Dashboard schickt ID, Login und Anzeigename; der Server prüft nur die Form, wie `addListMember` (`src/channel/lists.ts`) **(F)**.
 - **Name nicht gefunden:** Die Zeile entsteht nicht. Unter dem Feld steht: „Kein Twitch-Konto mit dem Namen ‚…‘ gefunden.“
 - **Twitch nicht erreichbar** (`502 helix_unavailable`): „Twitch antwortet gerade nicht. Der Name wurde nicht eingetragen.“ Der Name bleibt im Feld.
-- **Person steht schon in der Tabelle:** Keine zweite Zeile. Der Fokus springt auf die vorhandene (außer der Nutzer ist während der Abfrage in ein anderes Feld gewechselt), dazu: „Person_A steht schon in der Tabelle.“
+- **Person steht schon in der Tabelle:** Keine zweite Zeile. Der Fokus springt auf die vorhandene (außer der Nutzer ist während der Abfrage in ein anderes Feld gewechselt), dazu: „Person_A steht schon in der Tabelle.“ Ohne Abfrage gilt das nur bei einem Namen, den Twitch heute für diese Person bestätigt hat; sonst entscheidet die ID aus der Antwort.
 - **Umbenennung:** Geprüft wird die ID, das Video läuft weiter. Beim Öffnen der Regel fragt der Editor die aktuellen Namen ab und zeigt sie; gespeichert werden sie mit dem nächsten Speichern **(F)**. Antwortet Twitch nicht, stehen die gespeicherten Namen da. Ein gelöschtes Konto bleibt als Zeile mit dem letzten Namen stehen.
 
 ## Grenzen
@@ -284,7 +284,7 @@ Ablauf für eine neue Person:
 
 Jede neu angelegte Regel mit Tabelle kommt an die erste Stelle, ob aus der Vorlage oder von Hand **(F)**. `POST /rules` fügt vor „Sonst“ ein, deshalb sortiert das Dashboard danach mit `POST /rules/reorder` um. Scheitert das, bleibt die Regel gespeichert, die Liste wird einmal neu geladen, es gibt keinen zweiten Versuch, und die Meldung sagt: „Regel gespeichert. Sie steht noch unten: Zieh sie nach oben, damit sie zuerst geprüft wird.“
 
-Beim Speichern einer vorhandenen Regel bleibt eine gleichzeitig begonnene Eingabe im Abschnitt erhalten. Laufende Abfrage, Eingaben und offener Dialog verfallen nur beim Anlegen, beim Wechsel der Regel, bei „Verwerfen“ und bei einer Vorlage **(F)**.
+Beim Speichern einer vorhandenen Regel bleibt eine gleichzeitig begonnene Eingabe im Abschnitt erhalten. Laufende Abfrage, Eingaben und offener Dialog verfallen nur beim Anlegen, beim Wechsel der Regel, bei „Verwerfen“, bei einer Vorlage und bei „Tabelle entfernen“ **(F)**. Ist beim Eintreffen der Antwort eine andere Ansicht des Dashboards offen, wird die Person eingetragen, aber die Videoauswahl öffnet sich nicht.
 
 „Tabelle entfernen“ gibt es nur, wenn keine Person mehr eingetragen ist. So wird eine Regel nie mit einem Klick von „nur diese Personen“ zu „alle“. Hatte die gespeicherte Regel eine Tabelle, steht bis zum Speichern ein Warnsatz im Abschnitt **(F)**: „Ohne Tabelle greift diese Regel nach dem Speichern für alle Subs, nicht mehr nur für die eingetragenen Personen.“ Hat die Regel noch andere Bedingungen: „… für alle, auf die die übrigen Bedingungen passen.“
 

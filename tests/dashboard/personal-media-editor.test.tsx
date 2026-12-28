@@ -459,9 +459,17 @@ describe("Tabelle behalten", () => {
     expect(conditionsOf(sent("PUT", "/rules/1")[0])).toEqual([table(personA, personB), { ...streak, value: 5 }]);
 
     fireEvent.click(within(find("#conditions")).getByRole("button", { name: "Bedingung entfernen", hidden: true }));
-    expect(find("#wann")).toHaveTextContent("ohne weitere Bedingung.");
+    expect(find("#wann .satz-fixed").textContent).toBe("Ohne weitere Bedingung.");
     await saveRule();
     expect(conditionsOf(sent("PUT", "/rules/1")[1])).toEqual([table(personA, personB)]);
+  });
+
+  it("sagt nur ohne Tabelle, dass die Regel immer greift", async () => {
+    await open([makeRule(1, "Persönlich", [table()])]);
+    const sentence = () => find("#wann .satz-fixed").textContent;
+    expect(sentence()).toBe("Ohne weitere Bedingung.");
+    fireEvent.click(button("Tabelle entfernen"));
+    expect(sentence()).toMatch(/^Immer bei .+, ohne weitere Bedingung\.$/u);
   });
 
   it("lässt eine offene Bedingung offen, wenn davor die leere Tabelle verschwindet", async () => {

@@ -110,7 +110,7 @@ Reine Funktionen über einem Regelentwurf, ohne React. Alle Stellen des Dashboar
 - **Sichtbare Bedingungen:** die Bedingungen ohne die Tabelle, jede mit ihrem Index in `conditions.all`. Bearbeiten und Entfernen laufen weiter über diesen Index.
 - **Ändern**, jeweils als neuer Entwurf: Tabelle anlegen (leere Bedingung am Ende von `all`, nur wenn die Grenze der Bedingungen es zulässt), Person anhängen, Person entfernen, Videos einer Person setzen, Tabelle entfernen. Eine vorhandene Tabelle bleibt an ihrem Platz in `all`; alle anderen Bedingungen und unbekannte Schlüssel bleiben unverändert.
 - **Eingabe säubern:** führendes `@` und Leerraum weg, klein schreiben; Ergebnis ist der Name oder „ungültig“.
-- **Prüfen vor dem Hinzufügen:** voll (100), schon vorhanden (Vergleich über `user_id`, vor der Abfrage zusätzlich über den Namen).
+- **Prüfen vor dem Hinzufügen:** voll (100), schon vorhanden (Vergleich über `user_id`, vor der Abfrage zusätzlich über den Namen, wenn Twitch ihn für die gespeicherte Regel heute bestätigt hat).
 - **Speicherbar:** nicht, solange eine Zeile kein Video hat. Eine leere Tabelle ist speicherbar.
 - **Tabelle verloren:** für gespeicherte Regel und Entwurf, ob die gespeicherte eine Tabelle hat und der Entwurf keine, und ob der Entwurf dann noch andere Bedingungen hat. Daraus folgt der Warnsatz.
 - Die letzte Person zu entfernen lässt die leere Tabelle stehen; nur „Tabelle entfernen“ nimmt die Bedingung weg.
@@ -140,7 +140,7 @@ Beide Bausteine bekommen alles über Props und kennen `RulesSection` nicht.
 
 - **Abschnitt**, Props in Worten: Entwurf, „Entwurf ändern“, Kanal, Bearbeitungsstand, „Tabelle verloren“ (aus Task 1), ob die Grenze der Bedingungen erreicht ist, Stand der Mediathek, aufgefrischte Namen. Er rendert nichts, wenn der Regeltyp keine Tabelle haben darf.
   - **„Entwurf ändern“ nimmt eine Änderung, keinen fertigen Entwurf:** eine Funktion vom heutigen Entwurf zum neuen. Der Abschnitt schreibt nie einen Entwurf zurück, den er früher gelesen hat. So gehen Änderungen, die während einer Abfrage oder bei offenem Dialog an anderer Stelle geschehen, nicht verloren.
-  - **Bearbeitungsstand:** ein Zähler des Aufrufers. Er wechselt bei jedem Regelwechsel, bei „Verwerfen“, beim Ersetzen durch eine Vorlage (auch derselben Linie), beim Zurückkommen eines beiseitegelegten Entwurfs und nach dem Speichern. Der Schlüssel der Regel (`selectedKey`) genügt dafür nicht: Er bleibt bei „Verwerfen“ und zwischen zwei Vorlagen gleich. Wechselt der Stand, verfallen laufende Abfragen, Fehlertext und offener Dialog.
+  - **Bearbeitungsstand:** ein Zähler des Aufrufers. Er wechselt bei jedem Regelwechsel, bei „Verwerfen“, beim Ersetzen durch eine Vorlage (auch derselben Linie), beim Zurückkommen eines beiseitegelegten Entwurfs und nach dem Speichern. Der Schlüssel der Regel (`selectedKey`) genügt dafür nicht: Er bleibt bei „Verwerfen“ und zwischen zwei Vorlagen gleich. Wechselt der Stand, verfallen laufende Abfragen, Eingaben, Fehlertext und offener Dialog; „Tabelle entfernen“ setzt den Abschnitt ebenso zurück.
   - **Nach jeder Antwort von Twitch** prüft der Abschnitt am heutigen Entwurf neu: Tabelle noch da, Person nicht schon drin, Grenze nicht erreicht. Sonst entsteht keine Zeile. „Übernehmen“ im Dialog setzt die Videos nur, wenn die Person noch in der Tabelle steht.
 - **Dialog**, Props: Name der Person, Videos der Mediathek, gewählte IDs (auch solche, die es nicht mehr gibt), Ladezustand, Kanal, „Übernehmen“ mit der neuen Liste, „Abbrechen“. Er ändert nichts, bis „Übernehmen“ gedrückt ist; die Reihenfolge der IDs ist die des Anhakens, vorhandene zuerst unverändert.
 
@@ -177,10 +177,10 @@ Bildschirm des Nutzers: 1519 × 739. Handy ab 360 px. DESIGN.md gilt; neue Farbe
 ### Tastatur und Screenreader
 
 - Reihenfolge: „Person suchen“ (wenn da), Zeilen von oben nach unten mit je „Videos“ und „×“, Namensfeld, „Hinzufügen“.
-- Enter im Namensfeld fügt hinzu und löst kein Speichern aus. Nach dem Auflösen erscheint die Zeile, und der Dialog öffnet sich sofort. „Übernehmen“ oder Enter im Dialog (außer auf einem Knopf) übernimmt, danach liegt der Fokus im Namensfeld. Bei „Abbrechen“ oder Escape nach dem Hinzufügen bleibt die Zeile ohne Video stehen („Video wählen“, Speichern gesperrt), der Fokus geht auf ihren Knopf „Videos“.
+- Enter im Namensfeld fügt hinzu und löst kein Speichern aus. Nach dem Auflösen erscheint die Zeile, und der Dialog öffnet sich sofort. Ist inzwischen eine andere Ansicht offen, entsteht nur die Zeile: kein Dialog, kein Fokuswechsel. „Übernehmen“ oder Enter im Dialog (außer auf einem Knopf) übernimmt, danach liegt der Fokus im Namensfeld. Bei „Abbrechen“ oder Escape nach dem Hinzufügen bleibt die Zeile ohne Video stehen („Video wählen“, Speichern gesperrt), der Fokus geht auf ihren Knopf „Videos“.
 - Dialog über „Videos“ einer Zeile geöffnet: Escape und „Abbrechen“ verwerfen, der Fokus geht zurück auf den Knopf der Zeile; „Übernehmen“ ebenso. Die Leertaste hakt an.
 - Nach „×“ geht der Fokus auf „Videos“ der nächsten Zeile, sonst der vorigen, sonst ins Namensfeld.
-- Person steht schon in der Tabelle: keine Abfrage, wenn der Name passt; sonst nach der Abfrage. Der Fokus springt auf „Videos“ der vorhandenen Zeile; ist sie von der Suche ausgeblendet, wird die Suche geleert.
+- Person steht schon in der Tabelle: keine Abfrage, wenn der Name passt und Twitch ihn heute für diese Person bestätigt hat; sonst entscheidet nach der Abfrage die ID, denn ein gespeicherter Name kann inzwischen jemand anderem gehören. Der Fokus springt auf „Videos“ der vorhandenen Zeile; ist sie von der Suche ausgeblendet, wird die Suche geleert.
 - Ein Live-Bereich (`aria-live="polite"`, nur für Screenreader) meldet Hinzufügen („Person_A hinzugefügt.“), Entfernen („Person_A entfernt.“), den Zähler und Fehler; Fehler stehen zusätzlich sichtbar in der reservierten Zeile.
 
 ## Grenzfälle, die die Spec nicht ausschreibt
@@ -190,6 +190,9 @@ Bildschirm des Nutzers: 1519 × 739. Handy ab 360 px. DESIGN.md gilt; neue Farbe
 | Regel wird gewechselt, während ein Name aufgelöst wird | Die Antwort verfällt; in der anderen Regel entsteht keine Zeile |
 | „Verwerfen“ oder eine zweite Vorlage derselben Linie, während ein Name aufgelöst wird | Die Antwort verfällt (Bearbeitungsstand), keine Zeile, kein Dialog |
 | Andere Bedingung oder Videos einer anderen Person geändert, während ein Name aufgelöst wird | Beides bleibt; die neue Zeile kommt dazu |
+| „Tabelle entfernen“, während ein Name aufgelöst wird | Die Abfrage bricht ab; auch in einer danach neu angelegten Tabelle entsteht keine Zeile |
+| Anderer Bereich des Dashboards geöffnet, während ein Name aufgelöst wird | Die Zeile entsteht ohne Video („Video wählen“, Speichern gesperrt); kein Dialog, kein Fokuswechsel, auch nicht beim Zurückkommen |
+| Name eines gelöschten Kontos neu vergeben, die alte Person steht noch in der Tabelle | Der neue Besitzer bekommt eine eigene Zeile |
 | Letzte Person entfernt, „Tabelle entfernen“, speichern; die gespeicherte Regel hatte Personen | Vor dem Speichern steht der Warnsatz; „Verwerfen“ bringt die Tabelle zurück |
 | Person hinzugefügt, während „Person suchen“ filtert | Die Suche wird geleert, die neue Zeile ist sichtbar; nach „Abbrechen“ liegt der Fokus auf ihrem Knopf „Videos“ |
 | „Nur prüfen“ läuft für Person_A, dann wird Person_B gewählt | Das Ergebnis für Person_A verfällt und erscheint nicht mehr |
@@ -198,7 +201,7 @@ Bildschirm des Nutzers: 1519 × 739. Handy ab 360 px. DESIGN.md gilt; neue Farbe
 | Twitch liefert einen anderen Login als gefragt (Umbenennung zwischen Tippen und Antwort) | Es zählt die Antwort |
 | Person hinzugefügt, Dialog abgebrochen, Regel gewechselt | Der Entwurf wird wie jeder andere beiseitegelegt, samt Zeile ohne Video |
 | Tabelle hat 13 Bedingungen neben sich nicht mehr Platz | „+ Video je Person“ ist gesperrt, wie „+ Bedingung“ |
-| „+ Bedingung“ bei Regel mit Tabelle | zählt die Tabelle mit (Grenze 13); die Liste der Bedingungen zeigt sie nicht, „und“ und der Satz „Immer bei …, ohne weitere Bedingung.“ richten sich nach den sichtbaren |
+| „+ Bedingung“ bei Regel mit Tabelle | zählt die Tabelle mit (Grenze 13); die Liste der Bedingungen zeigt sie nicht, „und“ richtet sich nach den sichtbaren. Ist keine sichtbar, steht dort „Ohne weitere Bedingung.“, ohne Tabelle „Immer bei …, ohne weitere Bedingung.“ |
 | Regeltyp außerhalb der Liste trägt eine Tabelle (Daten einer späteren Version) | kein Abschnitt; die Nur-Lese-Zeile aus PR 1 bleibt dafür stehen |
 | Mediathek lädt oder ist nicht erreichbar | Zeilen zeigen die Zahl der Videos statt Namen, keine Warnung „fehlt“; der Dialog zeigt den Ladezustand oder den Fehler mit „Neu laden“ |
 | Dasselbe Video bei zwei Personen | erlaubt, ohne Hinweis |
