@@ -124,10 +124,10 @@ describe("showing and hiding", () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
     await within(channel, (ctx) => {
-      writeWidgetLiveData(ctx, id as number, { votes: 1 }, NOW);
+      writeWidgetLiveData(ctx, id as number, NOW, { votes: 1 }, NOW);
       expect(ctx.sql.exec("SELECT * FROM widget_live").toArray()).toEqual([]);
       showWidget(ctx, id as number, NOW);
-      writeWidgetLiveData(ctx, id as number, { votes: 2 }, NOW + 10);
+      writeWidgetLiveData(ctx, id as number, NOW, { votes: 2 }, NOW + 10);
       expect(ctx.sql.exec("SELECT shown_at, hide_at, saved_at, data FROM widget_live").toArray()).toEqual([
         { shown_at: NOW, hide_at: NOW + HOT_WORDS.safetyMs, saved_at: NOW + 10, data: '{"votes":2}' }]);
       expect(readWidgetLive(ctx, id as number)?.data).toEqual({ votes: 2 });
@@ -137,12 +137,13 @@ describe("showing and hiding", () => {
   it("shows the notice that the kind reads from the data, and nothing else of it", async () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
+    vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
     const notice = vi.spyOn(serverKind("hot_words"), "notice").mockReturnValue("word_limit");
     await within(channel, (ctx) => {
       expect(listWidgets(ctx)[0]!.live).toBeNull();
       expect(notice).not.toHaveBeenCalled();
       showWidget(ctx, id as number, NOW);
-      writeWidgetLiveData(ctx, id as number, { secret: 1 }, NOW);
+      writeWidgetLiveData(ctx, id as number, NOW, { secret: 1 }, NOW);
       expect(listWidgets(ctx)[0]!.live).toEqual({ shown_at: NOW, hide_at: NOW + HOT_WORDS.safetyMs, notice: "word_limit" });
       expect(notice).toHaveBeenCalledWith({ secret: 1 });
     });

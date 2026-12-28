@@ -8,7 +8,9 @@ import { getEventActor, isRecord } from "../helpers";
 import type { EventActor } from "../types";
 import type { WidgetContext } from "./context";
 import { countWord, type HotWordsRound } from "./hot-words-round";
-import { announceSwitch, runningRound, writeHidden, writeShown, type RunningRound } from "./live";
+import {
+  announceSwitch, roundInMemory, runningRound, sendWidgetData, writeHidden, writeShown, writeWidgetLiveData, type RunningRound
+} from "./live";
 import { decodeWidgetSettings } from "./store";
 
 /**
@@ -19,7 +21,7 @@ const COMMAND_SEEN_PREFIX = "w:";
 /** An exclamation mark in every form that `parseHotWordsCommand` reads as one. */
 const COMMAND_MARK = /[!\uFE15\uFE57\uFF01]/u;
 
-type WidgetTiming = Pick<typeof HOT_WORDS_TIMING, "toggleLockMs">;
+export type WidgetTiming = typeof HOT_WORDS_TIMING;
 
 /**
  * What the object keeps in memory of the round that runs. `round` belongs to exactly one showing, `owner`, and is only to be
@@ -30,17 +32,27 @@ export interface WidgetRuntime {
   round: HotWordsRound | null;
   /** Whether the database was asked for a running round. If there was none, only a showing can change that. */
   loaded: boolean;
-  /** When the first change was made that `widget_live.data` does not have yet; null if it has them all. */
+  /** When the first change was made that `widget_live.data` does not have yet, or saving last failed; null if it has them all. */
   unsavedSince: number | null;
+  /** Whether something was counted since the pages were last looked after. */
+  isUnsent: boolean;
+  /** When the timer last looked after the pages, also if there was nothing to send. Not part of the round. */
+  lastSentAt: number;
+  /** What every open page shows of each widget, as `visible` of its kind has it. Without an entry nobody knows. */
+  lastSent: Map<number, string>;
+  /** Set exactly while something is unsent or unsaved. */
+  timer: ReturnType<typeof setTimeout> | null;
   /** Made of the settings with this text. */
   filter: { settings: string; fillers: ReadonlySet<string>; ignoredLogins: ReadonlySet<string> } | null;
   /** When a command last showed or hid the widget, 0 for never. Not part of the round: it has to outlive it. */
   lastToggleAt: number;
+  /** To be replaced, never changed: it can be the constant that all channels share. */
   timing: WidgetTiming;
 }
 
 export function createWidgetRuntime(timing: WidgetTiming = HOT_WORDS_TIMING): WidgetRuntime {
-  return { owner: null, round: null, loaded: false, unsavedSince: null, filter: null, lastToggleAt: 0, timing };
+  return { owner: null, round: null, loaded: false, unsavedSince: null, isUnsent: false, lastSentAt: 0, lastSent: new Map(),
+    timer: null, filter: null, lastToggleAt: 0, timing };
 }
 
 export interface ChatTapContext extends WidgetContext {
@@ -137,7 +149,71 @@ function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, ev
   if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
   if (round.persons[id]?.includes(pick.key) || ctx.isBlocked(actor)) return;
   const wasCapped = round.capped;
-  if (countWord(round, id, pick, now) || round.capped !== wasCapped) ctx.runtime.unsavedSince ??= now;
+  if (countWord(round, id, pick, now) || round.capped !== wasCapped) noteChange(ctx, now);
+}
+
+/** The tap itself sends and saves nothing: a message costs no write, however many there are. */
+function noteChange(ctx: ChatTapContext, now: number): void {
+  const { runtime } = ctx;
+  // Then the timer is already set for both.
+  if (runtime.isUnsent && runtime.unsavedSince !== null) return;
+  runtime.isUnsent = true;
+  runtime.unsavedSince ??= now;
+  setWidgetTimer(ctx, now);
+}
+
+/**
+ * Sends and saves what is due by `now`: at most one message each `sendMs`, the first one at once, and at most one write each
+ * `saveMs`. Only the timer calls it. If the round is gone, nothing happens.
+ */
+export function flushWidgets(ctx: WidgetContext, now: number): void {
+  const { runtime } = ctx;
+  const isSendDue = sendDueAt(runtime) <= now;
+  const isSaveDue = saveDueAt(runtime) <= now;
+  // Noted before it is tried, so that what fails is tried again after the same pause and not at once.
+  if (isSendDue) runtime.lastSentAt = now;
+  if (isSaveDue) runtime.unsavedSince = now;
+  try {
+    const running = roundInMemory(ctx);
+    if (!running || !runtime.owner) return;
+    const { widget_id, shown_at } = runtime.owner;
+    if (isSaveDue) {
+      writeWidgetLiveData(ctx, widget_id, shown_at, running.round, now);
+      runtime.unsavedSince = null;
+    }
+    if (isSendDue) {
+      sendWidgetData(ctx, widget_id, true);
+      runtime.isUnsent = false;
+    }
+  } finally { setWidgetTimer(ctx, now); }
+}
+
+/** For the next thing that is due, instead of the timer before. While it is set, the object stays in memory. */
+function setWidgetTimer(ctx: WidgetContext, now: number): void {
+  const { runtime } = ctx;
+  stopWidgetTimer(runtime);
+  const dueAt = Math.min(sendDueAt(runtime), saveDueAt(runtime));
+  if (dueAt === Infinity) return;
+  runtime.timer = setTimeout(() => {
+    runtime.timer = null;
+    try { flushWidgets(ctx, Date.now()); } catch (error) {
+      console.error(`widget_timer_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }, Math.max(0, dueAt - now));
+}
+
+/** Only for `dropRound` (`live.ts`) and for setting another one: a round that goes on needs its timer. */
+export function stopWidgetTimer(runtime: WidgetRuntime): void {
+  if (runtime.timer !== null) clearTimeout(runtime.timer);
+  runtime.timer = null;
+}
+
+function sendDueAt({ isUnsent, lastSentAt, timing }: WidgetRuntime): number {
+  return isUnsent ? lastSentAt + timing.sendMs : Infinity;
+}
+
+function saveDueAt({ unsavedSince, timing }: WidgetRuntime): number {
+  return unsavedSince === null ? Infinity : unsavedSince + timing.saveMs;
 }
 
 function filterOf(runtime: WidgetRuntime, text: string): NonNullable<WidgetRuntime["filter"]> {

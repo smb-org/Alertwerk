@@ -7,7 +7,9 @@ import type { WidgetContext } from "../../src/channel/widgets/context";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
-import { alarmAt, changeWidget, newWidget, openPage, planAlarms, SETTINGS, show, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  alarmAt, changeWidget, newWidget, openPage, planAlarms, SETTINGS, show, widgets, withoutReconciliation, withoutWidgetTimer
+} from "./widget-fixtures";
 
 // `!hotwords` in the chat, the way Twitch delivers it.
 
@@ -50,6 +52,7 @@ const runtimeOf = (channel: Channel): Promise<WidgetRuntime> =>
 
 async function withWidget(settings: Json = {}): Promise<{ channel: Channel; widget: Json }> {
   const channel = await addChannel();
+  await withoutWidgetTimer(channel);
   const widget = await changeWidget(channel, await newWidget(channel), { settings: { ...SETTINGS, min_persons: 1, ...settings } });
   return { channel, widget };
 }
@@ -139,6 +142,29 @@ describe("switching", () => {
     await write(channel, MOD, "!hotwords", "wieder-an");
     expect(await live(channel)).toMatchObject([{ shown_at: start + 7_000 }]);
     expect(await seen(channel)).toEqual(["w:an", "w:aus", "w:wieder-an"]);
+  });
+
+  for (const mark of ["\uFF01", "\uFE57", "\uFE15"]) {
+    it(`hears the exclamation mark ${mark} as well`, async () => {
+      const { channel } = await withWidget();
+      await write(channel, MOD, `${mark}hotwords`);
+      expect(await isShown(channel)).toBe(true);
+      await write(channel, MOD, `${mark}hotwords stop`);
+      expect(await isShown(channel)).toBe(false);
+    });
+  }
+
+  it("is locked for as long as the channel has set", async () => {
+    const { channel } = await withWidget();
+    await channel.rpc.setWidgetTimingForTest!({ toggleLockMs: 10_000 });
+    const { at } = clock();
+    await write(channel, MOD, "!hotwords");
+    at(9_999);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(true);
+    at(10_000);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
   });
 
   it("is locked after showing by hand as well, also after a restart", async () => {

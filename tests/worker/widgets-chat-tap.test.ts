@@ -8,7 +8,9 @@ import { ChannelObject } from "../../src/channel";
 import { HOT_WORDS_FILLERS, HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { addChannel, call, chat, identity, manageChannels, newRule, remove, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
-import { changeWidget, exportOf, importInto, newWidget, openPage, SETTINGS, show, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  changeWidget, exportOf, importInto, newWidget, openPage, SETTINGS, show, widgets, withoutReconciliation, withoutWidgetTimer
+} from "./widget-fixtures";
 
 // Hot Words listens to the chat right before a message without a rule is dropped. The rules must not notice.
 
@@ -62,6 +64,7 @@ const chatRule = (channel: Channel): Promise<Json> =>
     conditions: { v: 1, all: [{ field: "twitch.message.text", op: "contains", value: "ja" }] } });
 
 async function running(channel: Channel, settings: Json = {}): Promise<Json> {
+  await withoutWidgetTimer(channel);
   const widget = await changeWidget(channel, await newWidget(channel), { settings: { ...SETTINGS, min_persons: 1, ...settings } });
   await show(channel, widget);
   return widget;

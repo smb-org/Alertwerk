@@ -3,7 +3,7 @@ import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
-import type { WidgetRuntime } from "./chat-tap";
+import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
 import { parseRound, startRound, type HotWordsRound } from "./hot-words-round";
 import { serverKind } from "./kinds";
@@ -16,6 +16,7 @@ import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
  *
  * Every open overlay page that can show widgets hears of them, not only the one that gets the alerts. Showing and hiding
  * by hand send the message themselves; whoever changes what is shown in any other way calls `sendWidgets` once it is saved.
+ * New counts are sent and saved by the timer in `chat-tap.ts`.
  *
  * The round of Hot Words that runs is in memory and newer than its row. Everything that reads it goes through
  * `roundInMemory`, so whoever removes a row needs to know nothing of the memory.
@@ -113,20 +114,27 @@ function forgetRound(runtime: WidgetRuntime, id: number): void {
   if (runtime.owner === null || runtime.owner.widget_id === id) dropRound(runtime);
 }
 
-/** The next message asks the database again. `lastToggleAt` stays: hiding ends the round, but not the lock after it. */
+/**
+ * The next message asks the database again. This is the only place that ends a round, and with it its timer. `lastToggleAt`
+ * stays, because hiding ends the round but not the lock after it, and so does `lastSentAt`: the pause between two messages
+ * is for the pages, whatever round they are about.
+ */
 function dropRound(runtime: WidgetRuntime): void {
+  stopWidgetTimer(runtime);
   runtime.owner = null;
   runtime.round = null;
   runtime.loaded = false;
   runtime.unsavedSince = null;
+  runtime.isUnsent = false;
+  runtime.lastSent.clear();
   runtime.filter = null;
 }
 
 /** What the server has of a shown widget now: the round in memory if it is the one that runs, else what was last saved. */
-export function currentData(ctx: RoundContext): (row: { id: number; data: string | null }) => unknown {
+export function currentData(ctx: RoundContext): (row: { id: number; kind: string; data: string | null }) => unknown {
   const running = roundInMemory(ctx);
   const ownId = ctx.runtime.owner?.widget_id;
-  return ({ id, data }) => running && id === ownId ? running.round : parseJson(data);
+  return ({ id, kind, data }) => running && id === ownId ? running.round : serverKind(kind).read(parseJson(data));
 }
 
 /** Hides what is due by `now` and returns how many widgets that were. The caller sends the message. */
@@ -150,24 +158,33 @@ export function clearWidgetLive(ctx: Sql): void {
 
 /** Sends all shown widgets, also if there are none: to this page, or to every open one. */
 export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
-  const sockets = (socket ? [socket] : ctx.widgetSockets()).filter(supportsWidgets);
+  const pages = ctx.widgetSockets().filter(supportsWidgets);
+  const sockets = socket ? [socket].filter(supportsWidgets) : pages;
   if (sockets.length === 0) return;
-  const message = { t: "widgets", scene: ctx.sceneSize(), items: shownItems(ctx) };
+  const items = shownItems(ctx);
+  const message = { t: "widgets", scene: ctx.sceneSize(), items };
   for (const receiver of sockets) ctx.send(receiver, message);
+  // While another page is open that did not get this, what it lacks still has to be sent.
+  if (sockets.length < pages.length) return;
+  ctx.runtime.lastSent = new Map(items.map(({ id, kind, data }) => [id, serverKind(kind).visible(data)]));
 }
 
 /**
  * Sends the state of one widget to every open page: only what the kind makes of it leaves the server. Does nothing for a
- * widget that is not shown.
+ * widget that is not shown, nor with `onlyIfChanged` if every page already shows the same.
  */
-export function sendWidgetData(ctx: WidgetContext, id: number): void {
+export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = false): void {
   const sockets = ctx.widgetSockets().filter(supportsWidgets);
   const row = sockets.length === 0 ? undefined : readWidgets(ctx, id)[0];
   const info = row && widgetKindInfo(row.kind);
   if (!row || !info || row.hide_at === null) return;
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  const message = { t: "widget_data", id, data: serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms()) };
-  for (const receiver of sockets) ctx.send(receiver, message);
+  const kind = serverKind(row.kind);
+  const data = kind.view(currentData(ctx)(row), settings, ctx.blockTerms());
+  const visible = kind.visible(data);
+  if (onlyIfChanged && ctx.runtime.lastSent.get(id) === visible) return;
+  for (const receiver of sockets) ctx.send(receiver, { t: "widget_data", id, data });
+  ctx.runtime.lastSent.set(id, visible);
 }
 
 /**
@@ -191,9 +208,10 @@ function shownItems(ctx: RoundContext & Pick<WidgetContext, "blockTerms">): Widg
   });
 }
 
-/** Does nothing for a widget that is not shown: data that comes late must not show it again. */
-export function writeWidgetLiveData(ctx: Sql, id: number, data: unknown, now: number): void {
-  ctx.sql.exec("UPDATE widget_live SET data = ?, saved_at = ? WHERE widget_id = ?", encodeData(data), now, id);
+/** Only for the showing that began at `shownAt`: data that comes late must neither show the widget again nor get into a new round. */
+export function writeWidgetLiveData(ctx: Sql, id: number, shownAt: number, data: unknown, now: number): void {
+  ctx.sql.exec("UPDATE widget_live SET data = ?, saved_at = ? WHERE widget_id = ? AND shown_at = ?",
+    encodeData(data), now, id, shownAt);
 }
 
 /** `data` is only for the server. The overlay gets what `serverKind(…).view` makes of it. */

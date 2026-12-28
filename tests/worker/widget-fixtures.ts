@@ -79,6 +79,11 @@ export function withoutReconciliation(): void {
   });
 }
 
+/** Until the object restarts, counts stay in memory: nobody sends or saves them by itself. */
+export async function withoutWidgetTimer(channel: Channel): Promise<void> {
+  await channel.rpc.setWidgetTimingForTest!({ sendMs: Infinity, saveMs: Infinity });
+}
+
 /** The channel plans its alarms again, as outside of tests. */
 export async function planAlarms(channel: Channel): Promise<void> {
   await channel.rpc.suppressAlarmsForTest!(false);

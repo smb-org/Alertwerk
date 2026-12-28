@@ -4,7 +4,7 @@ import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { describe, expect, it, vi } from "vitest";
 import type { WidgetContext } from "../../src/channel/widgets/context";
 import { serverKind } from "../../src/channel/widgets/kinds";
-import { sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
+import { readWidgetLive, sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
@@ -76,6 +76,7 @@ describe("after hello", () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
     vi.spyOn(serverKind("hot_words"), "view").mockReturnValue(null);
+    vi.spyOn(serverKind("hot_words"), "visible").mockReturnValue("");
     await insertOther(channel, 7, "Zweites");
     await insertOther(channel, 8, "Verborgen");
     await show(channel, { id: 7 });
@@ -256,13 +257,15 @@ describe("every open page hears of", () => {
 
   it("new data of a shown widget", async () => {
     const { channel, widget, pages } = await setup();
+    vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
     vi.spyOn(serverKind("hot_words"), "view").mockImplementation((data) => ({ count: (data as Json | null)?.count ?? 0 }));
     await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await news(channel, ...pages)).toEqual([]);
     await show(channel, widget);
     await news(channel, ...pages);
     await within(channel, (ctx) => {
-      writeWidgetLiveData(ctx, widget.id as number, { count: 2, voters: ["geheim"] }, Date.now());
+      const { shown_at } = readWidgetLive(ctx, widget.id as number)!;
+      writeWidgetLiveData(ctx, widget.id as number, shown_at, { count: 2, voters: ["geheim"] }, Date.now());
       sendWidgetData(ctx, widget.id as number);
     });
     expect(await news(channel, ...pages)).toEqual([{ t: "widget_data", id: widget.id, data: { count: 2 } }]);
@@ -275,6 +278,7 @@ describe("what leaves the server", () => {
     const widget = await newWidget(channel);
     await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5,\"intern\":\"geheim\"}'");
     const display = vi.spyOn(HOT_WORDS, "display").mockImplementation(({ entries }) => ({ entries }));
+    vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
     const view = vi.spyOn(serverKind("hot_words"), "view").mockReturnValue({ top: [] });
     const overlay = await openCapable(channel);
     await show(channel, widget);
@@ -299,7 +303,8 @@ describe("what leaves the server", () => {
     const overlay = await openCapable(channel);
     await show(channel, widget);
     await within(channel, (ctx) => {
-      writeWidgetLiveData(ctx, widget.id as number, { voters: ["geheim"] }, Date.now());
+      const { shown_at } = readWidgetLive(ctx, widget.id as number)!;
+      writeWidgetLiveData(ctx, widget.id as number, shown_at, { voters: ["geheim"] }, Date.now());
       sendWidgets(ctx);
       sendWidgetData(ctx, widget.id as number);
     });
