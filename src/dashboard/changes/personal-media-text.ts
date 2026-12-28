@@ -9,7 +9,7 @@ import { personLabel } from "../rules/personal-media-draft";
 /** So viele Personen stehen mit Namen da. */
 const SHOWN = 5;
 
-/** `others`: Auch die übrigen Bedingungen haben sich geändert. */
+/** Je Person eine Zeile. `others`: Auch die übrigen Bedingungen haben sich geändert. */
 export interface PersonalMediaChange { before: string; after: string; others: boolean }
 
 /** `people` ist `null` ohne Tabelle; `rest` sind die übrigen Bedingungen, zum Vergleichen. */
@@ -57,8 +57,8 @@ export function personalMediaChange(before: ChangeState | null, after: ChangeSta
       const person = own.get(id);
       if (!person) return `${personLabel(other.get(id)!)}: nicht eingetragen`;
       return `${personLabel(person)}: ${person.media_ids.map(video).join(", ") || "kein Video"}`;
-    }).join("; ");
-    return changed.length > SHOWN ? `${shown} und ${String(changed.length - SHOWN)} weitere` : shown;
+    }).join("\n");
+    return changed.length > SHOWN ? `${shown}\nund ${String(changed.length - SHOWN)} weitere` : shown;
   };
   return { before: side(was, is), after: side(is, was), others };
 }

@@ -129,8 +129,8 @@ describe("Verlauf: Videos je Person", () => {
 
   it("shows added and removed people, and renamed ones with both names", () => {
     expect(rows(rule(table(person(1, [1]), person(2, [3]))), rule(table(person(1, [1]), person(3, [1, 2])))))
-      .toEqual([["Video je Person", "Person_B: b-1.mp4; Person_C: nicht eingetragen",
-        "Person_B: nicht eingetragen; Person_C: a-1.mp4, a-2.mp4"]]);
+      .toEqual([["Video je Person", "Person_B: b-1.mp4\nPerson_C: nicht eingetragen",
+        "Person_B: nicht eingetragen\nPerson_C: a-1.mp4, a-2.mp4"]]);
     expect(rows(rule(table(person(1, [1]))), rule(table(person(1, [1], "Neu_A")))))
       .toEqual([["Video je Person", "Person_A: a-1.mp4", "Neu_A: a-1.mp4"]]);
   });
@@ -138,8 +138,8 @@ describe("Verlauf: Videos je Person", () => {
   it("names five people and counts the rest", () => {
     const people = (video: number) => Array.from({ length: 8 }, (_, index) => person(index + 1, [video]));
     const [row] = rows(rule(table(...people(1))), rule(table(...people(2))));
-    expect(row![1]).toBe(["A", "B", "C", "D", "E"].map((x) => `Person_${x}: a-1.mp4`).join("; ") + " und 3 weitere");
-    expect(row![2]).toContain("Person_E: a-2.mp4 und 3 weitere");
+    expect(row![1]).toBe(["A", "B", "C", "D", "E"].map((x) => `Person_${x}: a-1.mp4`).join("\n") + "\nund 3 weitere");
+    expect(row![2]).toContain("Person_E: a-2.mp4\nund 3 weitere");
     expect(row![2]).not.toContain("Person_F");
   });
 

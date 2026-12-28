@@ -131,7 +131,7 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
     {element.kind === "rule" && before !== null && after === null && available && <p className="cl-muted">Gelöscht.</p>}
     {rows.length > 0 && <table className="cl-fields">
       <thead><tr><th scope="col"><span className="sr-only">Feld</span></th><th scope="col">Vorher</th><th scope="col">Nachher</th></tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.field}><th scope="row">{row.label}</th>
+      <tbody>{rows.map((row) => <tr key={row.field} className={row.field === "conditions.personal_media" ? "cl-people" : undefined}><th scope="row">{row.label}</th>
         <td><del>{row.before}</del></td><td><ins>{row.after}</ins></td></tr>)}</tbody>
     </table>}
     {element.kind === "alert" && !empty && (!changed || looksDifferent(before, after)) && (preview ? <>
