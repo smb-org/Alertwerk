@@ -273,7 +273,7 @@ Weil `hide_at` immer gesetzt und Teil der Zeile ist, bleibt auch nach einem Abst
 
 ### 6.5 Live-Aktualisierung (F)
 
-- Nach einer Zählung, die die sichtbare Rangliste ändert, geht `widget_data` hinaus, **höchstens einmal je Sekunde**. Verglichen wird die fertige Liste; ändert sich nur ein Wort unterhalb der Anzeige, geht nichts hinaus.
+- Nach einer Zählung, die die sichtbare Rangliste oder die Zahl der Teilnehmer ändert, geht `widget_data` hinaus, **höchstens einmal je Sekunde**. Verglichen wird die fertige Anzeige aus beidem; schreibt jemand, der schon mitmacht, ein weiteres Wort unterhalb der Liste, geht nichts hinaus.
 - Fällt die letzte Änderung in die Sperrsekunde, sendet ein **Zeitgeber im Speicher** (`setTimeout`, höchstens 1 s) den Rest. Derselbe Zeitgeber schreibt den Zwischenstand (6.4). Er läuft nicht über den Alarm: Jede Alarmzeit kostet einen Aufruf und nach Cloudflares Abrechnung eine Schreibzeile **(U)**, und geht der Zeitgeber bei einem Ausfall verloren, heilt das nächste `hello` den Stand.
 - Ein ausstehender Zeitgeber hält das Objekt im Speicher: Laut Cloudflare verhindern anstehende `setTimeout` sowohl den Ruhezustand als auch das Entfernen aus dem Speicher ([Lifecycle of a Durable Object](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)). Der Zeitgeber steht nie länger als 5 s; nach dem Ausblenden ist er gelöscht.
 - `data` für das Overlay: `{persons, rows:[{label, emote_id|null, n}]}`, höchstens `entries` Zeilen, nur Wörter ab `min_persons`. Sortiert nach Anzahl, bei Gleichstand das früher gezählte Wort zuerst, damit Zeilen nicht flattern.
@@ -379,7 +379,7 @@ Der Betreiber sollte wissen: Ein Hot-Words-Widget auf einem Kanal ohne Chat-Rege
 20. Objekt mitten in der Runde neu erzeugen: Stand höchstens 5 s alt, niemand zählt doppelt. Mit abgelaufenem `hide_at`: Zeile weg, nichts geladen. Dieselbe `message_id` eines angenommenen `!hotwords` und eines `!hotwords stop` erneut zustellen, auch nach einem Neustart und nach einem Abbruch der Regelauswertung: Der Zustand bleibt, eine Regel läuft genau einmal.
 21. Nach `hide` enthält `widget_live` keine Zeile, und nichts, was Hot Words geschrieben hat, enthält eine ID oder ein Wort der Runde. Der Eintrag, den eine Chat-Regel zur selben Nachricht abgelegt hat, bleibt.
 22. Grenzen: Person 3 001, elftes Wort einer Person und Wort 501 zählen nicht.
-23. Drosselung: 50 Zählungen in einer Sekunde ergeben höchstens zwei `widget_data`; eine Änderung unterhalb der Anzeige keine. Ohne weitere Nachricht sendet der Zeitgeber den Rest binnen 1 s und schreibt den Stand binnen 5 s.
+23. Drosselung: 50 Zählungen in einer Sekunde ergeben höchstens zwei `widget_data`; ein weiteres Wort unterhalb der Liste von jemandem, der schon mitmacht, keine. Eine neue Person ändert die Zahl der Teilnehmer auch bei unveränderter Liste. Ohne weitere Nachricht sendet der Zeitgeber den Rest binnen 1 s und schreibt den Stand binnen 5 s.
 
 **Dashboard und E2E**
 

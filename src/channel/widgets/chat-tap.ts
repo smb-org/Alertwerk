@@ -38,7 +38,7 @@ export interface WidgetRuntime {
   isUnsent: boolean;
   /** When the timer last looked after the pages, also if there was nothing to send. Not part of the round. */
   lastSentAt: number;
-  /** What every open page shows of each widget, as `visible` of its kind has it. Without an entry nobody knows. */
+  /** What every open page shows of each widget: its view as a text. Without an entry nobody knows. */
   lastSent: Map<number, string>;
   /** Set exactly while something is unsent or unsaved. */
   timer: ReturnType<typeof setTimeout> | null;

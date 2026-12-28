@@ -76,7 +76,6 @@ describe("after hello", () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
     vi.spyOn(serverKind("hot_words"), "view").mockReturnValue(null);
-    vi.spyOn(serverKind("hot_words"), "visible").mockReturnValue("");
     await insertOther(channel, 7, "Zweites");
     await insertOther(channel, 8, "Verborgen");
     await show(channel, { id: 7 });

@@ -226,22 +226,35 @@ describe("sending", () => {
     expect(await news()).toMatchObject([{ t: "widget_data", data: { rows: [row("nein", 1)] } }]);
   });
 
-  it("does not happen for a count below what is shown, but the count is saved", async () => {
+  it("follows the number of persons, also while the list is empty or stays the same", async () => {
+    const { channel, widget } = await running({ min_persons: 2 });
+    const time = holdTime();
+    const news = await openPage(channel);
+    const data = async (): Promise<unknown[]> => {
+      await time.pass(channel, sendMs);
+      return news();
+    };
+    const sent = (persons: number, ...rows: Json[]): Json[] => [{ t: "widget_data", id: widget.id, data: { persons, rows } }];
+    await write(channel, ANNA, "selten");
+    expect(await data()).toEqual(sent(1));
+    await write(channel, BEN, "selten");
+    expect(await data()).toEqual(sent(2, row("selten", 2)));
+    await write(channel, CARO, "kaum");
+    expect(await data()).toEqual(sent(3, row("selten", 2)));
+  });
+
+  it("does not happen if somebody who takes part adds a word below the list, but the count is saved", async () => {
     const { channel } = await running({ min_persons: 2 });
     const time = holdTime();
     const news = await openPage(channel);
-    await write(channel, ANNA, "selten");
-    await time.pass(channel, sendMs);
-    expect(await news()).toEqual([]);
     await write(channel, ANNA, "ja");
     await write(channel, BEN, "ja");
-    await time.pass(channel, sendMs);
-    expect(await news()).toMatchObject([{ data: { rows: [row("ja", 2)] } }]);
+    await time.pass(channel, saveMs);
+    expect((await news()).at(-1)).toMatchObject({ data: { persons: 2, rows: [row("ja", 2)] } });
     await write(channel, BEN, "nie");
-    await write(channel, CARO, "kaum");
     await time.pass(channel, saveMs);
     expect(await news()).toEqual([]);
-    expect(await savedPersons(channel)).toEqual({ [ANNA]: ["selten", "ja"], [BEN]: ["ja", "nie"], [CARO]: ["kaum"] });
+    expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"], [BEN]: ["ja", "nie"] });
   });
 
   it("does not repeat what a page already got with everything else", async () => {

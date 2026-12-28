@@ -166,7 +166,7 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
   for (const receiver of sockets) ctx.send(receiver, message);
   // While another page is open that did not get this, what it lacks still has to be sent.
   if (sockets.length < pages.length) return;
-  ctx.runtime.lastSent = new Map(items.map(({ id, kind, data }) => [id, serverKind(kind).visible(data)]));
+  ctx.runtime.lastSent = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
 }
 
 /**
@@ -179,12 +179,11 @@ export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = f
   const info = row && widgetKindInfo(row.kind);
   if (!row || !info || row.hide_at === null) return;
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  const kind = serverKind(row.kind);
-  const data = kind.view(currentData(ctx)(row), settings, ctx.blockTerms());
-  const visible = kind.visible(data);
-  if (onlyIfChanged && ctx.runtime.lastSent.get(id) === visible) return;
+  const data = serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms());
+  const shown = JSON.stringify(data);
+  if (onlyIfChanged && ctx.runtime.lastSent.get(id) === shown) return;
   for (const receiver of sockets) ctx.send(receiver, { t: "widget_data", id, data });
-  ctx.runtime.lastSent.set(id, visible);
+  ctx.runtime.lastSent.set(id, shown);
 }
 
 /**
