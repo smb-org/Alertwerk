@@ -135,7 +135,7 @@ describe("migration to schema 17", () => {
     }
   });
 
-  it("leaves a channel on schema 17 alone when it is prepared again", async () => {
+  it("leaves a channel on schema 18 alone when schema 17 is prepared", async () => {
     const id = await addChannel();
     await sql(id, "INSERT INTO change_entry (at, expires_at, actor_kind, action) VALUES (1, 2, 'unknown', 'delete')");
     const before = await schemaOf(id);
@@ -202,6 +202,7 @@ describe("migration to schema 17", () => {
     await evictDurableObject(env.CHANNEL.getByName(id));
     expect(await schemaVersion(id)).toBe("18");
     expect(await schemaWithoutWidgets(id)).toEqual(schemaBefore);
+    expect(Object.keys(await schemaOf(id))).toEqual(expect.arrayContaining(["widget", "widget_live", "widget_place"]));
     expect(await sql(id, "SELECT pending_deletion, trashed_at FROM media WHERE name = 'Clip'"))
       .toEqual([{ pending_deletion: 1, trashed_at: trashedAt }]);
     const highWater = (): Promise<Row[]> => sql(id, "SELECT value FROM kv WHERE key = 'revision_high_water'");

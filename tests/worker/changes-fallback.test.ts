@@ -168,7 +168,7 @@ afterEach(async () => {
 });
 
 describe("schema 17 and the fallback from a later schema", () => {
-  it("starts on schema 17 without migrating", async () => {
+  it("starts on schema 18 without migrating", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
@@ -291,7 +291,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(added).toHaveLength(videos.length);
   });
 
-  it("moves media to the trash on schema 17", async () => {
+  it("moves media to the trash on schema 18", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
     const media = await addMedia(channel, "papierkorb.png");
