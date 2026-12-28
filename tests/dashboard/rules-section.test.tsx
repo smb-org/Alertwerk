@@ -2415,7 +2415,7 @@ describe("rules page editor", () => {
     fireEvent.change(text, { target: { value: "Danke" } });
     fireEvent.click(window.document.querySelector('[data-placeholder="name"]') as HTMLButtonElement);
     expect(text.value).toBe("Danke {name}");
-    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke Mara");
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke Raider42");
     expect(window.document.querySelector('[data-placeholder="event"]')).toBeNull();
     expect(window.document.querySelector('[data-placeholder="channel"]')).toBeNull();
     expect(requests.some((item) => item.path.endsWith("/webhook-targets"))).toBe(true);
@@ -2690,7 +2690,7 @@ describe("rules page editor", () => {
     expect(text).toHaveAccessibleDescription(
       "Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang.");
     expect(advanced.getByText("Eigener Text für diese Regel")).toBeVisible();
-    expect(section.querySelector(".satz-text-preview")?.textContent).toMatch(/^Vorschau: Mara /u);
+    expect(section.querySelector(".satz-text-preview")?.textContent).toMatch(/^Vorschau: Raider42 /u);
     expect(section).toHaveTextContent("Ob der Alert spricht, stellst du im Alert-Editor im Reiter „Alert“ ein.");
     expect(section.textContent).not.toContain("Alert-Einstellungen");
 
@@ -3172,7 +3172,7 @@ describe("rules page editor", () => {
     fireEvent.change(window.document.querySelector("[data-action-text]") as HTMLInputElement,
       { target: { value: "{viewers}/{amount}" } });
 
-    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("42/42");
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("5/5");
   });
 
   it("previews Bits placeholders from a Bits event payload", async () => {
@@ -3587,7 +3587,7 @@ describe("rules page editor", () => {
     expect(offeredNames).not.toContain("total");
     const template = window.document.querySelector("[data-action-text]") as HTMLInputElement;
     fireEvent.change(template, { target: { value: "{MESSAGE} {AMOUNT}" } });
-    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke 100");
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Hallo zusammen! 100");
   });
 
   it("previews the placeholders of the parsed event, command and hype train included, but no raid category", async () => {

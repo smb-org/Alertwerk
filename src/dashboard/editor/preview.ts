@@ -3,16 +3,17 @@ import {
   applyMediaChoice, defaultMediaChoice, exactVisual, findMediaListLayer,
   type MediaChoice, type MediaKind
 } from "../../shared/media-list";
-import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
+import { SAMPLE } from "../../fixtures";
+import { ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
 import { alertSpeech, speechTemplate, type AlertSpeechInput } from "../../shared/speech";
 import { alertSpeechParts, alertSpeechTexts, type SpeechText } from "../../shared/speech-parts";
 import { concreteSubType } from "../../shared/subscription";
-import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
+import type { AlertDocument, CanvasSize, EventType, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
 import { normalizePolicyText } from "../../text-policy";
 import { playableVoiceOrder } from "../../shared/voice-parts";
 import { samplePieceSpans, sceneVoiceTimes, type SceneSampleVoice, type VoiceSpan } from "../../shared/voice-parts-plan";
-import { subTestPlaceholders } from "../rules/rule-test-fields";
+import { subTestPlaceholders, testPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
 export interface EditorMedia {
@@ -53,11 +54,12 @@ export const eventLabels: Record<string, string> = {
   "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
 };
 
+/** Nur für Platzhalter, die das Ereignis nicht füllt (#39), und für `{ai}`; alles andere kommt aus dem Beispielereignis. */
 const examples: Record<string, string> = {
-  name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
+  name: SAMPLE.viewer.name, channel: SAMPLE.channel.name, viewers: "24", category: "Just Chatting",
   tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "1",
-  amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
-  type: "power_up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
+  amount: "100", total_gifted: "250", months: "6", streak: "3", message: SAMPLE.message,
+  type: "power_up", reward: SAMPLE.reward, cost: "500", level: "3", total: "1200", goal: "1600",
   progress: "75", command: "!hallo", args: "an alle", count: "12",
   ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
 };
@@ -85,7 +87,7 @@ export interface EditorPreviewRule {
   choices?: Array<{ actions?: PreviewRuleAction[] }>;
 }
 
-/** Always filled, whatever the event: the phrase, the channel name and the Claude text. */
+/** Offered for every event besides its own ones; the phrase is computed, the Claude text is an example. */
 const alwaysPlaceholders = ["channel"] as const;
 const allPlaceholderNames = new Set<string>([...Object.values(PLACEHOLDERS_BY_EVENT).flat(), ...alwaysPlaceholders, "ai"]);
 
@@ -95,25 +97,28 @@ export function placeholderNames(type: string): string[] {
 }
 
 /**
- * Example values for the placeholders. `onlyLive` is the rule preview: it fills only what the event fills live
- * (`PLACEHOLDERS_BY_EVENT`), the others stay empty. Editor, tiles and scene fill all of them (#39).
- * With the `conditions` of a sub rule the event values are those of its test.
+ * Example values for the placeholders. What the event fills live comes from its test event, so preview and test show
+ * the same. `onlyLive` is the rule preview: whatever the event leaves empty stays empty. Editor, tiles and scene fill
+ * those with an example (#39), but never the name of an anonymous event.
+ * With the `conditions` of a sub rule the event values are those of its test; `values` are own test values on top,
+ * with the paths of `test-values.ts`.
  */
 export function examplePlaceholdersForType(type: string, onlyLive = false,
-  conditions?: RuleConditions): Record<string, string> {
-  const live = new Set<string>([...(PLACEHOLDERS_BY_EVENT[type as keyof typeof PLACEHOLDERS_BY_EVENT] ?? []),
-    ...alwaysPlaceholders, "ai"]);
-  const placeholders = Object.fromEntries([...allPlaceholderNames]
-    .map((key) => [key, onlyLive && !live.has(key) ? "" : examples[key] ?? ""]));
-  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; placeholders.amount = "24"; }
-  // Like a test of a new sub (`fixtureFor`): the first month.
-  if (type === "channel.subscribe") placeholders.months = "1";
-  if (conditions && (type === "channel.subscribe" || type === "channel.subscription.message")) {
-    for (const [key, value] of Object.entries(subTestPlaceholders(type, conditions, examples.message!))) {
-      if (live.has(key) && key !== "name" && key !== "channel") placeholders[key] = String(value ?? "");
-    }
-  }
-  return placeholders;
+  conditions?: RuleConditions, values: Record<string, unknown> = {}): Record<string, string> {
+  const own = PLACEHOLDERS_BY_EVENT[type as EventType] as readonly string[] | undefined;
+  const live = new Set<string>([...(own ?? []), ...alwaysPlaceholders]);
+  const filled = !own ? {}
+    : conditions && (type === "channel.subscribe" || type === "channel.subscription.message")
+      ? subTestPlaceholders(type, conditions, values) : testPlaceholders(type as EventType, values);
+  const placeholder = (key: string): string => {
+    const example = examples[key] ?? "";
+    if (key === "ai") return example;
+    if (!live.has(key)) return onlyLive ? "" : example;
+    if (ALERT_ONLY_PLACEHOLDERS.includes(key)) return example;
+    const value = String(filled[key] ?? "");
+    return value || onlyLive || key === "name" ? value : example;
+  };
+  return Object.fromEntries([...allPlaceholderNames].map((key) => [key, placeholder(key)]));
 }
 
 /**
@@ -208,7 +213,8 @@ export interface EditorVoicePiece { kind: SpeechText["kind"]; at: VoicePosition;
 /** What the stream would speak for a preview event: the same input as on the server, with the values the event really delivers. */
 function previewSpeechInput(doc: AlertDocument, { type, state, blockTerms, readUserText = null, extreme }: EditorVoiceInput): AlertSpeechInput {
   const placeholders = examplePlaceholdersForType(type, true);
-  if (extreme) for (const [key, value] of Object.entries(extremeExamples)) if (placeholders[key]) placeholders[key] = value;
+  const names = placeholderNames(type);
+  if (extreme) for (const [key, value] of Object.entries(extremeExamples)) if (names.includes(key)) placeholders[key] = value;
   // Wie im Stream: Die Stimme nennt in `{event}` nie den Befehl.
   const phrase = eventPhrase(type, { ...placeholders, command: "" });
   placeholders.event = phrase;

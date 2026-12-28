@@ -95,7 +95,7 @@ describe("Extremwerte", () => {
     expect(text(resolveTimedScene(withName, [], size, { type: "channel.raid", state: "normal", media: null, extreme: true }, [])))
       .toContain("Superlanger_Anzeigename_X 99999");
     expect(text(resolveTimedScene(withName, [], size, { type: "channel.raid", state: "normal", media: null }, [])))
-      .toContain("Raider42 24");
+      .toContain("Raider42 5");
     expect(JSON.stringify(withName)).toBe(before);
   });
 });

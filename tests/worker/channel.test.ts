@@ -3812,7 +3812,7 @@ describe("ChannelObject schema and seed", () => {
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Message renewal", enabled: true, priority: 0,
-        conditions: { v: 1, all: [{ field: "ctx.message", op: "contains", value: "Preview" }] },
+        conditions: { v: 1, all: [{ field: "ctx.message", op: "contains", value: "Hallo" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
     }));
@@ -5787,7 +5787,7 @@ describe("scene configuration and frame-aware alerts", () => {
     await runDurableObjectAlarm(stub);
     await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
     const speech = JSON.parse((await instance.fetchCallsForTest())[0]!.body) as { input: { text: string } };
-    expect(speech.input.text).toBe("Hallo Fixture Viewer:");
+    expect(speech.input.text).toBe("Hallo Mara:");
     overlay.close();
   });
 
@@ -5990,7 +5990,7 @@ describe("scene configuration and frame-aware alerts", () => {
     await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
     const call = (await instance.fetchCallsForTest()).find((entry) => entry.url.includes("texttospeech.googleapis.com"));
     expect(call).toBeDefined();
-    expect(JSON.parse(call!.body)).toMatchObject({ input: { text: "Regeltext Fixture Viewer" } });
+    expect(JSON.parse(call!.body)).toMatchObject({ input: { text: "Regeltext Mara" } });
     overlay.close();
   });
 
@@ -6315,7 +6315,7 @@ describe("ChannelObject action execution", () => {
     const calls = await instance.fetchCallsForTest();
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("https://api.twitch.tv/helix/chat/messages");
-    expect(JSON.parse(calls[0]!.body)).toMatchObject({ message: "Hallo Fixture Viewer: hello",
+    expect(JSON.parse(calls[0]!.body)).toMatchObject({ message: "Hallo Mara: hello",
       reply_parent_message_id: "chat-message-fixture" });
     await expect(instance.eventByMessageIdForTest("injected-chat-send"))
       .resolves.toMatchObject({ render: expect.stringContaining('"state":"done"') });
@@ -6354,7 +6354,7 @@ describe("ChannelObject action execution", () => {
     const calls = await instance.fetchCallsForTest();
     expect(calls).toHaveLength(2);
     expect(calls[0]?.url).toContain("gateway.ai.cloudflare.com");
-    expect(JSON.parse(calls[1]!.body)).toMatchObject({ message: "Fallback Fixture Viewer" });
+    expect(JSON.parse(calls[1]!.body)).toMatchObject({ message: "Fallback Mara" });
     await expect(instance.actionStatus()).resolves.toMatchObject({ last_greet: { kind: "template", reason: "http_503" },
       greet_failure_reason: "http_503" });
   });
@@ -6416,7 +6416,7 @@ describe("ChannelObject action execution", () => {
       expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
-    await instance.setBlockTermsForTest(["Fixture Viewer"]);
+    await instance.setBlockTermsForTest(["Mara"]);
     const ruleId = await setFallbackActions(instance, "channel.follow", [
       { type: "chat_reply", mode: "claude", prompt: "Say hello", fallback_text: "Fallback", max_chars: 80 }
     ]);
@@ -6436,7 +6436,7 @@ describe("ChannelObject action execution", () => {
 
     const calls = await instance.fetchCallsForTest();
     expect(calls).toHaveLength(2);
-    expect(calls[0]?.body).not.toContain("Fixture Viewer");
+    expect(calls[0]?.body).not.toContain("Mara");
     expect(calls[0]?.body).not.toContain("private viewer text");
     expect(JSON.parse(calls[1]!.body)).toMatchObject({ message: "Willkommen im Stream" });
     await expect(instance.eventByMessageIdForTest("claude-blocked-action"))
@@ -6522,14 +6522,14 @@ describe("ChannelObject action execution", () => {
       expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
-    await instance.setBlockTermsForTest(["Fixture Viewer"]);
+    await instance.setBlockTermsForTest(["Mara"]);
     await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
     await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, "channel.follow", "2",
       "blocked-fixed-follow", fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture" }),
       [{ type: "chat_reply", mode: "fixed", text: "{event} auf {channel}: Thanks {name}: {message}", reply_to_trigger: true }]);
     const call = (await instance.fetchCallsForTest())[0]!;
     const body = JSON.parse(call.body) as Record<string, unknown>;
-    expect(body.message).toBe("folgt jetzt auf Fixture Channel: Thanks:");
+    expect(body.message).toBe("folgt jetzt auf Dein Kanal: Thanks:");
     expect(body).not.toHaveProperty("reply_parent_message_id");
     await expect(instance.eventByMessageIdForTest("blocked-fixed-follow"))
       .resolves.toMatchObject({ blocked: 1, render: expect.stringContaining('"state":"done"') });
@@ -6834,7 +6834,7 @@ describe("ChannelObject action execution", () => {
 
     const calls = await instance.fetchCallsForTest();
     expect(calls[0]?.url).toBe("https://discord.com/api/webhooks/1/fake-token");
-    expect(JSON.parse(calls[0]!.body)).toMatchObject({ content: "folgt jetzt auf Fixture Channel",
+    expect(JSON.parse(calls[0]!.body)).toMatchObject({ content: "folgt jetzt auf Dein Kanal",
       allowed_mentions: { parse: [] } });
     const row = await instance.eventByMessageIdForTest("webhook-action-running");
     const render = JSON.parse(String(row?.render)) as { fx: Array<Record<string, unknown>> };
@@ -6877,7 +6877,7 @@ describe("ChannelObject action execution", () => {
     const blockedRule = await setFallbackActions(blocked, "channel.cheer", [
       { type: "webhook", target_id: blockedTarget.targetId, template: "Thanks {name}: {message}" }
     ]);
-    await blocked.setBlockTermsForTest(["Fixture Viewer"]);
+    await blocked.setBlockTermsForTest(["Mara"]);
     await blocked.setFetchFixturesForTest([{ status: 200, body: {} }]);
     const blockedEvent = fixtureFor("channel.cheer", { broadcasterId: blockedId, actorId: "viewer-fixture", message: "private text" });
     await blocked.ingest("channel.cheer", "1", "webhook-blocked-viewer", Date.now(), blockedEvent,
@@ -7355,7 +7355,7 @@ describe("ChannelObject action execution", () => {
     const call = (await instance.fetchCallsForTest())[0]!;
     const speech = JSON.parse(call.body) as { input: { text: string } };
     expect(call.url).toBe("https://texttospeech.googleapis.com/v1/text:synthesize");
-    expect(speech.input.text).toContain("Fixture Viewer:");
+    expect(speech.input.text).toContain("Mara:");
     expect(speech.input.text).not.toContain("private viewer text");
     expect(await instance.eventByMessageIdForTest("tts-user-override"))
       .toMatchObject({ plan: expect.stringContaining('"tts_user_text":false') });
@@ -7376,7 +7376,7 @@ describe("ChannelObject action execution", () => {
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number; doc: Record<string, unknown> }> };
     const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
     const ruleId = await setFallbackActions(instance, "channel.follow", [{ type: "alert", alert_id: selected.id }]);
-    await instance.setBlockTermsForTest(["Fixture Viewer"]);
+    await instance.setBlockTermsForTest(["Mara"]);
     await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
     expect(await instance.ingest("channel.follow", "2", "neutral-no-speech", Date.now(),
       fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture" }),

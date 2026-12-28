@@ -7,25 +7,25 @@ import { EVENT_TYPES, type EventType } from "../../src/shared/types";
 
 /** Was die Editor-Vorschau als Beispiel zeigt, als Felder eines echten Ereignisses; dazu der erwartete Satz. */
 const samples: Record<EventType, { fields: Record<string, unknown>; sentence: string }> = {
-  "channel.raid": { fields: { viewers: 24 }, sentence: "raidet mit 24 Zuschauern" },
+  "channel.raid": { fields: { viewers: 5 }, sentence: "raidet mit 5 Zuschauern" },
   "channel.follow": { fields: {}, sentence: "folgt jetzt" },
   "stream.online": { fields: {}, sentence: "" },
   "stream.offline": { fields: {}, sentence: "" },
   "channel.subscribe": { fields: { tier: "1000", is_gift: false }, sentence: "hat abonniert (Stufe 1)" },
-  "channel.subscription.gift": { fields: { total: 100 }, sentence: "verschenkt 100 Subs" },
+  "channel.subscription.gift": { fields: { total: 5 }, sentence: "verschenkt 5 Subs" },
   "channel.subscription.message": { fields: { cumulative_months: 6 }, sentence: "ist seit 6 Monaten dabei" },
   "channel.cheer": { fields: { bits: 100 }, sentence: "schenkt 100 Bits" },
   "channel.bits.use": { fields: { bits: 100, type: "power_up" }, sentence: "nutzt Bits für ein Power-up" },
   "channel.channel_points_custom_reward_redemption.add": {
-    fields: { reward: { id: "reward", title: "Hydrate", prompt: "", cost: 500 } }, sentence: "löst Hydrate ein" },
+    fields: { reward: { id: "reward", title: "Hydrate", prompt: "", cost: 100 } }, sentence: "löst Hydrate ein" },
   "channel.shoutout.create": { fields: {}, sentence: "bekommt einen Shoutout" },
   "channel.shoutout.receive": { fields: {}, sentence: "gibt dir einen Shoutout" },
-  "channel.hype_train.begin": { fields: { level: 3 }, sentence: "Hype Train gestartet" },
-  "channel.hype_train.progress": { fields: { level: 3 }, sentence: "Hype Train Level 3" },
-  "channel.hype_train.end": { fields: { level: 3 }, sentence: "Hype Train beendet bei Level 3" },
+  "channel.hype_train.begin": { fields: { level: 2 }, sentence: "Hype Train gestartet" },
+  "channel.hype_train.progress": { fields: { level: 2 }, sentence: "Hype Train Level 2" },
+  "channel.hype_train.end": { fields: { level: 2 }, sentence: "Hype Train beendet bei Level 2" },
   "channel.chat.message": { fields: { message: { text: "!hallo an alle", fragments: [] } }, sentence: "schreibt !hallo" },
   "alertwerk.test": { fields: {}, sentence: "testet Alertwerk" },
-  "alertwerk.follow_wave": { fields: { count: 12 }, sentence: "12 neue Follower" }
+  "alertwerk.follow_wave": { fields: { count: 11 }, sentence: "11 neue Follower" }
 };
 
 function parsed(type: EventType, fields: Record<string, unknown>) {

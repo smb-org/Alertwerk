@@ -2,7 +2,7 @@ import { summaryExtra } from "../../src/dashboard/event-log/codes";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveDesk } from "../../src/dashboard/live/LiveDesk";
-import { testBodyFields } from "../../src/dashboard/live/test-values";
+import { testBodyFields, testFields } from "../../src/dashboard/live/test-values";
 import { renderDashboard } from "./test-utils";
 
 type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
@@ -78,6 +78,16 @@ describe("Pult", () => {
     expect(testBodyFields("channel.raid", { viewers: "64", from_broadcaster_user_name: " " })).toEqual({ viewers: 64 });
     expect(testBodyFields("channel.chat.message", { "message.text": "Hallo" }))
       .toEqual({ "message.text": "Hallo", "message.fragments": [{ type: "text", text: "Hallo" }] });
+  });
+
+  it("takes hints and numbers from the sample event", () => {
+    expect(testFields["channel.raid"]).toMatchObject([{ hint: "Raider42" }, { value: 5 }]);
+    expect(testFields["channel.channel_points_custom_reward_redemption.add"])
+      .toMatchObject([{ hint: "Mara" }, { hint: "Hydrate" }, { value: 100 }, { hint: "Hallo zusammen!" }]);
+    for (const [type, fields] of Object.entries(testFields)) for (const field of fields) {
+      if (field.kind === "text") expect(field.hint, `${type} ${field.path}`).not.toMatch(/^(undefined)?$/u);
+      if (field.kind === "number") expect(field.value, `${type} ${field.path}`).toBeGreaterThanOrEqual(field.min);
+    }
   });
 
   it("opens an event from the stream and filters without tests", async () => {

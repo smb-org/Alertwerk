@@ -1,10 +1,9 @@
 import { useId, useRef } from "react";
 import type { EventType, Rule, RuleEventType } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
-import { EXPECTED_VERSIONS, eventPlaceholderNames, parseEvent } from "../../events";
-import { fixtureFor } from "../../fixtures";
+import { eventPlaceholderNames } from "../../events";
 import { renderActionTemplate } from "../../actions/template";
-import { subTestPlaceholders } from "./rule-test-fields";
+import { subTestPlaceholders, testPlaceholders } from "./rule-test-fields";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
   dataAttribute }: {
@@ -55,26 +54,11 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
 }
 
 /**
- * Beispielwerte für die Textvorschau, aus einem geparsten Beispielereignis: So füllt sich genau, was live
- * gefüllt wird. Nur der Chat trägt eine Befehlsnachricht, bei den anderen bleiben `{command}` und `{args}` leer
- * wie bei einer Nachricht ohne `!`. Die Raid-Kategorie fehlt, denn sie füllen nur Alerts.
+ * Beispielwerte für die Textvorschau, dieselben wie beim Test: So füllt sich genau, was live gefüllt wird. Nur der
+ * Chat trägt eine Befehlsnachricht, bei den anderen bleiben `{command}` und `{args}` leer wie bei einer Nachricht
+ * ohne `!`. Die Raid-Kategorie fehlt, denn sie füllen nur Alerts.
  */
 function samplePlaceholders(type: EventType, conditions: Rule["conditions"]): Record<string, string | number | null> {
-  const event: Record<string, unknown> = { ...fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Danke" }) };
-  switch (type) {
-    case "channel.raid": event.viewers = 42; break;
-    case "channel.subscribe": case "channel.subscription.message":
-      return { ...subTestPlaceholders(type, conditions, "Danke"), name: "Mara" };
-    case "channel.subscription.gift": event.total = 12; event.cumulative_total = 24; break;
-    case "channel.channel_points_custom_reward_redemption.add":
-      event.reward = { id: "reward", title: "Belohnung", prompt: "", cost: 50 }; break;
-    case "channel.hype_train.begin": case "channel.hype_train.progress": case "channel.hype_train.end":
-      event.level = 1; event.goal = 10; event.progress = 5; break;
-    default: break;
-  }
-  const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
-  if (!parsed.ok) return {};
-  const values = { ...parsed.event.placeholders };
-  if (values.name) values.name = "Mara";
-  return values;
+  if (type === "channel.subscribe" || type === "channel.subscription.message") return subTestPlaceholders(type, conditions);
+  return testPlaceholders(type, type === "channel.chat.message" ? { "message.text": "!hallo an alle" } : {});
 }

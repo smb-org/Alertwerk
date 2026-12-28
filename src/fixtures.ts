@@ -1,5 +1,16 @@
 import { EVENT_TYPES, type EventType } from "./shared/types";
 
+/** Die Namen und Texte aller Beispielereignisse, die einzige Quelle für Test, Regelvorschau und Dashboard. */
+export const SAMPLE = {
+  viewer: { login: "mara", name: "Mara" },
+  raider: { login: "raider42", name: "Raider42" },
+  /** Ein weiterer Kanal: Shoutout und gemeinsamer Hype Train. */
+  guest: { login: "tom", name: "Tom" },
+  channel: { login: "dein_kanal", name: "Dein Kanal" },
+  reward: "Hydrate",
+  message: "Hallo zusammen!"
+} as const;
+
 export interface FixtureOptions {
   broadcasterId?: string;
   actorId?: string;
@@ -12,13 +23,13 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
   const broadcasterId = options.broadcasterId ?? "2";
   const actorId = options.actorId ?? "1";
   const now = options.now ?? "2026-01-02T12:00:00.000Z";
-  const messageText = options.message ?? "Fixture message";
+  const messageText = options.message ?? SAMPLE.message;
   const broadcaster = {
     broadcaster_user_id: broadcasterId,
-    broadcaster_user_login: "fixture_channel",
-    broadcaster_user_name: "Fixture Channel"
+    broadcaster_user_login: SAMPLE.channel.login,
+    broadcaster_user_name: SAMPLE.channel.name
   };
-  const actor = { user_id: actorId, user_login: "fixture_viewer", user_name: "Fixture Viewer" };
+  const actor = { user_id: actorId, user_login: SAMPLE.viewer.login, user_name: SAMPLE.viewer.name };
   const emptyMessage = { text: messageText, fragments: [{ type: "text", text: messageText }] };
   const hype = {
     ...broadcaster,
@@ -28,18 +39,18 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
     type: "regular",
     is_shared_train: false,
     started_at: now,
-    top_contributions: [{ user_id: actorId, user_login: "fixture_viewer", user_name: "Fixture Viewer",
+    top_contributions: [{ user_id: actorId, user_login: SAMPLE.viewer.login, user_name: SAMPLE.viewer.name,
       type: "bits", total: 100 }],
-    shared_train_participants: [{ broadcaster_user_id: "3", broadcaster_user_login: "fixture_guest",
-      broadcaster_user_name: "Fixture Guest" }]
+    shared_train_participants: [{ broadcaster_user_id: "3", broadcaster_user_login: SAMPLE.guest.login,
+      broadcaster_user_name: SAMPLE.guest.name }]
   };
 
   switch (type) {
     case "channel.raid":
       return {
-        ...broadcaster, to_broadcaster_user_id: broadcasterId, to_broadcaster_user_login: "fixture_channel",
-        to_broadcaster_user_name: "Fixture Channel", from_broadcaster_user_id: actorId,
-        from_broadcaster_user_login: "fixture_raider", from_broadcaster_user_name: "Fixture Raider", viewers: 5
+        ...broadcaster, to_broadcaster_user_id: broadcasterId, to_broadcaster_user_login: SAMPLE.channel.login,
+        to_broadcaster_user_name: SAMPLE.channel.name, from_broadcaster_user_id: actorId,
+        from_broadcaster_user_login: SAMPLE.raider.login, from_broadcaster_user_name: SAMPLE.raider.name, viewers: 5
       };
     case "channel.follow":
       return { ...broadcaster, ...actor, followed_at: now };
@@ -61,19 +72,19 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
         ...broadcaster, ...actor, bits: 100, type: "custom_power_up",
         message: { ...emptyMessage, fragments: [{ type: "text", text: messageText }] },
         power_up: { type: "message_effect", message_effect_id: "effect-fixture" },
-        custom_power_up: { title: "Fixture Effect", reward_id: "reward-fixture" }
+        custom_power_up: { title: "Konfetti", reward_id: "reward-fixture" }
       };
     case "channel.channel_points_custom_reward_redemption.add":
       return { ...broadcaster, ...actor, id: "redemption-fixture", redeemed_at: now, status: "unfulfilled",
-        user_input: messageText, reward: { id: "reward-fixture", title: "Fixture Reward", prompt: "Say hello", cost: 100 } };
+        user_input: messageText, reward: { id: "reward-fixture", title: SAMPLE.reward, prompt: "Trink einen Schluck", cost: 100 } };
     case "channel.shoutout.create":
-      return { ...broadcaster, to_broadcaster_user_id: actorId, to_broadcaster_user_login: "fixture_guest",
-        to_broadcaster_user_name: "Fixture Guest", moderator_user_id: broadcasterId,
-        moderator_user_login: "fixture_channel", moderator_user_name: "Fixture Channel", viewer_count: 4,
+      return { ...broadcaster, to_broadcaster_user_id: actorId, to_broadcaster_user_login: SAMPLE.guest.login,
+        to_broadcaster_user_name: SAMPLE.guest.name, moderator_user_id: broadcasterId,
+        moderator_user_login: SAMPLE.channel.login, moderator_user_name: SAMPLE.channel.name, viewer_count: 4,
         started_at: now, cooldown_ends_at: now, target_cooldown_ends_at: now };
     case "channel.shoutout.receive":
-      return { ...broadcaster, from_broadcaster_user_id: actorId, from_broadcaster_user_login: "fixture_raider",
-        from_broadcaster_user_name: "Fixture Raider", viewer_count: 4, started_at: now };
+      return { ...broadcaster, from_broadcaster_user_id: actorId, from_broadcaster_user_login: SAMPLE.raider.login,
+        from_broadcaster_user_name: SAMPLE.raider.name, viewer_count: 4, started_at: now };
     case "channel.hype_train.begin":
       return { ...hype, progress: 0, goal: 100, expires_at: now };
     case "channel.hype_train.progress":
@@ -82,8 +93,8 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
       return { ...hype, ended_at: now, cooldown_ends_at: now };
     case "channel.chat.message":
       return {
-        ...broadcaster, chatter_user_id: actorId, chatter_user_login: "fixture_viewer",
-        chatter_user_name: "Fixture Viewer", message_id: "chat-message-fixture", message_type: "text",
+        ...broadcaster, chatter_user_id: actorId, chatter_user_login: SAMPLE.viewer.login,
+        chatter_user_name: SAMPLE.viewer.name, message_id: "chat-message-fixture", message_type: "text",
         message: { ...emptyMessage, emotes: [] }, badges: [{ set_id: "subscriber" }], cheer: { bits: null },
         reply: { parent_message_id: null }, channel_points_custom_reward_id: null, color: "#ffffff"
       };
@@ -92,6 +103,12 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
     case "alertwerk.follow_wave":
       return { count: 11, started_at: now, ended_at: now };
   }
+}
+
+/** Fixture plus Testwerte: ein anonymes Ereignis hat keine Person, auch wenn ein Name in den Werten steht. */
+export function testFixture(type: EventType, fields: Record<string, unknown> = {}, options: FixtureOptions = {}): Record<string, unknown> {
+  const event = mergeFixtureFields(fixtureFor(type, options), fields);
+  return event.is_anonymous === true ? { ...event, user_id: null, user_login: null, user_name: null } : event;
 }
 
 /** The fixture with the `twitch.` fields of a test set, also nested ones. */

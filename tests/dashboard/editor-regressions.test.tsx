@@ -490,7 +490,7 @@ describe("composition editor regression behavior", () => {
     const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
 
     expect(query<HTMLElement>(window.document, "[data-alert-text-preview] > span:first-child")?.textContent)
-      .toBe("Beispiel: Raider42 raidet mit 24 Zuschauern");
+      .toBe("Beispiel: Raider42 raidet mit 5 Zuschauern");
     await window.happyDOM.abort();
   });
 

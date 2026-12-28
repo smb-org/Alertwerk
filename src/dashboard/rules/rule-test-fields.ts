@@ -3,16 +3,21 @@ import { concreteSubType } from "../../shared/subscription";
 import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
 import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
-import { fixtureFor, mergeFixtureFields } from "../../fixtures";
+import { fixtureFor, testFixture } from "../../fixtures";
 
-/** Die Platzhalter, die ein Test dieser Sub-Regel füllt; ein neuer Sub ist ein Erstsub oder, wenn verlangt, ein Upgrade. */
-export function subTestPlaceholders(type: EventType, conditions: Rule["conditions"],
-  message: string): Record<string, string | number | null> {
-  const fields = ruleTestFields({ event_type: "alertwerk.sub", conditions }, fieldsForRuleEvent("alertwerk.sub"));
-  const event = mergeFixtureFields(fixtureFor(type, { message }), fields);
+/** Die Platzhalter, die ein Test mit diesen Werten füllt; Pfade wie in `test-values.ts` und aus `ruleTestFields`. */
+export function testPlaceholders(type: EventType, fields: Record<string, unknown> = {}): Record<string, string | number | null> {
+  const event = testFixture(type, fields);
   if (type === "channel.subscribe") event.alertwerk_sub = subscriptionUpgradeTestStamp(fields);
   const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
   return parsed.ok ? parsed.event.placeholders : {};
+}
+
+/** Die Platzhalter, die ein Test dieser Sub-Regel füllt; ein neuer Sub ist ein Erstsub oder, wenn verlangt, ein Upgrade. */
+export function subTestPlaceholders(type: EventType, conditions: Rule["conditions"],
+  values: Record<string, unknown> = {}): Record<string, string | number | null> {
+  return testPlaceholders(type, { ...ruleTestFields({ event_type: "alertwerk.sub", conditions },
+    fieldsForRuleEvent("alertwerk.sub")), ...values });
 }
 
 export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fields: FieldDescriptor[]): Record<string, unknown> {

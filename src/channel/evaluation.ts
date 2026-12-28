@@ -812,7 +812,7 @@ function remoteFixtureValue(field: string): unknown {
   if (field === "ctx.account_age_days") return 30;
   if (field === "ctx.role") return ["vip", "mod", "sub", "follower"];
   if (field === "ctx.category_id") return "fixture-category";
-  if (field === "ctx.category_name") return "Fixture category";
+  if (field === "ctx.category_name") return "Just Chatting";
   if (field === "ctx.same_game") return true;
   return null;
 }

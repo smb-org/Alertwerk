@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeActor } from "../../src/shared/changes";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { createSessionCookie } from "../../src/crypto";
-import { fixtureFor, mergeFixtureFields } from "../../src/fixtures";
+import { fixtureFor, mergeFixtureFields, testFixture } from "../../src/fixtures";
 import { eventPlaceholders } from "../../src/events";
 import { concreteSubType } from "../../src/shared/subscription";
 import { fieldsForRuleEvent } from "../../src/shared/catalog";
@@ -124,6 +124,24 @@ describe("Regelentwurf prüfen", () => {
     expect((await fields({ draft: draft({ name: "x".repeat(70 * 1024) }) })).status).toBe(413);
   });
 
+  it("nimmt Name und Nachricht aus dem Beispielereignis, anonym ohne Namen", async () => {
+    const { stub } = await channel();
+    const alerts = await (await call(stub, "GET", "/alerts")).json() as { alerts: Array<{ id: number }> };
+    const rule = draft({ event_type: "channel.cheer", text_override: "{name}|{amount}|{message}", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }] });
+    const text = async (fields: Record<string, unknown>): Promise<unknown> =>
+      (await (await call(stub, "POST", "/rules/preview", { draft: rule, fields })).json() as { text: unknown }).text;
+    expect(await text({})).toBe("Mara|100|Hallo zusammen!");
+    expect(await text({ user_name: "Tom", bits: 7 })).toBe("Tom|7|Hallo zusammen!");
+    const named = draft({ event_type: "channel.cheer", conditions: { v: 1, all: [{ field: "twitch.user_name", op: "eq", value: "Tom" }] } });
+    for (const anonymous of [false, true]) {
+      const checked = await call(stub, "POST", "/rules/preview", { draft: named, fields: { user_name: "Tom", is_anonymous: anonymous } });
+      expect(await checked.json(), String(anonymous)).toMatchObject({ matched: !anonymous });
+    }
+    expect(testFixture("channel.cheer", { user_name: "Tom", "twitch.is_anonymous": true }))
+      .toMatchObject({ user_id: null, user_login: null, user_name: null, bits: 100 });
+  });
+
   it("füllt Monate eines Sub-Entwurfs wie Alert-Test und Vorschau", async () => {
     const { stub } = await channel();
     const alerts = await (await call(stub, "GET", "/alerts")).json() as { alerts: Array<{ id: number }> };
@@ -145,7 +163,7 @@ describe("Regelentwurf prüfen", () => {
       const type = concreteSubType({ conditions });
       const checked = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields })).json();
       expect(checked, name).toMatchObject({ matched: true, text: expected });
-      expect(text(subTestPlaceholders(type, conditions, "Hallo")), name).toBe(expected);
+      expect(text(subTestPlaceholders(type, conditions)), name).toBe(expected);
 
       const messageId = `months-${name}`;
       expect(await stub.ingest(type, "1", messageId, Date.now(), mergeFixtureFields(fixtureFor(type, own(stub)), fields),
@@ -271,7 +289,7 @@ describe("Regelentwurf prüfen", () => {
     const all = [{ field: "twitch.user_id", op: "personal_media", value: { people: [
       { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [video] }] } },
       { field: "ctx.account_age_days", op: "gte", value: 1 }, { field: "ctx.category_id", op: "eq", value: "fixture-category" },
-      { field: "ctx.category_name", op: "contains", value: "Fixture" }, { field: "ctx.role", op: "in", value: ["vip", "mod", "follower"] }];
+      { field: "ctx.category_name", op: "contains", value: "Just" }, { field: "ctx.role", op: "in", value: ["vip", "mod", "follower"] }];
     const rule = draft({ event_type: "alertwerk.sub", include_gifts: true, conditions: { v: 1, all } });
     const created = await call(stub, "POST", "/rules", rule);
     expect(created.status, await created.clone().text()).toBe(201);

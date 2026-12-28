@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { examplePlaceholdersForType, placeholderNames, resolveEditorScene } from "../../src/dashboard/editor/preview";
+import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../src/events";
+import { fixtureFor } from "../../src/fixtures";
 import { PLACEHOLDERS_BY_EVENT } from "../../src/shared/catalog";
 import { sceneAlert } from "./scene-test-utils";
 import { EVENT_TYPES, type RuleCondition } from "../../src/shared/types";
@@ -20,7 +22,7 @@ describe("example placeholders", () => {
     expect(cheer.category).toBe("");
     expect(cheer.count).toBe("");
     const raid = examplePlaceholdersForType("channel.raid", true);
-    expect(raid.viewers).toBe("24");
+    expect(raid.viewers).toBe("5");
     expect(raid.amount).not.toBe("");
     expect(raid.message).toBe("");
   });
@@ -54,10 +56,46 @@ describe("example placeholders", () => {
   });
 
   it("never fills a name the catalog does not list for the event", () => {
+    // Die Beispielnachricht ist kein Befehl, der Beispiel-Sub kein Upgrade: Das bleibt leer wie im Test.
+    const empty = (type: string) => ["command", "args", ...(type === "channel.subscribe" ? ["previous_tier", "upgrade_kind"] : [])];
     for (const type of EVENT_TYPES) {
       const filled = Object.entries(examplePlaceholdersForType(type, true))
         .filter(([key, value]) => value !== "" && key !== "ai" && key !== "event" && key !== "channel").map(([key]) => key);
-      expect(filled.sort(), type).toEqual([...PLACEHOLDERS_BY_EVENT[type]].sort());
+      expect(filled.sort(), type).toEqual(PLACEHOLDERS_BY_EVENT[type].filter((name) => !empty(type).includes(name)).sort());
+    }
+  });
+
+  it("show for every event what its test sends", () => {
+    for (const type of EVENT_TYPES) {
+      const event = fixtureFor(type);
+      if (type === "channel.subscribe") event.alertwerk_sub = subscriptionUpgradeTestStamp({});
+      const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
+      if (!parsed.ok) throw new Error(`parse_failed: ${type} ${parsed.field}`);
+      const live = [...PLACEHOLDERS_BY_EVENT[type], "channel"].filter((name) => name !== "category");
+      const values = examplePlaceholdersForType(type, true);
+      const editor = examplePlaceholdersForType(type);
+      for (const name of live) {
+        const sent = String(parsed.event.placeholders[name] ?? "");
+        expect(values[name], `${type} ${name}`).toBe(sent);
+        // Im Editor steht nur dort ein Beispiel, wo der Test nichts füllt (#39).
+        if (sent) expect(editor[name], `${type} ${name}`).toBe(sent);
+        else expect(editor[name], `${type} ${name}`).not.toBe("");
+      }
+    }
+    expect(examplePlaceholdersForType("channel.raid", true).category).toBe("Just Chatting");
+  });
+
+  it("take own test values, on top of the conditions of a sub rule", () => {
+    expect(examplePlaceholdersForType("channel.raid", false, undefined, { from_broadcaster_user_name: "Tom", viewers: 80 }))
+      .toMatchObject({ name: "Tom", viewers: "80", amount: "80", category: "Just Chatting" });
+    const months: RuleCondition = { field: "ctx.sub_months", op: "gte", value: 12 };
+    expect(examplePlaceholdersForType("channel.subscription.message", true, { v: 1, all: [months] },
+      { cumulative_months: 24, "message.text": "Zwei Jahre!" })).toMatchObject({ months: "24", message: "Zwei Jahre!" });
+  });
+
+  it("name nobody for an anonymous event, even with an own name", () => {
+    for (const type of ["channel.cheer", "channel.subscription.gift"]) for (const onlyLive of [true, false]) {
+      expect(examplePlaceholdersForType(type, onlyLive, undefined, { is_anonymous: true, user_name: "Tom" }).name, type).toBe("");
     }
   });
 

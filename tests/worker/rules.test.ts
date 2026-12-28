@@ -65,9 +65,9 @@ describe("typed conditions", () => {
       ["twitch.user_id", "nin", ["2", "3"], true],
       ["twitch.user_id", "in_list", { list_id: 2 }, true],
       ["twitch.user_id", "not_in_list", { list_id: 3 }, true],
-      ["twitch.user_name", "contains", "ＦＩＸＴＵＲＥ", true],
-      ["twitch.user_name", "contains", "fixture\u200B viewer", true],
-      ["twitch.user_name", "eq", "fixture viewer", true],
+      ["twitch.user_name", "contains", "ＭＡＲＡ", true],
+      ["twitch.user_name", "contains", "ma\u200Bra", true],
+      ["twitch.user_name", "eq", "mara", true],
       ["twitch.followed_at", "gte", "2020-01-01T00:00:00.000Z", true],
       ["twitch.followed_at", "lte", "2099-01-01T00:00:00.000Z", true],
       ["twitch.followed_at", "between", ["2020-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"], true]
@@ -210,24 +210,24 @@ describe("evaluate", () => {
       { field: "twitch.user_name", op: "eq", value: "Other" }
     ] } });
     const second = rule({ id: 2, position: 1, name: "Has viewer", conditions: { v: 1, all: [
-      { field: "twitch.user_name", op: "eq", value: "fixture viewer" }
+      { field: "twitch.user_name", op: "eq", value: "mara" }
     ] } });
     const decision = evaluate(parsed("channel.follow"), env([first, second]), { allowRemote: false, isTest: true });
 
     expect(decision.kind).toBe("match");
     expect(decision.trace.rules).toEqual([
       { id: 1, name: "Name mismatch", position: 0, conditions: [
-        { field: "twitch.user_name", op: "eq", result: "false", actual: "Fixture Viewer" }
+        { field: "twitch.user_name", op: "eq", result: "false", actual: "Mara" }
       ], outcome: "miss" },
       { id: 2, name: "Has viewer", position: 1, conditions: [
-        { field: "twitch.user_name", op: "eq", result: "true", actual: "Fixture Viewer" }
+        { field: "twitch.user_name", op: "eq", result: "true", actual: "Mara" }
       ], outcome: "matched" }
     ]);
   });
 
   it("keeps duplicate field and operator results aligned with their condition positions", () => {
     const sameField = rule({ id: 10, conditions: { v: 1, all: [
-      { field: "twitch.user_name", op: "eq", value: "Fixture Viewer" },
+      { field: "twitch.user_name", op: "eq", value: "Mara" },
       { field: "twitch.user_name", op: "eq", value: "Someone Else" }
     ] } });
     const decision = evaluate(parsed("channel.follow"), env([sameField]), { allowRemote: false, isTest: true });
@@ -239,7 +239,7 @@ describe("evaluate", () => {
   it("keeps the matched rule when a long trace is reduced to its byte budget", () => {
     const rules = Array.from({ length: 100 }, (_, index) => rule({ id: index + 1, position: index,
       name: `Rule ${index}`, conditions: { v: 1, all: Array.from({ length: 12 }, () => ({
-        field: "twitch.user_name", op: "eq", value: index === 99 ? "Fixture Viewer" : "No match"
+        field: "twitch.user_name", op: "eq", value: index === 99 ? "Mara" : "No match"
       })) }, always_actions: index === 99 ? [{ type: "alert", alert_id: 1 }] : [{ type: "ignore", count_as: null }] }));
     const decision = evaluate(parsed("channel.follow"), env(rules), { allowRemote: false, isTest: true });
 
@@ -334,7 +334,7 @@ describe("evaluate", () => {
 
   it("defers a remote condition only after every local condition matches", () => {
     const remote = rule({ needs_remote: true, conditions: { v: 1, all: [
-      { field: "twitch.user_name", op: "eq", value: "Fixture Viewer" },
+      { field: "twitch.user_name", op: "eq", value: "Mara" },
       { field: "ctx.role", op: "in", value: ["vip"] }
     ] } });
     const fallback = rule({ id: 2, position: 1, is_fallback: true });
@@ -406,7 +406,7 @@ describe("evaluate", () => {
       allowRemote: false, isTest: false
     });
     expect(byId).toMatchObject({ kind: "match", blocked: true });
-    const byTerm = evaluate(follow, env([rule()], { nameHitsTerms: (actor) => actor.name === "Fixture Viewer" }), {
+    const byTerm = evaluate(follow, env([rule()], { nameHitsTerms: (actor) => actor.name === "Mara" }), {
       allowRemote: false, isTest: false
     });
     expect(byTerm).toMatchObject({ kind: "match", blocked: true });
