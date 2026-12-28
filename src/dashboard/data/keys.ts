@@ -13,6 +13,8 @@ export const keys = {
     ? ["c", channelId, "alerts"] as const
     : ["c", channelId, "alerts", alertId] as const,
   lists: (channelId: string) => ["c", channelId, "lists"] as const,
+  // Sortiert: Dieselben Personen in anderer Reihenfolge sind dieselbe Abfrage.
+  userLookup: (channelId: string, ids: readonly string[]) => ["c", channelId, "users", "lookup", [...ids].sort()] as const,
   counters: (channelId: string) => ["c", channelId, "counters"] as const,
   listMembers: (channelId: string, listId: number | string, filters: { q?: string; cursor?: string }) =>
     ["c", channelId, "lists", listId, "members", filters] as const,

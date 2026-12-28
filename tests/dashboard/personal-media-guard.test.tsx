@@ -14,7 +14,7 @@ const people = [
   { user_id: "1002", login: "person_b", display_name: "Person_B", media_ids: [18] }
 ];
 const table: RuleCondition = { field: "twitch.user_id", op: "personal_media", value: { people } };
-const sentence = "Video je Person: 2 Personen";
+const sentence = "Video je Person (2 Personen)";
 
 const subRule = {
   id: 77, record_id: "rule-record-77", event_type: "alertwerk.sub", position: 0, enabled: false,
@@ -101,8 +101,8 @@ describe("personal videos in the rule editor", () => {
     expect(conditionText("alertwerk.sub", table, [])).toBe(sentence);
     expect(conditionSummary(table, fieldsForRuleEvent("alertwerk.sub"), [])).toBe(sentence);
     expect(conditionText("alertwerk.sub", { ...table, value: { people: people.slice(0, 1) } }, []))
-      .toBe("Video je Person: 1 Person");
-    expect(conditionText("alertwerk.sub", { ...table, value: { people: [] } }, [])).toBe("Video je Person: 0 Personen");
+      .toBe("Video je Person (1 Person)");
+    expect(conditionText("alertwerk.sub", { ...table, value: { people: [] } }, [])).toBe("Video je Person (0 Personen)");
   });
 
   it("takes no test value from the table", () => {

@@ -1,5 +1,6 @@
 import { fieldForCondition, fieldsForRuleEvent } from "../../shared/catalog";
 import { mergeGiftRules } from "../../shared/gift-rules";
+import { isPersonalMediaCondition } from "../../shared/personal-media";
 import type { Rule } from "../../shared/types";
 
 const GIFT_EVENT = "channel.subscription.gift";
@@ -17,9 +18,9 @@ export function subOnlyConditionLabels(rule: Rule): string[] {
   return [...labels.values()];
 }
 
-/** A personal rule applies to named people only: ID, login or name with "is", "is one of" or "is in list". */
+/** A personal rule applies to named people only: ID, login or name with "is", "is one of" or "is in list", or a table of people. */
 export function isPersonalRule(rule: Rule): boolean {
-  return rule.conditions.all.some((condition) =>
+  return rule.conditions.all.some((condition) => isPersonalMediaCondition(condition) ||
     PERSONAL_FIELDS.includes(condition.field) && PERSONAL_OPERATORS.includes(condition.op));
 }
 
@@ -65,4 +66,43 @@ export function hiddenRuleWarning(rule: Rule, ordered: readonly Rule[], giftRule
   const sameScope = giftRules === null || (rule.include_gifts === true) === (hiding.include_gifts === true);
   return "Wird nie erreicht, weil „" + hiding.name + "“ darüber für alle gilt." +
     (rule.conditions.all.length === 0 && sameScope ? " " + SHARED_RULE_HINT : "");
+}
+
+/**
+ * The active rules above an active rule with a table of people that win when they match, by origin: own gift rules and
+ * sub rules. Personal rules do not count. Both are empty when a rule without conditions is above, because then
+ * `unreachableBecause` says more. `orderedRules` is the checking order, on the gift tab the merged list.
+ */
+export function rulesBeforePersonal(rule: Rule, orderedRules: readonly Rule[]): { gift: Rule[]; sub: Rule[] } {
+  if (!rule.enabled || !rule.conditions.all.some(isPersonalMediaCondition) || unreachableBecause(rule, orderedRules)) {
+    return { gift: [], sub: [] };
+  }
+  const above = orderedRules.slice(0, Math.max(0, orderedRules.findIndex((item) => item.id === rule.id)))
+    .filter((item) => item.enabled && !item.is_fallback && item.conditions.all.length > 0 && !isPersonalRule(item));
+  return {
+    gift: above.filter((item) => item.event_type === GIFT_EVENT),
+    sub: above.filter((item) => item.event_type !== GIFT_EVENT)
+  };
+}
+
+/** One hint per origin of the rules above, gift rules first. Only sub rules can be passed by dragging, on the sub tab. */
+export function personalRuleHints(rule: Rule, orderedRules: readonly Rule[], onGiftTab: boolean): string[] {
+  const { gift, sub } = rulesBeforePersonal(rule, orderedRules);
+  const hints: string[] = [];
+  if (gift.length > 0) {
+    hints.push(firstAndMore(gift) + (gift.length === 1
+      ? " ist eine Geschenk-Regel und geht bei verschenkten Subs vor, wenn sie passt."
+      : " sind Geschenk-Regeln und gehen bei verschenkten Subs vor, wenn sie passen.") +
+      " Übernommene Sub-Regeln stehen immer dahinter.");
+  }
+  if (sub.length > 0) {
+    hints.push(firstAndMore(sub) + (sub.length === 1
+      ? " steht darüber und geht vor, wenn sie passt." : " stehen darüber und gehen vor, wenn sie passen.") +
+      " Zieh diese Regel " + (onGiftTab ? "im Reiter „Subs“ " : "") + "nach oben, wenn das Video der Person immer laufen soll.");
+  }
+  return hints;
+}
+
+function firstAndMore(rules: readonly Rule[]): string {
+  return "„" + rules[0]!.name + "“" + (rules.length > 1 ? " und " + String(rules.length - 1) + " weitere" : "");
 }
