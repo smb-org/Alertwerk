@@ -168,6 +168,25 @@ for (const [code, reason] of [[1006, ""], [1001, "going away"], [1008, "role_rec
   });
 }
 
+// Ein neu gedrehter Link oder eine Sperre, während die Seite getrennt ist: Den Grund nennt ihr dann niemand mehr.
+for (const [status, kept] of [[404, []], [503, [1, 2]]]) {
+  await check(`reconnecting fails and the page answers ${String(status)}`, async () => {
+    let probes = 0;
+    const page = await open({ fetch: () => { probes += 1; return Promise.resolve({ status }); } });
+    page.show([{ id: 1 }, { id: 2 }]);
+    let now = 0;
+    for (let failure = 0; failure < 5; failure += 1) {
+      page.sockets.filter(({ url }) => url.includes("/ws?r=")).at(-1).dispatch("close", { code: 1006, reason: "" });
+      assert.deepEqual(page.shown(), [1, 2]);
+      await page.advanceTo(now += 31_000);
+    }
+    assert.equal(probes, 1);
+    assert.deepEqual(page.shown(), kept);
+    assert.equal(page.openTimers().some((timer) => timer.delay > HOUR / 2), kept.length > 0, "the timer for hide_at");
+    await page.close();
+  });
+}
+
 // Auch mit falscher Uhr des Rechners: Die Seite rechnet mit der Serverzeit, zu der sie ausgeliefert wurde.
 for (const clientClockSkewMs of [0, 3 * HOUR, -3 * HOUR]) {
   await check(`without a connection hide_at applies, client clock off by ${String(clientClockSkewMs)} ms`, async () => {

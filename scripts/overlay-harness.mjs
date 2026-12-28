@@ -2,7 +2,7 @@
  * Test stand for the overlay page: bundles `stage.ts`, runs the generated browser script in a happy-dom window with a
  * clock the test controls, and replaces sockets and media elements by fakes. `entry` may point to the `stage.ts` of
  * another checkout, so two versions of the page can be compared by their `log`. `clientClockSkewMs` sets `Date.now()` of the
- * page wrong by that much.
+ * page wrong by that much. `fetch` answers the requests of the page; without it they fail.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -58,7 +58,7 @@ async function bundleClientScript(entry) {
  * A rejected `play()` reaches the page in a microtask: `advanceTo` to the current time delivers it.
  */
 export async function createOverlayHarness({ entry = fileURLToPath(new URL("../src/stage.ts", import.meta.url)),
-  clientClockSkewMs = 0 } = {}) {
+  clientClockSkewMs = 0, fetch } = {}) {
   const script = await overlayClientScript(entry);
   let currentTime = 0;
   const log = [];
@@ -270,7 +270,8 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     String,
     Number,
     Array,
-    Promise
+    Promise,
+    ...(fetch ? { fetch } : {})
   };
   runInNewContext(script, browserContext);
   const [link] = sockets;

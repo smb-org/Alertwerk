@@ -1429,7 +1429,7 @@ function socketClientRuntime(): string {
       if(stopped||hasMarker())return;
       try{
         const response=await fetch(location.href,{cache:'no-store'});
-        if(response.status===404){stopped=true;return;}
+        if(response.status===404){stopped=true;if(handlers.onGone)handlers.onGone();return;}
         if(response.status===200)requestReload(true);
       }catch{}
     };
@@ -1606,6 +1606,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       for(const element of [...widgetLayer.children]){const hideAt=Number(element.dataset.hideAt);if(hideAt<=now)element.remove();else next=Math.min(next,hideAt);}
       if(next<Infinity)widgetTimer=setTimeout(hideDueWidgets,next-now);
     };
+    const dropWidgets=()=>{clearWidgets(widgetLayer);hideDueWidgets();};
     const showWidgets=(scene,items)=>{
       if(!scene||!(scene.w>0)||!(scene.h>0)||!Array.isArray(items))return;
       widgetScene={w:scene.w,h:scene.h};sizeWidgets();renderWidgets(widgetLayer,widgetScene,items,serverNow());hideDueWidgets();
@@ -2087,7 +2088,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         else if(value.t==='widgets')showWidgets(value.scene,value.items);
         else if(value.t==='widget_data')renderWidgetData(widgetLayer,value.id,value.data);
       },
-      onClose:(_event,ended)=>{if(active&&active.waiting)discard(active);if(ended){clearWidgets(widgetLayer);hideDueWidgets();}},
+      onClose:(_event,ended)=>{if(active&&active.waiting)discard(active);if(ended)dropWidgets();},
+      onGone:()=>dropWidgets(),
       beforeReload:requestSafeReload
     });
   })();`;
