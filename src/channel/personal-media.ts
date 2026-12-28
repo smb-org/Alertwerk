@@ -52,27 +52,29 @@ export function readPersonalMediaState(sql: SqlStorage, plan: unknown, alertId: 
 
 /**
  * Wählt das Video der Person: die Wahl eines früheren Versuchs, sonst den Vorschlag des Vorladens, sonst ein
- * zufälliges. Vorschlag und Zufall übergehen das zuletzt gespielte. Schreibt nichts, `chooseMedia` legt die Wahl ab.
+ * zufälliges. Alle drei übergehen das zuletzt gespielte. Nur wenn das Ereignis schon einmal gesendet wurde
+ * (`redelivery`), gilt seine Wahl auch dann. Schreibt nichts, `chooseMedia` legt die Wahl ab.
  */
 export function pickPersonalMedia(ctx: Pick<MediaChoiceContext, "sql" | "random">, plan: unknown,
-  alertId: number | null): PersonalMediaPick | null {
+  alertId: number | null, redelivery: boolean): PersonalMediaPick | null {
   const state = readPersonalMediaState(ctx.sql, plan, alertId);
   if (!state || state.issue !== null) return state;
   const { target, videos } = state;
-  const { bound, preload } = plannedVideos(plan, alertId, videos);
-  if (bound) return { issue: null, target, video: bound };
+  const { choice, preload } = plannedVideos(plan, alertId, videos);
+  if (redelivery && choice) return { issue: null, target, video: choice };
   const fresh = freshPersonalVideos(ctx.sql, state.user_id, videos);
-  const video = fresh.find(({ id }) => id === preload?.id) ?? draw(fresh, ctx.random);
+  const video = [choice, preload].find((planned) => planned && fresh.includes(planned)) ?? draw(fresh, ctx.random);
   return { issue: null, target, video };
 }
 
 /**
  * Vorhandenes Video, das der Plan für das nächste Abspielen nennt: die Wahl eines früheren Versuchs, sonst der
- * Vorschlag. Danach richten sich Schlüssel und Vorschlag des Vorladens; liest nur und wirft nicht.
+ * Vorschlag. Danach richten sich Schlüssel und Vorschlag des Vorladens, deshalb zählt „zuletzt gespielt“ hier nicht:
+ * Davor weicht erst `pickPersonalMedia` aus. Liest nur und wirft nicht.
  */
 export function plannedPersonalVideo(plan: unknown, alertId: number | null, videos: PersonalVideo[]): PersonalVideo | null {
-  const { bound, preload } = plannedVideos(plan, alertId, videos);
-  return bound ?? preload ?? null;
+  const { choice, preload } = plannedVideos(plan, alertId, videos);
+  return choice ?? preload ?? null;
 }
 
 /**
@@ -99,10 +101,10 @@ export function suggestPersonalMedia(ctx: MediaChoiceContext, seq: number, alert
 
 /** `choice` und `preload` aus `plan.personal_media`, soweit ihr Video vorhanden ist und die Wahl zum Alert gehört. */
 function plannedVideos(plan: unknown, alertId: number | null, videos: PersonalVideo[]):
-{ bound?: PersonalVideo; preload?: PersonalVideo } {
+{ choice?: PersonalVideo; preload?: PersonalVideo } {
   const { choice, preload } = (plan as { personal_media: Partial<PersonalMediaPlan> }).personal_media;
   return {
-    bound: isRecord(choice) && choice.alert_id === alertId ? videos.find(({ id }) => id === choice.media_id) : undefined,
+    choice: isRecord(choice) && choice.alert_id === alertId ? videos.find(({ id }) => id === choice.media_id) : undefined,
     preload: videos.find(({ id }) => id === preload)
   };
 }

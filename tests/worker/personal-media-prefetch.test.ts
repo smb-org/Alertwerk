@@ -174,6 +174,20 @@ describe("Vorladen des Videos der Person", () => {
     expect(names(prefetches(test.overlay)[1])).toEqual(["b"]);
   });
 
+  it("behält den Schlüssel einer Wahl, die inzwischen das zuletzt gespielte Video ist", async () => {
+    const test = await setup();
+    const { alertId, videos } = await personalAlert(test);
+    await occupy(test);
+    await test.enqueue("bound");
+    await test.patchPlan("bound", "$.personal_media.choice", { alert_id: alertId, layer_id: "clip", media_id: videos[0] });
+    await expectSingleAttempt(test, 1);
+    const key = await storedKey(test);
+    // Wie beim Vorschlag weicht erst die Auswahl aus.
+    await test.setLastPlayed(JSON.stringify([["1001", videos[0]]]));
+    expect(await isDue(test)).toBe(false);
+    expect(await readKey(test)).toEqual({ key, writes: 0 });
+  });
+
   it("lädt ab dem Zuschnitt und nach dessen Änderung genau einmal neu", async () => {
     const test = await setup();
     const { videos } = await personalAlert(test, { durations: [20_000] });

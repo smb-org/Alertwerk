@@ -4,7 +4,8 @@ import { playedMedia, summaryWithMedia } from "../../src/channel/media-choice";
 import { markPersonalMediaPlayed, readPersonalMediaState } from "../../src/channel/personal-media";
 import type { EventSqlRow } from "../../src/channel/types";
 import {
-  cleanupPersonalMedia, imageLayer, mediaDocument, mediaUrl, person, personalAlert, setupPersonalMedia, videoLayer
+  cleanupPersonalMedia, imageLayer, mediaDocument, mediaUrl, person, personalAlert, setupPersonalMedia, videoLayer,
+  type Overlay
 } from "./personal-media-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import { holdFetchRequest } from "./test-lifecycle";
@@ -202,6 +203,74 @@ describe("Zustellwiederholung", () => {
     expect(mediaUrl(await test.deliver(second))).toContain("media%2Fa?");
     expect(await test.render("turns")).toMatchObject({ media_choice: { personal: true } });
     expect(await test.render("turns")).not.toHaveProperty("personal_media_issue");
+  });
+});
+
+describe("Wahl, die vor dem Senden zurückgestellt wurde", () => {
+  /** Regel für eine Person, deren Avatar Twitch erst nennt: So lässt sich die Vorbereitung anhalten. */
+  async function heldPerson(list: boolean) {
+    const test = await setupPersonalMedia();
+    const { alertId, videos } = await personalAlert(test, { list, durations: [5_000, 5_000, 5_000] });
+    const userId = uniqueTwitchId();
+    await test.addRule([{ type: "alert", alert_id: alertId }], [person(userId, videos)]);
+    await test.instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [] } }]);
+    /** Stellt den Kopf der Warteschlange zu und wechselt das Overlay, bevor die Nachricht gesendet ist. */
+    const abortInPrep = async (id: string): Promise<Overlay> => {
+      const held = await holdFetchRequest(test.instance, "/helix/users");
+      const processing = test.instance.processQueuedAlertForTest();
+      await held.reached();
+      const next = await test.openSecond();
+      await held.release();
+      await processing;
+      expect(await test.row(id)).toMatchObject({ status: "queued" });
+      expect((await test.render(id)).reason).toBe("owner_changed");
+      return next;
+    };
+    return { test, videos, userId, abortInPrep };
+  }
+
+  it.each(BOTH)("weicht aus, wenn ein überholendes Ereignis derselben Person ihr Video spielt (%s)", async (_name, list) => {
+    const { test, videos, userId, abortInPrep } = await heldPerson(list);
+    await test.instance.setMediaRandomForTest([0, 0, 0]);
+    await test.enqueue("overtaken", userId);
+    const second = await abortInPrep("overtaken");
+    expect(await test.chosen("overtaken")).toBe(videos[0]);
+    expect(await test.row("overtaken")).toMatchObject({ delivery_attempts: 0 });
+
+    await test.enqueue("overtaking", userId);
+    await test.sql("UPDATE event SET priority = 1 WHERE message_id = 'overtaking'");
+    const overtaking = await test.deliver(second);
+    expect(mediaUrl(overtaking)).toContain("media%2Fa?");
+    await test.finish("overtaking", overtaking, second);
+
+    const overtaken = await test.deliver(second);
+    expect(overtaken.id).toBe(String((await test.row("overtaken")).seq));
+    expect(mediaUrl(overtaken)).toContain("media%2Fb?");
+    expect(await test.chosen("overtaken")).toBe(videos[1]);
+    expect(await test.lastPlayed()).toEqual([[userId, videos[1]]]);
+  });
+
+  it.each(BOTH)("gilt weiter, wenn niemand überholt (%s)", async (_name, list) => {
+    const { test, videos, userId, abortInPrep } = await heldPerson(list);
+    await test.instance.setMediaRandomForTest([0.99, 0]);
+    await test.enqueue("alone", userId);
+    const second = await abortInPrep("alone");
+    expect(mediaUrl(await test.deliver(second))).toContain("media%2Fc?");
+    expect(await test.chosen("alone")).toBe(videos[2]);
+  });
+
+  it("bleibt nach dem Senden gebunden, auch wenn die Wiederholung in der Vorbereitung abbricht", async () => {
+    const { test, videos, userId, abortInPrep } = await heldPerson(false);
+    await test.instance.setMediaRandomForTest([0, 0.99, 0.99]);
+    await test.enqueue("sent", userId);
+    const first = await test.deliver();
+    await test.reconnect("sent");
+    expect(await test.lastPlayed()).toEqual([[userId, videos[0]]]);
+    const third = await abortInPrep("sent");
+    expect(await test.row("sent")).toMatchObject({ delivery_attempts: 1 });
+    const again = await test.deliver(third);
+    expect(again.delivery_id).not.toBe(first.delivery_id);
+    expect(mediaUrl(again)).toBe(mediaUrl(first));
   });
 });
 

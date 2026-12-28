@@ -78,11 +78,11 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
   plan: Record<string, unknown> | null; choice: MediaChoice | null; replace?: LayerVideo
 } {
   return ctx.transactionSync(() => {
-    const row = ctx.sql.exec<{ plan: string | null; render: string | null }>(
-      "SELECT plan, render FROM event WHERE seq = ?", seq).toArray()[0];
+    const row = ctx.sql.exec<{ plan: string | null; render: string | null; delivery_attempts: number }>(
+      "SELECT plan, render, delivery_attempts FROM event WHERE seq = ?", seq).toArray()[0];
     const plan = parseJson(row?.plan ?? null);
-    if (!isRecord(plan)) return { plan: null, choice: null };
-    const storedRender = parseJson(row?.render ?? null);
+    if (!row || !isRecord(plan)) return { plan: null, choice: null };
+    const storedRender = parseJson(row.render);
     const render = isRecord(storedRender) ? storedRender : {};
     const save = (): void => {
       ctx.sql.exec("UPDATE event SET plan = ?, render = ? WHERE seq = ?",
@@ -90,7 +90,8 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
     };
 
     const alertId = alertIdFromPlan(plan);
-    const personal = pickPersonalMedia(ctx, plan, alertId);
+    // Only a return to the queue after sending counts as an attempt, an owner change during preparation does not.
+    const personal = pickPersonalMedia(ctx, plan, alertId, row.delivery_attempts > 0);
     if (personal && alertId !== null) {
       const rest = { ...plan.personal_media as Record<string, unknown> };
       delete rest.choice;
