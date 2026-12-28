@@ -25,6 +25,7 @@ interface Stub {
   fetch(request: Request): Promise<Response>;
   ingest(type: string, version: string, messageId: string, at: number, event: unknown, opts?: unknown): Promise<string>;
   setTopfiSecret(secret: unknown, actor: ChangeActor): Promise<unknown>;
+  insertMediaForTest(kind: "video", name: string): Promise<number>;
 }
 
 const channelIds = new WeakMap<Stub, string>();
@@ -259,6 +260,34 @@ describe("Regelentwurf prüfen", () => {
       const response = await call(stub, "POST", "/rules/preview", body);
       expect(await response.json()).toMatchObject({ history: { limit: 200 } });
     }
+    expect(await snapshot(stub)).toEqual(before);
+    expect(network).not.toHaveBeenCalled();
+    network.mockRestore();
+  });
+
+  it("fragt auch mit der echten ID einer Person nichts bei Twitch: Kontoalter, Kategorie und Rolle", async () => {
+    const { stub } = await channel();
+    const video = await stub.insertMediaForTest("video", "own");
+    const all = [{ field: "twitch.user_id", op: "personal_media", value: { people: [
+      { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [video] }] } },
+      { field: "ctx.account_age_days", op: "gte", value: 1 }, { field: "ctx.category_id", op: "eq", value: "fixture-category" },
+      { field: "ctx.category_name", op: "contains", value: "Fixture" }, { field: "ctx.role", op: "in", value: ["vip", "mod", "follower"] }];
+    const rule = draft({ event_type: "alertwerk.sub", include_gifts: true, conditions: { v: 1, all } });
+    const created = await call(stub, "POST", "/rules", rule);
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { id } = await created.json() as { id: number };
+    const fields = { user_id: "1001", user_login: "person_a", user_name: "Person_A" };
+
+    const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network_forbidden"));
+    const before = await snapshot(stub);
+    for (const [path, body] of [[`/rules/${String(id)}/preview`, { fields }], ["/rules/preview", { draft: rule, fields }],
+      [`/rules/${String(id)}/preview`, { fields, as: "gift" }]] as const) {
+      const response = await call(stub, "POST", path, body);
+      expect(response.status, await response.clone().text()).toBe(200);
+      // Alle Bedingungen sind ausgewertet, die Person ist erkannt.
+      expect(await response.json()).toMatchObject({ matched: true, conditions: all.map(({ field }) => ({ field, matched: true })) });
+    }
+    // Auch nichts vorgemerkt, was der nächste Alarm bei Twitch nachholte.
     expect(await snapshot(stub)).toEqual(before);
     expect(network).not.toHaveBeenCalled();
     network.mockRestore();

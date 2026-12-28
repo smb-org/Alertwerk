@@ -59,6 +59,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht.
   - `personal-media.ts`: freie Funktionen für das Video der Person beim Abspielen: vorhandene Videos lesen, wählen, fürs Vorladen vorschlagen, als zuletzt gespielt merken (`kv`).
   - `media-references.ts`: freie Funktion dazu, wo ein Medium benutzt wird (Alerts, Regeln, Szene, Topfi), für „Benutzt von“ und den Löschschutz.
+  - `user-lookup.ts`: freie Funktion für `GET /users/lookup`: Twitch-Konten zu einem Namen oder zu IDs, für die Videos je Person. Liest nur.
 - Regeln für `src/channel*`:
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.
   - Neue Logik kommt als eigenes Modul mit freien Funktionen und schmalem Kontext (Vorbild `src/actions/`), nicht als weitere Methoden der Kette.

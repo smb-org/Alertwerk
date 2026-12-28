@@ -70,6 +70,39 @@ describe("draft registry", () => {
     expect(screen.getByTestId("dirty")).toHaveTextContent("true");
   });
 
+  it.each([["keeps an edit during save that leads back to the old value", "Take back", '{"value":"server","revision":2}', "true"],
+    ["still drops the draft when it is discarded during save", "Discard", '{"value":"submitted","revision":2}', "false"]
+  ])("%s", async (_name, step, draftAfter, dirty) => {
+    let finishSave!: (value: DraftValue) => void;
+    function Harness() {
+      const [serverValue, setServerValue] = useState({ value: "server", revision: 1 });
+      const { draft, setDraft, save, discard, dirty: unsaved } = useDraft("rules", serverValue, { save: async () => {
+        const saved = await new Promise<DraftValue>((resolve) => { finishSave = resolve; });
+        // The list arrives and renders before the save itself is done.
+        setServerValue(saved);
+        await new Promise((done) => setTimeout(done, 20));
+        return saved;
+      } });
+      return <>
+        <output data-testid="draft">{JSON.stringify(draft)}</output>
+        <output data-testid="dirty">{String(unsaved)}</output>
+        <button type="button" onClick={() => setDraft({ ...draft, value: "submitted" })}>Submit edit</button>
+        <button type="button" onClick={() => void save()}>Save draft</button>
+        <button type="button" onClick={() => setDraft({ ...draft, value: "server" })}>Take back</button>
+        <button type="button" onClick={discard}>Discard</button>
+      </>;
+    }
+    renderDashboard(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Submit edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    fireEvent.click(screen.getByRole("button", { name: step }));
+    finishSave({ value: "submitted", revision: 2 });
+    await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent(draftAfter));
+    await new Promise((done) => setTimeout(done, 40));
+    expect(screen.getByTestId("draft")).toHaveTextContent(draftAfter);
+    expect(screen.getByTestId("dirty")).toHaveTextContent(dirty);
+  });
+
   it("does not advance the revision when a save acknowledgement belongs to another record", async () => {
     let finishSave!: (value: { record_id: string; value: string; revision: number }) => void;
     const save = vi.fn((value: { record_id: string; value: string; revision: number }) => {

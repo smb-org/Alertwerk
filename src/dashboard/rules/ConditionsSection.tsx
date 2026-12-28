@@ -5,6 +5,7 @@ import type { FieldDescriptor } from "../../shared/catalog";
 import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { ConditionEditor } from "./ConditionEditor";
 import { GiftRuleOption } from "./GiftRuleOption";
+import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, visibleConditions } from "./personal-media-draft";
 import { conditionText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
 
@@ -15,6 +16,9 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
   onConditionChange: (index: number, next: RuleCondition) => void; onConditionRemove: (index: number) => void;
   onConditionAdd: () => void; updateField: (field: keyof Rule, value: Rule[keyof Rule]) => void;
 }) {
+  // Die Tabelle „Video je Person“ steht im Abschnitt darunter. `index` zählt sie mit, `at` ist die Stelle in dieser Liste.
+  const shown = allowsPersonalTable(draft) ? visibleConditions(draft)
+    : draft.conditions.all.map((condition, index) => ({ condition, index }));
   // Eine neue Bedingung steht gleich offen zum Bearbeiten.
   const [openAt, setOpenAt] = useState<number | null>(null);
   const icon = (field: string): IconName => field.includes("time") ? "clock" : field === "ctx.is_live" ? "live" : "rules";
@@ -23,17 +27,17 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
     <small className="sr-only">{fallback ? "feste Regel am Ende" : "alle Bedingungen müssen passen"}</small>
     {fallback ? <p className="satz-fixed">Immer, wenn keine Regel darüber passt. Diese Regel steht fest ganz unten.</p> : <>
       <div id="conditions" className="satz-conditions">
-        {draft.conditions.all.map((condition, index) => {
+        {shown.map(({ condition, index }, at) => {
           const editor = <ConditionEditor condition={condition} eventType={eventType} fields={fields} lists={lists}
             listsLoading={listsLoading} listsEmpty={listsEmpty}
             onChange={(next) => onConditionChange(index, next)} onRemove={() => { setOpenAt(null); onConditionRemove(index); }} />;
-          const key = (ruleId ?? "new") + ":" + eventType + ":" + index;
+          const key = (ruleId ?? "new") + ":" + eventType + ":" + at;
           // Nur über den Server einstellbar: nichts zu öffnen, die Zeile steht so da.
           const editable = !isPersonalMediaCondition(condition) &&
             fields.find((field) => field.field === condition.field)?.operators.includes(condition.op);
-          if (!editable) return <div className="bench-cond" key={key}>{index > 0 && <span className="bench-and">und</span>}{editor}</div>;
+          if (!editable) return <div className="bench-cond" key={key}>{at > 0 && <span className="bench-and">und</span>}{editor}</div>;
           // Immer nur eine offen. Verlassen schließt nicht: Die Zeilen rückten sonst unter dem Zeiger weg. `name` taugt nicht: Eine neu eingefügte ginge zu.
-          return <details className="bench-cond" key={key} open={openAt === index ? true : undefined}
+          return <details className="bench-cond" key={key} open={openAt === at ? true : undefined}
             onToggle={(event) => {
               const opened = event.currentTarget;
               if (opened.open) opened.parentElement?.querySelectorAll<HTMLDetailsElement>("details.bench-cond[open]")
@@ -44,16 +48,17 @@ export function ConditionsSection({ draft, eventType, eventLabel, fallback, rule
               event.currentTarget.open = false;
               event.currentTarget.querySelector("summary")?.focus();
             }}>
-            <summary>{index > 0 && <span className="bench-and">und</span>}<Icon name={icon(condition.field)} size={16} />
+            <summary>{at > 0 && <span className="bench-and">und</span>}<Icon name={icon(condition.field)} size={16} />
               <span>{conditionText(draft.event_type, condition, lists)}</span></summary>
             <div className="bench-cond-edit">{editor}</div>
           </details>;
         })}
       </div>
-      {draft.conditions.all.length === 0 && <p className="satz-fixed">Immer bei {eventLabel}, ohne weitere Bedingung.</p>}
+      {shown.length === 0 && <p className="satz-fixed">
+        {hasPersonalTable(draft) ? "Ohne weitere Bedingung." : `Immer bei ${eventLabel}, ohne weitere Bedingung.`}</p>}
       <button type="button" className="satz-link" id="add-condition"
-        disabled={draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)}
-        onClick={() => { setOpenAt(draft.conditions.all.length); onConditionAdd(); }}>+ Bedingung</button>
+        disabled={conditionLimitReached(draft)}
+        onClick={() => { setOpenAt(shown.length); onConditionAdd(); }}>+ Bedingung</button>
     </>}
     {eventType === "alertwerk.sub" && draft.is_legacy_fallback !== true && <GiftRuleOption draft={draft} updateField={updateField} />}
   </section>;

@@ -19,6 +19,9 @@ export interface PersonalMediaPerson {
 
 export interface PersonalMediaIssue { field: string; code: string }
 
+/** Antwort von `GET /users/lookup`. `not_found` nennt die gefragten Namen (klein geschrieben) oder IDs. */
+export type UserLookupResult = { users: Array<Omit<PersonalMediaPerson, "media_ids">>; not_found: string[] };
+
 export interface PersonalMediaTarget {
   layer_id: string;
   /** `list`: Die Wahl ersetzt den Eintrag der Medienliste. `layer`: Sie ersetzt das Video der Ebene. */

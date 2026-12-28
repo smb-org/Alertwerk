@@ -1,4 +1,5 @@
 import { fieldForCondition, isPersonalField, type FieldDescriptor } from "../../shared/catalog";
+import { PERSONAL_MEDIA_OP } from "../../shared/personal-media";
 import { ruleEventTypeFor, type EventType, type RuleCondition } from "../../shared/types";
 import { operatorLabels } from "../labels";
 import { conditionSummary, conditionText } from "../rules/rule-summary";
@@ -24,6 +25,8 @@ export function expectedText(condition: Record<string, unknown>, descriptor: Fie
   const op = String(condition.op);
   const label = descriptor?.label ?? "Bedingung";
   const verb = operatorLabels[op] ?? "ist";
+  // Die Tabelle steht nie in der Spur; die Prüfung heißt nach dem Feld, nicht nach einem Vergleichswert.
+  if (op === PERSONAL_MEDIA_OP) return `${label}: ${verb}`;
   const head = label.endsWith(` ${verb}`) ? label : `${label} ${verb}`;
   const value = condition.value;
   if (value === undefined) {

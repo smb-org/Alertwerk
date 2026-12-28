@@ -77,6 +77,9 @@
 .test-values[open]>summary::before{content:"▾" / ""}
 .test-bar [data-rule-check]{padding:0 10px;border-radius:var(--r-ctl)}
 .test-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto}
+/* Mit der Auswahl „Person“ ist das Fenster höher: Es nutzt den Platz bis zum unteren Rand, schmal rollt nur die Seite. */
+.test-pop:has([data-test-person]){max-height:max(60vh,calc(100dvh - 206px))}
+@media(max-width:899px){.test-pop:has([data-test-person]){max-height:none}}
 .test-pop label:not(.property-check){display:grid;gap:4px}
 .test-pop fieldset{margin:0;padding:0;border:0}
 .test-bar .rule-check-hint{position:absolute;right:0;top:100%;margin:0;color:var(--color-muted);font-size:12px;white-space:nowrap}
@@ -113,6 +116,9 @@
 .rule-dest>span:not(.branch-mark,.branch-buffer){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-branches{display:grid;gap:2px;font-size:13px}
 .rule-branches>span::before{content:"";display:inline-block;width:14px;height:12px;margin:0 6px 4px 0;border-left:3px solid var(--line);border-bottom:3px solid var(--line);border-bottom-left-radius:12px}
+/* „Persönlich“: Satz und Hinweise sind länger und nehmen unter dem Ziel die ganze Breite. */
+.rules-line .rules .rule-row:has([data-chip=personal]) .rule-info>:is(.rule-sentence,.rule-hint){grid-column:1/-1}
+.rules-line .rules .rule-row:has([data-chip=personal]) .rule-info>.rule-dest{grid-row:1}
 .rules-line .rules .rule-tags{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px 10px;color:var(--color-muted);font-size:12px}
 .rules-line .rules .is-selected .rule-conditions{color:var(--color-ink)}
 .rule-menu{position:relative}
@@ -179,6 +185,8 @@
 .rules-line .satz-choice-playback>.satz-select{grid-column:4;grid-row:1}
 .rules-line .satz-playback-config{grid-column:5;grid-row:1}
 .rules-line .satz-choice-hint{grid-column:4/7;grid-row:2}
+/* Je nach Alert ein bis drei Sätze zum Video der Person: Beim Wechsel des Alerts bleibt der Inhalt darunter stehen. */
+@media(min-width:900px){.rules-line .satz-choice-hint:has([data-personal-note]){min-height:51px}}
 .rules-line .satz-choice-playback>.satz-extra-add{grid-column:6;grid-row:1}
 .rules-line .satz-choice-playback>.satz-variant-actions{grid-column:4/7;grid-row:3}
 .rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:7;grid-row:1}
@@ -189,6 +197,76 @@
   .rules-line .satz-choice:has([data-topfi-after-busy]) .satz-choice-hint{grid-row:3}
   .rules-line .satz-choice:has([data-topfi-after-busy]) .satz-variant-actions{grid-row:4}
 }
+
+/* „für“: Video je Person. Eine Liste ohne Kasten, sie wächst mit der Seite. */
+.personal-entry{justify-self:start}
+.personal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.personal-head small{color:var(--color-muted);font-size:13px;font-variant-numeric:tabular-nums}
+.personal-search{margin:4px 0}
+.personal-none{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;min-height:44px;margin:0;color:var(--color-muted);font-size:14px}
+.personal-none p{margin:0}
+.personal-people{margin:0;padding:0;list-style:none}
+.personal-people>li{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) auto 32px;align-items:center;gap:0 12px;min-height:44px;border-bottom:1px solid var(--color-line)}
+.personal-name{font-size:14px;font-weight:600}
+.personal-videos{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-width:0;font-size:13px}
+/* Neben einem Hinweis kürzt sich der Name, bevor der Hinweis in die nächste Zeile rückt. */
+.personal-files{flex:1 1 96px;max-width:max-content}
+.personal-count{color:var(--color-muted)}
+.personal-issue{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.personal-issue>span:not(.personal-cut){white-space:nowrap}
+.personal-issue>.icon,.personal-warning>.icon,.video-picker-meta>.icon,.video-picker-empty>.icon{flex:none;color:var(--color-signal)}
+.personal-cut{position:relative;min-width:0}
+.personal-cut>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Tastaturfokus in der Zeile: Der ganze Text liegt deckungsgleich über dem gekürzten, nichts verschiebt sich. */
+.personal-people>li:has(:focus-visible) .personal-cut::after{content:attr(data-full) / "";position:absolute;inset:0 0 auto;z-index:1;background:var(--color-ground);overflow-wrap:anywhere;pointer-events:none}
+.personal-people :focus-visible{position:relative;z-index:2}
+.personal-add{display:grid;grid-template-columns:minmax(0,280px) auto;justify-content:start;gap:8px;margin-top:8px}
+.personal-line{display:flex;align-items:flex-start;gap:6px;min-height:40px;margin:0;padding-top:4px;color:var(--color-muted);font-size:13px;line-height:16px}
+/* Ab hier passt jeder Satz in eine Zeile. */
+@media(min-width:900px){.personal-line{min-height:24px}}
+.personal-line[data-kind=error]{color:var(--color-danger)}
+.personal-line>.icon{flex:none}
+.personal-note{margin:0;color:var(--color-muted);font-size:13px}
+.personal-warning{display:flex;align-items:flex-start;gap:6px;margin:4px 0;color:var(--color-ink);font-size:13px;line-height:18px}
+/* Platz für „Diese Regel spielt keinen Alert.“: Der Satz hängt an der Auswahl darunter, sie darf nicht wegrücken. */
+.personal-media>.personal-note:not(:has(+.personal-warning)){margin-bottom:26px}
+
+/* Videoauswahl. Feste Höhe, damit beim Suchen nichts springt; nur die Liste scrollt. */
+.video-picker{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-width:none;height:min(640px,calc(100dvh - 32px));max-height:none;margin:auto;padding:20px;overflow:hidden;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink);font-size:14px;line-height:1.45}
+.video-picker::backdrop{background:var(--color-scrim)}
+.video-picker:focus{outline:none}
+.video-picker p{margin:0}
+.video-picker-form{display:flex;flex-direction:column;gap:12px;height:100%;min-width:0}
+.video-picker-form>*{flex:none;min-width:0}
+.video-picker h2{overflow:hidden;font-size:18px;line-height:24px;text-overflow:ellipsis;white-space:nowrap}
+.video-picker-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
+.video-picker-head input{width:100%;height:36px}
+.video-picker-count{min-width:72px;color:var(--color-muted);font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
+.video-picker-stage{display:grid;place-items:center;height:min(150px,22dvh);border-radius:var(--r-ctl);background:var(--color-ground);color:var(--color-muted);font-size:13px;overflow:hidden}
+.video-picker-stage video{display:block;height:min(150px,22dvh);max-width:100%;aspect-ratio:16/9;object-fit:contain}
+.video-picker .video-picker-body{flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--color-line-ctl) transparent}
+.video-picker-body ul{margin:0;padding:0;list-style:none}
+.video-picker-row{display:grid;grid-template-columns:minmax(0,1fr) auto 36px;align-items:center;gap:0 8px;min-height:44px;border-bottom:1px solid var(--color-line)}
+.video-picker-pick{display:flex;align-items:center;gap:10px;min-height:44px;padding-left:4px;color:var(--color-ink);font-size:14px;cursor:pointer}
+.video-picker-pick input{flex:none;width:16px;height:16px;min-height:0;margin:0;padding:0}
+.video-picker-pick:has(:disabled){color:var(--color-muted);cursor:not-allowed}
+/* Der Umriss des Hakens darf am Rand der Liste nicht abgeschnitten werden. */
+.video-picker-pick input:focus-visible,.video-picker-play:focus-visible{outline-offset:0}
+/* Zwei Zeilen passen in die Zeilenhöhe: Namen, die gleich beginnen, bleiben unterscheidbar. */
+.video-picker-name{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:20px;overflow-wrap:anywhere}
+.video-picker-pick:has(:focus-visible) .video-picker-name{display:block}
+.video-picker-meta{display:flex;align-items:center;gap:6px;color:var(--color-muted);font-size:12px;white-space:nowrap}
+.video-picker-play{display:grid;place-items:center;width:36px;height:36px;padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
+.video-picker-play[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
+.video-picker-empty{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 0;color:var(--color-muted);font-size:13px}
+.video-picker-line{min-height:18px;color:var(--color-ink);font-size:13px;line-height:18px}
+.video-picker-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.video-picker-foot a{flex:1 1 200px;color:var(--color-ink);font-size:13px}
+.video-picker-foot a:hover{color:var(--color-muted)}
+.video-picker-foot button{height:36px;min-height:36px;padding:0 14px;font-size:14px;font-weight:600}
+.video-picker-foot button:not(.btn-primary){padding:0 10px;border-color:transparent;background:transparent}
+.video-picker-foot .btn-primary{font-weight:700}
+.video-picker-foot .btn-primary:disabled{border-color:var(--color-line);background:transparent;color:var(--color-muted)}
 
 @media(min-width:1280px){
   .rule-layout.rules-line{grid-template-columns:minmax(300px,380px) minmax(0,1fr)}
@@ -241,6 +319,31 @@
   .rules-line .satz-choice-hint{grid-column:3/6;grid-row:3}
   .rules-line .satz-choice-playback>.satz-extra-add,.rules-line .satz-choice-playback>.satz-variant-actions{grid-column:3/6;grid-row:4}
   .rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:5}
+}
+@media(max-width:899px){
+  .personal-people>li{grid-template-columns:minmax(0,180px) minmax(0,1fr) auto 44px}
+  .personal-people .satz-small-button,.personal-add .satz-small-button,.personal-media .satz-link{min-height:44px}
+  .personal-people .satz-remove{width:44px;height:44px}
+  .rules-line .satz-editor .personal-media input{height:44px;min-height:44px;font-size:16px}
+  .video-picker-head input{height:44px;font-size:16px}
+  .video-picker-row{grid-template-columns:minmax(0,1fr) auto 44px}
+  .video-picker-play{width:44px;height:44px}
+  .video-picker-foot button{height:44px;min-height:44px}
+  .video-picker-foot a{line-height:44px}
+}
+@media(max-width:599px){
+  /* Name, darunter Videos und Knöpfe. */
+  .personal-people>li{grid-template-columns:minmax(0,1fr) auto 44px;column-gap:8px;padding:8px 0 4px}
+  .personal-issue{flex:1 1 100%;flex-wrap:wrap;gap:0 6px}
+  .personal-issue>span:not(.personal-cut){flex:1 1 90px;white-space:normal}
+  .personal-name{grid-column:1/-1}
+  .personal-files>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;white-space:normal}
+  /* Höchstens sechs Zeilen, sonst reicht die Liste bis hinter die untere Leiste. */
+  .personal-people>li:has(:focus-visible) .personal-files::after{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:6}
+  .personal-media>.personal-note:not(:has(+.personal-warning)){margin-bottom:44px}
+  .personal-add{grid-template-columns:minmax(0,1fr) auto}
+  .video-picker{width:100%;height:100dvh;padding:16px;border-width:0;border-radius:0}
+  .video-picker-foot a{flex-basis:100%}
 }
 @media(max-width:599px){
   .rules-tabs>.event-tabs button[aria-selected=false] .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
@@ -295,6 +398,8 @@
 .rule-row:has([data-rule-warning])>.rule-edit:first-child{align-self:start;margin-top:-7px}
 .rule-row:has([data-rule-warning])>.rule-toggle{align-self:start;margin-top:-1px}
 .rule-hint{display:block;margin-top:3px;color:var(--color-ink);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.rule-table-warning{display:block}
+.rule-table-warning>.icon{display:inline-block;margin-right:4px;vertical-align:-3px}
 .rule-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
 .rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-title .chip{flex:none}

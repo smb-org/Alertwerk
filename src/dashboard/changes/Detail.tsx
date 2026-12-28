@@ -7,6 +7,7 @@ import { keys } from "../data/keys";
 import { initialPreviewTypeForAlert } from "../editor/preview";
 import { Icon } from "../shell/icons";
 import { AlertPreview } from "../sections/AlertPreview";
+import { stateHasTable } from "./personal-media-text";
 import { channelApi, planRestore, type CheckEntry } from "./restore";
 import {
   actorText, canRestore, changedRows, elementName, entryTitle, fieldLabel, fieldValue, flatState, fullTime, isBringBack,
@@ -113,7 +114,12 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
   const [preview, setPreview] = useState(showPreview);
   const { before, after, refs, available } = element;
   const changed = before !== null && after !== null;
-  const rows = changedRows(element);
+  // Die Stände tragen nur die Ids der Videos; die Namen kennt allein die heutige Mediathek.
+  const media = useQuery({
+    queryKey: keys.media(channelId), enabled: stateHasTable(before) || stateHasTable(after), placeholderData: undefined,
+    queryFn: ({ signal }) => request<{ media?: Array<{ id: number; name: string }> }>(`${channelApi(channelId)}/media`, { signal })
+  });
+  const rows = changedRows(element, new Map((media.data?.media ?? []).map((item) => [item.id, item.name])));
   const facts = !changed && element.kind in factFields ? flatState(element.kind, before ?? after) : null;
   const sentences = element.kind === "rule" && !changed
     ? [before !== null ? ["Vorher", ruleSentence(before, refs)] : null, after !== null ? ["Nachher", ruleSentence(after, refs)] : null]
@@ -126,7 +132,7 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
     {element.kind === "rule" && before !== null && after === null && available && <p className="cl-muted">Gelöscht.</p>}
     {rows.length > 0 && <table className="cl-fields">
       <thead><tr><th scope="col"><span className="sr-only">Feld</span></th><th scope="col">Vorher</th><th scope="col">Nachher</th></tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.field}><th scope="row">{row.label}</th>
+      <tbody>{rows.map((row) => <tr key={row.field} className={row.field === "conditions.personal_media" ? "cl-people" : undefined}><th scope="row">{row.label}</th>
         <td><del>{row.before}</del></td><td><ins>{row.after}</ins></td></tr>)}</tbody>
     </table>}
     {element.kind === "alert" && !empty && (!changed || looksDifferent(before, after)) && (preview ? <>

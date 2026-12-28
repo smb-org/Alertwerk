@@ -2,5 +2,5 @@
   "a": ["abstaende", "alert-ablauf", "canvas-handles", "zuschnitt-abnahmen"],
   "b": ["capture-settings-shots", "changes", "channel-header", "composition-editor", "ebenen-gruppen", "editor-shortcuts", "stimme-nach-video", "topfi-overlay"],
   "c": ["react-shell", "rules-editor", "scene", "settings", "widgets", "widgets-overlay"],
-  "d": ["farbwaehler", "sprachausgabe-editor", "stage", "stimme-im-editor", "zuschnitt-queue"]
+  "d": ["farbwaehler", "persoenliche-videos", "sprachausgabe-editor", "stage", "stimme-im-editor", "zuschnitt-queue"]
 }

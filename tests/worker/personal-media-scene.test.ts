@@ -130,6 +130,23 @@ describe("Alert mit eigenen Ebenen für gesperrte Personen", () => {
     expect(mediaUrl(blocked, "covered")).toContain("media%2Fcovered?");
     expect(await test.render("blocked")).not.toHaveProperty("media_choice");
   });
+
+  // Darauf beruht die Warnung im Regel-Editor (`personalAlertNotes`).
+  it("spielt ohne Video-Ebene im normalen Alert unverändert und zeigt das Video nur gesperrten Personen", async () => {
+    const test = await setupPersonalMedia();
+    const covered = await test.video("covered"), video = await test.video("a");
+    const alertId = await test.createAlert(mediaDocument([videoLayer(covered, { states: ["neutral"] })]));
+    await test.addRule([{ type: "alert", alert_id: alertId }], [person("1001", [video])]);
+
+    const alert = await test.play("open");
+    expect(alert.scene.state).toBe("normal");
+    expect(alert.scene.layers.filter((layer) => layer.type === "video")).toEqual([]);
+    expect(await test.render("open")).not.toHaveProperty("media_choice");
+    expect(await test.lastPlayed()).toBeNull();
+
+    await test.instance.setBlocklistedUserForTest("1001", true);
+    expect(mediaUrl(await test.play("blocked"))).toContain("media%2Fa?");
+  });
 });
 
 describe("Alert ohne Medienliste mit zwei Videos", () => {

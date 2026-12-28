@@ -1,9 +1,12 @@
+import { TableWarnings } from "./RuleRow";
+
 /** A sub rule with the gift flag, shown in the tab "Verschenkte Subs" where a gift checks it. Read-only; edited in the tab "Subs". */
-export function InheritedRuleRow({ rule, sentence, personal, warnings, onOpen }: {
+export function InheritedRuleRow({ rule, sentence, personal, warnings, tableWarnings = [], onOpen }: {
   rule: { id: number; name: string; enabled: boolean; is_fallback: boolean };
   sentence: string;
   personal: boolean;
   warnings: readonly string[];
+  tableWarnings?: readonly string[];
   onOpen: () => void;
 }) {
   const title = rule.is_fallback ? "Sonst" : rule.name;
@@ -19,6 +22,8 @@ export function InheritedRuleRow({ rule, sentence, personal, warnings, onOpen }:
       </span>
       <span className="rule-sentence">{sentence}</span>
       {warnings.map((warning) => <span key={warning} className="rule-hint" data-rule-warning>{warning}</span>)}
+      {tableWarnings.length > 0 && <span className="rule-hint" data-rule-warning>
+        <TableWarnings warnings={tableWarnings} /></span>}
     </div>
     <div className="rule-tags">
       <button type="button" className="rule-edit" data-open-sub-rule aria-label={"Sub-Regel öffnen: " + title}
