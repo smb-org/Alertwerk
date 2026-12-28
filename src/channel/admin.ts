@@ -37,6 +37,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { playedMedia, summaryWithMedia } from "./media-choice";
+import { mediaReferences } from "./media-references";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
@@ -60,7 +61,7 @@ import { applyImport, buildExport, type ConfigTransferContext, type AllowMissing
 import { alertEvents, alertRuleUsage, planAlertReplacement } from "./alert-usage";
 import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, reliableChatSlot, ruleNeeds } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
-import { alertReferences, layerMedia, losesReferences, ruleReferences } from "./changes/references";
+import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
@@ -457,7 +458,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       tts_text: blocked && typeof render.tts_text === "string" ? "[maskiert]" : render.tts_text ?? null,
       tts_voice: render.tts_voice ?? null, cache_hit: render.cache_hit ?? null,
       deadline_ms: render.deadline_ms ?? null, delivery_id: row.delivery_id,
-      media_choice: playedMedia(render)
+      media_choice: playedMedia(render), personal_media_issue: render.personal_media_issue
     };
     return apiJson({ event: {
       seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
@@ -1227,7 +1228,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
       channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
       wake: () => this.trackBackgroundWork(this.nextWake()),
-      usedBy: () => this.mediaReferences().get(id) ?? [] });
+      usedBy: () => mediaReferences(this.changeContext()).get(id) ?? [] });
     if (response.ok) await this.nextWake();
     return response;
   }
@@ -1240,7 +1241,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
       .toArray();
     const missing = await missingMediaKeys(this.env.MEDIA, this.readKv("channel_id"), rows.map((row) => row.r2_key));
-    const references = this.mediaReferences();
+    const references = mediaReferences(this.changeContext());
     return apiJson({ media: rows.map((row) => ({
       id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
@@ -1298,7 +1299,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!row) return apiError("media_not_found", 404);
     if (row.r2_key.startsWith("default/")) return apiError("system_media_protected", 403);
     if (row.pending_deletion === 1) return apiError("media_delete_pending", 409);
-    const usedBy = this.mediaReferences().get(id) ?? [];
+    const usedBy = mediaReferences(this.changeContext()).get(id) ?? [];
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
     trashRecordedMedia(this.changeContext(), id, actor, Date.now());
     await this.nextWake();
@@ -1331,7 +1332,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!isChanged) return apiError("media_not_in_trash", 409);
     await this.nextWake();
     if (action === "purge") return new Response(null, { status: 204, headers: noStoreHeaders() });
-    const references = this.mediaReferences();
+    const references = mediaReferences(this.changeContext());
     const { r2_key, ...row } = this.ctx.storage.sql.exec<{ id: number; r2_key: string; kind: string; mime: string; bytes: number;
       duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
       trim_start_ms: number | null; trim_end_ms: number | null }>(
@@ -1342,46 +1343,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   async trashedMediaKey(mediaId: number): Promise<string | null> {
     return trashedMediaKey(this.changeContext(), mediaId, Date.now());
-  }
-
-  private mediaReferences(): Map<number, Array<{ kind: "alert" | "topfi" | "scene"; id: number; name: string; layer?: string }>> {
-    type MediaReference = { kind: "alert" | "topfi" | "scene"; id: number; name: string; layer?: string };
-    const references = new Map<number, MediaReference[]>();
-    const add = (id: unknown, reference: MediaReference): void => {
-      if (!Number.isSafeInteger(id)) return;
-      const entries = references.get(id as number) ?? [];
-      entries.push(reference);
-      references.set(id as number, entries);
-    };
-    for (const alert of this.ctx.storage.sql.exec<{ id: number; name: string; doc: string }>(
-      "SELECT id, name, doc FROM alert").toArray()) {
-      const doc = parseJson(alert.doc);
-      if (!isRecord(doc)) continue;
-      const base = { kind: "alert" as const, id: alert.id, name: alert.name };
-      add(doc.sound_media_id, { ...base, layer: "sound" });
-      const listed: unknown[] = [];
-      if (Array.isArray(doc.layers)) for (const layer of doc.layers) {
-        if (!isRecord(layer)) continue;
-        const media = layerMedia(layer);
-        add(media.own, { ...base, ...(typeof layer.name === "string" ? { layer: layer.name } : {}) });
-        listed.push(...media.listed);
-      }
-      for (const id of listed as number[]) {
-        if (!references.get(id)?.some((reference) => reference.kind === "alert" && reference.id === alert.id)) {
-          add(id, { ...base, layer: "Medienliste" });
-        }
-      }
-    }
-    const config = parseJson(this.readKv("config"));
-    if (isRecord(config) && isRecord(config.scene_bg) && config.scene_bg.kind === "image") {
-      add(config.scene_bg.media_id, { kind: "scene", id: 0, name: "Szene", layer: "Hintergrund" });
-    }
-    const topfi = parseJson(this.readKv("topfi"));
-    if (isRecord(topfi) && typeof topfi.preview_media_id === "number" && Number.isSafeInteger(topfi.preview_media_id) &&
-        topfi.preview_media_id > 0) {
-      add(topfi.preview_media_id, { kind: "topfi", id: 0, name: "Topfi", layer: "Vorschaubild" });
-    }
-    return references;
   }
 
   /** The entry for a role the Worker has just given or taken away. */
