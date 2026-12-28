@@ -11,6 +11,7 @@ import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { reportTest, type TestAccepted } from "./test-result";
 import { testBodyFields } from "./test-values";
+import { TestValuesButton } from "./TestValuesButton";
 import { TestValuesDialog } from "./TestValuesDialog";
 
 /** Die neun Kacheln, in der Reihenfolge der Tasten 1 bis 9. */
@@ -86,8 +87,7 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
           <span>{eventLabels[tile]}</span>
           <kbd aria-hidden="true">{index + 1}</kbd>
         </button>
-        <button type="button" className="lv-tune" aria-label={`Testwerte: ${eventLabels[tile]!}`} aria-haspopup="dialog"
-          onClick={() => setEditing(tile)}><Tune /></button>
+        <TestValuesButton label={`Testwerte: ${eventLabels[tile]!}`} onClick={() => setEditing(tile)} />
       </li>)}
     </ul>
     <div className="lv-send">
@@ -95,21 +95,13 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
         {genericTestTypes.map((entry) => <option key={entry} value={entry}>{eventLabels[entry] ?? "Ereignis"}</option>)}
       </select>
       <button type="button" className="btn-primary" data-desk-send onClick={() => { void send(type); }}>Test senden</button>
-      <button type="button" className="lv-tune" aria-label="Testwerte zur Auswahl" aria-haspopup="dialog"
-        onClick={() => setEditing(type)}><Tune /></button>
+      <TestValuesButton label="Testwerte zur Auswahl" onClick={() => setEditing(type)} />
       <label><input type="checkbox" data-desk-actions checked={runActions}
         onChange={(event) => setRunActions(event.currentTarget.checked)} />Aktionen ausführen</label>
     </div>
     {editing && <TestValuesDialog type={editing} values={values[editing] ?? {}}
-      runActions={runActions} onRunActions={setRunActions}
       onChange={(next) => setValues((current) => ({ ...current, [editing]: next }))}
-      onClose={() => setEditing(null)} onSend={(own) => { setEditing(null); void send(editing, own); }} />}
+      onClose={() => setEditing(null)}
+      send={{ runActions, onRunActions: setRunActions, onSend: (own) => { setEditing(null); void send(editing, own); } }} />}
   </section>;
-}
-
-function Tune() {
-  return <svg className="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-    strokeWidth="1.75" strokeLinecap="round" aria-hidden="true" focusable="false">
-    <path d="M4 8h9M19 8h1M4 16h1M11 16h9" /><circle cx="16" cy="8" r="2.5" /><circle cx="8" cy="16" r="2.5" />
-  </svg>;
 }

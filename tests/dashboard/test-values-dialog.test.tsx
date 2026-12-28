@@ -1,0 +1,129 @@
+import { useState, type ComponentProps } from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TestValuesButton } from "../../src/dashboard/live/TestValuesButton";
+import { TestValuesDialog } from "../../src/dashboard/live/TestValuesDialog";
+
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+
+type Props = Partial<ComponentProps<typeof TestValuesDialog>> & { type: string; start?: Record<string, string> };
+
+function Host({ start = {}, onChange, onClose, ...props }: Props) {
+  const [values, setValues] = useState(start);
+  const [open, setOpen] = useState(false);
+  return <>
+    <TestValuesButton label="Testwerte öffnen" onClick={() => setOpen(true)} />
+    {open && <TestValuesDialog {...props} values={values}
+      onChange={(next) => { setValues(next); onChange?.(next); }}
+      onClose={() => { setOpen(false); onClose?.(); }} />}
+  </>;
+}
+
+function show(props: Props) {
+  render(<Host {...props} />);
+  const trigger = screen.getByRole("button", { name: "Testwerte öffnen" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  return { trigger, dialog: screen.getByRole("dialog") };
+}
+
+const range = (label: RegExp) => screen.getByRole("slider", { name: label }) as HTMLInputElement;
+const select = () => screen.getByRole("combobox", { name: /Stufe/u });
+const options = () => within(select()).getAllByRole("option").map((option) => option.textContent);
+
+afterEach(cleanup);
+
+describe("Testwerte-Fenster ohne Senden", () => {
+  it("has reset and done, no send and no checkbox", () => {
+    show({ type: "channel.raid" });
+    expect(screen.getByRole("button", { name: "Zurücksetzen" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fertig" })).toHaveAttribute("type", "submit");
+    expect(screen.queryByRole("button", { name: "Test senden" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Abbrechen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
+  it("applies changes at once, resets them and stays open", () => {
+    const onChange = vi.fn();
+    show({ type: "channel.raid", onChange });
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Kim" } });
+    expect(onChange).toHaveBeenLastCalledWith({ from_broadcaster_user_name: "Kim" });
+    fireEvent.click(screen.getByRole("button", { name: "Zurücksetzen" }));
+    expect(onChange).toHaveBeenLastCalledWith({});
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("closes on submit and on Escape and gives the focus back", () => {
+    const onClose = vi.fn();
+    const { trigger, dialog } = show({ type: "channel.raid", onClose });
+    screen.getByRole("textbox", { name: "Name" }).focus();
+    fireEvent.submit(dialog.querySelector("form")!);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows extra controls above the fields and leaves hidden ones out", () => {
+    show({ type: "channel.subscription.message", hidden: ["user_name"], children: <p>Wahl</p> });
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Nachricht" })).toBeInTheDocument();
+    expect(screen.getByText("Wahl").previousElementSibling?.tagName).toBe("H2");
+  });
+});
+
+describe("Vorgaben von außen", () => {
+  it("shows them as placeholder and slider number", () => {
+    show({ type: "channel.raid", defaults: { from_broadcaster_user_name: "Kim", viewers: 42 } });
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveAttribute("placeholder", "Kim");
+    expect(range(/Zuschauer/u).value).toBe("42");
+    expect(range(/Zuschauer/u).max).toBe("500");
+  });
+
+  it("grows the limit instead of capping", () => {
+    show({ type: "channel.raid", defaults: { viewers: 5001 } });
+    expect(range(/Zuschauer/u).max).toBe("5001");
+    expect(range(/Zuschauer/u).value).toBe("5001");
+    fireEvent.change(range(/Zuschauer/u), { target: { value: "20" } });
+    expect(range(/Zuschauer/u).max).toBe("5001");
+    expect(range(/Zuschauer/u).value).toBe("20");
+  });
+
+  it("grows the lower limit and keeps an own value beyond the range", () => {
+    show({ type: "channel.raid", defaults: { viewers: 0 }, start: { viewers: "900" } });
+    expect(range(/Zuschauer/u).min).toBe("0");
+    expect(range(/Zuschauer/u).max).toBe("900");
+    expect(range(/Zuschauer/u).value).toBe("900");
+  });
+
+  it("does not round a preset between two steps", () => {
+    show({ type: "channel.channel_points_custom_reward_redemption.add", defaults: { "reward.cost": 150 } });
+    expect(range(/Punkte/u).step).toBe("1");
+    expect(range(/Punkte/u).value).toBe("150");
+  });
+
+  it("keeps the step for a preset on it", () => {
+    show({ type: "channel.channel_points_custom_reward_redemption.add", defaults: { "reward.cost": 20_000 } });
+    expect(range(/Punkte/u).step).toBe("100");
+    expect(range(/Punkte/u).max).toBe("20000");
+  });
+
+  it("names the preset tier and keeps tier 1 selectable", () => {
+    const onChange = vi.fn();
+    show({ type: "channel.subscribe", defaults: { tier: "2000" }, onChange });
+    expect(options()).toEqual(["Stufe 2 (Vorgabe)", "Stufe 1", "Stufe 3"]);
+    expect(select()).toHaveValue("");
+    fireEvent.change(select(), { target: { value: "1000" } });
+    expect(onChange).toHaveBeenLastCalledWith({ tier: "1000" });
+    expect(select()).toHaveValue("1000");
+  });
+
+  it("shows an own tier equal to the preset as the preset", () => {
+    show({ type: "channel.subscribe", defaults: { tier: "3000" }, start: { tier: "3000" } });
+    expect(select()).toHaveValue("");
+    expect(options()[0]).toBe("Stufe 3 (Vorgabe)");
+  });
+});
