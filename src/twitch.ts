@@ -83,6 +83,10 @@ export const EVENTSUB_DEFINITIONS: readonly SubscriptionDefinition[] = [
 export const CHAT_MODERATION_TYPES = ["channel.chat.message_delete", "channel.chat.clear_user_messages"] as const;
 export type ChatModerationType = typeof CHAT_MODERATION_TYPES[number];
 
+export function isChatModerationType(type: unknown): type is ChatModerationType {
+  return CHAT_MODERATION_TYPES.some((known) => known === type);
+}
+
 /** What a channel without a slot for the chat does not subscribe to. The slot itself depends on the first one only. */
 export const CHAT_SLOT_TYPES: ReadonlySet<string> = new Set(["channel.chat.message", ...CHAT_MODERATION_TYPES]);
 

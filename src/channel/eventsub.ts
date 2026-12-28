@@ -24,6 +24,7 @@ const SUBSCRIPTION_COVERAGE_TYPES = new Set([
 const WIDGET_MODERATION_KEY = "eventsub_widget_moderation_planned";
 export const EVENTSUB_RECONCILE_LEASE_TTL_MS = 120_000;
 const EVENTSUB_LEASE_DRAIN_MS = 10_000;
+interface Signal { messageId: string; firstDeliveryTs: number; event: Record<string, unknown> }
 interface EventSubLeaseRecord { leaseId: string; generation: number | null; expiresAt: number }
 interface PendingChatCreateIntent {
   type: "channel.chat.message";
@@ -711,6 +712,22 @@ export abstract class ChannelEventSub extends ChannelStage {
     return this.isActivated() && typeof subscriptionId === "string" &&
       (state.ids.includes(subscriptionId) || state.observedIds?.includes(subscriptionId) === true) &&
       this.eventSubConditionIsCurrent(type, version, condition);
+  }
+
+  /** A notification that is no event for the rules, checked, or why it is not taken. */
+  protected readSignal(type: string, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown,
+    opts: unknown): Signal | "invalid_input" | "suspended" | "unsubscribed" {
+    if (version !== "1" || typeof messageId !== "string" || messageId.length === 0 || messageId.length > 256 ||
+        !Number.isSafeInteger(firstDeliveryTs) || (firstDeliveryTs as number) <= 0 || !isRecord(event) ||
+        !isRecord(opts) || Object.keys(opts).some((key) => key !== "eventSub") || !isRecord(opts.eventSub) ||
+        typeof opts.eventSub.subscriptionId !== "string" || !isRecord(opts.eventSub.condition)) return "invalid_input";
+    if (this.isSuspended()) return "suspended";
+    const channelId = this.readKv("channel_id");
+    const metadata = opts.eventSub as { subscriptionId: string; condition: Record<string, unknown> };
+    if (!this.isActivated() || !channelId || event.broadcaster_user_id !== channelId ||
+        !eventSubConditionMatches(type, channelId, metadata.condition) ||
+        !this.hasEventSub(metadata.subscriptionId, type, version, metadata.condition)) return "unsubscribed";
+    return { messageId, firstDeliveryTs: firstDeliveryTs as number, event };
   }
 
   protected async schedulePendingAuxEventSubReconcile(syncOwner = true): Promise<void> {

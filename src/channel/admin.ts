@@ -27,6 +27,7 @@ import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from ".
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
+import type { ChatModerationType } from "../twitch";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
   isRecord, parseJson, isTwitchId, numberInRange,
@@ -47,6 +48,7 @@ import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { createWidgetRuntime, tapChat } from "./widgets/chat-tap";
+import { moderateChat } from "./widgets/moderation";
 import type { WidgetContext } from "./widgets/context";
 import { sendWidgets, shownWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
@@ -1755,6 +1757,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
         wake: () => this.trackBackgroundWork(this.nextWake(now)) }, event, messageId, sentAt, now);
     } catch (error) {
       console.error(`widget_chat_tap_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }
+
+  protected moderateChat(type: ChatModerationType, event: Record<string, unknown>, sentAt: number, now: number): void {
+    try {
+      if (this.widgetsWantChat()) moderateChat(this.widgetContext(), type, event, sentAt, now);
+    } catch (error) {
+      console.error(`widget_moderation_failed: ${error instanceof Error ? error.name : "unknown"}`);
     }
   }
 

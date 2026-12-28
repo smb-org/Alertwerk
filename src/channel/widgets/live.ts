@@ -132,6 +132,8 @@ function dropRound(runtime: WidgetRuntime): void {
   runtime.isUnsent = false;
   runtime.lastSent.clear();
   runtime.filter = null;
+  runtime.deletedMessages.clear();
+  runtime.timeouts.clear();
 }
 
 /** What the server has of a shown widget now: the round in memory if it is the one that runs, else what was last saved. */

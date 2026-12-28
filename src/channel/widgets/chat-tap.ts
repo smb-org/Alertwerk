@@ -11,6 +11,7 @@ import { countWord, hasCounted, isRemoved, parseRound, removeWord, type HotWords
 import {
   announceSwitch, roundInMemory, runningRound, sendWidgetData, writeHidden, writeShown, writeWidgetLiveData, type RunningRound
 } from "./live";
+import { wasRemoved } from "./moderation";
 import { decodeWidgetSettings } from "./store";
 
 /**
@@ -44,6 +45,10 @@ export interface WidgetRuntime {
   timer: ReturnType<typeof setTimeout> | null;
   /** Made of the settings with this text. */
   filter: { settings: string; fillers: ReadonlySet<string>; ignoredLogins: ReadonlySet<string> } | null;
+  /** The ids of messages that were deleted since the round began. Like `timeouts` only the latest, and never stored: `moderation.ts`. */
+  deletedMessages: Set<string>;
+  /** When each person last had a timeout or a ban since the round began, by the time stamp of Twitch. */
+  timeouts: Map<string, number>;
   /** When a command last showed or hid the widget, 0 for never. Not part of the round: it has to outlive it. */
   lastToggleAt: number;
   /** To be replaced, never changed: it can be the constant that all channels share. */
@@ -52,7 +57,7 @@ export interface WidgetRuntime {
 
 export function createWidgetRuntime(timing: WidgetTiming = HOT_WORDS_TIMING): WidgetRuntime {
   return { owner: null, round: null, loaded: false, unsavedSince: null, isUnsent: false, lastSentAt: 0, lastSent: new Map(),
-    timer: null, filter: null, lastToggleAt: 0, timing };
+    timer: null, filter: null, deletedMessages: new Set(), timeouts: new Map(), lastToggleAt: 0, timing };
 }
 
 export interface ChatTapContext extends WidgetContext {
@@ -79,7 +84,7 @@ export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, mes
   const running = runningRound(ctx, now);
   if (!running || (sentAt !== null && sentAt < running.shownAt)) return;
   if (command) obeyRemoval(ctx, running, command.word, event, messageId, now);
-  else countMessage(ctx, running, event, now);
+  else countMessage(ctx, running, event, sentAt, now);
 }
 
 function readCommand({ message }: Record<string, unknown>): HotWordsCommand | null {
@@ -171,7 +176,8 @@ function writerOf(ctx: ChatTapContext, event: Record<string, unknown>):
  * The order matters: the blocklist is only asked for a message that would count, and `countWord` notes votes that are lost, so
  * nobody blocked may get there.
  */
-function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, event: Record<string, unknown>, now: number): void {
+function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, event: Record<string, unknown>, sentAt: number | null,
+  now: number): void {
   const { message } = event;
   if (!isRecord(message) || typeof message.text !== "string" || !Array.isArray(message.fragments)) return;
   const writer = writerOf(ctx, event);
@@ -179,19 +185,20 @@ function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, ev
   const { id, actor } = writer;
   const { fillers, ignoredLogins } = filterOf(ctx.runtime, settings);
   if (actor.login && ignoredLogins.has(actor.login.toLowerCase())) return;
+  // Not the id of the delivery: Twitch names a deleted message by its own.
+  const messageId = typeof event.message_id === "string" ? event.message_id : "";
+  if (wasRemoved(ctx.runtime, id, messageId, sentAt)) return;
 
   const text = { text: message.text, fragments: message.fragments };
   const pick = round.answers ? pickHotWordAnswer(text, round.answers) : pickHotWord(text, fillers);
   if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
   if (isRemoved(round, pick) || hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
   const wasCapped = round.capped;
-  // Not the id of the delivery: Twitch names a deleted message by its own.
-  const messageId = typeof event.message_id === "string" ? event.message_id : "";
   if (countWord(round, id, pick, messageId) || round.capped !== wasCapped) noteChange(ctx, now);
 }
 
-/** The tap itself sends and saves nothing: a message costs no write, however many there are. */
-function noteChange(ctx: ChatTapContext, now: number): void {
+/** For a round that was changed in memory. Sends and saves nothing itself: a message costs no write, however many there are. */
+export function noteChange(ctx: WidgetContext, now: number): void {
   const { runtime } = ctx;
   // Then the timer is already set for both.
   if (runtime.isUnsent && runtime.unsavedSince !== null) return;
