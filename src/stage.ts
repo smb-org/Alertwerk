@@ -3,6 +3,7 @@ import type { MediaTrim } from "./shared/media-trim";
 import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
 import { lateWaitUntil, overlayTiming, voiceTransition, type LayerWindow } from "./shared/voice-order";
 import { voicePartsEnd, voicePartsNext } from "./shared/voice-parts-run";
+import { clearWidgets, renderWidgetData, renderWidgets } from "./shared/widget-render";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -70,9 +71,9 @@ export function renderOverlayHtml(token: string, workerOrigin: string, topfi: To
   const topfiRuntime = topfi && topfiFrameSrc
     ? { expectedOrigin: new URL(topfiFrameSrc).origin, scene: topfi.scene, version: topfi.configVersion ?? 0 } : null;
   const frameDirective = topfiFrameSrc ? `frame-src ${new URL(topfiFrameSrc).origin}` : "frame-src 'none'";
-  const baseBody = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}#canvas{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token, topfiRuntime)}</script></body></html>`;
+  const baseBody = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}#canvas{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}#widgets{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;z-index:1;pointer-events:none}#root{z-index:2}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="widgets"></div><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token, topfiRuntime, Date.now())}</script></body></html>`;
   const topfiStyles = topfi && topfiFrameSrc
-    ? `<style nonce="${nonce}">#root{z-index:1;pointer-events:none}#topfi-canvas{position:absolute;left:50%;top:50%;width:${topfi.scene.w}px;height:${topfi.scene.h}px;overflow:hidden;transform-origin:center center;z-index:0;transform:translate(-50%,-50%) scale(1)}#topfi{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}</style>`
+    ? `<style nonce="${nonce}">#root{pointer-events:none}#topfi-canvas{position:absolute;left:50%;top:50%;width:${topfi.scene.w}px;height:${topfi.scene.h}px;overflow:hidden;transform-origin:center center;z-index:0;transform:translate(-50%,-50%) scale(1)}#topfi{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}</style>`
     : "";
   const topfiLayer = topfi && topfiFrameSrc
     ? `<div id="topfi-canvas"><iframe id="topfi" title="Topfi" src="${escapeAttribute(topfiFrameSrc)}" allow="autoplay" referrerpolicy="no-referrer"></iframe></div>`
@@ -1456,8 +1457,9 @@ function socketClientRuntime(): string {
         if(handlers.onMessage)handlers.onMessage(event,send,current);
       });
       current.addEventListener('close',(event)=>{
-        clearTimers();if(socket===current)socket=null;if(handlers.onClose)handlers.onClose(event);
-        if(event.code===1008&&(event.reason==='link_rotated'||event.reason==='channel_suspended')){stopped=true;return;}
+        const ended=event.code===1008&&(event.reason==='link_rotated'||event.reason==='channel_suspended');
+        clearTimers();if(socket===current)socket=null;if(handlers.onClose)handlers.onClose(event,ended);
+        if(ended){stopped=true;return;}
         scheduleRetry();
       });
       current.addEventListener('error',()=>{try{current.close();}catch{}});
@@ -1467,7 +1469,8 @@ function socketClientRuntime(): string {
   };`;
 }
 
-function overlayScript(token: string, topfi: { expectedOrigin: string; scene: CanvasSize; version: number } | null): string {
+function overlayScript(token: string, topfi: { expectedOrigin: string; scene: CanvasSize; version: number } | null,
+  renderedAt: number): string {
   const topfiConfig = safeScriptJson(JSON.stringify({
     cspOrigin: topfi?.expectedOrigin ?? "", expectedOrigin: topfi?.expectedOrigin ?? "",
     scene: topfi?.scene ?? { w: 1920, h: 1080 }, version: topfi?.version ?? 0
@@ -1500,6 +1503,9 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const effectOptions={factory:createLayerEffectFactory,catalogue:EFFECT_RENDERER_CATALOGUE,validate:validateLayerFx,maxCssSurfacePixels:${MAX_CSS_EFFECT_SURFACE_PIXELS},maxParticleCanvasPixels:${MAX_PARTICLE_CANVAS_PIXELS}};
     const renderScene=${renderScene.toString()};
     const obsAuthentication=${obsAuthentication.toString()};
+    const renderWidgets=${renderWidgets.toString()};
+    const renderWidgetData=${renderWidgetData.toString()};
+    const clearWidgets=${clearWidgets.toString()};
     const root=document.getElementById('root');
     const canvas=document.getElementById('canvas');
     const topfiState=JSON.parse(${topfiConfig});
@@ -1581,6 +1587,29 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       canvas.style.transform='translate('+placement.left+'px,'+placement.top+'px) scale('+placement.scale+')';
     };
     addEventListener('resize',()=>{sizeCanvas(canvasSize,canvasPlace);resizeTopfi();});sizeCanvas(canvasSize,null);
+    // hide_at is server time, and the clock of this computer may be wrong. The page therefore counts on from the time the
+    // server rendered it; that lags by the loading time, so a widget never disappears too early.
+    const pageRenderedAt=${renderedAt},pageStartedAt=performance.now();
+    const serverNow=()=>pageRenderedAt+performance.now()-pageStartedAt;
+    const widgetLayer=document.getElementById('widgets');
+    let widgetScene=canvasSize,widgetTimer=null;
+    const sizeWidgets=()=>{
+      const fit=overlaySceneFit({width:innerWidth,height:innerHeight},widgetScene);
+      widgetLayer.style.width=widgetScene.w+'px';widgetLayer.style.height=widgetScene.h+'px';
+      widgetLayer.style.transform='translate('+fit.left+'px,'+fit.top+'px) scale('+fit.scale+')';
+    };
+    addEventListener('resize',sizeWidgets);sizeWidgets();
+    // Removes what is due and waits for the next one, with or without a connection.
+    const hideDueWidgets=()=>{
+      if(widgetTimer!==null)clearTimeout(widgetTimer);widgetTimer=null;
+      const now=serverNow();let next=Infinity;
+      for(const element of [...widgetLayer.children]){const hideAt=Number(element.dataset.hideAt);if(hideAt<=now)element.remove();else next=Math.min(next,hideAt);}
+      if(next<Infinity)widgetTimer=setTimeout(hideDueWidgets,next-now);
+    };
+    const showWidgets=(scene,items)=>{
+      if(!scene||!(scene.w>0)||!(scene.h>0)||!Array.isArray(items))return;
+      widgetScene={w:scene.w,h:scene.h};sizeWidgets();renderWidgets(widgetLayer,widgetScene,items,serverNow());hideDueWidgets();
+    };
     const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
     const dropEntrance=(playing,state)=>{
       if(state.pendingEntranceTimer!==null){clearTimeout(state.pendingEntranceTimer);playing.timers=playing.timers.filter(item=>item!==state.pendingEntranceTimer);state.pendingEntranceTimer=null;}
@@ -2042,7 +2071,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
       onOpen:(socket,sendSocket)=>{
-        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts']});
+        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets']});
         if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
         if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
       },
@@ -2055,8 +2084,10 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         else if(value.t==='topfi_config')applyTopfiConfig(value);
         else if(value.t==='stage_expect'){topfiExpectation={event_id:value.event_id,job_id:value.job_id??null,deadline_at:value.deadline_at};topfiExpectationDeadline.set(topfiExpectation);}
         else if(value.t==='stage_clear'){topfiExpectationDeadline.clear();topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();}
+        else if(value.t==='widgets')showWidgets(value.scene,value.items);
+        else if(value.t==='widget_data')renderWidgetData(widgetLayer,value.id,value.data);
       },
-      onClose:()=>{if(active&&active.waiting)discard(active);},
+      onClose:(_event,ended)=>{if(active&&active.waiting)discard(active);if(ended){clearWidgets(widgetLayer);hideDueWidgets();}},
       beforeReload:requestSafeReload
     });
   })();`;
