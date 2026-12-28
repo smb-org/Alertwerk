@@ -607,7 +607,7 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
       const failedTypes = [...result.failedTypes, ...(!result.chatSlotSynced ? ["channel.chat.message"] : [])];
       const partial = failedTypes.length > 0;
       await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
-        ...publicResult, failedTypes });
+        ...publicResult, failedTypes, ...(result.chatSlotMissing ? { chatSlotMissing: true } : {}) });
       return oauthRedirect(`${base}/settings/${encodeURIComponent(channelId)}?eventsub=${partial ? "partial" : "ok"}`, [clearCookie]);
     } catch (error) {
       if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
@@ -643,7 +643,7 @@ async function reconcileChannelSubscriptions(input: {
   directory: DirectoryRpc;
 }): Promise<{ created: number; removed: number; subscriptionCount: number; failedTypes: string[];
   chatState: { enabled: boolean; revision: number }; chatSlotAvailable: boolean; chatSlotSynced: boolean;
-  generation: number }> {
+  chatSlotMissing: boolean; generation: number }> {
   const reconciliation = await input.channel.beginEventSubReconcile();
   if (!reconciliation) throw new Error("channel_not_active");
   let completed = false;
@@ -653,13 +653,14 @@ async function reconcileChannelSubscriptions(input: {
     // Restored rules that only wait for the slot have their own retries; here they just keep one that is there.
     const subscribesToChat = desiredTypes.has("channel.chat.message");
     let chatSlotAvailable = true;
+    let chatSlotReserved = false;
     if (subscribesToChat) {
       chatSlotAvailable = await input.directory.chatSlotCommitted(input.channelId);
       if (!chatSlotAvailable && !await input.directory.chatSlotReserved(input.channelId)) {
         chatSlotAvailable = await input.directory.syncChatSlot(input.channelId, true, chatState.revision);
       } else if (!chatSlotAvailable) {
         // A reservation is temporary until the API write commits. Do not authorize a live subscription from it.
-        chatSlotAvailable = false;
+        chatSlotReserved = true;
       }
     }
     if (!chatSlotAvailable) desiredTypes.delete("channel.chat.message");
@@ -714,7 +715,8 @@ async function reconcileChannelSubscriptions(input: {
         }
         completed = true;
         return { created: result.created, removed: result.removed, subscriptionCount: result.state.ids.length,
-          failedTypes, chatState, chatSlotAvailable, chatSlotSynced, generation: reconciliation.generation };
+          failedTypes, chatState, chatSlotAvailable, chatSlotSynced, chatSlotMissing: !chatSlotSynced && !chatSlotReserved,
+          generation: reconciliation.generation };
       } catch (error) {
         if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_app_token_rejected") throw error;
         await input.channel.invalidateAppAccessToken(appToken);
@@ -1198,7 +1200,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       const failedTypes = [...result.failedTypes, ...(!result.chatSlotSynced ? ["channel.chat.message"] : [])];
       const partial = failedTypes.length > 0;
       await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
-        ...publicResult, failedTypes });
+        ...publicResult, failedTypes, ...(result.chatSlotMissing ? { chatSlotMissing: true } : {}) });
       return Response.json({ ok: true, ...publicResult, failedTypes }, { headers: noStoreHeaders() });
     } catch (error) {
       if (!(error instanceof Error) || error.message !== "eventsub_reconcile_superseded") {

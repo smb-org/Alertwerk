@@ -800,6 +800,7 @@ describe("Wirkung", () => {
     expect(await post("/topfi/test")).toBe(202);
     // Without Twitch, Google and a played scene these end early; what they write before is part of the comparison.
     for (const path of ["/subscriptions/reconcile", "/voices/preview", `/events/${String(seq)}/replay`]) await post(path);
+    await channel.rpc.setEventSubSyncStatus!({ status: "skipped_local" });
     for (const action of ["show", "hide"]) expect(await post(`/widgets/${String(widget.id)}/${action}`)).toBe(204);
     await alarm(channel);
 

@@ -61,14 +61,21 @@ export async function openPage(channel: Channel): Promise<() => Promise<Json[]>>
   };
 }
 
+/** The state of a channel in local operation, where a widget can be shown without a subscription for the chat. */
+export const LOCAL_CHAT = { status: "skipped_local" };
+
 /**
  * Call it once per file, for tests of the alarm: a widget that comes or goes has the EventSub subscriptions reconciled, which
- * is due at once and asks Twitch. `widgets-chat-need.test.ts` is about that.
+ * is due at once and asks Twitch. Here that is over at once, as in local operation, so that the widget can be shown.
+ * `widgets-chat-need.test.ts` and `widgets-chat-state.test.ts` are about the real one.
  */
 export function withoutReconciliation(): void {
   beforeEach(() => {
     vi.spyOn(ChannelObject.prototype as unknown as { queueEventSubReconcile(): Promise<void> }, "queueEventSubReconcile")
-      .mockResolvedValue();
+      .mockImplementation(function (this: ChannelObject) {
+        this.setEventSubSyncStatus(LOCAL_CHAT);
+        return Promise.resolve();
+      });
   });
 }
 

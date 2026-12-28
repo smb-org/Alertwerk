@@ -1734,7 +1734,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected widgetContext(): WidgetContext {
     return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
       overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
-      send, testMode: this.actionEnvironment().TEST_MODE === "1" };
+      send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
+      syncStatus: () => this.getEventSubSyncStatus(),
+      enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}) };
   }
 
   /** Tells every open overlay which widgets are shown. */

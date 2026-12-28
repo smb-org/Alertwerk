@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DirectoryObject } from "../../src/directory";
 import { addChannel, call, chat, check, directory, identity, lastSeq, manageChannels, newRule, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
-import { exported, exportOf, importInto, newWidget, stored, widgets } from "./widget-fixtures";
+import { exported, exportOf, importInto, LOCAL_CHAT, newWidget, stored, widgets } from "./widget-fixtures";
 
 // A widget that reads the chat needs the subscription and the slot of the channel, as a rule for chat does.
 
@@ -121,6 +121,7 @@ describe("need for chat", () => {
     const widget = await newWidget(channel);
     const path = `/widgets/${String(widget.id)}`;
     expect(await effectOf(channel, () => call(channel, "PUT", path, { name: "Neu", ...identity(widget) }))).toEqual(KEPT);
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     expect(await effectOf(channel, () => call(channel, "POST", `${path}/show`))).toEqual(KEPT);
     expect(await effectOf(channel, () => call(channel, "POST", `${path}/hide`))).toEqual(KEPT);
   });
@@ -274,6 +275,15 @@ describe("slot for chat", () => {
     expect(wasReserved).toBe(true);
     expect([response.status, await response.json()]).toEqual([503, { error: "authorization_unavailable" }]);
     expect(await stored(channel)).toEqual(NOTHING);
+    expect(await slot(channel)).toEqual({ committed: false, reserved: false });
+  });
+
+  it("creates it without a slot in a channel that is invited, but not active", async () => {
+    const channel = await addChannel("invited");
+    await occupy(2);
+    const response = await create(channel);
+    expect([response.status, await response.json()]).toMatchObject([201, { chat: "unauthorized" }]);
+    expect(await widgets(channel)).toHaveLength(1);
     expect(await slot(channel)).toEqual({ committed: false, reserved: false });
   });
 

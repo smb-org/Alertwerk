@@ -104,7 +104,7 @@ describe("history", () => {
       const seq = lastSeq(ctx);
       const widget = created(ctx, "  Wörter ");
       expect(widget).toEqual({ id: 1, record_id: expect.any(String), revision: 1, kind: "hot_words", name: "Wörter", settings: SETTINGS,
-        place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed", overlay_outdated: false });
+        place: DEFAULT_WIDGET_PLACE, live: null, chat: "error", overlay_outdated: false });
       expect(listWidgets(ctx)).toEqual([widget]);
       expect(rows(ctx, "SELECT * FROM widget_place")).toEqual([{ widget_id: 1, overlay: "main", ...DEFAULT_WIDGET_PLACE }]);
       expect(entriesAfter(ctx, seq)).toEqual([{ action: "create", actor_id: testActor.id, element_kind: "widget",

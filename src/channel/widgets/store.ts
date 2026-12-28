@@ -8,6 +8,7 @@ import { changeElement } from "../changes/element";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetsOutdated } from "../overlay-caps";
+import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
 
@@ -55,7 +56,7 @@ export function decodeWidgetSettings(text: string): { v: number; settings: Recor
 
 export function listWidgets(ctx: WidgetContext): WidgetView[] {
   const isOutdated = isOverlayOutdated(ctx);
-  return readWidgets(ctx, null).map((row) => widgetView(row, isOutdated));
+  return readWidgets(ctx, null).map((row) => widgetView(ctx, row, isOutdated));
 }
 
 export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
@@ -81,7 +82,7 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
       recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), nextRestoredRevision(ctx), now).one().id;
     writePlace(ctx, id, DEFAULT_WIDGET_PLACE);
   }));
-  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!, isOverlayOutdated(ctx)) };
+  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!, isOverlayOutdated(ctx)) };
 }
 
 /** Changes only what `patch` names. Settings are replaced as a whole. */
@@ -110,7 +111,7 @@ export function updateWidget(ctx: WidgetContext, id: number,
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
     if (place) writePlace(ctx, id, place);
   }));
-  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!, isOverlayOutdated(ctx)) };
+  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!, isOverlayOutdated(ctx)) };
 }
 
 /** Returns the widget as it was. */
@@ -123,7 +124,7 @@ export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedI
   ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
     removeWidgetRows(ctx, id, row.revision);
   }));
-  return { ok: true, widget: widgetView(row, isOverlayOutdated(ctx)) };
+  return { ok: true, widget: widgetView(ctx, row, isOverlayOutdated(ctx)) };
 }
 
 /**
@@ -163,14 +164,13 @@ function isOverlayOutdated(ctx: WidgetContext): boolean {
 }
 
 /** Of `widget_live.data` only the notice: the rest is not meant for anybody outside. */
-function widgetView(row: WidgetRow, isOutdated: boolean): WidgetView {
+function widgetView(ctx: WidgetContext, row: WidgetRow, isOutdated: boolean): WidgetView {
   const { id, record_id, revision, kind, name, shown_at, hide_at, data } = row;
   return {
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
     place: placeOf(row),
     live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(parseJson(data)) },
-    // No kind needs the chat yet.
-    chat: "not_needed", overlay_outdated: isOutdated
+    chat: widgetChatState(ctx, kind), overlay_outdated: isOutdated
   };
 }
 

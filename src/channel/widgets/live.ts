@@ -2,6 +2,7 @@ import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
 import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
+import { chatAllowsShow, widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
 import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
@@ -20,7 +21,7 @@ type Sql = Pick<ChangeContext, "sql">;
 /** The version that brought the tables for widgets. */
 export const WIDGET_SCHEMA_VERSION = 18;
 
-/** Always begins anew, also for a widget that is already shown. */
+/** Always begins anew, also for a widget that is already shown. One that needs the chat is only shown while it hears it. */
 export function showWidget(ctx: WidgetContext, id: number, now: number):
   { ok: true } | { ok: false; error: string; status: number } {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
@@ -28,6 +29,7 @@ export function showWidget(ctx: WidgetContext, id: number, now: number):
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
   const info = widgetKindInfo(row.kind);
   if (!info) return { ok: false, error: "widget_kind_unknown", status: 400 };
+  if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
     id, now, now + info.hideAfterMs(settings), now, encodeData(serverKind(row.kind).start(settings)));

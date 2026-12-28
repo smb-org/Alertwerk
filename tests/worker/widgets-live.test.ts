@@ -16,7 +16,7 @@ import {
   type Channel, type Json
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
-import { withoutReconciliation } from "./widget-fixtures";
+import { LOCAL_CHAT, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
 withoutReconciliation();
@@ -290,6 +290,7 @@ describe("suspension", () => {
 
     expect(await suspend(channel, false)).toMatchObject({ ok: true });
     expect(await live(channel)).toEqual([]);
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     expect((await send(channel, "POST", `/widgets/${String(id)}/show`)).status).toBe(204);
   });
 

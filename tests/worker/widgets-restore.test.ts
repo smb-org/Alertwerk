@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { addChannel, call, check, codes, element, identity, lastSeq, manageChannels, newAlert, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
-import { SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
+import { LOCAL_CHAT, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
 
 manageChannels();
 
@@ -253,6 +253,7 @@ describe("the overlays", () => {
     const alertSeq = await remove(channel, "/alerts", await newAlert(channel, "Tanz"));
     const widget = await change(channel, await newWidget(channel), { name: "Runde" });
     const widgetSeq = widget.seq as number;
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
     const notices = await countNotices(channel);
     await restore(channel, [alertSeq]);

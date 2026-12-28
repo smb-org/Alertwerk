@@ -1,6 +1,7 @@
 import type { ChangeActor } from "../../shared/changes";
 import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "../changes/chat-activation";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
+import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { hideWidget, sendWidgets, showWidget } from "./live";
 import { createWidget, deleteWidget, listWidgets, updateWidget, type WidgetResult } from "./store";
@@ -19,7 +20,10 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
     const body = await readBody(request, ["kind", "name", "settings"]);
     if (body instanceof Response) return body;
     const input = { kind: text(body.kind), name: text(body.name), settings: body.settings };
-    return answer(followingNeeds(ctx, () => createWidget(ctx, input, actor, Date.now())), 201);
+    const made = followingNeeds(ctx, () => createWidget(ctx, input, actor, Date.now()));
+    // Only now has the channel asked for the chat.
+    if (made.ok) made.widget.chat = widgetChatState(ctx, made.widget.kind);
+    return answer(made, 201);
   }
   const widget = path.match(/^\/widgets\/([1-9][0-9]*)$/u);
   if (widget && request.method === "PUT") {

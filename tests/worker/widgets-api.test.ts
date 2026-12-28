@@ -82,7 +82,7 @@ describe("routes for widgets", () => {
 
       const made = await send(channel.id, channel[role], "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
       expect(made).toEqual({ status: 201, body: { id: 1, record_id: expect.any(String), revision: expect.any(Number),
-        kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed",
+        kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE, live: null, chat: "pending",
         overlay_outdated: false } });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [made.body] } });
 
