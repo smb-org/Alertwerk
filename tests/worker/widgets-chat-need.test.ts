@@ -262,6 +262,21 @@ describe("slot for chat", () => {
     expect(await stored(channel)).toEqual(NOTHING);
   });
 
+  it("gives the slot back when the directory fails after it has reserved it", async () => {
+    const channel = await addChannel();
+    const reserve = DirectoryObject.prototype.reserveChatSlot;
+    let wasReserved = false;
+    vi.spyOn(DirectoryObject.prototype, "reserveChatSlot").mockImplementationOnce(function (this: DirectoryObject, ...args) {
+      wasReserved = reserve.apply(this, args);
+      throw new Error("abgebrochen");
+    });
+    const response = await create(channel);
+    expect(wasReserved).toBe(true);
+    expect([response.status, await response.json()]).toEqual([503, { error: "authorization_unavailable" }]);
+    expect(await stored(channel)).toEqual(NOTHING);
+    expect(await slot(channel)).toEqual({ committed: false, reserved: false });
+  });
+
   it("keeps the widget when the slot cannot be confirmed afterwards, and leaves the rest to the reconciliation", async () => {
     const channel = await addChannel();
     vi.spyOn(DirectoryObject.prototype, "commitChatSlotReservation").mockImplementationOnce(() => { throw new Error("abgebrochen"); });

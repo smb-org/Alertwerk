@@ -38,17 +38,24 @@ export async function handleWidgetsApi(request: Request, env: Env, channel: Widg
 
 /**
  * Creates a widget that brings the need for a slot. The slot is reserved before, so that of two channels that ask for the
- * last one, one is refused and has nothing to take back. A channel that is not active can have no slot, and asks for one
- * once it is.
+ * last one, one is refused and has nothing to take back. A channel that is only invited gets its widget without a slot, and
+ * asks for one once it is active. One whose authorization at Twitch was withdrawn is still active for the directory: it can
+ * take a slot here, as it can with a rule.
  */
 async function createWithChatSlot(slots: ChatSlots, channel: WidgetsChannel, channelId: string,
   create: () => Promise<Response>): Promise<Response> {
   const reservationId = crypto.randomUUID();
+  // If this fails, the reservation runs out by itself.
+  const cancel = (): Promise<boolean> => slots.cancelChatSlotReservation(channelId, reservationId).catch(() => false);
   let isReserved: boolean;
   try {
     isReserved = await slots.reserveChatSlot(channelId, reservationId);
     if (!isReserved && await slots.chatSlotState(channelId) !== "inactive") return apiError("chat_capacity", 409);
-  } catch { return apiError("authorization_unavailable", 503); }
+  } catch {
+    // The directory can have reserved the slot before the call failed.
+    await cancel();
+    return apiError("authorization_unavailable", 503);
+  }
   if (!isReserved) return create();
   let isCommitted = false;
   try {
@@ -61,7 +68,6 @@ async function createWithChatSlot(slots: ChatSlots, channel: WidgetsChannel, cha
     }
     return response;
   } finally {
-    // If this fails, the reservation runs out by itself.
-    if (!isCommitted) await slots.cancelChatSlotReservation(channelId, reservationId).catch(() => false);
+    if (!isCommitted) await cancel();
   }
 }
