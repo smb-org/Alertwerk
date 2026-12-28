@@ -180,6 +180,27 @@ describe("Warnungen der Regelzeile", () => {
   });
 });
 
+describe("Varianten mit 0 %", () => {
+  const off = (action: RuleAction): Rule["choices"][number] => ({ weight_pct: 0, actions: [action] });
+  const bad = makeAlert([image("Bild")]);
+  const play: RuleAction = { type: "alert", alert_id: 3 };
+  const nothing: RuleAction = { type: "ignore", count_as: null };
+
+  it("spielen nichts und warnen nicht", () => {
+    const rule = makeRule([table()], { choices: [off(play), choice(nothing)] });
+    expect(playsAlert(rule)).toBe(false);
+    expect(personalRuleWarnings(rule, [bad], library)).toEqual([]);
+    const other = makeRule([table()], { choices: [off(nothing), choice(play)] });
+    expect(playsAlert(other)).toBe(true);
+    expect(personalRuleWarnings(other, [bad], library)).toEqual([noLayer]);
+  });
+
+  it("nehmen auch die immer laufende Wiedergabe nicht mit", () => {
+    expect(playsAlert(makeRule([table()], { choices: [off(nothing)], always_actions: [play] }))).toBe(false);
+    expect(playsAlert(makeRule([table()], { choices: [], always_actions: [play] }))).toBe(true);
+  });
+});
+
 describe("Regel darüber geht vor", () => {
   const above = (id: number, name: string, patch: Partial<Rule> = {}) => makeRule([months], { id, name, ...patch });
   const personal = makeRule([table()], { include_gifts: true });
@@ -190,6 +211,11 @@ describe("Regel darüber geht vor", () => {
       .toEqual([`„Ab 12 Monaten“ steht darüber und geht vor, wenn sie passt. ${pull}`]);
     expect(personalRuleHints(personal, [above(1, "Ab 12 Monaten"), above(2, "B"), above(3, "C"), personal, above(4, "D")], false))
       .toEqual([`„Ab 12 Monaten“ und 2 weitere stehen darüber und gehen vor, wenn sie passen. ${pull}`]);
+  });
+
+  it("sagt bei genau zwei Regeln „und eine weitere“", () => {
+    expect(personalRuleHints(personal, [above(1, "Ab 12 Monaten"), above(2, "B"), personal], false))
+      .toEqual([`„Ab 12 Monaten“ und eine weitere stehen darüber und gehen vor, wenn sie passen. ${pull}`]);
   });
 
   it("zählt ausgeschaltete und persönliche Regeln nicht", () => {
@@ -215,7 +241,8 @@ describe("Regel darüber geht vor", () => {
   describe("im Reiter „Verschenkte Subs“", () => {
     const gift = (id: number, name: string) => makeRule([{ field: "twitch.total", op: "gte", value: 5 }],
       { id, name, event_type: "channel.subscription.gift" });
-    const sub = (id: number, name: string) => above(id, name, { include_gifts: true });
+    const sub = (id: number, name: string) => makeRule([{ field: "twitch.tier", op: "eq", value: "1000" }],
+      { id, name, include_gifts: true });
     const one = "„Großes Geschenk“ ist eine Geschenk-Regel und geht bei verschenkten Subs vor, wenn sie passt. " +
       "Übernommene Sub-Regeln stehen immer dahinter.";
     const subHint = "„Ab 12 Monaten“ steht darüber und geht vor, wenn sie passt. " +
@@ -231,8 +258,24 @@ describe("Regel darüber geht vor", () => {
     it("schickt für eine übernommene Sub-Regel in den Reiter „Subs“", () => {
       expect(personalRuleHints(personal, mergeGiftRules([], [sub(1, "Ab 12 Monaten"), personal]), true)).toEqual([subHint]);
       expect(personalRuleHints(personal, mergeGiftRules([], [sub(1, "Ab 12 Monaten"), sub(2, "B"), personal]), true))
-        .toEqual(["„Ab 12 Monaten“ und 1 weitere stehen darüber und gehen vor, wenn sie passen. " +
+        .toEqual(["„Ab 12 Monaten“ und eine weitere stehen darüber und gehen vor, wenn sie passen. " +
           "Zieh diese Regel im Reiter „Subs“ nach oben, wenn das Video der Person immer laufen soll."]);
+    });
+
+    it("übergeht Sub-Regeln, die bei Geschenken nie zutreffen, im Reiter „Subs“ aber nicht", () => {
+      const never = makeRule([{ field: "ctx.sub_months", op: "gte", value: 12 }], { id: 1, name: "Nie", include_gifts: true });
+      const reachable = makeRule([{ field: "twitch.tier", op: "eq", value: "1000" }],
+        { id: 2, name: "Ab 12 Monaten", include_gifts: true });
+      const ordered = mergeGiftRules([], [never, reachable, personal]);
+      expect(personalRuleHints(personal, ordered, true)).toEqual([subHint]);
+      expect(personalRuleHints(personal, mergeGiftRules([], [never, personal]), true)).toEqual([]);
+      expect(personalRuleHints(personal, [never, personal], false)).toHaveLength(1);
+    });
+
+    it("sagt nichts zu einer persönlichen Regel, die selbst nie bei Geschenken zutrifft", () => {
+      const subOnly = makeRule([table(), months], { include_gifts: true });
+      expect(personalRuleHints(subOnly, mergeGiftRules([gift(1, "Großes Geschenk")], [subOnly]), true)).toEqual([]);
+      expect(personalRuleHints(subOnly, [above(1, "A"), subOnly], false)).toHaveLength(1);
     });
 
     it("nennt beides getrennt, die Geschenk-Regel zuerst", () => {

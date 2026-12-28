@@ -116,10 +116,13 @@ export function personalRuleWarnings(rule: Rule, alerts: readonly AlertChoice[],
   return [...new Set([...missing, ...noTarget])];
 }
 
-/** Alerts aller Varianten, jeder einmal. Eine Aktion, die immer läuft, gilt für Varianten ohne eigene Wiedergabe. */
+/**
+ * Alerts aller Varianten, die laufen können, jeder einmal. Eine Aktion, die immer läuft, gilt für Varianten ohne eigene
+ * Wiedergabe. Eine Variante mit 0 % läuft nie, wie in `previewOfRule`.
+ */
 function playedAlertIds(rule: Rule): number[] {
   const always = rule.always_actions.find(isPlaybackAction);
   const played = rule.choices.length === 0 ? [always]
-    : rule.choices.map((choice) => choice.actions.find(isPlaybackAction) ?? always);
+    : rule.choices.filter((choice) => choice.weight_pct > 0).map((choice) => choice.actions.find(isPlaybackAction) ?? always);
   return [...new Set(played.flatMap((action) => action ? playbackAlertId(action) ?? [] : []))];
 }

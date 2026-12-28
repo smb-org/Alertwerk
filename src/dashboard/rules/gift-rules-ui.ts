@@ -85,9 +85,14 @@ export function rulesBeforePersonal(rule: Rule, orderedRules: readonly Rule[]): 
   };
 }
 
-/** One hint per origin of the rules above, gift rules first. Only sub rules can be passed by dragging, on the sub tab. */
+/**
+ * One hint per origin of the rules above, gift rules first. Only sub rules can be passed by dragging, on the sub tab.
+ * On the gift tab, sub rules with sub-only conditions never match: they are no rules above, and such a rule gets no hint.
+ */
 export function personalRuleHints(rule: Rule, orderedRules: readonly Rule[], onGiftTab: boolean): string[] {
-  const { gift, sub } = rulesBeforePersonal(rule, orderedRules);
+  const meetsGifts = (item: Rule) => subOnlyConditionLabels(item).length === 0;
+  if (onGiftTab && !meetsGifts(rule)) return [];
+  const { gift, sub } = rulesBeforePersonal(rule, onGiftTab ? orderedRules.filter(meetsGifts) : orderedRules);
   const hints: string[] = [];
   if (gift.length > 0) {
     hints.push(firstAndMore(gift) + (gift.length === 1
@@ -104,5 +109,6 @@ export function personalRuleHints(rule: Rule, orderedRules: readonly Rule[], onG
 }
 
 function firstAndMore(rules: readonly Rule[]): string {
-  return "„" + rules[0]!.name + "“" + (rules.length > 1 ? " und " + String(rules.length - 1) + " weitere" : "");
+  const more = rules.length - 1;
+  return "„" + rules[0]!.name + "“" + (more === 0 ? "" : " und " + (more === 1 ? "eine" : String(more)) + " weitere");
 }
