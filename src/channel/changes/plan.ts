@@ -11,7 +11,7 @@ import { buildTargetState, type RestoreContext, type TargetState } from "./targe
 export type { RestoreContext } from "./target";
 
 /** The kinds that can come back, in the order of the answer. */
-const RESTORABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "media", "settings"];
+const RESTORABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "widget", "media", "settings"];
 
 export type PlannedRestore =
   | { ok: true;

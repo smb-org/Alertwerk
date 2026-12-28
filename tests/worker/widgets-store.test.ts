@@ -79,6 +79,7 @@ describe("stored settings", () => {
     const info = { ...widgetKindInfo("hot_words")!, v: 3 };
     expect(JSON.parse(encodeWidgetSettings(info, { entries: 5 }))).toEqual({ v: 3, entries: 5 });
     expect(decodeWidgetSettings(encodeWidgetSettings(info, { entries: 5 }))).toEqual({ v: 3, settings: { entries: 5 } });
+    expect(JSON.parse(encodeWidgetSettings(info, { v: 9, entries: 5 }))).toEqual({ v: 3, entries: 5 });
     expect(decodeWidgetSettings('{"entries":5}')).toEqual({ v: 1, settings: { entries: 5 } });
     for (const broken of ["", "{", "null", "[]", "1"]) expect(decodeWidgetSettings(broken)).toBeNull();
     await inChannel((ctx) => {

@@ -39,7 +39,7 @@ export function widgetKindUsable(kind: string, testMode: boolean): boolean {
 
 /** The text for `widget.settings`. Its `v` stays in the database: nothing outside of it carries one. */
 export function encodeWidgetSettings(info: Pick<WidgetKindInfo, "v">, settings: Record<string, unknown>): string {
-  return JSON.stringify({ v: info.v, ...settings });
+  return JSON.stringify({ ...settings, v: info.v });
 }
 
 /** The way back; null for a text that is no object. Without `v` it is version 1. */

@@ -4,10 +4,12 @@ import { validateMediaTrim } from "../../shared/media-trim";
 import { isGoogleTtsVoice } from "../../shared/voice";
 import { stripInertMedia } from "../../shared/compose";
 import { deriveVideoAnchors } from "../../shared/voice-parts";
+import { validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo } from "../../shared/widgets";
 import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
+import { decodeWidgetSettings, encodeWidgetSettings } from "../widgets/store";
 import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
@@ -15,7 +17,8 @@ import { restoredName } from "./merge";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
-import { effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
+import { effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember,
+  type StoredWidgetPlace } from "./state";
 import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
   type RestoreStep } from "./steps";
 import { trashOperationId } from "./trash";
@@ -26,6 +29,8 @@ export interface RestoreContext extends HistoryContext {
   webhookTargets(): ReadonlyArray<{ id: string; name: string }>;
   /** Whether the settings route would accept these values. It looks up a background image among the media of today. */
   validateSettings(values: Record<string, unknown>): boolean;
+  /** Whether a widget of this kind may be created. */
+  widgetKindUsable(kind: string): boolean;
 }
 
 /** The chosen elements by kind and key, for each the oldest first, and what the user took out as `kind:key`. */
@@ -50,7 +55,7 @@ export function selected(selection: RestoreSelection, kind: string): Array<[stri
 export class IdSpace {
   private readonly used: Set<number>;
 
-  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule", removed: ReadonlySet<number>) {
+  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule" | "widget", removed: ReadonlySet<number>) {
     this.used = new Set(ctx.sql.exec<{ id: number }>(`SELECT id FROM ${table}`).toArray().map((row) => row.id)
       .filter((id) => !removed.has(id)));
   }
@@ -80,6 +85,8 @@ interface PlannedRecord { key: string; element: RestoreElement; op: "insert" | "
 /** `isKept`: the states it is made of cannot get lost, so they need not be held until they are written. */
 interface PlannedAlert extends PlannedRecord { isKept: boolean; doc: () => string }
 interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; isKept: boolean; members: () => MemberChanges }
+/** `widgetKind`, `settings` and `places` as in `WidgetStep`. */
+interface PlannedWidget extends PlannedRecord { widgetKind: string; settings: string; places: StoredWidgetPlace[] }
 interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue; taken: number[] }
 
 /** A state to go back to, compared with today. */
@@ -100,6 +107,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   private readonly alerts = new Map<string, PlannedAlert | null>();
   private readonly lists = new Map<string, PlannedList | null>();
   private readonly counters = new Map<string, PlannedCounter | null>();
+  private readonly widgets = new Map<string, PlannedWidget | null>();
   private readonly direct: RestoreStep[] = [];
   /** Who asked for what, both as `kind:key`. */
   private readonly needs = new Map<string, Set<string>>();
@@ -114,6 +122,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     for (const [key, changes] of selected(selection, "counter")) this.counters.set(key, this.planCounter(key, changes));
     for (const [key, changes] of selected(selection, "alert")) this.alerts.set(key, this.planAlert(key, changes));
     this.alertIds.assign([...this.alerts.values()].filter((alert) => alert !== null && alert.op === "insert") as PlannedAlert[]);
+    for (const [key, changes] of selected(selection, "widget")) this.widgets.set(key, this.planWidget(key, changes));
+    new IdSpace(ctx, "widget", removedIds(selection, "widget"))
+      .assign(planned(this.widgets).filter((widget) => widget.op === "insert"));
   }
 
   // Lookup for the validators.
@@ -271,10 +282,18 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     name(lists, listsToday, 40, (text) => text);
     const counters = planned(this.counters);
     name(counters, today("counter", "SELECT name AS key, label AS name FROM counter"), 50, (text) => text.trim().toLowerCase());
+    const widgets = planned(this.widgets);
+    const widgetsToday = today("widget", "SELECT record_id AS key, name, kind FROM widget");
+    limit(widgets, WIDGET_LIMIT - widgetsToday.length);
+    for (const kind of new Set(widgets.map((widget) => widget.widgetKind))) {
+      if (widgetKindInfo(kind)?.single) limit(widgets.filter((widget) => widget.widgetKind === kind && isWritten(widget)),
+        1 - widgetsToday.filter((widget) => widget.kind === kind).length);
+    }
+    name(widgets, widgetsToday, WIDGET_NAME_MAX, (text) => text);
     return [...this.direct, ...lists.filter(isWritten).map(listStep),
       ...counters.filter(isWritten).map((counter): RestoreStep => ({ kind: "counter", op: counter.op!, key: counter.key,
         source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value, source_seqs: counter.taken })),
-      ...alerts.filter(isWritten).map(alertStep)];
+      ...widgets.filter(isWritten).map(widgetStep), ...alerts.filter(isWritten).map(alertStep)];
   }
 
   private recordId(table: "alert" | "user_list", recordId: string): number | null {
@@ -392,6 +411,24 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     return { key, element: this.report(changes, issues, { name: text, required, overwrites: goal.overwrites }),
       op: current ? "update" : "insert", id: Number(current ? current.row.id : row.id), name: text, source: goal.source,
       isKept: goal.change.guarded, doc: storedDocument(this.ctx, goal.change, repaired.missing.length > 0 ? kinds : null) };
+  }
+
+  private planWidget(key: string, changes: readonly HistoryElement[]): PlannedWidget | null {
+    const goal = this.goal(changes, readElementState(this.ctx, "widget", key));
+    if (typeof goal === "string") return this.refuse(changes, goal);
+    const { row, current } = goal;
+    const [widgetKind, text, settings] = [String(row.kind), String(row.name), String(row.settings)];
+    const common = { key, source: goal.source, name: text, widgetKind, places: row.places as StoredWidgetPlace[] };
+    if (goal.same) return { ...common, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), settings };
+    const info = widgetKindInfo(widgetKind);
+    const stored = decodeWidgetSettings(settings);
+    // Settings of a later version could be valid by accident and mean something else.
+    const checked = info && stored && stored.v <= info.v ? info.validate(stored.settings) : null;
+    if (!info || !checked?.ok || text.length < 1 || text.length > WIDGET_NAME_MAX ||
+        !common.places.every(([, x, y, sw]) => validateWidgetPlace({ x, y, sw }))) return this.refuse(changes, "old_format");
+    if (!this.ctx.widgetKindUsable(widgetKind)) return this.refuse(changes, "not_restorable");
+    return { ...common, element: this.report(changes, [], { name: text, overwrites: goal.overwrites }), op: current ? "update" : "insert",
+      id: Number((current?.row ?? row).id), settings: encodeWidgetSettings(info, checked.settings) };
   }
 
   /** A list and changes of its members belong together: both are taken back in the order of the entries. */
@@ -697,6 +734,10 @@ function alertStep({ op, key, source, id, name: text, isKept, doc }: PlannedAler
   const step: AlertStep = { kind: "alert", op: op!, key, source_seq: source, id, name: text, doc: "" };
   setContent(step, "doc", isKept, doc);
   return step;
+}
+
+function widgetStep({ op, key, source, id, name: text, widgetKind, settings, places }: PlannedWidget): RestoreStep {
+  return { kind: "widget", op: op!, key, source_seq: source, id, name: text, widget_kind: widgetKind, settings, places };
 }
 
 interface Named extends Record<string, SqlStorageValue> { key: string; name: string }

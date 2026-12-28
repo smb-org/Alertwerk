@@ -115,7 +115,7 @@ Promise<Extract<PlannedRestore, { ok: true }> & { written: number; lazy: string[
     } } as unknown as SqlStorage;
     const readKv = (key: string): string | null =>
       state.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;
-    const result = planRestore({ sql: counted, readKv, validateSettings: () => true,
+    const result = planRestore({ sql: counted, readKv, validateSettings: () => true, widgetKindUsable: () => true,
       webhookTargets: () => JSON.parse(readKv("webhook_targets") ?? "[]") as Array<{ id: string; name: string }> }, request, chat, now);
     if (!result.ok) throw new Error(result.error);
     // Contents that are read on demand can only be read in here. `lazy` names them as `key:property`.

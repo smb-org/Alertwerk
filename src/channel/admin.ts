@@ -47,6 +47,7 @@ import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import type { WidgetContext } from "./widgets/context";
 import { handleWidgetRoute } from "./widgets/routes";
+import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
@@ -1734,7 +1735,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const counter = this.readCounter(name);
         if (counter) this.broadcastCounter(counter);
       },
-      broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name)
+      broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
+      notifyWidgets: () => { this.notifyWidgets(); }
     }, input);
     if (answer.status === 200) await this.nextWake();
     return { status: answer.status, json: JSON.stringify(answer.body) };
@@ -1758,10 +1760,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       send, testMode: this.actionEnvironment().TEST_MODE === "1" };
   }
 
+  /** Tells the overlays which widgets are shown. There is no message for it yet. */
+  protected notifyWidgets(): void {}
+
   private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {
     return { ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),
       validateSettings: (value) => !(this.prepareSettingsConfig({ ...value,
-        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response) };
+        expected_revision: Number(this.readKv("settings_revision") ?? 1) }) instanceof Response),
+      widgetKindUsable: (kind) => widgetKindUsable(kind, this.widgetContext().testMode) };
   }
 
   private configTransferContext(): ConfigTransferContext {

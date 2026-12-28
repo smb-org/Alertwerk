@@ -19,9 +19,10 @@ const RECORDS = [["alert", "SELECT record_id FROM alert"], ["rule", "SELECT reco
   ["widget", "SELECT record_id FROM widget"]] as const;
 
 /** Kinds of which a stored state can be applied again. Media have their own rule. */
-const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "settings"];
+const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "widget",
+  "settings"];
 
-const KINDS: readonly string[] = [...RESTORABLE, "widget", "media", "topfi_secret", "webhook_target", "link", "channel", "oauth",
+const KINDS: readonly string[] = [...RESTORABLE, "media", "topfi_secret", "webhook_target", "link", "channel", "oauth",
   "migration", "member"];
 
 /** Kinds of which `readElementState` can tell what there is today. */

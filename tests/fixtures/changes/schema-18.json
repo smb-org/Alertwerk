@@ -214,6 +214,29 @@
       }
     },
     {
+      "kind": "widget",
+      "key": "widget-woerter",
+      "name": "Wörter",
+      "refs": null,
+      "before": {
+        "id": 41,
+        "record_id": "widget-woerter",
+        "kind": "hot_words",
+        "name": "Wörter",
+        "settings": "{\"v\":1}",
+        "revision": 3,
+        "updated_at": 7000,
+        "places": [
+          [
+            "main",
+            3,
+            5.5,
+            29
+          ]
+        ]
+      }
+    },
+    {
       "kind": "media",
       "key": "3",
       "name": "Clip",
