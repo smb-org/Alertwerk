@@ -245,6 +245,7 @@ describe("a hidden prefix of a command", () => {
 });
 
 it("limits and times are those of the spec", () => {
-  expect(HOT_WORDS_LIMITS).toEqual({ persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 });
+  expect(HOT_WORDS_LIMITS).toEqual({ persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50,
+    answers: 10 });
   expect(HOT_WORDS_TIMING).toEqual({ sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 });
 });

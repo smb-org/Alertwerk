@@ -7,7 +7,7 @@ import { CHAT_EVENT_TYPE } from "../changes/chat-activation";
 import { getEventActor, isRecord } from "../helpers";
 import type { EventActor } from "../types";
 import type { WidgetContext } from "./context";
-import { countWord, hasCounted, type HotWordsRound } from "./hot-words-round";
+import { countWord, hasCounted, isRemoved, type HotWordsRound } from "./hot-words-round";
 import {
   announceSwitch, roundInMemory, runningRound, sendWidgetData, writeHidden, writeShown, writeWidgetLiveData, type RunningRound
 } from "./live";
@@ -149,9 +149,11 @@ function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, ev
 
   const pick = pickHotWord({ text: message.text, fragments: message.fragments }, fillers);
   if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
-  if (hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
+  if (isRemoved(round, pick) || hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
   const wasCapped = round.capped;
-  if (countWord(round, id, pick) || round.capped !== wasCapped) noteChange(ctx, now);
+  // Not the id of the delivery: Twitch names a deleted message by its own.
+  const messageId = typeof event.message_id === "string" ? event.message_id : "";
+  if (countWord(round, id, pick, messageId) || round.capped !== wasCapped) noteChange(ctx, now);
 }
 
 /** The tap itself sends and saves nothing: a message costs no write, however many there are. */

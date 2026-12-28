@@ -2,7 +2,7 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
-import { countWord, startRound, type HotWordsRound } from "../../src/channel/widgets/hot-words-round";
+import { countWord, startRound, withdrawVote, type HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { hideDueWidgets, hideWidget, sendWidgetData, showWidget } from "../../src/channel/widgets/live";
 import { ChannelObject } from "../../src/channel";
 import { HOT_WORDS_FILLERS } from "../../src/shared/hot-words";
@@ -217,6 +217,18 @@ describe("in a round", () => {
     }
     await deliver("neu", BEN, "nein", await shownAt());
     expect(await counts(channel)).toEqual({ nein: 1 });
+  });
+
+  it("remembers a vote by the id of the message, not by that of its delivery", async () => {
+    const channel = await addChannel();
+    await running(channel);
+    await write(channel, ANNA, "ja", { message_id: "chat-1" });
+    await write(channel, BEN, "ja", { message_id: null });
+    await within(channel, ({ runtime }) => {
+      expect(withdrawVote(runtime.round!, ANNA, `nachricht-${String(sequence - 1)}`)).toBe(false);
+      expect(withdrawVote(runtime.round!, ANNA, "chat-1")).toBe(true);
+    });
+    expect(await counts(channel)).toEqual({ ja: 1 });
   });
 
   it("counts a message of which nobody knows when it was written", async () => {
@@ -440,14 +452,14 @@ describe("the round in memory", () => {
     const channel = await addChannel();
     await running(channel);
     expect(JSON.parse((await sql(channel, "SELECT data FROM widget_live"))[0]!.data as string))
-      .toEqual({ v: 1, next: 0, persons: {}, words: {}, capped: false });
+      .toEqual({ v: 2, next: 0, persons: {}, words: {}, removed: [], answers: null, capped: false });
     expect(await widgets(channel)).toMatchObject([{ live: { notice: null } }]);
   });
 
   it("goes on after a restart with what was saved: nobody counts twice", async () => {
     const channel = await addChannel();
     await running(channel);
-    await saved(channel, (round) => { countWord(round, ANNA, ja); });
+    await saved(channel, (round) => { countWord(round, ANNA, ja, "fixture"); });
     await write(channel, ANNA, "ja");
     expect(await counts(channel)).toEqual({ ja: 1 });
     await write(channel, BEN, "ja");
@@ -457,10 +469,14 @@ describe("the round in memory", () => {
   it("begins empty if what was saved cannot be read", async () => {
     const channel = await addChannel();
     await running(channel);
-    await sql(channel, "UPDATE widget_live SET data = '{\"v\":2}'");
-    await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    await write(channel, ANNA, "ja");
-    expect(await counts(channel)).toEqual({ ja: 1 });
+    // The second is a whole round of the version before.
+    for (const data of ['{"v":2}', JSON.stringify({ v: 1, next: 1, persons: { [ANNA]: [0] },
+      words: { ja: { id: 0, n: 1, label: "ja", emote_id: null } }, capped: false })]) {
+      await sql(channel, "UPDATE widget_live SET data = ?", data);
+      await evictDurableObject(env.CHANNEL.getByName(channel.id));
+      await write(channel, ANNA, "ja");
+      expect(await counts(channel)).toEqual({ ja: 1 });
+    }
   });
 
   it("is what every way out reads, although nothing of it is saved", async () => {

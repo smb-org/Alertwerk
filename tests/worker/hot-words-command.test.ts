@@ -19,7 +19,7 @@ withoutReconciliation();
 
 const CHAT = "channel.chat.message";
 const [VIEWER, MOD] = [uniqueTwitchId(), uniqueTwitchId()];
-const EMPTY_ROUND = { v: 1, next: 0, persons: {}, words: {}, capped: false };
+const EMPTY_ROUND = { v: 2, next: 0, persons: {}, words: {}, removed: [], answers: null, capped: false };
 const MINUTE = 60_000;
 
 /** Sets the clock that the channel reads. */

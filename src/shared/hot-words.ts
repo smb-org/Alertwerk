@@ -18,6 +18,8 @@ export interface HotWordsSettings {
 export interface HotWordsData {
   persons: number;
   rows: Array<{ label: string; emote_id: string | null; n: number }>;
+  /** Die Zeilen sind vorgegebene Antworten: Es erscheinen alle, auch die mit 0. */
+  fixed?: boolean;
 }
 
 export const HOT_WORDS_SAMPLE: HotWordsData = {
@@ -36,8 +38,11 @@ const RAW_ENTRY_MAX = 200;
 /** So viele Einträge je erlaubtem dürfen ankommen, bevor leere und doppelte wegfallen. */
 const RAW_ENTRIES_FACTOR = 10;
 
-/** Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, und `candidates` je Nachricht. */
-export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 };
+/**
+ * Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, `candidates` je Nachricht, `removed` für
+ * die Schlüssel, die `!hotwords weg` sperrt, und `answers` für vorgegebene Antworten.
+ */
+export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50, answers: 10 };
 
 export const HOT_WORDS_TIMING = { sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 };
 
