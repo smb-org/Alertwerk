@@ -100,7 +100,7 @@ Geändert: `shell/views.ts`, `icons.tsx`, `SettingsPage.tsx`, `live-ask.tsx`, `d
 | eingeblendet | Eingeblendet seit <Zeit>, bei `notice: capped` dazu „Obergrenze erreicht. Nicht alle Stimmen zählen.“ | |
 | leer | Noch kein Widget. · „Widget hinzufügen“ | |
 
-Die Felder des Formulars und ihre Beschriftung stehen in der Skizze in Spec 5.8, dazu an `auto_hide_min` „Gilt ab dem nächsten Einblenden.“ Deutsch, du-Form, kein Erklärabsatz.
+Die Felder des Formulars und ihre Beschriftung stehen in der Skizze in Spec 5.8, dazu an `auto_hide_min` „leer: nach 6 Stunden“ und „Gilt ab dem nächsten Einblenden.“ Deutsch, du-Form, kein Erklärabsatz.
 
 **Feldfehler.** Jede Kombination, die der Server liefern kann, hat einen Text:
 

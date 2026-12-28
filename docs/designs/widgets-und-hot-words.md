@@ -190,7 +190,7 @@ Hot Words    ausgeblendet · Chat verbunden
   Name, auch im Overlay   [Hot Words          ]
   Einträge                [5]     Wort erscheint ab [2] Personen
   Im Chat bedienen        (•) Streamer und Mods   ( ) nur Streamer
-  Selbst ausblenden nach  [  ] Minuten            leer: nie
+  Selbst ausblenden nach  [  ] Minuten            leer: nach 6 Stunden
   Eigene Füllwörter       [äh] [halt] [+]
   Bots, die nicht zählen  [fossabot] [+]
   Gesperrt ist, was unter „Listen“ als Sperrbegriff steht.
