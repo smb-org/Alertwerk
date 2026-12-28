@@ -128,7 +128,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   const admin = channel.role === "admin";
   const panelContent = {
-    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} admin={admin} onJump={jumpTo}
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} role={channel.role} admin={admin} onJump={jumpTo}
       onOpenView={(name) => selectSection(name, true)} />,
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}

@@ -99,6 +99,13 @@
 .lv-skeleton span{height:48px;border-radius:var(--r-ctl);background:var(--color-deck)}
 .lv-stream-note{display:flex;align-items:center;gap:16px;padding:16px 8px;color:var(--color-muted)}
 
+/* Unter dem Strom; er gibt die Höhe ab. */
+.lv-widgets{flex:none}
+.lv-widgets h2{padding-bottom:6px;border-bottom:1px solid var(--color-line)}
+.lv-widgets li{display:flex;flex-wrap:wrap;align-items:flex-start;gap:0 12px;padding-top:8px}
+.lv-widget-name{max-width:100%;overflow:hidden;font-size:14px;font-weight:700;line-height:36px;white-space:nowrap;text-overflow:ellipsis}
+.lv-widgets .wg-switch{flex:1 1 300px}
+
 .lv-values{width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink)}
 .lv-values::backdrop{background:var(--color-scrim)}
 .lv-values form{display:grid;gap:12px}
