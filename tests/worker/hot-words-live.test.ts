@@ -9,7 +9,9 @@ import { serverKind } from "../../src/channel/widgets/kinds";
 import { writeWidgetLiveData } from "../../src/channel/widgets/live";
 import { HOT_WORDS_LIMITS, HOT_WORDS_TIMING } from "../../src/shared/hot-words";
 import { testActor } from "./actor";
-import { addChannel, call, chat, identity, manageChannels, newRule, remove, sql, type Channel, type Json } from "./restore-fixtures";
+import {
+  addChannel, call, chat, check, identity, lastSeq, manageChannels, newRule, remove, sql, type Channel, type Json
+} from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import { changeWidget, exportOf, importInto, newWidget, openPage, SETTINGS, show, widgets, withoutReconciliation } from "./widget-fixtures";
 
@@ -475,6 +477,76 @@ describe("once its time is over, before an alarm has hidden it", () => {
     await sql(channel, "UPDATE widget_live SET hide_at = ?", Date.now() + 1);
     await write(channel, ANNA, "ja");
     expect((await runtimeOf(channel)).round!.persons).toEqual({ [ANNA]: ["ja"] });
+  });
+});
+
+describe("other block terms during the round", () => {
+  const revisionOf = async (channel: Channel): Promise<unknown> => (await call(channel, "GET", "/config")).revision;
+  const block = async (channel: Channel, ...terms: string[]): Promise<Json> =>
+    call(channel, "PUT", "/config", { block_terms: terms, expected_revision: await revisionOf(channel) });
+  const restore = async (channel: Channel, seq: number): Promise<void> => {
+    const { plan_id } = await check(channel, [seq]);
+    await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id });
+  };
+  const list = (...rows: Json[]): Json[] => [{ t: "widgets", items: [{ data: { persons: 2, rows } }] }];
+
+  /** Two words are counted and sent, but not saved yet. */
+  async function counted(): Promise<{ channel: Channel; time: Time; news: () => Promise<Json[]> }> {
+    const { channel } = await running();
+    const time = holdTime();
+    const news = await openPage(channel);
+    await write(channel, ANNA, "ja");
+    await write(channel, BEN, "ja");
+    await write(channel, BEN, "böse");
+    await time.pass(channel, sendMs);
+    expect((await news()).at(-1)).toMatchObject({ data: { rows: [row("ja", 2), row("böse", 1)] } });
+    return { channel, time, news };
+  }
+
+  it("take a word off the pages at once and bring it back, with nobody writing", async () => {
+    const { channel, time, news } = await counted();
+    await block(channel, "böse");
+    expect(await news()).toMatchObject(list(row("ja", 2)));
+    await block(channel);
+    expect(await news()).toMatchObject(list(row("ja", 2), row("böse", 1)));
+    expect((await runtimeOf(channel)).round!.words).toHaveProperty("böse");
+    await time.pass(channel, saveMs);
+    expect(await news()).toEqual([]);
+  });
+
+  it("send nothing if the pages show the same as before", async () => {
+    const { channel, news } = await counted();
+    await block(channel, "nirgends");
+    await block(channel, "nirgends");
+    await call(channel, "PUT", "/config", { timezone: "Europe/Paris", expected_revision: await revisionOf(channel) });
+    expect(await news()).toEqual([]);
+  });
+
+  it("do the same if they are restored", async () => {
+    const { channel, news } = await counted();
+    await block(channel, "böse");
+    const added = await lastSeq(channel);
+    await news();
+    await restore(channel, added);
+    expect(await news()).toMatchObject(list(row("ja", 2), row("böse", 1)));
+    await block(channel, "böse");
+    await block(channel);
+    const removed = await lastSeq(channel);
+    await news();
+    await restore(channel, removed);
+    expect(await news()).toMatchObject(list(row("ja", 2)));
+  });
+
+  it("come with an import, which hides the widget, and count for the next round", async () => {
+    const { channel, time, news } = await counted();
+    const body = await exportOf(channel);
+    expect((await importInto(channel, { ...body, settings: { ...body.settings, block_terms: ["böse"] } })).status).toBe(200);
+    expect(await news()).toMatchObject([{ t: "widgets", items: [] }]);
+    await show(channel, (await widgets(channel))[0]!);
+    await write(channel, BEN, "böse");
+    await write(channel, ANNA, "ja");
+    await time.pass(channel, sendMs);
+    expect((await news()).at(-1)).toMatchObject({ t: "widget_data", data: { persons: 1, rows: [row("ja", 1)] } });
   });
 });
 

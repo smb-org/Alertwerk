@@ -1013,13 +1013,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const settings = this.prepareSettingsConfig(parsed.value);
     if (settings instanceof Response) return settings;
+    const shownBefore = shownWidgets(this.widgetContext());
     this.ctx.storage.transactionSync(() =>
       changeSettings(this.changeContext(), { groups: CONFIG_ROUTE_GROUPS, actor, now: Date.now() }, settings.save));
     settings.announce();
+    // Widgets are placed relative to the scene, and must not show a word any longer once its term is blocked.
+    if (shownWidgets(this.widgetContext()) !== shownBefore) this.notifyWidgets();
     return apiJson(settings.saved);
   }
 
-  /** Only checks. Call `save` in a transaction that also records the change, and `announce` once that is committed. */
+  /**
+   * Only checks. Call `save` in a transaction that also records the change, and `announce` once that is committed. It tells
+   * the pages nothing about widgets: only the caller knows what they showed before its transaction.
+   */
   private prepareSettingsConfig(value: Record<string, unknown>):
       Response | { save: () => void; announce: () => void; saved: Record<string, unknown> } {
     const allowed: string[] = ["expected_revision", "block_terms", ...Object.values(CONFIG_GROUPS).flat()];
@@ -1114,10 +1120,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     };
     const announce = (): void => {
-      if (!sceneSizeChanged) return;
-      this.notifyTopfiOverlayConfigChanged();
-      // The places of widgets are relative to the scene.
-      if (shownWidgets(this.widgetContext()) !== null) this.notifyWidgets();
+      if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged();
     };
     return { save, announce,
       saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
