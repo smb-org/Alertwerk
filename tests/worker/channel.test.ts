@@ -2558,7 +2558,7 @@ describe("ChannelObject schema and seed", () => {
       "media_upload_reservation", "raider", "recent", "rule",
       "seen_id", "session", "stat", "sub_end_reconcile", "sub_merge", "sub_message_reconcile", "sub_notice", "sub_seen", "sub_state",
       "sub_transition",
-      "user_cache", "user_list"
+      "user_cache", "user_list", "widget", "widget_live", "widget_place"
     ]);
     expect(snapshot.indexes).toEqual([
       "alert_record_identity", "change_element_evictable", "change_element_key", "change_element_seq", "change_entry_at",
