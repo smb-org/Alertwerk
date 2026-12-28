@@ -2,6 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
 import { discardDraft } from "../../src/dashboard/shell/drafts";
+import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { clearToast, subscribeToast } from "../../src/dashboard/shell/toast";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -127,9 +128,9 @@ const conditionsOf = (call: Call | undefined) => (call!.body.conditions as Rule[
 const tick = () => new Promise((done) => setTimeout(done, 0));
 const lostAll = "Ohne Tabelle greift diese Regel nach dem Speichern für alle Subs, nicht mehr nur für die eingetragenen Personen.";
 
-async function open(list: Rule[]): Promise<void> {
+async function open(list: Rule[], live = false): Promise<void> {
   rules = list;
-  renderDashboard(<><Toasts /><SaveBar activeSection="rules" /><RulesSection channelId="1234" active /></>);
+  renderDashboard(<>{live && <LiveAsk channelId="1234" channelName="Beispielkanal" />}<Toasts /><SaveBar activeSection="rules" /><RulesSection channelId="1234" active /></>);
   await vi.waitFor(() => expect(find("[data-open-line='alertwerk.sub']")).not.toBeNull());
   fireEvent.click(find("[data-open-line='alertwerk.sub']"));
   await vi.waitFor(() => expect(document.querySelectorAll("#rules [data-rule-id]")).toHaveLength(list.length));
@@ -288,6 +289,131 @@ describe("Anlegen mit Tabelle", () => {
     expect(rules[1]!.name).toBe("Eins neu");
   });
 
+  const formDirty = () => find("#rule-form").dataset.dirty;
+  const rename = async (value: string, id: number) => {
+    typeName(value);
+    await vi.waitFor(() => expect(save().disabled).toBe(false));
+    fireEvent.click(save());
+    await vi.waitFor(() => expect(rules.find((rule) => rule.id === id)!.name).toBe(value));
+    await vi.waitFor(() => expect(formDirty()).toBe("false"));
+  };
+  /** Regel 1 mit offenem Entwurf; die Vorlage danach legt ihn beiseite. */
+  async function openWithDraft(): Promise<void> {
+    await open([makeRule(1, "Eins", [months]), makeRule(2, "Zwei", [streak]), fallback(2)]);
+    select(1);
+    typeName("Eins neu");
+  }
+  const create = async () => {
+    await vi.waitFor(() => expect(save().disabled).toBe(false));
+    fireEvent.click(save());
+    await vi.waitFor(() => expect(toastText()).toMatch(/^Regel gespeichert\./u));
+    await act(tick);
+  };
+  const conflictOnSave = async () => {
+    await vi.waitFor(() => expect(save().disabled).toBe(false));
+    fireEvent.click(save());
+    await vi.waitFor(() => expect(toastText()).toContain("Konflikt:"));
+  };
+
+  it.each<[string, () => Response | undefined, number[], string]>([
+    ["Antwort verloren", () => { sortRules([90, 1, 2]); return Response.json({ error: "internal_error" }, { status: 500 }); },
+      [90, 1, 2, 50], "Regel gespeichert."],
+    ["jemand sortiert gleichzeitig", () => { sortRules([2, 90, 1]); return undefined; }, [2, 90, 1, 50], stillBelow]
+  ])("lässt nach gescheitertem Umsortieren alles weiter speichern: %s", async (_name, sorting, order, text) => {
+    await openWithDraft();
+    useTemplate();
+    own = (call) => call.path === "/rules/reorder" ? sorting() : undefined;
+    await create();
+    expect(toastText()).toBe(text);
+    expect(rules.map((rule) => rule.id)).toEqual(order);
+    expect(name().value).toBe("Persönliche Videos");
+    expect(formDirty()).toBe("false");
+    await rename("Meine Leute", 90);
+    select(1);
+    expect(name().value).toBe("Eins neu");
+    await rename("Eins neu", 1);
+    expect(sent("POST", "/rules/reorder")).toHaveLength(1);
+  });
+
+  it("lässt alles weiter speichern, wenn die Regel schon vorn steht, bevor die Liste kommt", async () => {
+    await openWithDraft();
+    useTemplate();
+    own = (call) => {
+      if (call.method === "GET" && call.path === "/rules" && rules[0]!.id === 1 && rules.some((rule) => rule.id === 90)) sortRules([90, 1, 2]);
+      return undefined;
+    };
+    await create();
+    expect(toastText()).toBe("Regel gespeichert.");
+    expect(sent("POST", "/rules/reorder")).toHaveLength(0);
+    expect(formDirty()).toBe("false");
+    await rename("Meine Leute", 90);
+    select(1);
+    await rename("Eins neu", 1);
+  });
+
+  it("meldet eine fremde Änderung am Inhalt weiter als Konflikt, für den beiseitegelegten Entwurf", async () => {
+    await openWithDraft();
+    useTemplate();
+    own = (call) => {
+      if (call.path === "/rules/reorder") {
+        rules = rules.map((rule) => rule.id === 1 ? { ...rule, cooldown_s: 60, revision: rule.revision + 1 } : rule);
+        sortRules([2, 90, 1]);
+      }
+      return undefined;
+    };
+    await create();
+    select(1);
+    expect(name().value).toBe("Eins neu");
+    await conflictOnSave();
+    expect(rules.find((rule) => rule.id === 1)).toMatchObject({ name: "Eins", cooldown_s: 60 });
+  });
+
+  it.each([["im Editor", false], ["nach einem Regelwechsel", true]])(
+    "überschreibt mit einer Eingabe während des Anlegens keine fremde Änderung an der neuen Regel: %s", async (_name, leave) => {
+      await open([makeRule(1, "Eins", [months]), fallback(1)]);
+      useTemplate();
+      const sorting = gate((call) => call.path === "/rules/reorder");
+      await vi.waitFor(() => expect(save().disabled).toBe(false));
+      fireEvent.click(save());
+      await vi.waitFor(() => expect(sorting.asked()).toBe(true));
+      typeName("Meine Leute");
+      if (leave) select(1);
+      rules = rules.map((rule) => rule.id === 90 ? { ...rule, cooldown_s: 60, revision: rule.revision + 1 } : rule);
+      await act(async () => { sorting.open(); await tick(); });
+      await vi.waitFor(() => expect(toastText()).toBe(stillBelow));
+      if (leave) select(90);
+      expect(name().value).toBe("Meine Leute");
+      await conflictOnSave();
+      expect(rules.find((rule) => rule.id === 90)).toMatchObject({ name: "Persönliche Videos", cooldown_s: 60 });
+    });
+
+  it("sendet nichts und behält den Entwurf, wenn die Rückfrage bei laufendem Stream abgebrochen wird", async () => {
+    own = (call) => call.path === "/status" ? Response.json({ live_since: Date.now() - 60_000 }) : undefined;
+    await open([makeRule(1, "Eins", [months]), fallback(1)], true);
+    useTemplate();
+    enter("person_d");
+    await pick("Person_D", "a-1.mp4");
+    typeName("Meine Leute");
+    await vi.waitFor(() => expect(save().disabled).toBe(false));
+    fireEvent.click(save());
+    expect(await screen.findByRole("heading", { name: "Stream läuft gerade" })).toBeInTheDocument();
+    await act(async () => { fireEvent.click(find("[data-live-cancel]")); await tick(); });
+    expect(screen.queryByRole("heading", { name: "Stream läuft gerade" })).toBeNull();
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+    expect(name().value).toBe("Meine Leute");
+    expect(button("Videos für Person_D wählen").closest("li")).toHaveTextContent("a-1.mp4");
+    expect(formDirty()).toBe("true");
+    expect(save().disabled).toBe(false);
+    expect(toastText()).toBe("");
+
+    fireEvent.click(save());
+    await vi.waitFor(() => expect(find("[data-live-confirm]").disabled).toBe(false));
+    fireEvent.click(find("[data-live-confirm]"));
+    await vi.waitFor(() => expect(toastText()).toBe("Regel gespeichert."));
+    expect(conditionsOf(sent("POST", "/rules")[0])).toEqual([table({ ...userD, media_ids: [12] })]);
+    expect(rules[0]).toMatchObject({ id: 90, name: "Meine Leute" });
+  });
+
   it("sortiert nicht um, wenn es nichts umzusortieren gibt oder die Regel schon da war", async () => {
     await open([makeRule(1, "Persönlich", [table(personA)]), fallback(1)]);
     select(1);
@@ -432,16 +558,31 @@ describe("Verspätete Antwort von Twitch", () => {
     expect(save().disabled).toBe(true);
   });
 
-  it("ändert nach dem Speichern nichts", async () => {
-    await open([makeRule(1, "Persönlich", [table(personA)])]);
-    typeName("Umbenannt");
+  it("ändert nach dem Anlegen nichts", async () => {
+    await open([fallback(0)]);
+    useTemplate();
     const asked = gate(nameLookup);
     enter("person_d");
     await saveRule();
     await answer(asked.open);
     noRow();
-    expect(rules[0]!.name).toBe("Umbenannt");
     expect(find("[data-page-save-state]").textContent).toBe("Alle Änderungen gespeichert");
+  });
+
+  it("trägt die Person nach dem Speichern derselben Regel ein, als neue Änderung", async () => {
+    await open([makeRule(1, "Persönlich", [table(personA)])]);
+    typeName("Umbenannt");
+    const asked = gate(nameLookup);
+    enter("person_d");
+    await saveRule();
+    expect(field().value).toBe("person_d");
+    await answer(asked.open);
+    await pick("Person_D", "b-1.mp4");
+    expect(rules[0]).toMatchObject({ name: "Umbenannt", revision: 2 });
+    expect(find("[data-page-save-state]").textContent).toBe("Ungespeichert: Umbenannt");
+    await saveRule();
+    expect(rules[0]).toMatchObject({ name: "Umbenannt", revision: 3 });
+    expect(rules[0]!.conditions.all).toEqual([table(personA, { ...userD, media_ids: [15] })]);
   });
 
   it("ändert nach einer zweiten Vorlage derselben Linie nichts", async () => {
@@ -499,6 +640,64 @@ describe("Verspätete Antwort von Twitch", () => {
 });
 
 describe("Speichern", () => {
+  /** Startet das Speichern und hält die Antwort zurück; `finish` lässt es zu Ende laufen. */
+  async function startSaving(): Promise<{ finish: () => Promise<void> }> {
+    const saving = gate((call) => call.method === "PUT");
+    await vi.waitFor(() => expect(save().disabled).toBe(false));
+    fireEvent.click(save());
+    await vi.waitFor(() => expect(saving.asked()).toBe(true));
+    return { finish: async () => {
+      await act(async () => { saving.open(); await tick(); });
+      await vi.waitFor(() => expect(toastText()).toBe("Regel gespeichert."));
+      await act(tick);
+    } };
+  }
+  const unsaved = () => find("[data-page-save-state]").textContent;
+
+  it("lässt einen getippten Namen stehen", async () => {
+    await open([makeRule(1, "Persönlich", [table(personA)])]);
+    typeName("Umbenannt");
+    const saving = await startSaving();
+    fireEvent.change(field(), { target: { value: "person_d" } });
+    await saving.finish();
+    expect(field().value).toBe("person_d");
+    expect(unsaved()).toBe("Alle Änderungen gespeichert");
+  });
+
+  it("lässt die offene Videoauswahl offen und speichert ihre Wahl danach ohne Konflikt", async () => {
+    await open([makeRule(1, "Persönlich", [table(personA)])]);
+    typeName("Umbenannt");
+    const saving = await startSaving();
+    enter("person_d");
+    const picker = await screen.findByRole("dialog", { name: "Videos für Person_D" });
+    fireEvent.click(await within(picker).findByRole("checkbox", { name: "b-1.mp4" }));
+    await saving.finish();
+    expect(within(screen.getByRole("dialog", { name: "Videos für Person_D" })).getByRole("checkbox", { name: "b-1.mp4" })).toBeChecked();
+    fireEvent.click(within(picker).getByRole("button", { name: "Übernehmen" }));
+    expect(unsaved()).toBe("Ungespeichert: Umbenannt");
+    await saveRule();
+    expect(sent("PUT", "/rules/1").map((call) => call.body.expected_revision)).toEqual([1, 2]);
+    expect(rules[0]!.conditions.all).toEqual([table(personA, { ...userD, media_ids: [15] })]);
+  });
+
+  it("behält auch eine Eingabe, die während des Speicherns zum alten Stand zurückführt", async () => {
+    await open([makeRule(1, "Persönlich", [table(personA)])]);
+    enter("person_d");
+    await pick("Person_D", "b-1.mp4");
+    const saving = await startSaving();
+    fireEvent.click(button("Person_D entfernen"));
+    // Die neue Liste ist gezeichnet, bevor das Speichern fertig ist.
+    own = (call) => call.path === "/rules/counts"
+      ? new Promise((done) => { setTimeout(() => done(Response.json({ counts: {} })), 30); }) : undefined;
+    await saving.finish();
+    expect(rules[0]!.conditions.all).toEqual([table(personA, { ...userD, media_ids: [15] })]);
+    expect(screen.queryByRole("button", { name: "Videos für Person_D wählen" })).toBeNull();
+    expect(unsaved()).toBe("Ungespeichert: Persönlich");
+    await saveRule();
+    expect(sent("PUT", "/rules/1").map((call) => call.body.expected_revision)).toEqual([1, 2]);
+    expect(rules[0]!.conditions.all).toEqual([table(personA)]);
+  });
+
   it("frischt Namen nur für die Anzeige auf und speichert sie beim nächsten Mal mit", async () => {
     own = (call) => call.search.get("ids") === "1001"
       ? Response.json({ users: [{ user_id: "1001", login: "person_neu", display_name: "Person_Neu" }], not_found: [] }) : undefined;

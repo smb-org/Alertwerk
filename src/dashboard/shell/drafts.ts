@@ -62,6 +62,8 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   const [baseline, setBaseline] = useState<T>(() => clone(serverValue));
   const draftRef = useRef(draft);
   const baselineRef = useRef(baseline);
+  /** Während eines Speicherns: was gesendet ist und der Stand davor. */
+  const saving = useRef<{ submitted: T; baseline: T } | null>(null);
   const updateDraft = useCallback((next: T) => {
     draftRef.current = next;
     setDraftState(next);
@@ -73,7 +75,10 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
 
   useLayoutEffect(() => {
     const nextServerValue = clone(serverValue);
-    const wasClean = equal(draftRef.current, baselineRef.current);
+    // Eine Eingabe während des Speicherns zählt auch dann, wenn sie zum Stand davor zurückführt.
+    const takenBack = saving.current !== null && saving.current.baseline === baselineRef.current &&
+      !equal(draftRef.current, saving.current.submitted);
+    const wasClean = !takenBack && equal(draftRef.current, baselineRef.current);
     baselineRef.current = nextServerValue;
     // Sync query data into a clean draft before paint; dirty drafts remain untouched.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -85,13 +90,17 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   }, [serverValue]);
 
   const discard = useCallback(() => {
+    saving.current = null;
     updateDraft(clone(serverValue));
     onDiscard?.();
   }, [onDiscard, serverValue, updateDraft]);
   const save = useCallback(async (confirmed?: true) => {
     if (!valid || !dirty) return;
     const submitted = clone(draftRef.current);
-    const response = await options.save(submitted, confirmed);
+    const own = saving.current = { submitted, baseline: baselineRef.current };
+    let response: T | void;
+    try { response = await options.save(submitted, confirmed); }
+    finally { if (saving.current === own) saving.current = null; }
     const saved = clone(response === undefined ? submitted : response);
     baselineRef.current = saved;
     setBaseline(saved);

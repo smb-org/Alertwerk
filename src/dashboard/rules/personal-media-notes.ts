@@ -64,13 +64,17 @@ export function personalAlertNotes(alert: AlertChoice | undefined,
   library: PersonalMediaLibrary | null | undefined): PersonalAlertNote[] {
   const doc = alert?.doc;
   if (!doc) return [];
+  const noTarget = (reason: string): PersonalAlertNote[] => [{ kind: "no_target", warning: true,
+    text: `${reason} Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.` }];
   const target = personalMediaTarget(doc);
   const layer = doc.layers.find((item) => item.id === target?.layer_id);
   if (!target || layer?.type !== "video") {
-    const reason = findMediaListLayer(doc)
-      ? `Die Medienliste von „${alert.name}“ liegt auf einer Bild-Ebene.` : `„${alert.name}“ hat keine Video-Ebene.`;
-    return [{ kind: "no_target", warning: true,
-      text: `${reason} Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.` }];
+    return noTarget(findMediaListLayer(doc)
+      ? `Die Medienliste von „${alert.name}“ liegt auf einer Bild-Ebene.` : `„${alert.name}“ hat keine Video-Ebene.`);
+  }
+  // Der Server nimmt die Ebene trotzdem als Ziel; zu sehen ist sie dann nur bei gesperrten Personen.
+  if (!Array.isArray(layer.states) || !layer.states.includes("normal")) {
+    return noTarget(`Die Ebene „${layer.name}“ ist im normalen Alert nicht zu sehen.`);
   }
   const single = doc.layers.filter((item) => item.type === "video").length === 1;
   const mediaName = single ? library?.media.get(layer.media_id)?.name : undefined;

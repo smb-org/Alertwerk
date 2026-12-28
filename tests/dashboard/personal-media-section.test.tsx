@@ -249,6 +249,52 @@ describe("PersonalMediaSection: Hinzufügen", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  const nobody = () => Response.json({ users: [], not_found: ["person_d"] });
+  const offline = () => Response.json({ error: "helix_unavailable" }, { status: 502 });
+  const renamed = () => found({ ...userD, user_id: "1002", login: "person_neu", display_name: "Person_Neu" });
+  const refusals: Array<[string, () => Response, string]> = [
+    ["nicht gefunden", nobody, "Kein Twitch-Konto mit dem Namen „person_d“ gefunden."],
+    ["nicht erreichbar", offline, "Twitch antwortet gerade nicht. Der Name wurde nicht eingetragen."],
+    ["steht schon drin", renamed, "Person_B steht schon in der Tabelle."]
+  ];
+
+  it.each(refusals)("holt den Fokus nicht aus einem anderen Feld zurück: %s", async (_name, respond, text) => {
+    const twitch = gate();
+    show(makeRule([table([personA, personB, ...crowd(6)])]));
+    field().focus();
+    enter("person_d");
+    const search = screen.getByRole("searchbox", { name: "Person suchen" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "Gast" } });
+    await twitch.release(respond());
+    expect(line()).toHaveTextContent(text);
+    expect(live()).toHaveTextContent(text);
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("Gast");
+  });
+
+  it.each(refusals.flatMap(([name, respond]) => (["Namensfeld", "Hinzufügen", "body"] as const).map((from) => [name, from, respond] as const)))(
+    "setzt ihn sonst wie bisher: %s, Fokus auf %s", async (name, from, respond) => {
+      const twitch = gate();
+      show(makeRule([table([personA, personB])]));
+      fireEvent.change(field(), { target: { value: "person_d" } });
+      (from === "Hinzufügen" ? add() : field()).focus();
+      if (from === "Hinzufügen") fireEvent.click(add());
+      else fireEvent.keyDown(field(), { key: "Enter" });
+      if (from === "body") field().blur();
+      await twitch.release(respond());
+      expect(name === "steht schon drin" ? videosOf("Person_B") : field()).toHaveFocus();
+    });
+
+  it("öffnet die Auswahl nach dem Eintragen auch dann, wenn der Fokus woanders ist", async () => {
+    const twitch = gate();
+    show(makeRule([table([personA])]));
+    enter("person_d");
+    videosOf("Person_A").focus();
+    await twitch.release(found(userD));
+    expect(await pickerOf("Person_D")).toBeInTheDocument();
+  });
+
   it("sperrt das Feld bei 100 Personen", async () => {
     show(makeRule([table(crowd(99))]));
     enter("person_d");

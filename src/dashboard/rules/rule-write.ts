@@ -1,5 +1,6 @@
 import type { Rule } from "../../shared/types";
 import { ApiError, historyError, request } from "../data/api";
+import { draftKey } from "./kept-drafts";
 import { hasPersonalTable } from "./personal-media-draft";
 import { rulePayload } from "./rule-draft";
 import { personTestError } from "./rule-test-person";
@@ -15,7 +16,7 @@ export async function performRuleWrite(api: string, variables: MutationVariables
     });
     try {
       const data = await request<RuleList>(listPath);
-      return variables.toFront ? await moveToFront(api, listPath, saved, data.rules) : { saved, rules: data.rules };
+      return variables.toFront ? await moveToFront(api, listPath, saved, data.rules, variables.toFront) : { saved, rules: data.rules };
     } catch {
       return { saved, ...(variables.toFront ? { atFront: false } : {}) };
     }
@@ -54,25 +55,36 @@ async function reorderRules(api: string, { eventType, ids, expectedRevisions, ex
   return data.rules;
 }
 
-/** Setzt die eben angelegte Regel nach vorn. Scheitert das, bleibt sie, wo sie ist: kein zweiter Versuch. */
-async function moveToFront(api: string, listPath: string, saved: Rule, listed: Rule[]): Promise<MutationResult> {
-  const isSaved = (rule: Rule) => rule.id === saved.id && rule.record_id === saved.record_id;
+/**
+ * Setzt die eben angelegte Regel nach vorn. Scheitert das, bleibt sie, wo sie ist: kein zweiter Versuch. `known` ist die Liste,
+ * auf der die offenen Entwürfe beruhen.
+ */
+async function moveToFront(api: string, listPath: string, created: Rule, listed: Rule[], known: readonly Rule[]): Promise<MutationResult> {
+  const isCreated = (rule: Rule) => rule.id === created.id && rule.record_id === created.record_id;
   const movable = (rules: Rule[]) => rules.filter((rule) => !rule.is_fallback && !rule.is_legacy_fallback);
-  const atFront = (rules: Rule[]) => movable(rules).findIndex(isSaved) === 0;
-  if (atFront(listed) || !listed.some(isSaved)) return { saved, rules: listed, atFront: atFront(listed) };
+  const atFront = (rules: Rule[]) => movable(rules).findIndex(isCreated) === 0;
+  // Auch ohne eigenes Umsortieren kann der Server verschoben haben: Es zählt immer die zuletzt gelesene Liste.
+  const result = (rules: Rule[]): MutationResult => ({ saved: rules.find(isCreated) ?? created, created, rules,
+    before: [...known, created, ...listed].filter((rule) => onlyMoved(rule, rules)), atFront: atFront(rules) });
+  if (atFront(listed) || !listed.some(isCreated)) return result(listed);
   try {
-    const rules = await reorderRules(api, {
-      eventType: saved.event_type,
-      ids: [saved.id, ...movable(listed).filter((rule) => !isSaved(rule)).map((rule) => rule.id)],
+    return result(await reorderRules(api, {
+      eventType: created.event_type,
+      ids: [created.id, ...movable(listed).filter((rule) => !isCreated(rule)).map((rule) => rule.id)],
       expectedRevisions: Object.fromEntries(listed.map((rule) => [String(rule.id), rule.revision])),
       expectedRecordIds: Object.fromEntries(listed.map((rule) => [String(rule.id), rule.record_id]))
-    });
-    return { saved: rules.find(isSaved) ?? saved, rules, before: listed, atFront: true };
+    }));
   } catch {
-    // Vielleicht hat gerade jemand anderes sortiert: Die Liste zeigt den heutigen Stand.
-    const rules = await request<RuleList>(listPath).then((data) => data.rules, () => listed);
-    return { saved, rules, atFront: atFront(rules) };
+    // Vielleicht hat gerade jemand anderes sortiert, oder nur die Antwort ging verloren: Die Liste zeigt den heutigen Stand.
+    return result(await request<RuleList>(listPath).then((data) => data.rules, () => listed));
   }
+}
+
+/** Ob sich eine Regel seither nur verschoben hat. Verglichen wird, was ein Speichern überschriebe. */
+function onlyMoved(rule: Rule, after: readonly Rule[]): boolean {
+  const content = (value: Rule) => JSON.stringify({ ...rulePayload(value), expected_revision: 0 });
+  const next = after.find((item) => draftKey(item) === draftKey(rule));
+  return next !== undefined && next.revision !== rule.revision && content(next) === content(rule);
 }
 
 export function applyWriteResult(previous: RuleList | undefined, variables: MutationVariables, result: MutationResult): RuleList {

@@ -83,6 +83,15 @@ describe("Hinweise zu einem Alert", () => {
       .toEqual([{ kind: "no_target", text: expected, warning: true }]);
   });
 
+  it.each<[string, CompositionLayer[], string]>([
+    ["die einzige Video-Ebene", [video("Ersatz", { audio: false, states: ["neutral"] })], "Ersatz"],
+    ["mehrere, keine davon normal", [video("Klein", { audio: false, states: ["neutral"] }), video("Ersatz", { states: ["neutral"] })], "Ersatz"],
+    ["die Medienliste neben einem normalen Video", [video("Liste", { ...list, states: ["neutral"] }), video("Hauptvideo")], "Liste"]
+  ])("warnt, wenn die Ziel-Ebene im normalen Alert fehlt: %s", (_name, layers, target) => {
+    expect(personalAlertNotes(makeAlert(layers, { mode: "fixed", max_ms: 8_000 }), library)).toEqual([{ kind: "no_target", warning: true,
+      text: `Die Ebene „${target}“ ist im normalen Alert nicht zu sehen. Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.` }]);
+  });
+
   it("nennt die stumme Ebene, über die Liste und über die Ebene", () => {
     expect(texts(makeAlert([video("Liste", { ...list, audio: false })]))).toEqual([listSentence, muted("Liste")]);
     expect(texts(makeAlert([video("Klein", { audio: false }), video("Hauptvideo", { audio: false, w: 50 })])))

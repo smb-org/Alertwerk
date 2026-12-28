@@ -36,6 +36,7 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
   const ids = useId();
   const rootRef = useRef<HTMLElement>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
   const draftRef = useRef(draft);
   useLayoutEffect(() => { draftRef.current = draft; }, [draft]);
   const pending = useRef<AbortController | null>(null);
@@ -109,8 +110,9 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
   }
 
   /** Die Person steht schon drin: Fokus auf ihre Zeile, auch wenn die Suche sie gerade ausblendet. */
-  function showExisting(person: PersonalMediaPerson): void {
+  function showExisting(person: PersonalMediaPerson, moveFocus = true): void {
     fail(`${personLabel(person)} steht schon in der Tabelle.`);
+    if (!moveFocus) return;
     setQuery("");
     setFocusTarget({ at: "row", userId: person.user_id });
   }
@@ -130,14 +132,17 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
     setBusy(true);
     setError(null);
     const answer = await lookupPerson(channelId, wanted, request.signal);
-    // Inzwischen eine andere Regel, verworfen oder gespeichert: Die Antwort gehört nicht mehr hierher.
+    // Inzwischen eine andere Regel, verworfen oder neu angelegt: Die Antwort gehört nicht mehr hierher.
     if (request.signal.aborted) return;
     pending.current = null;
     setBusy(false);
+    // Wer inzwischen in einem anderen Feld ist, bleibt dort. `body`: „Hinzufügen“ verliert den Fokus, wenn es sperrt.
+    const focused = document.activeElement;
+    const moveFocus = !focused || [fieldRef.current, addRef.current, document.body].some((element) => element === focused);
     if (answer.state !== "found") {
       fail(answer.state === "not_found" ? `Kein Twitch-Konto mit dem Namen „${wanted}“ gefunden.`
         : "Twitch antwortet gerade nicht. Der Name wurde nicht eingetragen.");
-      setFocusTarget({ at: "field" });
+      if (moveFocus) setFocusTarget({ at: "field" });
       return;
     }
     // Seit der Frage kann sich der Entwurf geändert haben; es zählt der heutige.
@@ -146,7 +151,8 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
     const { user_id, login: name, display_name } = answer.user;
     const issue = checkNewPerson(current, { user_id });
     if (issue?.issue === "duplicate") {
-      showExisting(personalPeople(refreshPersonNames(current, names)).find((person) => person.user_id === user_id) ?? issue.person);
+      showExisting(personalPeople(refreshPersonNames(current, names)).find((person) => person.user_id === user_id) ?? issue.person,
+        moveFocus);
       return;
     }
     if (issue) return;
@@ -219,7 +225,7 @@ export function PersonalMediaSection({ channelId, draft, onChange, editVersion, 
           event.preventDefault();
           if (!event.repeat) void add();
         }} />
-      <button type="button" className="satz-small-button" disabled={busy || full} onClick={() => { void add(); }}>Hinzufügen</button>
+      <button ref={addRef} type="button" className="satz-small-button" disabled={busy || full} onClick={() => { void add(); }}>Hinzufügen</button>
     </div>
     <p className="personal-line" id={`${ids}-line`} data-person-line data-kind={!busy && error ? "error" : undefined}>
       {!busy && error && <Icon name="warning" size={16} />}{text && <span>{text}</span>}</p>

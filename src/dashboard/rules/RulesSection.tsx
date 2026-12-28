@@ -235,21 +235,23 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       const generation = selectionGeneration.current;
       const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
         draft: refreshPersonNames(submitted, personNames), ...(selectedSaved ? { original: selectedSaved } : {}),
-        ...(submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: true } : {}) }, approved);
+        ...(submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: rules } : {}) }, approved);
       if (!result?.saved) return undefined;
-      keptDrafts.saved(submitted, result.saved);
+      const base = result.created ?? result.saved;
+      keptDrafts.saved(submitted, base);
       const editorSaved = normalizeRuleForSentenceEditor(result.saved);
       if (selectionGeneration.current === generation && eventType === submitted.event_type) {
         const current = draftRef.current;
-        if (submitted.id === 0 && current.id === submitted.id && current.event_type === submitted.event_type) {
+        if (draftKey(current) === draftKey(submitted)) {
           const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved :
-            { ...current, id: result.saved.id, record_id: result.saved.record_id, revision: result.saved.revision };
+            { ...current, id: base.id, record_id: base.record_id, revision: base.revision };
           draftRef.current = adopted;
           commitDraft(adopted);
         }
         setSelectedRuleState(result.saved);
         setCreating(false);
-        nextEdit();
+        // Dieselbe Regel bleibt offen: Was gerade eingetragen wird, geht weiter.
+        if (submitted.id === 0) nextEdit();
       }
       if (result.before && result.rules) rebaseDrafts(result.before, result.rules);
       if (result.atFront === false) toast("Regel gespeichert. Sie steht noch unten: Zieh sie nach oben, damit sie zuerst geprüft wird.", "hint");

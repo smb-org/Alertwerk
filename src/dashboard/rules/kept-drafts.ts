@@ -11,13 +11,13 @@ export const draftKey = (rule: Pick<Rule, "id" | "record_id" | "event_type">): s
 
 /**
  * Schalten und Verschieben ändern den gespeicherten Stand. Ein Entwurf, der auf genau dem Stand davor beruht,
- * zieht mit; ein älterer behält seine Revision und meldet beim Speichern den Konflikt.
+ * zieht mit; ein älterer behält seine Revision und meldet beim Speichern den Konflikt. `before` darf mehrere Stände
+ * einer Regel nennen.
  */
 export function rebaseDraft(draft: Rule, before: readonly Rule[], after: readonly Rule[]): Rule {
   const same = (rule: Rule) => draft.id > 0 && draftKey(rule) === draftKey(draft);
-  const old = before.find(same);
   const next = after.find(same);
-  if (!old || !next || old.revision !== draft.revision) return draft;
+  if (!next || !before.some((rule) => same(rule) && rule.revision === draft.revision)) return draft;
   return { ...draft, revision: next.revision, position: next.position, enabled: next.enabled, updated_at: next.updated_at };
 }
 
