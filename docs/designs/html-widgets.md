@@ -7,15 +7,15 @@ Herkunft der Aussagen: **(N)** vom Nutzer entschieden (Issue, Epic oder [ui-opti
 ## Das musst du entscheiden
 
 1. **Reicht es, zuerst nur fremde Seiten über ihre Adresse einzubinden, und eigener Code folgt danach?**
-   Empfehlung: ja. Du fügst die Adresse ein, die du heute in OBS als Browserquelle einträgst. Das deckt die geteilte Win-Challenge und das Sponsoren-Widget ab. Beides auf einmal hieße mehr Arbeit, bevor du das erste fremde Widget siehst.
+   Empfehlung: ja. Du fügst die Adresse ein, die du heute in OBS als Browserquelle einträgst, etwa für die geteilte Win-Challenge. Welche Widgets in der strengen Abschottung laufen, zeigt erst ein Test in OBS. Beides auf einmal hieße mehr Arbeit, bevor du das weißt.
 2. **Darf eigener Code, der in Alertwerk gespeichert wird, nur aus HTML und CSS bestehen, ohne JavaScript?**
    Empfehlung: ja. Damit gehen Rahmen, Schriftzüge und Animationen, und der Code kann nichts ausspähen. Wer JavaScript braucht, legt die Seite bei einem Webspace ab und bindet sie über die Adresse ein. JavaScript in Alertwerk hieße, fremde Programme unter der eigenen Adresse auszuliefern und dauerhaft abzusichern.
 3. **Bekommen diese Widgets Daten aus deinem Kanal, etwa Subs oder Chat?**
    Empfehlung: nein. Ein fremdes Widget holt sich seine Daten bei seinem eigenen Dienst. Daten zu liefern hieße, Namen und Nachrichten deiner Zuschauer an Dritte zu geben und eine Schnittstelle zu pflegen, die sich kaum noch ändern lässt.
 4. **Dürfen Manager Adressen und Code eintragen, wie sie heute Alerts und Widgets ändern?**
    Empfehlung: ja. „Änderungen“ zeigt, wer es war. Bedenke: Der Betreiber einer eingetragenen Seite sieht die IP-Adresse des Rechners, auf dem OBS läuft. Dürfte es nur der Besitzer, bräuchte es eine eigene Rechteprüfung für einzelne Felder, und Manager könnten dir ein Widget nicht fertig einrichten.
-5. **Fehlt die Adresse einer fremden Seite im Export des Kanals?**
-   Empfehlung: ja, denn solche Adressen enthalten oft einen Schlüssel. Nach einem Import trägst du sie neu ein. Stünde sie darin, bekäme sie jeder, dem du die Datei gibst, und eine fremde Datei könnte dir Seiten unterschieben.
+5. **Ist es in Ordnung, dass Alertwerk die Adresse einer fremden Seite nach dem Speichern nicht mehr anzeigt und du sie nach einem Import oder nach dem Zurückholen neu eintragen musst?**
+   Empfehlung: ja, denn solche Adressen enthalten oft einen Schlüssel. Bei Discord-Webhooks ist es heute genauso: Du siehst nur Name und Host. Bliebe die Adresse sichtbar, stünde sie samt Schlüssel im Verlauf und in jeder Exportdatei, auch wenn du sie längst ersetzt hast.
 
 ## Ziel und Nicht-Ziele
 
@@ -30,22 +30,23 @@ Nicht-Ziele **(F)**:
 ## Was heute gilt
 
 - **Schichten:** Topfi liegt unten, die Widgets darüber, Alerts oben. Widgets nehmen keine Mausklicks an (`src/stage.ts`).
-- **Rahmen gibt es nur für Topfi.** Die Sicherheitsregeln der Overlay-Seite (Content-Security-Policy, kurz CSP) erlauben genau Topfis Adresse, sonst `frame-src 'none'`. Topfis Rahmen hat **kein** `sandbox`, nur `allow="autoplay"` und `referrerpolicy="no-referrer"`. Er ist deshalb kein Vorbild für fremden Code.
+- **Rahmen gibt es nur für Topfi.** Die Sicherheitsregeln der Overlay-Seite (Content-Security-Policy, kurz CSP) erlauben genau Topfis Adresse, sonst `frame-src 'none'`. Topfis Rahmen hat kein `sandbox` und ist kein Vorbild für fremden Code. Die enge Regel schützt aber seinen Schlüssel: Der steht hinter dem `#`, und bei einer Umleitung gibt der Browser diesen Teil an das neue Ziel weiter, sofern es keinen eigenen hat.
 - **Nachrichten aus Rahmen** nimmt die Seite nur an, wenn Herkunft und Fenster zu Topfi gehören (`handleTopfiMessage`).
 - **Was in der Overlay-Seite steckt:** der Overlay-Link in Adresse und Skript, derselbe Schlüssel als `?t=` an jeder Mediendatei, die Topfi-Adresse mit Schlüssel und, falls eingerichtet, das OBS-Passwort hinter dem `#` der Adresse.
 - **Das Dashboard** lässt gar keine Rahmen zu (`default-src 'none'`, kein `frame-src`). Seine Sitzung liegt in einem Cookie, das Skripte nicht lesen können (`HttpOnly`, `SameSite=Lax`).
 - **`renderWidgets` baut die Schicht bei jeder Nachricht `widgets` neu auf**, also nach jedem Verbinden und wenn irgendein Widget umschaltet. Ein Rahmen würde jedes Mal neu laden.
-- **Einstellungen** liegen als JSON in `widget.settings` und stehen vollständig in Verlauf und Export. Die Adressen von Discord-Webhooks behandelt Alertwerk dagegen als Geheimnis: Export und Verlauf nennen sie nicht.
+- **Einstellungen** eines Widgets stehen vollständig in API-Antwort, Verlauf und Export. **Webhook-Adressen** dagegen liegen verschlüsselt in `kv.webhook_targets`. Die API nennt nur Name und Host, der Verlauf nur, dass es sie gab, mit Host. Zurückholen lassen sie sich nicht, der Export kennt nur den Namen.
+- **Verbindung:** Bleibt die Antwort auf das Lebenszeichen 45 s aus, schließt die Overlay-Seite den Socket und verbindet sich neu.
 
 ## Wege
 
 | Weg | Dafür | Dagegen |
 |---|---|---|
-| **A: Fremde Seite über ihre Adresse, in einem abgeschotteten Rahmen** | Der Browser trennt sie schon durch ihre andere Herkunft. Deckt beide Beispiele aus dem Issue ab und nimmt auch selbst gehosteten Code auf. | Braucht einen fremden Dienst. Ausfälle erkennt Alertwerk nicht. |
+| **A: Fremde Seite über ihre Adresse, in einem abgeschotteten Rahmen** | Deckt beide Beispiele aus dem Issue ab und nimmt auch selbst gehosteten Code auf. | Braucht einen fremden Dienst. Ausfälle erkennt Alertwerk nicht, und nicht jedes Widget läuft im strengen Rahmen. |
 | B: Eigener Code, in Alertwerk gespeichert | Kein Webspace nötig, der Code steht in Verlauf und Export. | Alertwerk liefert den Code selbst aus und muss ihn deshalb selbst abschotten. Eine Win-Challenge mit Zählstand geht ohne JavaScript nicht. |
 | C: Nichts bauen, fremde Widgets bleiben eigene Browserquellen in OBS | Beste Trennung von den Alerts, kein Aufwand. | Kein Ein- und Ausblenden im Pult, kein Platz in der Szene. Das ist der Zustand, von dem das Epic wegwill. |
 
-**Empfehlung: erst A, dann B ohne JavaScript, als getrennte PRs (F).** Der erste Schritt kann keinen Code speichern, keine Daten liefern und keinen Ausfall melden. C bleibt der richtige Rat für ein Widget, das OBS ausbremst.
+**Empfehlung: erst A, dann B ohne JavaScript, als getrennte PRs (F).** Der erste Schritt kann keinen Code speichern, keine Daten liefern und keinen Ausfall melden. C bleibt der richtige Rat für ein Widget, das OBS ausbremst oder im strengen Rahmen nicht läuft.
 
 ## Der empfohlene Weg
 
@@ -53,29 +54,42 @@ Nicht-Ziele **(F)**:
 
 | | „Fremde Seite“ | „Eigener Code“ |
 |---|---|---|
-| Einstellungen | Adresse, Breite, Höhe | HTML mit `<style>`, Breite, Höhe |
+| Einstellungen | Breite, Höhe; die Adresse liegt getrennt | HTML mit `<style>`, Breite, Höhe |
 | Grenzen | `https`, bis 2 048 Zeichen, ohne Benutzername und Passwort, nicht Alertwerks eigene Adresse | 8 KiB |
-| JavaScript | ja, im fremden Ursprung | nein |
+| JavaScript | ja, ohne eigene Herkunft | nein |
 | Höchstens je Kanal | 5 | 5 |
 
 - Breite und Höhe sind die Pixel, die die Seite als ihr Fenster sieht, je 100 bis 1 920, Vorgabe 800 × 600 wie eine neue Browserquelle in OBS. Daraus folgt das Seitenverhältnis. Der Platz bleibt links, oben und Breite in Prozent; der Rahmen wird als Ganzes skaliert.
-- Beide Arten brauchen keinen Chat, keinen Alarm und keine Abfrage durch den Server. Alertwerk ruft eine eingetragene Adresse nie selbst ab.
+- Beide Arten brauchen keinen Chat und keinen Alarm. Alertwerk ruft eine eingetragene Adresse nie selbst ab.
 - Vorausgesetzt ist, was #268 und #269 ebenfalls brauchen: mehrere Widgets derselben Art, Maße je Widget, eine Liste auf der Seite „Widgets“ und kein Ausblenden nach sechs Stunden. Kommt #270 früher, gehört das in PR 1 und 2.
 
-### Abschottung der fremden Seite (F)
+### Eine Rahmenadresse für beide Arten (F)
 
-- Der Rahmen bekommt `sandbox="allow-scripts allow-same-origin"`, `referrerpolicy="no-referrer"` und kein `allow`.
-- **Warum `allow-same-origin`:** Die Seite behält damit **ihre eigene** Herkunft, nicht die von Alertwerk. Ohne diese Angabe verlöre sie ihren Speicher, und viele Widgets liefen nicht. MDN warnt vor beiden Angaben zusammen, wenn Rahmen und Seite dieselbe Herkunft haben. Deshalb lehnen Server **und** Overlay-Seite Alertwerks eigene Adressen ab.
-- Nicht freigegeben und damit gesperrt sind: das Hauptfenster umleiten, neue Fenster, Downloads, Dialoge und Formulare.
-- **`frame-src https:`** gilt künftig auf jeder Overlay-Seite. Nur die gerade benutzten Adressen zu nennen wäre enger, verlangte aber bei jeder neuen Adresse ein Neuladen des Overlays, auch mitten im Stream. Rahmen legt allein Alertwerks eigenes Skript an.
+- Die Overlay-Seite bindet nie eine fremde Adresse ein, sondern eine **Rahmenadresse** von Alertwerk. Ihre CSP behält Topfis enge Regel und bekommt nur `'self'` dazu. Das gilt immer, eine neue Adresse verlangt also kein Neuladen des Overlays.
+- Die Rahmenadresse nennt Kanal, Widget und Revision und ist unterschrieben wie die Links, aber mit eigenem Zweck: Als Overlay-Link gilt sie nicht, und umgekehrt. Die Unterschrift wird vor jedem Zugriff auf das Kanal-Objekt geprüft (Regel 12). Der Overlay-Link kommt darin nicht vor.
+- **„Fremde Seite“:** Der Worker setzt die gespeicherte Adresse in eine kleine Zwischenseite ein, die nur den fremden Rahmen enthält. Sie hat kein Skript und kein Geheimnis außer dieser Adresse. Ihre CSP: `default-src 'none'`, `frame-src https:`, Stile nur mit Einmal-Kennung, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'self'`. Nur hier darf eine fremde Seite auf andere `https`-Adressen umleiten. Die Zwischenseite gibt es nur, solange das Widget eingeblendet ist, sonst 404.
+- **„Eigener Code“:** Der Worker liefert den Code selbst, mit `sandbox` ohne Freigaben, `default-src 'none'`, `style-src 'unsafe-inline'`, `img-src https: data:`, `font-src https: data:`, `base-uri 'none'`, `form-action 'none'` und `frame-ancestors 'self'`. Skripte, Weiterleitungen per `<meta>` und Rahmen im Rahmen gehen damit nicht, auch wenn jemand die Adresse direkt öffnet.
+- Beide Antworten tragen `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` und `Cache-Control: no-store`.
+- `srcdoc` statt einer Rahmenadresse geht nicht: Ein solches Dokument erbt die CSP der Overlay-Seite.
+- Eigene Medien fehlen im Code, weil ihr Schlüssel heute der Overlay-Link ist. Bilder kommen von einer `https`-Adresse oder stehen als `data:` im Code. Stylesheets von außen, etwa Google Fonts über `<link>`, gehen nicht.
 
-### Abschottung des eigenen Codes (F)
+### Abschottung der fremden Seite: streng beginnen (F)
 
-- Direkt in die Overlay-Seite geschrieben (`srcdoc`) geht er nicht: Ein solches Dokument erbt die CSP der Overlay-Seite, und die verbietet jeden `<style>` ohne Einmal-Kennung.
-- Der Worker liefert ihn deshalb unter einer **eigenen, unterschriebenen Adresse** aus. Sie nennt Kanal, Widget und Revision und öffnet nur dieses Stück Code. Der Overlay-Link kommt darin nicht vor. Die Unterschrift wird vor jedem Zugriff auf das Kanal-Objekt geprüft (Regel 12) und lässt sich nicht als Overlay-Link verwenden.
-- Kopfzeilen der Antwort: `Content-Security-Policy` mit `sandbox` ohne Freigaben, `default-src 'none'`, `style-src 'unsafe-inline'`, `img-src https: data:`, `font-src https: data:`, `base-uri 'none'`, `form-action 'none'` und `frame-ancestors 'self'`, dazu `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` und `Cache-Control: no-store`. Der Rahmen selbst trägt zusätzlich ein leeres `sandbox`, und `frame-src` der Overlay-Seite nimmt `'self'` auf.
-- `sandbox` als Kopfzeile schützt auch, wenn jemand die Adresse direkt öffnet. Skripte, Weiterleitungen per `<meta>` und Rahmen im Rahmen gehen nicht.
-- Eigene Medien fehlen, weil ihr Schlüssel heute der Overlay-Link ist. Bilder kommen von einer `https`-Adresse oder stehen als `data:` im Code. Stylesheets von außen, etwa Google Fonts über `<link>`, gehen nicht.
+- Der fremde Rahmen in der Zwischenseite bekommt `sandbox="allow-scripts"`, `referrerpolicy="no-referrer"` und kein `allow`. Das `sandbox` sitzt genau dort, denn ein innerer Rahmen erbt jede Einschränkung des äußeren.
+- Die Seite hat damit **gar keine Herkunft**. Sie bleibt von Alertwerk, Topfi und anderen Widgets getrennt, auch wenn sie sich später auf Alertwerks eigene Adresse umleitet. Gesperrt sind außerdem: Hauptfenster umleiten, neue Fenster, Downloads, Dialoge, Formulare.
+- **Der Preis:** Zugriffe auf `localStorage` und Cookies enden mit einem Fehler. Abfragen an den eigenen Server gelten als fremd (`Origin: null`), ebenso eigene Schriften und Skripte vom Typ `module`; sie laden nur, wenn der Dienst das ausdrücklich erlaubt. Rechne damit, dass ein Teil der modernen Widgets so nicht läuft **(U)**.
+- **Der Test in OBS nach PR 1 entscheidet**, mit echten Widgets. Gelockert wird auf `allow-scripts allow-same-origin`, die Seite behält dann ihre eigene Herkunft. Bedingungen, alle zusammen:
+  1. Ein Widget, das gebraucht wird, scheitert nachweislich nur daran.
+  2. Jede HTML-Seite von Alertwerk außer den Rahmenadressen verbietet das Einbetten. Heute fehlt das der Goal-Seite. Ein Test geht alle Seiten durch.
+  3. Topfis Adresse ist als fremde Seite gesperrt, und der Entwurf nennt als Restrisiko, dass zwei Widgets derselben Website einander lesen können.
+- Die Lockerung gilt dann für die ganze Art. Einen Schalter je Widget gibt es nicht.
+
+### Seitenberechtigung in OBS (F)
+
+- OBS gibt jedem Rahmen `window.obsstudio`. In der Voreinstellung (Stufe 1 von 5) lässt sich damit abfragen, ob gestreamt oder aufgenommen wird, ab Stufe 4 die Szene wechseln, in Stufe 5 der Stream beenden. Alertwerk selbst ruft davon nichts auf; Szenen wechselt es über den OBS-WebSocket.
+- Die Overlay-Seite fragt ihre Stufe beim Laden mit `getControlLevel` ab, was in jeder Stufe erlaubt ist. **Über Stufe 1, oder wenn OBS nicht antwortet, legt sie keinen fremden Rahmen an.** Außerhalb von OBS fehlt `window.obsstudio`, dann gibt es nichts zu schützen. Eine Änderung der Stufe lädt die Quelle in OBS ohnehin neu.
+- Gemeldet wird es ohne neuen Vertrag: Die Seite nennt ihre Fähigkeit für fremde Seiten in `hello.caps` nur, wenn die Stufe passt. Dafür wartet sie vor dem ersten Verbinden höchstens 0,5 s auf die Antwort. Das Pult sagt: „OBS kann diese Seite nicht zeigen. Stell die Seitenberechtigungen der Browserquelle auf die Voreinstellung und lade sie neu.“
+- Eigener Code hat keine Skripte und ist nicht betroffen.
 
 ### Ereignisdaten (F)
 
@@ -85,43 +99,44 @@ Keine. Die Overlay-Seite schickt nichts in den Rahmen und liest nichts daraus. Z
 
 - **Einblenden lädt die Seite, Ausblenden entfernt den Rahmen.** Danach läuft nichts weiter, auch kein Ton. Neu laden heißt: ausblenden und wieder einblenden.
 - Es gibt kein automatisches Aus. `hide_at` verlangt einen Wert und liegt weit in der Zukunft. Der Zeitgeber der Seite muss dafür seine Wartezeit begrenzen, denn `setTimeout` feuert oberhalb von rund 24 Tagen sofort.
-- **Ein laufender Rahmen bleibt an seinem Platz im Dokument.** Schaltet ein anderes Widget um oder verbindet sich die Seite neu, lädt er nicht neu. Platz und Größe ändern nur seinen Stil. Neu geladen wird bei neuer Adresse, neuem Code und erneutem Einblenden. `renderWidgets` muss dafür vorhandene Elemente behalten; bloßes Wiedereinhängen lädt einen Rahmen bereits neu.
-- Schließt der Server mit `link_rotated` oder `channel_suspended`, leert die Seite wie heute die Schicht und damit auch die Rahmen.
+- **Ein laufender Rahmen bleibt an seinem Platz im Dokument.** Schaltet ein anderes Widget um oder verbindet sich die Seite nach kurzer Zeit neu, lädt er nicht neu. Platz und Größe ändern nur seinen Stil. `renderWidgets` muss dafür vorhandene Elemente behalten; bloßes Wiedereinhängen lädt einen Rahmen bereits neu.
+- **Ohne Verbindung entfernt die Seite alle Rahmen nach 30 s selbst**, gezählt ab dem Schließen des Sockets. Sonst liefe ein fremdes Widget trotz „Ausblenden“ weiter. Reißt die Verbindung still ab, kommt das Lebenszeichen dazu, zusammen höchstens rund 80 s. Die nächste Nachricht `widgets` legt die noch eingeblendeten neu an. Hot Words bleibt wie bisher stehen.
+- Bei `link_rotated` und `channel_suspended` leert die Seite wie heute die ganze Schicht.
 - Ohne Adresse oder Code ist „Einblenden“ gesperrt, der Server antwortet 409 `widget_empty`.
 
 ### Wenn eine Seite nicht lädt oder bremst (F)
 
-- **Alertwerk kann einen Ausfall nicht erkennen.** Browser melden das Ende des Ladens auch dann, wenn die Seite fehlt oder das Einbetten verbietet (`X-Frame-Options`, `frame-ancestors`), und geben für Rahmen nie einen Fehler aus. In den Rahmen hineinsehen darf die Overlay-Seite nicht. Das Pult sagt deshalb nur „Eingeblendet“, nie „läuft“. Im schlechtesten Fall steht eine Fehlerseite des Browsers im Bild **(U)**.
+- **Alertwerk kann einen Ausfall nicht erkennen.** Browser melden das Ende des Ladens auch dann, wenn die Seite fehlt oder das Einbetten verbietet (`X-Frame-Options`, `frame-ancestors`), und geben für Rahmen nie einen Fehler aus. Das Pult sagt deshalb nur „Eingeblendet“, nie „läuft“. Im schlechtesten Fall steht eine Fehlerseite des Browsers im Bild **(U)**.
 - Eine Prüfung durch den Server beim Speichern wurde verworfen: Er sieht oft etwas anderes als OBS, und jede Adresse abzurufen wäre eine neue Angriffsfläche.
-- **Bremsen:** Chromium legt Rahmen fremder Herkunft auf dem Desktop in einen eigenen Prozess. `obs-browser` schaltet das nicht ab. Eine Endlosschleife sollte die Alerts deshalb nicht anhalten **(U, in OBS zu prüfen)**. Grafikleistung und Arbeitsspeicher teilen sich trotzdem alle; eine schwere Seite kann Alerts ruckeln lassen, und die Overlay-Seite kann das nicht zuordnen.
-- **Notausschalter** ist „Ausblenden“ im Pult. Es wirkt auf dem Server, auch wenn OBS hängt. Reagiert das Overlay nicht mehr, danach die Quelle in OBS neu laden: Das Widget kommt nicht wieder.
-- Bremst ein Widget dauerhaft, gehört es als eigene Browserquelle nach OBS. Mit #271 kann es stattdessen in ein weiteres Overlay ohne Alerts.
+- **Bremsen:** Chromium legt Rahmen fremder Herkunft auf dem Desktop in einen eigenen Prozess. `obs-browser` schaltet das nicht ab. Eine Endlosschleife sollte die Alerts deshalb nicht anhalten **(U, in OBS zu prüfen)**. Grafikleistung und Arbeitsspeicher teilen sich trotzdem alle; eine schwere Seite kann Alerts ruckeln lassen.
+- **Notausschalter** ist „Ausblenden“ im Pult. Reagiert das Overlay nicht mehr, danach die Quelle in OBS neu laden: Das Widget kommt nicht wieder. Bremst es dauerhaft, gehört es als eigene Browserquelle nach OBS oder mit #271 in ein weiteres Overlay ohne Alerts.
+
+### Adresse: eintragen ja, auslesen nein (F)
+
+- Sie folgt den Webhooks: verschlüsselt in `kv` unter der `record_id` des Widgets, nie in `widget.settings`. So gelangt sie weder in gespeicherte Stände noch in den Export.
+- `POST` und `PUT /widgets` nehmen ein Feld `address` an; weggelassen heißt unverändert. **Keine API-Antwort gibt sie zurück, für keine Rolle**, nur den Host. Eintragen dürfen sie `owner`, `manager` und `admin`.
+- **Wer den Overlay-Link hat, kann die Adresse lesen**, solange das Widget eingeblendet ist: Die Overlay-Seite bekommt die Rahmenadresse, und die Zwischenseite enthält die fremde Adresse im Klartext. Das ist unvermeidbar, denn der Browser in OBS muss sie laden.
+- **Verlauf:** Eine neue Adresse steht als eigener Eintrag mit Host und Person darin, ohne die Adresse. Ersetzen und Löschen entfernen die alte sofort. Zurückholen ändert nie eine Adresse; ein gelöschtes Widget kommt mit „Adresse fehlt“ zurück.
+- **Export und Import:** „Fremde Seite“ kommt ohne Adresse an, „Eigener Code“ vollständig. Wer Schlüssel in seinen Code schreibt, gibt sie mit weiter; das steht neben dem Feld. Nach einem Import sind alle Widgets ausgeblendet, fremder Code läuft also nie von selbst an.
 
 ### Datenmodell, alte Links und alte Seiten (F)
 
-- **Keine Migration.** Beide Arten nutzen `widget`, `widget_place` und `widget_live`. Ein älterer Stand lässt unbekannte Arten aus.
-- Adresse oder Codeadresse gehen im Feld `data` der Nachricht `widgets` an das Overlay, nicht in `settings`. So zeichnet das Dashboard mit derselben Funktion einen Platzhalter und lädt nie versehentlich die fremde Seite.
-- **Overlay-Links bleiben unverändert.** In OBS ist nur einmal neu zu laden: Eine schon offene, alte Seite kennt die Arten nicht, und ihre CSP verbietet Rahmen. Sie zeigt nichts. Je Art meldet eine neue Fähigkeit in `hello.caps`, ob die Seite sie kann; sonst steht im Pult „Lade die Browserquelle in OBS neu“.
-
-### Rollen, Verlauf, Export, Import (F)
-
-- Rollen und Routen wie bei allen Widgets: `owner`, `manager`, `admin`.
-- **Wer sieht die Adresse?** Alle drei Rollen, denn sie dürfen sie ändern. Weil das Dashboard im Stream zu sehen sein kann, stehen auf „Widgets“, im Pult und in „Änderungen“ nur Name und Host. Die ganze Adresse erscheint erst nach „Adresse anzeigen“.
-- **Verlauf:** Er speichert Adresse und Code, sonst ließe sich ein gelöschtes Widget nicht zurückholen. Eine ersetzte Adresse bleibt dort bis zum Ablauf der Fristen lesbar. Ist ein Schlüssel bekannt geworden, muss er beim fremden Dienst erneuert werden.
-- **Export:** „Fremde Seite“ ohne Adresse, „Eigener Code“ vollständig. Wer Schlüssel in seinen Code schreibt, gibt sie mit weiter; das steht neben dem Feld.
-- **Import:** Eine Adresse in der Datei ist ein Formfehler, bevor etwas geändert ist. Nach dem Import steht am Widget „Adresse fehlt“. Alle Widgets sind danach ausgeblendet, fremder Code läuft also nie von selbst an.
+- **Keine Migration.** Beide Arten nutzen `widget`, `widget_place` und `widget_live`, die Adressen einen neuen Schlüssel in `kv`. Ein älterer Stand lässt unbekannte Arten aus.
+- Die Rahmenadresse geht im Feld `data` der Nachricht `widgets` ans Overlay. Ohne sie zeichnet dieselbe Funktion in der Szene einen Platzhalter. Das Dashboard bekommt sie nur für „Eigener Code“, für die Vorschau auf Klick.
+- **Overlay-Links bleiben unverändert.** In OBS ist einmal neu zu laden: Eine schon offene, alte Seite kennt die Arten nicht und zeigt nichts. Jede Art hat eine eigene Fähigkeit in `hello.caps`; fehlt sie, sagt es das Pult.
 
 ### Oberfläche (F)
 
-- **Fremde Seiten zeigt das Dashboard nicht.** In der Szene steht ein Rahmen in richtiger Größe mit Name und Host. „Seite öffnen“ lädt sie in einem neuen Tab, ohne Verbindung zum Dashboard. Eine eingebettete Vorschau könnte dort eine falsche Anmeldung zeigen, und jeder Besuch der Szene verriete dem fremden Dienst die IP-Adresse.
-- **Eigener Code** erscheint nach dem Speichern in Formular und Szene, im selben abgeschotteten Rahmen wie im Overlay. Das Dashboard bekommt dafür `frame-src 'self'`, erst mit PR 3.
+- **Das Dashboard lädt keine fremden Inhalte von selbst.** In der Szene steht für beide Arten ein Platzhalter in richtiger Größe mit Namen. Eine eingebettete fremde Seite könnte eine falsche Anmeldung zeigen und verriete dem Dienst bei jedem Besuch die IP-Adresse.
+- **Fremde Seite:** „Seite öffnen“ lädt die eben eingetippte Adresse in einem neuen Tab. Nach dem Speichern ist das Feld leer und nennt den Host.
+- **Eigener Code:** „Vorschau öffnen“ zeigt den gespeicherten Stand auf Klick in einem neuen Tab, über die Rahmenadresse und damit genauso abgeschottet. Das Dashboard braucht dafür kein `frame-src`.
 - Speichern an einem eingeblendeten Widget wirkt sofort in den Stream und geht wie das Einblenden durch die Live-Rückfrage.
 
 ```
 Fremde Seite                In der Szene platzieren  Widget löschen
 [Einblenden]  Ausgeblendet
 Name     [Win-Challenge      ]
-Adresse  widget.example/…     Adresse anzeigen   Seite öffnen
+Adresse  widget.example ist eingetragen.   Neue: [https://…     ]  Seite öffnen
 Größe    [800] × [600] Pixel
 Der Betreiber der Seite sieht die IP-Adresse deines Stream-Rechners.
 Ob die Seite geladen ist, siehst du nur in OBS. Probier sie vor dem Stream aus.
@@ -131,23 +146,21 @@ Ob die Seite geladen ist, siehst du nur in OBS. Probier sie vor dem Stream aus.
 
 | Was | Weg dorthin | Wodurch verhindert | Restrisiko |
 |---|---|---|---|
-| Overlay-Link, OBS-Passwort | `parent.location`, Referrer | fremde Herkunft, `no-referrer` | den Hostnamen von Alertwerk kann die Seite in älteren Browsern erfahren, den Pfad nicht |
-| Medienadressen mit `?t=` | Inhalt der Overlay-Seite | fremde Herkunft; Code bekommt nie eine solche Adresse | keines bekannt |
-| Topfi-Adresse mit Schlüssel | Nachbarrahmen | fremde Herkunft | eine Seite unter Topfis eigener Adresse käme heran; dort liegt nur Topfis Code |
-| Alerts sehen oder auslösen | gefälschte Nachricht an die Overlay-Seite | nur Topfis Fenster wird gehört, Widgets senden nichts | keines bekannt |
-| Sitzung des Dashboards | Vorschau, gleiche Herkunft | keine fremde Vorschau; eigener Code ohne Skripte und ohne Herkunft | „Seite öffnen“ ist ein gewöhnlicher Besuch |
-| Kanal-ID | Codeadresse | Code ohne Skripte kann sie nicht lesen, fremde Seiten bekommen sie nicht | die ID ist bei Twitch ohnehin öffentlich |
-| Andere Widgets | Nachbarrahmen | verschiedene Herkunft | zwei Widgets **derselben** Website können einander lesen und verändern |
-| `window.obsstudio` | OBS legt es in **jeden** Rahmen | nicht zu verhindern | siehe unten |
+| Overlay-Link, OBS-Passwort, `?t=`-Adressen | `parent`, Referrer | keine Herkunft, `no-referrer`; Rahmen bekommen nie eine solche Adresse | den Hostnamen von Alertwerk kann die Seite in älteren Browsern erfahren |
+| Topfi-Adresse mit Schlüssel | Nachbarrahmen, Umleitung | keine Herkunft; Topfis enge CSP bleibt | keines bekannt |
+| Alerts sehen oder auslösen | gefälschte Nachricht | nur Topfis Fenster wird gehört | keines bekannt |
+| Sitzung des Dashboards | Vorschau, gleiche Herkunft | nichts Fremdes im Dashboard, eigener Code ohne Skripte und Herkunft | „Seite öffnen“ ist ein gewöhnlicher Besuch |
+| Kanal-ID | Rahmenadresse | fremde Seite darf sie nicht lesen, Code ohne Skripte kann es nicht | die ID ist bei Twitch ohnehin öffentlich |
+| Andere Widgets | Nachbarrahmen | keine Herkunft | erst nach einer Lockerung: Widgets derselben Website |
+| Adresse des fremden Widgets | API, Verlauf, Export | wird nirgends zurückgegeben | wer den Overlay-Link hat, liest sie, solange es eingeblendet ist |
+| Steuerung von OBS | `window.obsstudio` | kein fremder Rahmen über Stufe 1 | Stream- und Aufnahmestatus sind lesbar; OBS meldet wohl auch Szenenwechsel **(U)** |
 | Alerts überdecken | Schichten | Alerts liegen immer darüber, der Rahmen ist beschnitten | Topfi und andere Widgets kann es verdecken |
-| Umleiten, Fenster, Downloads | Skript | `sandbox`; neue Fenster sperrt OBS zusätzlich | keines bekannt |
+| Umleiten, Fenster, Downloads | Skript | `sandbox` | keines bekannt |
 | Mikrofon, Kamera | Freigabe des Rahmens | ohne `allow` für fremde Herkunft gesperrt | keines bekannt |
 | Ton | Autoplay | kein `allow="autoplay"` | OBS schaltet die Autoplay-Sperre ab, Ton ist deshalb wahrscheinlich möglich **(U)**; leiser stellen kann Alertwerk ihn nicht |
 | Netzzugriffe | Skript der fremden Seite, Bilder im eigenen Code | nicht zu verhindern | der fremde Dienst sieht IP-Adresse, Browser und Sendezeiten |
-| Dienste auf dem Stream-Rechner | WebSocket zu `localhost` | OBS lässt das ausdrücklich zu | der OBS-WebSocket ist nur durch sein Passwort geschützt; es muss gesetzt sein |
-| Bösartiger Export | Import | keine Adressen, nichts eingeblendet, Code ohne Skripte | Bilder im Code laden, sobald jemand Formular oder Szene öffnet |
-
-**`window.obsstudio`:** Mit der Voreinstellung der Browserquelle kann eine fremde Seite abfragen, ob gestreamt oder aufgenommen wird, und OBS meldet ihr nach dem Quelltext auch Ereignisse wie den Szenenwechsel **(U)**. Steht die Seitenberechtigung höher, kann sie Szenen wechseln oder den Stream beenden. Alertwerk braucht keine höhere Stufe. Die Anleitung neben dem Overlay-Link sagt: „Lass die Seitenberechtigungen der Browserquelle auf der Voreinstellung.“
+| Dienste auf dem Stream-Rechner | WebSocket zu `localhost` | nicht zu verhindern, OBS lässt es zu | der OBS-WebSocket ist nur durch sein Passwort geschützt; es muss gesetzt sein |
+| Bösartiger Export | Import | keine Adressen, nichts eingeblendet, Code ohne Skripte | Bilder im Code laden beim Einblenden oder bei der Vorschau |
 
 **Vertrauen bleibt nötig.** Der Betreiber einer eingebundenen Seite kann ihren Inhalt jederzeit ändern und alles zeigen, was er will. Die Abschottung schützt Zugänge und Alerts, nicht das Bild.
 
@@ -155,37 +168,37 @@ Ob die Seite geladen ist, siehst du nur in OBS. Probier sie vor dem Stream aus.
 
 | Fall | Verhalten |
 |---|---|
-| Seite hat keinen durchsichtigen Hintergrund | Er bleibt sichtbar. Das eigene CSS der OBS-Quelle wirkt nur auf die Hauptseite, nicht in Rahmen |
-| Seite leitet auf eine andere `https`-Adresse um | geht; eine Umleitung auf `http` wird blockiert |
+| Seite hat keinen durchsichtigen Hintergrund | Er bleibt sichtbar. Das eigene CSS der OBS-Quelle wirkt nicht in Rahmen |
 | Mehrere Overlay-Seiten offen | Jede lädt das Widget selbst, Ton kommt mehrfach |
-| Verbindung zu Alertwerk weg | Der Rahmen läuft weiter |
+| Verbindung unter 30 s weg | Der Rahmen läuft weiter |
+| Verbindung länger weg | Der Rahmen verschwindet und lädt nach dem Verbinden neu, falls noch eingeblendet |
 | OBS-Szene nicht zu sehen | Die Seite läuft weiter, außer in OBS ist „Quelle herunterfahren, wenn nicht sichtbar“ an |
 | Alert spielt | Das Widget läuft darunter weiter |
-| Kanal gesperrt | Overlay leert sich, die Codeadresse antwortet 404 |
-| Alte Codeadresse nach dem Speichern | 404; das Overlay hat die neue schon bekommen |
+| Kanal gesperrt, Widget geändert | Alte Rahmenadressen antworten 404 |
 
 ## Prüfung
 
-1. **Bösartiges Widget (E2E):** Playwright beantwortet eine erfundene `https`-Adresse mit einer Testseite. Sie versucht, Adresse und Inhalt der Overlay-Seite zu lesen, das Hauptfenster umzuleiten, ein Fenster und einen Download zu öffnen, die Kamera zu starten und eine gefälschte Topfi-Nachricht zu schicken. Alles scheitert, der Referrer ist leer, und ein Alert spielt danach normal.
-2. Eigener Code mit Skript, `onerror`, `<meta>`-Weiterleitung und Rahmen: Nichts davon läuft, auch beim direkten Öffnen der Adresse. Ein Overlay-Link gilt nicht als Codeadresse und umgekehrt.
-3. Ein laufender Rahmen lädt nicht neu, wenn Hot Words umschaltet, sich der Platz ändert oder die Verbindung abreißt. Er lädt neu bei neuer Adresse und erneutem Einblenden.
-4. Abgelehnt werden `http`, `javascript:`, Zugangsdaten in der Adresse, Alertwerks eigene Adressen, zu langer Code und das sechste Widget.
-5. Der Export enthält keine Adresse, ein Import mit Adresse ändert nichts. Löschen und Zurückholen stellt Adresse und Code wieder her.
-6. Eine alte Overlay-Seite zeigt nichts und wird gemeldet. Das Dashboard lädt keine fremde Seite.
-7. **Von Hand in OBS (U):** Endlosschleife im Rahmen während eines Alerts, Ton, gesperrtes Einbetten, eine echte Win-Challenge, eine StreamElements-Adresse.
+1. **Bösartiges Widget (E2E):** Playwright beantwortet eine erfundene `https`-Adresse mit einer Testseite. Sie versucht, die Overlay-Seite zu lesen, das Hauptfenster umzuleiten, Fenster und Download zu öffnen, die Kamera zu starten, eine Topfi-Nachricht zu fälschen und sich auf Alertwerks Adresse umzuleiten. Alles bleibt ohne Wirkung, der Referrer ist leer, ein Alert spielt danach normal.
+2. Leitet Topfis Adresse auf eine fremde um, lädt das Ziel nicht, auch mit eingeblendetem Widget.
+3. Eigener Code mit Skript, `onerror`, `<meta>`-Weiterleitung und Rahmen: Nichts davon läuft, auch beim direkten Öffnen. Overlay-Link und Rahmenadresse gelten nicht füreinander.
+4. Ein nachgestelltes `window.obsstudio` mit Stufe 1 lädt den Rahmen; Stufe 2 bis 5 und keine Antwort laden ihn nicht, das Pult meldet es, Alerts spielen weiter.
+5. Hot Words umschalten, Platz ändern, 10 s ohne Verbindung: kein Neuladen. 30 s ohne Verbindung: Rahmen weg. Inzwischen ausgeblendet: Er kommt nicht wieder.
+6. Die Adresse steht in keiner API-Antwort, keinem Verlaufsstand und keinem Export. Nach Löschen und Zurückholen fehlt sie. Abgelehnt werden `http`, `javascript:`, Zugangsdaten, eigene Adressen, zu langer Code und das sechste Widget.
+7. Das Dashboard lädt ohne Klick nichts Fremdes, auch nicht nach einem Import.
+8. **Von Hand in OBS (U):** echte Win-Challenge, Sponsoren-Widget und StreamElements-Adresse im strengen Rahmen, Endlosschleife während eines Alerts, Ton, gesperrtes Einbetten, erhöhte Seitenberechtigung.
 
 ## Aufteilung in PRs
 
 | PR | Inhalt | Wirkung für sich |
 |---|---|---|
-| 1 | „Fremde Seite“ auf Server und Overlay: Art, Prüfung, Rahmen, `frame-src`, bleibende Rahmen, Fähigkeit, Export und Import | über die API nutzbar, im Dashboard noch nicht anlegbar |
-| 2 | Dashboard: Formular, Platzhalter in der Szene, verkürzte Adresse, Hinweise, Anleitung für OBS | „Fremde Seite“ ist fertig |
-| 3 | „Eigener Code“: Auslieferung mit eigenen Kopfzeilen, Formular mit Vorschau | zweite Art, unabhängig von der ersten |
+| 1 | „Fremde Seite“ auf Server und Overlay: Art mit `available: false`, Adresse, Rahmenadresse, bleibende Rahmen, Stufe in OBS, Aufräumen ohne Verbindung | keine; anlegen geht nur lokal mit `TEST_MODE` |
+| 2 | Ergebnis des OBS-Tests, Dashboard mit Formular, Platzhalter und Hinweisen, danach `available: true` | „Fremde Seite“ ist fertig |
+| 3 | „Eigener Code“: Auslieferung mit eigenen Kopfzeilen, Formular, Vorschau auf Klick | zweite Art |
 
-Nach PR 1 folgt der Test in OBS. Hält eine Endlosschleife dort die Alerts an, wird vor PR 2 neu entschieden, ob fremde Seiten nur mit #271 in ein Overlay ohne Alerts dürfen. PR 3 entfällt, falls sich zeigt, dass Adressen genügen. Jeder PR zieht Spec, `AGENTS.md` und, wo nötig, `DESIGN.md` nach.
+**Zwischen PR 1 und 2 liegt der Test in OBS**, gegen einen lokal gestarteten Stand. Er entscheidet zweierlei: ob die strenge Abschottung reicht oder unter den genannten Bedingungen gelockert wird, und ob eine Endlosschleife die Alerts anhält. Hält sie sie an, wird neu entschieden, ob fremde Seiten nur mit #271 in ein Overlay ohne Alerts dürfen. Jeder PR zieht Spec, `AGENTS.md` und, wo nötig, `DESIGN.md` nach.
 
 ## Quellen
 
-- MDN: [iframe](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe), [CSP sandbox](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox), [Permissions Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Permissions_Policy), [ancestorOrigins](https://developer.mozilla.org/en-US/docs/Web/API/Location/ancestorOrigins)
-- [HTML-Standard, Sandboxing und Policy Container](https://html.spec.whatwg.org/multipage/browsers.html), [CSP Level 3](https://www.w3.org/TR/CSP3/), [Prozessmodell von Chromium](https://chromium.googlesource.com/chromium/src/+/main/docs/process_model_and_site_isolation.md)
-- [obs-browser](https://github.com/obsproject/obs-browser) (Quelltext, Stand Dezember 2026), [obs-websocket](https://github.com/obsproject/obs-websocket)
+- MDN: [iframe](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe), [CSP sandbox](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox), [Permissions Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Permissions_Policy), [Modul-Skripte](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/script/type)
+- [HTML-Standard, Sandboxing](https://html.spec.whatwg.org/multipage/browsers.html), [Fetch-Standard, Umleitungen](https://fetch.spec.whatwg.org/), [CSP Level 3](https://www.w3.org/TR/CSP3/), [Prozessmodell von Chromium](https://chromium.googlesource.com/chromium/src/+/main/docs/process_model_and_site_isolation.md)
+- [obs-browser](https://github.com/obsproject/obs-browser) (README und Quelltext, Stand Dezember 2026), [obs-websocket](https://github.com/obsproject/obs-websocket)
