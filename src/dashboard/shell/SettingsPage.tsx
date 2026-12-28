@@ -30,6 +30,7 @@ import { MediaSection } from "../sections/MediaSection";
 import { EventLogSection, type EventRequest } from "../event-log/EventLogSection";
 import { LiveDesk } from "../live/LiveDesk";
 import { CountersSection } from "../sections/CountersSection";
+import { WidgetsSection } from "../widgets/WidgetsSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
 import { setOpenChanges } from "../changes/restore";
 import { ChangesSection } from "../changes/ChangesSection";
@@ -127,7 +128,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   const admin = channel.role === "admin";
   const panelContent = {
-    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} admin={admin} onJump={jumpTo}
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} role={channel.role} admin={admin} onJump={jumpTo}
       onOpenView={(name) => selectSection(name, true)} />,
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
@@ -141,6 +142,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo}
       canPurge={channel.role !== "manager"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
+    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} role={channel.role}
+      onPlaceInScene={(id) => openScene(`widget:${id}`)} />,
   };
 
   const views = places.flatMap((place) => [...place.views]);

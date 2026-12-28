@@ -147,7 +147,7 @@ Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen
 **Kein Platz frei**
 
 - Legt jemand ein Widget an, das den Chat liest, reserviert der Worker immer zuerst den Platz und lässt erst dann das Widget schreiben. Danach bestätigt er die Reservierung, bei einem Fehler gibt er sie zurück. Einen Platz, den der Kanal schon hat, kostet das nicht noch einmal, und er bleibt ihm auch, wenn das Anlegen scheitert. Ist kein Platz frei, legt er nichts an und antwortet 409 `chat_capacity`; antwortet das Verzeichnis nicht, 503 `authorization_unavailable`. Scheitert erst die Bestätigung, bleibt das Widget, und der Abgleich fragt selbst nach dem Platz. Ein nur eingeladener Kanal bekommt sein Widget ohne Platz und fragt danach, sobald er aktiv ist. Meldung bei `chat_capacity`: „Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.“
-- Über **Import oder Zurückholen** kann ein Widget auch ohne freien Platz entstehen; dann existiert es ohne Abo. Der vorhandene Abgleich versucht es fünfmal binnen gut einer Stunde und gibt dann auf. **Einen dauerhaften Versuch gibt es nicht.** Er bräuchte einen neuen Wartezustand im Abgleich oder eine Nachricht des Verzeichnisses an wartende Kanäle; für höchstens drei Kanäle lohnt das nicht. Stattdessen sagen „Widgets“ und Pult „Kein Chat-Platz frei“ und bieten „Erneut versuchen“, das den vorhandenen Abgleich auslöst (`POST /subscriptions/reconcile`).
+- Über **Import oder Zurückholen** kann ein Widget auch ohne freien Platz entstehen; dann existiert es ohne Abo. Der vorhandene Abgleich versucht es fünfmal binnen gut einer Stunde und gibt dann auf. **Einen dauerhaften Versuch gibt es nicht.** Er bräuchte einen neuen Wartezustand im Abgleich oder eine Nachricht des Verzeichnisses an wartende Kanäle; für höchstens drei Kanäle lohnt das nicht. Stattdessen sagen „Widgets“ und Pult „Kein Chat-Platz frei“ und bieten „Erneut versuchen“, das den vorhandenen Abgleich auslöst (`POST /subscriptions/reconcile`); Manager sehen stattdessen den Satz „Erneut versuchen kann nur der Besitzer.“
 
 **Zustand `chat` eines Widgets.** Er folgt allein aus dem, was der Kanal gespeichert hat, nie aus einer Frage ans Verzeichnis im Moment der Anzeige: Sonst spränge „kein Platz“ auf „Fehler“, sobald ein anderer Kanal seinen Platz freigibt. Dafür hält der Abgleich fest, wenn ihm der Platz fehlte (`chatSlotMissing` im Stand des Abgleichs). Der erste zutreffende Fall gilt:
 
@@ -180,8 +180,9 @@ Unter `/api/c/:id`, alle für `owner`, `manager` und `admin` wie Alerts. Wer im 
 
 - **Siebter Ort „Widgets“** zwischen „Alerts“ und „Material“. `DESIGN.md` nennt heute sechs Orte und wird nachgezogen.
 - **Szene** (`#alerts/szene`): Widgets erscheinen in der Seitenspalte neben Alerts und Topfi, mit Ziehen und Zahlenfeldern für X, Y und Breite. Auf der Bühne stehen sie mit den Beispieldaten ihrer Art, gezeichnet von derselben Funktion wie im Overlay.
-- **Pult:** Zeile „Widgets“ mit einem Schalter je Widget und seinem Zustand in Worten. Einblenden wirkt sofort in den Stream und geht deshalb durch die Live-Rückfrage, Ausblenden nicht. Ein Zustand `chat`, der das Einblenden sperrt, sperrt nie das Ausblenden.
+- **Pult:** Zeile „Widgets“ mit einem Schalter je Widget und seinem Zustand in Worten. Einblenden wirkt sofort in den Stream und geht deshalb durch die Live-Rückfrage, Ausblenden nicht. Ein Zustand `chat`, der das Einblenden sperrt, sperrt nie das Ausblenden. Vor dem Einblenden sieht das Dashboard nach, ob das Widget schon läuft, und startet eine laufende Runde nicht neu; die Route `show` beginnt weiter immer neu.
 - **Probe im echten Overlay:** Einen eigenen Probemodus mit Beispieldaten gibt es nicht. Wer den Platz in OBS sehen will, blendet ein: Die leere Fläche mit Name und Hinweiszeile steht sofort (6.8).
+- **Gespeichert** wird über die Speicherleiste, die Karte hat keinen eigenen Knopf dafür.
 
 ```
 Widgets                                                  Widget hinzufügen
@@ -190,12 +191,12 @@ Hot Words    ausgeblendet · Chat verbunden
   Name, auch im Overlay   [Hot Words          ]
   Einträge                [5]     Wort erscheint ab [2] Personen
   Im Chat bedienen        (•) Streamer und Mods   ( ) nur Streamer
-  Selbst ausblenden nach  [  ] Minuten            leer: nie
+  Selbst ausblenden nach  [  ] Minuten            leer: nach 6 Stunden
   Eigene Füllwörter       [äh] [halt] [+]
   Bots, die nicht zählen  [fossabot] [+]
   Gesperrt ist, was unter „Listen“ als Sperrbegriff steht.
   Im Chat: !hotwords schaltet um, !hotwords stop blendet aus.
-  In der Szene platzieren                         Einblenden   [Speichern]
+  In der Szene platzieren                         Einblenden
 ```
 
 ## 6 Entwurf Hot Words

@@ -24,7 +24,8 @@ const draftSections: Record<string, string | null> = {
   alerts: "alerts",
   media: "media",
   voices: "voice",
-  topfi: "topfi"
+  topfi: "topfi",
+  widgets: "widgets"
 };
 
 export interface UseWriteOptions<TVariables, TData> {
@@ -182,5 +183,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function resourceLabel(resource: string): string {
   return ({ config: "Die Einstellungen", rules: "Die Regeln", alerts: "Die Alert-Vorlage", media: "Das Medium",
-    lists: "Die Liste", voices: "Die Stimme", topfi: "Die Topfi-Einstellungen" } as Record<string, string>)[resource] ?? "Der Eintrag";
+    lists: "Die Liste", voices: "Die Stimme", topfi: "Die Topfi-Einstellungen",
+    widgets: "Das Widget" } as Record<string, string>)[resource] ?? "Der Eintrag";
 }

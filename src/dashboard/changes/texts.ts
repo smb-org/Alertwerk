@@ -10,6 +10,7 @@ import { eventLabels, roleLabels } from "../labels";
 import { mediaKindLabels, mediaSize } from "../sections/MediaPreview";
 import type { IconName } from "../shell/icons";
 import { actionText, branches, branchText, conditionsText } from "../rules/rule-line";
+import { hideLimitText, hotWordsLabels, operatorLabels } from "../widgets/widget-texts";
 import type { AlertChoice, RuleListItem } from "../rules/rule-types";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -22,7 +23,7 @@ export const kindInfo: Record<ChangeElementKind, { one: string; many: string; ic
   counter: { one: "Zähler", many: "Zähler", icon: "counter" },
   list: { one: "Liste", many: "Listen", icon: "list" },
   list_members: { one: "Mitglieder der Liste", many: "Mitgliederlisten", icon: "list" },
-  widget: { one: "Widget", many: "Widgets", icon: "layers" },
+  widget: { one: "Widget", many: "Widgets", icon: "widgets" },
   settings: { one: "Einstellung", many: "Einstellungen", icon: "sliders" },
   topfi_secret: { one: "Topfi-Zugang", many: "Topfi-Zugänge", icon: "topfi" },
   webhook_target: { one: "Webhook", many: "Webhooks", icon: "plug" },
@@ -177,7 +178,8 @@ const fieldLabels: Record<string, string> = {
   alert_box: "Größe", scene_bg: "Hintergrund", timezone: "Zeitzone", follow_wave: "Follow-Welle",
   platform_gift_user_id: "Geschenkkonto der Plattform", suppress_anonymous_gifts: "Anonyme Geschenke unterdrücken",
   queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
-  trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format"
+  trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
+  ...hotWordsLabels, places: "Platz", settings: "Einstellungen"
 };
 
 export const fieldLabel = (field: string): string => fieldLabels[field] ?? (field.startsWith("doc.") ? field.slice(4) : field);
@@ -215,13 +217,42 @@ export function ruleSentence(state: ChangeState | null, refs: unknown): string |
   }
 }
 
+/** Was ein Widget zeigt, in der Reihenfolge der Seite „Widgets“. `settings` steht nur, wenn es unlesbar ist. */
+export const widgetFields = ["name", ...Object.keys(hotWordsLabels), "settings", "places"];
+
+/** Der Stand eines Widgets mit seinen Einstellungen als eigenen Feldern, ohne deren internes `v`; sonst unverändert. */
+export function flatState(kind: string, state: ChangeState | null): ChangeState | null {
+  if (kind !== "widget" || !record(state) || !record(state.settings)) return state;
+  const { settings, ...columns } = state;
+  const own = Object.fromEntries(Object.entries(settings).filter(([key]) => key !== "v"));
+  return { ...columns, ...own };
+}
+
+const counted = (value: unknown, one: string, many: string): string => `${String(value)} ${value === 1 ? one : many}`;
+
+const percent = (value: unknown): string => `${Number(value).toLocaleString("de-DE")} %`;
+
+/** Ein Platz je Overlay, gespeichert als Overlay, X, Y und Breite; das Overlay wird erst bei mehreren genannt. */
+function placesText(places: unknown[]): string {
+  return places.map((place) => {
+    if (!Array.isArray(place)) return "eigene Angaben";
+    const [overlay, x, y, sw] = place as unknown[];
+    return `${places.length > 1 ? `${String(overlay)}: ` : ""}X ${percent(x)}, Y ${percent(y)}, Breite ${percent(sw)}`;
+  }).join("; ") || "keine Angabe";
+}
+
 const yesNo = (value: unknown): string => value ? "Ja" : "Nein";
 
 /** Ein Feld eines Stands in Worten. Was sich nicht in Worte fassen lässt, bleibt „eigene Angaben“. */
 export function fieldValue(field: string, state: ChangeState | null, refs: unknown): string {
   if (!record(state)) return state === null ? "–" : "nicht lesbar";
   const value = field.startsWith("doc.") ? (record(state.doc) ? state.doc[field.slice(4)] : undefined) : state[field];
+  if (field === "auto_hide_min") return typeof value === "number" ? counted(value, "Minute", "Minuten") : hideLimitText;
   if (value === null || value === undefined || value === "") return "keine Angabe";
+  if (field === "min_persons") return counted(value, "Person", "Personen");
+  if (field === "operators") return operatorLabels[value as keyof typeof operatorLabels] ?? String(value);
+  if (field === "places" && Array.isArray(value)) return placesText(value);
+  if (field === "settings" && typeof value === "string") return "nicht lesbar";
   const { alerts, lists } = refNames(refs);
   if (field === "conditions" && record(value) && Array.isArray(value.all)) {
     try {
@@ -261,18 +292,40 @@ export interface FieldRow { field: string; label: string; before: string; after:
 
 /** Die Felder, die sich geändert haben, vorher und nachher. `mediaNames` nennt die Videos der Tabelle je Person. */
 export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMap<number, string> = new Map()): FieldRow[] {
-  const listed = Array.isArray(element.summary.fields) ? element.summary.fields.map(String) :
+  const named = Array.isArray(element.summary.fields) ? element.summary.fields.map(String) :
     element.kind === "list_members" ? ["members"] : [];
+  const before = flatState(element.kind, element.before), after = flatState(element.kind, element.after);
+  const listed = element.kind === "widget" ? widgetRows(named, element.before, element.after) : named;
   const side = (field: string, state: ChangeState | null): string =>
     !element.available && state === null ? "nicht mehr vorhanden" : fieldValue(field, state, element.refs);
-  const row = (field: string, label: string, before: string, after: string): FieldRow =>
+  const row = (field: string, label: string, old: string, now: string): FieldRow =>
     // Gleiche Worte für verschiedene Stände sagen nichts.
-    ({ field, label, before, after: before === after ? `${after}, anderer Inhalt` : after });
+    ({ field, label, before: old, after: old === now ? `${now}, anderer Inhalt` : now });
   return listed.flatMap((field) => {
-    const plain = () => row(field, fieldLabel(field), side(field, element.before), side(field, element.after));
+    // Lassen sich die Einstellungen nicht vergleichen, zählt der Stand, wie er ist.
+    const plain = () => field === "settings"
+      ? row(field, fieldLabel(field), side(field, element.before), side(field, element.after))
+      : row(field, fieldLabel(field), side(field, before), side(field, after));
     const table = field === "conditions" ? personalMediaChange(element.before, element.after, mediaNames) : null;
     if (!table) return [plain()];
     const people = row("conditions.personal_media", "Video je Person", table.before, table.after);
     return table.others ? [plain(), people] : [people];
   });
+}
+
+/** Statt `settings` jede geänderte Einstellung, sofern beide Stände lesbar sind. */
+function widgetRows(named: string[], before: ChangeState | null, after: ChangeState | null): string[] {
+  const old = record(before) ? before.settings : null, now = record(after) ? after.settings : null;
+  let fields = named;
+  if (named.includes("settings") && record(old) && record(now)) {
+    const changed = [...new Set([...Object.keys(old), ...Object.keys(now)])]
+      .filter((key) => key !== "v" && JSON.stringify(old[key]) !== JSON.stringify(now[key]));
+    fields = [...named.filter((field) => field !== "settings"), ...changed];
+  }
+  // Was diese Fassung nicht kennt, steht am Ende.
+  const rank = (field: string): number => {
+    const at = widgetFields.indexOf(field);
+    return at < 0 ? widgetFields.length : at;
+  };
+  return [...fields].sort((a, b) => rank(a) - rank(b));
 }

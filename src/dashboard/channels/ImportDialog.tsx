@@ -69,7 +69,8 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
       const content = JSON.parse(await chosen.text()) as Record<string, unknown>;
       if (turn !== choice.current) return;
       setFile({ content, counts: `${String(count(content.rules))} Regeln, ${String(count(content.alerts))} Alerts, ` +
-        `${String(count(content.lists))} Listen, ${String(count(content.counters))} Zähler` });
+        `${String(count(content.lists))} Listen, ${String(count(content.counters))} Zähler, ` +
+        `${String(count(content.widgets))} Widgets` });
     } catch { if (turn === choice.current) setProblem("Die Datei ist kein Alertwerk-Export."); }
   }
 
@@ -97,8 +98,8 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
   return <dialog ref={dialog} className="ch-dialog" aria-labelledby="ch-import-title" onClose={onClose}
     onCancel={(event) => { if (busy) event.preventDefault(); }}>
     <h2 id="ch-import-title">Konfiguration in {name} importieren</h2>
-    <p><strong>Ersetzt:</strong> alle Regeln, Alerts, Listen, Zähler und die Einstellungen (Grenzen, Zeitzone,
-      Follow-Welle, Szene, Sperrbegriffe, Stimme).</p>
+    <p><strong>Ersetzt:</strong> alle Regeln, Alerts, Listen, Zähler, Widgets und die Einstellungen (Grenzen,
+      Zeitzone, Follow-Welle, Szene, Sperrbegriffe, Stimme).</p>
     <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen und Ereignisse.</p>
     <p>Der ersetzte Stand wird im Änderungsverlauf gesichert. Ungespeicherte Änderungen in offenen Fenstern dieses
       Kanals lassen sich danach nicht mehr speichern.</p>

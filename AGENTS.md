@@ -77,8 +77,9 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
   - `shell/`: Rahmen mit Leiste, Kopf, Ansichten (`views.ts`), Speicherstand, Meldungen und Live-Rückfrage.
-  - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom). `event-log/`: Ansicht „Ereignisse“.
+  - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom, Widgets). `event-log/`: Ansicht „Ereignisse“.
   - `rules/`: Linienplan und Regel-Editor. `editor/`: Galerie, Alert-Editor, Szene.
+  - `widgets/`: Ansicht „Widgets“ (`WidgetsSection.tsx`), Formular von Hot Words, Schalter zum Ein- und Ausblenden (auch im Pult), Abfrage und Schreibwege (`widget-data.ts`, auch für die Szene), Texte zu Zuständen und Fehlern (`widget-texts.ts`).
   - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
   - `color/`: Farbfeld mit Farbwähler, für jede Farbe der Oberfläche; `editor/layer-colors.ts` bindet es an die Farben einer Ebene.
   - `channels/`: Kanalübersicht `/channels`. `search/`: Schnellsuche.

@@ -8,7 +8,7 @@ import "../styles/live-ask.css";
  * Aktion. Bis zur Entscheidung ist die Seite nicht bedienbar, auch schon während der Status noch geprüft wird: sonst
  * träfe die spätere Antwort einen anderen Entwurf. Ausnehmen: `useWrite({ ask: false })` oder `ask: (variables) => false`.
  */
-export type LiveKind = "save" | "test" | "delete" | "restore" | "reset" | "rotate";
+export type LiveKind = "save" | "test" | "delete" | "restore" | "reset" | "rotate" | "show";
 
 const wording: Record<LiveKind, readonly [effect: string, ifLive: string, verb: string, suffix?: string]> = {
   save: ["Die Änderung gilt", "gilt die Änderung", "speichern"],
@@ -16,7 +16,8 @@ const wording: Record<LiveKind, readonly [effect: string, ifLive: string, verb: 
   delete: ["Das Löschen wirkt", "wirkt das Löschen", "löschen"],
   restore: ["Das Zurückholen wirkt", "wirkt das Zurückholen", "zurückholen"],
   reset: ["Das Zurücksetzen wirkt", "wirkt das Zurücksetzen", "zurücksetzen"],
-  rotate: ["Die alte Browserquelle fällt", "fällt die alte Browserquelle", "neu erzeugen", " aus"]
+  rotate: ["Die alte Browserquelle fällt", "fällt die alte Browserquelle", "neu erzeugen", " aus"],
+  show: ["Das Einblenden wirkt", "wirkt das Einblenden", "einblenden"]
 };
 
 /** `loading`: noch kein oder nur ein veraltetes Ergebnis, die Frage wartet darauf. */

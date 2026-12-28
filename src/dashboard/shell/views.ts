@@ -1,4 +1,4 @@
-// Die sechs Orte der Leiste und ihre Ansichten. Die Ids der Ansichten sind die alten Bereichsnamen.
+// Die sieben Orte der Leiste und ihre Ansichten. Die Ids der Ansichten sind die alten Bereichsnamen.
 export const places = [
   { id: "live", label: "Live", views: [
     { id: "desk", label: "Pult", hash: "#live" }, { id: "event-log", label: "Ereignisse", hash: "#live/ereignisse" }
@@ -7,6 +7,7 @@ export const places = [
   { id: "alerts", label: "Alerts", views: [
     { id: "alerts", label: "Galerie", hash: "#alerts" }, { id: "scene", label: "Szene", hash: "#alerts/szene" }
   ] },
+  { id: "widgets", label: "Widgets", views: [{ id: "widgets", label: "Widgets", hash: "#widgets" }] },
   { id: "material", label: "Material", views: [
     { id: "media", label: "Medien", hash: "#material/medien" }, { id: "counters", label: "Zähler", hash: "#material/zaehler" },
     { id: "lists", label: "Listen", hash: "#material/listen" }, { id: "voice", label: "Stimme", hash: "#material/stimme" }
