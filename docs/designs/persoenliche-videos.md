@@ -58,13 +58,14 @@ Preis: Die Bedingung zählt zur Grenze von 13 Bedingungen einer Sub-Regel (`vali
 
 ### Vokabular
 
-- `ConditionOperator` (`src/shared/types.ts`) bekommt `personal_media`. `src/shared/catalog.ts` bleibt das einzige Vokabular: Der Operator steht dort an `twitch.user_id` von `alertwerk.sub` und von `channel.subscription.gift`. Das zweite braucht der Haken „Gilt auch für verschenkte Subs“, weil `conditionEvaluation` das Feld über den Typ des Ereignisses nachschlägt.
+- `ConditionOperator` (`src/shared/types.ts`) bekommt `personal_media`. `src/shared/catalog.ts` bleibt das einzige Vokabular: Der Operator steht dort an `twitch.user_id` von `alertwerk.sub` und von `channel.subscription.gift`, nicht in `operatorsByType.id`. Das zweite braucht der Haken „Gilt auch für verschenkte Subs“, weil `conditionEvaluation` das Feld über den Typ des Ereignisses nachschlägt. Bei `alertwerk.sub` entsteht das Feld in `fieldsForRuleEvent` aus zwei Beschreibungen (`channel.subscribe` und `channel.subscription.message`), die spätere gewinnt; der Operator muss an der wirksamen stehen.
+- Die Operator-Auswahl des Dashboards liest `descriptor.operators` aus dem Katalog (`ConditionEditor.tsx`). Der Operator erschiene dort also sofort, als „ist“. Deshalb hält schon PR 1 ihn aus der Auswahl heraus und zeigt eine vorhandene Bedingung nur lesend.
 - In welchen Regeltypen die Bedingung gespeichert werden darf, sagt eine Liste in einem neuen Modul `src/shared/personal-media.ts`. Teil 1: nur `alertwerk.sub`. Eine Geschenk-Regel mit der Bedingung wird abgelehnt (`personal_media_unsupported_type`).
 - **Später Raids:** Operator im Katalog an `twitch.from_broadcaster_user_id` ergänzen, `channel.raid` in die Liste aufnehmen, Abschnitt im Regel-Editor für den Typ einblenden. Modell, Auswahl und Abspielen bleiben gleich.
 
 ### Validierung
 
-Ein eigener Prüfer in `src/shared/personal-media.ts`, aufgerufen aus `validConditionValue` (`src/rules.ts`). Fehler tragen den Pfad bis zur Zeile, etwa `conditions.all[2].value.people[4].media_ids`.
+Ein eigener Prüfer in `src/shared/personal-media.ts`, aufgerufen aus der Bedingungsschleife von `validateRule` (`src/rules.ts`). `validConditionValue` gibt nur wahr oder falsch zurück und kann keinen Pfad tragen. Fehler tragen den Pfad bis zur Zeile, etwa `conditions.all[2].value.people[4].media_ids`.
 
 | Regel | Code |
 |---|---|
@@ -72,7 +73,7 @@ Ein eigener Prüfer in `src/shared/personal-media.ts`, aufgerufen aus `validCond
 | Nur in Regeltypen der Liste, nie mit `is_legacy_fallback` | `personal_media_unsupported_type` |
 | `value` hat nur `people`, eine Person nur die vier Schlüssel | `unknown_key` |
 | 0 bis 100 Personen | `too_many` |
-| `user_id`, `login`, `display_name` wie bei Listenmitgliedern (`isTwitchId`, `isLogin`, `isDisplayName` in `src/channel/helpers.ts`) | `member` |
+| `user_id`, `login`, `display_name` wie bei Listenmitgliedern (`isTwitchId`, `isLogin`, `isDisplayName` in `src/channel/helpers.ts`). `src/shared/` importiert nichts aus `src/channel/`; der Prüfer hat dieselben Formregeln selbst, ein Test hält beide gleich | `member` |
 | Jede `user_id` nur einmal | `duplicate` |
 | 0 bis 10 verschiedene Medien-IDs je Person, positive ganze Zahlen | `too_many`, `duplicate`, `reference` |
 
@@ -95,12 +96,12 @@ Eine Zeile braucht meist rund 120 Byte, im äußersten Fall rund 300. 100 Person
 
 - `plan.personal_media: { user_id, media_ids, preload?, choice? }`. `evaluate` trägt Person und Videos beim Treffer ein, aus der Zeile, deren `user_id` der Wert des Feldes ist. Das ist der Stand beim Auswerten: Wer die Tabelle danach ändert, ändert wartende Ereignisse nicht, wie bei den Aktionen im Plan.
 - `preload` ist die ID, die das Vorladen vorgeschlagen hat. `choice: { alert_id, layer_id, media_id }` ist die verbindliche Wahl, gesetzt erst vor dem Abspielen.
-- `render.media_choice: { media_id, name, kind: "video", personal: true }` ist der Stand für das Event-Log. `playedMedia` und `summaryWithMedia` (`src/channel/media-choice.ts`) lesen ihn ohne Änderung; die Zusammenfassung heißt dann etwa „Sub-Alerts · a-1.mp4“.
+- `render.media_choice: { media_id, name, kind: "video", personal: true }` ist der Stand für das Event-Log. `summaryWithMedia` (`src/channel/media-choice.ts`) liest ihn ohne Änderung; die Zusammenfassung heißt dann etwa „Sub-Alerts · a-1.mp4“. `playedMedia` reicht heute nur `media_id`, `name` und `kind` weiter und bekommt `personal` dazu, sonst fehlt das Merkmal im Detail des Event-Logs.
 - Läuft kein persönliches Video, obwohl die Regel gegriffen hat, steht der Grund in `render` (`personal_media_issue: "no_video" | "no_layer"`). Das Detail im Event-Log zeigt dazu einen Satz.
 
 ### Zuletzt gespielt
 
-`kv`-Schlüssel `personal_media_last`: ein Objekt `user_id → media_id`, höchstens 500 Einträge, der älteste fällt heraus **(F)**. Ein verlorener Eintrag kostet höchstens eine Wiederholung. Der Schlüssel gehört weder zu Export noch Verlauf.
+`kv`-Schlüssel `personal_media_last`: eine Liste von Paaren `[user_id, media_id]`, die zuletzt gespielte Person am Ende, höchstens 500 Einträge, der älteste fällt heraus **(F)**. Ein Objekt taugt dafür nicht: Twitch-IDs sind Ziffernfolgen, und solche Schlüssel ordnet JavaScript nach ihrem Zahlenwert, nicht nach dem Einfügen. Ein verlorener Eintrag kostet höchstens eine Wiederholung. Der Schlüssel gehört weder zu Export noch Verlauf.
 
 ### Migration und alte Seiten
 
@@ -120,7 +121,7 @@ Eine Zeile braucht meist rund 120 Byte, im äußersten Fall rund 300. 100 Person
 - **Person nicht in der Tabelle:** Die Regel ist ein `miss`, Alertwerk prüft die nächste. Der Cooldown der Regel wird nicht berührt, weil er erst nach den Bedingungen geprüft wird.
 - **Cooldown aktiv:** Wie heute endet die Auswertung mit `cooldown`. Die nächste Regel wird **nicht** geprüft. Wer einer Person bei jedem Sub ihr Video zeigen will, lässt die Pause der Regel aus.
 - **Anonymes Ereignis:** Mit `is_anonymous: true` trifft die Bedingung nie zu, auch wenn `user_id` trotzdem gesetzt ist. `parseEvent` (`src/events.ts`) lässt ein anonymes Geschenk mit ID durch, deshalb prüft der Zweig das Merkmal selbst und verlässt sich nicht auf eine fehlende ID.
-- **Gesperrte Person** (Sperrliste oder Sperrbegriff im Namen): Die Regel greift wie jede andere persönliche Regel, die Szene läuft im Zustand `neutral` **(F)**. Das Video ist vom Streamer gewählt, nicht von der Person; die Sperre schützt vor Name, Avatar und Nachricht, und die bleiben verborgen. Ist die Ziel-Ebene im Zustand `neutral` nicht sichtbar, läuft das Video nicht. Wer das nicht will, ergänzt die Bedingung „Auf Sperrliste: nein“. Siehe [Offene Fragen](#offene-fragen).
+- **Gesperrte Person** (Sperrliste oder Sperrbegriff im Namen): Die Regel greift wie jede andere persönliche Regel, die Szene läuft im Zustand `neutral` **(F)**. Das Video ist vom Streamer gewählt, nicht von der Person; die Sperre schützt vor Name, Avatar und Nachricht, und die bleiben verborgen. Ist die Ziel-Ebene im Zustand `neutral` nicht sichtbar, läuft das Video nicht. Wer das nicht will, ergänzt die Bedingung „Auf Sperrliste: nein“. Entschieden, siehe [Offene Fragen](#offene-fragen).
 - **Weitere Bedingungen** der Regel gelten zusätzlich (alle müssen zutreffen), etwa „Neuer Sub“.
 - **Person in zwei Regeln:** Die obere gewinnt, wie immer.
 
@@ -246,7 +247,7 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 
 - **100 Personen je Regel.** So viele Werte erlaubt „ist eines von“ heute, so viele Konten fragt ein Helix-Aufruf ab, und die Regel bleibt unter 64 KiB. Wer mehr braucht, legt eine zweite Regel an.
 - **10 Videos je Person.** Mehr Abwechslung braucht eine einzelne Person kaum; der Plan jedes Ereignisses trägt die IDs mit.
-- Die Mediathek fasst 100 Dateien und 500 MB je Kanal (PRODUCT.md). Das begrenzt die Tabelle in der Praxis früher als diese Zahlen. Siehe [Offene Fragen](#offene-fragen).
+- Die Mediathek fasst 100 Dateien und 500 MB je Kanal (PRODUCT.md). Das begrenzt die Tabelle in der Praxis früher als diese Zahlen. Entschieden, siehe [Offene Fragen](#offene-fragen).
 
 ## Oberfläche
 
@@ -317,7 +318,7 @@ Regelliste und Linienplan:
 ### Test
 
 - Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile.
-- **`/test` bekommt `force_person_id`**, nur zusammen mit `force_rule_id`. Der Kanal prüft die ID gegen die Tabelle der **gespeicherten** Regel (sonst `400`, Feld `force_person_id`, Code `not_in_table`) und trägt Videos dieser Zeile als `plan.personal_media` ein. Der Weg ist derselbe wie bei `force_media_id`: `src/index.ts` → `IngestOptions` → `evaluate`.
+- **`/test` bekommt `force_person_id`**, nur zusammen mit `force_rule_id`. Der Kanal prüft die ID gegen die Tabelle der **gespeicherten** Regel (sonst `400`, Feld `force_person_id`, Code `not_in_table`) und trägt Videos dieser Zeile als `plan.personal_media` ein. Der Weg: `src/index.ts` → `IngestOptions` → `ingest` prüft gegen die gespeicherte Regel (wie `force_rule_mismatch`) → `evaluateEvent` → `evaluate` mit einer neuen Option. `force_media_id` nimmt einen anderen Weg (`resolveAlertTest`, ohne `evaluate`) und taugt nicht als Vorbild. Die Option steht in `event.opts` und gilt damit auch, wenn die Auswertung auf entfernte Werte wartet.
 - Das ist nötig, weil die echte ID nicht als Testwert durchkommt und nicht durchkommen soll: `makeTestFixture` (`src/index.ts`) ersetzt `user_id` bei jedem Test durch eine künstliche `test-…`-ID. Die hält Helix-Abfragen von echten Personen fern, und Topfi bekommt eine daraus abgeleitete Ziffernfolge (`topfiEnvelopeUserId`, `src/topfi.ts`). Das Ereignis behält diese künstliche Identität; die echte ID der Person wirkt nur auf die lokale Medienwahl und auf „zuletzt gespielt“. Außerdem überspringt ein Test mit `force_rule_id` die Bedingungen (`evaluateConditions` in `evaluate`).
 - Login und Anzeigename der Person gehen wie heute als Testwerte (`fields`) mit, damit die Szene ihren Namen trägt. Spricht im Test Topfi, sieht Topfi diesen Namen; das können Testwerte heute schon.
 - Ohne `force_person_id` läuft der Test der Regel ohne persönliches Video.
@@ -416,25 +417,26 @@ Fixtures nutzen erfundene Namen und kurze IDs; keine langen Ziffernfolgen.
 
 ## Aufteilung in PRs
 
-1. **Server: Modell und Abspielen.** Vokabular, Prüfer, `evaluate` und Plan, Ziel-Ebene, Auswahl, Szene und Länge, Vorladen, Event-Log, `force_person_id` in `/test`, Verweise mit Löschschutz und „Benutzt von“ (samt Auslagerung von `mediaReferences`), Export und Import, Zurückholen. Danach lässt sich das Feature über die API nutzen, und kein Weg verliert oder verfälscht die Tabelle.
-2. **Dashboard.** `GET /users/lookup`, Abschnitt im Regel-Editor, Videoauswahl, Vorlage, Regelliste und Hinweise, Test mit Person, Texte im Event-Log, Sprung aus „Benutzt von“. Dazu die Nachträge in `alertwerk-spec.md` (3.4, 4.1) und `docs/api/`.
+1. **Server: Modell und Abspielen.** Vokabular, Prüfer, der Schutz im Dashboard (Operator nicht in der Auswahl, vorhandene Bedingung nur lesend), `evaluate` und Plan, Ziel-Ebene, Auswahl, Szene und Länge, Vorladen, Event-Log, `force_person_id` in `/test`, Verweise mit Löschschutz und „Benutzt von“ (samt Auslagerung von `mediaReferences`), Export und Import, Zurückholen. Danach lässt sich das Feature über die API nutzen, und kein Weg verliert oder verfälscht die Tabelle.
+2. **Dashboard.** `GET /users/lookup` samt Inventur der Routen, Abschnitt im Regel-Editor, Videoauswahl, Vorlage, Regelliste und Hinweise, Test mit Person, Texte im Event-Log, Sprung aus „Benutzt von“. Dazu die Nachträge in `alertwerk-spec.md` (3.4, 4.1) und `docs/api/`.
 3. **Später: Raids.** Katalog, Typenliste, Abschnitt für den Typ, Testwerte. Eigenes Issue.
 
-PR 1 ist ohne PR 2 gefahrlos zu veröffentlichen: Ohne Oberfläche legt niemand solche Regeln an.
+PR 1 ist ohne PR 2 gefahrlos zu veröffentlichen: Ohne Oberfläche legt niemand solche Regeln an. Das gilt nur mit dem Schutz im Dashboard aus Punkt 1. PR 1 bringt keine neue Route und keine neue öffentliche Methode des `ChannelObject`; die Inventur in `tests/worker/changes-coverage.test.ts` bleibt dort unberührt.
 
 ## Zusammenspiel mit dem Widget-Umbau
 
-Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (17 Commits). Er hebt `SCHEMA_VERSION` und `SCHEMA_TOLERATED_VERSION` auf 18, legt drei Tabellen an, ergänzt die Element-Art `widget` im Verlauf, den Schlüssel `widgets` im Export und die Fähigkeit `widgets` in `KNOWN_OVERLAY_CAPS`.
+Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (23 Commits, `admin.ts` dort 1.888 Zeilen). Er hebt `SCHEMA_VERSION` und `SCHEMA_TOLERATED_VERSION` auf 18, legt drei Tabellen an, ergänzt die Element-Art `widget` im Verlauf, den Schlüssel `widgets` im Export und die Fähigkeit `widgets` in `KNOWN_OVERLAY_CAPS`.
 
 | Stelle | Widgets | Persönliche Videos | Folge |
 |---|---|---|---|
 | `src/channel/schema.ts`, `tests/fixtures/changes/schema-18.json` | Version 18 | nichts | kein Konflikt; das ist ein Grund für die Bedingung statt einer Spalte. Mit Spalte stritten beide um Version 18 und um den ersten Eintrag in `STATE_UPGRADES` |
 | `src/channel/overlay-caps.ts`, `src/stage.ts` | neue Fähigkeit, Widget-Schicht | nichts | kein Konflikt |
 | `src/channel/config-import.ts` | Abschnitt `widgets` in Export und `applyImport` (+114 Zeilen) | Medien der Tabelle in `referencedMedia`, Umschreiben im Regel-Teil | beide ändern `applyImport`; kleine Textkonflikte, inhaltlich unabhängig |
-| `src/channel/changes/target.ts`, `apply.ts`, `steps.ts` | Widgets zurückholen | Regel-Reparatur für fehlende Videos, Medien einer Regel mit zurückholen | dieselben Dateien; der Zweite passt an |
+| `src/channel/changes/target.ts`, `apply.ts`, `steps.ts` | Widgets zurückholen | voraussichtlich nichts: `TargetState.provideMedia` gibt es schon, die Reparatur der Regel steht in `repair.ts` und `plan-rules.ts`, die der Widget-Branch nicht ändert | kein Konflikt, solange es dabei bleibt |
 | `src/channel/changes/state.ts`, `upgrade.ts` | Art `widget` | nichts (höchstens `ruleReferences`) | kein Konflikt |
 | `src/channel/admin.ts` | +44 Zeilen, dann rund 1.900 | Route, `used_by` | Zeilengrenze 2.000; deshalb wandert `mediaReferences` in ein Modul |
-| `tests/worker/changes-coverage.test.ts` | neue Routen in der Inventur | `GET /users/lookup` | beide ergänzen dieselbe Liste |
+| `tests/worker/changes-coverage.test.ts` | neue Routen in der Inventur | `GET /users/lookup`, erst in PR 2 | beide ergänzen dieselbe Liste |
+| `AGENTS.md` | Landkarte ergänzt | drei neue Module in der Landkarte | kleine Textkonflikte |
 | `tests/worker/channel.test.ts` und andere feste Bestandslisten | Tabellen ergänzt | nichts | kein Konflikt |
 
 **Empfehlung:** Widgets zuerst mergen, persönliche Videos darauf aufsetzen. Der Widget-Branch ist der größere, trägt die Migration und ist weiter. Diese Arbeit braucht kein Schema und lässt sich ohne Umnummerieren rebasen. Verzögert sich der Widget-Branch, kann PR 1 auch vorher landen; dann löst der Widget-Branch die Konflikte in `config-import.ts` und unter `changes/`.
@@ -460,7 +462,9 @@ Stand: Branch `feat/widgets-1-fundament` gegenüber `origin/main` (17 Commits). 
 
 ## Offene Fragen
 
-1. **Gesperrte Person in der Tabelle.** Greift die Regel, und läuft das Video im neutralen Alert? **Empfehlung: ja**, wie bei jeder persönlichen Regel heute; Name, Avatar und Nachricht bleiben verborgen. Die Alternative (gesperrte Personen treffen die Tabelle nie) ist ein kleiner Zusatz in der Auswertung.
-2. **Alert ohne Video-Ebene.** Speichern mit Warnung oder Speichern sperren? **Empfehlung: Warnung.** Der Alert kann seine Video-Ebene auch später verlieren, sperren schützt davor nicht.
-3. **Grenzen 100 Personen und 10 Videos.** **Empfehlung: so lassen.** Enger wird es zuerst an der Mediathek mit 100 Dateien je Kanal; reicht das für die geplanten Videos nicht, ist das ein eigenes Thema.
-4. **Neue Regel aus der Vorlage an die erste Stelle.** **Empfehlung: ja**, sonst steht sie unter den allgemeinen Regeln und der Hinweis „geht vor“ erscheint sofort.
+Keine. Am 28.12.2026 vom Nutzer nach Empfehlung entschieden:
+
+1. **Gesperrte Person in der Tabelle.** Die Regel greift, das Video läuft im neutralen Alert. Name, Avatar und Nachricht bleiben verborgen.
+2. **Alert ohne Video-Ebene.** Die Regel speichert mit Warnung. Der Alert kann seine Video-Ebene auch später verlieren, sperren schützt davor nicht.
+3. **Grenzen.** 100 Personen je Regel, 10 Videos je Person. Die Mediathek mit 100 Dateien und 500 MB je Kanal reicht fürs Erste; ihre Grenzen sind ein eigenes Thema.
+4. **Neue Regel aus der Vorlage.** Sie steht an erster Stelle (PR 2).
