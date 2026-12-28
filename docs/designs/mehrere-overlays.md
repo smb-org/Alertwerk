@@ -81,7 +81,7 @@ Nicht-Ziele **(F)**:
 - Eine neue Tabelle `overlay`: `id`, `record_id` (eindeutig), `name` (eindeutig, bis 40 Zeichen), `w`, `h`, Link-Kennung (eindeutig), `revision`, `updated_at`. Sonst ändert sich keine Tabelle.
 - `widget_place.overlay` nimmt die `record_id` auf; sie passt in die vorgesehenen 40 Zeichen (`WIDGET_OVERLAY_MAX`). `main` bleibt der feste Schlüssel des Haupt-Overlays, das **keine Zeile** bekommt: Größe und Link stehen, wo sie heute stehen, und die Migration fasst keine Daten an.
 - Die Migration nimmt die **nächste freie Nummer** beim Merge (Schema heute: 18). Ein Stand, der sie nicht kennt, startet danach nicht mehr.
-- **Rückfallstand:** nötig nur, wenn dann schon ein Kanal in Benutzung ist. In diesem Fall wird PR 1 vorher veröffentlicht: Er duldet genau diese Nummer (`SCHEMA_TOLERATED_VERSION`), ohne sie einzuführen, und zeigt ein Widget ohne Platz in `main` nicht. Ein noch älterer Stand würde es über die Vorgabe mitten ins Haupt-Overlay setzen. Nach einem Rückfall sind weitere Overlays aus, Haupt-Overlay und Alerts laufen weiter. Nach der Rückkehr müssen die weiteren OBS-Quellen neu geladen werden, weil ihre Seiten nach einem 404 aufhören können, sich zu verbinden. Ist kein Kanal in Benutzung, genügt es, PR 1 der Reihe nach zu mergen.
+- **Rückfallstand:** nötig nur, wenn dann schon ein Kanal in Benutzung ist. In diesem Fall wird PR 1 vorher veröffentlicht: Er duldet genau diese Nummer (`SCHEMA_TOLERATED_VERSION`), ohne sie einzuführen, und zeigt ein Widget ohne Platz in `main` nicht. Nur die Nummer zu dulden genügt nicht: Über die Vorgabe erschiene ein solches Widget sonst links oben im Haupt-Overlay. Nach einem Rückfall sind weitere Overlays aus, Haupt-Overlay und Alerts laufen weiter. Nach der Rückkehr müssen die weiteren OBS-Quellen neu geladen werden, weil ihre Seiten nach einem 404 aufhören können, sich zu verbinden. Ist kein Kanal in Benutzung, genügt es, PR 1 der Reihe nach zu mergen.
 - **Obergrenze: fünf weitere Overlays**, zusammen mit dem Haupt-Overlay sechs und damit unter den zehn Plätzen je Widget. Mehr offene Seiten bremsen eher OBS als den Server.
 
 ### Protokoll und Seite (F)
@@ -105,7 +105,8 @@ Unter `/api/c/:id`. Ändern und Löschen verlangen Revision und `record_id` wie 
 | `POST /overlays` | dieselben | Name und Größe; Fehler `overlay_limit`, `validation_failed` |
 | `PUT /overlays/:key` | dieselben | Name, Größe |
 | `POST /overlays/:key/rotate`, `DELETE /overlays/:key` | `owner`, `admin` | wie die heutige neue Adresse; einziger Weg, ein Overlay zu löschen |
-| `PUT /widgets/:id` | wie heute | nennt zusätzlich das Overlay, für das der Platz gilt; „kein Platz“ nimmt es heraus; Fehler `overlay_not_found` |
+| `GET /widgets` | wie heute | nennt je Widget alle Plätze in vorhandenen Overlays |
+| `PUT /widgets/:id` | wie heute | nennt zusätzlich das Overlay, für das der Platz gilt, ohne Angabe `main`; „kein Platz“ nimmt es heraus; Fehler `overlay_not_found` |
 
 Die heutigen Routen unter `/links` bleiben für Haupt-Overlay und Goal.
 
@@ -150,7 +151,7 @@ Jeder Link ist ein Geheimnis. Ein weiterer Link öffnet deutlich weniger als der
 | Mediendateien laden, deren Adresse bekannt ist | alle des Kanals, auch Alert-Videos und Sprachdateien | nur Bilder von Widgets, die darin liegen |
 | auf andere Links schließen | nein | nein |
 
-Ist ein weiterer Link bekannt geworden, genügt eine neue Adresse für dieses eine Overlay. Er eignet sich deshalb auch zum Weitergeben, etwa an einen Mitstreamer; der Haupt-Link nicht.
+Ist ein weiterer Link bekannt geworden, genügt eine neue Adresse für dieses eine Overlay. Er eignet sich deshalb auch zum Weitergeben, etwa an einen Mitstreamer; der Haupt-Link nicht. Ausnahme: Liegt eine „Fremde Seite“ ([#270](html-widgets.md)) darin, verrät der Link auch deren Adresse, und die enthält oft einen Schlüssel.
 
 ## Grenzfälle
 

@@ -66,7 +66,9 @@ Nicht-Ziele **(F)**:
 ### Eine Rahmenadresse für beide Arten (F)
 
 - Die Overlay-Seite bindet nie eine fremde Adresse ein, sondern eine **Rahmenadresse** von Alertwerk. Ihre CSP behält Topfis enge Regel und bekommt nur `'self'` dazu. Das gilt immer, eine neue Adresse verlangt also kein Neuladen des Overlays.
-- Die Rahmenadresse nennt Kanal, Widget und Revision und ist unterschrieben wie die Links, aber mit eigenem Zweck: Als Overlay-Link gilt sie nicht, und umgekehrt. Die Unterschrift wird vor jedem Zugriff auf das Kanal-Objekt geprüft (Regel 12). Der Overlay-Link kommt darin nicht vor.
+- Die Rahmenadresse nennt Kanal, Widget und eine Kennung des Inhalts und ist unterschrieben wie die Links, aber mit eigenem Zweck: Als Overlay-Link gilt sie nicht, und umgekehrt. Die Kennung wechselt nur mit der Adresse oder dem Code, nicht mit Name, Platz oder Größe; die Revision taugt dafür nicht, sie steigt bei jeder Änderung. Die Unterschrift wird vor jedem Zugriff auf das Kanal-Objekt geprüft (Regel 12). Der Overlay-Link kommt darin nicht vor.
+- Unterschrieben wird einmal je Kanal, und das Ergebnis liegt wie `overlay_media_token` fertig in `kv`: Die Nachricht `widgets` entsteht synchron, das Unterschreiben nicht. Widget und Kennung prüft das Kanal-Objekt. Die Kennung ist bei einer Adresse zufällig, bei Code sein Fingerabdruck.
+- Mit weiteren Overlays (#271) gilt alles Folgende samt Seitenberechtigung, Aufräumen und `hello.caps` auch für deren Seite `/w/<token>`. Ihre CSP erlaubt nur `frame-src 'self'`, Topfi nicht. Wer von beiden zuletzt gebaut wird, zieht das nach.
 - **„Fremde Seite“:** Der Worker setzt die gespeicherte Adresse in eine kleine Zwischenseite ein, die nur den fremden Rahmen enthält. Sie hat kein Skript und kein Geheimnis außer dieser Adresse. Ihre CSP: `default-src 'none'`, `frame-src https:`, Stile nur mit Einmal-Kennung, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'self'`. Nur hier darf eine fremde Seite auf andere `https`-Adressen umleiten. Die Zwischenseite gibt es nur, solange das Widget eingeblendet ist, sonst 404.
 - **„Eigener Code“:** Der Worker liefert den Code selbst, mit `sandbox` ohne Freigaben, `default-src 'none'`, `style-src 'unsafe-inline'`, `img-src https: data:`, `font-src https: data:`, `base-uri 'none'`, `form-action 'none'` und `frame-ancestors 'self'`. Skripte, Weiterleitungen per `<meta>` und Rahmen im Rahmen gehen damit nicht, auch wenn jemand die Adresse direkt öffnet.
 - Beide Antworten tragen `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` und `Cache-Control: no-store`.
@@ -115,7 +117,7 @@ Keine. Die Overlay-Seite schickt nichts in den Rahmen und liest nichts daraus. Z
 
 - Sie folgt den Webhooks: verschlüsselt in `kv` unter der `record_id` des Widgets, nie in `widget.settings`. So gelangt sie weder in gespeicherte Stände noch in den Export.
 - `POST` und `PUT /widgets` nehmen ein Feld `address` an; weggelassen heißt unverändert. **Keine API-Antwort gibt sie zurück, für keine Rolle**, nur den Host. Eintragen dürfen sie `owner`, `manager` und `admin`.
-- **Wer den Overlay-Link hat, kann die Adresse lesen**, solange das Widget eingeblendet ist: Die Overlay-Seite bekommt die Rahmenadresse, und die Zwischenseite enthält die fremde Adresse im Klartext. Das ist unvermeidbar, denn der Browser in OBS muss sie laden.
+- **Wer den Link eines Overlays hat, in dem das Widget liegt, kann die Adresse lesen**, solange das Widget eingeblendet ist: Die Overlay-Seite bekommt die Rahmenadresse, und die Zwischenseite enthält die fremde Adresse im Klartext. Das ist unvermeidbar, denn der Browser in OBS muss sie laden.
 - **Verlauf:** Eine neue Adresse steht als eigener Eintrag mit Host und Person darin, ohne die Adresse. Ersetzen und Löschen entfernen die alte sofort. Zurückholen ändert nie eine Adresse; ein gelöschtes Widget kommt mit „Adresse fehlt“ zurück.
 - **Export und Import:** „Fremde Seite“ kommt ohne Adresse an, „Eigener Code“ vollständig. Wer Schlüssel in seinen Code schreibt, gibt sie mit weiter; das steht neben dem Feld. Nach einem Import sind alle Widgets ausgeblendet, fremder Code läuft also nie von selbst an.
 
@@ -152,7 +154,7 @@ Ob die Seite geladen ist, siehst du nur in OBS. Probier sie vor dem Stream aus.
 | Sitzung des Dashboards | Vorschau, gleiche Herkunft | nichts Fremdes im Dashboard, eigener Code ohne Skripte und Herkunft | „Seite öffnen“ ist ein gewöhnlicher Besuch |
 | Kanal-ID | Rahmenadresse | fremde Seite darf sie nicht lesen, Code ohne Skripte kann es nicht | die ID ist bei Twitch ohnehin öffentlich |
 | Andere Widgets | Nachbarrahmen | keine Herkunft | erst nach einer Lockerung: Widgets derselben Website |
-| Adresse des fremden Widgets | API, Verlauf, Export | wird nirgends zurückgegeben | wer den Overlay-Link hat, liest sie, solange es eingeblendet ist |
+| Adresse des fremden Widgets | API, Verlauf, Export | wird nirgends zurückgegeben | wer den Link eines Overlays hat, in dem es liegt, liest sie, solange es eingeblendet ist |
 | Steuerung von OBS | `window.obsstudio` | kein fremder Rahmen über Stufe 1 | Stream- und Aufnahmestatus sind lesbar; OBS meldet wohl auch Szenenwechsel **(U)** |
 | Alerts überdecken | Schichten | Alerts liegen immer darüber, der Rahmen ist beschnitten | Topfi und andere Widgets kann es verdecken |
 | Umleiten, Fenster, Downloads | Skript | `sandbox` | keines bekannt |
@@ -174,7 +176,7 @@ Ob die Seite geladen ist, siehst du nur in OBS. Probier sie vor dem Stream aus.
 | Verbindung länger weg | Der Rahmen verschwindet und lädt nach dem Verbinden neu, falls noch eingeblendet |
 | OBS-Szene nicht zu sehen | Die Seite läuft weiter, außer in OBS ist „Quelle herunterfahren, wenn nicht sichtbar“ an |
 | Alert spielt | Das Widget läuft darunter weiter |
-| Kanal gesperrt, Widget geändert | Alte Rahmenadressen antworten 404 |
+| Kanal gesperrt, Adresse oder Code geändert | Alte Rahmenadressen antworten 404 |
 
 ## Prüfung
 
