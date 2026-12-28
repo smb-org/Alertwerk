@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { isMac } from "../platform";
 import { Icon } from "./icons";
 import { hashOf, placeOf, places, type Place, type ViewId } from "./views";
 
@@ -121,7 +122,7 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
       </li>)}
     </ul>
     <button type="button" className="rail-search" aria-label="Schnellsuche öffnen" aria-keyshortcuts="Control+K Meta+K"
-      title={`Schnellsuche (${/Mac/u.test(navigator.platform) ? "⌘" : "Strg+"}K)`} onClick={onSearch}>
+      title={`Schnellsuche (${isMac() ? "⌘" : "Strg+"}K)`} onClick={onSearch}>
       <Icon name="search" size={24} /><span>Suchen</span>
     </button>
   </nav>;

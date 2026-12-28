@@ -24,13 +24,34 @@ const rows = (page: Page): Locator => page.locator("[data-layer-list] .layer-row
 const selected = (page: Page): Locator => page.locator("[data-layer-list] .layer-row.is-selected");
 const property = (page: Page, name: string): Locator => page.locator(`[data-properties] [data-property="${name}"]`);
 
-test.beforeEach(async ({ page }) => {
-  await page.setViewportSize({ width: 1519, height: 739 });
-  const id = await createAlert(page, twoTexts());
+/** Die Tasten hängen vom System ab: Es wird immer gesetzt, nie das der Maschine genommen. Gilt ab dem nächsten Laden. */
+async function pretend(page: Page, platform: "Win32" | "Linux x86_64" | "MacIntel"): Promise<void> {
+  await page.addInitScript((value) => Object.defineProperty(Navigator.prototype, "platform", { configurable: true, get: () => value }), platform);
+}
+
+let alertId: number;
+
+async function openEditor(page: Page): Promise<void> {
   await page.reload();
   await openView(page, "alerts");
-  await page.locator(`[data-alert-open="${String(id)}"]`).first().click();
+  await page.locator(`[data-alert-open="${String(alertId)}"]`).first().click();
   await expect(rows(page)).toHaveCount(2);
+}
+
+/** Drückt die Rücktaste und sagt, ob die Seite sie für sich genommen hat. */
+async function backspaceTaken(page: Page): Promise<boolean> {
+  await page.evaluate(() => window.addEventListener("keydown", (event) => {
+    document.body.dataset.backspaceTaken = String(event.defaultPrevented);
+  }, { once: true }));
+  await page.keyboard.press("Backspace");
+  return await page.evaluate(() => document.body.dataset.backspaceTaken) === "true";
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  alertId = await createAlert(page, twoTexts());
+  await pretend(page, "Win32");
+  await openEditor(page);
 });
 
 test("Ebene per Knopf löschen und sofort mit Strg+Z zurückholen", async ({ page }) => {
@@ -57,7 +78,7 @@ test("Auf der Bühne, in der Liste und in der Zeitleiste gewählte Ebenen lösch
     await expect(rows(page), target).toHaveCount(2);
     await expect(selected(page), target).toHaveAttribute("data-layer-id", "low");
   }
-  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Delete");
   await expect(rows(page)).toHaveCount(1);
   await page.keyboard.press("Control+z");
   await expect(rows(page)).toHaveCount(2);
@@ -67,6 +88,50 @@ test("Auf der Bühne, in der Liste und in der Zeitleiste gewählte Ebenen lösch
     await page.keyboard.press("Control+z");
     await expect(rows(page), redo).toHaveCount(2);
   }
+});
+
+for (const platform of ["Win32", "Linux x86_64"] as const) {
+  test(`Die Rücktaste löscht unter ${platform} keine Ebene, auch nicht nach einem Klick auf den Beispieltext`, async ({ page }) => {
+    await pretend(page, platform);
+    await openEditor(page);
+    // Der gemeldete Fall: Der Beispieltext sieht wie ein Feld aus, nimmt aber keinen Fokus an.
+    await page.locator('[data-canvas] [data-layer-id="low"]').click();
+    await page.locator('[data-editor-tab="alert"]').click();
+    await page.locator("[data-alert-text-preview]").getByText("Beispiel:", { exact: false }).first().click();
+    await expect(selected(page)).toHaveAttribute("data-layer-id", "low");
+    expect(await backspaceTaken(page)).toBe(false);
+    await expect(rows(page)).toHaveCount(2);
+
+    await page.locator('[data-editor-tab="layer"]').click();
+    for (const target of ['[data-canvas] [data-layer-id="low"]', '[data-layer-list] [data-layer-id="low"] .layer-select', '[data-timeline-track="low"]']) {
+      await page.locator(target).click();
+      expect(await backspaceTaken(page), target).toBe(false);
+      await expect(rows(page), target).toHaveCount(2);
+    }
+    const remove = page.locator('[data-layer-action="remove"][data-layer-action-id="low"]');
+    await expect(remove).toHaveAttribute("aria-keyshortcuts", "Delete");
+
+    await page.locator('[data-canvas] [data-layer-id="main"]').click({ modifiers: ["Shift"] });
+    await expect(selected(page)).toHaveCount(2);
+    await expect(page.locator('[data-selection-action="remove"]')).toHaveAttribute("aria-keyshortcuts", "Delete");
+  });
+}
+
+test("Am Mac löscht auch die Rücktaste die gewählte Ebene", async ({ page }) => {
+  await pretend(page, "MacIntel");
+  await openEditor(page);
+  await page.locator('[data-canvas] [data-layer-id="low"]').click();
+  await expect(page.locator('[data-layer-action="remove"][data-layer-action-id="low"]')).toHaveAttribute("aria-keyshortcuts", "Delete Backspace");
+  expect(await backspaceTaken(page)).toBe(true);
+  await expect(rows(page)).toHaveCount(1);
+  await page.keyboard.press("Control+z");
+  await expect(rows(page)).toHaveCount(2);
+
+  await page.locator('[data-canvas] [data-layer-id="main"]').click({ modifiers: ["Shift"] });
+  await expect(selected(page)).toHaveCount(2);
+  await expect(page.locator('[data-selection-action="remove"]')).toHaveAttribute("aria-keyshortcuts", "Delete Backspace");
+  await page.keyboard.press("Backspace");
+  await expect(rows(page)).toHaveCount(0);
 });
 
 test("Beim Tippen, an gesperrten Ebenen und in Dialogen löscht Entf nichts", async ({ page }) => {
