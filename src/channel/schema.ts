@@ -1,11 +1,11 @@
 /** Version the migrations of this state lead to. */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 /**
  * Highest stored version this state starts on without migrating. Currently its own version: nothing later is tolerated.
  * To make a later version revertible, a state that tolerates exactly what that version adds has to run first. This is
  * not a general rule that one version more is always fine.
  */
-export const SCHEMA_TOLERATED_VERSION = 17;
+export const SCHEMA_TOLERATED_VERSION = 18;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,
@@ -374,6 +374,32 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
     "ALTER TABLE rule ADD COLUMN activation_state TEXT",
     "ALTER TABLE rule ADD COLUMN activation_revision INTEGER",
     "ALTER TABLE rule ADD COLUMN activation_operation TEXT"
+  ] },
+  { version: 18, statements: [
+    `CREATE TABLE widget (
+      id INTEGER PRIMARY KEY,
+      record_id TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL UNIQUE,
+      settings TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE widget_place (
+      widget_id INTEGER NOT NULL,
+      overlay TEXT NOT NULL DEFAULT 'main',
+      x REAL NOT NULL,
+      y REAL NOT NULL,
+      sw REAL NOT NULL,
+      PRIMARY KEY (widget_id, overlay)
+    )`,
+    `CREATE TABLE widget_live (
+      widget_id INTEGER PRIMARY KEY,
+      shown_at INTEGER NOT NULL,
+      hide_at INTEGER NOT NULL,
+      saved_at INTEGER NOT NULL,
+      data TEXT
+    )`
   ] }
 ];
 
