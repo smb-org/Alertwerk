@@ -4,7 +4,8 @@ import { RULE_EVENT_TYPES, type RuleConditions, type RuleEventType } from "../..
 import { ruleNeedsRemote, validateRule } from "../../rules";
 import { parseJson } from "../helpers";
 import { needsChatSlot } from "./chat-activation";
-import { changesSince, isUntouchedSince, lastOtherChange, latestDeletion, printBefore, ruleLosses, storedState, type HistoryElement } from "./history";
+import { changesSince, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, printBefore, ruleLosses, storedState,
+  type HistoryElement } from "./history";
 import { validateRuleReferences } from "./lookup";
 import { canonicalJson } from "./print";
 import { chooseVersions, hadAlert, lostVariants, removedAlerts, withLostVariants, type LostVersion } from "./plan-variants";
@@ -226,7 +227,8 @@ function planRule(planning: RulePlanning, key: string, changes: readonly History
   }
 
   const { targets, answers } = recordAnswers(target);
-  const connected = target.askFor(`rule:${key}`, () => connectRule(withoutWaiting(row), refs, next, targets, (recordId) => target.alertName(recordId)));
+  const connected = target.askFor(`rule:${key}`, () => connectRule(withoutWaiting(row), refs, next, targets,
+    { alert: (recordId) => target.alertName(recordId), media: (id) => lastMediaName(ctx, id) }));
   const { issues } = connected;
   const columns = ruleColumns(connected.row);
   let needsSlot = false;
@@ -263,18 +265,19 @@ interface RuleBase { row: StateRow; refs: unknown; change: HistoryElement | null
 /** `targets` pass on everything a rule asks for, and `answers` say the same again later. */
 function recordAnswers(target: RuleTargets): { targets: RuleTargets; answers: RuleTargets } {
   const known = new Map<string, unknown>();
-  const record = <T>(name: string, ask: (key: string) => T) => (key: string): T => {
+  const record = <K extends string | number, T>(name: string, ask: (key: K) => T) => (key: K): T => {
     const answer = ask(key);
-    known.set(`${name}:${key}`, answer);
+    known.set(`${name}:${String(key)}`, answer);
     return answer;
   };
-  const again = <T>(name: string) => (key: string): T => known.get(`${name}:${key}`) as T;
+  const again = <K extends string | number, T>(name: string) => (key: K): T => known.get(`${name}:${String(key)}`) as T;
   return {
     targets: { alertId: record("alert", (key) => target.alertId(key)), listId: record("list", (key) => target.listId(key)),
       provideCounter: record("counter", (key) => target.provideCounter(key)),
-      webhookExists: record("webhook", (key) => target.webhookExists(key)), counterName: (key) => target.counterName(key) },
+      webhookExists: record("webhook", (key) => target.webhookExists(key)),
+      provideMedia: record("media", (key) => target.provideMedia(key)), counterName: (key) => target.counterName(key) },
     answers: { alertId: again("alert"), listId: again("list"), provideCounter: again("counter"), webhookExists: again("webhook"),
-      counterName: () => undefined }
+      provideMedia: again("media"), counterName: () => undefined }
   };
 }
 
@@ -284,7 +287,8 @@ function heldColumns(columns: RuleColumns): () => RuleColumns { return () => col
 function storedColumns(ctx: RestoreContext, change: HistoryElement, answers: RuleTargets, enabled: number): () => RuleColumns {
   return () => {
     const row = withoutWaiting(requireState(ctx, change));
-    return { ...ruleColumns(connectRule(row, change.refs, namedChoices(row, change.refs), answers, () => undefined).row), enabled };
+    return { ...ruleColumns(connectRule(row, change.refs, namedChoices(row, change.refs), answers,
+      { alert: () => undefined, media: () => undefined }).row), enabled };
   };
 }
 
