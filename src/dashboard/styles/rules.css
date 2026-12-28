@@ -77,6 +77,9 @@
 .test-values[open]>summary::before{content:"▾" / ""}
 .test-bar [data-rule-check]{padding:0 10px;border-radius:var(--r-ctl)}
 .test-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto}
+/* Mit der Auswahl „Person“ ist das Fenster höher: Es nutzt den Platz bis zum unteren Rand, schmal rollt nur die Seite. */
+.test-pop:has([data-test-person]){max-height:max(60vh,calc(100dvh - 206px))}
+@media(max-width:899px){.test-pop:has([data-test-person]){max-height:none}}
 .test-pop label:not(.property-check){display:grid;gap:4px}
 .test-pop fieldset{margin:0;padding:0;border:0}
 .test-bar .rule-check-hint{position:absolute;right:0;top:100%;margin:0;color:var(--color-muted);font-size:12px;white-space:nowrap}
@@ -113,6 +116,9 @@
 .rule-dest>span:not(.branch-mark,.branch-buffer){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-branches{display:grid;gap:2px;font-size:13px}
 .rule-branches>span::before{content:"";display:inline-block;width:14px;height:12px;margin:0 6px 4px 0;border-left:3px solid var(--line);border-bottom:3px solid var(--line);border-bottom-left-radius:12px}
+/* „Persönlich“: Satz und Hinweise sind länger und nehmen unter dem Ziel die ganze Breite. */
+.rules-line .rules .rule-row:has([data-chip=personal]) .rule-info>:is(.rule-sentence,.rule-hint){grid-column:1/-1}
+.rules-line .rules .rule-row:has([data-chip=personal]) .rule-info>.rule-dest{grid-row:1}
 .rules-line .rules .rule-tags{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px 10px;color:var(--color-muted);font-size:12px}
 .rules-line .rules .is-selected .rule-conditions{color:var(--color-ink)}
 .rule-menu{position:relative}
@@ -179,6 +185,8 @@
 .rules-line .satz-choice-playback>.satz-select{grid-column:4;grid-row:1}
 .rules-line .satz-playback-config{grid-column:5;grid-row:1}
 .rules-line .satz-choice-hint{grid-column:4/7;grid-row:2}
+/* Je nach Alert ein bis drei Sätze zum Video der Person: Beim Wechsel des Alerts bleibt der Inhalt darunter stehen. */
+@media(min-width:900px){.rules-line .satz-choice-hint:has([data-personal-note]){min-height:51px}}
 .rules-line .satz-choice-playback>.satz-extra-add{grid-column:6;grid-row:1}
 .rules-line .satz-choice-playback>.satz-variant-actions{grid-column:4/7;grid-row:3}
 .rules-line .satz-choice>.satz-remove,.rules-line .satz-choice>.satz-remove-space{grid-column:7;grid-row:1}
@@ -211,12 +219,17 @@
 .personal-cut>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Tastaturfokus in der Zeile: Der ganze Text liegt deckungsgleich über dem gekürzten, nichts verschiebt sich. */
 .personal-people>li:has(:focus-visible) .personal-cut::after{content:attr(data-full) / "";position:absolute;inset:0 0 auto;z-index:1;background:var(--color-ground);overflow-wrap:anywhere;pointer-events:none}
+.personal-people :focus-visible{position:relative;z-index:2}
 .personal-add{display:grid;grid-template-columns:minmax(0,280px) auto;justify-content:start;gap:8px;margin-top:8px}
-.personal-line{display:flex;align-items:flex-start;gap:6px;min-height:36px;margin:0;padding-top:4px;color:var(--color-muted);font-size:13px;line-height:16px}
+.personal-line{display:flex;align-items:flex-start;gap:6px;min-height:40px;margin:0;padding-top:4px;color:var(--color-muted);font-size:13px;line-height:16px}
+/* Ab hier passt jeder Satz in eine Zeile. */
+@media(min-width:900px){.personal-line{min-height:24px}}
 .personal-line[data-kind=error]{color:var(--color-danger)}
 .personal-line>.icon{flex:none}
 .personal-note{margin:0;color:var(--color-muted);font-size:13px}
 .personal-warning{display:flex;align-items:flex-start;gap:6px;margin:4px 0;color:var(--color-ink);font-size:13px;line-height:18px}
+/* Platz für „Diese Regel spielt keinen Alert.“: Der Satz hängt an der Auswahl darunter, sie darf nicht wegrücken. */
+.personal-media>.personal-note:not(:has(+.personal-warning)){margin-bottom:26px}
 
 /* Videoauswahl. Feste Höhe, damit beim Suchen nichts springt; nur die Liste scrollt. */
 .video-picker{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-width:none;height:min(640px,calc(100dvh - 32px));max-height:none;margin:auto;padding:20px;overflow:hidden;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink);font-size:14px;line-height:1.45}
@@ -239,8 +252,9 @@
 .video-picker-pick:has(:disabled){color:var(--color-muted);cursor:not-allowed}
 /* Der Umriss des Hakens darf am Rand der Liste nicht abgeschnitten werden. */
 .video-picker-pick input:focus-visible,.video-picker-play:focus-visible{outline-offset:0}
-.video-picker-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.video-picker-pick:focus-within .video-picker-name{white-space:normal;overflow-wrap:anywhere}
+/* Zwei Zeilen passen in die Zeilenhöhe: Namen, die gleich beginnen, bleiben unterscheidbar. */
+.video-picker-name{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:20px;overflow-wrap:anywhere}
+.video-picker-pick:has(:focus-visible) .video-picker-name{display:block}
 .video-picker-meta{display:flex;align-items:center;gap:6px;color:var(--color-muted);font-size:12px;white-space:nowrap}
 .video-picker-play{display:grid;place-items:center;width:36px;height:36px;padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
 .video-picker-play[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
@@ -323,6 +337,10 @@
   .personal-issue{flex:1 1 100%;flex-wrap:wrap;gap:0 6px}
   .personal-issue>span:not(.personal-cut){flex:1 1 90px;white-space:normal}
   .personal-name{grid-column:1/-1}
+  .personal-files>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;white-space:normal}
+  /* Höchstens sechs Zeilen, sonst reicht die Liste bis hinter die untere Leiste. */
+  .personal-people>li:has(:focus-visible) .personal-files::after{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:6}
+  .personal-media>.personal-note:not(:has(+.personal-warning)){margin-bottom:44px}
   .personal-add{grid-template-columns:minmax(0,1fr) auto}
   .video-picker{width:100%;height:100dvh;padding:16px;border-width:0;border-radius:0}
   .video-picker-foot a{flex-basis:100%}
