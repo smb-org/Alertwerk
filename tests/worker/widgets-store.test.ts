@@ -8,7 +8,7 @@ import { DEFAULT_WIDGET_PLACE, widgetKindInfo, type WidgetView } from "../../src
 import { testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
-import { SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
+import { hotWordsUnavailable, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
 
 type Row = Record<string, SqlStorageValue>;
 
@@ -92,9 +92,11 @@ describe("stored settings", () => {
 
 describe("usable kinds", () => {
   it("are the available ones, in test mode every known one", () => {
+    expect(widgetKindUsable("hot_words", false)).toBe(true);
+    expect(widgetKindUsable("fixture", true)).toBe(false);
+    hotWordsUnavailable();
     expect(widgetKindUsable("hot_words", false)).toBe(false);
     expect(widgetKindUsable("hot_words", true)).toBe(true);
-    expect(widgetKindUsable("fixture", true)).toBe(false);
   });
 });
 
@@ -212,6 +214,7 @@ describe("refused input", () => {
       expect(create({ settings: { ...SETTINGS, farbe: "rot" } })).toEqual(invalid("farbe", "unknown"));
       expect(create({ settings: null })).toEqual(invalid("settings", "object_required"));
       expect(create({ kind: "poll" })).toEqual({ ok: false, error: "widget_kind_unknown", status: 400 });
+      hotWordsUnavailable();
       expect(createWidget({ ...ctx, testMode: false }, { kind: "hot_words", name: "Neu" }, testActor, NOW))
         .toEqual({ ok: false, error: "widget_kind_unavailable", status: 409 });
       expect(snapshot(ctx)).toEqual(before);

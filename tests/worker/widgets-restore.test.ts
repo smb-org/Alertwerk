@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { addChannel, call, check, codes, element, identity, lastSeq, manageChannels, newAlert, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
-import { LOCAL_CHAT, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
+import { hotWordsUnavailable, LOCAL_CHAT, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
 
 manageChannels();
 
@@ -68,6 +68,15 @@ describe("a deleted widget", () => {
     expect(await sql(channel, `SELECT element_kind, element_key, before, source_seq FROM change_element WHERE seq = ?`, await lastSeq(channel)))
       .toEqual([{ element_kind: "widget", element_key: widget.record_id, before: null, source_seq: seq }]);
     expect((await check(channel, [seq])).applicable).toBe(false);
+  });
+
+  it("comes back outside of test mode, too", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const seq = await remove(channel, "/widgets", widget);
+    await channel.rpc.setActionEnvironmentForTest!({ TEST_MODE: "0" });
+    expect(await restore(channel, [seq])).toMatchObject({ restored: 1 });
+    expect(await widgets(channel)).toMatchObject([{ record_id: widget.record_id, name: "Wörter", settings: SETTINGS }]);
   });
 
   it("is not overwritten by whoever still has it from before the deletion", async () => {
@@ -223,6 +232,7 @@ describe("a stored state that cannot be written again", () => {
   }
 
   it("is refused outside of test mode as long as its kind is not available", async () => {
+    hotWordsUnavailable();
     const channel = await addChannel();
     const seq = await remove(channel, "/widgets", await newWidget(channel));
     await channel.rpc.setActionEnvironmentForTest!({ TEST_MODE: "0" });

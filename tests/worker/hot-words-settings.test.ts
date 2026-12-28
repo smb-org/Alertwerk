@@ -108,7 +108,7 @@ describe("what follows from the settings", () => {
     expect(HOT_WORDS_SAMPLE.persons).toBeGreaterThanOrEqual(counts[0]!);
   });
 
-  it("it cannot be created yet", () => {
-    expect(info().available).toBe(false);
+  it("it can be created", () => {
+    expect(info().available).toBe(true);
   });
 });

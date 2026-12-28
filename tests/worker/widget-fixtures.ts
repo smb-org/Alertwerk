@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { beforeEach, expect, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, vi } from "vitest";
 import { ChannelObject } from "../../src/channel";
 import { handleRequest } from "../../src/index";
 import { widgetKindInfo } from "../../src/shared/widgets";
@@ -59,6 +59,12 @@ export async function openPage(channel: Channel): Promise<() => Promise<Json[]>>
     await vi.waitFor(() => expect(messages.some((message) => message.mark === mark)).toBe(true));
     return messages.splice(0).filter((message) => message.t === "widgets" || message.t === "widget_data");
   };
+}
+
+/** As if Hot Words were not released yet, until the end of the test. In test mode it can be created all the same. */
+export function hotWordsUnavailable(): void {
+  const available = vi.spyOn(widgetKindInfo("hot_words")!, "available", "get").mockReturnValue(false);
+  onTestFinished(() => { available.mockRestore(); });
 }
 
 /** The state of a channel in local operation, where a widget can be shown without a subscription for the chat. */

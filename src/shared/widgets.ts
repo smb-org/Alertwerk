@@ -76,7 +76,7 @@ const HOT_WORDS: WidgetKindInfo = {
   single: true,
   v: 1,
   needsChat: true,
-  available: false,
+  available: true,
   size: { w: 560, h: 560 },
   safetyMs: HOT_WORDS_SAFETY_MS,
   sample: HOT_WORDS_SAMPLE,

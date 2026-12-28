@@ -9,7 +9,7 @@ const hotWords = () => widgetKindInfo("hot_words")!;
 describe("widget kinds", () => {
   it("describes hot_words", () => {
     expect(hotWords()).toMatchObject({
-      kind: "hot_words", label: "Hot Words", single: true, v: 1, needsChat: true, available: false,
+      kind: "hot_words", label: "Hot Words", single: true, v: 1, needsChat: true, available: true,
       size: { w: 560, h: 560 }, safetyMs: 6 * 60 * 60 * 1000, sample: HOT_WORDS_SAMPLE
     });
     expect([WIDGET_LIMIT, WIDGET_NAME_MAX]).toEqual([20, 40]);

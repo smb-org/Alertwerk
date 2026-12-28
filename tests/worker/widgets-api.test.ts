@@ -5,7 +5,7 @@ import { activateChannel, handleRequest, type WorkerEnvironment } from "../../sr
 import { DEFAULT_WIDGET_PLACE } from "../../src/shared/widgets";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
-import { SETTINGS } from "./widget-fixtures";
+import { hotWordsUnavailable, SETTINGS } from "./widget-fixtures";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -148,8 +148,17 @@ describe("routes for widgets", () => {
     expect(await send(channel.id, channel.owner, "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [widget] } });
   });
 
+  it("create hot_words outside of test mode", async () => {
+    const channel = await addChannel();
+    await channelRpc(channel.id).setActionEnvironmentForTest({ TEST_MODE: "0" });
+    expect(await send(channel.id, channel.owner, "POST", "/widgets", { kind: "hot_words", name: "Wörter" }))
+      .toMatchObject({ status: 201, body: { kind: "hot_words", name: "Wörter" } });
+    expect(await count(channel.id)).toBe(1);
+  });
+
   it("create no kind that is not available yet outside of test mode", async () => {
     const channel = await addChannel();
+    hotWordsUnavailable();
     await channelRpc(channel.id).setActionEnvironmentForTest({ TEST_MODE: "0" });
     expect(await send(channel.id, channel.owner, "POST", "/widgets", { kind: "hot_words", name: "Wörter" }))
       .toEqual({ status: 409, body: { error: "widget_kind_unavailable" } });
