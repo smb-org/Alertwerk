@@ -409,9 +409,13 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       publish();
     },
     acknowledgeSaved(submittedDoc, submittedName, canonicalName, alert, editorDoc = submittedDoc) {
-      const unchanged = editorState(state) === editorSnapshotOf(editorDoc, submittedName);
-      const current = historyEntry(state);
-      state = { ...state, doc: unchanged ? clone(submittedDoc) : current.doc, name: unchanged ? canonicalName : current.name,
+      // Mitten in einem Zug zählt für den Verlauf der Stand an seinem Beginn. Der Zug läuft weiter und schreibt am Ende
+      // seinen Schritt; Dokument und Name bleiben deshalb bis dahin stehen.
+      const dragStart = transactionStart ?? geometryDragStart;
+      const unchanged = (dragStart ?? editorState(state)) === editorSnapshotOf(editorDoc, submittedName);
+      const current = dragStart === null ? historyEntry(state) : JSON.parse(dragStart) as EditorHistoryEntry;
+      const replace = unchanged && dragStart === null;
+      state = { ...state, doc: replace ? clone(submittedDoc) : state.doc, name: replace ? canonicalName : state.name,
         alert, savedSnapshot: editorSnapshotOf(submittedDoc, canonicalName), editorConflict: false };
       history = new BoundedHistory(historyEntry({ ...state, doc: clone(submittedDoc), name: canonicalName }));
       historyBack = 0;

@@ -395,6 +395,8 @@ Fläche `deck`, 12px, Innenabstand = Blockabstand. Nur um Dinge, die zusammen be
 
 36px, Grund `ground`, 1px Rahmen (`line-ctl`, in vielen Feldern noch `line`), 8px. Hover-Rahmen `muted`, Fokus `signal`. Feldname darüber (13/600, muted, 6px Abstand). Zahlen im Satz oder in der Ausgangstabelle tragen nur eine Unterlinie. Ein Wert steht nie ohne Einheit. Jede neue Einstellung ist mit Vorschau oder „Test senden" prüfbar.
 
+**Farbfeld** (`color/ColorField.tsx`): Hexwert und daneben die Farbe auf Karomuster, überall mit demselben Farbwähler. Er steht unter oder über seinem Feld, nie auf der Bühne, solange Platz ist: Sättigung und Helligkeit, Farbton, Deckkraft, darunter „Im Alert benutzt“. Ein Zug ist ein Schritt für Rückgängig, Escape verwirft ihn, ein zweites Mal schließt. Beim Tippen im Feld schließt Escape nur ihn, das zweite verwirft den Text. Er ist nie höher als das Bild und rollt nur in niedrigen Fenstern; ist dort kein Platz neben dem Feld, bleibt er beim Tippen verborgen.
+
 **Fehlerplatz.** Unter Feldern und im Dialogfuß ist eine Zeile für den Fehler reserviert (18 bis 36px), damit nichts springt. Ungültige Felder tragen `aria-invalid`.
 
 ### Kopf

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent } from "react";
 import type { CanvasSize, RenderState } from "../../shared/types";
 import { validateComposition } from "../../shared/compose";
@@ -10,6 +10,8 @@ import { useEditor } from "./hooks";
 import { Icon } from "./AlertOverview";
 import { EditorIcon } from "./EditorIcon";
 import { duplicateLayers, removeLayers } from "./layer-actions";
+import { alertColors, type LayerColorPath } from "./layer-colors";
+import { LayerColorField } from "./LayerColorField";
 import { MotionTiles } from "./MotionTiles";
 import { NAMELESS_HINT, type EditorMedia } from "./preview";
 import type { EditorStore, PanelTab, RevealTarget } from "./store";
@@ -184,8 +186,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             assign(gradient, key.slice("fill.gradient.".length), nextValue);
             layer.fill = { gradient };
           }
-        } else if (key === "fill.color" && layer.type === "shape") layer.fill = { color: String(value) };
-        else assign(layer, key, nextValue);
+        } else assign(layer, key, nextValue);
         if (layer.type === "shape") {
           if (layer.shape === "rounded") layer.radius_pct ??= 8;
           else delete layer.radius_pct;
@@ -251,6 +252,11 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const valueColorHintId = `${ids}-value-color-help`;
   const openVoice = (target: RevealTarget) => <button type="button" className="btn-small" aria-label="Sprachausgabe öffnen"
     onClick={(event) => { event.currentTarget.focus(); store.actions.reveal(target); }}>Öffnen</button>;
+
+  const usedColors = useMemo(() => doc ? alertColors(doc) : [], [doc]);
+  /** Mit anderem Alert, anderer Ebene oder verborgenem Reiter entsteht das Feld neu: Sein Farbwähler ist dann zu. */
+  const colorField = (label: string, path: LayerColorPath) => selected && <LayerColorField label={label} path={path} store={store} layer={selected} used={usedColors}
+    key={`${path} ${selected.id} ${String(openCount)} ${String(editorOpen && panelTab === "layer")}`} />;
 
   const mediaLayer = selected?.type === "image" || selected?.type === "video";
   const orderField = (edge: LayerEdge, value: "after_voice" | "with_voice") => {
@@ -345,7 +351,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             onCommit={(value) => update("shape", value)} />
           <PropertyInput label="Ring anzeigen" name="ring.enabled" type="checkbox" value={selected.ring != null} onCommit={(value) => update("ring.enabled", value)} />
           {selected.ring && <>
-            <PropertyInput label="Ringfarbe" name="ring.color" type="color" value={selected.ring.color} onCommit={(value) => update("ring.color", value)} />
+            {colorField("Ringfarbe", "ring.color")}
             <PropertyInput label="Ringbreite (% Leinwandhöhe)" name="ring.width_pct" value={selected.ring.width_pct} type="number" step="0.1"
               onCommit={(value) => update("ring.width_pct", value)} />
           </>}
@@ -359,10 +365,10 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             type="number" step="0.1" onCommit={(value) => update("radius_pct", value)} />}
           <PropertyInput label="Füllung" name="fill.mode" value={selected.fill === null ? "none" : "color" in selected.fill ? "color" : "gradient"}
             options={[["none", "Keine"], ["color", "Farbe"], ["gradient", "Verlauf"]]} onCommit={(value) => update("fill.mode", value)} />
-          {selected.fill && "color" in selected.fill && <PropertyInput label="Füllfarbe" name="fill.color" type="color" value={selected.fill.color} onCommit={(value) => update("fill.color", value)} />}
+          {selected.fill && "color" in selected.fill && colorField("Füllfarbe", "fill.color")}
           {selected.fill && "gradient" in selected.fill && <>
-            <PropertyInput label="Verlauf von" name="fill.gradient.from" type="color" value={selected.fill.gradient.from} onCommit={(value) => update("fill.gradient.from", value)} />
-            <PropertyInput label="Verlauf nach" name="fill.gradient.to" type="color" value={selected.fill.gradient.to} onCommit={(value) => update("fill.gradient.to", value)} />
+            {colorField("Verlauf von", "fill.gradient.from")}
+            {colorField("Verlauf nach", "fill.gradient.to")}
             <PropertyInput label="Verlaufswinkel" name="fill.gradient.angle" value={selected.fill.gradient.angle} type="number" step="1" min={0} max={359}
               onCommit={(value) => update("fill.gradient.angle", value)} />
           </>}
@@ -370,7 +376,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
         {selected.type === "speaking" && <>
           <PropertyInput label="Stil" name="style" value={selected.style}
             options={[["bars", "Balken"], ["pulse", "Punkt · Puls"], ["ring", "Ring"]]} onCommit={(value) => update("style", value)} />
-          <PropertyInput label="Farbe" name="color" type="color" value={selected.color} onCommit={(value) => update("color", value)} />
+          {colorField("Farbe", "color")}
         </>}
         {!mediaLayer && order}
         <h4 className="property-group-title">Animation</h4>
@@ -395,23 +401,22 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             onCommit={(value) => update("weight", value)} />
           <PropertyInput label="Schriftgröße (% der Höhe)" name="size_pct" value={selected.size_pct} type="number" step="0.1" min={1} max={50}
             onCommit={(value) => update("size_pct", value)} />
-          <PropertyInput label="Schriftfarbe" name="color" type="color" value={selected.color} onCommit={(value) => update("color", value)} />
+          {colorField("Schriftfarbe", "color")}
           <PropertyInput label="Name, Monate usw. in eigener Farbe" name="value_color.enabled" type="checkbox" value={selected.value_color !== undefined}
             describedBy={valueColorHintId} onCommit={(value) => update("value_color.enabled", value)} />
           <p className="spoken-text-help" id={valueColorHintId}>{VALUE_COLOR_HINT}</p>
-          {selected.value_color !== undefined && <PropertyInput label="Farbe für Eingesetztes" name="value_color" type="color" value={selected.value_color}
-            onCommit={(value) => update("value_color", value)} />}
+          {selected.value_color !== undefined && colorField("Farbe für Eingesetztes", "value_color")}
           <h4 className="property-group-title">Kontur</h4>
           <PropertyInput label="Kontur aktivieren" name="stroke.enabled" type="checkbox" value={selected.stroke !== null} onCommit={(value) => update("stroke.enabled", value)} />
           {selected.stroke && <>
-            <PropertyInput label="Konturfarbe" name="stroke.color" type="color" value={selected.stroke.color} onCommit={(value) => update("stroke.color", value)} />
+            {colorField("Konturfarbe", "stroke.color")}
             <PropertyInput label="Konturstärke (% Höhe)" name="stroke.width_pct" value={selected.stroke.width_pct} type="number" step="0.1"
               onCommit={(value) => update("stroke.width_pct", value)} />
           </>}
           <h4 className="property-group-title">Schatten</h4>
           <PropertyInput label="Schatten aktivieren" name="shadow.enabled" type="checkbox" value={selected.shadow !== null} onCommit={(value) => update("shadow.enabled", value)} />
           {selected.shadow && <>
-            <PropertyInput label="Schattenfarbe" name="shadow.color" type="color" value={selected.shadow.color} onCommit={(value) => update("shadow.color", value)} />
+            {colorField("Schattenfarbe", "shadow.color")}
             <PropertyInput label="Unschärfe (% Höhe)" name="shadow.blur_pct" value={selected.shadow.blur_pct} type="number" step="0.1"
               onCommit={(value) => update("shadow.blur_pct", value)} />
             <PropertyInput label="Versatz X (% Breite)" name="shadow.dx_pct" value={selected.shadow.dx_pct} type="number" step="0.1"
@@ -428,7 +433,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <h4 className="property-group-title">Hinterlegung</h4>
           <PropertyInput label="Hinterlegung aktivieren" name="bg.enabled" type="checkbox" value={selected.bg !== null} onCommit={(value) => update("bg.enabled", value)} />
           {selected.bg && <>
-            <PropertyInput label="Flächenfarbe" name="bg.color" type="color" value={selected.bg.color} onCommit={(value) => update("bg.color", value)} />
+            {colorField("Flächenfarbe", "bg.color")}
             <PropertyInput label="Eckenradius (% Höhe)" name="bg.radius_pct" value={selected.bg.radius_pct} type="number" step="0.1"
               onCommit={(value) => update("bg.radius_pct", value)} />
             <PropertyInput label="Innenabstand (% Höhe)" name="bg.pad_pct" value={selected.bg.pad_pct} type="number" step="0.1"
@@ -439,13 +444,13 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <h4 className="property-group-title">Rand und Licht</h4>
           <PropertyInput label="Rand anzeigen" name="border.enabled" type="checkbox" value={selected.border !== null} onCommit={(value) => update("border.enabled", value)} />
           {selected.border && <>
-            <PropertyInput label="Randfarbe" name="border.color" type="color" value={selected.border.color} onCommit={(value) => update("border.color", value)} />
+            {colorField("Randfarbe", "border.color")}
             <PropertyInput label="Randbreite (% Leinwandhöhe)" name="border.width_pct" value={selected.border.width_pct} type="number" step="0.1"
               onCommit={(value) => update("border.width_pct", value)} />
           </>}
           <PropertyInput label="Äußeres Leuchten" name="glow.enabled" type="checkbox" value={selected.glow !== null} onCommit={(value) => update("glow.enabled", value)} />
           {selected.glow && <>
-            <PropertyInput label="Leuchtfarbe" name="glow.color" type="color" value={selected.glow.color} onCommit={(value) => update("glow.color", value)} />
+            {colorField("Leuchtfarbe", "glow.color")}
             <PropertyInput label="Unschärfe (% Leinwandhöhe)" name="glow.blur_pct" value={selected.glow.blur_pct} type="number" step="0.1"
               onCommit={(value) => update("glow.blur_pct", value)} />
             <PropertyInput label="Ausbreitung (% Leinwandhöhe)" name="glow.spread_pct" value={selected.glow.spread_pct} type="number" step="0.1"
@@ -458,8 +463,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             disabled={effectChoices.length === 1} onCommit={(value) => updateFxType(String(value))} />
           <div className="layer-effect-parameters" data-fx-parameters>
             {selectedFx?.type === "shiny" && <>
-              <PropertyInput label="Lichtfarbe" name="fx.color" type="color" value={selectedFx.color}
-                onCommit={(value) => updateFxParameter("color", value)} />
+              {colorField("Lichtfarbe", "fx.color")}
               <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"
                 onCommit={(value) => updateFxParameter("period_ms", value)} />
               <PropertyInput label="Richtung" name="fx.direction" value={selectedFx.direction}
@@ -468,10 +472,8 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
               <div className="layer-effect-empty" aria-hidden="true" />
             </>}
             {selectedFx?.type === "aurora" && <>
-              <PropertyInput label="Farbe A" name="fx.color_a" type="color" value={selectedFx.color_a}
-                onCommit={(value) => updateFxParameter("color_a", value)} />
-              <PropertyInput label="Farbe B" name="fx.color_b" type="color" value={selectedFx.color_b}
-                onCommit={(value) => updateFxParameter("color_b", value)} />
+              {colorField("Farbe A", "fx.color_a")}
+              {colorField("Farbe B", "fx.color_b")}
               <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"
                 onCommit={(value) => updateFxParameter("period_ms", value)} />
               <PropertyInput label="Richtung" name="fx.direction" value={selectedFx.direction}
@@ -497,8 +499,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
               <div className="layer-effect-empty" aria-hidden="true" />
             </>}
             {selectedFx?.type === "particles" && <>
-              <PropertyInput label="Partikelfarbe" name="fx.color" type="color" value={selectedFx.color}
-                onCommit={(value) => updateFxParameter("color", value)} />
+              {colorField("Partikelfarbe", "fx.color")}
               <PropertyInput label="Anzahl" name="fx.count" value={selectedFx.count} type="number" step="1" min={4} max={24}
                 onCommit={(value) => updateFxParameter("count", value)} />
               <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"

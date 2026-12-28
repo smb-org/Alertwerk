@@ -1,7 +1,11 @@
+import { useState } from "react";
 import type { CompositionLayer } from "../../shared/types";
+import { openColorField } from "../color/ColorField";
+import { ColorSwatch } from "../color/ColorPicker";
 import { Icon } from "./AlertOverview";
 import { EditorIcon, type EditorIconName } from "./EditorIcon";
 import { useEditor } from "./hooks";
+import type { LayerColorPath } from "./layer-colors";
 import { selectionTitle } from "./layer-groups";
 import { selectedMediaIds } from "./media-selection";
 import type { EditorMedia } from "./preview";
@@ -12,7 +16,7 @@ const ALIGN = [["left", "Links"], ["center-x", "Horizontal mittig"], ["right", "
   ["top", "Oben"], ["center-y", "Vertikal mittig"], ["bottom", "Unten"]] as const;
 
 /** The field that holds the layer's main colour, if it has one. */
-function colorOf(layer: CompositionLayer): { property: string; color: string } | null {
+function colorOf(layer: CompositionLayer): { property: LayerColorPath; color: string } | null {
   if (layer.type === "text" || layer.type === "speaking") return { property: "color", color: layer.color };
   if (layer.type === "avatar") return layer.ring ? { property: "ring.color", color: layer.ring.color } : null;
   if (layer.type !== "shape" || !layer.fill) return null;
@@ -30,18 +34,21 @@ function alignedPosition(layer: CompositionLayer, how: (typeof ALIGN)[number][0]
   return { y: round(100 - layer.h) };
 }
 
-/** Shows the layer tab and moves the focus to one of its controls. */
-function reveal(from: HTMLElement, selector: string): void {
+/** Scrolls to a control of the layer tab, which must be shown, and focuses it unless `then` does something else with it. */
+function reveal(from: HTMLElement, selector: string, then = (target: HTMLElement): void => target.focus({ preventScroll: true })): void {
   const root = from.closest(".editor-workspace");
   requestAnimationFrame(() => {
     const target = root?.querySelector<HTMLElement>(`[data-editor-panel="layer"] ${selector}`);
-    target?.scrollIntoView?.({ block: "center" });
-    target?.focus({ preventScroll: true });
+    if (!target) return;
+    target.scrollIntoView?.({ block: "center" });
+    then(target);
   });
 }
 
 /** The actions of the selected layer, in a fixed row above the canvas so they never cover the alert. */
 export function LayerToolbar({ store, media }: { store: EditorStore; media: readonly EditorMedia[] }) {
+  /** Der Farbwähler, den der Knopf hier geöffnet hat. */
+  const [openPicker, setOpenPicker] = useState<{ close: () => void } | null>(null);
   const layer = useEditor(store, (snapshot) => snapshot.doc?.layers.find((item) => item.id === snapshot.selectedLayerId) ?? null);
   const hidden = useEditor(store, (snapshot) => layer !== null && snapshot.hiddenLayers.has(layer.id));
   const locked = useEditor(store, (snapshot) => layer !== null && snapshot.lockedLayers.has(layer.id));
@@ -85,10 +92,13 @@ export function LayerToolbar({ store, media }: { store: EditorStore; media: read
           });
         }}>{label}</button>)}</div>
     </details>
-    {color && <button type="button" data-toolbar-action="color" aria-label="Farbe wählen" title="Farbe wählen" onClick={(event) => {
+    {color && <button type="button" className="float-trigger" data-toolbar-action="color" aria-label="Farbe wählen" title="Farbe wählen"
+      aria-haspopup="dialog" aria-expanded={openPicker !== null} onClick={(event) => {
+      if (openPicker) { openPicker.close(); return; }
+      const button = event.currentTarget;
       store.actions.setPanelTab("layer");
-      reveal(event.currentTarget, `[data-property="${color.property}"]`);
-    }}><span className="toolbar-swatch" style={{ background: color.color }} /></button>}
+      reveal(button, `[data-property="${color.property}"]`, (input) => openColorField(input, button, setOpenPicker));
+    }}><ColorSwatch color={color.color} /></button>}
     {layer.type === "text" && <span className="toolbar-group">
       {button("smaller", "minus", "Schrift kleiner", () => resize(-0.5))}
       <span className="toolbar-value" title="Schriftgröße in % der Höhe">{String(layer.size_pct).replace(".", ",")}</span>

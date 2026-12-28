@@ -79,6 +79,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom). `event-log/`: Ansicht „Ereignisse“.
   - `rules/`: Linienplan und Regel-Editor. `editor/`: Galerie, Alert-Editor, Szene.
   - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
+  - `color/`: Farbfeld mit Farbwähler, für jede Farbe der Oberfläche; `editor/layer-colors.ts` bindet es an die Farben einer Ebene.
   - `channels/`: Kanalübersicht `/channels`. `search/`: Schnellsuche.
   - `data/`: API-Zugriff, Query-Schlüssel, Schreibwege. `styles/`: CSS, eine Datei je Bereich.
 - `tests/worker`, `tests/settings`, `tests/dashboard`: Vitest. `tests/e2e`: Playwright.
