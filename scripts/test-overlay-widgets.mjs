@@ -187,6 +187,43 @@ for (const [status, kept] of [[404, []], [503, [1, 2]]]) {
   });
 }
 
+// Scheitert die erste Nachfrage oder hat die Seite gerade erst neu geladen, erfährt sie es trotzdem. Neu laden darf sie nur
+// nach der ersten: `answers` sind die Antworten der Reihe nach, `null` steht für einen Abruf ohne Netz.
+for (const [name, { answers, marked = false, gone, reloads = 0 }] of Object.entries({
+  "no network, then 404": { answers: [null, 404], gone: true },
+  "503, then 404": { answers: [503, 404], gone: true },
+  "503 twice, then 404": { answers: [503, 503, 404], gone: true },
+  "404 right after a reload": { answers: [404], marked: true, gone: true },
+  "200 right after a reload, then 404": { answers: [200, 404], marked: true, gone: true },
+  "200 right after a reload, again and again": { answers: [200, 200, 200], marked: true, gone: false },
+  "no network, then 200": { answers: [null, 200, 200], gone: false },
+  "200 at once": { answers: [200], gone: false, reloads: 1 }
+})) {
+  await check(`asking for the page while reconnecting fails: ${name}`, async () => {
+    const probes = [];
+    let failure = 0;
+    const page = await open({ session: marked ? { "alertwerk.reload.overlay": String(Date.now()) } : {}, fetch: () => {
+      const status = answers[probes.length];
+      probes.push(failure);
+      return status === null ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve({ status });
+    } });
+    page.show([{ id: 1 }, { id: 2 }]);
+    let now = 0;
+    for (failure = 1; failure <= answers.length * 5; failure += 1) {
+      assert.deepEqual(page.shown(), [1, 2], `before failure ${String(failure)}`);
+      page.sockets.filter(({ url }) => url.includes("/ws?r=")).at(-1).dispatch("close", { code: 1006, reason: "" });
+      await page.advanceTo(now += 31_000);
+    }
+    assert.deepEqual(probes, answers.map((_, index) => (index + 1) * 5));
+    assert.deepEqual(page.shown(), gone ? [] : [1, 2]);
+    assert.equal(page.reloads(), reloads);
+    const opened = page.sockets.length;
+    await page.advanceTo(now + 62_000);
+    assert.equal(page.sockets.length, opened, "nothing is left that connects again");
+    await page.close();
+  });
+}
+
 // Auch mit falscher Uhr des Rechners: Die Seite rechnet mit der Serverzeit, zu der sie ausgeliefert wurde.
 for (const clientClockSkewMs of [0, 3 * HOUR, -3 * HOUR]) {
   await check(`without a connection hide_at applies, client clock off by ${String(clientClockSkewMs)} ms`, async () => {

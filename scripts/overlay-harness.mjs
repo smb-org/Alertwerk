@@ -2,7 +2,8 @@
  * Test stand for the overlay page: bundles `stage.ts`, runs the generated browser script in a happy-dom window with a
  * clock the test controls, and replaces sockets and media elements by fakes. `entry` may point to the `stage.ts` of
  * another checkout, so two versions of the page can be compared by their `log`. `clientClockSkewMs` sets `Date.now()` of the
- * page wrong by that much. `fetch` answers the requests of the page; without it they fail.
+ * page wrong by that much. `fetch` answers the requests of the page; without it they fail. `session` is what its
+ * `sessionStorage` holds when it loads.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -54,11 +55,12 @@ async function bundleClientScript(entry) {
  * - `rejectPlay(url)` makes `play()` reject for that source, also for an element that does not exist yet,
  * - `log` is the time protocol: media calls, sent messages and visibility changes of the layers; assignments to
  *   `autoplay` stand only in the `entries` of the medium, so recorded protocols stay as they are,
+ * - `reloads()` counts how often the page reloaded itself; it runs on, as nothing replaces it,
  * - `script` is the text of the bundled browser script.
  * A rejected `play()` reaches the page in a microtask: `advanceTo` to the current time delivers it.
  */
 export async function createOverlayHarness({ entry = fileURLToPath(new URL("../src/stage.ts", import.meta.url)),
-  clientClockSkewMs = 0, fetch } = {}) {
+  clientClockSkewMs = 0, fetch, session = {} } = {}) {
   const script = await overlayClientScript(entry);
   let currentTime = 0;
   const log = [];
@@ -69,6 +71,8 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
   const mediaRecords = [];
   const rejectedUrls = new Set();
   const stageState = new Map();
+  const storage = new Map(Object.entries(session));
+  let reloads = 0;
   const note = (text) => { log.push(`${String(currentTime)} ${text}`); };
 
   class BrowserSocket {
@@ -246,7 +250,7 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     crypto: globalThis.crypto,
     btoa,
     location: { hash: "#obs=127.0.0.1:4455&pw=bundle-test-password", href: "https://alertwerk.test/o/x",
-      origin: "https://alertwerk.test" },
+      origin: "https://alertwerk.test", reload() { reloads += 1; } },
     document,
     innerWidth: 1920,
     innerHeight: 1080,
@@ -262,7 +266,8 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     clearTimeout(timer) { if (timer) timer.cancelled = true; },
     setInterval() { return 1; },
     clearInterval() {},
-    sessionStorage: { getItem() { return null; }, setItem() {} },
+    sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, String(value)); },
+      removeItem: (key) => { storage.delete(key); } },
     Math,
     Date: clientClockSkewMs === 0 ? Date : class extends Date { static now() { return Date.now() + clientClockSkewMs; } },
     JSON,
@@ -288,6 +293,7 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     log,
     sent,
     now: () => currentTime,
+    reloads: () => reloads,
     send(message) {
       if (link.readyState !== BrowserSocket.OPEN) link.dispatch("open");
       link.dispatch("message", { data: JSON.stringify(message) });

@@ -1425,17 +1425,19 @@ function socketClientRuntime(): string {
       try{socket.send('ping');}catch{try{socket.close();}catch{}}
     };
     const checkPong=()=>{if(socket&&socket.readyState===WebSocket.OPEN&&Date.now()-lastPong>45000){try{socket.close(4000,'heartbeat_timeout');}catch{}}};
-    const probeReload=async()=>{
-      if(stopped||hasMarker())return;
+    // Fragt, ob es die Seite noch gibt. Neu laden darf nur die erste Nachfrage, die späteren suchen allein nach dem 404.
+    const probeReload=async(mayReload)=>{
+      if(stopped)return;
       try{
         const response=await fetch(location.href,{cache:'no-store'});
         if(response.status===404){stopped=true;if(handlers.onGone)handlers.onGone();return;}
+        if(!mayReload)return;
         if(response.status===200)requestReload(true);
       }catch{}
     };
     const scheduleRetry=()=>{
       if(stopped||reconnectTimer!==null)return;
-      failures++;if(failures===5)void probeReload();
+      failures++;if(failures%5===0)void probeReload(failures===5&&!hasMarker());
       const wait=Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400);
       reconnectTimer=setTimeout(()=>{reconnectTimer=null;connect();},wait);
     };
