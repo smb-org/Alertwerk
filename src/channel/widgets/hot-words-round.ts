@@ -1,5 +1,6 @@
 import {
-  HOT_WORDS_LIMITS, isEmoteId, matchesHotWordBlockTerms, type HotWordPick, type HotWordsData, type HotWordsSettings
+  HOT_WORDS_LIMITS, isEmoteId, matchesHotWordBlockTerms, type HotWordPick, type HotWordsData, type HotWordsSettings,
+  type SevenTvEmote
 } from "../../shared/hot-words";
 import { isRecord } from "../helpers";
 
@@ -13,6 +14,7 @@ interface HotWord {
   n: number;
   label: string;
   emote_id: string | null;
+  seventv?: SevenTvEmote;
 }
 
 /**
@@ -85,8 +87,8 @@ export function countWord(round: HotWordsRound, userId: string, pick: HotWordPic
   return true;
 }
 
-function addWord(round: HotWordsRound, { key, label, emote_id }: HotWordPick): HotWord {
-  const word = { id: round.next, n: 0, label, emote_id };
+function addWord(round: HotWordsRound, { key, label, emote_id, seventv }: HotWordPick): HotWord {
+  const word: HotWord = { id: round.next, n: 0, label, emote_id, ...withSevenTv(seventv) };
   round.words[key] = word;
   round.next += 1;
   return word;
@@ -165,9 +167,9 @@ export function roundView(round: HotWordsRound, settings: HotWordsSettings, bloc
   const [least, most] = round.answers ? [0, HOT_WORDS_LIMITS.answers] : [settings.min_persons, settings.entries];
   const ranking = Object.values(round.words).filter(({ n }) => n >= least)
     .sort((a, b) => b.n - a.n || a.id - b.id);
-  for (const { label, emote_id, n } of ranking) {
+  for (const { label, emote_id, seventv, n } of ranking) {
     if (rows.length >= most) break;
-    if (!matchesHotWordBlockTerms(label, blockTerms)) rows.push({ label, emote_id, n });
+    if (!matchesHotWordBlockTerms(label, blockTerms)) rows.push({ label, emote_id, ...withSevenTv(seventv), n });
   }
   return { persons: Object.keys(round.persons).length, rows, ...(round.answers ? { fixed: true } : {}) };
 }
@@ -191,11 +193,11 @@ export function parseRound(raw: unknown): HotWordsRound | null {
   const known = new Set<number>();
   for (const [key, word] of Object.entries(raw.words)) {
     if (!isRecord(word)) return null;
-    const { id, n, label, emote_id } = word;
+    const { id, n, label, emote_id, seventv } = word;
     if (!isId(id) || known.has(id) || !isCount(n) || n < (answers ? 0 : 1) || !isText(label) || !isEmote(emote_id) ||
-      (answers && !answers.some((answer) => answer.key === key))) return null;
+      !isSevenTv(seventv) || (answers && !answers.some((answer) => answer.key === key))) return null;
     known.add(id);
-    round.words[key] = { id, n, label, emote_id };
+    round.words[key] = { id, n, label, emote_id, ...withSevenTv(seventv) };
   }
   return round;
 }
@@ -206,9 +208,9 @@ function parseAnswers(raw: unknown): HotWordPick[] | undefined {
   const answers = new Map<string, HotWordPick>();
   for (const answer of raw as unknown[]) {
     if (!isRecord(answer)) return undefined;
-    const { key, label, emote_id } = answer;
-    if (!isText(key) || answers.has(key) || !isText(label) || !isEmote(emote_id)) return undefined;
-    answers.set(key, { key, label, emote_id });
+    const { key, label, emote_id, seventv } = answer;
+    if (!isText(key) || answers.has(key) || !isText(label) || !isEmote(emote_id) || !isSevenTv(seventv)) return undefined;
+    answers.set(key, { key, label, emote_id, ...withSevenTv(seventv) });
   }
   return [...answers.values()];
 }
@@ -219,6 +221,15 @@ function isText(value: unknown): value is string {
 
 function isEmote(value: unknown): value is string | null {
   return value === null || isEmoteId(value);
+}
+
+function isSevenTv(value: unknown): value is SevenTvEmote | undefined {
+  return value === undefined || (isRecord(value) && isEmoteId(value.id) && typeof value.animated === "boolean");
+}
+
+/** A copy, and only for an emote of 7TV: every other word is stored and sent without the field. */
+function withSevenTv(emote: SevenTvEmote | undefined): { seventv?: SevenTvEmote } {
+  return emote ? { seventv: { id: emote.id, animated: emote.animated } } : {};
 }
 
 function isCount(value: unknown): value is number {

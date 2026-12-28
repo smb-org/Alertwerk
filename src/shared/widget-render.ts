@@ -48,19 +48,19 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
     const list = doc.createElement("div");
     Object.assign(list.style, { position: "relative", transition: move("height") });
     const shown = new Map<string, Row>();
-    const addRow = (label: string, emoteId: string | null): Row => {
+    const addRow = (label: string, imageUrl: string | null): Row => {
       const root = add(list, { position: "absolute", left: "0", top: "0", width: "100%", height: `${String(rowHeight)}px`,
         display: "flex", alignItems: "center", gap: "12px", lineHeight: `${String(rowHeight)}px`, transition: move("transform") });
       root.dataset.widgetRow = "";
       const rank = add(root, { flex: "none", width: "36px", color: "#a3b8b2" });
       const word = add(root, { ...oneLine, flex: "none", width: "220px", height: "100%" });
-      if (emoteId === null) word.textContent = label;
+      if (imageUrl === null) word.textContent = label;
       else {
         const image = doc.createElement("img");
         Object.assign(image.style, { display: "block", height: "40px", maxWidth: "100%", marginTop: "2.5px", objectFit: "contain" });
         image.alt = label;
         image.addEventListener("error", () => { word.textContent = label; });
-        image.src = `https://static-cdn.jtvnw.net/emoticons/v2/${emoteId}/static/dark/2.0`;
+        image.src = imageUrl;
         word.appendChild(image);
       }
       const track = add(root, { flex: "1", minWidth: "0" });
@@ -69,21 +69,30 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
       return { root, rank, bar, count };
     };
 
+    const isId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_]{1,64}$/.test(value);
+    /** Das Standbild eines Emotes, `null` für ein Wort. */
+    const imageOf = (twitchId: unknown, seventv: unknown): string | null => {
+      if (isId(twitchId)) return `https://static-cdn.jtvnw.net/emoticons/v2/${twitchId}/static/dark/2.0`;
+      const { id, animated } = (seventv ?? {}) as { id?: unknown; animated?: unknown };
+      // „_static“ gibt es nur von animierten.
+      return isId(id) ? `https://cdn.7tv.app/emote/${id}/${animated === true ? "2x_static" : "2x"}.webp` : null;
+    };
+
     element.drawWidgetData = (data) => {
       const given = (typeof data === "object" && data !== null ? data : {}) as { persons?: unknown; rows?: unknown; fixed?: unknown };
       // Vorgegebene Antworten stehen alle da, auch die ohne Stimme.
       const [least, most] = given.fixed === true ? [0, maxRows] : [1, entries];
       persons.textContent = typeof given.persons === "number" && given.persons >= 0 ? `${String(given.persons)} dabei` : "";
       // Dasselbe Wort als Emote und als Text sind zwei Zeilen.
-      const ranking = new Map<string, { label: string; emoteId: string | null; n: number }>();
+      const ranking = new Map<string, { label: string; imageUrl: string | null; n: number }>();
       for (const raw of Array.isArray(given.rows) ? given.rows as unknown[] : []) {
         if (ranking.size >= most) break;
         if (typeof raw !== "object" || raw === null) continue;
-        const { label, emote_id, n } = raw as Record<string, unknown>;
+        const { label, emote_id, seventv, n } = raw as Record<string, unknown>;
         if (typeof label !== "string" || label === "" || typeof n !== "number" || !(n >= least)) continue;
-        const emoteId = typeof emote_id === "string" && /^[A-Za-z0-9_]{1,64}$/.test(emote_id) ? emote_id : null;
-        const key = emoteId === null ? `text:${label}` : `emote:${emoteId}`;
-        if (!ranking.has(key)) ranking.set(key, { label, emoteId, n });
+        const imageUrl = imageOf(emote_id, seventv);
+        const key = imageUrl === null ? `text:${label}` : `image:${imageUrl}`;
+        if (!ranking.has(key)) ranking.set(key, { label, imageUrl, n });
       }
       for (const [key, { root }] of shown) {
         if (ranking.has(key)) continue;
@@ -99,9 +108,9 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
       }
       let place = 0;
       let highest = 0;
-      for (const [key, { label, emoteId, n }] of ranking) {
+      for (const [key, { label, imageUrl, n }] of ranking) {
         // Vorhandene Zeilen bleiben im Dokument, wo sie sind: Umhängen bräche ihre Bewegung ab.
-        const row = shown.get(key) ?? addRow(label, emoteId);
+        const row = shown.get(key) ?? addRow(label, imageUrl);
         shown.set(key, row);
         if (place === 0) highest = n;
         row.root.style.transform = `translateY(${String(place * rowHeight)}px)`;

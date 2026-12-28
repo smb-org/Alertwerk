@@ -6,8 +6,11 @@ import { testActor } from "./actor";
 import {
   addChannel, call, lastSeq, manageChannels, openOverlay, remove, send, snapshot, sql, type Channel, type Json
 } from "./restore-fixtures";
+import { uniqueTwitchId } from "./test-ids";
 import { holdFetchRequest } from "./test-lifecycle";
-import { exported, exportOf, importInto, newWidget, show, withoutReconciliation } from "./widget-fixtures";
+import {
+  changeWidget, exported, exportOf, importInto, newWidget, openPage, SETTINGS, show, withoutReconciliation, withoutWidgetTimer
+} from "./widget-fixtures";
 
 // The emotes of 7TV: fetched after the alarm tick, kept in `kv`, and read by the chat without the network.
 
@@ -338,5 +341,83 @@ describe("without Hot Words the lists are forgotten", () => {
     // A new widget does not wait for the pause of the old one.
     await newWidget(channel);
     expect(await nextAt(channel)).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe("in the chat", () => {
+  const [ANNA, BEN] = [uniqueTwitchId(), uniqueTwitchId()];
+  let sequence = 0;
+  const write = (channel: Channel, person: string, text: string): Promise<unknown> => {
+    sequence += 1;
+    return channel.rpc.ingest!("channel.chat.message", "1", `nachricht-${String(sequence)}`, Date.now(), {
+      broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal", chatter_user_id: person,
+      chatter_user_login: "person", chatter_user_name: "Person", message_id: `m${String(sequence)}`, message_type: "text",
+      message: { text, fragments: [{ type: "text", text }] }, badges: [], color: null, cheer: null, reply: null,
+      channel_points_custom_reward_id: null, source_broadcaster_user_id: null });
+  };
+  /** The rows as a page that is opened now gets them. */
+  const rowsOf = async (channel: Channel): Promise<Json[]> => {
+    const news = await openPage(channel);
+    await runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown) => (instance as { notifyWidgets(): void }).notifyWidgets());
+    return (await news()).at(-1)!.items[0].data.rows as Json[];
+  };
+  const CATJAM = { label: "catJAM", emote_id: null, seventv: { id: "id1", animated: true } };
+  const EMOTES = [entry("catJAM", "id1", true), entry("D:", "id2"), entry("und", "id3")];
+
+  async function shown(...emotes: Json[]): Promise<Channel> {
+    const channel = await addChannel();
+    await withoutWidgetTimer(channel);
+    await channel.rpc.setSevenTvForTest!(emotes);
+    await show(channel, await changeWidget(channel, await newWidget(channel), { settings: { ...SETTINGS, min_persons: 1 } }));
+    await channel.rpc.setFetchFixturesForTest!([]);
+    return channel;
+  }
+
+  it("an emote counts as itself, without the network", async () => {
+    const channel = await shown(...EMOTES);
+    await channel.rpc.fetchSevenTvForTest!();
+    for (const person of [ANNA, BEN]) await write(channel, person, "der catJAM");
+    await write(channel, ANNA, "D:");
+    await write(channel, BEN, "und ja");
+    await write(channel, BEN, "catjam");
+    expect(await rowsOf(channel)).toEqual([{ ...CATJAM, n: 2 }, { label: "D:", emote_id: null, seventv: { id: "id2", animated: false }, n: 1 },
+      { label: "und", emote_id: null, seventv: { id: "id3", animated: false }, n: 1 }, { label: "catjam", emote_id: null, n: 1 }]);
+    expect(await asked(channel)).toEqual([]);
+  });
+
+  it("without the lists its name is a word, and what was counted stays when they come", async () => {
+    const channel = await shown();
+    await write(channel, ANNA, "catJAM");
+    await channel.rpc.setSevenTvForTest!(EMOTES);
+    await write(channel, BEN, "catJAM");
+    expect(await rowsOf(channel)).toEqual([{ label: "catJAM", emote_id: null, n: 1 }, { ...CATJAM, n: 1 }]);
+  });
+
+  it("a blocked term applies to its name", async () => {
+    const channel = await shown(...EMOTES);
+    await channel.rpc.setBlockTermsForTest!(["catjam"]);
+    await write(channel, ANNA, "catJAM");
+    expect(await rowsOf(channel)).toEqual([]);
+  });
+
+  it.each(["catJAM", "catjam"])("`!hotwords weg %s` keeps it out until the round ends, also after a restart", async (name) => {
+    const channel = await shown(...EMOTES);
+    await write(channel, ANNA, "catJAM");
+    await write(channel, channel.id, `!hotwords weg ${name}`);
+    await evictDurableObject(env.CHANNEL.getByName(channel.id));
+    await withoutWidgetTimer(channel);
+    for (const text of ["catJAM", "catjam", "D:"]) await write(channel, BEN, text);
+    expect(await rowsOf(channel)).toMatchObject([{ label: "D:", n: 1 }]);
+  });
+
+  it("it can be an answer, which its name in small letters gives as well", async () => {
+    const channel = await shown(...EMOTES);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 4_000);
+    await write(channel, channel.id, "!hotwords catJAM D: 2");
+    await write(channel, ANNA, "ich bin catJAM");
+    await write(channel, BEN, "catjam!");
+    await write(channel, BEN, "oh D:");
+    expect(await rowsOf(channel)).toMatchObject([{ ...CATJAM, n: 2 }, { label: "D:", n: 1 }, { label: "2", n: 0 }]);
   });
 });

@@ -17,10 +17,14 @@ export interface HotWordsSettings {
 /** Ein Emote von 7TV. Nur von einem animierten gibt es ein eigenes Standbild. */
 export interface SevenTvEmote { id: string; animated: boolean }
 
+/** Das Emote von 7TV mit genau diesem Namen. */
+export type SevenTvLookup = (name: string) => SevenTvEmote | undefined;
+
 /** Was das Overlay von einer Runde bekommt. */
 export interface HotWordsData {
   persons: number;
-  rows: Array<{ label: string; emote_id: string | null; n: number }>;
+  /** `seventv` gibt es nur bei einem Emote von 7TV, `emote_id` nur bei einem von Twitch. */
+  rows: Array<{ label: string; emote_id: string | null; seventv?: SevenTvEmote; n: number }>;
   /** Die Zeilen sind vorgegebene Antworten: Es erscheinen alle, auch die mit 0. */
   fixed?: boolean;
 }
@@ -66,11 +70,12 @@ export const HOT_WORDS_FILLERS: readonly string[] = [
 ];
 
 export interface HotWordPick {
-  /** Das Wort in Kleinbuchstaben, bei einem Emote `EMOTE_KEY` und seine ID. */
+  /** Das Wort in Kleinbuchstaben, bei einem Emote `EMOTE_KEY` oder `SEVENTV_KEY` und seine ID. */
   key: string;
   /** Wie die Person es geschrieben hat, bei einem Emote sein Name. */
   label: string;
   emote_id: string | null;
+  seventv?: SevenTvEmote;
 }
 
 /** Text und Fragmente einer Nachricht, wie Twitch sie liefert. */
@@ -82,8 +87,9 @@ export type HotWordsCommand =
   /** Zwei bis `HOT_WORDS_LIMITS.answers` verschiedene, wie getippt. */
   | { type: "answers"; answers: HotWordPick[] };
 
-/** Steht nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
+/** Stehen nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
 const EMOTE_KEY = "emote ";
+const SEVENTV_KEY = "7tv ";
 const EMOTE_ID = /^[A-Za-z0-9_]{1,64}$/;
 /** Was niemand sieht: Steuerzeichen, Zeichen ohne Breite, halbe Surrogate, leere Blindenschrift. */
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\u2800]/gu;
@@ -168,10 +174,10 @@ function readLogin(entry: string): string | null {
  * Sperrbegriffe prüft der Aufrufer am Ergebnis mit `matchesHotWordBlockTerms`: Hinter einem gesperrten Wort darf kein
  * späteres nachrücken.
  */
-export function pickHotWord(message: ChatText, fillers: ReadonlySet<string>): HotWordPick | null {
+export function pickHotWord(message: ChatText, fillers: ReadonlySet<string>, seventv?: SevenTvLookup): HotWordPick | null {
   if (startsWithChatCommand(withoutInvisible(message.text))) return null;
   let seen = 0;
-  for (const candidate of candidates(message.fragments)) {
+  for (const candidate of candidates(message.fragments, seventv)) {
     if (candidate && !fillers.has(candidate.key)) return candidate;
     seen += 1;
     if (seen >= HOT_WORDS_LIMITS.candidates) return null;
@@ -191,9 +197,9 @@ export function matchesHotWordBlockTerms(label: string, terms: readonly string[]
 }
 
 /** Die erste vorgegebene Antwort der Nachricht, wo immer sie steht. Füllwörter gibt es hier nicht. */
-export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[]): HotWordPick | null {
+export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[], seventv?: SevenTvLookup): HotWordPick | null {
   if (startsWithChatCommand(withoutInvisible(message.text))) return null;
-  for (const candidate of candidates(message.fragments)) {
+  for (const candidate of candidates(message.fragments, seventv)) {
     const answer = candidate && answers.find((other) => isSameAnswer(other, candidate));
     if (answer) return answer;
   }
@@ -209,13 +215,13 @@ function isSameAnswer(left: HotWordPick, right: HotWordPick): boolean {
  * `!hotwords`, `!hotwords stop`, `!hotwords weg <Wort>` und `!hotwords <Antwort> <Antwort> …`. Jeder andere Zusatz ist kein
  * Command, auch eine einzelne Antwort: Ein Tippfehler startet nie eine Runde.
  */
-export function parseHotWordsCommand({ text, fragments }: ChatText): HotWordsCommand | null {
+export function parseHotWordsCommand({ text, fragments }: ChatText, seventv?: SevenTvLookup): HotWordsCommand | null {
   const [command, first, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
   if (command !== "!hotwords") return null;
   if (first === undefined) return { type: "toggle" };
   if (first === "stop") return rest.length === 0 ? { type: "stop" } : null;
   if (!fragments.every((fragment) => isRecord(fragment) && (fragment.type === "text" || fragment.type === "emote"))) return null;
-  const words = candidates(fragments);
+  const words = candidates(fragments, seventv);
   // Der Command selbst.
   words.next();
   if (first === "weg") {
@@ -237,17 +243,25 @@ export function parseHotWordsCommand({ text, fragments }: ChatText): HotWordsCom
 }
 
 /** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers, GIFs und Unsichtbares fehlen. */
-function* candidates(fragments: unknown[]): Generator<HotWordPick | null, undefined> {
+function* candidates(fragments: unknown[], seventv?: SevenTvLookup): Generator<HotWordPick | null, undefined> {
   for (const fragment of fragments) {
     if (!isRecord(fragment) || typeof fragment.text !== "string") continue;
     const emoteId = fragment.type === "emote" && isRecord(fragment.emote) ? fragment.emote.id : null;
     if (isEmoteId(emoteId)) {
-      const name = capCharacters(withoutInvisible(fragment.text).trim(), HOT_WORDS_LIMITS.wordLength);
-      yield { key: EMOTE_KEY + emoteId, label: name || emoteId, emote_id: emoteId };
+      yield { key: EMOTE_KEY + emoteId, label: emoteLabel(fragment.text) || emoteId, emote_id: emoteId };
     } else if (fragment.type === "text" || fragment.type === "emote") {
-      for (const token of splitWords(fragment.text)) if (withoutInvisible(token)) yield readWord(token);
+      // Der Name bei 7TV gilt so, wie er getippt ist, auch mit Satzzeichen wie in „D:“.
+      for (const typed of fragment.text.split(/\s+/u)) {
+        const emote = seventv?.(typed);
+        if (emote) yield { key: SEVENTV_KEY + emote.id, label: emoteLabel(typed) || emote.id, emote_id: null, seventv: emote };
+        else for (const token of splitWords(typed)) if (withoutInvisible(token)) yield readWord(token);
+      }
     }
   }
+}
+
+function emoteLabel(name: string): string {
+  return capCharacters(withoutInvisible(name).trim(), HOT_WORDS_LIMITS.wordLength);
 }
 
 /** Ob das Overlay daraus die Adresse des Bilds bauen darf. */

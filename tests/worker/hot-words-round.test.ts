@@ -12,6 +12,8 @@ const pick = (text: string): HotWordPick => pickHotWord({ text, fragments: [{ ty
 const plain = (key: string): HotWordPick => ({ key, label: key, emote_id: null });
 const emote = (id: string, label: string): HotWordPick =>
   pickHotWord({ text: label, fragments: [{ type: "emote", text: label, emote: { id } }] }, new Set())!;
+const seventv = (id: string, label: string, animated = false): HotWordPick =>
+  pickHotWord({ text: label, fragments: [{ type: "text", text: label }] }, new Set(), () => ({ id, animated }))!;
 /** For tests in which it does not matter which message it was. */
 const countWord = (round: HotWordsRound, userId: string, word: HotWordPick, messageId = "fixture"): boolean =>
   countVote(round, userId, word, messageId);
@@ -51,6 +53,15 @@ describe("counting", () => {
     const round = roundOf([[emote("25", "Kappa"), 2], [pick("Kappa"), 1], [pick("e:25"), 1], [pick("e25"), 1]]);
     expect(roundView(round, EVERY_WORD, []).rows).toEqual([{ label: "Kappa", emote_id: "25", n: 2 },
       { label: "Kappa", emote_id: null, n: 1 }, { label: "e:25", emote_id: null, n: 1 }, { label: "e25", emote_id: null, n: 1 }]);
+  });
+
+  it("counts an emote of 7TV apart from both, and shows whether it is animated", () => {
+    const round = roundOf([[seventv("25", "Kappa", true), 3], [emote("25", "Kappa"), 2], [pick("Kappa"), 1]]);
+    const rows = [{ label: "Kappa", emote_id: null, seventv: { id: "25", animated: true }, n: 3 }, { label: "Kappa", emote_id: "25", n: 2 },
+      { label: "Kappa", emote_id: null, n: 1 }];
+    for (const read of [round, parseRound(stored(round))!]) expect(roundView(read, EVERY_WORD, []).rows).toEqual(rows);
+    removeWord(round, pick("kappa"));
+    expect(roundView(round, EVERY_WORD, []).rows).toEqual([]);
   });
 
   it("takes names that every object has for words and persons like any other", () => {
@@ -479,8 +490,10 @@ describe("a stored round", () => {
 
   it("stays below a megabyte, whatever the words are", () => {
     const round = startRound();
-    const words = Array.from({ length: HOT_WORDS_LIMITS.words }, (_, index) =>
-      plain("字".repeat(HOT_WORDS_LIMITS.wordLength - 1) + String.fromCodePoint(0x4e00 + index)));
+    // With an emote of 7TV each, which no word has: that is more than there can be.
+    const words = Array.from({ length: HOT_WORDS_LIMITS.words }, (_, index): HotWordPick => ({
+      ...plain("字".repeat(HOT_WORDS_LIMITS.wordLength - 1) + String.fromCodePoint(0x4e00 + index)),
+      seventv: { id: String(index).padStart(64, "x"), animated: false } }));
     for (let index = 0; index < HOT_WORDS_LIMITS.persons; index += 1) {
       for (let vote = 0; vote < HOT_WORDS_LIMITS.wordsPerPerson; vote += 1) {
         // As long as an id of Twitch gets.
@@ -511,6 +524,9 @@ describe("a stored round", () => {
     expect(parseRound(stale)).toEqual(stale);
     expect(parseRound({ ...good, words: { ...good.words, nein: other } })).not.toBeNull();
     expect(parseRound(fixed)).toEqual(fixed);
+    const emotes = { ...fixed, words: { ja: { ...good.words.ja, seventv: { id: "a1", animated: true } } },
+      answers: [{ ...ja, seventv: { id: "a1", animated: true } }, nein] };
+    expect(parseRound(emotes)).toEqual(emotes);
     // An answer that was removed has no word any more.
     expect(parseRound({ ...fixed, words: good.words })).not.toBeNull();
   });
@@ -539,6 +555,10 @@ describe("a stored round", () => {
     ["a word that is no object", { ...good, words: { ja: 1 } }], ["a number of zero", word({ n: 0 })], ["a broken number", word({ n: 1.5 })],
     ["a number as text", word({ n: "1" })], ["no label", word({ label: undefined })], ["an empty label", word({ label: "" })],
     ["an emote id that cannot be sent", word({ emote_id: "../x" })], ["no emote id", word({ emote_id: undefined })],
+    ["an emote of 7TV without an id", word({ seventv: { animated: true } })], ["an emote of 7TV that is null", word({ seventv: null })],
+    ["an id of 7TV that cannot be sent", word({ seventv: { id: "../x", animated: true } })],
+    ["an emote of 7TV that may be animated", word({ seventv: { id: "a1" } })],
+    ["an answer whose emote of 7TV cannot be sent", { ...fixed, answers: [ja, { ...nein, seventv: { id: "", animated: true } }] }],
     ["no id", word({ id: undefined })], ["an id as text", word({ id: "1" })], ["a broken id", word({ id: 0.5 })],
     ["a negative id", word({ id: -1 })], ["an id that was never given", word({ id: 2 })],
     ["an id twice", { ...good, words: { ...good.words, nein: { ...other, id: 1 } } }],

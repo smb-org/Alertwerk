@@ -587,6 +587,8 @@ describe("the alarm", () => {
 it("a message that is no command reads nothing more", async () => {
   const { channel } = await withWidget();
   await write(channel, VIEWER, "vorher");
+  // The emotes of 7TV are read once, for the first word that could be one.
+  await write(channel, VIEWER, "!hotwords 1");
   await runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, { storage }: DurableObjectState) => {
     const exec = vi.spyOn(storage.sql, "exec");
     const tap = (text: string): void => (instance as { tapChatForTest(event: unknown, messageId: string): void }).tapChatForTest(

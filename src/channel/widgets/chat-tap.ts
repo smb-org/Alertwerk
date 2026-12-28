@@ -12,6 +12,7 @@ import {
   announceSwitch, roundInMemory, runningRound, sendWidgetData, writeHidden, writeShown, writeWidgetLiveData, type RunningRound
 } from "./live";
 import { wasRemoved } from "./moderation";
+import { sevenTvEmote } from "./seventv";
 import { decodeWidgetSettings } from "./store";
 
 /**
@@ -80,7 +81,7 @@ export interface ChatTapContext extends WidgetContext {
  */
 export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, messageId: string, sentAt: number | null,
   now: number): void {
-  const command = readCommand(event);
+  const command = readCommand(ctx, event);
   if (command && command.type !== "remove") {
     obeySwitch(ctx, command, event, messageId, now);
     return;
@@ -91,9 +92,10 @@ export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, mes
   else countMessage(ctx, running, event, sentAt, now);
 }
 
-function readCommand({ message }: Record<string, unknown>): HotWordsCommand | null {
+function readCommand(ctx: ChatTapContext, { message }: Record<string, unknown>): HotWordsCommand | null {
   if (!isRecord(message) || typeof message.text !== "string" || !COMMAND_MARK.test(message.text)) return null;
-  return parseHotWordsCommand({ text: message.text, fragments: Array.isArray(message.fragments) ? message.fragments : [] });
+  return parseHotWordsCommand({ text: message.text, fragments: Array.isArray(message.fragments) ? message.fragments : [] },
+    (name) => sevenTvEmote(ctx, name));
 }
 
 /**
@@ -194,7 +196,8 @@ function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, ev
   if (wasRemoved(ctx.runtime, id, messageId, sentAt)) return;
 
   const text = { text: message.text, fragments: message.fragments };
-  const pick = round.answers ? pickHotWordAnswer(text, round.answers) : pickHotWord(text, fillers);
+  const seventv = (name: string): SevenTvEmote | undefined => sevenTvEmote(ctx, name);
+  const pick = round.answers ? pickHotWordAnswer(text, round.answers, seventv) : pickHotWord(text, fillers, seventv);
   if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
   if (isRemoved(round, pick) || hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
   const wasCapped = round.capped;

@@ -70,12 +70,15 @@ async function openOverlay(page: Page, context: BrowserContext, widget: WidgetVi
   return { overlay, messages, load, shown: overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`) };
 }
 
-/** Chat, wie Twitch ihn zustellt, aber ohne Twitch: der Reihe nach je eine Person und ihr Text. */
-async function write(page: Page, lines: Array<[person: string, text: string]>): Promise<void> {
+/**
+ * Chat, wie Twitch ihn zustellt, aber ohne Twitch: der Reihe nach je eine Person und ihr Text. `seventv` sind die Emotes, die
+ * der Kanal ab dann bei 7TV hat.
+ */
+async function write(page: Page, lines: Array<[person: string, text: string]>, seventv?: unknown[]): Promise<void> {
   const messages = lines.map(([person, text]) => ({ message_id: crypto.randomUUID(), broadcaster_user_id: STREAMER,
     chatter_user_id: person, chatter_user_login: `person_${person}`, chatter_user_name: `Person ${person}`, badges: [],
     message: { text, fragments: [{ type: "text", text }] } }));
-  const response = await page.context().request.post("/__test/chat", { data: { messages } });
+  const response = await page.context().request.post("/__test/chat", { data: { messages, seventv } });
   expect(response.status(), await response.text()).toBe(204);
 }
 
@@ -216,4 +219,34 @@ test("Hot Words shows given answers from the beginning and counts nothing else",
   await expect.poll(async () => (await ranking(shown)).map(([, answer]) => answer)).toEqual(["3", ...left]);
   await load(() => overlay.reload());
   await expect.poll(async () => (await ranking(shown)).slice(0, 2)).toEqual([["1", "3", "2"], ["2", "1", "0"]]);
+});
+
+test("Hot Words shows emotes of 7TV as still images, and by their name if one does not load", async ({ page, context }) => {
+  const image = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  const requests: string[] = [];
+  await context.route("https://cdn.7tv.app/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    requests.push(pathname);
+    await route.fulfill(pathname.includes("fehlt") ? { status: 404, body: "" } : { contentType: "image/gif", body: image });
+  });
+  await context.addInitScript(() => {
+    const blocked: string[] = [];
+    Object.assign(window, { blockedByPolicy: blocked });
+    document.addEventListener("securitypolicyviolation", ({ violatedDirective, blockedURI }) => {
+      blocked.push(`${violatedDirective} ${blockedURI}`);
+    });
+  });
+  const widget = await newWidget(page, "Hot Words", { min_persons: 1 });
+  const { overlay, shown } = await openOverlay(page, context, widget);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  const emote = (name: string, id: string, animated: boolean) => ({ id, name, data: { id, name, animated } });
+  await write(page, [["5001", "catJAM"], ["5002", "catJAM"], ["5003", "catJAM"], ["5004", "oh"], ["5005", "D:"], ["5006", "Weg"], ["5004", "ja"]],
+    [emote("catJAM", "bewegt", true), emote("D:", "still", false), emote("oh", "kurz", false), emote("Weg", "fehlt", true)]);
+
+  await expect.poll(() => ranking(shown)).toEqual([["1", "", "3"], ["2", "", "1"], ["3", "", "1"], ["4", "Weg", "1"], ["5", "ja", "1"]]);
+  const images = shown.locator("img");
+  await expect.poll(() => images.evaluateAll((found) =>
+    (found as HTMLImageElement[]).map(({ alt, complete, naturalWidth }) => [alt, complete && naturalWidth]))).toEqual([["catJAM", 1], ["oh", 1], ["D:", 1]]);
+  expect(requests.sort()).toEqual(["/emote/bewegt/2x_static.webp", "/emote/fehlt/2x_static.webp", "/emote/kurz/2x.webp", "/emote/still/2x.webp"]);
+  expect(await overlay.evaluate(() => (window as unknown as { blockedByPolicy: string[] }).blockedByPolicy)).toEqual([]);
 });

@@ -345,6 +345,72 @@ describe("a hidden prefix of a command", () => {
     });
 });
 
+describe("an emote of 7TV", () => {
+  const EMOTES = new Map([["catJAM", { id: "a1", animated: true }], ["D:", { id: "a2", animated: false }], [":tf:", { id: "a3", animated: false }],
+    ["(7TV)", { id: "a4", animated: true }], ["Kappa", { id: "a5", animated: false }], ["und", { id: "a6", animated: false }],
+    ["!join", { id: "a7", animated: false }], ["\u034f", { id: "a8", animated: false }], ["x".repeat(30), { id: "a9", animated: false }],
+    ["25", { id: "25", animated: false }], ["stop", { id: "b1", animated: false }], ["weg", { id: "b2", animated: false }]]);
+  const lookup = (name: string) => EMOTES.get(name);
+  const messageOf = (...fragments: unknown[]) =>
+    ({ text: fragments.map((fragment) => (fragment as { text: string }).text).join(""), fragments });
+  const pickWith = (...fragments: unknown[]) => pickHotWord(messageOf(...fragments), FILLERS, lookup);
+  const seventv = (name: string, label = name) =>
+    ({ key: `7tv ${EMOTES.get(name)!.id}`, label, emote_id: null, seventv: EMOTES.get(name)! });
+
+  it.each([["catJAM", "catJAM"], ["D:", "D:"], ["der :tf: ja", ":tf:"], ["\u3000(7TV)\u2003ja", "(7TV)"], ["und", "und"]])(
+    "is found in %j as it was typed", (message, name) => {
+      expect(pickWith(text(message))).toEqual(seventv(name));
+    });
+
+  it.each([["catjam", "catjam", "catjam"], ["catJAM!", "catjam", "catJAM"], ["d:", "d", "d"], ["(D:)", "d", "D"], ["Und nein", "nein", "nein"],
+    ["cat\u200bJAM", "catjam", "catJAM"]])("is not what %j means", (message, key, label) => {
+    expect(pickWith(text(message))).toEqual(word(key, label));
+  });
+
+  it("gives way to an emote of Twitch with the same name", () => {
+    expect(pickWith(emote("25"), text(" catJAM"))).toEqual({ key: "emote 25", label: "Kappa", emote_id: "25" });
+    expect(pickWith(text("Kappa"))).toEqual(seventv("Kappa"));
+  });
+
+  it("never has the key of a word or of an emote of Twitch, not even with the same id", () => {
+    const keys = [pickWith(text("25"))!.key, pickOf(text("25"))!.key, pickOf(emote("25"))!.key, pickOf(text("7tv\u00a025"))!.key];
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("has a label that can be shown", () => {
+    expect(pickWith(text("x".repeat(30)))!.label).toBe("x".repeat(HOT_WORDS_LIMITS.wordLength));
+    expect(pickWith(text("\u034f"))!.label).toBe("a8");
+  });
+
+  it("does not count in a command", () => {
+    for (const message of ["!join", "!drop catJAM", "/me catJAM"]) expect(pickWith(text(message)), message).toBeNull();
+  });
+
+  it("splits a text into the same words as before", () => {
+    for (const message of ["geht\u00b4s", "\u00a8 ja", "a\u00a8b", "\u2003ja\u3000nein", "\ufeffja", "\u00a0\uff11\u2028"]) {
+      expect(pickWith(text(message)), JSON.stringify(message)).toEqual(pickOf(text(message)));
+    }
+  });
+
+  it("is what `weg` names, and can be an answer", () => {
+    const command = (...fragments: unknown[]) => parseHotWordsCommand(messageOf(...fragments), lookup);
+    expect(command(text("!hotwords weg D:"))).toEqual({ type: "remove", word: seventv("D:") });
+    expect(command(text("!hotwords weg weg"))).toEqual({ type: "remove", word: seventv("weg") });
+    expect(command(text("!hotwords weg D: ja"))).toBeNull();
+    expect(command(text("!hotwords catJAM D: 2"))).toEqual({ type: "answers", answers: [seventv("catJAM"), seventv("D:"), word("2", "2")] });
+    // The first word stays reserved, whatever it is called there.
+    expect(command(text("!hotwords stop"))).toEqual({ type: "stop" });
+    for (const message of ["!hotwords stop 2", "!hotwords weg 1 2"]) expect(command(text(message)), message).toBeNull();
+  });
+
+  it("is the same answer as the word of its name", () => {
+    const answerOf = (answers: ReturnType<typeof word>[], message: string) => pickHotWordAnswer(messageOf(text(message)), answers, lookup)?.key;
+    expect(answerOf([seventv("catJAM"), word("2", "2")], "na catjam")).toBe("7tv a1");
+    expect(answerOf([word("catjam", "catjam"), word("2", "2")], "na catJAM")).toBe("catjam");
+    expect(answerOf([seventv("D:"), word("2", "2")], "oh D: 2")).toBe("7tv a2");
+  });
+});
+
 it("limits and times are those of the spec", () => {
   expect(HOT_WORDS_LIMITS).toEqual({ persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50,
     answers: 10 });
