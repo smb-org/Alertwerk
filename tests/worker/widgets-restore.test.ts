@@ -58,7 +58,8 @@ describe("a deleted widget", () => {
       elements: [{ kind: "widget", key: widget.record_id, name: "Runde", status: "full", issues: [] }] });
     const notices = await countNotices(channel);
     expect(await restore(channel, [seq])).toMatchObject({ restored: 1 });
-    expect(await notices()).toBe(1);
+    // It comes back hidden.
+    expect(await notices()).toBe(0);
 
     expect(await stored(channel)).toEqual([{ ...before[0], revision: highWater + 1, updated_at: expect.any(Number) }]);
     expect(await places(channel)).toEqual(placesBefore);
@@ -243,10 +244,12 @@ describe("the history", () => {
 });
 
 describe("the overlays", () => {
-  it("hear nothing of a restore without widgets, nor of a refused one", async () => {
+  it("hear nothing of a restore without widgets, nor of a refused one, while a widget is shown", async () => {
     const channel = await addChannel();
-    const alert = await newAlert(channel, "Tanz");
-    const [alertSeq, widgetSeq] = [await remove(channel, "/alerts", alert), await remove(channel, "/widgets", await newWidget(channel))];
+    const alertSeq = await remove(channel, "/alerts", await newAlert(channel, "Tanz"));
+    const widget = await change(channel, await newWidget(channel), { name: "Runde" });
+    const widgetSeq = widget.seq as number;
+    await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
     const notices = await countNotices(channel);
     await restore(channel, [alertSeq]);
     expect(await notices()).toBe(0);

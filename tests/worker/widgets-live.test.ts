@@ -7,6 +7,7 @@ import { serverKind } from "../../src/channel/widgets/kinds";
 import {
   clearWidgetLive, hideDueWidgets, hideWidget, nextWidgetDueAt, readWidgetLive, showWidget, writeWidgetLiveData
 } from "../../src/channel/widgets/live";
+import { ChannelObject } from "../../src/channel";
 import { deleteWidget, listWidgets } from "../../src/channel/widgets/store";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
@@ -167,6 +168,39 @@ describe("hiding by itself", () => {
       clearWidgetLive(ctx);
       expect(nextWidgetDueAt(ctx)).toBeNull();
     });
+  });
+
+  it("asks only a schema that has the table, also a later one", async () => {
+    const channel = await addChannel();
+    await within(channel, (ctx) => {
+      insertShown(ctx, NOW);
+      for (const [version, at] of [["17", null], ["18", NOW], ["19", NOW]] as const) {
+        ctx.writeKv("schema_version", version);
+        expect(nextWidgetDueAt(ctx), version).toBe(at);
+      }
+      ctx.writeKv("schema_version", "18");
+    });
+  });
+
+  it("a start from schema 11, which plans the alarm in the middle of the migrations, plans it without an error", async () => {
+    const channel = await addChannel();
+    await channel.rpc.installVersion11RuleFixtureForTest!([{ event_type: "channel.subscribe", position: 0, name: "Alt",
+      conditions: { v: 1, all: [] }, always_actions: [{ type: "alert", alert_id: 1 }], choices: [] }]);
+    await channel.rpc.suppressAlarmsForTest!(false);
+    // Nobody waits for that alarm, and `drainBackgroundWorkForTest` hides its error.
+    const prototype = ChannelObject.prototype as unknown as { nextWake(...args: unknown[]): Promise<void> };
+    const real = prototype.nextWake;
+    const versions: string[] = [];
+    const nextWake = vi.spyOn(prototype, "nextWake").mockImplementation(function (this: unknown, ...args) {
+      versions.push((this as { readKv(key: string): string }).readKv("schema_version"));
+      return real.apply(this as typeof prototype, args);
+    });
+    await evictDurableObject(env.CHANNEL.getByName(channel.id));
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "18" }]);
+    await channel.rpc.drainBackgroundWorkForTest!();
+    expect(versions).toContain("12");
+    expect(versions).toContain("18");
+    expect(new Set(nextWake.mock.settledResults.map((result) => result.type))).toEqual(new Set(["fulfilled"]));
   });
 
   it("the route plans the alarm for the time to hide, and hiding by hand plans it again without", async () => {

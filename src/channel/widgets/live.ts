@@ -1,5 +1,5 @@
 import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
-import type { ChangeContext } from "../changes/context";
+import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
 import type { WidgetContext } from "./context";
@@ -16,6 +16,9 @@ import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
  */
 
 type Sql = Pick<ChangeContext, "sql">;
+
+/** The version that brought `widget_live`. */
+const WIDGET_SCHEMA_VERSION = 18;
 
 /** Always begins anew, also for a widget that is already shown. */
 export function showWidget(ctx: WidgetContext, id: number, now: number):
@@ -42,8 +45,12 @@ export function hideDueWidgets(ctx: Sql, now: number): number {
   return ctx.sql.exec("DELETE FROM widget_live WHERE hide_at <= ? RETURNING widget_id", now).toArray().length;
 }
 
-/** When the next widget has to be hidden, null if none is shown. */
-export function nextWidgetDueAt(ctx: Sql): number | null {
+/**
+ * When the next widget has to be hidden, null if none is shown. `nextWake` can already ask in the middle of the migrations,
+ * when there is no table yet. Unlike for `canCleanUp`, a later version counts: widgets have to be hidden there, too.
+ */
+export function nextWidgetDueAt(ctx: ChangeContext): number | null {
+  if (storedSchemaVersion(ctx) < WIDGET_SCHEMA_VERSION) return null;
   return ctx.sql.exec<{ at: number | null }>("SELECT MIN(hide_at) AS at FROM widget_live").one().at;
 }
 
@@ -72,6 +79,15 @@ export function sendWidgetData(ctx: WidgetContext, id: number, data: unknown): v
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   const message = { t: "widget_data", id, data: serverKind(row.kind).view(data, settings) };
   for (const receiver of sockets) ctx.send(receiver, message);
+}
+
+/**
+ * What the pages show, as a text to compare: only if it differs do they need a message. Null if no widget is shown, whatever
+ * the size of the scene.
+ */
+export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize">): string | null {
+  const items = shownItems(ctx);
+  return items.length === 0 ? null : JSON.stringify({ scene: ctx.sceneSize(), items });
 }
 
 /** By id, without a kind that this version does not know. */

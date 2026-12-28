@@ -7,7 +7,7 @@ import { serverKind } from "../../src/channel/widgets/kinds";
 import { sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
-import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, send, sql, type Channel, type Json } from "./restore-fixtures";
+import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
 
 manageChannels();
 
@@ -24,6 +24,11 @@ const hide = (channel: Channel, widget: Json): Promise<Json> => call(channel, "P
 const change = (channel: Channel, widget: Json, patch: Json): Promise<Json> =>
   call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
 const listed = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/widgets")).widgets as Json[];
+
+async function restore(channel: Channel, ...seqs: number[]): Promise<void> {
+  const { plan_id } = await check(channel, seqs);
+  await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+}
 
 const within = <T>(channel: Channel, run: (ctx: WidgetContext, state: DurableObjectState) => T): Promise<T> =>
   runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, state: DurableObjectState) =>
@@ -164,9 +169,29 @@ describe("every open page hears of", () => {
 
   it("nothing that happens to a hidden widget", async () => {
     const { channel, widget, pages } = await setup();
-    const current = await change(channel, await change(channel, widget, { name: "Runde", settings: {} }), { place: PLACE });
-    await call(channel, "DELETE", `/widgets/${String(widget.id)}`, identity(current));
-    await newWidget(channel);
+    await change(channel, await change(channel, widget, { name: "Runde", settings: {} }), { place: PLACE });
+    await restore(channel, await lastSeq(channel));
+    const [current] = await listed(channel);
+    expect(current).toMatchObject({ name: "Runde", place: DEFAULT_WIDGET_PLACE, live: null });
+    await restore(channel, await remove(channel, "/widgets", current!));
+    expect(await listed(channel)).toMatchObject([{ name: "Runde", live: null }]);
+    expect(await news(channel, ...pages)).toEqual([]);
+  });
+
+  it("nothing of a hidden widget that is restored while another one is shown", async () => {
+    const { channel, widget, pages } = await setup();
+    await insertOther(channel, 7, "Zweites");
+    await show(channel, { id: 7 });
+    await news(channel, ...pages);
+    await change(channel, widget, { name: "Runde" });
+    await restore(channel, await lastSeq(channel));
+    expect(await news(channel, ...pages)).toEqual([]);
+  });
+
+  it("no other size of the scene while nothing is shown", async () => {
+    const { channel, pages } = await setup();
+    await call(channel, "PUT", "/config", { alert_box: { preset: "custom", w: 800, h: 600 }, expected_revision: 1 });
+    await restore(channel, await lastSeq(channel));
     expect(await news(channel, ...pages)).toEqual([]);
   });
 
@@ -183,9 +208,7 @@ describe("every open page hears of", () => {
     await show(channel, widget);
     await change(channel, widget, { name: "Runde", place: PLACE });
     await news(channel, ...pages);
-    const seqs = [await lastSeq(channel)];
-    const { plan_id } = await check(channel, seqs);
-    await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+    await restore(channel, await lastSeq(channel));
     const received = await news(channel, ...pages);
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({ t: "widgets", items: [{ id: widget.id, name: "Wörter", place: DEFAULT_WIDGET_PLACE }] });
@@ -197,12 +220,11 @@ describe("every open page hears of", () => {
     await news(channel, ...pages);
     await call(channel, "PUT", "/config", { alert_box: { preset: "custom", w: 800, h: 600 }, expected_revision: 1 });
     expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", scene: { w: 800, h: 600 }, items: [{ id: widget.id }] }]);
-    const seqs = [await lastSeq(channel)];
+    const seq = await lastSeq(channel);
     const revision = Number((await sql(channel, "SELECT value FROM kv WHERE key = 'settings_revision'"))[0]!.value);
     await call(channel, "PUT", "/config", { timezone: "Europe/Paris", expected_revision: revision });
     expect(await news(channel, ...pages)).toEqual([]);
-    const { plan_id } = await check(channel, seqs);
-    await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+    await restore(channel, seq);
     expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [{ id: widget.id }] }]);
   });
 

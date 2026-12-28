@@ -46,7 +46,7 @@ import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import type { WidgetContext } from "./widgets/context";
-import { sendWidgets } from "./widgets/live";
+import { sendWidgets, shownWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
@@ -1112,7 +1112,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const announce = (): void => {
       if (!sceneSizeChanged) return;
       this.notifyTopfiOverlayConfigChanged();
-      this.notifyWidgets();
+      // The places of widgets are relative to the scene.
+      if (shownWidgets(this.widgetContext()) !== null) this.notifyWidgets();
     };
     return { save, announce,
       saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
@@ -1749,6 +1750,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         if (counter) this.broadcastCounter(counter);
       },
       broadcastCounterRemoved: (name) => this.broadcastCounterRemoved(name),
+      shownWidgets: () => shownWidgets(this.widgetContext()),
       notifyWidgets: () => { this.notifyWidgets(); }
     }, input);
     if (answer.status === 200) await this.nextWake();
