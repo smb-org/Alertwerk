@@ -64,21 +64,23 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
         word.appendChild(image);
       }
       const track = add(root, { flex: "1", minWidth: "0" });
-      const bar = add(track, { height: "20px", minWidth: "4px", borderRadius: "4px", transition: move("width", "background-color") });
+      const bar = add(track, { height: "20px", borderRadius: "4px", transition: move("width", "background-color") });
       const count = add(root, { flex: "none", width: "74px", textAlign: "right" });
       return { root, rank, bar, count };
     };
 
     element.drawWidgetData = (data) => {
-      const given = (typeof data === "object" && data !== null ? data : {}) as { persons?: unknown; rows?: unknown };
+      const given = (typeof data === "object" && data !== null ? data : {}) as { persons?: unknown; rows?: unknown; fixed?: unknown };
+      // Vorgegebene Antworten stehen alle da, auch die ohne Stimme.
+      const [least, most] = given.fixed === true ? [0, maxRows] : [1, entries];
       persons.textContent = typeof given.persons === "number" && given.persons >= 0 ? `${String(given.persons)} dabei` : "";
       // Dasselbe Wort als Emote und als Text sind zwei Zeilen.
       const ranking = new Map<string, { label: string; emoteId: string | null; n: number }>();
       for (const raw of Array.isArray(given.rows) ? given.rows as unknown[] : []) {
-        if (ranking.size >= entries) break;
+        if (ranking.size >= most) break;
         if (typeof raw !== "object" || raw === null) continue;
         const { label, emote_id, n } = raw as Record<string, unknown>;
-        if (typeof label !== "string" || label === "" || typeof n !== "number" || !(n > 0)) continue;
+        if (typeof label !== "string" || label === "" || typeof n !== "number" || !(n >= least)) continue;
         const emoteId = typeof emote_id === "string" && /^[A-Za-z0-9_]{1,64}$/.test(emote_id) ? emote_id : null;
         const key = emoteId === null ? `text:${label}` : `emote:${emoteId}`;
         if (!ranking.has(key)) ranking.set(key, { label, emoteId, n });
@@ -96,15 +98,16 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
         return;
       }
       let place = 0;
-      let most = 0;
+      let highest = 0;
       for (const [key, { label, emoteId, n }] of ranking) {
         // Vorhandene Zeilen bleiben im Dokument, wo sie sind: Umhängen bräche ihre Bewegung ab.
         const row = shown.get(key) ?? addRow(label, emoteId);
         shown.set(key, row);
-        if (place === 0) most = n;
+        if (place === 0) highest = n;
         row.root.style.transform = `translateY(${String(place * rowHeight)}px)`;
         row.rank.textContent = String(place + 1);
-        row.bar.style.width = `${String(Math.min(100, n / most * 100))}%`;
+        row.bar.style.width = `${String(highest > 0 ? Math.min(100, n / highest * 100) : 0)}%`;
+        row.bar.style.minWidth = n > 0 ? "4px" : "0";
         row.bar.style.backgroundColor = place === 0 ? "#ffc93c" : "rgba(241, 245, 238, 0.45)";
         row.count.textContent = String(n);
         place += 1;

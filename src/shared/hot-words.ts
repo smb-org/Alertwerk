@@ -42,7 +42,9 @@ const RAW_ENTRIES_FACTOR = 10;
  * Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, `candidates` je Nachricht, `removed` für
  * die Schlüssel, die `!hotwords weg` sperrt, und `answers` für vorgegebene Antworten.
  */
-export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50, answers: 10 };
+export const HOT_WORDS_LIMITS = {
+  persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50, answers: 10
+};
 
 export const HOT_WORDS_TIMING = { sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 };
 
@@ -67,6 +69,15 @@ export interface HotWordPick {
   label: string;
   emote_id: string | null;
 }
+
+/** Text und Fragmente einer Nachricht, wie Twitch sie liefert. */
+interface ChatText { text: string; fragments: unknown[] }
+
+export type HotWordsCommand =
+  | { type: "toggle" | "stop" }
+  | { type: "remove"; word: HotWordPick }
+  /** Zwei bis `HOT_WORDS_LIMITS.answers` verschiedene, wie getippt. */
+  | { type: "answers"; answers: HotWordPick[] };
 
 /** Steht nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
 const EMOTE_KEY = "emote ";
@@ -154,7 +165,7 @@ function readLogin(entry: string): string | null {
  * Sperrbegriffe prüft der Aufrufer am Ergebnis mit `matchesHotWordBlockTerms`: Hinter einem gesperrten Wort darf kein
  * späteres nachrücken.
  */
-export function pickHotWord(message: { text: string; fragments: unknown[] }, fillers: ReadonlySet<string>): HotWordPick | null {
+export function pickHotWord(message: ChatText, fillers: ReadonlySet<string>): HotWordPick | null {
   if (startsWithChatCommand(withoutInvisible(message.text))) return null;
   let seen = 0;
   for (const candidate of candidates(message.fragments)) {
@@ -176,15 +187,45 @@ export function matchesHotWordBlockTerms(label: string, terms: readonly string[]
   return matchesBlockTerms(unify(label), terms.map(unify));
 }
 
-/** Nur `!hotwords` und `!hotwords stop`. Jeder andere Zusatz bleibt frei für später. */
-export function parseHotWordsCommand(text: string): "toggle" | "stop" | null {
-  const [command, addition, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
-  if (command !== "!hotwords" || rest.length > 0) return null;
-  if (addition === undefined) return "toggle";
-  return addition === "stop" ? "stop" : null;
+/** Die erste vorgegebene Antwort der Nachricht, wo immer sie steht. Füllwörter gibt es hier nicht. */
+export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[]): HotWordPick | null {
+  if (startsWithChatCommand(withoutInvisible(message.text))) return null;
+  for (const candidate of candidates(message.fragments)) {
+    const answer = candidate && answers.find((other) => isSameAnswer(other, candidate));
+    if (answer) return answer;
+  }
+  return null;
 }
 
-/** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers und GIFs zählen nicht mit. */
+/** Als Antwort sind ein Emote und das Wort, das so heißt wie es, dasselbe. */
+function isSameAnswer(left: HotWordPick, right: HotWordPick): boolean {
+  return left.key === right.key || left.label.toLowerCase() === right.label.toLowerCase();
+}
+
+/**
+ * `!hotwords`, `!hotwords stop`, `!hotwords weg <Wort>` und `!hotwords <Antwort> <Antwort> …`. Jeder andere Zusatz ist kein
+ * Command, auch eine einzelne Antwort: Ein Tippfehler startet nie eine Runde.
+ */
+export function parseHotWordsCommand({ text, fragments }: ChatText): HotWordsCommand | null {
+  const [command, first, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
+  if (command !== "!hotwords") return null;
+  if (first === undefined) return { type: "toggle" };
+  if (first === "stop") return rest.length === 0 ? { type: "stop" } : null;
+  if (!fragments.every((fragment) => isRecord(fragment) && (fragment.type === "text" || fragment.type === "emote"))) return null;
+  // Ohne den Command selbst.
+  const words = [...candidates(fragments)].slice(1);
+  if (first === "weg") return words.length === 2 && words[1] ? { type: "remove", word: words[1] } : null;
+  const answers: HotWordPick[] = [];
+  for (const word of words) {
+    if (!word) return null;
+    if (!answers.some((answer) => isSameAnswer(answer, word))) answers.push(word);
+  }
+  // Auch mit Satzzeichen, etwa „weg:“, ist das keine Antwort.
+  if (answers[0]?.key === "stop" || answers[0]?.key === "weg") return null;
+  return answers.length >= 2 && answers.length <= HOT_WORDS_LIMITS.answers ? { type: "answers", answers } : null;
+}
+
+/** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers, GIFs und Unsichtbares fehlen. */
 function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
   for (const fragment of fragments) {
     if (!isRecord(fragment) || typeof fragment.text !== "string") continue;
@@ -193,7 +234,7 @@ function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
       const name = capCharacters(withoutInvisible(fragment.text).trim(), HOT_WORDS_LIMITS.wordLength);
       yield { key: EMOTE_KEY + emoteId, label: name || emoteId, emote_id: emoteId };
     } else if (fragment.type === "text" || fragment.type === "emote") {
-      for (const token of splitWords(fragment.text)) yield readWord(token);
+      for (const token of splitWords(fragment.text)) if (withoutInvisible(token)) yield readWord(token);
     }
   }
 }

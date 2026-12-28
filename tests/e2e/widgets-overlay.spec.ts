@@ -86,6 +86,30 @@ const ranking = (shown: Locator): Promise<Array<[rank: string, word: string, cou
       [row.firstElementChild!.textContent!, row.children[1]!.textContent!, row.lastElementChild!.textContent!])
       .sort(([a], [b]) => Number(a) - Number(b)));
 
+/** Ob alles in der Fläche liegt und zu lesen ist. */
+const measure = (shown: Locator) => shown.evaluate(async (element) => {
+  await document.fonts.ready;
+  const area = element.firstElementChild!;
+  const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 &&
+    inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+  const textOf = (node: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect();
+  };
+  const rows = [...area.querySelectorAll("[data-widget-row]")];
+  return {
+    area: inside(area.getBoundingClientRect(), element.getBoundingClientRect()),
+    clipped: area.scrollHeight - area.clientHeight,
+    persons: inside(textOf(area.firstElementChild!.lastElementChild!), area.getBoundingClientRect()),
+    rows: rows.filter((row) => inside(row.getBoundingClientRect(), area.getBoundingClientRect())).length,
+    // Rang und Anzahl stehen ganz in ihrer Spalte, und die Anzahl in der Zeile.
+    ranks: rows.filter((row) => inside(textOf(row.firstElementChild!), row.firstElementChild!.getBoundingClientRect())).length,
+    counts: rows.filter((row) => inside(textOf(row.lastElementChild!), row.lastElementChild!.getBoundingClientRect()) &&
+      inside(row.lastElementChild!.getBoundingClientRect(), row.getBoundingClientRect())).length
+  };
+});
+
 test.afterEach(async ({ page }) => { await removeWidgets(page); });
 
 test("an overlay page shows a widget until it is hidden", async ({ page, context }) => {
@@ -166,29 +190,30 @@ test("the longest ranking of Hot Words fits into its area", async ({ page, conte
   }
   await expect.poll(() => ranking(shown)).toEqual(words.map((word, index) => [String(index + 1), word, String(1009 - index)]));
 
-  const measure = () => shown.evaluate(async (element) => {
-    await document.fonts.ready;
-    const area = element.firstElementChild!;
-    const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 &&
-      inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
-    const textOf = (node: Element) => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      return range.getBoundingClientRect();
-    };
-    const rows = [...area.querySelectorAll("[data-widget-row]")];
-    return {
-      area: inside(area.getBoundingClientRect(), element.getBoundingClientRect()),
-      clipped: area.scrollHeight - area.clientHeight,
-      persons: inside(textOf(area.firstElementChild!.lastElementChild!), area.getBoundingClientRect()),
-      rows: rows.filter((row) => inside(row.getBoundingClientRect(), area.getBoundingClientRect())).length,
-      // Rang und Anzahl stehen ganz in ihrer Spalte, und die Anzahl in der Zeile.
-      ranks: rows.filter((row) => inside(textOf(row.firstElementChild!), row.firstElementChild!.getBoundingClientRect())).length,
-      counts: rows.filter((row) => inside(textOf(row.lastElementChild!), row.lastElementChild!.getBoundingClientRect()) &&
-        inside(row.lastElementChild!.getBoundingClientRect(), row.getBoundingClientRect())).length
-    };
-  });
   // Die Zeilen brauchen 300 ms bis an ihren Platz.
-  await expect.poll(measure).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
+  await expect.poll(() => measure(shown)).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
   expect(await overlay.evaluate(() => document.fonts.check('600 28px "Schibsted Grotesk"'))).toBe(true);
+});
+
+test("Hot Words shows given answers from the beginning and counts nothing else", async ({ page, context }) => {
+  // Die kleinste Liste und eine Grenze, die niemand erreicht: Beides gilt für Antworten nicht.
+  const widget = await newWidget(page, "Abstimmung", { entries: 3, min_persons: 10 });
+  const { load, overlay, shown } = await openOverlay(page, context, widget);
+  await write(page, [[STREAMER, "!hotwords 1 2 3 4 5 6 7 8 9 und"]]);
+  const answers = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "und"];
+  await expect.poll(() => ranking(shown)).toEqual(answers.map((answer, index) => [String(index + 1), answer, "0"]));
+  await expect.poll(() => measure(shown)).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
+  const bars = () => shown.locator("[data-widget-row]").evaluateAll((rows) =>
+    rows.map((row) => Math.round(row.children[2]!.firstElementChild!.getBoundingClientRect().width)));
+  expect(await bars()).toEqual(answers.map(() => 0));
+
+  await write(page, [["5001", "ich nehme 3"], ["5002", "3!"], ["5003", "und 7"], ["5004", "keine davon"]]);
+  await expect.poll(async () => (await ranking(shown)).slice(0, 4)).toEqual([["1", "3", "2"], ["2", "und", "1"], ["3", "1", "0"], ["4", "2", "0"]]);
+  await expect(shown).toContainText("3 dabei");
+
+  await write(page, [["5001", "!hotwords weg 3"], [STREAMER, "!hotwords weg und"]]);
+  const left = answers.slice(0, -1).filter((answer) => answer !== "3");
+  await expect.poll(async () => (await ranking(shown)).map(([, answer]) => answer)).toEqual(["3", ...left]);
+  await load(() => overlay.reload());
+  await expect.poll(async () => (await ranking(shown)).slice(0, 2)).toEqual([["1", "3", "2"], ["2", "1", "0"]]);
 });

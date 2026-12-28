@@ -1,13 +1,13 @@
 import { getChatBadgeRoles } from "../../events";
 import {
   defaultHotWordsSettings, HOT_WORDS_FILLERS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord,
-  type HotWordsSettings
+  pickHotWordAnswer, type HotWordPick, type HotWordsCommand, type HotWordsSettings
 } from "../../shared/hot-words";
 import { CHAT_EVENT_TYPE } from "../changes/chat-activation";
 import { getEventActor, isRecord } from "../helpers";
 import type { EventActor } from "../types";
 import type { WidgetContext } from "./context";
-import { countWord, hasCounted, isRemoved, type HotWordsRound } from "./hot-words-round";
+import { countWord, hasCounted, isRemoved, parseRound, removeWord, type HotWordsRound } from "./hot-words-round";
 import {
   announceSwitch, roundInMemory, runningRound, sendWidgetData, writeHidden, writeShown, writeWidgetLiveData, type RunningRound
 } from "./live";
@@ -72,17 +72,19 @@ export interface ChatTapContext extends WidgetContext {
 export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, messageId: string, sentAt: number | null,
   now: number): void {
   const command = readCommand(event);
-  if (command) {
-    obeyCommand(ctx, command, event, messageId, now);
+  if (command && command.type !== "remove") {
+    obeySwitch(ctx, command, event, messageId, now);
     return;
   }
   const running = runningRound(ctx, now);
-  if (running && (sentAt === null || sentAt >= running.shownAt)) countMessage(ctx, running, event, now);
+  if (!running || (sentAt !== null && sentAt < running.shownAt)) return;
+  if (command) obeyRemoval(ctx, running, command.word, event, messageId, now);
+  else countMessage(ctx, running, event, now);
 }
 
-function readCommand({ message }: Record<string, unknown>): "toggle" | "stop" | null {
+function readCommand({ message }: Record<string, unknown>): HotWordsCommand | null {
   if (!isRecord(message) || typeof message.text !== "string" || !COMMAND_MARK.test(message.text)) return null;
-  return parseHotWordsCommand(message.text);
+  return parseHotWordsCommand({ text: message.text, fragments: Array.isArray(message.fragments) ? message.fragments : [] });
 }
 
 /**
@@ -90,8 +92,8 @@ function readCommand({ message }: Record<string, unknown>): "toggle" | "stop" | 
  * that it works exactly once: also after a restart, and also if the rules fail afterwards. That includes a stop with nothing
  * to hide, which would otherwise end a later round if it is delivered again.
  */
-function obeyCommand(ctx: ChatTapContext, command: "toggle" | "stop", event: Record<string, unknown>, messageId: string,
-  now: number): void {
+function obeySwitch(ctx: ChatTapContext, command: Exclude<HotWordsCommand, { type: "remove" }>, event: Record<string, unknown>,
+  messageId: string, now: number): void {
   const widget = ctx.sql.exec<{ id: number; settings: string; shown_at: number | null; hide_at: number | null }>(
     `SELECT widget.id, widget.settings, live.shown_at, live.hide_at
      FROM widget LEFT JOIN widget_live AS live ON live.widget_id = widget.id
@@ -99,24 +101,55 @@ function obeyCommand(ctx: ChatTapContext, command: "toggle" | "stop", event: Rec
   if (!widget || !mayOperate(ctx, event, settingsOf(widget.settings).operators)) return;
   const { lastToggleAt, timing } = ctx.runtime;
   // Showing in any way locks through `shown_at`, also after a restart. That a command hid the widget is only in memory.
-  if (command === "toggle" && now - Math.max(widget.shown_at ?? 0, lastToggleAt) < timing.toggleLockMs) return;
-  const seenId = COMMAND_SEEN_PREFIX + messageId;
-  if (ctx.sql.exec("SELECT 1 FROM seen_id WHERE message_id = ?", seenId).toArray().length > 0) return;
+  if (command.type !== "stop" && now - Math.max(widget.shown_at ?? 0, lastToggleAt) < timing.toggleLockMs) return;
+  if (wasObeyed(ctx, messageId)) return;
+  const answers = command.type === "answers" ? command.answers : null;
+  if (answers?.some(({ label }) => matchesHotWordBlockTerms(label, ctx.blockTerms()))) return;
 
   // The pages have already hidden one that is overdue, even if the alarm is late.
   const isShown = widget.hide_at !== null && widget.hide_at > now;
   let hasSwitched = false as boolean;
   ctx.transaction(() => {
-    if (command === "toggle" && !isShown) {
-      hasSwitched = writeShown(ctx, widget.id, now).ok;
+    if (answers || command.type === "toggle" && !isShown) {
+      hasSwitched = writeShown(ctx, widget.id, now, answers).ok;
       if (!hasSwitched) return;
     } else hasSwitched = writeHidden(ctx, widget.id);
-    ctx.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, 0)", seenId, now);
+    noteObeyed(ctx, messageId, now);
   });
   if (!hasSwitched) return;
   ctx.runtime.lastToggleAt = now;
   ctx.wake();
   announceSwitch(ctx, widget.id);
+}
+
+/**
+ * Saves the round at once, together with the note that the command was obeyed: a crash must not bring the word back. The round
+ * in memory is only replaced once that has worked. The pages hear of it from the timer.
+ */
+function obeyRemoval(ctx: ChatTapContext, running: RunningRound, word: HotWordPick, event: Record<string, unknown>, messageId: string,
+  now: number): void {
+  const { runtime } = ctx;
+  if (!runtime.owner || !mayOperate(ctx, event, settingsOf(running.settings).operators) || wasObeyed(ctx, messageId)) return;
+  const { widget_id, shown_at } = runtime.owner;
+  const round = parseRound(running.round);
+  if (!round) throw new TypeError("invalid_round");
+  removeWord(round, word);
+  ctx.transaction(() => {
+    writeWidgetLiveData(ctx, widget_id, shown_at, round, now);
+    noteObeyed(ctx, messageId, now);
+  });
+  runtime.round = round;
+  runtime.unsavedSince = null;
+  runtime.isUnsent = true;
+  setWidgetTimer(ctx, now);
+}
+
+function wasObeyed(ctx: ChatTapContext, messageId: string): boolean {
+  return ctx.sql.exec("SELECT 1 FROM seen_id WHERE message_id = ?", COMMAND_SEEN_PREFIX + messageId).toArray().length > 0;
+}
+
+function noteObeyed(ctx: ChatTapContext, messageId: string, now: number): void {
+  ctx.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, 0)", COMMAND_SEEN_PREFIX + messageId, now);
 }
 
 function mayOperate(ctx: ChatTapContext, event: Record<string, unknown>, operators: HotWordsSettings["operators"]): boolean {
@@ -147,7 +180,8 @@ function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, ev
   const { fillers, ignoredLogins } = filterOf(ctx.runtime, settings);
   if (actor.login && ignoredLogins.has(actor.login.toLowerCase())) return;
 
-  const pick = pickHotWord({ text: message.text, fragments: message.fragments }, fillers);
+  const text = { text: message.text, fragments: message.fragments };
+  const pick = round.answers ? pickHotWordAnswer(text, round.answers) : pickHotWord(text, fillers);
   if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
   if (isRemoved(round, pick) || hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
   const wasCapped = round.capped;

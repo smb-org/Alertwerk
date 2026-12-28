@@ -264,6 +264,26 @@ describe("sending", () => {
     expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"], [BEN]: ["ja", "nie"] });
   });
 
+  it("brings the list without a removed word within a second, and there is nothing left to save", async () => {
+    const { channel, widget } = await running();
+    const time = holdTime();
+    const news = await openPage(channel);
+    await write(channel, ANNA, "ja");
+    await write(channel, BEN, "böse");
+    await time.pass(channel, 0);
+    await news();
+    await write(channel, channel.id, "!hotwords weg böse");
+    expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"] });
+    expect(time.timers()).toEqual([sendMs]);
+    await time.pass(channel, sendMs);
+    expect(await news()).toEqual([{ t: "widget_data", id: widget.id, data: { persons: 1, rows: [row("ja", 1)] } }]);
+    expect(time.timers()).toEqual([]);
+    // Counting goes on as before.
+    await write(channel, CARO, "ja");
+    await time.pass(channel, saveMs);
+    expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"], [CARO]: ["ja"] });
+  });
+
   it("does not repeat what a page already got with everything else", async () => {
     const { channel, widget } = await running();
     const time = holdTime();

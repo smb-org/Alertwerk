@@ -102,7 +102,8 @@ export function HotWordsForm({ editor: { draft, edit, problems } }: { editor: Ho
           <label key={operators}><input type="radio" name="wg-operators" checked={draft.operators === operators}
             onChange={() => edit({ operators })} />{operatorLabels[operators]}</label>)}
       </fieldset>
-      <p className="mt-help">Im Chat: <b>!hotwords</b> schaltet um, <b>!hotwords stop</b> blendet aus.</p>
+      <p className="mt-help">Im Chat: <b>!hotwords</b> schaltet um, <b>!hotwords stop</b> blendet aus, <b>!hotwords weg Wort</b>{" "}
+        entfernt ein Wort bis zum Ende der Runde, <b>!hotwords 1 2 3</b> startet eine Runde nur mit diesen Antworten.</p>
     </div>
     <div className="wg-column">
       <EntryList field="extra_fillers" label={hotWordsLabels.extra_fillers} entryLabel="Füllwort" error={errorOf("extra_fillers")}
