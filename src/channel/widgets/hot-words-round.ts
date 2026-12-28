@@ -1,5 +1,6 @@
-import { HOT_WORDS_LIMITS, isEmoteId, type HotWordPick, type HotWordsData, type HotWordsSettings } from "../../shared/hot-words";
-import { matchesBlockTerms } from "../../text-policy";
+import {
+  HOT_WORDS_LIMITS, isEmoteId, matchesHotWordBlockTerms, type HotWordPick, type HotWordsData, type HotWordsSettings
+} from "../../shared/hot-words";
 import { isRecord } from "../helpers";
 
 interface HotWord {
@@ -51,13 +52,12 @@ export function countWord(round: HotWordsRound, userId: string, pick: HotWordPic
 
 /** What the overlay gets. A term that was blocked after a word was counted hides it as well. */
 export function roundView(round: HotWordsRound, settings: HotWordsSettings, blockTerms: readonly string[]): HotWordsData {
-  const terms = [...blockTerms];
   const rows: HotWordsData["rows"] = [];
   const ranking = Object.values(round.words).filter(({ n }) => n >= settings.min_persons)
     .sort((a, b) => b.n - a.n || a.first_at - b.first_at);
   for (const { label, emote_id, n } of ranking) {
     if (rows.length >= settings.entries) break;
-    if (!matchesBlockTerms(label, terms)) rows.push({ label, emote_id, n });
+    if (!matchesHotWordBlockTerms(label, blockTerms)) rows.push({ label, emote_id, n });
   }
   return { persons: Object.keys(round.persons).length, rows };
 }

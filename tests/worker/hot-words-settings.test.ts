@@ -68,6 +68,17 @@ describe("the lists", () => {
     }
   });
 
+  it("refuse what is far too long before they read it", () => {
+    // The clock stands still in here. With time that grows with the square of the length this would not come to an end.
+    for (const field of ["extra_fillers", "ignored_logins"]) {
+      for (const long of ["!".repeat(4_000_000) + "a", " ".repeat(4_000_000), `${"!".repeat(200)}moin`]) {
+        expect(validate({ [field]: [long] })).toEqual(rejected(field, "text"));
+      }
+      expect(validate({ [field]: Array.from({ length: 1_000_000 }, () => "moin") })).toEqual(rejected(field, "limit_reached"));
+    }
+    expect(validate({ extra_fillers: [`  ${"o\u0308".repeat(25)}!!  `] })).toEqual(accepted({ extra_fillers: ["ö".repeat(25)] }));
+  });
+
   it("stay the same when they are saved again, and skip the word as it is written in the chat", () => {
     const typed = ["Moin", "geht´s", "E:25", "👍🏽", "<3", "1️⃣", "İstanbul"];
     const first = validate({ extra_fillers: typed });

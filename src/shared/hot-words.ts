@@ -1,5 +1,5 @@
 /** Hot Words ohne Zustand: Einstellungen, welches Wort einer Nachricht zählt, der Command, Füllwörter und Grenzen. */
-import { capCharacters, hasUrlOrDomain, startsWithChatCommand } from "../text-policy";
+import { capCharacters, hasUrlOrDomain, matchesBlockTerms, startsWithChatCommand } from "../text-policy";
 
 export interface HotWordsSettings {
   /** Zeilen der Rangliste. */
@@ -31,6 +31,10 @@ export const HOT_WORDS_SAMPLE: HotWordsData = {
 const EXTRA_FILLERS_MAX = 100;
 const IGNORED_LOGINS_MAX = 50;
 const LOGIN = /^[a-z0-9_]{1,25}$/;
+/** So lang darf ein Eintrag beider Listen ankommen, mit Leerraum und Satzzeichen. Ein Import begrenzt ihn sonst nicht. */
+const RAW_ENTRY_MAX = 200;
+/** So viele Einträge je erlaubtem dürfen ankommen, bevor leere und doppelte wegfallen. */
+const RAW_ENTRIES_FACTOR = 10;
 
 /** Grenzen einer Runde, `wordLength` in Zeichen und `candidates` je Nachricht. */
 export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 };
@@ -63,7 +67,8 @@ const EMOTE_ID = /^[A-Za-z0-9_]{1,64}$/;
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\u2800]/gu;
 /** Satzzeichen, Emojis, „^“ und „~“ am Rand eines Worts. Andere Symbole bleiben, sonst würde „<3“ zur Stimme für 3. */
 const EDGE = "\\p{P}^~\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\p{Regional_Indicator}";
-const EDGES = new RegExp(`^[\\p{M}${EDGE}]+|[\\p{Me}${EDGE}]+$`, "gu");
+/** Das Wort ohne seine Ränder in Gruppe 1. In einem Zug vom Ende her, damit lange Texte nicht quadratisch kosten. */
+const WITHOUT_EDGES = new RegExp(`^[\\p{M}${EDGE}]*(.*[^\\p{Me}${EDGE}])?`, "su");
 /** „:D“, „:3“ oder „;-P“: Ohne Satzzeichen bliebe ein Buchstabe oder eine Zahl, die niemand gemeint hat. */
 const SMILEY = /^[:;=]-?[\p{L}\p{N}]$/u;
 const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
@@ -105,9 +110,10 @@ export function validateHotWordsSettings(raw: unknown):
 /** Die Einträge, wie `read` sie schreibt, sonst der Code des Fehlers. */
 function cleanList(raw: unknown, max: number, read: (entry: string) => string | null): string[] | string {
   if (!Array.isArray(raw)) return "array_required";
+  if (raw.length > max * RAW_ENTRIES_FACTOR) return "limit_reached";
   const entries = new Set<string>();
   for (const value of raw as unknown[]) {
-    if (typeof value !== "string") return "text";
+    if (typeof value !== "string" || value.length > RAW_ENTRY_MAX) return "text";
     if (value.trim() === "") continue;
     const entry = read(value);
     if (entry === null) return "text";
@@ -129,10 +135,11 @@ function readLogin(entry: string): string | null {
 
 /**
  * Das erste Wort, das kein Füllwort ist. Es fehlt bei einem Command und wenn unter den ersten Kandidaten keines ist.
- * Sperrbegriffe prüft der Aufrufer am Ergebnis: Hinter einem gesperrten Wort darf kein späteres nachrücken.
+ * Sperrbegriffe prüft der Aufrufer am Ergebnis mit `matchesHotWordBlockTerms`: Hinter einem gesperrten Wort darf kein
+ * späteres nachrücken.
  */
 export function pickHotWord(message: { text: string; fragments: unknown[] }, fillers: ReadonlySet<string>): HotWordPick | null {
-  if (startsWithChatCommand(message.text)) return null;
+  if (startsWithChatCommand(withoutInvisible(message.text))) return null;
   let seen = 0;
   for (const candidate of candidates(message.fragments)) {
     if (candidate && !fillers.has(candidate.key)) return candidate;
@@ -142,9 +149,15 @@ export function pickHotWord(message: { text: string; fragments: unknown[] }, fil
   return null;
 }
 
+/** Ob ein gezeigtes Wort einen Sperrbegriff trifft. Beide Seiten werden so vereinheitlicht wie ein Wort aus dem Chat. */
+export function matchesHotWordBlockTerms(label: string, terms: readonly string[]): boolean {
+  const unify = (text: string): string => withoutInvisible(foldApostrophes(text));
+  return matchesBlockTerms(unify(label), terms.map(unify));
+}
+
 /** Nur `!hotwords` und `!hotwords stop`. Jeder andere Zusatz bleibt frei für später. */
 export function parseHotWordsCommand(text: string): "toggle" | "stop" | null {
-  const [command, addition, ...rest] = splitWords(text).map((token) => token.replace(INVISIBLE, "").toLowerCase()).filter(Boolean);
+  const [command, addition, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
   if (command !== "!hotwords" || rest.length > 0) return null;
   if (addition === undefined) return "toggle";
   return addition === "stop" ? "stop" : null;
@@ -156,7 +169,7 @@ function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
     if (!isRecord(fragment) || typeof fragment.text !== "string") continue;
     const emoteId = fragment.type === "emote" && isRecord(fragment.emote) ? fragment.emote.id : null;
     if (isEmoteId(emoteId)) {
-      const name = capCharacters(fragment.text.replace(INVISIBLE, "").trim(), HOT_WORDS_LIMITS.wordLength);
+      const name = capCharacters(withoutInvisible(fragment.text).trim(), HOT_WORDS_LIMITS.wordLength);
       yield { key: `e:${emoteId}`, label: name || emoteId, emote_id: emoteId };
     } else if (fragment.type === "text" || fragment.type === "emote") {
       for (const token of splitWords(fragment.text)) yield readWord(token);
@@ -169,20 +182,30 @@ export function isEmoteId(value: unknown): value is string {
   return typeof value === "string" && EMOTE_ID.test(value);
 }
 
+function withoutInvisible(text: string): string {
+  return text.replace(INVISIBLE, "");
+}
+
+function foldApostrophes(text: string): string {
+  return text.replace(/[´`’‘ʼ]/gu, "'");
+}
+
 /** Vereinheitlicht vor dem Trennen: NFKC macht aus „´“ sonst ein Leerzeichen und zerlegt „geht´s“. */
 function splitWords(text: string): string[] {
-  return text.replace(/[´`’‘ʼ]/gu, "'").normalize("NFKC").split(/\s+/u).filter(Boolean);
+  return foldApostrophes(text).normalize("NFKC").split(/\s+/u).filter(Boolean);
 }
 
 function readWord(token: string): HotWordPick | null {
-  const visible = token.replace(INVISIBLE, "");
+  // Noch einmal NFKC: Zwischen einem Buchstaben und seinen Punkten kann etwas Unsichtbares gestanden haben.
+  const visible = withoutInvisible(token).normalize("NFKC");
   if (SMILEY.test(visible)) return null;
-  const word = visible.replace(EDGES, "");
+  const word = WITHOUT_EDGES.exec(visible)?.[1] ?? "";
   if (!LETTER_OR_NUMBER.test(word)) {
     const emoji = EMOJI.exec(token)?.[0];
     return emoji === undefined ? null : { key: emoji.replace(EMOJI_VARIANT, ""), label: emoji, emote_id: null };
   }
-  if (Array.from(word).length > HOT_WORDS_LIMITS.wordLength || hasUrlOrDomain(token)) return null;
+  // Geprüft wird, was zu sehen wäre, nicht das Token: Unsichtbares kann einen Link tarnen. Browser lesen „。“ als Punkt.
+  if (Array.from(word).length > HOT_WORDS_LIMITS.wordLength || hasUrlOrDomain(word.replaceAll("。", "."))) return null;
   // „e:25“ als Text ist nicht das Emote 25.
   return { key: word.toLowerCase().replace(/^e:+/u, "e"), label: word, emote_id: null };
 }

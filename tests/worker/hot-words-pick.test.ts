@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { HOT_WORDS_FILLERS, HOT_WORDS_LIMITS, HOT_WORDS_TIMING, parseHotWordsCommand, pickHotWord } from "../../src/shared/hot-words";
+import {
+  HOT_WORDS_FILLERS, HOT_WORDS_LIMITS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord
+} from "../../src/shared/hot-words";
 
 const FILLERS = new Set(HOT_WORDS_FILLERS);
 const text = (value: string) => ({ type: "text", text: value });
@@ -99,6 +101,19 @@ describe("Unicode", () => {
     for (const message of messages) expect(pickOf(text(message)), JSON.stringify(message)).toEqual(word(key, label));
   });
 
+  it.each([
+    "evil\u034f.com", "evil.\ufe0fcom", "evil.c\u034fom", "www\ufe0f.evil.c\ufe0fom", "evil\u2800.com", "evil.\u3164com", "e\u200bvil.co\u{e0000}m",
+    "\uff45\uff56\uff49\uff4c\uff0e\uff43\uff4f\uff4d", "evil\u3002com", "evil\uff61com", "evil\u2024com", "www\u3002evil", "\u24d4vil.com",
+    "(evil\u034f.com)", "😂evil.\ufe0fcom!!", "https\u034f://evil", "evil.<com"
+  ])("a link stays one, however it is disguised: %j", (link) => {
+    expect(pickOf(text(link))).toBeNull();
+    expect(pickOf(text(`${link} ja`))).toEqual(word("ja", "ja"));
+  });
+
+  it("an invisible character does not split a letter from its dots", () => {
+    expect(pickOf(text("Gro\u034f\u0308ße"))).toEqual(word("größe", "Größe"));
+  });
+
   it("invisible characters alone are no word", () => {
     for (const message of ["\u200b", "\u3164", "\u2800", "\u{e0000}", "\ufe0f", "\u200d", "\u0301", "\ud83d"]) {
       expect(pickOf(text(message)), JSON.stringify(message)).toBeNull();
@@ -116,6 +131,27 @@ describe("Unicode", () => {
   it("an emoji is the same word in every skin tone and with or without a variation selector", () => {
     expect(["👍", "👍🏻", "👍🏿"].map((message) => pickOf(text(message)))).toEqual([word("👍", "👍"), word("👍", "👍🏻"), word("👍", "👍🏿")]);
     expect(["\u2764", "\u2764\ufe0f"].map((message) => pickOf(text(message))!.key)).toEqual(["\u2764", "\u2764"]);
+  });
+});
+
+describe("a blocked term", () => {
+  it.each([
+    ["geht's", "geht\u2019s"], ["Geht\u2019s", "geht's"], ["geht\u00b4s", "geht`s"], ["geht's", " GEHT\u2018S "], ["blödmann", "blo\u0308d"],
+    ["blöd", "bl\u034föd"], ["\u2764", "\u2764\ufe0f"], ["\u2764\ufe0f", "\u2764"], ["\uff22löd", "blöd"]
+  ])("is found in %j as %j", (message, term) => {
+    expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["anderes", term])).toBe(true);
+  });
+
+  it("is not found if it is another word or nothing that can be seen", () => {
+    expect(matchesHotWordBlockTerms("geht's", ["gehts", "", " ", "\u034f"])).toBe(false);
+    expect(matchesHotWordBlockTerms("ja", [])).toBe(false);
+  });
+});
+
+describe("a long text", () => {
+  it("is read in a time that grows with its length only", () => {
+    // The clock stands still in here. With time that grows with the square of the length this would not come to an end.
+    for (const long of ["!".repeat(200_000), "😂".repeat(100_000)]) expect(pickOf(text(`x${long}x ja`))).toEqual(word("ja", "ja"));
   });
 });
 
@@ -147,6 +183,18 @@ describe("the command", () => {
   ])("%j is %s", (message, command) => {
     expect(parseHotWordsCommand(message)).toBe(command);
   });
+});
+
+describe("a hidden prefix of a command", () => {
+  it.each(["\u034f!drop", "\ufe0f!drop", "\u3164 /drop", "\u2800.drop", "\u{e0000}\uff01drop"])("%j counts for nothing", (message) => {
+    expect(pickOf(text(message))).toBeNull();
+  });
+
+  it.each(["!hotwords", "\u034f!hotwords", "\u3164 !hotwords", "\uff01hotwords stop", "\u200b!hot\u034fwords\ufe0f stop"])(
+    "what is the command never counts as a word: %j", (message) => {
+      expect(parseHotWordsCommand(message)).not.toBeNull();
+      expect(pickOf(text(message))).toBeNull();
+    });
 });
 
 it("limits and times are those of the spec", () => {

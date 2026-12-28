@@ -96,6 +96,11 @@ describe("the ranking", () => {
     expect(labels(round)).toHaveLength(4);
   });
 
+  it("finds a blocked term with another apostrophe", () => {
+    const round = roundOf([[pick("geht's"), 2], [pick("ja"), 1]]);
+    expect(labels(round, EVERY_WORD, ["geht\u2019s"])).toEqual(["ja"]);
+  });
+
   it("has nothing in it that tells who wrote", () => {
     const round = roundOf([[pick("ja"), 3], [emote("25", "Kappa"), 2]]);
     const view = roundView(round, EVERY_WORD, []);
