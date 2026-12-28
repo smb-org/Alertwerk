@@ -114,6 +114,7 @@ export class ChannelObject extends ChannelTestHooks {
       const channelId = this.readKv("channel_id");
       if (channelId) await this.refreshOverlayMediaToken(channelId);
       if (channelId && this.isActivated() && !this.isSuspended()) await this.schedulePendingAuxEventSubReconcile(false);
+      this.scheduleWidgetModerationReconcile();
       // Any request may wake the object, even a status poll, so the start only plans. The overlay owner is synced by
       // the first call that works with it.
       await this.nextWake(Date.now(), false);

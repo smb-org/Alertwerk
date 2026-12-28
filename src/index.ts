@@ -27,6 +27,7 @@ import { isConfiguredSuperAdmin } from "./shared/auth";
 import { isChatOutput, ruleCanHaveChatOutput } from "./shared/chat-output";
 import {
   channelIdForEvent,
+  CHAT_SLOT_TYPES,
   EVENTSUB_DEFINITIONS,
   eventSubConditionMatches,
   exchangeAuthorizationCode,
@@ -669,7 +670,7 @@ async function reconcileChannelSubscriptions(input: {
         chatSlotReserved = true;
       }
     }
-    if (!chatSlotAvailable) desiredTypes.delete("channel.chat.message");
+    if (!chatSlotAvailable) for (const type of CHAT_SLOT_TYPES) desiredTypes.delete(type);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const appToken = await input.channel.getAppAccessToken();
       try {

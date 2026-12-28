@@ -1,6 +1,6 @@
 import type { DirectoryChannelStatus } from "../directory";
 import {
-  eventSubConditionMatches, EVENTSUB_DEFINITIONS, deleteEventSubSubscription, listEventSubSubscriptions,
+  CHAT_SLOT_TYPES, eventSubConditionMatches, EVENTSUB_DEFINITIONS, deleteEventSubSubscription, listEventSubSubscriptions,
   reconcileEventSubSubscriptions, isValidEventSubSecret, subscriptionMatches, OAUTH_REQUIRED_SCOPES,
   type EventSubCreateIntent, type SubscriptionState
 } from "../twitch";
@@ -20,6 +20,8 @@ import { hasChatWidget } from "./widgets/store";
 const SUBSCRIPTION_COVERAGE_TYPES = new Set([
   "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
 ]);
+/** Set once a reconciliation was planned that knows `CHAT_MODERATION_TYPES`, in a channel with a widget that reads the chat. */
+const WIDGET_MODERATION_KEY = "eventsub_widget_moderation_planned";
 export const EVENTSUB_RECONCILE_LEASE_TTL_MS = 120_000;
 const EVENTSUB_LEASE_DRAIN_MS = 10_000;
 interface EventSubLeaseRecord { leaseId: string; generation: number | null; expiresAt: number }
@@ -112,7 +114,7 @@ export abstract class ChannelEventSub extends ChannelStage {
       useful.add("channel.subscription.end");
       useful.add("channel.chat.notification");
     }
-    if (this.widgetsWantChat()) useful.add(CHAT_EVENT_TYPE);
+    if (this.widgetsWantChat()) for (const type of CHAT_SLOT_TYPES) useful.add(type);
     return EVENTSUB_DEFINITIONS.filter((definition) => useful.has(definition.type))
       .sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")))
       .map((definition) => definition.type);
@@ -718,6 +720,17 @@ export abstract class ChannelEventSub extends ChannelStage {
     this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = ? AND value = 'true'", MIGRATION10_AUX_RECONCILE_KEY);
   }
 
+  /**
+   * For a widget from before there were `CHAT_MODERATION_TYPES`: otherwise only a change of the need reconciles. Only at the
+   * start, which plans the alarm afterwards.
+   */
+  protected scheduleWidgetModerationReconcile(): void {
+    if (this.readKv(WIDGET_MODERATION_KEY) === "true" || !this.isActivated() || this.isSuspended() || !this.widgetsWantChat()) return;
+    // An attempt that is planned already subscribes to them as well.
+    if (!isRecord(parseJson(this.readKv("eventsub_reconcile_retry")))) this.scheduleEventSubReconcile("widget_moderation");
+    this.writeKv(WIDGET_MODERATION_KEY, "true");
+  }
+
   private scheduleEventSubReconcile(reason: string): boolean {
     const missing = reason === "chat_capacity" ? { chatSlotMissing: true } : {};
     const current = parseJson(this.readKv("eventsub_reconcile_retry"));
@@ -839,7 +852,7 @@ export abstract class ChannelEventSub extends ChannelStage {
           secret: this.env.EVENTSUB_SECRET!,
           state: this.getEventSubState(),
           definitions: EVENTSUB_DEFINITIONS.filter((definition) => desiredTypes.includes(definition.type) &&
-            (definition.type !== "channel.chat.message" || chatHasSlot)),
+            (chatHasSlot || !CHAT_SLOT_TYPES.has(definition.type))),
           isCurrent: () => this.isEventSubReconcileCurrent(activeReconciliation.generation),
           persistState: (state) => this.persistEventSubState(activeReconciliation.generation, state),
           onCreateIntent: (intent) => {
@@ -943,6 +956,7 @@ export abstract class ChannelEventSub extends ChannelStage {
     this.writeKv("eventsub_reconcile_retry", JSON.stringify({ attempt,
       nextAt: isRecord(current) && Number.isSafeInteger(current.nextAt) ? current.nextAt as number : Date.now(),
       reason: "rules", generation }));
+    if (this.widgetsWantChat()) this.writeKv(WIDGET_MODERATION_KEY, "true");
     await this.nextWake();
   }
 
