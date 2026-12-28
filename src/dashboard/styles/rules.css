@@ -380,6 +380,8 @@
 .rule-row:has([data-rule-warning])>.rule-edit:first-child{align-self:start;margin-top:-7px}
 .rule-row:has([data-rule-warning])>.rule-toggle{align-self:start;margin-top:-1px}
 .rule-hint{display:block;margin-top:3px;color:var(--color-ink);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.rule-table-warning{display:block}
+.rule-table-warning>.icon{display:inline-block;margin-right:4px;vertical-align:-3px}
 .rule-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
 .rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-title .chip{flex:none}

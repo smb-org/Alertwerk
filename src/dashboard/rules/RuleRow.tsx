@@ -12,10 +12,8 @@ export function DraftMark() {
 
 /** Warnungen der Tabelle „Video je Person“, je eine eigene Zeile mit Warnzeichen. */
 export function TableWarnings({ warnings }: { warnings: readonly string[] }) {
-  return warnings.map((warning) => <span key={warning} data-table-warning style={{ display: "block" }}>
-    <span style={{ display: "inline-block", verticalAlign: "-3px", marginRight: 4 }}><Icon name="warning" size={14} /></span>
-    {warning}
-  </span>);
+  return warnings.map((warning) => <span key={warning} className="rule-table-warning" data-table-warning>
+    <Icon name="warning" size={14} />{warning}</span>);
 }
 
 export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, tableWarnings = [], unsaved, onSelect, onEdit, onToggle, onDelete, onMove }: {

@@ -1,6 +1,8 @@
 import type { Rule } from "../../shared/types";
 import { ApiError, historyError, request } from "../data/api";
+import { hasPersonalTable } from "./personal-media-draft";
 import { rulePayload } from "./rule-draft";
+import { personTestError } from "./rule-test-person";
 import type { MutationResult, MutationVariables, RuleList } from "./rule-types";
 
 export async function performRuleWrite(api: string, variables: MutationVariables): Promise<MutationResult> {
@@ -13,9 +15,9 @@ export async function performRuleWrite(api: string, variables: MutationVariables
     });
     try {
       const data = await request<RuleList>(listPath);
-      return { saved, rules: data.rules };
+      return variables.toFront ? await moveToFront(api, listPath, saved, data.rules) : { saved, rules: data.rules };
     } catch {
-      return { saved };
+      return { saved, ...(variables.toFront ? { atFront: false } : {}) };
     }
   }
   if (variables.kind === "toggle") {
@@ -40,16 +42,37 @@ export async function performRuleWrite(api: string, variables: MutationVariables
       return {};
     }
   }
+  return { rules: await reorderRules(api, variables) };
+}
+
+async function reorderRules(api: string, { eventType, ids, expectedRevisions, expectedRecordIds }:
+  Pick<Extract<MutationVariables, { kind: "reorder" }>, "eventType" | "ids" | "expectedRevisions" | "expectedRecordIds">): Promise<Rule[]> {
   const data = await request<RuleList>(api + "/rules/reorder", {
     method: "POST",
-    body: {
-      event_type: variables.eventType,
-      ids: variables.ids,
-      expected_revisions: variables.expectedRevisions,
-      expected_record_ids: variables.expectedRecordIds
-    }
+    body: { event_type: eventType, ids, expected_revisions: expectedRevisions, expected_record_ids: expectedRecordIds }
   });
-  return { rules: data.rules };
+  return data.rules;
+}
+
+/** Setzt die eben angelegte Regel nach vorn. Scheitert das, bleibt sie, wo sie ist: kein zweiter Versuch. */
+async function moveToFront(api: string, listPath: string, saved: Rule, listed: Rule[]): Promise<MutationResult> {
+  const isSaved = (rule: Rule) => rule.id === saved.id && rule.record_id === saved.record_id;
+  const movable = (rules: Rule[]) => rules.filter((rule) => !rule.is_fallback && !rule.is_legacy_fallback);
+  const atFront = (rules: Rule[]) => movable(rules).findIndex(isSaved) === 0;
+  if (atFront(listed) || !listed.some(isSaved)) return { saved, rules: listed, atFront: atFront(listed) };
+  try {
+    const rules = await reorderRules(api, {
+      eventType: saved.event_type,
+      ids: [saved.id, ...movable(listed).filter((rule) => !isSaved(rule)).map((rule) => rule.id)],
+      expectedRevisions: Object.fromEntries(listed.map((rule) => [String(rule.id), rule.revision])),
+      expectedRecordIds: Object.fromEntries(listed.map((rule) => [String(rule.id), rule.record_id]))
+    });
+    return { saved: rules.find(isSaved) ?? saved, rules, before: listed, atFront: true };
+  } catch {
+    // Vielleicht hat gerade jemand anderes sortiert: Die Liste zeigt den heutigen Stand.
+    const rules = await request<RuleList>(listPath).then((data) => data.rules, () => listed);
+    return { saved, rules, atFront: atFront(rules) };
+  }
 }
 
 export function applyWriteResult(previous: RuleList | undefined, variables: MutationVariables, result: MutationResult): RuleList {
@@ -76,10 +99,24 @@ export function isRule(value: unknown): value is Rule {
   return typeof value === "object" && value !== null && "id" in value && "event_type" in value && "revision" in value;
 }
 
+/** Eigener Satz für eine abgelehnte Regel mit „Video je Person“; `null` heißt: der übliche. */
+export function ruleWriteErrorText(error: unknown, variables: MutationVariables): string | null {
+  if (!(error instanceof ApiError)) return null;
+  const rule = variables.kind === "save" ? variables.draft : variables.kind === "toggle" ? variables.rule : null;
+  if (error.code === "body_too_large" && rule && hasPersonalTable(rule)) {
+    return "Die Regel ist zu groß. Verteile die Personen auf zwei Regeln.";
+  }
+  const first = error.data?.fields?.[0];
+  return (first?.code === "media_reference" || first?.code === "media_kind") && /^conditions\..*\.people\[/u.test(first.field ?? "")
+    ? "Ein Video in „Video je Person“ fehlt. Öffne die Regel und wähle es ab oder hol es zurück." : null;
+}
+
 export function ruleError(error: unknown, fallback = "Die Regel konnte nicht gespeichert werden."): string {
   if (!(error instanceof Error)) return fallback;
   const history = historyError(error);
   if (history) return history;
+  const person = personTestError(error);
+  if (person) return person;
   if (error instanceof ApiError) {
     const first = error.data?.fields?.[0];
     if (first?.field === "as" && first.code === "include_gifts") {

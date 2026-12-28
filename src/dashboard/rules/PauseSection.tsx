@@ -1,5 +1,7 @@
 import type { Rule } from "../../shared/types";
 import { ControlSelect } from "./ControlSelect";
+import { hasPersonalTable } from "./personal-media-draft";
+import { PERSONAL_MEDIA_HINTS } from "./personal-media-notes";
 import { cooldownValueInUnit, customCooldownValue } from "./rule-draft";
 
 export function PauseSection({ draft, selectionKey, customCooldown, setCustomCooldown, updateDraft, updateField }: {
@@ -38,5 +40,6 @@ export function PauseSection({ draft, selectionKey, customCooldown, setCustomCoo
           onClick={() => updateField("cooldown_scope", "user")}>pro Zuschauer</button>
       </div>}
     </div>
+    {draft.cooldown_s > 0 && hasPersonalTable(draft) && <p className="personal-note">{PERSONAL_MEDIA_HINTS.cooldown}</p>}
   </section>;
 }

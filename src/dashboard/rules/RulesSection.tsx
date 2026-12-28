@@ -12,6 +12,7 @@ import { useDraft } from "../shell/drafts";
 import { useJump, type Jump } from "../shell/jump";
 import { AdvancedSection } from "./AdvancedSection";
 import { ConditionsSection } from "./ConditionsSection";
+import { PersonalMediaSection } from "./PersonalMediaSection";
 import { ExtrasSection } from "./ExtrasSection";
 import { OutcomesSection } from "./OutcomesSection";
 import { LinePlan } from "./LinePlan";
@@ -29,9 +30,13 @@ import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { conditionObject, defaultConditionValue, isListCondition } from "./rule-conditions";
 import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
-  rulePayload, toRuleAction } from "./rule-draft";
+  rulePayload, ruleTemplateAllowed, toRuleAction } from "./rule-draft";
+import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, lostTableNote, personalTableSavable,
+  refreshPersonNames } from "./personal-media-draft";
+import { usePersonalMediaLibrary, usePersonNames } from "./personal-media-library";
 import { ruleTestFields } from "./rule-test-fields";
-import { applyWriteResult, performRuleWrite, ruleError } from "./rule-write";
+import { effectiveTestPerson, personCheckFields, personSendTest, testPeople } from "./rule-test-person";
+import { applyWriteResult, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
 import { draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
 import { toastDeleted } from "../changes/restore";
 import type { ActionDraft, AlertChoice, CounterItem, MutationResult, MutationVariables, RuleList, RuleListItem,
@@ -58,6 +63,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [rulesLoadingAnnounced, setRulesLoadingAnnounced] = useState(false);
   const [preview, setPreview] = useState<RuleCheckResult | null>(null);
   const [forceChoice, setForceChoice] = useState("");
+  const [testPersonId, setTestPersonId] = useState<string | null>(null);
   const [runActions, setRunActions] = useState(false);
   const [testAs, setTestAs] = useState<"sub" | "gift">("sub");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -70,6 +76,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [customCounterDeltaActions, setCustomCounterDeltaActions] = useState<ReadonlySet<RuleAction>>(() => new Set());
   const selectionGeneration = useRef(0);
   const ruleCheckGeneration = useRef(0);
+  // Bearbeitungsstand von „Video je Person“: Was unter einem älteren Stand begann, ändert den Entwurf nicht mehr.
+  const editGeneration = useRef(0);
+  const [editVersion, setEditVersion] = useState(0);
+  const nextEdit = useCallback(() => { setEditVersion(editGeneration.current += 1); }, []);
   const testInFlight = useRef(new Set<number>());
   const actionIdentities = useRef(new WeakMap<object, number>());
   const counterSelectionVersions = useRef(new Map<number, number>());
@@ -78,12 +88,13 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [creatingCounterFor, setCreatingCounterFor] = useState<ReadonlySet<number>>(() => new Set());
   const nextActionIdentity = useRef(0);
   const pendingListConditions = useRef(new WeakSet<RuleCondition>());
-  const resetCounterEditorState = useCallback(() => {
+  const resetAfterDiscard = useCallback(() => {
+    nextEdit();
     setCreatingCounterAt(null);
     setNewCounterLabel("");
     setCounterCreateStatus("");
     setCustomCounterDeltaActions(new Set());
-  }, []);
+  }, [nextEdit]);
   const [testingRules, setTestingRules] = useState<ReadonlySet<number>>(() => new Set());
   const api = "/api/c/" + encodeURIComponent(channelId);
   const visibleEventTypes: readonly RuleEventType[] = showInternalEvents ? eventTypes
@@ -179,6 +190,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     channelId,
     resource: "rules",
     fn: (variables) => performRuleWrite(api, variables),
+    errorText: ruleWriteErrorText,
     onSaved: (result, variables) => {
       queryClient.setQueryData<RuleList>(keys.rules(channelId, variables.eventType), (previous) =>
         applyWriteResult(previous, variables, result));
@@ -207,21 +219,23 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const openNextDraft = useCallback(() => openDraftRef.current(), []);
   const keptDrafts = useKeptDrafts(view === "plan", openNextDraft);
   const { kept, keptRef, drop: dropDraft } = keptDrafts;
+  const draftRef = useRef(serverValue);
   const draftController = useDraft("rules", serverValue, {
     // Eine gespeicherte Regel heißt überall wie gespeichert (Liste, Plan, Suche), auch während man sie umbenennt.
     subject: (value) => selectedRule?.event_type === eventType
       ? (selectedRule.is_fallback ? "Sonst" : selectedRule.name) : value.name.trim() || "Neue Regel",
-    validate: (value) => !write.isPending && value.name.trim().length > 0 &&
+    validate: (value) => !write.isPending && value.name.trim().length > 0 && (!allowsPersonalTable(value) || personalTableSavable(value)) &&
       (value.choices.length === 0 || value.choices.reduce((sum, choice) => sum + choice.weight_pct, 0) === 100) &&
       (!value.conditions.all.some(isListCondition) || (!listsQuery.isFetching && (!listsQuery.isSuccess ||
         value.conditions.all.every((condition) => !isListCondition(condition) ||
           lists.some((list) => list.id === conditionObject(condition.value).list_id))))),
-    onDiscard: resetCounterEditorState,
+    onDiscard: resetAfterDiscard,
     save: async (submitted, approved) => {
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
       const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
-        draft: submitted, ...(selectedSaved ? { original: selectedSaved } : {}) }, approved);
+        draft: refreshPersonNames(submitted, personNames), ...(selectedSaved ? { original: selectedSaved } : {}),
+        ...(submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: true } : {}) }, approved);
       if (!result?.saved) return undefined;
       keptDrafts.saved(submitted, result.saved);
       const editorSaved = normalizeRuleForSentenceEditor(result.saved);
@@ -230,22 +244,27 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         if (submitted.id === 0 && current.id === submitted.id && current.event_type === submitted.event_type) {
           const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved :
             { ...current, id: result.saved.id, record_id: result.saved.record_id, revision: result.saved.revision };
+          draftRef.current = adopted;
           commitDraft(adopted);
         }
         setSelectedRuleState(result.saved);
         setCreating(false);
+        nextEdit();
       }
-      toast("Regel gespeichert.");
+      if (result.before && result.rules) rebaseDrafts(result.before, result.rules);
+      if (result.atFront === false) toast("Regel gespeichert. Sie steht noch unten: Zieh sie nach oben, damit sie zuerst geprüft wird.", "hint");
+      else toast("Regel gespeichert.");
       return editorSaved;
     }
   });
   const { draft, dirty, discard, setDraft: commitDraft } = draftController;
-  const draftRef = useRef(draft);
   const commitDraftRef = useRef(commitDraft);
   useLayoutEffect(() => { draftRef.current = draft; }, [draft]);
   useLayoutEffect(() => { commitDraftRef.current = commitDraft; }, [commitDraft]);
   const setDraft = useCallback((next: Rule) => {
     ruleCheckGeneration.current += 1;
+    // Sofort: Die nächste Änderung kann vor dem Zeichnen kommen, etwa mit einer Antwort.
+    draftRef.current = next;
     commitDraftRef.current(next);
     setPreview(null);
   }, []);
@@ -297,11 +316,17 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const entry = selectedKey === null ? undefined : keptRef.current.get(selectedKey);
     if (!entry || selectedKey === null) return;
     dropDraft(selectedKey);
+    draftRef.current = entry.draft;
     commitDraftRef.current(entry.draft);
     if (selectedSaved && selectedSaved.revision !== entry.draft.revision) {
       toast("Diese Regel wurde inzwischen geändert. „Speichern“ meldet den Konflikt, „Verwerfen“ zeigt den neuen Stand.", "hint");
     }
   }, [dropDraft, kept, keptRef, selectedKey, selectedSaved]);
+  // Die Auswahl wechselt auch von selbst, etwa wenn die gezeigte Regel gelöscht wurde.
+  useLayoutEffect(() => { nextEdit(); }, [nextEdit, selectedKey]);
+  const personalMedia = usePersonalMediaLibrary(channelId, active &&
+    (hasPersonalTable(draft) || rules.some(hasPersonalTable) || (onGiftTab && Boolean(subRulesQuery.data?.rules.some(hasPersonalTable)))));
+  const personNames = usePersonNames(channelId, selectedSaved && allowsPersonalTable(selectedSaved) ? selectedSaved : null, active);
   // Wurde eine Regel anderswo gelöscht, fällt ihr beiseitegelegter Entwurf weg.
   useEffect(() => {
     const all = allRulesQuery.data?.rules;
@@ -336,8 +361,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Alert, den die Vorschau zeigt: Wurde er danach geändert, passt der geprüfte Text nicht mehr zum Bild.
   const checkedAlertId = selectedSaved ? previewOfRule(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null) : null;
   const checkedAlert = checkedAlertId?.kind === "alert" ? alerts.find((item) => item.id === checkedAlertId.alert_id) : undefined;
+  // Dasselbe gilt für die Person, mit der geprüft wurde.
+  const people = allowsPersonalTable(checkSource) ? testPeople(checkSource) : [];
+  const testPerson = effectiveTestPerson(people, testPersonId);
   const checkedRuleKey = JSON.stringify([selectedSaved?.id, selectedSaved?.record_id, selectedSaved?.revision,
-    checkedAlert?.id, checkedAlert?.revision]);
+    checkedAlert?.id, checkedAlert?.revision, testPerson?.user_id]);
   const [seenCheckedRuleKey, setSeenCheckedRuleKey] = useState(checkedRuleKey);
   if (seenCheckedRuleKey !== checkedRuleKey) {
     setSeenCheckedRuleKey(checkedRuleKey);
@@ -350,11 +378,16 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     : selectedSaved ? ruleTestFields(selectedSaved, fields) : {};
   const testValues = giftTest ? giftTestFields(savedTestValues) : savedTestValues;
   function updateDraft(patch: Partial<Rule>): void {
-    setDraft({ ...draft, ...patch });
+    setDraft({ ...draftRef.current, ...patch });
+  }
+
+  function changeConditions(change: (all: RuleCondition[]) => RuleCondition[]): void {
+    const { conditions } = draftRef.current;
+    updateDraft({ conditions: { ...conditions, all: change(conditions.all) } });
   }
 
   function updateCondition(index: number, condition: RuleCondition): void {
-    updateDraft({ conditions: { ...draft.conditions, all: draft.conditions.all.map((item, at) => at === index ? condition : item) } });
+    changeConditions((all) => all.map((item, at) => at === index ? condition : item));
   }
 
   function updateAction(list: "always_actions" | "choices", index: number, action: ActionDraft, choiceIndex?: number): void {
@@ -409,11 +442,19 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setPreview(null);
   }
 
+  /** Eine andere Regel oder ein anderer Entwurf im Editor. */
+  function nextSelection(): void {
+    selectionGeneration.current += 1;
+    nextEdit();
+    setForceChoice("");
+    setTestPersonId(null);
+  }
+
   function switchType(next: RuleEventType): void {
     if (next === eventType) return;
     setView("line");
     stash();
-    selectionGeneration.current += 1;
+    nextSelection();
     setEventType(next);
     setSelectedRuleState(null);
     setCreating(false);
@@ -422,7 +463,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomSceneModes(new Set());
     setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
-    setForceChoice("");
     setPane("list");
     clearPreview();
   }
@@ -437,7 +477,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   function selectRule(rule: Rule): void {
     if (dirty && selectedRule?.id === rule.id) { setPane("edit"); return; }
     stash();
-    selectionGeneration.current += 1;
+    nextSelection();
     setPane("edit");
     setSelectedRuleState(rule);
     setDraft(normalizeRuleForSentenceEditor(rule));
@@ -446,14 +486,13 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCreatingCounterAt(null);
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
-    setForceChoice("");
     clearPreview();
   }
 
   function startNewRule(type: RuleEventType = eventType): void {
     // Eine schon begonnene neue Regel dieser Art geht weiter: Ihr Entwurf kommt mit der Auswahl zurück.
     stash();
-    selectionGeneration.current += 1;
+    nextSelection();
     setView("line");
     setEventType(type);
     setPane("edit");
@@ -465,22 +504,21 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
     setDraft(type === eventType ? blankRule : makeBlankRule(type, firstAlertId));
-    setForceChoice("");
     clearPreview();
     requestReveal();
   }
 
   function addCondition(condition?: RuleCondition): void {
-    if (draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)) return;
+    if (conditionLimitReached(draftRef.current)) return;
     const descriptor = fields[0];
     const field = descriptor?.field ?? "ctx.blocked";
     const next = condition ?? { field, op: descriptor?.operators[0] ?? "eq",
       value: defaultConditionValue(field, descriptor) };
-    updateDraft({ conditions: { ...draft.conditions, all: [...draft.conditions.all, next] } });
+    changeConditions((all) => [...all, next]);
   }
 
   function removeCondition(index: number): void {
-    updateDraft({ conditions: { ...draft.conditions, all: draft.conditions.all.filter((_, at) => at !== index) } });
+    changeConditions((all) => all.filter((_, at) => at !== index));
   }
 
   function addAlwaysAction(): void {
@@ -597,10 +635,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   }
 
   function makeTemplate(kind: string): boolean {
-    if (kind === "Stammraider" && eventType !== "channel.raid") return false;
-    if (kind === "Erster Sub" && eventType !== "alertwerk.sub") return false;
-    if (kind === "Upgrade" && eventType !== "alertwerk.sub") return false;
-    if (kind === "Topfi teilweise" && eventType !== "alertwerk.sub") return false;
+    if (!ruleTemplateAllowed(kind, eventType)) return false;
     const newKey = "new:" + eventType;
     const editingNew = creating && !selectedSaved;
     if ((keptRef.current.has(newKey) || (editingNew && dirty)) &&
@@ -609,7 +644,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (editingNew) discard();
     else stash();
     dropDraft(newKey);
-    selectionGeneration.current += 1;
+    nextSelection();
     setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
@@ -618,7 +653,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
     setTemplateOpen(false);
-    setForceChoice("");
     setDraft(next);
     return true;
   }
@@ -678,6 +712,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     // Vor dem Löschen verwerfen, sonst stünde der Entwurf danach über der nächsten Regel.
     if (current) discard();
     setForceChoice("");
+    setTestPersonId(null);
     try {
       if (await runWrite({ kind: "delete", eventType, event_type: eventType, rule }, true)) dropDraft(key);
       else if (current) setDraft(current);
@@ -715,7 +750,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         decision?: { trace?: { rules: Array<{ conditions: Array<{ actual: unknown }> }> } } }>(
         api + "/rules/" + (ruleId ? ruleId + "/" : "") + "preview", {
           method: "POST", body: { ...choice, ...(giftTest ? { as: "gift" } : {}),
-            ...(sent ? { draft: sent } : {}), fields: testValues }
+            ...(sent ? { draft: sent } : {}), fields: personCheckFields(testValues, testPerson) }
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType ||
           askedAsGift !== giftTestRef.current) return;
@@ -747,11 +782,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
     if (ok !== true && !(await ok)) return;
     const sentGift = giftTest;
-    const fields = testValues;
+    const { fields, body: personBody } = personSendTest(testValues, testPerson);
     const incomingType = sentGift ? "channel.subscription.gift"
       : eventType === "alertwerk.sub" ? concreteSubType({ payload: fields }) : eventType;
     const body: Record<string, unknown> = {
-      type: incomingType, fields, run_fx: runActions, force_rule_id: selectedSaved.id
+      type: incomingType, fields, run_fx: runActions, force_rule_id: selectedSaved.id, ...personBody
     };
     if (forceChoiceIsValid) body.force_choice = forcedChoiceIndex;
     testInFlight.current.add(ruleId);
@@ -768,7 +803,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   }
 
   function updateField(field: keyof Rule, value: Rule[keyof Rule]): void {
-    setDraft({ ...draft, [field]: value } as Rule);
+    updateDraft({ [field]: value });
   }
 
   const subRules = subRulesQuery.data?.rules ?? noRules;
@@ -800,7 +835,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       return;
     }
     stash();
-    selectionGeneration.current += 1;
+    nextSelection();
     setView("line");
     setEventType(rule.event_type);
     clearPreview();
@@ -811,7 +846,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomSceneModes(new Set());
     setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
-    setForceChoice("");
     setDraft(normalizeRuleForSentenceEditor(rule));
     setRuleQuery("");
     focusRuleId.current = rule.id;
@@ -862,6 +896,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     preview={preview} lists={lists} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
     includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
+    people={people} personId={testPersonId} onPerson={setTestPersonId}
     runActions={runActions} onRunActions={setRunActions} dirty={checkDraft} confirmed={confirmed}
     checkable={Boolean(selectedSaved) || creating}
     loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
@@ -890,7 +925,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         }}
         onNewRule={() => startNewRule()} onOpenSubRule={openSubRule} onSelect={selectRule}
         onEdit={(rule) => { selectRule(rule); requestReveal(); }} openDrafts={openDrafts}
-        onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule}
+        onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule} mediaLibrary={personalMedia.library}
         {...(creating ? { newDraft: { name: draft.name, selected: true, onOpen: () => setPane("edit") } }
           : newDraftKept ? { newDraft: { name: newDraftKept.draft.name, selected: false, onOpen: () => startNewRule() } } : {})} />
       <section className="rule-editor satz-editor">
@@ -930,7 +965,13 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
             ruleId={selectedSaved?.id} fields={fields} lists={lists} listsLoading={listsQuery.isFetching}
             listsEmpty={listsQuery.data !== undefined && lists.length === 0} onConditionChange={changeCondition}
             onConditionRemove={removeCondition} onConditionAdd={addCondition} updateField={updateField} />
-          <OutcomesSection draft={draft} eventType={eventType} ruleId={selectedSaved?.id} supportsTopfi={supportsTopfi}
+          <PersonalMediaSection channelId={channelId} draft={draft} editVersion={editVersion} source={personalMedia} names={personNames}
+            lostTable={lostTableNote(selectedSaved ?? undefined, draft)} limitReached={conditionLimitReached(draft)}
+            onChange={(change) => {
+              const next = change(draftRef.current);
+              if (editVersion === editGeneration.current && next !== draftRef.current) setDraft(next);
+            }} />
+          <OutcomesSection draft={draft} eventType={eventType} ruleId={selectedSaved?.id} supportsTopfi={supportsTopfi} mediaLibrary={personalMedia.library}
             weightsValid={weightsValid} alerts={alerts} counters={counters} targets={targets} sceneNames={sceneNames}
             customCounterDeltaActions={customCounterDeltaActions} setCustomCounterDeltaActions={setCustomCounterDeltaActions}
             setCounterDeltaMode={setCounterDeltaMode} customSceneModes={customSceneModes}

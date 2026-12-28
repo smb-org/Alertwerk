@@ -43,9 +43,11 @@ export interface UseWriteOptions<TVariables, TData> {
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
   onError?: (error: unknown, variables: TVariables) => void;
+  /** Eigener Satz statt des üblichen Fehlertexts; der Konfliktdialog bleibt. `null`: der übliche. */
+  errorText?: (error: unknown, variables: TVariables) => string | null;
 }
 
-export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", draftSection, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", draftSection, fn, onSaved, onError, errorText }: UseWriteOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
@@ -93,7 +95,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
         </span>);
         return;
       }
-      toast(displayError(error), "error");
+      toast(errorText?.(error, variables) ?? displayError(error), "error");
     }
   });
 
