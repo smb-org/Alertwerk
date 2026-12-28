@@ -7,6 +7,7 @@ import type { ChangeContext } from "../changes/context";
 import { changeElement } from "../changes/element";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { isRecord, parseJson } from "../helpers";
+import { overlayWidgetsOutdated } from "../overlay-caps";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
 
@@ -52,8 +53,9 @@ export function decodeWidgetSettings(text: string): { v: number; settings: Recor
   return { v: typeof v === "number" ? v : 1, settings };
 }
 
-export function listWidgets(ctx: Pick<ChangeContext, "sql">): WidgetView[] {
-  return readWidgets(ctx, null).map(widgetView);
+export function listWidgets(ctx: WidgetContext): WidgetView[] {
+  const isOutdated = overlayWidgetsOutdated(ctx.sql, ctx.overlayOwner());
+  return readWidgets(ctx, null).map((row) => widgetView(row, isOutdated));
 }
 
 export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
@@ -79,7 +81,7 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
       recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), nextRestoredRevision(ctx), now).one().id;
     writePlace(ctx, id, DEFAULT_WIDGET_PLACE);
   }));
-  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!) };
+  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!, overlayWidgetsOutdated(ctx.sql, ctx.overlayOwner())) };
 }
 
 /** Changes only what `patch` names. Settings are replaced as a whole. */
@@ -108,7 +110,7 @@ export function updateWidget(ctx: WidgetContext, id: number,
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
     if (place) writePlace(ctx, id, place);
   }));
-  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!) };
+  return { ok: true, widget: widgetView(readWidgets(ctx, id)[0]!, overlayWidgetsOutdated(ctx.sql, ctx.overlayOwner())) };
 }
 
 /** Returns the widget as it was. */
@@ -121,7 +123,7 @@ export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedI
   ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
     removeWidgetRows(ctx, id, row.revision);
   }));
-  return { ok: true, widget: widgetView(row) };
+  return { ok: true, widget: widgetView(row, overlayWidgetsOutdated(ctx.sql, ctx.overlayOwner())) };
 }
 
 /**
@@ -136,7 +138,7 @@ export function removeWidgetRows(ctx: Pick<ChangeContext, "sql" | "readKv" | "wr
 }
 
 /** All widgets, or the one with this id. */
-function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): WidgetRow[] {
+export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): WidgetRow[] {
   return ctx.sql.exec<WidgetRow>(
     `SELECT widget.id, widget.record_id, widget.kind, widget.name, widget.settings, widget.revision,
        place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data
@@ -145,15 +147,20 @@ function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): Widget
      ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, OVERLAY, ...(id === null ? [] : [id])).toArray();
 }
 
+/** Where the widget is, or where a new one would be if the place is missing. */
+export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): WidgetPlace {
+  return x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw };
+}
+
 /** Of `widget_live.data` only the notice: the rest is not meant for anybody outside. */
-function widgetView(row: WidgetRow): WidgetView {
-  const { id, record_id, revision, kind, name, x, y, sw, shown_at, hide_at, data } = row;
+function widgetView(row: WidgetRow, isOverlayOutdated: boolean): WidgetView {
+  const { id, record_id, revision, kind, name, shown_at, hide_at, data } = row;
   return {
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
-    place: x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw },
+    place: placeOf(row),
     live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(parseJson(data)) },
-    // No kind needs the chat or can be too new for a page yet.
-    chat: "not_needed", overlay_outdated: false
+    // No kind needs the chat yet.
+    chat: "not_needed", overlay_outdated: isOverlayOutdated
   };
 }
 

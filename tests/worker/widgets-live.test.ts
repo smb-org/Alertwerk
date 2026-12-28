@@ -281,6 +281,9 @@ describe("suspension", () => {
     await alarm(channel);
     expect(await sql(channel, "SELECT value FROM kv WHERE key = 'suspension_cleanup_pending'")).toEqual([{ value: "true" }]);
     expect(await live(channel)).toEqual([]);
+    await within(channel, (ctx) => {
+      expect(showWidget(ctx, id as number, NOW)).toEqual({ ...FAILED, error: "channel_suspended", status: 409 });
+    });
     await sql(channel, "DROP TRIGGER abbruch");
   });
 });
@@ -341,10 +344,12 @@ describe("whoever holds the stage", () => {
     });
   }
 
-  it("an alert on a real overlay plays on, and the overlay hears of nothing", async () => {
+  it("an alert on a real overlay plays on: it is neither sent again nor stopped", async () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
     const { socket, messages, isClosed } = await openOverlay(channel);
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, caps: ["widgets"] }));
+    await vi.waitFor(() => expect(messages.filter((message) => message.t === "widgets")).toHaveLength(1));
     const rule = await newRule(channel, [play(await newAlert(channel, "Läuft"))]);
     expect((await send(channel, "POST", "/test", { type: "channel.cheer", force_rule_id: rule.id })).status).toBe(202);
     await channel.rpc.processQueuedAlertForTest!();
@@ -363,6 +368,8 @@ describe("whoever holds the stage", () => {
     await call(channel, "POST", `/widgets/${String(id)}/show`);
     await call(channel, "POST", `/widgets/${String(id)}/hide`);
     expect(await holder(channel)).toEqual(before);
+    // Shown, hidden by the alarm, shown and hidden by hand.
+    await vi.waitFor(() => expect(messages.slice(sent).filter((message) => message.t === "widgets")).toHaveLength(4));
     expect(messages.slice(sent).filter((message) => ["alert", "stop"].includes(message.t as string))).toEqual([]);
     expect(isClosed()).toBe(false);
     socket.send(JSON.stringify({ t: "done", id: playing.id, delivery_id: playing.delivery_id, reason: "ok" }));

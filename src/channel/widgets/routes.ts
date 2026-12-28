@@ -1,7 +1,7 @@
 import type { ChangeActor } from "../../shared/changes";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
 import type { WidgetContext } from "./context";
-import { hideWidget, showWidget } from "./live";
+import { hideWidget, sendWidgets, showWidget } from "./live";
 import { createWidget, deleteWidget, listWidgets, updateWidget, type WidgetResult } from "./store";
 
 const MAX_BYTES = 16 * 1024;
@@ -19,15 +19,19 @@ export async function handleWidgetRoute(ctx: WidgetContext, request: Request, pa
   if (widget && request.method === "PUT") {
     const body = await readBody(request, ["name", "settings", "place", "expected_revision", "expected_record_id"]);
     if (body instanceof Response) return body;
-    return answer(updateWidget(ctx, Number(widget[1]), { ...(body.name === undefined ? {} : { name: text(body.name) }),
+    const result = updateWidget(ctx, Number(widget[1]), { ...(body.name === undefined ? {} : { name: text(body.name) }),
       settings: body.settings, place: body.place, expected_revision: body.expected_revision,
-      expected_record_id: body.expected_record_id }, actor, Date.now()), 200);
+      expected_record_id: body.expected_record_id }, actor, Date.now());
+    if (result.ok && result.widget.live) sendWidgets(ctx);
+    return answer(result, 200);
   }
   if (widget && request.method === "DELETE") {
     const body = await readBody(request, ["expected_revision", "expected_record_id"]);
     if (body instanceof Response) return body;
     const result = deleteWidget(ctx, Number(widget[1]), { expected_revision: body.expected_revision,
       expected_record_id: body.expected_record_id }, actor, Date.now());
+    // As it was: a widget that was shown is gone from the pages, too.
+    if (result.ok && result.widget.live) sendWidgets(ctx);
     return result.ok ? done() : answer(result, 200);
   }
   const shown = path.match(/^\/widgets\/([1-9][0-9]*)\/show$/u);

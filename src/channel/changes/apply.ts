@@ -82,6 +82,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
   const now = Date.now();
   const needsBefore = ruleNeeds(ctx);
   const overlayVersion = ctx.readKv("topfi_overlay_config_version");
+  const scene = canonicalJson(ctx.sceneSize());
   let applied: Planned | null = null;
   let answer: RestoreAnswer;
   try {
@@ -110,7 +111,7 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
     if (error instanceof ChangeLogError) return fail(error.code, changeErrorStatus(error));
     throw error;
   }
-  if (applied) followUp(ctx, applied, needsBefore, overlayVersion);
+  if (applied) followUp(ctx, applied, { needs: needsBefore, overlayVersion, scene });
   return answer;
 }
 
@@ -125,17 +126,20 @@ function eventsUsing(ctx: ChangeContext, steps: readonly RestoreStep[]): EventUs
   return [...new Map(found.map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id);
 }
 
-/** What follows from any saved change, once for the whole restore and only after its transaction. */
-function followUp(ctx: RestoreEntryContext, { steps }: Planned, needsBefore: RuleNeeds, overlayVersion: string | null): void {
+/** What follows from any saved change, once for the whole restore and only after its transaction. `before` is from before it. */
+function followUp(ctx: RestoreEntryContext, { steps }: Planned,
+  before: { needs: RuleNeeds; overlayVersion: string | null; scene: string }): void {
   forgetMediaDue(ctx);
   ctx.invalidateRuleCache();
-  followRuleNeeds(ctx, needsBefore);
-  if (ctx.readKv("topfi_overlay_config_version") !== overlayVersion) ctx.notifyTopfiOverlay();
+  followRuleNeeds(ctx, before.needs);
+  if (ctx.readKv("topfi_overlay_config_version") !== before.overlayVersion) ctx.notifyTopfiOverlay();
   for (const step of steps) {
     if (step.kind === "counter") ctx.broadcastCounter(step.key);
     if (step.kind === "remove" && step.element_kind === "counter") ctx.broadcastCounterRemoved(step.key);
   }
-  if (steps.some((step) => (step.kind === "remove" ? step.element_kind : step.kind) === "widget")) ctx.notifyWidgets();
+  // The places of widgets are relative to the scene.
+  if (canonicalJson(ctx.sceneSize()) !== before.scene ||
+    steps.some((step) => (step.kind === "remove" ? step.element_kind : step.kind) === "widget")) ctx.notifyWidgets();
 }
 
 /** Whether the plan brings back a rule for chat that is on, so that the channel needs its slot. */

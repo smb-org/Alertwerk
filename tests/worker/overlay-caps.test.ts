@@ -1,7 +1,8 @@
-import { env, evictDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { signLink } from "../../src/crypto";
+import { overlayWidgetsOutdated, supportsWidgets } from "../../src/channel/overlay-caps";
 import type { WorkerEnvironment } from "../../src/index";
 import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
@@ -277,5 +278,27 @@ describe("overlay capability voice_parts", () => {
     await addAlert({ start: "after_voice" });
     await hello("overlay", { caps: ["voice_parts"] });
     expect(await orderOutdated()).toBe(true);
+  });
+});
+
+describe("overlay capability widgets", () => {
+  it("is only missed by a connected owner while a widget is shown", async () => {
+    const { hello, stub } = await setup();
+    /** Without a shown widget; then with one: for no owner, for the owner, and whether it has the capability. */
+    const outdated = () => runInDurableObject(stub, (instance: unknown, state: DurableObjectState) => {
+      const { sql } = state.storage;
+      const owner = (instance as { findOwner(role: "overlay"): WebSocket | null }).findOwner("overlay");
+      const hidden = overlayWidgetsOutdated(sql, owner);
+      sql.exec("INSERT INTO widget_live (widget_id, shown_at, hide_at, saved_at) VALUES (1, 1, 1, 1)");
+      const answers = [hidden, overlayWidgetsOutdated(sql, null), overlayWidgetsOutdated(sql, owner), supportsWidgets(owner)];
+      sql.exec("DELETE FROM widget_live");
+      return answers;
+    });
+    await hello("overlay", { caps: ["trim", "after_voice", "voice_parts"] });
+    expect(await outdated()).toEqual([false, false, true, false]);
+    await hello("overlay", { caps: ["widgets"] });
+    expect(await outdated()).toEqual([false, false, false, true]);
+    await evictDurableObject(stub);
+    expect(await outdated()).toEqual([false, false, false, true]);
   });
 });

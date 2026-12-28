@@ -37,7 +37,7 @@ import { recordFallbackTrash } from "./channel/changes/trash";
 import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
-import { hideDueWidgets, nextWidgetDueAt } from "./channel/widgets/live";
+import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
 export { runVersionedMigrations } from "./channel/schema";
@@ -107,8 +107,8 @@ export class ChannelObject extends ChannelTestHooks {
       // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
       recordFallbackTrash(this.changeContext(), Date.now());
       if (this.appTokenOnly) return;
-      // Before anything can be sent: the alarm for these may have been missed.
-      hideDueWidgets(this.changeContext(), Date.now());
+      // Before anything can be sent: the alarm for these may have been missed. Pages can still be connected from before.
+      if (hideDueWidgets(this.changeContext(), Date.now()) > 0) this.notifyWidgets();
       await this.ensureSeeded();
       this.invalidateRuleCache();
       const channelId = this.readKv("channel_id");
@@ -173,7 +173,7 @@ export class ChannelObject extends ChannelTestHooks {
     }
     const now = Date.now();
     // Before any network work, and also while a suspension is unfinished.
-    hideDueWidgets(this.changeContext(), now);
+    if (hideDueWidgets(this.changeContext(), now) > 0) this.notifyWidgets();
     await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
     const recoveryRecord = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
@@ -317,6 +317,7 @@ export class ChannelObject extends ChannelTestHooks {
       this.sendTopfiState(socket);
       this.trackBackgroundWork(this.sendTopfiConfig(socket));
     }
+    if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.trackBackgroundWork(this.nextWake());

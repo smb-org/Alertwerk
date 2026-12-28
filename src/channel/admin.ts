@@ -46,6 +46,7 @@ import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import type { WidgetContext } from "./widgets/context";
+import { sendWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
@@ -1108,7 +1109,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
       this.writeKv("settings_revision", String(currentRevision + 1));
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     };
-    return { save, announce: () => { if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged(); },
+    const announce = (): void => {
+      if (!sceneSizeChanged) return;
+      this.notifyTopfiOverlayConfigChanged();
+      this.notifyWidgets();
+    };
+    return { save, announce,
       saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
   }
 
@@ -1764,11 +1770,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   protected widgetContext(): WidgetContext {
     return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
+      overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
       send, testMode: this.actionEnvironment().TEST_MODE === "1" };
   }
 
-  /** Tells the overlays which widgets are shown. There is no message for it yet. */
-  protected notifyWidgets(): void {}
+  /** Tells every open overlay which widgets are shown. */
+  protected notifyWidgets(): void {
+    sendWidgets(this.widgetContext());
+  }
 
   private restoreContext(): ChangeContext & Omit<RestoreContext, "now"> {
     return { ...this.changeContext(), webhookTargets: () => this.readWebhookTargetRows(),

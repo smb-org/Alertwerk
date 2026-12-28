@@ -1,0 +1,373 @@
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runDurableObjectAlarm } from "cloudflare:test-internal";
+import { describe, expect, it, vi } from "vitest";
+import type { WidgetContext } from "../../src/channel/widgets/context";
+import { serverKind } from "../../src/channel/widgets/kinds";
+import { sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
+import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
+import { testActor } from "./actor";
+import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, send, sql, type Channel, type Json } from "./restore-fixtures";
+
+manageChannels();
+
+const HOT_WORDS = widgetKindInfo("hot_words")!;
+const PLACE = { x: 10, y: -20.5, sw: 40 };
+const CAPS = ["trim", "after_voice", "voice_parts", "widgets"];
+
+type Overlay = Awaited<ReturnType<typeof openOverlay>>;
+
+const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
+  call(channel, "POST", "/widgets", { kind: "hot_words", name });
+const show = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/show`);
+const hide = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
+const change = (channel: Channel, widget: Json, patch: Json): Promise<Json> =>
+  call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
+const listed = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/widgets")).widgets as Json[];
+
+const within = <T>(channel: Channel, run: (ctx: WidgetContext, state: DurableObjectState) => T): Promise<T> =>
+  runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, state: DurableObjectState) =>
+    run((instance as { widgetContext(): WidgetContext }).widgetContext(), state));
+
+const hello = (overlay: Overlay, caps?: string[]): void =>
+  overlay.socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, ...(caps ? { caps } : {}) }));
+
+/** The messages about widgets that have arrived when everything sent until now has: a marker sent last is waited for. */
+async function widgetMessages(channel: Channel, overlay: Overlay): Promise<Json[]> {
+  const mark = crypto.randomUUID();
+  await within(channel, (_ctx, state) => {
+    for (const socket of state.getWebSockets("overlay")) socket.send(JSON.stringify({ t: "mark", mark }));
+  });
+  await vi.waitFor(() => expect(overlay.messages.some((message) => message.mark === mark)).toBe(true));
+  return overlay.messages.filter((message) => message.t === "widgets" || message.t === "widget_data");
+}
+
+/** A page that has already got the message after its `hello`, which is not kept. */
+async function openCapable(channel: Channel): Promise<Overlay> {
+  const overlay = await openOverlay(channel);
+  hello(overlay, CAPS);
+  await vi.waitFor(() => expect(overlay.messages.filter((message) => message.t === "widgets")).toHaveLength(1));
+  overlay.messages.length = 0;
+  return overlay;
+}
+
+/** What both pages got since the last call, which has to be the same. */
+async function news(channel: Channel, ...overlays: Overlay[]): Promise<Json[]> {
+  const received = [];
+  for (const overlay of overlays) received.push(await widgetMessages(channel, overlay));
+  for (const overlay of overlays) overlay.messages.length = 0;
+  for (const other of received) expect(other).toEqual(received[0]);
+  return received[0]!;
+}
+
+const insertOther = (channel: Channel, id: number, name: string): Promise<Json[]> =>
+  sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, '{\"v\":1}', 1)",
+    id, `record-${String(id)}`, name);
+
+describe("after hello", () => {
+  it("a page with the capability gets one message with everything that is shown, by id", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await insertOther(channel, 7, "Zweites");
+    await insertOther(channel, 8, "Verborgen");
+    await show(channel, { id: 7 });
+    await show(channel, widget);
+    await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (7, 'main', 10, -20.5, 40), (7, 'zweites', 1, 2, 3)");
+    const overlay = await openOverlay(channel);
+    expect(await widgetMessages(channel, overlay)).toEqual([]);
+
+    hello(overlay, CAPS);
+    const live = await sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
+    await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [
+      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: {}, data: null },
+      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: {}, data: null }
+    ] }]));
+  });
+
+  it("the list is empty if nothing is shown, and a page without the capability never gets one", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const old = await openOverlay(channel);
+    hello(old, CAPS.slice(0, 3));
+    const overlay = await openOverlay(channel);
+    hello(overlay, CAPS);
+    await vi.waitFor(async () => expect(await widgetMessages(channel, overlay))
+      .toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]));
+    await show(channel, widget);
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, null); });
+    expect(await widgetMessages(channel, overlay)).toHaveLength(3);
+    expect(await widgetMessages(channel, old)).toEqual([]);
+  });
+
+  it("only the page that said hello gets it, and gets it again with the next hello", async () => {
+    const channel = await addChannel();
+    const first = await openCapable(channel);
+    const second = await openCapable(channel);
+    expect(await widgetMessages(channel, first)).toEqual([]);
+    hello(second, CAPS);
+    await vi.waitFor(async () => expect(await widgetMessages(channel, second)).toHaveLength(1));
+    expect(await widgetMessages(channel, first)).toEqual([]);
+  });
+
+  it("the scene is that of the channel", async () => {
+    const channel = await addChannel();
+    await call(channel, "PUT", "/config", { alert_box: { preset: "custom", w: 800, h: 600 }, expected_revision: 1 });
+    const overlay = await openOverlay(channel);
+    hello(overlay, CAPS);
+    await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toMatchObject([{ scene: { w: 800, h: 600 } }]));
+  });
+});
+
+describe("every open page hears of", () => {
+  async function setup(): Promise<{ channel: Channel; widget: Json; pages: [Overlay, Overlay] }> {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    return { channel, widget, pages: [await openCapable(channel), await openCapable(channel)] };
+  }
+
+  it("showing, showing again and hiding, but not of hiding what is not shown", async () => {
+    const { channel, widget, pages } = await setup();
+    await hide(channel, widget);
+    expect(await news(channel, ...pages)).toEqual([]);
+    for (let round = 0; round < 2; round += 1) {
+      await show(channel, widget);
+      const [row] = await sql(channel, "SELECT hide_at FROM widget_live");
+      expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", items: [{ id: widget.id, hide_at: row!.hide_at }] }]);
+    }
+    await hide(channel, widget);
+    expect(await news(channel, ...pages)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]);
+  });
+
+  it("nothing of a show that was refused", async () => {
+    const { channel, pages } = await setup();
+    expect((await send(channel, "POST", "/widgets/99/show")).status).toBe(404);
+    expect(await news(channel, ...pages)).toEqual([]);
+  });
+
+  it("another name, other settings and another place of a shown widget", async () => {
+    const { channel, widget, pages } = await setup();
+    vi.spyOn(HOT_WORDS, "display").mockImplementation((settings) => ({ shown: settings }));
+    vi.spyOn(HOT_WORDS, "validate").mockImplementation((raw) => ({ ok: true, settings: raw as Json }));
+    await show(channel, widget);
+    await news(channel, ...pages);
+    let current = widget;
+    for (const [patch, item] of [[{ name: "Runde" }, { name: "Runde" }], [{ settings: { entries: 5 } }, { settings: { shown: { entries: 5 } } }],
+      [{ place: PLACE }, { place: PLACE }]] as const) {
+      current = await change(channel, current, patch);
+      const received = await news(channel, ...pages);
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({ t: "widgets", items: [{ id: widget.id, ...item }] });
+    }
+    expect((await send(channel, "PUT", `/widgets/${String(widget.id)}`, { name: "Alt", ...identity(widget) })).status).toBe(409);
+    expect(await news(channel, ...pages)).toEqual([]);
+  });
+
+  it("nothing that happens to a hidden widget", async () => {
+    const { channel, widget, pages } = await setup();
+    const current = await change(channel, await change(channel, widget, { name: "Runde", settings: {} }), { place: PLACE });
+    await call(channel, "DELETE", `/widgets/${String(widget.id)}`, identity(current));
+    await newWidget(channel);
+    expect(await news(channel, ...pages)).toEqual([]);
+  });
+
+  it("the deletion of a shown widget", async () => {
+    const { channel, widget, pages } = await setup();
+    await show(channel, widget);
+    await news(channel, ...pages);
+    await call(channel, "DELETE", `/widgets/${String(widget.id)}`, identity(widget));
+    expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", items: [] }]);
+  });
+
+  it("a restored widget, once for the whole restore", async () => {
+    const { channel, widget, pages } = await setup();
+    await show(channel, widget);
+    await change(channel, widget, { name: "Runde", place: PLACE });
+    await news(channel, ...pages);
+    const seqs = [await lastSeq(channel)];
+    const { plan_id } = await check(channel, seqs);
+    await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+    const received = await news(channel, ...pages);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ t: "widgets", items: [{ id: widget.id, name: "Wörter", place: DEFAULT_WIDGET_PLACE }] });
+  });
+
+  it("another size of the scene, by saving and by restoring it", async () => {
+    const { channel, widget, pages } = await setup();
+    await show(channel, widget);
+    await news(channel, ...pages);
+    await call(channel, "PUT", "/config", { alert_box: { preset: "custom", w: 800, h: 600 }, expected_revision: 1 });
+    expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", scene: { w: 800, h: 600 }, items: [{ id: widget.id }] }]);
+    const seqs = [await lastSeq(channel)];
+    const revision = Number((await sql(channel, "SELECT value FROM kv WHERE key = 'settings_revision'"))[0]!.value);
+    await call(channel, "PUT", "/config", { timezone: "Europe/Paris", expected_revision: revision });
+    expect(await news(channel, ...pages)).toEqual([]);
+    const { plan_id } = await check(channel, seqs);
+    await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+    expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [{ id: widget.id }] }]);
+  });
+
+  it("a widget that hides by itself, whether the channel is awake or starts for it", async () => {
+    const { channel, widget, pages } = await setup();
+    const tick = async (): Promise<void> => {
+      await channel.rpc.suppressAlarmsForTest!(false);
+      await channel.rpc.nextWakeForTest!(Date.now());
+      await runDurableObjectAlarm(env.CHANNEL.getByName(channel.id));
+      await channel.rpc.drainBackgroundWorkForTest!();
+    };
+    await show(channel, widget);
+    await news(channel, ...pages);
+    await tick();
+    expect(await news(channel, ...pages)).toEqual([]);
+    await sql(channel, "UPDATE widget_live SET hide_at = ?", Date.now() - 1);
+    await tick();
+    expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", items: [] }]);
+
+    await show(channel, widget);
+    await news(channel, ...pages);
+    await sql(channel, "UPDATE widget_live SET hide_at = ?", Date.now() - 1);
+    await evictDurableObject(env.CHANNEL.getByName(channel.id));
+    expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", items: [] }]);
+  });
+
+  it("new data of a shown widget", async () => {
+    const { channel, widget, pages } = await setup();
+    vi.spyOn(serverKind("hot_words"), "view").mockImplementation((data) => ({ count: (data as Json | null)?.count ?? 0 }));
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, { count: 1 }); });
+    expect(await news(channel, ...pages)).toEqual([]);
+    await show(channel, widget);
+    await news(channel, ...pages);
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, { count: 2, voters: ["geheim"] }); });
+    expect(await news(channel, ...pages)).toEqual([{ t: "widget_data", id: widget.id, data: { count: 2 } }]);
+  });
+});
+
+describe("what leaves the server", () => {
+  it("is display(settings) and view(data, settings), never what is stored", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5,\"intern\":\"geheim\"}'");
+    const display = vi.spyOn(HOT_WORDS, "display").mockImplementation(({ entries }) => ({ entries }));
+    const view = vi.spyOn(serverKind("hot_words"), "view").mockReturnValue({ top: [] });
+    const overlay = await openCapable(channel);
+    await show(channel, widget);
+    await sql(channel, "UPDATE widget_live SET data = '{\"voters\":[\"geheim\"]}'");
+    await within(channel, (ctx) => {
+      sendWidgets(ctx);
+      sendWidgetData(ctx, widget.id as number, { voters: ["geheim"] });
+    });
+    const received = await widgetMessages(channel, overlay);
+    expect(received.slice(-2)).toMatchObject([{ t: "widgets", items: [{ settings: { entries: 5 }, data: { top: [] } }] },
+      { t: "widget_data", id: widget.id, data: { top: [] } }]);
+    // The version of the settings is nothing a kind gets to see.
+    expect(display).toHaveBeenLastCalledWith({ entries: 5, intern: "geheim" });
+    expect(view).toHaveBeenCalledTimes(3);
+    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" });
+    expect(JSON.stringify(received)).not.toContain("geheim");
+  });
+
+  it("is nothing of the data for hot_words, neither in a message nor in the list", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const overlay = await openCapable(channel);
+    await show(channel, widget);
+    await within(channel, (ctx) => {
+      writeWidgetLiveData(ctx, widget.id as number, { voters: ["geheim"] }, Date.now());
+      sendWidgets(ctx);
+      sendWidgetData(ctx, widget.id as number, { voters: ["geheim"] });
+    });
+    const received = await widgetMessages(channel, overlay);
+    expect(received).toHaveLength(3);
+    expect(JSON.stringify([received, await listed(channel)])).not.toContain("geheim");
+  });
+
+  it("leaves out a kind that this version does not know", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (7, 'r', 'fixture', 'Neu', '{\"v\":1}', 1)");
+    await sql(channel, "INSERT INTO widget_live (widget_id, shown_at, hide_at, saved_at) VALUES (7, 1, ?, 1)", Date.now() + 60_000);
+    const overlay = await openCapable(channel);
+    await show(channel, widget);
+    await within(channel, (ctx) => { sendWidgetData(ctx, 7, { count: 1 }); });
+    const received = await widgetMessages(channel, overlay);
+    expect(received).toHaveLength(1);
+    expect((received[0]!.items as Json[]).map((item) => item.id)).toEqual([widget.id]);
+  });
+});
+
+describe("overlay_outdated", () => {
+  it("is true only while a widget is shown and the owner cannot show it", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const outdated = async (): Promise<unknown> => (await listed(channel))[0]!.overlay_outdated;
+    await show(channel, widget);
+    expect(await outdated()).toBe(false); // no owner
+
+    const old = await openOverlay(channel);
+    expect(await outdated()).toBe(true);
+    expect((await change(channel, widget, { place: PLACE })).overlay_outdated).toBe(true);
+    await hide(channel, widget);
+    expect(await outdated()).toBe(false);
+    await show(channel, widget);
+    expect(await outdated()).toBe(true);
+
+    await openCapable(channel); // the newest page is the owner
+    expect(await outdated()).toBe(false);
+    hello(old);
+    await vi.waitFor(async () => expect(await outdated()).toBe(true));
+  });
+});
+
+describe("the owner of the stage", () => {
+  it("stays the same through all of these messages, and hears of nothing but widgets", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const first = await openCapable(channel);
+    const owner = await openCapable(channel);
+    const state = (): Promise<unknown> => within(channel, (ctx) =>
+      [ctx.widgetSockets().map((socket) => socket.deserializeAttachment() as unknown), ctx.readKv("overlay_owner_gen")]);
+    const before = [await state(), await channel.rpc.ownerHelloAtForTest!("overlay")];
+
+    await show(channel, widget);
+    await listed(channel);
+    const current = await change(channel, widget, { name: "Runde" });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, null); });
+    await hide(channel, widget);
+    await show(channel, widget);
+    await call(channel, "DELETE", `/widgets/${String(widget.id)}`, identity(current));
+
+    expect([await state(), await channel.rpc.ownerHelloAtForTest!("overlay")]).toEqual(before);
+    for (const overlay of [first, owner]) {
+      expect(await widgetMessages(channel, overlay)).toHaveLength(6);
+      expect(overlay.messages.filter((message) => !["widgets", "widget_data", "mark"].includes(message.t as string))).toEqual([]);
+      expect(overlay.isClosed()).toBe(false);
+    }
+  });
+
+  it("is not looked for by reading the widgets", async () => {
+    const channel = await addChannel();
+    await show(channel, await newWidget(channel));
+    const overlay = await openCapable(channel);
+    // After a start the first call that works with the owner sends it the state of Topfi.
+    await evictDurableObject(env.CHANNEL.getByName(channel.id));
+    await widgetMessages(channel, overlay);
+    overlay.messages.length = 0;
+    expect((await listed(channel))[0]!.overlay_outdated).toBe(false);
+    await widgetMessages(channel, overlay);
+    expect(overlay.messages.filter((message) => message.t !== "mark")).toEqual([]);
+  });
+});
+
+describe("a suspension", () => {
+  it("closes the pages for a reason they know, and sends no list before", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const overlay = await openCapable(channel);
+    await show(channel, widget);
+    await widgetMessages(channel, overlay);
+    overlay.messages.length = 0;
+    const reason = new Promise<string>((resolve) => { overlay.socket.addEventListener("close", (event) => { resolve(event.reason); }); });
+    expect(await channel.rpc.setSuspended!(true, channel.id, testActor)).toEqual({ ok: true, status: "suspended" });
+    expect(await reason).toBe("channel_suspended");
+    expect(overlay.messages).toEqual([]);
+  });
+});
