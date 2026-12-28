@@ -1,0 +1,104 @@
+/** Vokabular der Widget-Arten für Server, Dashboard und Overlay. */
+export type WidgetKind = "hot_words";
+
+export const WIDGET_LIMIT = 20;
+export const WIDGET_NAME_MAX = 40;
+
+/** Platz eines Widgets in Prozent der Szene, wie `frame` eines Alerts. */
+export interface WidgetPlace { x: number; y: number; sw: number }
+
+export const DEFAULT_WIDGET_PLACE: WidgetPlace = { x: 3, y: 5, sw: 29 };
+
+export interface WidgetKindInfo {
+  kind: WidgetKind;
+  label: string;
+  /** Höchstens eines je Kanal. */
+  single: boolean;
+  /** Version der Einstellungen und der Anzeige. */
+  v: number;
+  needsChat: boolean;
+  /** Ob sich die Art anlegen lässt. */
+  available: boolean;
+  /** Eigene Maße in Pixeln. */
+  size: { w: number; h: number };
+  /** Späteste Zeit bis zum automatischen Ausblenden. */
+  safetyMs: number;
+  /** Beispieldaten für die Szene im Dashboard. */
+  sample: unknown;
+  defaults(): Record<string, unknown>;
+  validate(raw: unknown):
+    | { ok: true; settings: Record<string, unknown> }
+    | { ok: false; fields: Array<{ field: string; code: string }> };
+  /** Nur, was die Anzeige von den Einstellungen braucht. */
+  display(settings: Record<string, unknown>): Record<string, unknown>;
+  hideAfterMs(settings: Record<string, unknown>): number;
+}
+
+/** Ein eingeblendetes Widget, wie das Overlay es bekommt. */
+export interface WidgetItem {
+  id: number;
+  kind: string;
+  v: number;
+  name: string;
+  place: WidgetPlace;
+  hide_at: number;
+  settings: Record<string, unknown>;
+  data: unknown;
+}
+
+export type WidgetChatState = "not_needed" | "unauthorized" | "local" | "ok" | "pending" | "no_slot" | "error";
+
+/** Ein Widget, wie die API es liefert. */
+export interface WidgetView {
+  id: number;
+  record_id: string;
+  revision: number;
+  kind: string;
+  name: string;
+  settings: Record<string, unknown>;
+  place: WidgetPlace;
+  live: { shown_at: number; hide_at: number; notice: string | null } | null;
+  chat: WidgetChatState;
+  overlay_outdated: boolean;
+}
+
+const HOT_WORDS_SAFETY_MS = 6 * 60 * 60 * 1000;
+
+const HOT_WORDS: WidgetKindInfo = {
+  kind: "hot_words",
+  label: "Hot Words",
+  single: true,
+  v: 1,
+  needsChat: true,
+  available: false,
+  size: { w: 560, h: 560 },
+  safetyMs: HOT_WORDS_SAFETY_MS,
+  sample: null,
+  defaults: () => ({}),
+  validate(raw) {
+    if (!isRecord(raw)) return { ok: false, fields: [{ field: "settings", code: "object_required" }] };
+    const fields = Object.keys(raw).map((field) => ({ field, code: "unknown" }));
+    return fields.length > 0 ? { ok: false, fields } : { ok: true, settings: {} };
+  },
+  display: () => ({}),
+  hideAfterMs: () => HOT_WORDS_SAFETY_MS
+};
+
+export function widgetKindInfo(kind: string): WidgetKindInfo | null {
+  return kind === HOT_WORDS.kind ? HOT_WORDS : null;
+}
+
+/** Bereiche wie bei `frame` in `compose.ts`; liefert eine Kopie oder `null`. */
+export function validateWidgetPlace(raw: unknown): WidgetPlace | null {
+  if (!isRecord(raw) || Object.keys(raw).length !== 3) return null;
+  const { x, y, sw } = raw;
+  return inRange(x, -50, 150) && inRange(y, -50, 150) && inRange(sw, 1, 150) ? { x, y, sw } : null;
+}
+
+function inRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

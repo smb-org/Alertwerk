@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo
+} from "../../src/shared/widgets";
+
+const hotWords = () => widgetKindInfo("hot_words")!;
+
+describe("widget kinds", () => {
+  it("describes hot_words", () => {
+    expect(hotWords()).toMatchObject({
+      kind: "hot_words", label: "Hot Words", single: true, v: 1, needsChat: true, available: false,
+      size: { w: 560, h: 560 }, safetyMs: 6 * 60 * 60 * 1000, sample: null
+    });
+    expect([WIDGET_LIMIT, WIDGET_NAME_MAX]).toEqual([20, 40]);
+  });
+
+  it("knows no other kind", () => {
+    for (const kind of ["", "poll", "toString", "__proto__"]) expect(widgetKindInfo(kind)).toBeNull();
+  });
+
+  it("accepts only empty settings for hot_words", () => {
+    expect(hotWords().defaults()).toEqual({});
+    expect(hotWords().defaults()).not.toBe(hotWords().defaults());
+    expect(hotWords().validate({})).toEqual({ ok: true, settings: {} });
+    expect(hotWords().validate({ entries: 5 })).toEqual({ ok: false, fields: [{ field: "entries", code: "unknown" }] });
+    for (const raw of [undefined, null, [], "{}", 1]) {
+      expect(hotWords().validate(raw)).toEqual({ ok: false, fields: [{ field: "settings", code: "object_required" }] });
+    }
+  });
+
+  it("shows no settings and hides hot_words at the safety limit", () => {
+    expect(hotWords().display({})).toEqual({});
+    expect(hotWords().hideAfterMs({})).toBe(hotWords().safetyMs);
+  });
+});
+
+describe("widget place", () => {
+  it("accepts the limits and the default", () => {
+    for (const place of [{ x: -50, y: -50, sw: 1 }, { x: 150, y: 150, sw: 150 }, { x: 12.5, y: 0, sw: 33.3 }, DEFAULT_WIDGET_PLACE]) {
+      expect(validateWidgetPlace(place)).toEqual(place);
+    }
+  });
+
+  it("returns a copy", () => {
+    expect(validateWidgetPlace(DEFAULT_WIDGET_PLACE)).not.toBe(DEFAULT_WIDGET_PLACE);
+  });
+
+  it("rejects missing and extra fields, text and values out of range", () => {
+    const good = { x: 0, y: 0, sw: 50 };
+    const bad: unknown[] = [
+      undefined, null, [], "place", {}, { x: 0, y: 0 }, { x: 0, sw: 50 }, { y: 0, sw: 50 }, { ...good, z: 1 },
+      { ...good, x: "0" }, { ...good, y: "0" }, { ...good, sw: "50" },
+      { ...good, x: -50.1 }, { ...good, x: 150.1 }, { ...good, y: -50.1 }, { ...good, y: 150.1 },
+      { ...good, sw: 0.9 }, { ...good, sw: 150.1 }, { ...good, x: Number.NaN }, { ...good, sw: Number.POSITIVE_INFINITY }
+    ];
+    for (const raw of bad) expect(validateWidgetPlace(raw), JSON.stringify(raw)).toBeNull();
+  });
+});
