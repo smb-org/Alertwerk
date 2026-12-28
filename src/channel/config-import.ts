@@ -20,7 +20,8 @@ import { ChangeLogError, changeErrorStatus, recordChange, requireProtectedRoom }
 import { nextRestoredRevision, raiseRevisionHighWater } from "./changes/revision";
 import type { ChangeActor } from "../shared/changes";
 import {
-  docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult
+  docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult,
+  remapPersonalMedia
 } from "./config-transfer";
 import { clearWidgetLive } from "./widgets/live";
 import { decodeWidgetSettings, encodeWidgetSettings, widgetKindUsable } from "./widgets/store";
@@ -276,6 +277,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   // Rules. Webhook targets are resolved here; alert and list ids need the new rows and follow in the transaction.
   const missingWebhooks = new Map<string, { id: string; name: string | null }>();
   const ruleCounts = new Map<string, number>();
+  const tableMedia: number[] = [];
   const rules = rulesInput.flatMap((item, index) => {
     const path = `rules[${String(index)}]`;
     const unknown = isRecord(item) ? Object.keys(item).find((key) => !RULE_EXPORT_KEYS.includes(key)) : "$";
@@ -293,7 +295,9 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
       missingWebhooks.set(action.target_id, { id: action.target_id, name: exportedWebhooks.get(action.target_id) ?? null });
       return null;
     });
+    const errorsBefore = errors.length;
     for (const issue of validateRule(draft, type)) errors.push({ field: `${path}.${issue.field}`, code: issue.code });
+    if (errors.length === errorsBefore) tableMedia.push(...remapPersonalMedia(draft.conditions, mediaMap));
     ruleCounts.set(type, (ruleCounts.get(type) ?? 0) + 1);
     return [{ path, type, position: Number.isFinite(item.position) ? item.position as number : index, index, draft }];
   });
@@ -309,6 +313,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
 
   const referencedMedia = new Set<number>([...alertsInput.flatMap((item) => isRecord(item) ? docMediaIds(item.doc) : []),
     ...(backgroundMedia === null ? [] : [backgroundMedia])]);
+  for (const id of tableMedia) referencedMedia.add(id);
   const missingMedia = [...referencedMedia].filter((id) => !mediaMap.has(id)).sort((a, b) => a - b)
     .map((id) => ({ id, name: exportedMedia.get(id)?.name ?? null, kind: exportedMedia.get(id)?.kind ?? null,
       bytes: exportedMedia.get(id)?.bytes ?? null }));

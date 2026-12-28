@@ -1,4 +1,5 @@
 import { stripInertMedia } from "../shared/compose";
+import { isPersonalMediaCondition, readPersonalMedia } from "../shared/personal-media";
 import { layerMedia } from "./changes/references";
 import { isRecord } from "./helpers";
 
@@ -54,6 +55,21 @@ export function remapDocMedia(doc: unknown, map: ReadonlyMap<number, number>): u
     });
   }
   return out;
+}
+
+/**
+ * Rewrites the media ids of the person table in `conditions` with `map` (export id to target id) and returns the ids
+ * the table named. An id without a target is left out, its person stays. Only for conditions `validateRule` has passed:
+ * anything else it would tidy up.
+ */
+export function remapPersonalMedia(conditions: unknown, map: ReadonlyMap<number, number>): number[] {
+  if (!isRecord(conditions) || !Array.isArray(conditions.all)) return [];
+  const table: unknown = conditions.all.find(isPersonalMediaCondition);
+  if (!isRecord(table)) return [];
+  const people = readPersonalMedia(conditions);
+  table.value = { people: people.map((person) =>
+    ({ ...person, media_ids: person.media_ids.flatMap((id) => map.get(id) ?? []) })) };
+  return people.flatMap((person) => person.media_ids);
 }
 
 /** Applies `visit` to every action of a rule (always and per choice); `null` drops the action. */
