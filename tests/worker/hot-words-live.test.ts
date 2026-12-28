@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ChannelObject } from "../../src/channel";
 import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
+import { serverKind } from "../../src/channel/widgets/kinds";
 import { writeWidgetLiveData } from "../../src/channel/widgets/live";
 import { HOT_WORDS_LIMITS, HOT_WORDS_TIMING } from "../../src/shared/hot-words";
 import { testActor } from "./actor";
@@ -277,6 +278,25 @@ describe("sending", () => {
     expect(await older()).toMatchObject([{ t: "widget_data", data: { rows: [row("ja", 1)] } }]);
   });
 
+  it("corrects a newer page as well if a term is blocked before the older one got the word", async () => {
+    const { channel } = await running();
+    const time = holdTime();
+    const older = await openPage(channel);
+    await write(channel, ANNA, "ja");
+    await time.pass(channel, 0);
+    expect(await older()).toMatchObject([{ data: { persons: 1, rows: [row("ja", 1)] } }]);
+    await write(channel, ANNA, "böse");
+    const send = vi.spyOn(WebSocket.prototype, "send");
+    const newer = await openPage(channel);
+    const sent = send.mock.calls.map(([text]) => JSON.parse(String(text)) as Json).filter(({ t }) => t === "widgets");
+    send.mockRestore();
+    expect(sent).toMatchObject([{ items: [{ data: { rows: [row("ja", 1), row("böse", 1)] } }] }]);
+    await channel.rpc.setBlockTermsForTest!(["böse"]);
+    await time.pass(channel, sendMs);
+    // For the older page nothing has changed.
+    expect(await newer()).toMatchObject([{ t: "widget_data", data: { persons: 1, rows: [row("ja", 1)] } }]);
+  });
+
   it("is not needed without a page, but saving is", async () => {
     const { channel } = await running();
     const time = holdTime();
@@ -411,6 +431,53 @@ describe("after the round", () => {
   }
 });
 
+describe("once its time is over, before an alarm has hidden it", () => {
+  const expire = (channel: Channel): Promise<Json[]> => sql(channel, "UPDATE widget_live SET hide_at = ?", Date.now());
+
+  it("nobody counts, saves or sends any more, and the row is left to the alarm", async () => {
+    const { channel } = await running();
+    const time = holdTime();
+    const news = await openPage(channel);
+    await write(channel, ANNA, "ja");
+    await time.pass(channel, sendMs);
+    expect(await news()).toHaveLength(1);
+    await write(channel, BEN, "ja");
+    await expire(channel);
+    const rows = await live(channel);
+    expect(rows).toHaveLength(1);
+    await time.pass(channel, 0);
+    expect(await runtimeOf(channel)).toMatchObject({ owner: null, round: null, timer: null });
+    await write(channel, CARO, "ja");
+    expect((await runtimeOf(channel)).round).toBeNull();
+    expect(time.timers()).toEqual([]);
+    await time.pass(channel, saveMs);
+    expect(await live(channel)).toEqual(rows);
+    expect(await news()).toEqual([]);
+  });
+
+  it("a message ends the round as well, and a new showing begins empty", async () => {
+    const { channel, widget } = await running();
+    const time = holdTime();
+    await write(channel, ANNA, "ja");
+    await expire(channel);
+    await write(channel, BEN, "ja");
+    expect(await runtimeOf(channel)).toMatchObject({ round: null, timer: null });
+    expect(time.timers()).toEqual([]);
+    await time.pass(channel, 1);
+    await show(channel, widget);
+    await write(channel, CARO, "ja");
+    expect((await runtimeOf(channel)).round!.persons).toEqual({ [CARO]: ["ja"] });
+  });
+
+  it("counts until the very last moment", async () => {
+    const { channel } = await running();
+    holdTime();
+    await sql(channel, "UPDATE widget_live SET hide_at = ?", Date.now() + 1);
+    await write(channel, ANNA, "ja");
+    expect((await runtimeOf(channel)).round!.persons).toEqual({ [ANNA]: ["ja"] });
+  });
+});
+
 describe("what leaves the server", () => {
   it("never names a person", async () => {
     const { channel, widget } = await running();
@@ -463,6 +530,23 @@ describe("if something fails", () => {
     await time.pass(channel, saveMs);
     expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"], [BEN]: ["ja"] });
     expect(time.timers()).toEqual([]);
+  });
+
+  it("sending is tried again after the pause", async () => {
+    const { channel } = await running();
+    const time = holdTime();
+    const news = await openPage(channel);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(serverKind("hot_words"), "view").mockImplementationOnce(() => { throw new TypeError(ANNA); });
+    await write(channel, ANNA, "ja");
+    await time.pass(channel, 0);
+    expect(log.mock.calls).toEqual([["widget_timer_failed: TypeError"]]);
+    expect(await runtimeOf(channel)).toMatchObject({ isUnsent: true, lastSentAt: time.start });
+    await time.pass(channel, sendMs - 1);
+    expect(await news()).toEqual([]);
+    await time.pass(channel, 1);
+    expect(await news()).toMatchObject([{ t: "widget_data", data: { rows: [row("ja", 1)] } }]);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
   it("a switch, the round is still saved", async () => {

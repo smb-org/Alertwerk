@@ -77,29 +77,29 @@ export interface RunningRound {
 }
 
 /**
- * The round in memory, if it still belongs to what is shown. If its row is gone or is of another showing, it is dropped here,
- * unsaved counts included: this is the only place that compares the two.
+ * The round in memory, if it still belongs to what is shown. If its row is gone, is of another showing, or is overdue and only
+ * waits for the alarm, the round is dropped here, unsaved counts included: this is the only place that compares the two.
  */
-export function roundInMemory(ctx: RoundContext): RunningRound | null {
+export function roundInMemory(ctx: RoundContext, now: number): RunningRound | null {
   const { owner, round } = ctx.runtime;
   if (!owner || !round) return null;
   const row = ctx.sql.exec<{ settings: string }>(`SELECT widget.settings FROM widget_live JOIN widget ON widget.id = widget_live.widget_id
-    WHERE widget_live.widget_id = ? AND widget_live.shown_at = ? AND widget.record_id = ?`,
-  owner.widget_id, owner.shown_at, owner.record_id).toArray()[0];
+    WHERE widget_live.widget_id = ? AND widget_live.shown_at = ? AND widget_live.hide_at > ? AND widget.record_id = ?`,
+  owner.widget_id, owner.shown_at, now, owner.record_id).toArray()[0];
   if (row) return { round, settings: row.settings };
   dropRound(ctx.runtime);
   return null;
 }
 
 /** The round that chat counts for, also after a restart of the object: then it goes on with what was saved. */
-export function runningRound(ctx: RoundContext): RunningRound | null {
+export function runningRound(ctx: RoundContext, now: number): RunningRound | null {
   const { runtime } = ctx;
-  const known = roundInMemory(ctx);
+  const known = roundInMemory(ctx, now);
   if (known || runtime.loaded) return known;
   const row = ctx.sql.exec<{ widget_id: number; record_id: string; shown_at: number; settings: string; data: string | null }>(
     `SELECT widget_live.widget_id, widget.record_id, widget_live.shown_at, widget.settings, widget_live.data
      FROM widget_live JOIN widget ON widget.id = widget_live.widget_id
-     WHERE widget.kind = 'hot_words' ORDER BY widget_live.widget_id LIMIT 1`).toArray()[0];
+     WHERE widget.kind = 'hot_words' AND widget_live.hide_at > ? ORDER BY widget_live.widget_id LIMIT 1`, now).toArray()[0];
   runtime.loaded = true;
   if (!row) return null;
   const { widget_id, record_id, shown_at, settings } = row;
@@ -132,7 +132,7 @@ function dropRound(runtime: WidgetRuntime): void {
 
 /** What the server has of a shown widget now: the round in memory if it is the one that runs, else what was last saved. */
 export function currentData(ctx: RoundContext): (row: { id: number; kind: string; data: string | null }) => unknown {
-  const running = roundInMemory(ctx);
+  const running = roundInMemory(ctx, Date.now());
   const ownId = ctx.runtime.owner?.widget_id;
   return ({ id, kind, data }) => running && id === ownId ? running.round : serverKind(kind).read(parseJson(data));
 }
@@ -164,9 +164,11 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
   const items = shownItems(ctx);
   const message = { t: "widgets", scene: ctx.sceneSize(), items };
   for (const receiver of sockets) ctx.send(receiver, message);
-  // While another page is open that did not get this, what it lacks still has to be sent.
-  if (sockets.length < pages.length) return;
-  ctx.runtime.lastSent = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
+  const { runtime } = ctx;
+  const shown = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
+  if (sockets.length === pages.length) runtime.lastSent = shown;
+  // Another page did not get this. Where the two now differ, no text is right for both, and the next look has to send.
+  else for (const [id, text] of runtime.lastSent) if (shown.get(id) !== text) runtime.lastSent.delete(id);
 }
 
 /**

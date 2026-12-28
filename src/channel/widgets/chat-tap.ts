@@ -74,7 +74,7 @@ export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, mes
     obeyCommand(ctx, command, event, messageId, now);
     return;
   }
-  const running = runningRound(ctx);
+  const running = runningRound(ctx, now);
   if (running) countMessage(ctx, running, event, now);
 }
 
@@ -164,7 +164,7 @@ function noteChange(ctx: ChatTapContext, now: number): void {
 
 /**
  * Sends and saves what is due by `now`: at most one message each `sendMs`, the first one at once, and at most one write each
- * `saveMs`. Only the timer calls it. If the round is gone, nothing happens.
+ * `saveMs`. Only the timer calls it. If the round is gone or its time is over, nothing happens.
  */
 export function flushWidgets(ctx: WidgetContext, now: number): void {
   const { runtime } = ctx;
@@ -174,7 +174,7 @@ export function flushWidgets(ctx: WidgetContext, now: number): void {
   if (isSendDue) runtime.lastSentAt = now;
   if (isSaveDue) runtime.unsavedSince = now;
   try {
-    const running = roundInMemory(ctx);
+    const running = roundInMemory(ctx, now);
     if (!running || !runtime.owner) return;
     const { widget_id, shown_at } = runtime.owner;
     if (isSaveDue) {
