@@ -62,10 +62,14 @@ async function openOverlay(page: Page, context: BrowserContext) {
   const { body } = await call<{ links: { overlay: string } }>(page, "GET", "/links");
   const overlay = await context.newPage();
   const scenes: Array<{ w: number; h: number }> = [];
+  /** Die Widgets der letzten Nachricht. */
+  let items: unknown[] | undefined;
   overlay.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
     if (typeof payload !== "string" || !payload.startsWith("{")) return;
-    const message = JSON.parse(payload) as { t: string; scene: { w: number; h: number } };
-    if (message.t === "widgets") scenes.push(message.scene);
+    const message = JSON.parse(payload) as { t: string; items: unknown[]; scene: { w: number; h: number } };
+    if (message.t !== "widgets") return;
+    scenes.push(message.scene);
+    items = message.items;
   }));
   const load = async (go: () => Promise<unknown>): Promise<void> => {
     const before = scenes.length;
@@ -73,7 +77,7 @@ async function openOverlay(page: Page, context: BrowserContext) {
     await expect.poll(() => scenes.length).toBeGreaterThan(before);
   };
   await load(() => overlay.goto(body.links.overlay));
-  return { overlay, scenes, load };
+  return { overlay, scenes, load, shownItems: () => items };
 }
 
 test("a widget is created, placed in the scene and shown from the desk", async ({ page, context }) => {
@@ -119,8 +123,9 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   const { place } = (await widgetsOf(page))[0]!;
   await shot(page, "t6-1519-szene-gezogen");
 
-  const { overlay, scenes, load } = await openOverlay(page, context);
+  const { overlay, scenes, load, shownItems } = await openOverlay(page, context);
   const shown = overlay.locator(`#widgets [data-widget-id="${String(created!.id)}"]`);
+  expect(shownItems()).toEqual([]);
   await expect(shown).toHaveCount(0);
 
   await openView(page, "desk");
@@ -156,6 +161,7 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await expect(row).toContainText("Ausgeblendet");
   await expect(shown).toHaveCount(0);
   await load(() => overlay.reload());
+  expect(shownItems()).toEqual([]);
   await expect(shown).toHaveCount(0);
 });
 
