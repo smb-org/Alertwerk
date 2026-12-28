@@ -7,7 +7,8 @@ const EVERY_WORD = settings({ min_persons: 1, entries: 10 });
 
 const pick = (text: string): HotWordPick => pickHotWord({ text, fragments: [{ type: "text", text }] }, new Set())!;
 const plain = (key: string): HotWordPick => ({ key, label: key, emote_id: null });
-const emote = (id: string, label: string): HotWordPick => ({ key: `e:${id}`, label, emote_id: id });
+const emote = (id: string, label: string): HotWordPick =>
+  pickHotWord({ text: label, fragments: [{ type: "emote", text: label, emote: { id } }] }, new Set())!;
 const person = (index: number): string => `person-${String(index)}`;
 
 /** A round in which `votes[word]` persons wrote the word, one word after the other. */
@@ -39,9 +40,9 @@ describe("counting", () => {
   });
 
   it("counts emotes and words apart", () => {
-    const round = roundOf([[emote("25", "Kappa"), 2], [pick("Kappa"), 1], [pick("e:25"), 1]]);
+    const round = roundOf([[emote("25", "Kappa"), 2], [pick("Kappa"), 1], [pick("e:25"), 1], [pick("e25"), 1]]);
     expect(roundView(round, EVERY_WORD, []).rows).toEqual([{ label: "Kappa", emote_id: "25", n: 2 },
-      { label: "Kappa", emote_id: null, n: 1 }, { label: "e:25", emote_id: null, n: 1 }]);
+      { label: "Kappa", emote_id: null, n: 1 }, { label: "e:25", emote_id: null, n: 1 }, { label: "e25", emote_id: null, n: 1 }]);
   });
 
   it("takes names that every object has for words and persons like any other", () => {
@@ -97,6 +98,12 @@ describe("the ranking", () => {
   it("finds a blocked term with another apostrophe", () => {
     const round = roundOf([[pick("geht's"), 2], [pick("ja"), 1]]);
     expect(labels(round, EVERY_WORD, ["geht\u2019s"])).toEqual(["ja"]);
+  });
+
+  it("finds a blocked term in a word that was counted with marks", () => {
+    const round = roundOf([[pick("n\u0332a\u0332z\u0332i\u0332"), 2], [pick("j\u0332a"), 1]]);
+    expect(labels(round)).toEqual(["n\u0332a\u0332z\u0332i\u0332", "j\u0332a"]);
+    expect(labels(round, EVERY_WORD, ["nazi"])).toEqual(["j\u0332a"]);
   });
 
   it("has nothing in it that tells who wrote", () => {

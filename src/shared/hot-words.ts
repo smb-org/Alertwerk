@@ -36,7 +36,7 @@ const RAW_ENTRY_MAX = 200;
 /** So viele Einträge je erlaubtem dürfen ankommen, bevor leere und doppelte wegfallen. */
 const RAW_ENTRIES_FACTOR = 10;
 
-/** Grenzen einer Runde, `wordLength` in Zeichen und `candidates` je Nachricht. */
+/** Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, und `candidates` je Nachricht. */
 export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 };
 
 export const HOT_WORDS_TIMING = { sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 };
@@ -56,12 +56,15 @@ export const HOT_WORDS_FILLERS: readonly string[] = [
 ];
 
 export interface HotWordPick {
+  /** Das Wort in Kleinbuchstaben, bei einem Emote `EMOTE_KEY` und seine ID. */
   key: string;
   /** Wie die Person es geschrieben hat, bei einem Emote sein Name. */
   label: string;
   emote_id: string | null;
 }
 
+/** Steht nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
+const EMOTE_KEY = "emote ";
 const EMOTE_ID = /^[A-Za-z0-9_]{1,64}$/;
 /** Was niemand sieht: Steuerzeichen, Zeichen ohne Breite, halbe Surrogate, leere Blindenschrift. */
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\u2800]/gu;
@@ -149,9 +152,12 @@ export function pickHotWord(message: { text: string; fragments: unknown[] }, fil
   return null;
 }
 
-/** Ob ein gezeigtes Wort einen Sperrbegriff trifft. Beide Seiten werden so vereinheitlicht wie ein Wort aus dem Chat. */
+/**
+ * Ob ein gezeigtes Wort einen Sperrbegriff trifft. Beide Seiten werden so vereinheitlicht wie ein Wort aus dem Chat, dazu
+ * ohne Zeichen, die nur auf einem Buchstaben liegen. Schriften mit eigenen Vokalzeichen werden dadurch gröber verglichen.
+ */
 export function matchesHotWordBlockTerms(label: string, terms: readonly string[]): boolean {
-  const unify = (text: string): string => withoutInvisible(foldApostrophes(text));
+  const unify = (text: string): string => withoutMarks(withoutInvisible(foldApostrophes(text)));
   return matchesBlockTerms(unify(label), terms.map(unify));
 }
 
@@ -170,7 +176,7 @@ function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
     const emoteId = fragment.type === "emote" && isRecord(fragment.emote) ? fragment.emote.id : null;
     if (isEmoteId(emoteId)) {
       const name = capCharacters(withoutInvisible(fragment.text).trim(), HOT_WORDS_LIMITS.wordLength);
-      yield { key: `e:${emoteId}`, label: name || emoteId, emote_id: emoteId };
+      yield { key: EMOTE_KEY + emoteId, label: name || emoteId, emote_id: emoteId };
     } else if (fragment.type === "text" || fragment.type === "emote") {
       for (const token of splitWords(fragment.text)) yield readWord(token);
     }
@@ -186,6 +192,11 @@ function withoutInvisible(text: string): string {
   return text.replace(INVISIBLE, "");
 }
 
+/** Erst NFKC: Die Punkte von „ö“ gehören zum Buchstaben und bleiben, ein Strich darunter nicht. */
+function withoutMarks(text: string): string {
+  return text.normalize("NFKC").replace(/\p{M}/gu, "");
+}
+
 function foldApostrophes(text: string): string {
   return text.replace(/[´`’‘ʼ]/gu, "'");
 }
@@ -196,18 +207,26 @@ function splitWords(text: string): string[] {
 }
 
 function readWord(token: string): HotWordPick | null {
-  // Noch einmal NFKC: Zwischen einem Buchstaben und seinen Punkten kann etwas Unsichtbares gestanden haben.
-  const visible = withoutInvisible(token).normalize("NFKC");
+  // Noch einmal beides: Zwischen einem Buchstaben und seinen Punkten kann etwas Unsichtbares gestanden haben, und NFKC macht
+  // aus „｀“ und „ŉ“ erst jetzt einen Apostroph.
+  const visible = foldApostrophes(withoutInvisible(token).normalize("NFKC"));
   if (SMILEY.test(visible)) return null;
   const word = WITHOUT_EDGES.exec(visible)?.[1] ?? "";
   if (!LETTER_OR_NUMBER.test(word)) {
     const emoji = EMOJI.exec(token)?.[0];
     return emoji === undefined ? null : { key: emoji.replace(EMOJI_VARIANT, ""), label: emoji, emote_id: null };
   }
-  // Geprüft wird, was zu sehen wäre, nicht das Token: Unsichtbares kann einen Link tarnen. Browser lesen „。“ als Punkt.
-  if (Array.from(word).length > HOT_WORDS_LIMITS.wordLength || hasUrlOrDomain(word.replaceAll("。", "."))) return null;
-  // „e:25“ als Text ist nicht das Emote 25.
-  return { key: word.toLowerCase().replace(/^e:+/u, "e"), label: word, emote_id: null };
+  // Kleinbuchstaben können mehr Zeichen haben: Aus „İ“ werden zwei.
+  const key = word.toLowerCase();
+  if (isTooLong(word) || isTooLong(key)) return null;
+  // Geprüft wird, was zu lesen wäre, nicht das Token: Unsichtbares und Striche an Buchstaben können einen Link tarnen.
+  // Browser lesen „。“ als Punkt.
+  if (hasUrlOrDomain(withoutMarks(word).replaceAll("。", "."))) return null;
+  return { key, label: word, emote_id: null };
+}
+
+function isTooLong(text: string): boolean {
+  return Array.from(text).length > HOT_WORDS_LIMITS.wordLength;
 }
 
 function isIntegerIn(value: unknown, min: number, max: number): boolean {

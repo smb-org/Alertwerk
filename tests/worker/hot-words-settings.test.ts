@@ -57,7 +57,7 @@ describe("the lists", () => {
   });
 
   it("hold only what can match", () => {
-    for (const entry of [5, null, "guten morgen", "!!!", "x".repeat(26), "alertwerk.test"]) {
+    for (const entry of [5, null, "guten morgen", "!!!", "x".repeat(26), "alertwerk.test", "\u0130".repeat(25), "\u0130".repeat(13)]) {
       expect(validate({ extra_fillers: ["moin", entry] }), String(entry)).toEqual(rejected("extra_fillers", "text"));
     }
     for (const entry of [5, null, "zwei namen", "jörg", "x".repeat(26), "@"]) {
@@ -86,6 +86,17 @@ describe("the lists", () => {
     expect(info().validate(first.settings)).toEqual(first);
     const fillers = new Set([...HOT_WORDS_FILLERS, ...first.settings.extra_fillers as string[]]);
     for (const text of typed) expect(pickHotWord({ text, fragments: [{ type: "text", text }] }, fillers), text).toBeNull();
+  });
+});
+
+describe("a list of fillers that has been stored", () => {
+  it("is as valid as before, whatever case and form its words had", () => {
+    const typed = ["\u0130".repeat(12), "İstanbul", "ΟΔΟΣ", "ẞ".repeat(25), "ǅ", "e:e:5", "E:25", "e25", "geht´s", "\uff28allo", "j\u0332a",
+      "wie\uff40s", "\u0149"];
+    const first = validate({ extra_fillers: typed });
+    expect(first).toEqual(accepted({ extra_fillers: ["i\u0307".repeat(12), "i\u0307stanbul", "οδος", "ß".repeat(25), "dž", "e:e:5",
+      "e:25", "e25", "geht's", "hallo", "j\u0332a", "wie's", "n"] }));
+    if (first.ok) expect(info().validate(first.settings)).toEqual(first);
   });
 });
 

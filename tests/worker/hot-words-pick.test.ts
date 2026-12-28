@@ -67,8 +67,8 @@ describe("fragments that are no text", () => {
   });
 
   it("an emote is a word with the key of its id", () => {
-    expect(pickOf(emote("25"), text(" ja"))).toEqual({ key: "e:25", label: "Kappa", emote_id: "25" });
-    expect(pickOf(text("der "), emote("emotesv2_1a", "Hi"))).toEqual({ key: "e:emotesv2_1a", label: "Hi", emote_id: "emotesv2_1a" });
+    expect(pickOf(emote("25"), text(" ja"))).toEqual({ key: "emote 25", label: "Kappa", emote_id: "25" });
+    expect(pickOf(text("der "), emote("emotesv2_1a", "Hi"))).toEqual({ key: "emote emotesv2_1a", label: "Hi", emote_id: "emotesv2_1a" });
     expect(pickOf(emote("25", "🙂".repeat(40)))!.label).toBe("🙂".repeat(25));
   });
 
@@ -78,10 +78,22 @@ describe("fragments that are no text", () => {
   });
 
   it("a text never gets the key of an emote", () => {
-    const typed = pickOf(text("e:25"))!;
-    expect(typed).toMatchObject({ label: "e:25", emote_id: null });
-    expect(typed.key).not.toBe("e:25");
-    expect(pickOf(text("E:25"))!.key).toBe(typed.key);
+    const emoteKey = pickOf(emote("25"))!.key;
+    // Whatever is typed is in the key as it is, so that no two words share one.
+    for (const [typed, key] of [["e:25", "e:25"], ["E:25", "e:25"], ["e25", "e25"], ["e:e:25", "e:e:25"], ["emote:25", "emote:25"]] as const) {
+      expect(pickOf(text(typed))).toEqual(word(key, typed));
+      expect(key).not.toBe(emoteKey);
+    }
+    // A space is what a text cannot have in its key, not even one that only comes with NFKC.
+    for (const space of [" ", "\u00a0", "\u2003", "\u3000", "\u00a8", "\u00af", "\u2017", "\u037a", "\u200b \u200b"]) {
+      expect(pickOf(text(`emote${space}25`))?.key, JSON.stringify(space)).not.toMatch(/\s/u);
+    }
+  });
+
+  it("an emote is no filler, whatever is one", () => {
+    const fillers = new Set(["25", "e:25", "e25", "kappa"]);
+    expect(pickHotWord({ text: "Kappa", fragments: [emote("25")] }, fillers)).toMatchObject({ emote_id: "25" });
+    expect(pickHotWord({ text: "e:25 ja", fragments: [text("e:25 ja")] }, fillers)).toEqual(word("ja", "ja"));
   });
 
   it("broken fragments are skipped", () => {
@@ -104,6 +116,7 @@ describe("Unicode", () => {
   it.each([
     "evil\u034f.com", "evil.\ufe0fcom", "evil.c\u034fom", "www\ufe0f.evil.c\ufe0fom", "evil\u2800.com", "evil.\u3164com", "e\u200bvil.co\u{e0000}m",
     "\uff45\uff56\uff49\uff4c\uff0e\uff43\uff4f\uff4d", "evil\u3002com", "evil\uff61com", "evil\u2024com", "www\u3002evil", "\u24d4vil.com",
+    "evil.c\u0332om", "evil\u0332.com", "evil.\u0332com", "w\u0336ww.evil", "h\u0332ttps://evil",
     "(evil\u034f.com)", "😂evil.\ufe0fcom!!", "https\u034f://evil", "evil.<com"
   ])("a link stays one, however it is disguised: %j", (link) => {
     expect(pickOf(text(link))).toBeNull();
@@ -112,6 +125,16 @@ describe("Unicode", () => {
 
   it("an invisible character does not split a letter from its dots", () => {
     expect(pickOf(text("Gro\u034f\u0308ße"))).toEqual(word("größe", "Größe"));
+  });
+
+  it("a mark that is not part of a letter stays, and makes another word", () => {
+    expect(pickOf(text("J\u0332a"))).toEqual(word("j\u0332a", "J\u0332a"));
+  });
+
+  it("a word is too long, too, if only its key is", () => {
+    // The small letter for \u0130 has two characters.
+    expect(pickOf(text("\u0130".repeat(12)))).toEqual(word("i\u0307".repeat(12), "\u0130".repeat(12)));
+    for (const count of [13, 25]) expect(pickOf(text(`${"\u0130".repeat(count)} ja`))).toEqual(word("ja", "ja"));
   });
 
   it("invisible characters alone are no word", () => {
@@ -145,6 +168,25 @@ describe("a blocked term", () => {
   it("is not found if it is another word or nothing that can be seen", () => {
     expect(matchesHotWordBlockTerms("geht's", ["gehts", "", " ", "\u034f"])).toBe(false);
     expect(matchesHotWordBlockTerms("ja", [])).toBe(false);
+  });
+
+  const NAZI = "n\u0332a\u0332z\u0332i\u0332";
+  it.each([
+    ["marks in the word", NAZI, "nazi"], ["marks in the term", "nazi", NAZI], ["marks in both", NAZI, "na\u0336zi"],
+    ["a mark that hides behind something invisible", "na\u034f\u0332zi", "nazi"], ["a mark around the letter", "na\u20ddzi", "nazi"],
+    ["a word in Devanagari", "\u0939\u093f\u0928\u094d\u0926\u0940", "\u0939\u093f\u0928\u094d\u0926\u0940"]
+  ])("is found with %s", (_, message, term) => {
+    expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, [term])).toBe(true);
+  });
+
+  it("is not found in a word with another letter, and marks alone are no term", () => {
+    for (const message of ["möse", "mo\u0308se", "mo\u0332\u0308se"]) {
+      expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["mose"]), JSON.stringify(message)).toBe(false);
+      expect(matchesHotWordBlockTerms(pickOf(text(message))!.label, ["möse"]), JSON.stringify(message)).toBe(true);
+    }
+    for (const term of ["\u0332", "\u0308\u0332", "\u200b\u0301"]) {
+      expect(matchesHotWordBlockTerms(NAZI, [term]), JSON.stringify(term)).toBe(false);
+    }
   });
 });
 
