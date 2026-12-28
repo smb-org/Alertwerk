@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEditorStore } from "../../src/dashboard/editor/store";
+import { layerColorEdit } from "../../src/dashboard/editor/layer-colors";
 import type { AlertDocument } from "../../src/shared/types";
 
 const doc: AlertDocument = {
@@ -121,5 +122,87 @@ describe("editor panel tab", () => {
     store.actions.beginHistoryTransaction();
     store.actions.setDocument(doc, "Anderer");
     expect(store.isDragging()).toBe(false);
+  });
+});
+
+describe("Antwort auf „Speichern“ mitten in einem Zug", () => {
+  const saved = { id: 7, recordId: "r", revision: 2 };
+  const place = (x: number) => ({ x, y: 20, w: 30, h: 15 });
+  const steps = (store: ReturnType<typeof createEditorStore>): number => {
+    let count = 0;
+    while (store.actions.undo()) count += 1;
+    return count;
+  };
+
+  /** Eine Änderung ist gesendet, der Zug läuft, dann kommt die Antwort. */
+  function colorDrag() {
+    const store = createEditorStore({ doc, name: "Alert", alert: { id: 7, recordId: "r", revision: 1 } });
+    const edit = layerColorEdit(store, "layer_1", "color");
+    edit.onCommit("#111111");
+    const sent = store.getSnapshot().doc!;
+    edit.onPreview("#222222");
+    const during = store.getSnapshot().doc;
+    store.actions.acknowledgeSaved(sent, "Alert", "Alert", saved);
+    expect(store.isDragging()).toBe(true);
+    expect(store.getSnapshot().doc).toEqual(during);
+    expect(store.getSnapshot()).toMatchObject({ dirty: true, alert: saved, editorConflict: false });
+    return { store, edit, color: () => (store.getSnapshot().doc!.layers[0] as { color: string }).color };
+  }
+
+  it("macht aus einem übernommenen Farbzug genau einen Schritt auf dem gespeicherten Stand", () => {
+    const { store, edit, color } = colorDrag();
+    edit.onPreview("#333333");
+    edit.onCommit("#444444");
+    expect(store.getSnapshot()).toMatchObject({ dirty: true, canUndo: true, canRedo: false });
+    expect(steps(store)).toBe(1);
+    expect(color()).toBe("#111111");
+    expect(store.getSnapshot().dirty).toBe(false);
+    expect(store.actions.redo()).toBe(true);
+    expect(color()).toBe("#444444");
+    expect(store.actions.redo()).toBe(false);
+  });
+
+  it("hinterlässt nach Escape keinen Schritt, auch nicht für Wiederholen", () => {
+    const { store, edit, color } = colorDrag();
+    edit.onPreview("#333333");
+    edit.onCancel();
+    expect(color()).toBe("#111111");
+    expect(store.getSnapshot()).toMatchObject({ dirty: false, canUndo: false, canRedo: false });
+    expect(steps(store)).toBe(0);
+    expect(store.actions.redo()).toBe(false);
+    expect(color()).toBe("#111111");
+  });
+
+  it("macht aus einem Zug auf der Bühne genau einen Schritt", () => {
+    const store = createEditorStore({ doc, name: "Alert", alert: { id: 7, recordId: "r", revision: 1 } });
+    store.actions.setGeometry("layer_1", place(12), { transient: true });
+    const during = store.getSnapshot().doc;
+    store.actions.acknowledgeSaved(doc, "Alert", "Alert", saved);
+    expect(store.getSnapshot()).toMatchObject({ dirty: true, canUndo: false });
+    expect(store.getSnapshot().doc).toBe(during);
+    store.actions.setGeometry("layer_1", place(17), { transient: true });
+    store.actions.commitGeometryDrag();
+    expect(store.getSnapshot()).toMatchObject({ dirty: true, canUndo: true, canRedo: false });
+    expect(steps(store)).toBe(1);
+    expect(store.getSnapshot().doc!.layers[0]!.x).toBe(10);
+    expect(store.getSnapshot().dirty).toBe(false);
+    expect(store.actions.redo()).toBe(true);
+    expect(store.getSnapshot().doc!.layers[0]!.x).toBe(17);
+    expect(store.actions.redo()).toBe(false);
+  });
+
+  it("behält eine Änderung zwischen Senden und Zugbeginn als eigenen Schritt", () => {
+    const store = createEditorStore({ doc, name: "Alert", alert: { id: 7, recordId: "r", revision: 1 } });
+    const edit = layerColorEdit(store, "layer_1", "color");
+    store.actions.setGeometry("layer_1", place(40));
+    edit.onPreview("#222222");
+    store.actions.acknowledgeSaved(doc, "Alert", "Alert", saved);
+    expect(store.getSnapshot()).toMatchObject({ dirty: true, canUndo: true });
+    edit.onCommit("#444444");
+    expect(store.actions.undo()).toBe(true);
+    expect(store.getSnapshot().doc!.layers[0]).toMatchObject({ x: 40, color: "#ffffff" });
+    expect(store.actions.undo()).toBe(true);
+    expect(store.getSnapshot().doc!.layers[0]).toMatchObject({ x: 10, color: "#ffffff" });
+    expect(store.getSnapshot()).toMatchObject({ dirty: false, canUndo: false });
   });
 });
