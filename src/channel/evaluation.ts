@@ -31,7 +31,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
   private chatSilentSessionId: number | null = null;
   private chatSilentCount = 0;
 
-  abstract ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts?: unknown): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed">;
+  abstract ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts?: unknown): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_person_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed">;
 
   protected cacheAccountAgeUsers(userIds: string[], users: unknown[], now: number): void {
     const records = asRecords(users);
@@ -543,6 +543,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
       snapshot,
       ...(typeof options.forceChoice === "number" ? { forceChoice: options.forceChoice } : {}),
       ...(typeof options.forceRuleId === "number" ? { forceRuleId: options.forceRuleId } : {}),
+      ...(typeof options.forcePersonId === "string" ? { forcePersonId: options.forcePersonId } : {}),
       isTest: options.isTest === true,
       boundTrace: false
     });

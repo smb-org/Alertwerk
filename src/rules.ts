@@ -1,11 +1,13 @@
 import { fieldForCondition, isPersonalField, SUB_UPGRADE_CONTEXT_FIELDS } from "./shared/catalog";
 import type {
-  ConditionOperator, CtxSnapshot, Rule, RuleAction, RuleCondition, RuleConditions, RuleEventType
+  ConditionOperator, CtxSnapshot, PersonalMediaPlan, Rule, RuleAction, RuleCondition, RuleConditions, RuleEventType
 } from "./shared/types";
 import { RULE_EVENT_TYPES, ruleEventTypeFor } from "./shared/types";
 import { readEventField, type EventActor, type ParsedEvent } from "./events";
 import { TOPFI_TYPES } from "./topfi";
-import { PERSONAL_MEDIA_OP, validatePersonalMedia, validatePersonalMediaRule } from "./shared/personal-media";
+import {
+  isPersonalMediaCondition, PERSONAL_MEDIA_OP, readPersonalMedia, validatePersonalMedia, validatePersonalMediaRule
+} from "./shared/personal-media";
 
 export interface CooldownWrite { ruleId: number; key: string; untilMs: number }
 export type TraceConditionResult = "true" | "false" | "pending" | "failed" | "not_checked";
@@ -46,6 +48,7 @@ export interface EventPlan {
   ctx: CtxSnapshot;
   actions: Array<RuleAction & { i: number; source: "always" | "choice"; state: "pending" }>;
   text_override: string | null;
+  personal_media?: PersonalMediaPlan;
 }
 
 export type RemoteResult =
@@ -73,6 +76,8 @@ export interface EvaluateOptions {
   draw?: number;
   forceChoice?: number;
   forceRuleId?: number;
+  /** Person eines Regeltests; wirkt nur, wenn die Bedingungen der erzwungenen Regel übersprungen werden. */
+  forcePersonId?: string;
   skipConditions?: boolean;
   isTest: boolean;
   boundTrace?: boolean;
@@ -239,12 +244,17 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
     ].map((action, index) => ({ ...action, i: index, state: "pending" as const }));
     const onlyIgnore = actions.every((action) => action.type === "ignore");
     ruleTrace.outcome = "matched";
+    // Nur im Plan, nie in der Spur. Ein Test mit erzwungener Regel nennt die Person selbst, sein Ereignis hat keine echte.
+    const table = conditions.find(isPersonalMediaCondition);
+    const person = table && personalMediaRow([table], event,
+      evaluateConditions ? readEventField(event, table.field) : opts.forcePersonId);
     if (event.type === "channel.chat.message" && rule.is_fallback && onlyIgnore) {
       return { kind: "silent", trace: finishTrace() };
     }
     return {
       kind: "match", rule, plan: {
-        rule_id: rule.id, choice_index: choiceIndex, draw, ctx: snapshot, actions, text_override: rule.text_override
+        rule_id: rule.id, choice_index: choiceIndex, draw, ctx: snapshot, actions, text_override: rule.text_override,
+        ...(person ? { personal_media: { user_id: person.user_id, media_ids: person.media_ids } } : {})
       }, priority: rule.priority, blocked,
       ...(cooldownWrite ? { cooldownWrite } : {}), trace: finishTrace()
     };
@@ -311,6 +321,9 @@ function conditionEvaluation(condition: RuleCondition, event: ParsedEvent, snaps
   } else {
     actual = readEventField(event, condition.field);
   }
+  if (condition.op === PERSONAL_MEDIA_OP) {
+    return { actual, matches: personalMediaRow([condition], event, actual) !== undefined };
+  }
   if (condition.op === "in_list" || condition.op === "not_in_list") {
     const listId = isRecord(condition.value) ? condition.value.list_id : null;
     if (!Number.isSafeInteger(listId) || (listId as number) <= 0) return { actual, matches: false };
@@ -341,6 +354,12 @@ function conditionEvaluation(condition: RuleCondition, event: ParsedEvent, snaps
     return { actual: count ?? null, matches: typeof count === "number" && count >= (condition.value.n as number) };
   }
   return { actual, matches: compare(actual, condition.op, condition.value, descriptor.type) };
+}
+
+/** Zeile der Person in der Tabelle. Ein anonymes Ereignis gehört zu niemandem, auch wenn eine ID dabeisteht. */
+function personalMediaRow(table: RuleCondition[], event: ParsedEvent, userId: unknown) {
+  if (event.raw.is_anonymous === true) return undefined;
+  return readPersonalMedia({ all: table }).find((row) => row.user_id === userId);
 }
 
 /**

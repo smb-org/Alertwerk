@@ -135,6 +135,14 @@ export interface TestEventOptions {
   force_rule_id?: number;
 }
 
+/** Videos der Person eines Ereignisses, deren Regel eine Personentabelle hat (docs/designs/persoenliche-videos.md). */
+export interface PersonalMediaPlan {
+  user_id: string;
+  media_ids: number[];
+  preload?: number;
+  choice?: { alert_id: number; layer_id: string; media_id: number };
+}
+
 export interface EventPlanSnapshot {
   rule_id: number | null;
   choice_index: number | null;
@@ -143,6 +151,7 @@ export interface EventPlanSnapshot {
   actions: Array<RuleAction & { i?: number; source?: "always" | "choice"; state?: "pending" | "running" | "done" | "failed" | "unknown" | "skipped" }>;
   text_override: string | null;
   force_choice?: number;
+  personal_media?: PersonalMediaPlan;
   topfi?: { job_id: string | null; latest_end_at: number | null; last_reason?: string | null };
 }
 
@@ -150,6 +159,7 @@ export interface IngestOptions {
   isTest?: boolean;
   forceChoice?: number;
   forceRuleId?: number;
+  forcePersonId?: string;
   forceAlertId?: number;
   forceAlertRecordId?: string;
   forceMediaId?: number;
