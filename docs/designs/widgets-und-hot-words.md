@@ -2,11 +2,11 @@
 
 Entwurf für das Widget-Fundament (#265) und Hot Words als erstes Widget (#266), beide unter dem Epic #264. Er ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 5.3, 7.6, 9.1, 11) und beschreibt Verhalten und Verträge, keinen Code.
 
-Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Bestand. Aussagen zur Ausgangslage (3) sind am Code vor den Widgets belegt.
+Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Bestand. Abschnitt 3 ist am Code belegt.
 
 ## 1 Anlass und Ziel
 
-Alles, was Alertwerk im Overlay zeigt, hängt heute an einem Alert oder ist wie Topfi ein Sonderfall. Auf lange Sicht soll Alertwerk StreamElements ersetzen und braucht dafür Inhalte, die unabhängig von einem Alert zu sehen sind **(N)**.
+Alles, was Alertwerk im Overlay zeigt, hing vor den Widgets an einem Alert oder war wie Topfi ein Sonderfall. Auf lange Sicht soll Alertwerk StreamElements ersetzen und braucht dafür Inhalte, die unabhängig von einem Alert zu sehen sind **(N)**.
 
 - **Fundament:** Alertwerk kennt „Widgets“. Jedes hat einen Namen, eine Art, Einstellungen, einen Platz in der Szene und ist ein- oder ausgeblendet. Es gibt den neuen Ort „Widgets“, das Platzieren in der vorhandenen Szene, die Anzeige im vorhandenen Alert-Overlay ohne neuen OBS-Link und das Ein- und Ausblenden im Pult **(N)**.
 - **Hot Words:** Eine Rangliste zeigt live, welche Wörter der Chat gerade am häufigsten schreibt. `!hotwords` schaltet um und startet immer bei null, `!hotwords stop` blendet immer aus. Der Hauptweg ist ein Stream-Deck-Knopf, der die Chat-Nachricht vom Konto des Streamers sendet **(N)**.
@@ -17,13 +17,11 @@ Alles, was Alertwerk im Overlay zeigt, hängt heute an einem Alert oder ist wie 
 - Bei Hot Words: Löschungen und Timeouts, `!hotwords weg`, feste Antworten, Emotes von 7TV, BTTV und FFZ als Bild (alles #267), ein Endstand **(N)**.
 - Ein eigener Editor für das Aussehen. Die erste Fassung hat ein festes Aussehen im Stil von Alertwerk **(F)**.
 
-## 3 Ausgangslage im Code
-
-Der Stand vor den Widgets. Was sie daran ändern, steht in 5 und 6.
+## 3 Worauf Widgets im Code aufbauen
 
 **Chat-Eingang (`src/channel/ingest.ts`, `src/channel/evaluation.ts`)**
 
-- `ingest` prüft der Reihe nach: Form, Sperre des Kanals (`suspended`), Abo (`unsubscribed`), `seen_id` (dauerhaft, `message_id` und `seen_at`, nach einer Stunde aufgeräumt). Für Chat folgt `hasEnabledChatRule()`: ohne aktivierte Chat-Regel endet der Aufruf mit `silent`, vor jeder weiteren Arbeit. Erst danach kommen `rememberChatDelivery` (Dubletten **nur im Speicher**), `parseEvent`, `isBlockedActor` und `chatSpamGuard`. Die Transaktion der Regelauswertung prüft `seen_id` erneut und trägt die `message_id` ein.
+- `ingest` prüft der Reihe nach: Form, Sperre des Kanals (`suspended`), Abo (`unsubscribed`), `seen_id` (dauerhaft, `message_id` und `seen_at`, nach einer Stunde aufgeräumt). Für Chat folgen der Abgriff der Widgets (6.2) und `hasEnabledChatRule()`: ohne aktivierte Chat-Regel endet der Aufruf mit `silent`, vor jeder weiteren Arbeit. Erst danach kommen `rememberChatDelivery` (Dubletten **nur im Speicher**), `parseEvent`, `isBlockedActor` und `chatSpamGuard`. Die Transaktion der Regelauswertung prüft `seen_id` erneut und trägt die `message_id` ein.
 - `chatSpamGuard` verwirft Nachrichten über 500 Zeichen und fremde `message_type` und lässt je Person eine Nachricht je Sekunde durch. Seine Tabelle (`chatChatterAt`) fasst 500 Personen und gehört den Regeln.
 - `isBlockedActor` liest die Liste `blocklist` (SQL) und prüft Login und Anzeigename gegen die Sperrbegriffe (`kv.block_terms`, `matchesBlockTerms` in `src/text-policy.ts`, Vergleich als Teilwort).
 - Rollen aus dem Chat liefert `getChatBadgeRoles` (`src/events.ts`): `moderator` und `lead_mod` zählen als Mod. **Eine Bot-Erkennung gibt es nicht.**
@@ -31,28 +29,28 @@ Der Stand vor den Widgets. Was sie daran ändern, steht in 5 und 6.
 
 **Chat-Abo und Chat-Platz (`src/channel/eventsub.ts`, `src/channel/changes/chat-activation.ts`, `src/directory.ts`)**
 
-- Den Bedarf eines Kanals bestimmt allein `eventSubTypes()`: `channel.chat.message` steht darin, sobald eine aktivierte Chat-Regel etwas auslösen kann. `ruleNeeds` und `chatRuleState` leiten daraus den Bedarf am Chat-Platz ab, `followRuleNeeds` stößt nach einer Änderung Abgleich und neue Revision an.
-- Das Verzeichnis vergibt höchstens zwei Plätze (`MAX_CHAT_RULE_CHANNELS`). Beim Speichern einer Regel reserviert der Worker den Platz vorab und lehnt sonst mit `chat_capacity` ab (`src/index.ts`). Der Abgleich kennt außerdem den Fall „Bedarf ohne Platz“: Er lässt das Chat-Abo weg, meldet den Typ in `failedTypes` und versucht es fünfmal (`EVENTSUB_RECONCILE_DELAYS`, 5 s bis 1 h). Danach steht der Stand auf `failed`, und **niemand weckt den Kanal, wenn später ein Platz frei wird**. So kommen heute importierte Chat-Regeln an (`config-import.ts` ruft nur `followRuleNeeds`); „Verbindung“ zeigt „Nicht eingerichtet: …“ und hat einen Knopf für den Abgleich (`POST /subscriptions/reconcile`).
+- Den Bedarf eines Kanals bestimmt allein `eventSubTypes()`: `channel.chat.message` steht darin, sobald eine aktivierte Chat-Regel etwas auslösen kann oder ein Widget den Chat liest (5.6). `ruleNeeds` und `chatRuleState` leiten daraus den Bedarf am Chat-Platz ab, `followRuleNeeds` stößt nach einer Änderung Abgleich und neue Revision an.
+- Das Verzeichnis vergibt höchstens zwei Plätze (`MAX_CHAT_RULE_CHANNELS`). Beim Speichern einer Chat-Regel (`src/index.ts`) und beim Anlegen eines Widgets, das den Chat liest (`src/widgets-api.ts`), reserviert der Worker den Platz vorab und lehnt sonst mit `chat_capacity` ab. Der Abgleich kennt außerdem den Fall „Bedarf ohne Platz“: Er lässt das Chat-Abo weg, meldet den Typ in `failedTypes` und versucht es fünfmal (`EVENTSUB_RECONCILE_DELAYS`, 5 s bis 1 h). Danach steht der Stand auf `failed`, und **niemand weckt den Kanal, wenn später ein Platz frei wird**. So kommen importierte Chat-Regeln und Widgets an (`config-import.ts` ruft nur `followRuleNeeds`); „Verbindung“ zeigt „Nicht eingerichtet: …“ und hat einen Knopf für den Abgleich (`POST /subscriptions/reconcile`).
 - Migration 12 ruft `eventSubTypes()` auf (`src/channel.ts`), zweimal direkt und über `applySubscriptionCoverageChange` (`requiredSubscriptionCoverageTypes`) noch einmal, also bevor spätere Tabellen existieren. Jeder neue Kanal durchläuft sie.
 - Ohne öffentliche Adresse (lokal, E2E) gibt es keine Abos; der Stand heißt dann `skipped_local`. Den Stand des Abgleichs liest `getEventSubSyncStatus()` (`kv.eventsub_sync_status`), ein geplanter weiterer Versuch steht in `kv.eventsub_reconcile_retry`.
 - Zurückgeholte Chat-Regeln kommen ausgeschaltet und warten mit eigenem Merker auf den Platz.
 
 **Overlay (`src/stage.ts`, `src/channel/stage.ts`, `src/channel.ts`)**
 
-- Die Seite `/o/<token>` hat zwei Schichten: das Topfi-iframe (`z-index` 0) und die Alert-Leinwand `#root` (1). Ihre CSP erlaubt Bilder von `'self'`, `data:` und `https://static-cdn.jtvnw.net`, Verbindungen nur zum eigenen Ursprung.
-- `hello.caps` nennt Fähigkeiten (`trim`, `after_voice`, `voice_parts`), der Server hält sie im Attachment des Sockets (`src/channel/overlay-caps.ts`). Nachrichten mit unbekanntem `t` übergeht die Seite, ohne den Socket zu schließen.
-- Alerts gehen nur an den Besitzer, das ist die Seite mit dem jüngsten `hello` (`src/channel/overlay-owner.ts`). Ein `mirror` für andere Seiten gibt es im Code nicht. Zählerstände gehen dagegen an alle passenden Sockets (`broadcastCounter`).
-- Schließt der Server den Socket mit `link_rotated` oder `channel_suspended`, verbindet die Seite sich nicht neu; ihr `onClose` verwirft nur wartende Alerts.
+- Die Seite `/o/<token>` hat drei Schichten: das Topfi-iframe (`z-index` 0), die Widgets `#widgets` (1) und die Alert-Leinwand `#root` (2). Ihre CSP erlaubt Bilder von `'self'`, `data:` und `https://static-cdn.jtvnw.net`, Verbindungen nur zum eigenen Ursprung.
+- `hello.caps` nennt Fähigkeiten (`trim`, `after_voice`, `voice_parts`, `widgets`), der Server hält sie im Attachment des Sockets (`src/channel/overlay-caps.ts`). Nachrichten mit unbekanntem `t` übergeht die Seite, ohne den Socket zu schließen.
+- Alerts gehen nur an den Besitzer, das ist die Seite mit dem jüngsten `hello` (`src/channel/overlay-owner.ts`). Ein `mirror` für andere Seiten gibt es im Code nicht. Zählerstände (`broadcastCounter`) und Widgets gehen dagegen an alle passenden Sockets.
+- Schließt der Server den Socket mit `link_rotated` oder `channel_suspended`, verbindet die Seite sich nicht neu; ihr `onClose` verwirft wartende Alerts und leert die Widget-Schicht.
 - Platz in der Szene: Alerts tragen `frame = {w,h,x,y,sw}` mit Prozentwerten (`src/shared/compose.ts`), Topfi eigene Werte in `config.topfi.embed`.
 - `nextWake()` ist die einzige Quelle der Alarmzeit. Im gesperrten Kanal plant es nur Aufräumarbeit.
 
 **Verlauf, Export, Schema**
 
 - Elementarten des Verlaufs stehen in `ChangeElementKind` (`src/shared/changes.ts`), zurückholbar sind die in `RESTORABLE` (`changes/plan.ts`, `changes/list.ts`). Was ein zurückgenommener Import wieder entfernt, steht in `IMPORTED_KINDS` (`changes/removal.ts`). Der Papierkorb gilt nur für Medien.
-- Der Import ersetzt Regeln, Alerts, Listen und Zähler vollständig und lehnt unbekannte Schlüssel ab (`unknown_key`, `config-import.ts`). Alerts, Regeln und Listen tragen `record_id` und `revision`; Ändern und Löschen verlangen beide (`revision_conflict`, `record_identity_conflict`), und eine Revision kehrt nie wieder (`changes/revision.ts`).
+- Der Import ersetzt Regeln, Alerts, Listen, Zähler und Widgets vollständig und lehnt unbekannte Schlüssel ab (`unknown_key`, `config-import.ts`). Alerts, Regeln, Listen und Widgets tragen `record_id` und `revision`; Ändern und Löschen verlangen beide (`revision_conflict`, `record_identity_conflict`), und eine Revision kehrt nie wieder (`changes/revision.ts`).
 - `kindInfo` im Dashboard (`src/dashboard/changes/texts.ts`) ist ein vollständiges `Record` über `ChangeElementKind`; für unbekannte Arten liefert `kindOf` „Element“.
-- Schema 17. Ein älterer Stand startet auf einem neueren Schema nicht (`SCHEMA_TOLERATED_VERSION`).
-- Das Dashboard hat sechs Orte (`src/dashboard/shell/views.ts`), Rollen sind `owner`, `manager` und `admin`.
+- Schema 18. Ein älterer Stand startet auf einem neueren Schema nicht (`SCHEMA_TOLERATED_VERSION`).
+- Die Orte des Dashboards stehen in `src/dashboard/shell/views.ts`, Rollen sind `owner`, `manager` und `admin`.
 - SQLite im Durable Object lässt sich laut Cloudflare auf jeden Zeitpunkt der letzten 30 Tage zurücksetzen ([SQLite Storage API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)). Alertwerk nutzt das nirgends.
 
 **Twitch (geprüft in der Twitch-Doku, [EventSub Reference: Chat](https://dev.twitch.tv/docs/eventsub/reference/chat) und [Chat API Reference](https://dev.twitch.tv/docs/api/reference/chat))**
@@ -219,9 +217,9 @@ Füllwörter werden immer übersprungen, einen Schalter dafür gibt es nicht. De
 
 Der Abgriff sitzt in `ingest` unmittelbar **vor** der Stelle, an der Chat ohne Regel verworfen wird. Alles davor und danach bleibt, wie es ist:
 
-1. Form, Sperre, Abo und `seen_id` wie heute.
+1. Form, Sperre, Abo und `seen_id` wie für jedes Ereignis.
 2. Will ein Widget Chat: **Abgriff** mit dem rohen Ereignis. Er ist synchron, ohne Netzwerk, fängt eigene Fehler ab und verändert das Ereignis nicht.
-3. Ohne aktivierte Chat-Regel: `silent`, wie heute. Sonst `rememberChatDelivery` und alles Weitere unverändert.
+3. Ohne aktivierte Chat-Regel: `silent`. Sonst `rememberChatDelivery` und alles Weitere.
 
 - Der Abgriff ruft weder `chatSpamGuard` noch `trackChatMessage` noch `consumeChatActionCapacity`. Tabellen, Statistik und Grenzen der Regeln bleiben unberührt. Die Sekundensperre je Person wäre für das Zählen auch falsch: Sie soll Regeln schonen, hier schützt „je Person und Wort einmal“.
 - Außerhalb einer Runde prüft der Abgriff nur, ob die Nachricht `!hotwords` ist. Ob eine Runde läuft, fragt er die Datenbank einmal nach dem Start des Objekts und nach jedem Ein- oder Ausblenden. Ob ein Widget Chat will, steht in einem Merker im Speicher neben dem Regel-Cache, der mit ihm verfällt (`invalidateRuleCache`).
@@ -257,7 +255,7 @@ Gehen einer Runde Stimmen verloren, weil die Grenze für Personen oder für vers
 
 **Zwischenstand:** Das Objekt kann mitten in der Runde aus dem Speicher fallen (Deploy, Störung, Schlaf bei stillem Chat). Deshalb steht der ganze Stand als ein JSON in `widget_live.data`, **höchstens einmal je 5 Sekunden und nur, wenn sich etwas geändert hat**. Es schreibt allein der Zeitgeber im Speicher (6.5), spätestens 5 s nach der ersten ungesicherten Zählung, auch wenn danach niemand mehr schreibt. Nach einem Ausfall fehlen höchstens 5 s; weil Personen und Zähler im selben Stand stehen, zählt niemand doppelt. Der größte Stand bleibt unter 500 KB (ein Test belegt es) und damit weit unter der Zeilengrenze von 2 MB, die Cloudflare für SQLite im Durable Object nennt **(U)**; üblich sind wenige KB.
 
-**Regel 11 der Spec (Schreibdisziplin) wird ergänzt:** Chat ohne passende Regel schreibt weiter nichts, mit einer Ausnahme: Während einer Runde schreibt er höchstens eine Zeile je 5 s. Außerhalb einer Runde bleibt es bei null.
+**Regel 11 der Spec (Schreibdisziplin) wird ergänzt:** Chat ohne passende Regel schreibt weiter nichts, mit einer Ausnahme: Während einer Runde schreibt er höchstens eine Zeile je 5 s. Dazu schreibt jeder angenommene Command (6.7), auch ein `!hotwords stop` außerhalb einer Runde. Sonst bleibt es dort bei null.
 
 **Was gespeichert wird:** Twitch-IDs, Wörter, Zähler. Keine Namen, keine Logins, kein Nachrichtentext. Ein gesalzener Hash statt der ID wurde verworfen: Der Raum der IDs ist so klein, dass er nur den Anschein von Schutz gäbe. Der Schutz ist das Löschen.
 
