@@ -3,7 +3,9 @@ import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
+import type { WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
+import { parseRound, startRound, type HotWordsRound } from "./hot-words-round";
 import { serverKind } from "./kinds";
 import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
 
@@ -14,9 +16,13 @@ import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
  *
  * Every open overlay page that can show widgets hears of them, not only the one that gets the alerts. Showing and hiding
  * by hand send the message themselves; whoever changes what is shown in any other way calls `sendWidgets` once it is saved.
+ *
+ * The round of Hot Words that runs is in memory and newer than its row. Everything that reads it goes through
+ * `roundInMemory`, so whoever removes a row needs to know nothing of the memory.
  */
 
 type Sql = Pick<ChangeContext, "sql">;
+type RoundContext = Pick<WidgetContext, "sql" | "runtime">;
 
 /** The version that brought the tables for widgets. */
 export const WIDGET_SCHEMA_VERSION = 18;
@@ -33,13 +39,77 @@ export function showWidget(ctx: WidgetContext, id: number, now: number):
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
     id, now, now + info.hideAfterMs(settings), now, encodeData(serverKind(row.kind).start(settings)));
+  // Not before the row is written: if that fails, the round before goes on.
+  forgetRound(ctx.runtime, id);
   sendWidgets(ctx);
   return { ok: true };
 }
 
 /** Works in every state of the channel, and for a widget that is not shown. */
 export function hideWidget(ctx: WidgetContext, id: number): void {
-  if (ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ? RETURNING widget_id", id).toArray().length > 0) sendWidgets(ctx);
+  if (ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ? RETURNING widget_id", id).toArray().length === 0) return;
+  forgetRound(ctx.runtime, id);
+  sendWidgets(ctx);
+}
+
+/** The round that runs, and the settings of its widget as they are stored: as a text it is easy to see that they changed. */
+export interface RunningRound {
+  round: HotWordsRound;
+  settings: string;
+}
+
+/**
+ * The round in memory, if it still belongs to what is shown. If its row is gone or is of another showing, it is dropped here,
+ * unsaved counts included: this is the only place that compares the two.
+ */
+export function roundInMemory(ctx: RoundContext): RunningRound | null {
+  const { owner, round } = ctx.runtime;
+  if (!owner || !round) return null;
+  const row = ctx.sql.exec<{ settings: string }>(`SELECT widget.settings FROM widget_live JOIN widget ON widget.id = widget_live.widget_id
+    WHERE widget_live.widget_id = ? AND widget_live.shown_at = ? AND widget.record_id = ?`,
+  owner.widget_id, owner.shown_at, owner.record_id).toArray()[0];
+  if (row) return { round, settings: row.settings };
+  dropRound(ctx.runtime);
+  return null;
+}
+
+/** The round that chat counts for, also after a restart of the object: then it goes on with what was saved. */
+export function runningRound(ctx: RoundContext): RunningRound | null {
+  const { runtime } = ctx;
+  const known = roundInMemory(ctx);
+  if (known || runtime.loaded) return known;
+  const row = ctx.sql.exec<{ widget_id: number; record_id: string; shown_at: number; settings: string; data: string | null }>(
+    `SELECT widget_live.widget_id, widget.record_id, widget_live.shown_at, widget.settings, widget_live.data
+     FROM widget_live JOIN widget ON widget.id = widget_live.widget_id
+     WHERE widget.kind = 'hot_words' ORDER BY widget_live.widget_id LIMIT 1`).toArray()[0];
+  runtime.loaded = true;
+  if (!row) return null;
+  const { widget_id, record_id, shown_at, settings } = row;
+  const round = parseRound(parseJson(row.data)) ?? startRound();
+  runtime.owner = { widget_id, record_id, shown_at };
+  runtime.round = round;
+  return { round, settings };
+}
+
+/** For a widget that was just shown or hidden. `shown_at` alone would not tell two showings in the same millisecond apart. */
+function forgetRound(runtime: WidgetRuntime, id: number): void {
+  if (runtime.owner === null || runtime.owner.widget_id === id) dropRound(runtime);
+}
+
+/** The next message asks the database again. */
+function dropRound(runtime: WidgetRuntime): void {
+  runtime.owner = null;
+  runtime.round = null;
+  runtime.loaded = false;
+  runtime.unsavedSince = null;
+  runtime.filter = null;
+}
+
+/** What the server has of a shown widget now: the round in memory if it is the one that runs, else what was last saved. */
+export function currentData(ctx: RoundContext): (row: { id: number; data: string | null }) => unknown {
+  const running = roundInMemory(ctx);
+  const ownId = ctx.runtime.owner?.widget_id;
+  return ({ id, data }) => running && id === ownId ? running.round : parseJson(data);
 }
 
 /** Hides what is due by `now` and returns how many widgets that were. The caller sends the message. */
@@ -70,16 +140,16 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
 }
 
 /**
- * Sends the new state of one widget to every open page. `data` is what the server keeps, as for `writeWidgetLiveData`:
- * only what the kind makes of it is sent. Does nothing for a widget that is not shown.
+ * Sends the state of one widget to every open page: only what the kind makes of it leaves the server. Does nothing for a
+ * widget that is not shown.
  */
-export function sendWidgetData(ctx: WidgetContext, id: number, data: unknown): void {
+export function sendWidgetData(ctx: WidgetContext, id: number): void {
   const sockets = ctx.widgetSockets().filter(supportsWidgets);
   const row = sockets.length === 0 ? undefined : readWidgets(ctx, id)[0];
   const info = row && widgetKindInfo(row.kind);
   if (!row || !info || row.hide_at === null) return;
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  const message = { t: "widget_data", id, data: serverKind(row.kind).view(data, settings) };
+  const message = { t: "widget_data", id, data: serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms()) };
   for (const receiver of sockets) ctx.send(receiver, message);
 }
 
@@ -87,19 +157,20 @@ export function sendWidgetData(ctx: WidgetContext, id: number, data: unknown): v
  * What the pages show, as a text to compare: only if it differs do they need a message. Null if no widget is shown, whatever
  * the size of the scene.
  */
-export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize">): string | null {
+export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize" | "runtime" | "blockTerms">): string | null {
   const items = shownItems(ctx);
   return items.length === 0 ? null : JSON.stringify({ scene: ctx.sceneSize(), items });
 }
 
 /** By id, without a kind that this version does not know. */
-function shownItems(ctx: Sql): WidgetItem[] {
+function shownItems(ctx: RoundContext & Pick<WidgetContext, "blockTerms">): WidgetItem[] {
+  const dataOf = currentData(ctx);
   return readWidgets(ctx, null).flatMap((row): WidgetItem[] => {
     const info = widgetKindInfo(row.kind);
     if (!info || row.hide_at === null) return [];
     const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
     return [{ id: row.id, kind: row.kind, v: info.v, name: row.name, place: placeOf(row), hide_at: row.hide_at,
-      settings: info.display(settings), data: serverKind(row.kind).view(parseJson(row.data), settings) }];
+      settings: info.display(settings), data: serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms()) }];
   });
 }
 

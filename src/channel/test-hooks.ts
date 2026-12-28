@@ -739,6 +739,13 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.writeKv("block_terms", JSON.stringify(terms));
   }
 
+  /** A chat message as the widgets get it, without the rules. */
+  tapChatForTest(event: unknown, messageId: string): void {
+    this.requireTestMode();
+    if (!isRecord(event)) throw new TypeError("invalid_event_fixture");
+    this.tapChat(event, messageId, Date.now());
+  }
+
   /** `bodyIncludes`: Die Antwort gilt nur für eine Anfrage, deren Inhalt diesen Text enthält. */
   async setFetchFixturesForTest(responses: Array<{ path?: string; bodyIncludes?: string; status?: number; body?: unknown;
     headers?: Record<string, string>; text?: string; error?: string; delayMs?: number }>): Promise<void> {

@@ -46,6 +46,7 @@ import { tableLookup, validateAlertDocument, validateRuleReferences, type Refere
 import { applyRestore, readRestoreResponse, usesChatSlot, type ApplyRestoreInput } from "./changes/apply";
 import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
+import { createWidgetRuntime, tapChat } from "./widgets/chat-tap";
 import type { WidgetContext } from "./widgets/context";
 import { sendWidgets, shownWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
@@ -97,6 +98,8 @@ interface StoredWebhookTarget {
 }
 
 export abstract class ChannelAdmin extends ChannelIngest {
+  private readonly widgetRuntime = createWidgetRuntime();
+
   protected async handleRulesCrud(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -1736,7 +1739,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
       overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
       syncStatus: () => this.getEventSubSyncStatus(),
-      enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}) };
+      enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}),
+      runtime: this.widgetRuntime, blockTerms: () => this.blockTerms() };
+  }
+
+  protected tapChat(event: Record<string, unknown>, messageId: string, now: number): void {
+    try {
+      // What is remembered comes first: without a widget a message must cost nothing, not even the question for the version.
+      if (!(this.widgetChatWanted ?? this.widgetsWantChat())) return;
+      tapChat({ ...this.widgetContext(), channelId: () => this.readKv("channel_id"),
+        isBlocked: (actor) => this.isBlockedActor(actor) }, event, messageId, now);
+    } catch (error) {
+      console.error(`widget_chat_tap_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
   }
 
   /** Tells every open overlay which widgets are shown. */

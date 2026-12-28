@@ -11,6 +11,7 @@ import { overlayWidgetsOutdated } from "../overlay-caps";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
+import { currentData } from "./live";
 
 /** The only overlay there is; `widget_place` is ready for more. */
 const OVERLAY = "main";
@@ -56,7 +57,8 @@ export function decodeWidgetSettings(text: string): { v: number; settings: Recor
 
 export function listWidgets(ctx: WidgetContext): WidgetView[] {
   const isOutdated = isOverlayOutdated(ctx);
-  return readWidgets(ctx, null).map((row) => widgetView(ctx, row, isOutdated));
+  const dataOf = currentData(ctx);
+  return readWidgets(ctx, null).map((row) => widgetView(ctx, row, isOutdated, dataOf));
 }
 
 export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
@@ -163,13 +165,13 @@ function isOverlayOutdated(ctx: WidgetContext): boolean {
   return overlayWidgetsOutdated(ctx.sql, ctx.overlayOwner());
 }
 
-/** Of `widget_live.data` only the notice: the rest is not meant for anybody outside. */
-function widgetView(ctx: WidgetContext, row: WidgetRow, isOutdated: boolean): WidgetView {
-  const { id, record_id, revision, kind, name, shown_at, hide_at, data } = row;
+/** Of the data only the notice: the rest is not meant for anybody outside. */
+function widgetView(ctx: WidgetContext, row: WidgetRow, isOutdated: boolean, dataOf = currentData(ctx)): WidgetView {
+  const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
   return {
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
     place: placeOf(row),
-    live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(parseJson(data)) },
+    live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
     chat: widgetChatState(ctx, kind), overlay_outdated: isOutdated
   };
 }

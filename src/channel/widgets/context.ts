@@ -1,8 +1,12 @@
 import type { ChangeContext } from "../changes/context";
 import type { ChatStateContext } from "./chat-state";
+import type { WidgetRuntime } from "./chat-tap";
 
 /** What the widget functions need of a channel. */
 export interface WidgetContext extends ChangeContext, ChatStateContext {
+  /** One for the whole life of the object. */
+  runtime: WidgetRuntime;
+  blockTerms(): string[];
   isSuspended(): boolean;
   /** Every connection of an overlay page, whatever it is able to show. */
   widgetSockets(): WebSocket[];

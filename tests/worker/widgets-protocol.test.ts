@@ -75,6 +75,7 @@ describe("after hello", () => {
   it("a page with the capability gets one message with everything that is shown, by id", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
+    vi.spyOn(serverKind("hot_words"), "view").mockReturnValue(null);
     await insertOther(channel, 7, "Zweites");
     await insertOther(channel, 8, "Verborgen");
     await show(channel, { id: 7 });
@@ -101,7 +102,7 @@ describe("after hello", () => {
     await vi.waitFor(async () => expect(await widgetMessages(channel, overlay))
       .toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]));
     await show(channel, widget);
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, null); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await widgetMessages(channel, overlay)).toHaveLength(3);
     expect(await widgetMessages(channel, old)).toEqual([]);
   });
@@ -256,11 +257,14 @@ describe("every open page hears of", () => {
   it("new data of a shown widget", async () => {
     const { channel, widget, pages } = await setup();
     vi.spyOn(serverKind("hot_words"), "view").mockImplementation((data) => ({ count: (data as Json | null)?.count ?? 0 }));
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, { count: 1 }); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await news(channel, ...pages)).toEqual([]);
     await show(channel, widget);
     await news(channel, ...pages);
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, { count: 2, voters: ["geheim"] }); });
+    await within(channel, (ctx) => {
+      writeWidgetLiveData(ctx, widget.id as number, { count: 2, voters: ["geheim"] }, Date.now());
+      sendWidgetData(ctx, widget.id as number);
+    });
     expect(await news(channel, ...pages)).toEqual([{ t: "widget_data", id: widget.id, data: { count: 2 } }]);
   });
 });
@@ -277,7 +281,7 @@ describe("what leaves the server", () => {
     await sql(channel, "UPDATE widget_live SET data = '{\"voters\":[\"geheim\"]}'");
     await within(channel, (ctx) => {
       sendWidgets(ctx);
-      sendWidgetData(ctx, widget.id as number, { voters: ["geheim"] });
+      sendWidgetData(ctx, widget.id as number);
     });
     const received = await widgetMessages(channel, overlay);
     expect(received.slice(-2)).toMatchObject([{ t: "widgets", items: [{ settings: { entries: 5 }, data: { top: [] } }] },
@@ -285,7 +289,7 @@ describe("what leaves the server", () => {
     // The version of the settings is nothing a kind gets to see.
     expect(display).toHaveBeenLastCalledWith({ entries: 5, intern: "geheim" });
     expect(view).toHaveBeenCalledTimes(3);
-    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" });
+    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, []);
     expect(JSON.stringify(received)).not.toContain("geheim");
   });
 
@@ -297,7 +301,7 @@ describe("what leaves the server", () => {
     await within(channel, (ctx) => {
       writeWidgetLiveData(ctx, widget.id as number, { voters: ["geheim"] }, Date.now());
       sendWidgets(ctx);
-      sendWidgetData(ctx, widget.id as number, { voters: ["geheim"] });
+      sendWidgetData(ctx, widget.id as number);
     });
     const received = await widgetMessages(channel, overlay);
     expect(received).toHaveLength(3);
@@ -311,7 +315,7 @@ describe("what leaves the server", () => {
     await sql(channel, "INSERT INTO widget_live (widget_id, shown_at, hide_at, saved_at) VALUES (7, 1, ?, 1)", Date.now() + 60_000);
     const overlay = await openCapable(channel);
     await show(channel, widget);
-    await within(channel, (ctx) => { sendWidgetData(ctx, 7, { count: 1 }); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, 7); });
     const received = await widgetMessages(channel, overlay);
     expect(received).toHaveLength(1);
     expect((received[0]!.items as Json[]).map((item) => item.id)).toEqual([widget.id]);
@@ -354,7 +358,7 @@ describe("the owner of the stage", () => {
     await show(channel, widget);
     await listed(channel);
     const current = await change(channel, widget, { name: "Runde" });
-    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number, null); });
+    await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     await hide(channel, widget);
     await show(channel, widget);
     await call(channel, "DELETE", `/widgets/${String(widget.id)}`, identity(current));

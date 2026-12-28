@@ -53,7 +53,7 @@ describe("showing and hiding", () => {
     const { id } = await newWidget(channel);
     await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5}'");
     const hideAfterMs = vi.spyOn(HOT_WORDS, "hideAfterMs").mockReturnValue(5_000);
-    const start = vi.spyOn(serverKind("hot_words"), "start").mockReturnValueOnce({ round: 1 });
+    const start = vi.spyOn(serverKind("hot_words"), "start").mockReturnValueOnce({ round: 1 }).mockReturnValueOnce(null);
     await within(channel, (ctx) => {
       expect(showWidget(ctx, id as number, NOW)).toEqual({ ok: true });
       expect(ctx.sql.exec("SELECT * FROM widget_live").toArray())
@@ -70,9 +70,10 @@ describe("showing and hiding", () => {
     });
   });
 
-  it("hides at the safety limit of hot_words, whose data is empty", async () => {
+  it("hides at the safety limit of hot_words, and stores nothing for a kind that begins without data", async () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
+    vi.spyOn(serverKind("hot_words"), "start").mockReturnValue(null);
     await within(channel, (ctx) => {
       showWidget(ctx, id as number, NOW);
       expect(readWidgetLive(ctx, id as number)).toEqual({ shown_at: NOW, hide_at: NOW + HOT_WORDS.safetyMs, data: null });

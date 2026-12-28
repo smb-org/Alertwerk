@@ -119,7 +119,7 @@ export abstract class ChannelEventSub extends ChannelStage {
   }
 
   /** The migrations ask before there is a table for widgets, and that answer must not outlive them. */
-  private widgetsWantChat(): boolean {
+  protected widgetsWantChat(): boolean {
     if (storedSchemaVersion(this.changeContext()) < WIDGET_SCHEMA_VERSION) return false;
     this.widgetChatWanted ??= hasChatWidget({ sql: this.ctx.storage.sql });
     return this.widgetChatWanted;
