@@ -9,7 +9,7 @@ import { widgetErrorText } from "./widget-texts";
 
 const POLL_MS = 5_000;
 /** Bei diesen Codes stimmt der gezeigte Stand nicht mehr. */
-const staleCodes = new Set(["widget_not_found", "chat_unavailable"]);
+const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind_taken"]);
 
 /** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. */
 export interface WidgetIdentity {

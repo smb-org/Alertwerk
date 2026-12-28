@@ -1,5 +1,5 @@
 /** Texte zu den Zuständen, Fehlercodes und Feldfehlern der Widgets. */
-import { WIDGET_LIMIT, WIDGET_NAME_MAX, type WidgetChatState } from "../../shared/widgets";
+import { WIDGET_LIMIT, WIDGET_NAME_MAX, type WidgetChatState, type WidgetView } from "../../shared/widgets";
 import { ApiError, displayError } from "../data/api";
 
 /** Grenzen der Server-Prüfung (`src/shared/hot-words.ts`). */
@@ -33,17 +33,31 @@ export function chatStateText(state: WidgetChatState, canRetry: boolean): ChatSt
   };
 }
 
+const time = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" });
+
+/** Der Zustand in einer Zeile; `chat` ist der Text von `chatStateText`. */
+export function widgetStateText(live: WidgetView["live"], chat: string): string {
+  const shown = live === null ? "Ausgeblendet" : `Eingeblendet seit ${time.format(live.shown_at)}`;
+  const text = chat === "" ? shown : `${shown} · ${chat}`;
+  return live?.notice === "capped" ? `${text} · Obergrenze erreicht. Nicht alle Stimmen zählen.` : text;
+}
+
+export const overlayOutdatedText = "Die Overlay-Seite in OBS kennt Widgets noch nicht. Lade die Browserquelle in OBS neu.";
+export const widgetGoneText = "Das Widget gibt es nicht mehr.";
+/** Als Antwort des Servers und als Grund an der gesperrten Art. */
+export const kindTakenText = "Hot Words gibt es in diesem Kanal schon.";
+
 const kindRefused = "Diese Art lässt sich hier nicht anlegen.";
 /** Wie in `writes.tsx`, das dazu „Neu laden“ anbietet. */
 const conflict = "Konflikt: Das Widget wurde zwischenzeitlich geändert.";
 
 const errors: Record<string, string> = {
   chat_capacity: "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.",
-  widget_kind_taken: "Hot Words gibt es in diesem Kanal schon.",
+  widget_kind_taken: kindTakenText,
   widget_limit: `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`,
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
-  widget_not_found: "Das Widget gibt es nicht mehr.",
+  widget_not_found: widgetGoneText,
   chat_unavailable: "Der Chat ist gerade nicht verbunden.",
   revision_conflict: conflict,
   record_identity_conflict: conflict
