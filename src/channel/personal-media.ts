@@ -1,6 +1,6 @@
 /**
- * Video der Person beim Abspielen (docs/designs/persoenliche-videos.md): Stand lesen, wählen, als gespielt merken.
- * Die Tabelle selbst und die Ziel-Ebene stehen in `src/shared/personal-media.ts`.
+ * Video der Person beim Abspielen (docs/designs/persoenliche-videos.md): Stand lesen, wählen, vorschlagen, als gespielt
+ * merken. Die Tabelle selbst und die Ziel-Ebene stehen in `src/shared/personal-media.ts`.
  */
 import { personalMediaTarget, type PersonalMediaTarget } from "../shared/personal-media";
 import type { AlertDocument, PersonalMediaPlan } from "../shared/types";
@@ -59,13 +59,57 @@ export function pickPersonalMedia(ctx: Pick<MediaChoiceContext, "sql" | "random"
   const state = readPersonalMediaState(ctx.sql, plan, alertId);
   if (!state || state.issue !== null) return state;
   const { target, videos } = state;
-  const { choice, preload } = (plan as { personal_media: Partial<PersonalMediaPlan> }).personal_media;
-  const bound = isRecord(choice) && choice.alert_id === alertId ? videos.find(({ id }) => id === choice.media_id) : undefined;
+  const { bound, preload } = plannedVideos(plan, alertId, videos);
   if (bound) return { issue: null, target, video: bound };
   const fresh = freshPersonalVideos(ctx.sql, state.user_id, videos);
-  const video = fresh.find(({ id }) => id === preload) ??
-    fresh[Math.min(fresh.length - 1, Math.floor(ctx.random() * fresh.length))]!;
+  const video = fresh.find(({ id }) => id === preload?.id) ?? draw(fresh, ctx.random);
   return { issue: null, target, video };
+}
+
+/**
+ * Vorhandenes Video, das der Plan für das nächste Abspielen nennt: die Wahl eines früheren Versuchs, sonst der
+ * Vorschlag. Danach richten sich Schlüssel und Vorschlag des Vorladens; liest nur und wirft nicht.
+ */
+export function plannedPersonalVideo(plan: unknown, alertId: number | null, videos: PersonalVideo[]): PersonalVideo | null {
+  const { bound, preload } = plannedVideos(plan, alertId, videos);
+  return bound ?? preload ?? null;
+}
+
+/**
+ * Video, das für das wartende Ereignis vorgeladen werden soll; `null`, wenn keines der Person läuft. Nennt der Plan
+ * noch keines, wird eines gewählt und als `preload` abgelegt. Das ist ein Vorschlag, keine Bindung: Weder „zuletzt
+ * gespielt“ noch die Medienliste ändern sich.
+ */
+export function suggestPersonalMedia(ctx: MediaChoiceContext, seq: number, alertId: number):
+{ target: PersonalMediaTarget; video: PersonalVideo } | null {
+  return ctx.transactionSync(() => {
+    const row = ctx.sql.exec<{ plan: string | null }>("SELECT plan FROM event WHERE seq = ?", seq).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    const state = readPersonalMediaState(ctx.sql, plan, alertId);
+    if (!isRecord(plan) || !state || state.issue !== null) return null;
+    const { target, videos } = state;
+    const planned = plannedPersonalVideo(plan, alertId, videos);
+    if (planned) return { target, video: planned };
+    const video = draw(freshPersonalVideos(ctx.sql, state.user_id, videos), ctx.random);
+    plan.personal_media = { ...plan.personal_media as Record<string, unknown>, preload: video.id };
+    ctx.sql.exec("UPDATE event SET plan = ? WHERE seq = ?", JSON.stringify(plan), seq);
+    return { target, video };
+  });
+}
+
+/** `choice` und `preload` aus `plan.personal_media`, soweit ihr Video vorhanden ist und die Wahl zum Alert gehört. */
+function plannedVideos(plan: unknown, alertId: number | null, videos: PersonalVideo[]):
+{ bound?: PersonalVideo; preload?: PersonalVideo } {
+  const { choice, preload } = (plan as { personal_media: Partial<PersonalMediaPlan> }).personal_media;
+  return {
+    bound: isRecord(choice) && choice.alert_id === alertId ? videos.find(({ id }) => id === choice.media_id) : undefined,
+    preload: videos.find(({ id }) => id === preload)
+  };
+}
+
+/** Zufälliges Video aus einer nicht leeren Liste. */
+function draw(videos: PersonalVideo[], random: () => number): PersonalVideo {
+  return videos[Math.min(videos.length - 1, Math.floor(random() * videos.length))]!;
 }
 
 /** Videos, die als nächstes laufen dürfen: alle außer dem zuletzt gespielten der Person, außer es ist das einzige. */
