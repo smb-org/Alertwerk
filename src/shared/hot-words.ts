@@ -14,6 +14,9 @@ export interface HotWordsSettings {
   ignored_logins: string[];
 }
 
+/** Ein Emote von 7TV. Nur von einem animierten gibt es ein eigenes Standbild. */
+export interface SevenTvEmote { id: string; animated: boolean }
+
 /** Was das Overlay von einer Runde bekommt. */
 export interface HotWordsData {
   persons: number;

@@ -1,7 +1,7 @@
 import { getChatBadgeRoles } from "../../events";
 import {
   defaultHotWordsSettings, HOT_WORDS_FILLERS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord,
-  pickHotWordAnswer, type HotWordPick, type HotWordsCommand, type HotWordsSettings
+  pickHotWordAnswer, type HotWordPick, type HotWordsCommand, type HotWordsSettings, type SevenTvEmote
 } from "../../shared/hot-words";
 import { CHAT_EVENT_TYPE } from "../changes/chat-activation";
 import { getEventActor, isRecord } from "../helpers";
@@ -51,13 +51,17 @@ export interface WidgetRuntime {
   timeouts: Map<string, number>;
   /** When a command last showed or hid the widget, 0 for never. Not part of the round: it has to outlive it. */
   lastToggleAt: number;
+  /** The emotes of 7TV by their name, null to read them again. Like the time of the last attempt not part of the round: `seventv.ts`. */
+  sevenTv: ReadonlyMap<string, SevenTvEmote> | null;
+  sevenTvTriedAt: number;
   /** To be replaced, never changed: it can be the constant that all channels share. */
   timing: WidgetTiming;
 }
 
 export function createWidgetRuntime(timing: WidgetTiming = HOT_WORDS_TIMING): WidgetRuntime {
   return { owner: null, round: null, loaded: false, unsavedSince: null, isUnsent: false, lastSentAt: 0, lastSent: new Map(),
-    timer: null, filter: null, deletedMessages: new Set(), timeouts: new Map(), lastToggleAt: 0, timing };
+    timer: null, filter: null, deletedMessages: new Set(), timeouts: new Map(), lastToggleAt: 0,
+    sevenTv: null, sevenTvTriedAt: 0, timing };
 }
 
 export interface ChatTapContext extends WidgetContext {

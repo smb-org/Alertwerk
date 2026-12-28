@@ -31,7 +31,7 @@ export function forgetMediaDue(ctx: Pick<ChangeContext, "mediaDue">): void {
   if (ctx.mediaDue) delete ctx.mediaDue.at;
 }
 
-export function storedSchemaVersion(ctx: ChangeContext): number {
+export function storedSchemaVersion(ctx: Pick<ChangeContext, "readKv">): number {
   return Number(ctx.readKv("schema_version") ?? 0);
 }
 

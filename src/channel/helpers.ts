@@ -190,6 +190,43 @@ export function checkRevision(expected: unknown, current: number): Response | nu
   return expected === current ? null : apiError("revision_conflict", 409, { revision: current });
 }
 
+/** The body of an answer, or null if it has more than `maxBytes`, breaks off or is no UTF-8. */
+export async function readLimitedResponseText(response: Response, maxBytes: number): Promise<string | null> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return null;
+  const announced = response.headers.get("content-length");
+  if (announced && /^\d+$/u.test(announced) && Number(announced) > maxBytes) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; }
+}
+
 /** Reads a JSON object of at most `maxBytes`, also if the length in the header is missing or wrong. */
 export async function readApiJson(request: Request, maxBytes: number): Promise<
   { ok: true; value: Record<string, unknown> } | { ok: false; status: number; error: string }
