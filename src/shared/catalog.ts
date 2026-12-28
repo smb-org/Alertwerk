@@ -249,14 +249,21 @@ export function fieldsForEvent(eventType: EventType): FieldDescriptor[] {
   return [...EVENT_FIELDS[eventType], ...contexts];
 }
 
+/** Regeln zu Subs und verschenkten Subs kennen an der Person zusätzlich die Tabelle „Video je Person“. */
+function withPersonalMedia(fields: FieldDescriptor[]): FieldDescriptor[] {
+  return fields.map((descriptor) => descriptor.field === "twitch.user_id"
+    ? { ...descriptor, operators: [...descriptor.operators, "personal_media"] } : descriptor);
+}
+
 export function fieldsForRuleEvent(eventType: RuleEventType): FieldDescriptor[] {
+  if (eventType === "channel.subscription.gift") return withPersonalMedia(fieldsForEvent(eventType));
   if (eventType !== "alertwerk.sub") return fieldsForEvent(eventType as EventType);
   const combined = [...fieldsForEvent("channel.subscribe"), ...fieldsForEvent("channel.subscription.message")];
   const unique = new Map<string, FieldDescriptor>();
   for (const descriptor of [...combined, ...SUB_RULE_CONTEXT_FIELDS]) {
     unique.set(descriptor.field, descriptor);
   }
-  return [...unique.values()];
+  return withPersonalMedia([...unique.values()]);
 }
 
 /** Felder, deren Wert einen Twitch-Nutzer benennt. */
@@ -267,7 +274,8 @@ export function isPersonalField(fieldName: string): boolean {
 export function fieldForCondition(eventType: EventType | RuleEventType, fieldName: string): FieldDescriptor | undefined {
   if (eventType === "alertwerk.sub") return fieldsForRuleEvent(eventType).find((candidate) => candidate.field === fieldName);
   const ruleType = ruleEventTypeFor(eventType as EventType);
-  const fields = ruleType === "alertwerk.sub" ? fieldsForRuleEvent(ruleType) : fieldsForEvent(eventType as EventType);
+  const fields = ruleType === "alertwerk.sub" || ruleType === "channel.subscription.gift"
+    ? fieldsForRuleEvent(ruleType) : fieldsForEvent(eventType as EventType);
   return fields.find((candidate) => candidate.field === fieldName);
 }
 

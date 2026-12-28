@@ -5,6 +5,7 @@ import type {
 import { RULE_EVENT_TYPES, ruleEventTypeFor } from "./shared/types";
 import { readEventField, type EventActor, type ParsedEvent } from "./events";
 import { TOPFI_TYPES } from "./topfi";
+import { PERSONAL_MEDIA_OP, validatePersonalMedia, validatePersonalMediaRule } from "./shared/personal-media";
 
 export interface CooldownWrite { ruleId: number; key: string; untilMs: number }
 export type TraceConditionResult = "true" | "false" | "pending" | "failed" | "not_checked";
@@ -537,6 +538,11 @@ export function validateRule(value: unknown, eventType?: RuleEventType): Validat
           return;
         }
       }
+      if (condition.op === PERSONAL_MEDIA_OP) {
+        const issue = validatePersonalMedia(condition.value, `${path}.value`);
+        if (issue) errors.push(issue);
+        return;
+      }
       if (condition.field === "ctx.local_time" && isRecord(condition.value)) {
         rejectUnknownKeys(condition.value, ["from", "to", "days"], `${path}.value`, add);
       }
@@ -554,6 +560,7 @@ export function validateRule(value: unknown, eventType?: RuleEventType): Validat
       if (!validConditionValue(condition.op as ConditionOperator, condition.value, descriptor.type,
           descriptor.enumValues, condition.field)) add(`${path}.value`, "value");
     });
+    if (type) errors.push(...validatePersonalMediaRule(value.conditions.all, type, value.is_legacy_fallback === true));
   }
   if (!Array.isArray(value.always_actions)) add("always_actions", "array");
   else {

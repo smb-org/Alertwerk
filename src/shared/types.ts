@@ -56,7 +56,9 @@ export type CooldownScope = "rule" | "user";
 export type FieldType = "id" | "text" | "int" | "enum" | "bool" | "time";
 export type ConditionOperator =
   | "eq" | "neq" | "gte" | "lte" | "between" | "in" | "nin" | "contains"
-  | "in_list" | "not_in_list";
+  | "in_list" | "not_in_list"
+  /** Tabelle „Video je Person“ (src/shared/personal-media.ts). */
+  | "personal_media";
 
 export interface RuleCondition {
   field: string;
