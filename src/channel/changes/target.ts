@@ -4,7 +4,9 @@ import { validateMediaTrim } from "../../shared/media-trim";
 import { isGoogleTtsVoice } from "../../shared/voice";
 import { stripInertMedia } from "../../shared/compose";
 import { deriveVideoAnchors } from "../../shared/voice-parts";
-import { validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo } from "../../shared/widgets";
+import {
+  validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, WIDGET_OVERLAY_MAX, WIDGET_PLACE_LIMIT, widgetKindInfo
+} from "../../shared/widgets";
 import { isCounterName } from "../../actions/counter";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
@@ -425,7 +427,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     // Settings of a later version could be valid by accident and mean something else.
     const checked = info && stored && stored.v <= info.v ? info.validate(stored.settings) : null;
     if (!info || !checked?.ok || text.length < 1 || text.length > WIDGET_NAME_MAX ||
-        !common.places.every(([, x, y, sw]) => validateWidgetPlace({ x, y, sw })) ||
+        common.places.length > WIDGET_PLACE_LIMIT ||
+        !common.places.every(([overlay, x, y, sw]) => overlay.length > 0 && overlay.length <= WIDGET_OVERLAY_MAX &&
+          validateWidgetPlace({ x, y, sw })) ||
         new Set(common.places.map(([overlay]) => overlay)).size < common.places.length) return this.refuse(changes, "old_format");
     if (!this.ctx.widgetKindUsable(widgetKind)) return this.refuse(changes, "not_restorable");
     return { ...common, element: this.report(changes, [], { name: text, overwrites: goal.overwrites }), op: current ? "update" : "insert",

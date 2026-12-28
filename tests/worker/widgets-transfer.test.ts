@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { widgetKindInfo } from "../../src/shared/widgets";
-import { addChannel, call, identity, lastSeq, manageChannels, send, sql, type Channel, type Json } from "./restore-fixtures";
+import { addChannel, call, check, identity, lastSeq, manageChannels, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
 import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, show, stored,
   widgets } from "./widget-fixtures";
 
@@ -55,6 +55,21 @@ describe("an import", () => {
     expect(row!.record_id).not.toBe(widget.record_id);
     expect(live).toEqual([]);
     expect(await widgets(target)).toMatchObject([{ settings: { entries: 5 }, place: PLACE, live: null }]);
+  });
+
+  it("takes as many places as a widget may have, and such a widget can be changed, deleted and restored", async () => {
+    const channel = await addChannel();
+    const places = ["main", ...Array.from({ length: 9 }, (_, index) => `${String(index)}`.repeat(40))]
+      .map((overlay) => ({ overlay, ...PLACE }));
+    await accepted(importWidgets(channel, [exported({ places })]));
+    const [widget] = await widgets(channel);
+    const changed = await changeWidget(channel, widget!, { name: "Neu" });
+    const before = await stored(channel);
+    expect(before.widget_place).toHaveLength(10);
+    const seqs = [await remove(channel, "/widgets", changed)];
+    const { plan_id } = await check(channel, seqs);
+    await call(channel, "POST", "/changes/restore", { seqs, plan_id });
+    expect((await stored(channel)).widget_place).toEqual(before.widget_place);
   });
 
   it("without the key removes every widget with its places and hides it, with one message", async () => {
@@ -180,6 +195,10 @@ describe("an import with a mistake in the widgets changes nothing", () => {
     ["no place", [exported({ places: [] })], "widgets[0].places", "main_required"],
     ["no place on main", [exported({ places: [{ ...place, overlay: "zweites" }] })], "widgets[0].places", "main_required"],
     ["two places on one overlay", [exported({ places: [place, { ...place, x: 5 }] })], "widgets[0].places[1].overlay", "duplicate"],
+    ["more than 10 places", [exported({ places: [place, ...Array.from({ length: 10 }, (_, index) =>
+      ({ ...place, overlay: `overlay-${String(index)}` }))] })], "widgets[0].places", "place_limit"],
+    ["an overlay key that is too long", [exported({ places: [place, { ...place, overlay: "x".repeat(41) }] })],
+      "widgets[0].places[1].overlay", "text"],
     ["a place without overlay", [exported({ places: [place, PLACE] })], "widgets[0].places[1].overlay", "text"],
     ["a place out of range", [exported({ places: [{ ...place, sw: 0 }] })], "widgets[0].places[0]", "range"],
     ["a place with something else", [exported({ places: [{ ...place, h: 5 }] })], "widgets[0].places[0]", "range"],

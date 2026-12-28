@@ -3,6 +3,10 @@ export type WidgetKind = "hot_words";
 
 export const WIDGET_LIMIT = 20;
 export const WIDGET_NAME_MAX = 40;
+/** Plätze je Widget, also Overlays. Hält auch den Stand im Verlauf klein genug für eine Zeile. */
+export const WIDGET_PLACE_LIMIT = 10;
+/** Länge des Schlüssels eines Overlays. */
+export const WIDGET_OVERLAY_MAX = 40;
 
 /** Platz eines Widgets in Prozent der Szene, wie `frame` eines Alerts. */
 export interface WidgetPlace { x: number; y: number; sw: number }

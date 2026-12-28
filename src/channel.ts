@@ -756,10 +756,12 @@ export class ChannelObject extends ChannelTestHooks {
     const changeDueAt = Math.min(nextChangeDueAt(this.changeContext(), now, isPurging) ?? Number.POSITIVE_INFINITY,
       nextUploadCleanupAt(this.changeContext(), now, isPurging) ?? Number.POSITIVE_INFINITY);
     const chatSlotAt = nextChatSlotAt(this.changeContext()) ?? Number.POSITIVE_INFINITY;
+    const widgetHideAt = nextWidgetDueAt(this.changeContext());
     if (this.isSuspended()) {
-      // Nothing but unfinished work of the suspension, what expires in the history and the trash, leftovers of uploads,
-      // and rules that wait for a slot they cannot get any more.
-      const next = Math.min(changeDueAt, chatSlotAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
+      // Nothing but unfinished work of the suspension, widgets that are shown until it is done, what expires in the history
+      // and the trash, leftovers of uploads, and rules that wait for a slot they cannot get any more.
+      const next = Math.min(changeDueAt, chatSlotAt, widgetHideAt ?? Number.POSITIVE_INFINITY,
+        this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
         : this.hasPendingEpochInvalidation() ? now + CLEANUP_INTERVAL_MS : Number.POSITIVE_INFINITY);
       if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(now, next));
       else await this.ctx.storage.deleteAlarm();
@@ -827,7 +829,7 @@ export class ChannelObject extends ChannelTestHooks {
       fxAt,
       cleanupAt,
       prefetchAt: this.prefetchTarget(now, syncOwner) ? now : null,
-      widgetHideAt: nextWidgetDueAt(this.changeContext())
+      widgetHideAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);

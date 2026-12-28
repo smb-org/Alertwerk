@@ -1,6 +1,7 @@
 import { RULE_EVENT_TYPES, type Rule, type RuleConditions, type RuleEventType } from "../shared/types";
 import {
-  validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetKindInfo, type WidgetPlace
+  validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, WIDGET_OVERLAY_MAX, WIDGET_PLACE_LIMIT, widgetKindInfo,
+  type WidgetKindInfo, type WidgetPlace
 } from "../shared/widgets";
 import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
 import { stripInertMedia } from "../shared/compose";
@@ -501,16 +502,20 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
   });
 }
 
-/** One place for each overlay, and always one for `main`. */
+/** One place for each overlay, not more than `WIDGET_PLACE_LIMIT`, and always one for `main`. */
 function readPlaceSection(input: unknown, path: string, report: (field: string, code: string) => void): ImportedWidget["places"] {
   if (!Array.isArray(input)) {
     report(path, "array_required");
     return [];
   }
+  if (input.length > WIDGET_PLACE_LIMIT) {
+    report(path, "place_limit");
+    return [];
+  }
   const overlays = new Set<string>();
   const places = input.flatMap((item: unknown, index): ImportedWidget["places"] => {
     const { overlay, ...rest } = isRecord(item) ? item : {};
-    if (typeof overlay !== "string" || overlay.length === 0 || overlay.length > WIDGET_NAME_MAX) {
+    if (typeof overlay !== "string" || overlay.length === 0 || overlay.length > WIDGET_OVERLAY_MAX) {
       report(`${path}[${String(index)}].overlay`, "text");
       return [];
     }

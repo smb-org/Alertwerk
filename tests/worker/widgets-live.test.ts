@@ -320,6 +320,20 @@ describe("suspension", () => {
     });
     await sql(channel, "DROP TRIGGER abbruch");
   });
+
+  it("plans the alarm for a widget that is due before the next attempt to finish the suspension", async () => {
+    const channel = await addChannel();
+    const { id } = await newWidget(channel);
+    await call(channel, "POST", `/widgets/${String(id)}/show`);
+    await sql(channel, "INSERT OR REPLACE INTO kv (key, value) VALUES ('suspension_cleanup_pending', 'true')");
+    const now = Date.now();
+    await planAlarms(channel);
+    const retryAt = await alarmAt(channel);
+    expect(retryAt).toBeGreaterThanOrEqual(now + 5_000);
+    await hideAt(channel, now + 3_000);
+    await planAlarms(channel);
+    expect(await alarmAt(channel)).toBe(now + 3_000);
+  });
 });
 
 describe("deleting", () => {
