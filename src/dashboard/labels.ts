@@ -52,7 +52,8 @@ export const outcomeLabels: Record<string, string> = {
 
 export const operatorLabels: Record<string, string> = {
   eq: "ist", neq: "ist nicht", gte: "mindestens", lte: "höchstens", between: "zwischen", in: "ist einer von",
-  nin: "ist keiner von", contains: "enthält", in_list: "ist in Liste", not_in_list: "ist nicht in Liste"
+  nin: "ist keiner von", contains: "enthält", in_list: "ist in Liste", not_in_list: "ist nicht in Liste",
+  personal_media: "Video je Person"
 };
 
 export const enumValueLabels: Record<string, string> = {

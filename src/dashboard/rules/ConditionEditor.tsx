@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import type { ConditionOperator, RuleCondition, RuleEventType } from "../../shared/types";
 import { fieldForCondition, type FieldDescriptor } from "../../shared/catalog";
+import { isPersonalMediaCondition, PERSONAL_MEDIA_OP } from "../../shared/personal-media";
 import { enumValueLabels, operatorLabels } from "../labels";
 import { ControlSelect } from "./ControlSelect";
 import { conditionObject, conditionPlaceholder, conditionUnit, defaultConditionValue, displayConditionValue, isListCondition,
-  isoToLocalDateTime, isRecordValue, normalizeRangeBound, parseConditionValue, rangeFromValues } from "./rule-conditions";
+  isoToLocalDateTime, isRecordValue, normalizeRangeBound, parseConditionValue, personalMediaText, rangeFromValues } from "./rule-conditions";
 import { conditionValueText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
 
@@ -13,7 +14,8 @@ export function ConditionEditor({ condition, eventType, fields, lists, listsLoad
   onChange: (condition: RuleCondition) => void; onRemove: () => void;
 }) {
   const descriptor = fields.find((field) => field.field === condition.field);
-  const operators = descriptor?.operators ?? [];
+  // Die Tabelle „Video je Person“ lässt sich hier weder wählen noch bearbeiten.
+  const operators: ConditionOperator[] = descriptor?.operators.filter((operator) => operator !== PERSONAL_MEDIA_OP) ?? [];
   const value = conditionObject(condition.value);
   const isCombo = condition.field === "ctx.combo";
   const isLocalTime = condition.field === "ctx.local_time";
@@ -157,6 +159,13 @@ export function ConditionEditor({ condition, eventType, fields, lists, listsLoad
       step={descriptor?.type === "int" ? "1" : undefined} value={displayConditionValue(condition.value)}
       placeholder={conditionPlaceholder(condition, descriptor)} onChange={(event) => updateScalar(event.currentTarget.value)} />
     {descriptor?.type === "int" && <span className="satz-unit">{conditionUnit(descriptor)}</span>}
+  </div>;
+
+  // Ohne „Bedingung entfernen“: Ohne die Tabelle griffe die Regel für alle.
+  if (isPersonalMediaCondition(condition)) return <div className="condition satz-condition-row satz-condition-server"
+    data-server-condition>
+    <div><strong>{personalMediaText(condition)}</strong>
+      <span>Nur über den Server einstellbar. Bleibt beim Speichern unverändert.</span></div>
   </div>;
 
   // Feld oder Operator kennt nur der Server: anzeigen und entfernen, aber nie umschreiben.
