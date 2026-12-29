@@ -13,6 +13,7 @@ import type { AlertDocument, CanvasSize, EventType, RenderState, ResolvedScene, 
 import { normalizePolicyText } from "../../text-policy";
 import { playableVoiceOrder } from "../../shared/voice-parts";
 import { samplePieceSpans, sceneVoiceTimes, type SceneSampleVoice, type VoiceSpan } from "../../shared/voice-parts-plan";
+import { testBodyFields } from "../live/test-values";
 import { testPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
@@ -120,6 +121,11 @@ export function examplePlaceholdersForType(type: string, onlyLive = false,
     event: String(filled.event ?? "") };
 }
 
+/** Die eigenen Testwerte einer Ereignisart als `fields` für `/test`, dieselben für die Vorschau; ohne eigene `undefined`. */
+export function previewTestFields(type: string, testValues: EditorSnapshot["preview"]["testValues"]): Record<string, unknown> | undefined {
+  return testBodyFields(type, testValues?.[type] ?? {});
+}
+
 /**
  * Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft.
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
@@ -206,6 +212,7 @@ export interface EditorVoiceInput {
   audios?: VoiceAudios;
   /** Der Schalter „Extremwerte“: Gesprochen wird, was zu sehen ist. */
   extreme?: boolean;
+  testValues?: EditorSnapshot["preview"]["testValues"];
   /** Einstellung der Regel zum Vorlesen der Nachricht; ohne sie gilt die des Alerts. */
   readUserText?: boolean | null;
 }
@@ -214,8 +221,9 @@ export interface EditorVoiceInput {
 export interface EditorVoicePiece { kind: SpeechText["kind"]; at: VoicePosition; ms: number }
 
 /** What the stream would speak for a preview event: the same input as on the server, with the values the event really delivers. */
-function previewSpeechInput(doc: AlertDocument, { type, state, blockTerms, readUserText = null, extreme }: EditorVoiceInput): AlertSpeechInput {
-  const placeholders = examplePlaceholdersForType(type, true);
+function previewSpeechInput(doc: AlertDocument,
+  { type, state, blockTerms, readUserText = null, extreme, testValues }: EditorVoiceInput): AlertSpeechInput {
+  const placeholders = examplePlaceholdersForType(type, true, undefined, previewTestFields(type, testValues));
   const names = placeholderNames(type);
   if (extreme) for (const [key, value] of Object.entries(extremeExamples)) if (names.includes(key)) placeholders[key] = value;
   // Wie im Stream: Die Stimme nennt in `{event}` nie den Befehl.
@@ -322,11 +330,13 @@ export function sampleVoiceRows(scene: ResolvedScene, doc: AlertDocument, input:
 
 /** The scene with its times, the same for timeline, canvas and playback. Tiles and other previews have no voice. */
 export function resolveTimedScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
-  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media" | "extreme">, blockTerms: readonly string[], audios?: VoiceAudios): ResolvedScene {
-  const input: EditorVoiceInput = { type: preview.type, state: preview.state, extreme: preview.extreme, blockTerms, audios };
+  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media" | "extreme" | "testValues">,
+  blockTerms: readonly string[], audios?: VoiceAudios): ResolvedScene {
+  const { type, state, media: previewMedia, extreme, testValues } = preview;
+  const input: EditorVoiceInput = { type, state, extreme, testValues, blockTerms, audios };
   const ordered = editorVoicePieces(doc, input);
-  return resolveEditorScene(doc, media, sceneSize, preview.type, preview.state, undefined, preview.media, null, false,
-    ordered ? sampleVoiceOf(ordered) : editorSampleVoiceMs(doc, input), preview.extreme);
+  return resolveEditorScene(doc, media, sceneSize, type, state, undefined, previewMedia, null, false,
+    ordered ? sampleVoiceOf(ordered) : editorSampleVoiceMs(doc, input), extreme, undefined, previewTestFields(type, testValues));
 }
 
 function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,
@@ -359,6 +369,6 @@ export function tilePreviewType(alert: { name: string; doc: AlertDocument }): st
     ? "alertwerk.follow_wave" : "channel.raid";
 }
 
-export function sampleTextForTemplate(value: string, type: string): string {
-  return renderTemplate(value, examplePlaceholdersForType(type));
+export function sampleTextForTemplate(value: string, type: string, testValues?: Record<string, unknown>): string {
+  return renderTemplate(value, examplePlaceholdersForType(type, false, undefined, testValues));
 }

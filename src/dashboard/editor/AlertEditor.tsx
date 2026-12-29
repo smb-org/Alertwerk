@@ -10,6 +10,7 @@ import { LayerToolbar } from "./LayerToolbar";
 import { Inspector } from "./Inspector";
 import { canvasHint } from "./drag";
 import { attachEditorKeys } from "./editor-keys";
+import { EditorTestValues } from "./EditorTestValues";
 import { LayerList } from "./LayerList";
 import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
@@ -55,6 +56,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange, usedBy }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
+  const openCount = useEditor(store, (snapshot) => snapshot.openCount);
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedType = useEditor(store, (snapshot) => snapshot.doc?.layers.find((layer) => layer.id === snapshot.selectedLayerId)?.type);
   const hasSeveral = useEditor(store, (snapshot) => snapshot.selectedLayerIds.length > 1);
@@ -73,13 +75,14 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
-  const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
+  const { type: previewType, state: previewState, media: previewMedia, extreme, testValues } = preview;
   const playbackInput = useMemo(() => {
     if (!doc) return null;
-    const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms, voiceAudios);
-    const speech = previewSpeech(scene, doc, { type: previewType, state: previewState, extreme, blockTerms, audios: voiceAudios });
+    const scene = resolveTimedScene(doc, media, savedSceneSize,
+      { type: previewType, state: previewState, media: previewMedia, extreme, testValues }, blockTerms, voiceAudios);
+    const speech = previewSpeech(scene, doc, { type: previewType, state: previewState, extreme, testValues, blockTerms, audios: voiceAudios });
     return { scene, speech, windows: sceneWindows(scene, overlayTiming), clips: sceneVoiceTimes(scene)?.clips, media };
-  }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, voiceAudios]);
+  }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, testValues, voiceAudios]);
   // Das Profilbild zeigt ohne Namen nie etwas, sein Haken zählt hier nicht. Fehlt nur ein Medium, liegt es nicht am Haken.
   const namelessLayers = doc?.layers.filter((layer) => layer.type !== "avatar") ?? [];
   const nothingNameless = previewState === "neutral" && namelessLayers.length > 0 &&
@@ -146,6 +149,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       <button type="button" className={othersSaved ? "btn-primary" : "btn-small"} data-editor-test-send disabled={testSending || alertId === null}
         aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
         onClick={() => onSendTest(preview.type)}>Testen</button>
+      {/* Schließt der Editor oder kommt ein anderer Alert, geht auch das Fenster. */}
+      {editorOpen && <EditorTestValues key={openCount} store={store} />}
     </div>
     </div>
     <div className="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden={!conflict}>

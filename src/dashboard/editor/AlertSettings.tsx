@@ -3,7 +3,7 @@ import type { AlertDocument, CanvasSize, VoicePosition } from "../../shared/type
 import { EXACT_MAX_MS, EXACT_MIN_MS } from "../../shared/media-list";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { isVideoLayer, playableVoiceOrder } from "../../shared/voice-parts";
-import { resolveEditorScene, resolveTimedScene, sampleTextForTemplate } from "./preview";
+import { previewTestFields, resolveEditorScene, resolveTimedScene, sampleTextForTemplate } from "./preview";
 import type { EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
@@ -28,6 +28,7 @@ interface AlertSettingsProps {
 export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, usedBy }: AlertSettingsProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
+  const testValues = useEditor(store, (snapshot) => snapshot.preview.testValues);
   const rootRef = useRef<HTMLDivElement>(null);
   const lateHintId = useId();
   const spokenHintId = useId();
@@ -43,8 +44,10 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
   const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const mainTextValue = mainText?.type === "text" ? mainText.text : "";
   const previewDoc = { ...doc, ai: { ...doc.ai, enabled: false } };
-  const resolvedText = resolveEditorScene(previewDoc, media, savedSceneSize, previewType, "normal")
-    .layers.find((layer) => layer.id === mainText?.id)?.text ?? sampleTextForTemplate(mainTextValue, previewType);
+  const testFields = previewTestFields(previewType, testValues);
+  const resolvedText = resolveEditorScene(previewDoc, media, savedSceneSize, previewType, "normal", undefined, undefined, null, false,
+    0, false, undefined, testFields)
+    .layers.find((layer) => layer.id === mainText?.id)?.text ?? sampleTextForTemplate(mainTextValue, previewType, testFields);
   const aiExample = sampleTextForTemplate("{ai}", previewType);
 
   function update(key: string, value: unknown, history: "push" | "debounced" = "push"): void {
@@ -178,10 +181,10 @@ function VoiceOrderFields({ store, doc, media, savedSceneSize }: Pick<AlertSetti
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
-  const { type, state, media: previewMedia, extreme } = preview;
+  const { type, state, media: previewMedia, extreme, testValues } = preview;
   const tooLong = useMemo(() => voiceMayBeCut(doc, media, savedSceneSize) || (playableVoiceOrder(doc) !== null &&
-    isVoiceCut(resolveTimedScene(doc, media, savedSceneSize, { type, state, media: previewMedia, extreme }, blockTerms, voiceAudios))),
-  [blockTerms, doc, extreme, media, previewMedia, savedSceneSize, state, type, voiceAudios]);
+    isVoiceCut(resolveTimedScene(doc, media, savedSceneSize, { type, state, media: previewMedia, extreme, testValues }, blockTerms, voiceAudios))),
+  [blockTerms, doc, extreme, media, previewMedia, savedSceneSize, state, testValues, type, voiceAudios]);
   const summaryId = useId();
   const readHintId = useId();
   const { order, hasVideo } = readVoiceSetting(doc);

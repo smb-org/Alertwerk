@@ -123,6 +123,14 @@
 /* Knöpfe ohne Kasten: Fläche nur bei Berührung, der Fokusrahmen bleibt. */
 .editor-workspace :is(.back-button,.editor-toolbar .icon-button,.layer-insert button,.layer-add-menu summary,.timeline-head .icon-toggle,.box-settings-editor>summary,.frame-settings>summary,.media-checklist-preview,.media-checklist-trim){border-color:transparent;background:transparent}
 .editor-workspace :is(.back-button,.editor-toolbar .icon-button,.layer-insert button,.layer-add-menu summary,.timeline-head .icon-toggle,.box-settings-editor>summary,.frame-settings>summary,.media-checklist-preview,.media-checklist-trim):hover:not(:disabled){background:var(--color-hover)}
+/* Zwischen Handy und breitem Fenster: Name und Auswahl geben nach, kein Knopf wird schmaler als sein Text. */
+.editor-toolbar :is([data-editor-test-send],.segmented,.segmented button){flex:none}
+@media(min-width:900px) and (max-width:1199px){
+.editor-toolbar{padding-block:2px;gap:4px}
+.preview-type{display:grid;grid-template-columns:minmax(0,1fr);gap:0;font-size:12px;line-height:16px}
+.preview-type select{width:100%;min-width:0}
+.preview-type>span{padding-left:12px}
+}
 .segmented{display:flex;gap:2px}
 .segmented button{min-height:32px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--color-muted)}
 .segmented button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}

@@ -40,17 +40,17 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const milliseconds = store.getTimeSnapshot();
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
-  const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
+  const { type: previewType, state: previewState, media: previewMedia, extreme, testValues } = preview;
   const scene = useMemo(() => doc ? resolveTimedScene(doc, media, savedSceneSize,
-    { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms, voiceAudios) : null,
-  [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, voiceAudios]);
+    { type: previewType, state: previewState, media: previewMedia, extreme, testValues }, blockTerms, voiceAudios) : null,
+  [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, testValues, voiceAudios]);
   const windows = useMemo(() => scene ? sceneWindows(scene, overlayTiming) : null, [scene]);
   const visibleMs = scene?.visible_ms ?? 0;
   const [voiceRows, speech] = useMemo(() => {
     if (!scene || !doc) return [[], null];
-    const input = { type: previewType, state: previewState, extreme, blockTerms, audios: voiceAudios };
+    const input = { type: previewType, state: previewState, extreme, testValues, blockTerms, audios: voiceAudios };
     return [sampleVoiceRows(scene, doc, input), previewSpeech(scene, doc, input)];
-  }, [blockTerms, doc, extreme, previewState, previewType, scene, voiceAudios]);
+  }, [blockTerms, doc, extreme, previewState, previewType, scene, testValues, voiceAudios]);
   // Fehlt noch eine Stimme, geht jeder Durchlauf über die Startphase (`preview-voice.ts`).
   const voiceOpen = preview.sound && speech !== null && (speech.rejected || speech.parts.some((part) => !part.audio));
   const waitsForStart = scene !== null && (previewStartWaitMs(scene) !== null || voiceOpen);
