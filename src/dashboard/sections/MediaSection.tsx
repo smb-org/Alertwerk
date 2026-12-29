@@ -24,7 +24,7 @@ import { ReplaceMediaFile } from "./ReplaceMediaFile";
 /** Eine Stelle, die das Medium nutzt; ein Alert kommt je Ebene einmal. */
 interface MediaUse {
   name: string;
-  kind?: "alert" | "scene" | "topfi" | string;
+  kind?: "alert" | "scene" | "topfi" | "rule" | "widget" | string;
   id?: number;
   /** Nur bei `rule`: Anzeigenamen der Personen, deren Zeile das Medium nennt. */
   people?: string[];

@@ -1,5 +1,6 @@
 import { stripInertMedia } from "../shared/compose";
 import { isPersonalMediaCondition, readPersonalMedia } from "../shared/personal-media";
+import type { TextImageSettings } from "../shared/text-image";
 import { layerMedia } from "./changes/references";
 import { isRecord } from "./helpers";
 
@@ -70,6 +71,18 @@ export function remapPersonalMedia(conditions: unknown, map: ReadonlyMap<number,
   table.value = { people: people.map((person) =>
     ({ ...person, media_ids: person.media_ids.flatMap((id) => map.get(id) ?? []) })) };
   return people.flatMap((person) => person.media_ids);
+}
+
+/**
+ * The settings of a widget with the media ids of `map` (old id to new id). An id without a target leaves its item, and an
+ * item without text goes with it; the widget may end up without any. Only for settings the kind has validated.
+ */
+export function remapWidgetMedia(kind: string, settings: Record<string, unknown>,
+  map: ReadonlyMap<number, number>): Record<string, unknown> {
+  if (kind !== "text_image") return settings;
+  const items = (settings as unknown as TextImageSettings).items.map((item) =>
+    ({ ...item, media_id: item.media_id === null ? null : map.get(item.media_id) ?? null }));
+  return { ...settings, items: items.filter((item) => item.media_id !== null || item.text.trim() !== "") };
 }
 
 /** Applies `visit` to every action of a rule (always and per choice); `null` drops the action. */

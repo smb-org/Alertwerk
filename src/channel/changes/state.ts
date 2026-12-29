@@ -3,7 +3,7 @@ import { stripInertMedia } from "../../shared/compose";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
-import { alertReferences, ruleReferences, webhookTargets, type ReferenceCounts, type ReferenceKind } from "./references";
+import { alertReferences, ruleReferences, webhookTargets, widgetMedia, type ReferenceCounts, type ReferenceKind } from "./references";
 import { readSettings } from "./settings";
 
 type SqlContext = Pick<ChangeContext, "sql">;
@@ -19,7 +19,7 @@ export interface RecordReference { id: number; record_id: string | null; name: s
 export interface WebhookReference { id: string; name: string | null }
 
 /**
- * What a rule or an alert pointed to. Ids can be assigned again later, `record_id` cannot. `unreadable` means nobody
+ * What a rule, an alert or a widget pointed to. Ids can be assigned again later, `record_id` cannot. `unreadable` means nobody
  * can tell everything it pointed to, which is not the same as pointing to nothing. A rule with readable variants still
  * names what is known beside it. Whoever reads stored references has to cope with entries without names and `webhooks`.
  */
@@ -40,7 +40,7 @@ export interface ElementState {
    */
   row: Record<string, unknown>;
   print: string;
-  /** Null for kinds that point to nothing. */
+  /** Null for kinds that point to nothing, and for a widget without media. */
   refs: ElementRefs | null;
 }
 
@@ -240,8 +240,12 @@ function readableJson(value: unknown): unknown {
 }
 
 function elementRefs(ctx: ReadContext, kind: ChangeElementKind, row: Record<string, unknown>): ElementRefs | null {
-  if (kind !== "rule" && kind !== "alert") return null;
+  if (kind !== "rule" && kind !== "alert" && kind !== "widget") return null;
   const json = (column: string): unknown => parseJson(String(row[column]));
+  if (kind === "widget") {
+    const media = widgetMedia(String(row.kind), json("settings"));
+    return media.length > 0 ? { media } : null;
+  }
   if (kind === "alert") {
     const counts = alertReferences(json("doc"));
     return counts ? { media: numericTargets(counts, "media") } : { unreadable: true };

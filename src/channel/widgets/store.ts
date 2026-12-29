@@ -6,7 +6,7 @@ import {
 } from "../../shared/widgets";
 import type { ChangeContext } from "../changes/context";
 import { changeElement } from "../changes/element";
-import { tableLookup } from "../changes/lookup";
+import { tableLookup, type ReferenceLookup } from "../changes/lookup";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetOutdated } from "../overlay-caps";
@@ -196,11 +196,16 @@ function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: numbe
 /** Every item whose medium is missing, in the trash or no image. The channel has a row for each it may use, own or not. */
 function missingImages(ctx: Pick<ChangeContext, "sql" | "readKv">, kind: string,
   settings: Record<string, unknown>): Array<{ field: string; code: string }> {
+  return fieldsWithoutImage(kind, settings, tableLookup(ctx, () => []).mediaKind)
+    .map((field) => ({ field, code: "media_missing" }));
+}
+
+/** The field of every medium in validated settings that is no image, going by `mediaKind`. */
+export function fieldsWithoutImage(kind: string, settings: Record<string, unknown>,
+  mediaKind: ReferenceLookup["mediaKind"]): string[] {
   if (kind !== "text_image") return [];
-  const lookup = tableLookup(ctx, () => []);
   return (settings as unknown as TextImageSettings).items.flatMap(({ media_id }, index) =>
-    media_id === null || lookup.mediaKind(media_id) === "image" ? []
-      : [{ field: `items[${String(index)}].media_id`, code: "media_missing" }]);
+    media_id === null || mediaKind(media_id) === "image" ? [] : [`items[${String(index)}].media_id`]);
 }
 
 /** The same order and codes as for rules and alerts. */

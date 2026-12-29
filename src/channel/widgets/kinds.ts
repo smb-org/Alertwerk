@@ -1,5 +1,6 @@
 import type { HotWordsSettings } from "../../shared/hot-words";
 import type { TextImageData, TextImageSettings } from "../../shared/text-image";
+import { widgetMedia } from "../changes/references";
 import type { WidgetContext } from "./context";
 import { parseRound, roundView, startRound, type HotWordsRound } from "./hot-words-round";
 
@@ -32,10 +33,9 @@ const HOT_WORDS: ServerWidgetKind = {
 /** Nothing is stored: what it shows at a time follows from the settings and `shown_at`. */
 const TEXT_IMAGE: ServerWidgetKind = {
   ...WITHOUT_DATA,
-  isEmpty: (settings) => itemsOf(settings).length === 0,
+  isEmpty: (settings) => (settings as unknown as TextImageSettings).items.length === 0,
   view(_data, settings, _blockTerms, mediaUrl): TextImageData {
-    const ids = new Set(itemsOf(settings).flatMap(({ media_id }) => media_id ?? []));
-    return { media: Object.fromEntries([...ids].flatMap((id) => {
+    return { media: Object.fromEntries(widgetMedia("text_image", settings).flatMap((id) => {
       const url = mediaUrl(id);
       return url === null ? [] : [[String(id), url]];
     })) };
@@ -43,10 +43,6 @@ const TEXT_IMAGE: ServerWidgetKind = {
 };
 
 const KINDS = new Map<string, ServerWidgetKind>([["hot_words", HOT_WORDS], ["text_image", TEXT_IMAGE]]);
-
-function itemsOf(settings: Record<string, unknown>): TextImageSettings["items"] {
-  return (settings as unknown as TextImageSettings).items;
-}
 
 /** An unknown kind has no data. */
 export function serverKind(kind: string): ServerWidgetKind {

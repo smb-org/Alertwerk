@@ -8,6 +8,7 @@ import {
   validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, WIDGET_OVERLAY_MAX, WIDGET_PLACE_LIMIT, widgetKindInfo
 } from "../../shared/widgets";
 import { isCounterName } from "../../actions/counter";
+import { remapWidgetMedia } from "../config-transfer";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
@@ -16,6 +17,7 @@ import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedS
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
+import { widgetMedia } from "./references";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
@@ -403,10 +405,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       kinds.set(id, kind);
       return kind;
     }));
-    const issues = repaired.missing.map((id): RestoreIssue => {
-      const name = lastMediaName(this.ctx, id);
-      return { code: "media_missing", ...(name === undefined ? {} : { name }) };
-    });
+    const issues = repaired.missing.map((id) => this.missingMedia(id));
     if (validateAlertName(text) || !validateAlertDocument(this, deriveVideoAnchors(repaired.doc)).valid) {
       this.report(changes, issues.length > 0 ? issues : [{ code: "old_format" }], { impossible: true, required });
       return null;
@@ -416,6 +415,12 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       isKept: goal.change.guarded, doc: storedDocument(this.ctx, goal.change, repaired.missing.length > 0 ? kinds : null) };
   }
 
+  private missingMedia(id: number): RestoreIssue {
+    const name = lastMediaName(this.ctx, id);
+    return { code: "media_missing", ...(name === undefined ? {} : { name }) };
+  }
+
+  /** An image that is gone for good leaves its item, as with an import. */
   private planWidget(key: string, changes: readonly HistoryElement[]): PlannedWidget | null {
     const goal = this.goal(changes, readElementState(this.ctx, "widget", key));
     if (typeof goal === "string") return this.refuse(changes, goal);
@@ -433,8 +438,12 @@ export class TargetState implements ReferenceLookup, RuleTargets {
           validateWidgetPlace({ x, y, sw })) ||
         new Set(common.places.map(([overlay]) => overlay)).size < common.places.length) return this.refuse(changes, "old_format");
     if (!this.ctx.widgetKindUsable(widgetKind)) return this.refuse(changes, "not_restorable");
-    return { ...common, element: this.report(changes, [], { name: text, overwrites: goal.overwrites }), op: current ? "update" : "insert",
-      id: Number((current?.row ?? row).id), settings: encodeWidgetSettings(info, checked.settings) };
+    const media = widgetMedia(widgetKind, checked.settings);
+    const kept = this.askFor(`widget:${key}`, () => media.filter((id) => this.provideMedia(id) === "image"));
+    const issues = media.filter((id) => !kept.includes(id)).map((id) => this.missingMedia(id));
+    return { ...common, element: this.report(changes, issues, { name: text, overwrites: goal.overwrites }), op: current ? "update" : "insert",
+      id: Number((current?.row ?? row).id),
+      settings: encodeWidgetSettings(info, remapWidgetMedia(widgetKind, checked.settings, new Map(kept.map((id) => [id, id])))) };
   }
 
   /** A list and changes of its members belong together: both are taken back in the order of the entries. */
@@ -612,10 +621,6 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     }
     const issues: RestoreIssue[] = [];
     let values = goal.row;
-    const missing = (id: number): RestoreIssue => {
-      const name = lastMediaName(this.ctx, id);
-      return { code: "media_missing", ...(name === undefined ? {} : { name }) };
-    };
     if (!goal.same) {
       if (key === "topfi" && Object.keys(values).length > 0) {
         const { preview_media_id: preview = null, embed } = values;
@@ -624,7 +629,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
           return;
         }
         if (preview !== null && this.provideMedia(preview as number) !== "image") {
-          issues.push(missing(preview as number));
+          issues.push(this.missingMedia(preview as number));
           values = { ...values, preview_media_id: null };
         }
         if (values.enabled === true && !hasStoredTopfiSecret(this.ctx.readKv("topfi_secret"))) {
@@ -642,7 +647,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
           Object.keys(background).length === 2 ? background.media_id as number : null;
         // Without its image nothing of a background is left, so the one of today stays.
         if (image !== null && this.provideMedia(image) !== "image") {
-          this.report(changes, [missing(image)], { impossible: true });
+          this.report(changes, [this.missingMedia(image)], { impossible: true });
           return;
         }
         if (!this.ctx.validateSettings(image === null ? values : others)) {
