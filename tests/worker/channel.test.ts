@@ -8065,6 +8065,29 @@ describe("ChannelObject WebSocket roles", () => {
     expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false, order_outdated: false });
   });
 
+  it("behält die Szene am Socket über ein zweites hello", async () => {
+    const { stub, instance, connect } = await overlayStatusFixture();
+    const overlay = await connect();
+    await runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) => {
+      const socket = state.getWebSockets("overlay")[0]!;
+      socket.serializeAttachment({ ...socket.deserializeAttachment() as object, overlay: "irl" });
+    });
+
+    overlay.socket.send(JSON.stringify({ t: "hello", v: 1, w: 1280, h: 720 }));
+
+    // The page is not one of the first scene, so only its own scene sees it.
+    await vi.waitFor(async () => runInDurableObject(stub, (object: unknown, state: DurableObjectState) => {
+      const socket = state.getWebSockets("overlay")[0]!;
+      const attachment = socket.deserializeAttachment() as { helloAt: number; overlay?: string };
+      expect(attachment.helloAt).toBeGreaterThan(overlay.helloAt);
+      expect(attachment.overlay).toBe("irl");
+      const channel = object as { findOwner(role: "overlay", key?: string): WebSocket | null };
+      expect(channel.findOwner("overlay", "irl")).toBe(socket);
+      expect(channel.findOwner("overlay")).toBeNull();
+    }));
+    expect((await instance.actionStatus()).overlay_socket.ready).toBe(false);
+  });
+
   it("keeps reporting a ready overlay after the object is rebuilt", async () => {
     const { stub, instance, connect } = await overlayStatusFixture();
     await connect();
@@ -9470,7 +9493,7 @@ async function overlayStatusFixture() {
       socket.send("ping");
       await vi.waitFor(() => expect(pongs).toBe(before + 1));
     };
-    return { messages, helloAt, ping, received: (type: string) => messages.filter((message) => message.t === type) };
+    return { socket, messages, helloAt, ping, received: (type: string) => messages.filter((message) => message.t === type) };
   };
   /** Everything the channel has sent so far has arrived: the pong travels behind it on the same socket. */
   const settle = async (...sockets: Array<{ ping(): Promise<void> }>): Promise<void> => {

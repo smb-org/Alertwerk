@@ -12,12 +12,13 @@ import {
   getEventActor, isRecord, parseJson, parseAllowedHttpsOrigin, numberInRange, readGeneration, readAttachment,
   parseTokenEncryptionKeys, readLimitedResponseText, send, topfiApiEndpoint
 } from "./helpers";
-import { QUEUE_TTL_MS } from "./constants";
+import { MAIN_OVERLAY, QUEUE_TTL_MS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
 import { changeSettings, recordNamed } from "./changes/element";
 import { tryChange } from "./changes/record";
 import type { ChangeActor } from "../shared/changes";
 import { selectSocketOwner } from "./overlay-owner";
+import { socketOverlay } from "./delivery";
 import { findLastDelegation, type LastDelegation } from "./last-delegation";
 import {
   hasStoredTopfiSecret, removeTopfiCredentials, topfiDelegationEnabled, topfiSwitchGeneration, topfiWithdrawn,
@@ -1328,10 +1329,11 @@ export abstract class ChannelTopfi extends ChannelBase {
 
   /**
    * The current owner, without any effect. `getOwner(role, false)` is no substitute: it remembers a new overlay owner
-   * without syncing it, so the sync would never happen.
+   * without syncing it, so the sync would never happen. Only pages of the scene `overlay` count.
    */
-  protected findOwner(role: SocketAttachment["role"]): WebSocket | null {
-    return selectSocketOwner(this.getWebSockets(role), role, Date.now(), (socket, helloAt) =>
+  protected findOwner(role: SocketAttachment["role"], overlay: string = MAIN_OVERLAY): WebSocket | null {
+    const sockets = this.getWebSockets(role).filter((socket) => socketOverlay(socket) === overlay);
+    return selectSocketOwner(sockets, role, Date.now(), (socket, helloAt) =>
       this.autoResponseTimestampsForTest.has(helloAt)
         ? this.autoResponseTimestampsForTest.get(helloAt) ?? null
         : this.ctx.getWebSocketAutoResponseTimestamp(socket));

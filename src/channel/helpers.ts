@@ -1,4 +1,5 @@
 import type { AlertDocument, EventType } from "../shared/types";
+import { WIDGET_OVERLAY_MAX } from "../shared/widgets";
 import { createStandardAlertDocument } from "../composition-presets";
 import { isCounterName } from "../actions/counter";
 import { getEventActor as parseEventActor } from "../events";
@@ -24,6 +25,8 @@ export function readAttachment(socket: WebSocket): SocketAttachment {
     ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
     counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null,
     ...(Array.isArray(value?.caps) && knownCaps(value.caps).length > 0 ? { caps: knownCaps(value.caps) } : {}),
+    ...(typeof value?.overlay === "string" && value.overlay.length > 0 && value.overlay.length <= WIDGET_OVERLAY_MAX
+      ? { overlay: value.overlay } : {}),
     ...(typeof value?.prefetchKey === "string" ? { prefetchKey: value.prefetchKey } : {})
   };
 }
