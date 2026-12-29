@@ -38,7 +38,7 @@ type PlaceRow = { overlay: string; x: number | null; y: number | null; sw: numbe
 const WHOLE_WIDTH: OverlayPlace = { x: 0, y: 0, sw: 100 };
 const ONLY_MAIN: readonly EnabledOverlay[] = [{ key: MAIN_OVERLAY, view: null }];
 
-function readPlace(value: unknown): OverlayPlace | null {
+export function readPlace(value: unknown): OverlayPlace | null {
   if (!isRecord(value)) return null;
   const { x, y, sw } = value;
   return typeof x === "number" && typeof y === "number" && typeof sw === "number" ? { x, y, sw } : null;

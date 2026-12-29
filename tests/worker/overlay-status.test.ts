@@ -13,6 +13,8 @@ interface Status {
   scenes: Array<{ key: string; name: string; connected: boolean; count: number }>;
 }
 
+const PLACE = { x: 5, y: 60, sw: 30 };
+
 async function channel() {
   const test = await setup({ ordered: true });
   await test.instance.setDeliveryOverlaysForTest(null);
@@ -25,7 +27,7 @@ async function channel() {
   /** The second scene, which holds the alert too. */
   const second = async () => {
     const irl = await addOverlay(test.channelId, { name: "IRL" });
-    await placeAlert(test.channelId, irl.key, test.alertId, { x: 5, y: 60, sw: 30 });
+    await placeAlert(test.channelId, irl.key, test.alertId, PLACE);
     return irl;
   };
   const listed = async (id: string) => (await get<{ events: Array<Record<string, unknown>> }>("/events"))
@@ -78,9 +80,9 @@ describe("GET /events/:seq", () => {
     await test.enqueue("one");
     expect(await test.overlays("one")).toEqual([]);
     await test.deliver(page);
-    expect(await test.overlays("one")).toEqual([{ key: "main", name: "Hauptszene", state: "sent" }]);
+    expect(await test.overlays("one")).toEqual([{ key: "main", name: "Hauptszene", state: "sent", place: null }]);
     await test.report(page, "done", page.alerts()[0]!);
-    expect(await test.overlays("one")).toEqual([{ key: "main", name: "Hauptszene", state: "done" }]);
+    expect(await test.overlays("one")).toEqual([{ key: "main", name: "Hauptszene", state: "done", place: null }]);
   });
 
   it("nennt zwei Szenen, eine gelöschte ohne Namen", async () => {
@@ -92,10 +94,47 @@ describe("GET /events/:seq", () => {
     await test.deliver(first, other);
     await test.report(other, "started", other.alerts()[0]!);
     expect(await test.overlays("two")).toEqual([
-      { key: "main", name: "Hauptszene", state: "sent" }, { key: irl.key, name: "IRL", state: "started" }]);
+      { key: "main", name: "Hauptszene", state: "sent", place: null },
+      { key: irl.key, name: "IRL", state: "started", place: PLACE }]);
     await removeOverlay(test.channelId, irl.key);
     expect(await test.overlays("two")).toEqual([
-      { key: "main", name: "Hauptszene", state: "sent" }, { key: irl.key, name: null, state: "started" }]);
+      { key: "main", name: "Hauptszene", state: "sent", place: null },
+      { key: irl.key, name: null, state: "started", place: PLACE }]);
+  });
+
+  it("nennt den Platz, an dem gesendet wurde, nicht den heutigen", async () => {
+    const test = await channel();
+    const irl = await test.second();
+    const other = await test.connect(irl.key);
+    await test.enqueue("moved");
+    await test.deliver(other);
+    await placeAlert(test.channelId, irl.key, test.alertId, { x: 70, y: 10, sw: 25 });
+    expect(await test.overlays("moved")).toContainEqual({ key: irl.key, name: "IRL", state: "sent", place: PLACE });
+  });
+
+  it("nennt keinen Platz, wenn die Angabe fehlt oder unlesbar ist", async () => {
+    const test = await channel();
+    const irl = await test.second();
+    const first = await test.connect();
+    const other = await test.connect(irl.key);
+    await test.enqueue("broken");
+    await test.deliver(first, other);
+    const places = async (stored: unknown): Promise<unknown> => {
+      await runInDurableObject(test.stub, (_object, state) => {
+        state.storage.sql.exec("UPDATE event SET render = json_set(render, '$.overlay_places', json(?)) WHERE message_id = 'broken'",
+          JSON.stringify(stored));
+      });
+      return (await test.overlays("broken") as Array<{ key: string; place: unknown }>).map(({ key, place }) => [key, place]);
+    };
+    const none = [["main", null], [irl.key, null]];
+    for (const stored of [null, "kaputt", [PLACE], {}, { [irl.key]: null }, { [irl.key]: { x: 5, y: "60", sw: 30 } },
+      { [irl.key]: { x: 5, y: 60 } }]) expect(await places(stored)).toEqual(none);
+    // The place in the first scene is the one of the stored scene, whatever stands here.
+    expect(await places({ main: PLACE, [irl.key]: { ...PLACE, mehr: 1 } })).toEqual([["main", null], [irl.key, PLACE]]);
+    await runInDurableObject(test.stub, (_object, state) => {
+      state.storage.sql.exec("UPDATE event SET render = json_remove(render, '$.overlay_places') WHERE message_id = 'broken'");
+    });
+    expect(await test.overlays("broken")).toMatchObject([{ place: null }, { place: null }]);
   });
 });
 

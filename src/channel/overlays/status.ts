@@ -1,7 +1,9 @@
 /** What status, event log and event detail say about the scenes: free functions that only read. */
+import { MAIN_OVERLAY } from "../constants";
 import { deliveryStates, socketOverlay, type DeliveryState } from "../delivery";
 import { isRecord } from "../helpers";
 import { overlayOrderOutdated, overlayTrimOutdated } from "../overlay-caps";
+import { readPlace, type OverlayPlace } from "./alert-places";
 import { readOverlays, type OverlayContext } from "./read";
 
 export interface OverlayStatus {
@@ -34,12 +36,17 @@ export function overlayStatus(ctx: OverlayContext & { sql: SqlStorage }, sockets
   };
 }
 
-/** The scenes a delivery went to and how far each got; `name: null` for a deleted one. */
+/**
+ * The scenes a delivery went to and how far each got; `name: null` for a deleted one. `place` is where the alert was sent
+ * to in a further scene, null if that cannot be read and in the first scene, whose place is the one of the stored scene.
+ */
 export function playbackOverlays(ctx: OverlayContext,
-  render: Record<string, unknown>): Array<{ key: string; name: string | null; state: DeliveryState }> {
+  render: Record<string, unknown>): Array<{ key: string; name: string | null; state: DeliveryState; place: OverlayPlace | null }> {
   if (!isRecord(render.overlays)) return [];
   const names = new Map(readOverlays(ctx).map(({ key, name }) => [key, name]));
-  return Object.entries(deliveryStates(render)).map(([key, state]) => ({ key, name: names.get(key) ?? null, state }));
+  const places = isRecord(render.overlay_places) ? render.overlay_places : {};
+  return Object.entries(deliveryStates(render)).map(([key, state]) => ({ key, name: names.get(key) ?? null, state,
+    place: key === MAIN_OVERLAY ? null : readPlace(places[key]) }));
 }
 
 /** Whether an event counts as played while another scene still holds the stage with it. */
