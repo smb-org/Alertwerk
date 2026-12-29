@@ -121,6 +121,24 @@ describe("Testwerte-Fenster im Alert-Editor", () => {
     expect(screen.queryByRole("checkbox", { name: /anonym/iu })).toBeNull();
   });
 
+  it("fehlt bei einer Ereignisart, deren Werte der Alert nicht zeigen kann", () => {
+    const store = setup();
+    const button = () => screen.queryByRole("button", { name: "Testwerte einstellen" });
+    for (const [type, offered] of [["alertwerk.test", false], ["channel.chat.message", true], ["alertwerk.follow_wave", true]] as const) {
+      act(() => { store.actions.setPreview({ type }); });
+      expect(button() !== null, type).toBe(offered);
+    }
+  });
+
+  it("übernimmt die Werte bei „Zurück“ im Browser", () => {
+    setup();
+    openDialog();
+    type("Kim");
+    fireEvent.popState(window);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(stage()).toContain("Kim ist da!");
+  });
+
   it("übernimmt die Werte beim Schließen für Bühne und Beispieltext", () => {
     const store = setup();
     openDialog();
