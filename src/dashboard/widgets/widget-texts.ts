@@ -1,5 +1,8 @@
 /** Texte zu den Zuständen, Fehlercodes und Feldfehlern der Widgets. */
-import { WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetView } from "../../shared/widgets";
+import { TEXT_IMAGE_ITEMS_MAX, TEXT_IMAGE_TEXT_MAX, type TextImageFormat, type TextImageSchedule } from "../../shared/text-image";
+import {
+  WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetKindInfo, type WidgetView
+} from "../../shared/widgets";
 import { ApiError, displayError } from "../data/api";
 
 /** Grenzen der Server-Prüfung (`src/shared/hot-words.ts`). */
@@ -12,8 +15,16 @@ export const hotWordsLabels = {
   operators: "Im Chat bedienen", extra_fillers: "Eigene Füllwörter", ignored_logins: "Bots, die nicht zählen"
 } as const;
 export const operatorLabels = { mods: "Streamer und Mods", broadcaster: "nur Streamer" } as const;
-/** So bald geht ein Widget ohne eigene Frist aus. */
+/** So bald geht Hot Words ohne eigene Frist aus. */
 export const hideLimitText = `nach ${String(widgetKindInfo("hot_words")!.safetyMs / 3_600_000)} Stunden`;
+
+/** Beschriftung der Einstellungen von „Text und Bild“, im Formular und in „Änderungen“. */
+export const textImageLabels = { format: "Format", schedule: "Zeigen", rotate_s: "Wechsel", items: "Einträge" } as const;
+export const formatLabels: Record<TextImageFormat, string> = {
+  strip: "Streifen 8:1", banner: "Banner 4:1", wide: "Breit 16:9", square: "Quadrat 1:1"
+};
+export const scheduleText = ({ every_min, for_s }: TextImageSchedule): string =>
+  `alle ${String(every_min)} Min. für ${String(for_s)} s`;
 
 export interface ChatStateText {
   text: string;
@@ -42,25 +53,47 @@ export function chatStateText(state: WidgetChatState, canRetry: boolean): ChatSt
   };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 const time = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" });
+const dayAndTime = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
-/** Der Zustand in einer Zeile; `chat` ist der Text von `chatStateText`. */
-export function widgetStateText(live: WidgetView["live"], chat: string): string {
-  const shown = live === null ? "Ausgeblendet" : `Eingeblendet seit ${time.format(live.shown_at)}`;
-  const text = chat === "" ? shown : `${shown} · ${chat}`;
-  return live?.notice === "capped" ? `${text} · Obergrenze erreicht. Nicht alle Stimmen zählen.` : text;
+/** Ob es nichts zu zeigen gibt. Dann lehnt der Server das Einblenden ab. */
+export function isWidgetEmpty({ kind, settings }: Pick<WidgetView, "kind" | "settings">): boolean {
+  return kind === "text_image" && !(Array.isArray(settings.items) && settings.items.length > 0);
 }
 
-export const overlayOutdatedText = "Die Overlay-Seite in OBS kennt Widgets noch nicht. Lade die Browserquelle in OBS neu.";
+/** Der Zustand in einer Zeile; `chat` ist der Text von `chatStateText`. */
+export function widgetStateText(widget: Pick<WidgetView, "kind" | "settings" | "live">, chat: string): string {
+  const { kind, settings, live } = widget;
+  // Nur was länger als einen Tag stehen bleiben kann, braucht den Tag dazu.
+  const isOld = live !== null && (widgetKindInfo(kind)?.safetyMs ?? 0) > DAY_MS && Date.now() - live.shown_at > DAY_MS;
+  return [
+    live === null ? "Ausgeblendet" : `Eingeblendet seit ${(isOld ? dayAndTime : time).format(live.shown_at)}`,
+    chat,
+    isWidgetEmpty(widget) ? "Noch kein Eintrag."
+      : kind === "text_image" && settings.schedule ? scheduleText(settings.schedule as TextImageSchedule) : "",
+    live?.notice === "capped" ? "Obergrenze erreicht. Nicht alle Stimmen zählen." : ""
+  ].filter(Boolean).join(" · ");
+}
+
+/** Eine Seite kann Widgets kennen und nur diese Art noch nicht. */
+export function overlayOutdatedText(kind: string): string {
+  const missing = kind === "hot_words" ? "Widgets" : `„${widgetKindInfo(kind)?.label ?? kind}“`;
+  return `Die Overlay-Seite in OBS kennt ${missing} noch nicht. Lade die Browserquelle in OBS neu.`;
+}
 export const widgetGoneText = "Das Widget gibt es nicht mehr.";
 /** Als Antwort des Servers und als Grund an der gesperrten Art. */
-export const kindTakenText = "Hot Words gibt es in diesem Kanal schon.";
+export function kindFullText({ label, max }: Pick<WidgetKindInfo, "label" | "max">): string {
+  return max === 1 ? `${label} gibt es in diesem Kanal schon.` : `Mehr als ${String(max)} Widgets „${label}“ gehen nicht.`;
+}
 
 const kindRefused = "Diese Art lässt sich hier nicht anlegen.";
 
 const errors: Record<string, string> = {
   chat_capacity: "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.",
-  widget_kind_taken: kindTakenText,
+  widget_kind_taken: kindFullText(widgetKindInfo("hot_words")!),
+  widget_kind_limit: kindFullText(widgetKindInfo("text_image")!),
+  widget_empty: "Das Widget hat noch keinen Eintrag.",
   widget_limit: `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`,
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
@@ -72,7 +105,11 @@ export function widgetErrorText(error: unknown): string {
   if (error instanceof ApiError) {
     if (Object.hasOwn(errors, error.code)) return errors[error.code]!;
     const field = error.code === "validation_failed" ? error.data?.fields?.[0] : undefined;
-    if (field) return widgetFieldText(field.field ?? "", field.code ?? "");
+    if (field) {
+      const text = widgetFieldText(field.field ?? "", field.code ?? "");
+      const item = /^items\[(\d+)\]/u.exec(field.field ?? "");
+      return item ? `Eintrag ${String(Number(item[1]) + 1)}: ${text}` : text;
+    }
   }
   return displayError(error);
 }
@@ -87,10 +124,18 @@ const fieldTexts: Record<string, string> = {
   "extra_fillers limit_reached": `Höchstens ${String(EXTRA_FILLERS_LIMIT)} Füllwörter.`,
   "ignored_logins text": "Kein gültiger Login: nur Buchstaben, Ziffern und _, höchstens 25 Zeichen.",
   "ignored_logins limit_reached": `Höchstens ${String(IGNORED_LOGINS_LIMIT)} Logins.`,
+  "rotate_s range": "Eine ganze Zahl von 3 bis 600.",
+  "schedule.every_min range": "Der Abstand ist eine ganze Zahl von 1 bis 240 Minuten.",
+  "schedule.for_s range": "Die Dauer ist eine ganze Zahl von 5 bis 3600 Sekunden und kürzer als der Abstand.",
+  "items limit_reached": `Höchstens ${String(TEXT_IMAGE_ITEMS_MAX)} Einträge.`,
+  "items.text required": "Gib einen Text ein oder wähle ein Bild.",
+  "items.text text_length": `Höchstens ${String(TEXT_IMAGE_TEXT_MAX)} Zeichen.`,
+  "items.media_id media_missing": "Das Bild gibt es nicht mehr. Wähle ein anderes.",
   "place range": "Der Platz liegt außerhalb des erlaubten Bereichs."
 };
 
+/** Bei einem Feld eines Eintrags (`items[2].text`) ohne dessen Nummer: Am Feld steht sie schon. */
 export function widgetFieldText(field: string, code: string): string {
-  const key = `${field} ${code}`;
+  const key = `${field.replace(/^items\[\d+\]/u, "items")} ${code}`;
   return Object.hasOwn(fieldTexts, key) ? fieldTexts[key]! : "Dieser Wert wurde abgelehnt. Lade die Seite neu.";
 }

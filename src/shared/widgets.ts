@@ -100,7 +100,7 @@ const TEXT_IMAGE: WidgetKindInfo = {
   max: 10,
   v: 1,
   needsChat: false,
-  available: false,
+  available: true,
   size: ({ format }) => textImageSize(format),
   safetyMs: TEXT_IMAGE_SAFETY_MS,
   sample: TEXT_IMAGE_SAMPLE,

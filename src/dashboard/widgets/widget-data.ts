@@ -9,7 +9,7 @@ import { widgetErrorText } from "./widget-texts";
 
 const POLL_MS = 5_000;
 /** Bei diesen Codes stimmt der gezeigte Stand nicht mehr. */
-const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind_taken"]);
+const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind_taken", "widget_kind_limit", "widget_empty"]);
 
 /** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. */
 export interface WidgetIdentity {
@@ -76,7 +76,10 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   const createWidget = useWrite<{ kind: string }, WidgetView>({
     ...shared,
     ask: false,
-    fn: ({ kind }) => send("", "POST", { kind, name: widgetKindInfo(kind)?.label ?? kind })
+    fn: async ({ kind }) => {
+      const names = new Set((await readWidgets(channelId)).map(({ name }) => name));
+      return send("", "POST", { kind, name: freeName(widgetKindInfo(kind)?.label ?? kind, names) });
+    }
   });
   const saveWidget = useWrite<WidgetSave, WidgetView>({
     ...shared,
@@ -121,6 +124,13 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   });
 
   return { createWidget, saveWidget, deleteWidget, showWidget, hideWidget, retryChat };
+}
+
+/** „Text und Bild“, danach „Text und Bild 2“ mit der ersten freien Zahl: Ein Name geht nur einmal. */
+function freeName(label: string, taken: ReadonlySet<string>): string {
+  let name = label;
+  for (let number = 2; taken.has(name); number += 1) name = `${label} ${String(number)}`;
+  return name;
 }
 
 /** Hält einen Platz in den Grenzen von `validateWidgetPlace`, wie bei Alerts. */

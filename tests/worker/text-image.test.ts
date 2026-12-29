@@ -16,9 +16,9 @@ const issues = (raw: unknown) => {
 describe("the kind text_image", () => {
   const info = () => widgetKindInfo("text_image")!;
 
-  it("is described, and not available yet", () => {
+  it("is described, and can be created", () => {
     expect(info()).toMatchObject({ kind: "text_image", label: "Text und Bild", max: 10, v: 1, needsChat: false,
-      available: false, safetyMs: 10 * 365 * 24 * 60 * 60 * 1000, sample: TEXT_IMAGE_SAMPLE });
+      available: true, safetyMs: 10 * 365 * 24 * 60 * 60 * 1000, sample: TEXT_IMAGE_SAMPLE });
     expect(info().hideAfterMs(info().defaults())).toBe(info().safetyMs);
   });
 
