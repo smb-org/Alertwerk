@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, displayError } from "../../src/dashboard/data/api";
-import { alertInScene, MAIN_SCENE, scenesOfAlert, widgetInScene } from "../../src/dashboard/scenes/scene-places";
+import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, widgetInScene } from "../../src/dashboard/scenes/scene-places";
 import { sceneErrorText, sceneNamesText } from "../../src/dashboard/scenes/scene-texts";
 
 const doc = (frame?: object) => ({ layers: [], ...(frame ? { frame } : {}) }) as never;
@@ -83,5 +83,13 @@ describe("texts", () => {
     for (const error of [new ApiError(409, "change_history_full"), invalid("x", "range"), new Error("x")]) {
       expect(sceneErrorText(error)).toBe(displayError(error));
     }
+  });
+});
+
+describe("the scene of Topfi", () => {
+  it("is the one that says so, the first one while the list is missing", () => {
+    expect(sceneOfTopfi([{ key: "main", topfi: false }, { key: "irl", topfi: true }])).toBe("irl");
+    expect(sceneOfTopfi([])).toBe(MAIN_SCENE);
+    expect(sceneOfTopfi(undefined)).toBe(MAIN_SCENE);
   });
 });

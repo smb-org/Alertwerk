@@ -24,6 +24,8 @@ import { withDerivedAnchors } from "./voice-setting";
 import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
 import type { SceneRequest, SceneTarget } from "../scenes/scene-geometry";
+import { useScenes } from "../scenes/scene-data";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import { SceneEditor } from "../scenes/SceneEditor";
 import { useSceneConfig, type ConfigResponse } from "../scenes/use-scene-config";
 import { useScenePlacements, type AlertsResponse, type TopfiResponse } from "../scenes/use-scene-placements";
@@ -135,8 +137,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   });
   const topfiStatusQuery = useQuery(topfiStatusQueryOptions(channelId));
   const widgetsQuery = useWidgets(channelId, { enabled: activeSection === "scene" });
-  const placements = useScenePlacements({ channelId, sceneSize: sceneConfig.size, hasSceneSize: sceneConfig.hasSize,
-    alertsQuery, configQuery, topfiQuery, widgetsQuery });
+  const scenesQuery = useScenes(channelId, { enabled: activeSection === "scene" });
+  // Der Editor zeigt die erste Szene; ihre Größe steht in den Einstellungen.
+  const sceneKey = MAIN_SCENE;
+  const sceneSize = sceneConfig.size;
+  const placements = useScenePlacements({ channelId, store, scenes: scenesQuery.data, mainSize: sceneConfig.size,
+    hasMainSize: sceneConfig.hasSize, hasSceneSize: sceneConfig.hasSize, alertsQuery, configQuery, topfiQuery, widgetsQuery });
   const { flushNudge, isAlertBusy, placementsOf } = placements;
   const sceneSizeDraft = snapshot.boxDirty;
   const alertDraftDirty = Boolean(snapshot.doc && editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
@@ -672,7 +678,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     <section className="panel scene-route-panel" id="panel-scene" aria-label="Szene" data-panel="scene" hidden={activeSection !== "scene"}>
       <SceneEditor store={store} active={activeSection === "scene"} request={sceneRequest}
         requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
-        alerts={alertsWithUsage} media={media} sceneSize={sceneConfig.size} overlayUrl={overlayUrl}
+        sceneKey={sceneKey} sceneSize={sceneSize} mainSize={sceneConfig.size}
+        alerts={alertsWithUsage} media={media} overlayUrl={overlayUrl}
         topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} placements={placements}
         onSelect={cancelOpen}
         onOpenAlert={(alert) => {

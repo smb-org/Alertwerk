@@ -1,5 +1,5 @@
 /** Was in welcher Szene liegt: reine Auskünfte über Alerts und Widgets. */
-import type { AlertPlaceInfo } from "../../shared/overlays";
+import type { AlertPlaceInfo, OverlayInfo } from "../../shared/overlays";
 import type { AlertDocument } from "../../shared/types";
 import type { WidgetPlace, WidgetView } from "../../shared/widgets";
 
@@ -25,6 +25,11 @@ export function alertInScene({ doc, places }: PlacedAlert, key: string): { on: b
 /** Schlüssel der Szenen, in denen der Alert an ist. */
 export function scenesOfAlert({ places }: PlacedAlert): string[] {
   return places ? places.filter((item) => item.on).map((item) => item.overlay) : [MAIN_SCENE];
+}
+
+/** Die eine Szene, in der Topfi liegt; solange die Liste fehlt, gilt die erste. */
+export function sceneOfTopfi(scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "topfi">> | undefined): string {
+  return scenes?.find(({ topfi }) => topfi)?.key ?? MAIN_SCENE;
 }
 
 /** `place: null`: Das Widget liegt dort nicht. */

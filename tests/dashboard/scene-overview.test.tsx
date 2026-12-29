@@ -6,7 +6,7 @@ import { clearToast } from "../../src/dashboard/shell/toast";
 import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
 import { cropFrameToContentDetailed } from "../../src/editor";
 import { validateComposition } from "../../src/shared/compose";
-import { renderSceneSection, sceneAlert } from "./scene-test-utils";
+import { renderSceneSection, sceneAlert, type SceneTestHarness } from "./scene-test-utils";
 
 let previewRectDescriptor: PropertyDescriptor | undefined;
 let clientWidthDescriptor: PropertyDescriptor | undefined;
@@ -52,6 +52,12 @@ function showTilePreviews(selector = ".alert-preview"): void {
     return (this as HTMLElement).matches(selector) ? 203 : 0;
   } });
 }
+
+/** Was über `PUT /alerts/places` für einen Alert hinausging, je Aufruf mit seiner Szene. */
+const placed = (app: Pick<SceneTestHarness, "calls">, id: number): Array<Record<string, unknown>> => app.calls
+  .filter((call) => call.url.endsWith("/alerts/places") && call.method === "PUT")
+  .flatMap(({ body }) => (body!.alerts as Array<{ id: number }>).map((alert) => ({ overlay: body!.overlay, ...alert })))
+  .filter((alert) => alert.id === id);
 
 /** Wählt ein Ziel in der Liste und liefert dessen Feld aus der Wertefläche. */
 async function selectedField(target: number | "topfi", label: string): Promise<HTMLElement> {
@@ -447,8 +453,7 @@ describe("Szenenansicht", () => {
     expect(nextTarget).toHaveAttribute("aria-label", "Third in der Szene");
     expect(document.activeElement).toBe(nextTarget);
     fireEvent.keyDown(nextTarget, { key: "ArrowRight" });
-    await waitFor(() => expect(app.calls.find((call) => call.url.endsWith("/alerts/43") && call.method === "PUT")?.body)
-      .toMatchObject({ doc: { frame: { x: 0.5 } } }));
+    await waitFor(() => expect(placed(app, 43)[0]).toMatchObject({ x: 0.5 }));
   });
 
   it("wechselt mit einer Alt-Geste unter der Bewegungsschwelle ohne Platzierungsspeicherung", async () => {
@@ -505,13 +510,13 @@ describe("Szenenansicht", () => {
   });
 
   it("speichert das zugeschnittene Alert-Dokument mit der aktuellen Revision", async () => {
-    const app = renderSceneSection(undefined, { deferAlertPlacementWrite: true });
+    const app = renderSceneSection(undefined, { deferEditorAlertSave: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     const crop = await screen.findByRole("button", { name: "An Inhalt anpassen: Raid" });
     fireEvent.click(crop);
     await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(true));
     expect(crop).toBeDisabled();
-    await act(async () => { app.finishAlertPlacementWrite(); });
+    await act(async () => { app.finishEditorAlertSave(); });
 
     await waitFor(() => expect(app.latestAlert.revision).toBe(4));
     const write = app.calls.find((call) => call.url.endsWith("/alerts/41") && call.method === "PUT");
@@ -643,8 +648,8 @@ describe("Szenenansicht", () => {
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
 
     await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT"))
-      .toHaveLength(2));
-    expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")[1]?.body)
+      .toHaveLength(1));
+    expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")[0]?.body)
       .toMatchObject({ expected_revision: 4, expected_record_id: "scene-alert-record" });
     expect(document.querySelector("[data-editor-conflict]")).toHaveAttribute("hidden");
   });
@@ -658,10 +663,9 @@ describe("Szenenansicht", () => {
     const otherRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="42"]')!;
     fireEvent.click(otherRow);
     fireEvent.keyDown(otherRow, { key: "ArrowRight" });
-    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/42") && call.method === "PUT")).toBe(true));
-    expect(app.calls.find((call) => call.url.endsWith("/alerts/42") && call.method === "PUT")?.body)
-      .toMatchObject({ expected_revision: 3, doc: { frame: { x: 0.5 } } });
-    expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(false);
+    await waitFor(() => expect(placed(app, 42)).toHaveLength(1));
+    expect(placed(app, 42)[0]).toMatchObject({ expected_revision: 3, x: 0.5 });
+    expect(placed(app, 41)).toHaveLength(0);
     expect(document.querySelector('[data-scene-frame-geometry]')?.textContent).toContain("0,0,100");
   });
 
@@ -686,9 +690,8 @@ describe("Szenenansicht", () => {
     expect(otherRow).toHaveAttribute("aria-current", "true");
     fireEvent.keyDown(otherRow, { key: "ArrowRight" });
 
-    await waitFor(() => expect(app.calls.find((call) => call.url.endsWith("/alerts/42") && call.method === "PUT")?.body)
-      .toMatchObject({ doc: { frame: { x: 0.5 } } }));
-    expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(false);
+    await waitFor(() => expect(placed(app, 42)[0]).toMatchObject({ x: 0.5 }));
+    expect(placed(app, 41)).toHaveLength(0);
   });
 
   it("zeigt beim wiederholten Schieben die Summe und schreibt sie vor dem Öffnen", async () => {
@@ -703,18 +706,19 @@ describe("Szenenansicht", () => {
     for (let step = 0; step < 3; step++) fireEvent.keyDown(row, { key: "ArrowRight" });
     expect(Number.parseFloat(frame.style.left)).toBeCloseTo(before + 1.5);
     expect(hasDirtyDrafts(getDraftSnapshot())).toBe(true);
-    const puts = () => app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT");
-    expect(puts()).toHaveLength(0);
+    const moves = () => placed(app, 41);
+    const saves = () => app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT");
+    expect(moves()).toHaveLength(0);
 
     // Sofort „Öffnen“: erst wird geschrieben, dann kennt der Editor die neue Revision.
     fireEvent.click(row.querySelector("[data-scene-open]")!);
-    expect(puts()).toHaveLength(1);
+    expect(moves()).toHaveLength(1);
     fireEvent.click(await screen.findByRole("tab", { name: "Ebene" }));
     const name = document.querySelector<HTMLInputElement>("[data-alert-name]")!;
     fireEvent.change(name, { target: { value: "Raid neu" } });
     fireEvent.click(await screen.findByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(puts()).toHaveLength(2));
-    expect(puts()[1]!.body).toMatchObject({ expected_revision: 4, doc: { frame: { x: 1.5 } } });
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect(saves()[0]!.body).toMatchObject({ expected_revision: 4, doc: { frame: { x: 1.5 } } });
   });
 
   it("wählt einen Umriss beim Ziehen aus und bewegt ihn mit derselben Geste", async () => {
@@ -743,8 +747,7 @@ describe("Szenenansicht", () => {
     });
 
     expect(document.querySelector('.scene-list-row[data-target-id="42"]')).toHaveAttribute("aria-current", "true");
-    await waitFor(() => expect(app.calls.find((call) => call.url.endsWith("/alerts/42") && call.method === "PUT")?.body)
-      .toMatchObject({ doc: { frame: { x: 20 } } }));
+    await waitFor(() => expect(placed(app, 42)[0]).toMatchObject({ x: 20 }));
   });
 
   it("hält Augen-Zustand aus den gespeicherten Alert- und Topfi-Platzierungsdaten heraus", async () => {
@@ -1084,12 +1087,10 @@ describe("Szenenansicht", () => {
     fireEvent.change(frameX, { target: { value: "18" } });
     fireEvent.blur(frameX);
 
-    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT"))
-      .toHaveLength(1), { timeout: 500 });
-    const write = app.calls.find((call) => call.url.endsWith("/alerts/41") && call.method === "PUT");
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1), { timeout: 500 });
     expect(app.calls.filter((call) => call.url.includes("/alerts/") && call.method === "PUT")).toHaveLength(1);
-    expect(write?.body).toMatchObject({ name: "Raid", expected_revision: 3, expected_record_id: "scene-alert-record",
-      doc: { frame: { w: 1920, h: 1080, x: 18, y: 0, sw: 100 } } });
+    expect(placed(app, 41)[0]).toEqual({ overlay: "main", id: 41, expected_revision: 3, expected_record_id: "scene-alert-record",
+      on: true, x: 18, y: 0, sw: 100 });
     expect(app.calls.some((call) => call.url.endsWith("/topfi") && call.method === "PUT")).toBe(false);
     expect(screen.queryByRole("button", { name: "Speichern" })).not.toBeInTheDocument();
     await waitFor(() => expect(frameX).toHaveValue(18));
@@ -1108,10 +1109,9 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveTextContent(
       "Diese Platzierung wurde inzwischen geändert – neu geladen."));
     await waitFor(() => expect(frameX).toHaveValue(4));
-    expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toHaveLength(1);
-    expect(app.calls.find((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")?.body)
-      .toMatchObject({ expected_revision: 3, expected_record_id: "scene-alert-record" });
-    expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "GET")).toHaveLength(1);
+    expect(placed(app, 41)).toHaveLength(1);
+    expect(placed(app, 41)[0]).toMatchObject({ expected_revision: 3, expected_record_id: "scene-alert-record" });
+    expect(app.calls.filter((call) => call.url.endsWith("/alerts") && call.method === "GET")).toHaveLength(2);
     expect(app.latestAlert.doc.frame).toMatchObject({ x: 4, y: 7, sw: 80 });
   });
 
@@ -1127,8 +1127,8 @@ describe("Szenenansicht", () => {
       .toHaveLength(1));
     const write = app.calls.find((call) => call.url.endsWith("/topfi") && call.method === "PUT");
     expect(write?.body).toEqual({ scene_place: { x: 50 },
-      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 } });
-    expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(false);
+      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 }, expected_overlay: "main" });
+    expect(placed(app, 41)).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Speichern" })).not.toBeInTheDocument();
   });
 
@@ -1147,7 +1147,7 @@ describe("Szenenansicht", () => {
     expect(topfiX).toHaveValue(60);
     const write = app.calls.find((call) => call.url.endsWith("/topfi") && call.method === "PUT");
     expect(write?.body).toEqual({ scene_place: { x: 50 },
-      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 } });
+      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 }, expected_overlay: "main" });
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 60, y: 40, sw: 20 });
   });
 
@@ -1161,7 +1161,7 @@ describe("Szenenansicht", () => {
     fireEvent.focus(frameX);
     fireEvent.change(frameX, { target: { value: "18" } });
     fireEvent.blur(frameX);
-    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
 
     const open = document.querySelector<HTMLButtonElement>('[data-scene-open="41"]')!;
     const otherOpen = document.querySelector<HTMLButtonElement>('[data-scene-open="42"]')!;
@@ -1190,8 +1190,8 @@ describe("Szenenansicht", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT"))
-      .toHaveLength(2));
-    const editorSave = app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")[1];
+      .toHaveLength(1));
+    const editorSave = app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")[0];
     expect(editorSave?.body).toMatchObject({ name: "Raid Entwurf", expected_revision: 4,
       doc: { frame: { w: 800, x: 18, y: 0, sw: 100 } } });
     expect(name).toHaveValue("Raid Entwurf");
@@ -1219,11 +1219,11 @@ describe("Szenenansicht", () => {
     fireEvent.focus(frameX);
     fireEvent.change(frameX, { target: { value: "18" } });
     fireEvent.blur(frameX);
-    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
     await act(async () => { app.finishAlertPlacementWrite(); });
 
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toHaveLength(2));
+    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toHaveLength(1));
     expect(screen.getByText("Dieser Alert wurde zwischenzeitlich geändert. Lade die aktuelle Version neu.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Neu laden" })).toBeInTheDocument();
     expect(document.querySelector("[data-editor-workspace]")).toHaveAttribute("hidden");
@@ -1330,7 +1330,7 @@ describe("Szenenansicht", () => {
     fireEvent.change(frameY, { target: { value: "18" } });
     fireEvent.blur(frameY);
 
-    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
     expect(frame.style.left).toBe("0%");
     expect(frame.style.top).toBe("18%");
     expect(stage.querySelector("[data-scene-guides]")?.childElementCount).toBe(0);
@@ -1338,7 +1338,7 @@ describe("Szenenansicht", () => {
     expect(frame.style.left).toBe("0%");
     expect(frame.style.top).toBe("18%");
     act(() => { pointer("pointerup", stage, 250); });
-    expect(app.calls.filter((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toHaveLength(1);
+    expect(placed(app, 41)).toHaveLength(1);
     await act(async () => { app.finishAlertPlacementWrite(); });
   });
 
@@ -1367,7 +1367,7 @@ describe("Szenenansicht", () => {
     fireEvent.focus(frameX);
     fireEvent.change(frameX, { target: { value: "18" } });
     fireEvent.blur(frameX);
-    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
 
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]")!;
     fireEvent.click(document.querySelector('[data-target-id="topfi"]')!);
@@ -1461,7 +1461,7 @@ describe("Szenenansicht", () => {
     fireEvent.focus(frameX);
     fireEvent.change(frameX, { target: { value: "18" } });
     fireEvent.blur(frameX);
-    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/alerts/41") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
 
     const row = document.querySelector('.scene-list-row[data-target-id="41"]');
     expect(row).not.toHaveAttribute("aria-disabled");
@@ -1785,7 +1785,7 @@ describe("Topfi-Platzierung ohne Alert-Liste", () => {
     fireEvent.keyDown(topfiX, { key: "Enter" });
     await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
     expect(topfiPuts(app)[0]?.body).toEqual({ scene_place: { x: 50 },
-      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 } });
+      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 }, expected_overlay: "main" });
   });
 
   it("keeps alert frames locked while the list is missing", async () => {

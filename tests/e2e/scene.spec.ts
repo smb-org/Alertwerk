@@ -285,7 +285,7 @@ test("disables the overview tile open button while scene placement saves", async
   expect(alert).toBeTruthy();
   const alertId = alert!.id;
   const newFrameX = (alert!.doc.frame as { x?: number } | undefined)?.x === 10 ? 11 : 10;
-  const url = `**/api/c/4567/alerts/${String(alertId)}`;
+  const url = "**/api/c/4567/alerts/places";
   let releasePlacement!: () => void;
   let markStarted!: () => void;
   let released = false;
@@ -293,12 +293,15 @@ test("disables the overview tile open button while scene placement saves", async
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
   await page.route(url, async (route) => {
     if (route.request().method() !== "PUT") { await route.continue(); return; }
-    const body = route.request().postDataJSON() as { name: string; doc: Record<string, unknown> };
+    const body = route.request().postDataJSON() as { overlay: string; alerts: Array<{ on: boolean; x: number; y: number; sw: number }> };
+    const { on, x, y, sw } = body.alerts[0]!;
     markStarted();
     await gate;
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-      ...alert, name: body.name, doc: body.doc, revision: alert!.revision + 1
-    }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ alerts: [{
+      id: alertId, record_id: alert!.record_id, revision: alert!.revision + 1,
+      frame: { w: 1920, h: 1080, ...alert!.doc.frame as object | undefined, x, y, sw },
+      places: [{ overlay: body.overlay, on, place: { x, y, sw } }]
+    }] }) });
   });
 
   try {
@@ -1202,7 +1205,7 @@ test("an arrow key sequence is one write and one question; cancelling snaps back
     queue_size: 0, overlay_socket: { connected: true, count: 1, ready: true }, live_since: Date.now() - 60_000 } }));
   const session = await startSession(page);
   let writes = 0;
-  page.on("request", (request) => { if (request.method() === "PUT" && /\/alerts\/\d+$/u.test(request.url())) writes += 1; });
+  page.on("request", (request) => { if (request.method() === "PUT" && /\/alerts\/places$/u.test(request.url())) writes += 1; });
   await page.goto(settingsPath(session));
   await openView(page, "alerts");
   await openView(page, "scene");

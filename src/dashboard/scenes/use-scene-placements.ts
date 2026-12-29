@@ -1,15 +1,20 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import type { OverlayInfo, PlacedAlertInfo } from "../../shared/overlays";
 import type { AlertDocument, AlertFrame, CanvasSize, ScenePlace } from "../../shared/types";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import type { EditorAlert } from "../editor/preview";
+import type { EditorStore } from "../editor/store";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { clampWidgetPlace, useWidgetWrites, widgetsQueryOptions } from "../widgets/widget-data";
 import { widgetErrorText } from "../widgets/widget-texts";
-import { clampAlertFrame, clampSceneTopfi, defaultAlertFrame, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
+import { adoptPlacedAlerts } from "./scene-data";
+import { alertFrameIn, clampAlertFrame, clampSceneTopfi, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
+import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, widgetInScene } from "./scene-places";
+import { sceneErrorText, sceneNamesText } from "./scene-texts";
 import type { ConfigResponse } from "./use-scene-config";
 
 export interface AlertsResponse { alerts: EditorAlert[] }
@@ -22,15 +27,26 @@ export interface TopfiResponse {
 
 /** `commitWidget` meldet selbst; ohne diese Angabe böte `useWrite` an, den Entwurf der Seite „Widgets“ zu verwerfen. */
 const handledByCaller = { onSaveError: () => undefined };
+const CONFLICT = "Diese Platzierung wurde inzwischen geändert – neu geladen.";
+const RELOAD_FAILED = "Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.";
 
-/** Jede liefert, ob der Platz geschrieben ist. `start` ist der Stand, mit dem die Geste begann. */
+/**
+ * Jede liefert, ob der Platz geschrieben ist. `scene` und `start` sind Szene und Stand, mit denen die Geste begann, nicht
+ * die beim Absenden: Sonst landete ein Platz in einer anderen Szene.
+ */
 export interface PlacementCommits {
-  commitAlert: (start: EditorAlert, frame: AlertFrame, doc?: AlertDocument, confirmed?: true) => Promise<boolean>;
-  commitTopfi: (start: TopfiFrame, frame: TopfiFrame) => Promise<boolean>;
-  commitWidget: (start: WidgetView, place: WidgetPlace) => Promise<boolean>;
+  commitAlert: (scene: string, start: EditorAlert, place: WidgetPlace) => Promise<boolean>;
+  commitTopfi: (scene: string, start: TopfiFrame, frame: TopfiFrame) => Promise<boolean>;
+  commitWidget: (scene: string, start: WidgetView, place: WidgetPlace) => Promise<boolean>;
 }
 
+/** Ein neuer Platz, solange gefragt und gespeichert wird. */
+interface PendingFrame { scene: string; id: number; frame: AlertFrame }
+interface PendingWidgetPlace { scene: string; id: number; place: WidgetPlace }
+
 export interface ScenePlacements extends PlacementCommits {
+  /** „An Inhalt anpassen“ in der ersten Szene; `confirmed`, wenn die Rückfrage schon beantwortet ist. */
+  commitCrop: (start: EditorAlert, cropped: AlertDocument, confirmed?: true) => Promise<boolean>;
   /** Alerts sind platzierbar; dafür müssen Alerts, Größe und Topfi geladen sein. */
   ready: boolean;
   topfiReady: boolean;
@@ -39,11 +55,12 @@ export interface ScenePlacements extends PlacementCommits {
   message: string | undefined;
   retry: () => Promise<void>;
   retrying: boolean;
-  /** Neue Plätze, solange gefragt und gespeichert wird. */
-  pendingFrames: Readonly<Record<number, AlertFrame>>;
-  pendingWidgetPlace: { id: number; place: WidgetPlace } | null;
+  pendingFrames: readonly PendingFrame[];
+  pendingWidgetPlace: PendingWidgetPlace | null;
   topfiFrame: TopfiFrame;
-  /** Widgets, die diese Fassung zeichnen kann. */
+  /** Die Szene, in der Topfi liegt. */
+  topfiScene: string;
+  /** Widgets aller Szenen, die diese Fassung zeichnen kann. */
   widgets: readonly WidgetView[];
   busyAlertIds: ReadonlySet<number>;
   topfiBusy: boolean;
@@ -58,10 +75,19 @@ export interface ScenePlacements extends PlacementCommits {
   isAlertBusy: (alertId: number) => boolean;
 }
 
-/** Plätze der ersten Szene: Ladezustand, Sperren und Schreiben. Die Abfragen gehören dem Aufrufer. */
-export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQuery, configQuery, topfiQuery, widgetsQuery }: {
+/** Plätze in allen Szenen: Ladezustand, Sperren und Schreiben. Die Abfragen gehören dem Aufrufer. */
+export function useScenePlacements({ channelId, store, scenes, mainSize, hasMainSize, hasSceneSize, alertsQuery, configQuery, topfiQuery,
+  widgetsQuery }: {
   channelId: string;
-  sceneSize: CanvasSize;
+  /** Ein offener Entwurf eines Alerts zieht die Revision nach. */
+  store: EditorStore;
+  /** Fehlt, solange die Liste nicht geladen ist. */
+  scenes: readonly OverlayInfo[] | undefined;
+  /** Größe der ersten Szene: die Leinwand jedes Alerts ohne eigenen Rahmen. */
+  mainSize: CanvasSize;
+  /** Ob `mainSize` wirklich gespeichert ist. */
+  hasMainSize: boolean;
+  /** Ob die Größe der gezeigten Szene bekannt ist. */
   hasSceneSize: boolean;
   alertsQuery: UseQueryResult<AlertsResponse>;
   configQuery: UseQueryResult<ConfigResponse>;
@@ -71,11 +97,11 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
   const queryClient = useQueryClient();
   const { saveWidget } = useWidgetWrites(channelId, handledByCaller);
   const [busyAlertIds, setBusyAlertIds] = useState<ReadonlySet<number>>(() => new Set());
-  const [pendingFrames, setPendingFrames] = useState<Readonly<Record<number, AlertFrame>>>({});
+  const [pendingFrames, setPendingFrames] = useState<readonly PendingFrame[]>([]);
   const [topfiBusy, setTopfiBusy] = useState(false);
   const [pendingTopfiFrame, setPendingTopfiFrame] = useState<TopfiFrame | null>(null);
   const [widgetsBusy, setWidgetsBusy] = useState(false);
-  const [pendingWidgetPlace, setPendingWidgetPlace] = useState<{ id: number; place: WidgetPlace } | null>(null);
+  const [pendingWidgetPlace, setPendingWidgetPlace] = useState<PendingWidgetPlace | null>(null);
   const [nudgePending, setNudgePending] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const busyAlertIdsRef = useRef(new Set<number>());
@@ -115,14 +141,14 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
   const hasLoadedAlerts = loadedAlerts !== undefined;
   const loadedAlertsHaveFrames = loadedAlerts?.every((alert) => alert.doc.frame &&
     Number.isSafeInteger(alert.doc.frame.w) && Number.isSafeInteger(alert.doc.frame.h)) ?? false;
-  const hasLoadedConfig = Boolean(configQuery.data && (hasSceneSize || loadedAlertsHaveFrames));
+  const hasLoadedConfig = Boolean(configQuery.data && (hasMainSize || loadedAlertsHaveFrames));
   const topfiPlace = topfiQuery.data?.scene_place;
   const hasLoadedTopfi = Boolean(topfiQuery.data && topfiPlace && Number.isFinite(topfiPlace.x) &&
     Number.isFinite(topfiPlace.y) && Number.isFinite(topfiPlace.sw));
   const placementError = Boolean(alertsQuery.error || configQuery.error || topfiQuery.error ||
     (alertsQuery.data && !hasLoadedAlerts) || (configQuery.data && !hasLoadedConfig) || (topfiQuery.data && !hasLoadedTopfi));
   const ready = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !placementError;
-  // Topfi braucht nur die eigene Platzierung und die gespeicherte Szenengröße. Alert-Rahmen ersetzen die Größe hier nicht.
+  // Topfi braucht nur die eigene Platzierung und die Größe dieser Szene. Alert-Rahmen ersetzen die Größe hier nicht.
   const topfiReady = hasLoadedTopfi && hasSceneSize && !configQuery.error && !topfiQuery.error;
   // Widgets sperren nichts anderes: Ohne sie bleiben Alerts und Topfi platzierbar.
   const widgetsReady = widgetsQuery.data !== undefined && hasSceneSize && !configQuery.error && !widgetsQuery.error;
@@ -145,12 +171,8 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
     finally { retryInFlight.current = false; setRetrying(false); }
   }
 
-  function setPendingFrame(id: number, frame: AlertFrame | null): void {
-    setPendingFrames((current) => {
-      const next = { ...current };
-      if (frame) next[id] = frame; else delete next[id];
-      return next;
-    });
+  function reloadScenes(): void {
+    void queryClient.invalidateQueries({ queryKey: keys.overlays(channelId) });
   }
 
   function updateAlertCaches(alert: EditorAlert): void {
@@ -165,52 +187,91 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
     });
   }
 
-  async function reloadAlert(id: number): Promise<void> {
-    const latest = await queryClient.fetchQuery<EditorAlert>({ queryKey: keys.alerts(channelId, id),
-      queryFn: ({ signal }) => request<EditorAlert>(`${api}/alerts/${String(id)}`, { signal }), staleTime: 0 });
-    updateAlertCaches(latest);
+  function setPendingFrame(scene: string, id: number, frame: AlertFrame | null): void {
+    setPendingFrames((current) => [...current.filter((item) => item.scene !== scene || item.id !== id),
+      ...(frame ? [{ scene, id, frame }] : [])]);
   }
 
-  async function writeAlert(source: EditorAlert, frame: AlertFrame,
-    placementDoc?: AlertDocument, confirmed?: true): Promise<boolean | void> {
-    if (!ready || busyAlertIdsRef.current.has(source.id)) return;
-    const next = clampAlertFrame(frame);
-    const baseline = source.doc.frame ?? defaultAlertFrame(sceneSize);
-    const doc = structuredClone(placementDoc ?? source.doc);
-    doc.frame = next;
-    if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return true;
+  /** Nach einem Konflikt, bei dem nichts geschrieben wurde: alle Alerts, denn auch andere können sich geändert haben. */
+  async function reloadAlerts(id: number): Promise<void> {
+    await Promise.all([
+      queryClient.cancelQueries({ queryKey: keys.alerts(channelId), exact: true }),
+      queryClient.invalidateQueries({ queryKey: keys.alerts(channelId, id), exact: true })
+    ]);
+    await queryClient.fetchQuery<AlertsResponse>({ queryKey: keys.alerts(channelId),
+      queryFn: ({ signal }) => request<AlertsResponse>(`${api}/alerts`, { signal }), staleTime: 0 });
+  }
+
+  /** Der gemeinsame Ablauf: zeigen, fragen, sperren, schreiben. `scene` ist die, in der die Geste begann. */
+  async function writeAlert(scene: string, source: EditorAlert, frame: AlertFrame, send: () => Promise<void>,
+    confirmed?: true): Promise<boolean | void> {
     // Die neue Stelle steht schon während der Rückfrage da; „Abbrechen“ springt auf den gespeicherten Stand zurück.
-    setPendingFrame(source.id, next);
+    setPendingFrame(scene, source.id, frame);
     const ok = confirmed ?? confirmLive("save");
-    if (ok !== true && !(await ok)) { setPendingFrame(source.id, null); return; }
+    if (ok !== true && !(await ok)) { setPendingFrame(scene, source.id, null); return; }
     updateAlertBusy(source.id, true);
     try {
+      await send();
+      return true;
+    } catch (error) {
+      if (isPlacementConflict(error) || hasCode(error, "alert_not_found")) {
+        toast(CONFLICT, "error");
+        try { await reloadAlerts(source.id); }
+        catch { toast(RELOAD_FAILED, "error"); }
+      } else {
+        if (hasCode(error, "overlay_not_found")) reloadScenes();
+        toast(sceneErrorText(error), "error");
+      }
+    } finally {
+      setPendingFrame(scene, source.id, null);
+      updateAlertBusy(source.id, false);
+    }
+  }
+
+  async function moveAlert(scene: string, source: EditorAlert, wanted: WidgetPlace): Promise<boolean | void> {
+    if (!ready || busyAlertIdsRef.current.has(source.id)) return;
+    const { on, place: before } = alertInScene(source, scene);
+    const place = clampWidgetPlace(wanted);
+    if (isSamePlace(place, before)) return true;
+    return writeAlert(scene, source, { ...alertFrameIn(source, scene, mainSize), ...place }, async () => {
+      const { alerts: placed } = await request<{ alerts: PlacedAlertInfo[] }>(`${api}/alerts/places`, {
+        method: "PUT", body: { overlay: scene, alerts: [{ id: source.id, expected_revision: source.revision,
+          expected_record_id: source.record_id, on, ...place }] }
+      });
+      const saved = placed.find(({ record_id }) => record_id === source.record_id);
+      // Ein offener Entwurf dieses Alerts bliebe sonst an der alten Revision hängen. Mit neuem Rahmen ist es ein Konflikt.
+      if (saved && isSameFrame(saved.frame, source.doc.frame)) store.actions.adoptRevision(
+        { id: saved.id, recordId: saved.record_id, revision: saved.revision }, source.revision);
+      await adoptPlacedAlerts(queryClient, channelId, placed);
+      reloadScenes();
+    });
+  }
+
+  /** „An Inhalt anpassen“ ändert Ebenen und Leinwand, deshalb schreibt es den ganzen Alert. */
+  async function writeCrop(source: EditorAlert, cropped: AlertDocument, confirmed?: true): Promise<boolean | void> {
+    if (!ready || !cropped.frame || busyAlertIdsRef.current.has(source.id)) return;
+    const frame = clampAlertFrame(cropped.frame);
+    const doc = { ...structuredClone(cropped), frame };
+    if (JSON.stringify(doc) === JSON.stringify(source.doc)) return true;
+    return writeAlert(MAIN_SCENE, source, frame, async () => {
       const saved = await request<EditorAlert>(`${api}/alerts/${String(source.id)}`, {
-        method: "PUT", body: { name: source.name, doc, expected_revision: source.revision,
-          expected_record_id: source.record_id }
+        method: "PUT", body: { name: source.name, doc, expected_revision: source.revision, expected_record_id: source.record_id }
       });
       await Promise.all([
         queryClient.cancelQueries({ queryKey: keys.alerts(channelId), exact: true }),
         queryClient.cancelQueries({ queryKey: keys.alerts(channelId, saved.id), exact: true })
       ]);
       updateAlertCaches(saved);
-      return true;
-    } catch (error) {
-      if (isPlacementConflict(error)) {
-        toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
-        try { await reloadAlert(source.id); }
-        catch { toast("Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.", "error"); }
-      } else toast(displayError(error), "error");
-    } finally {
-      setPendingFrame(source.id, null);
-      updateAlertBusy(source.id, false);
-    }
+      const further = scenesOfAlert(saved).filter((key) => key !== MAIN_SCENE);
+      if (further.length > 0) toast(`Rahmen angepasst. ${scenes ? sceneNamesText(further, scenes).replace(/^in/u, "In") : "In weiteren Szenen"} ` +
+        "hat der Alert jetzt eine andere Höhe: Prüfe dort den Platz.");
+    }, confirmed);
   }
 
-  async function writeTopfi(start: TopfiFrame, frame: TopfiFrame): Promise<boolean | void> {
+  async function writeTopfi(scene: string, start: TopfiFrame, frame: TopfiFrame): Promise<boolean | void> {
     if (!topfiReady || topfiBusyRef.current) return;
     const next = clampSceneTopfi(frame);
-    if (next.x === start.x && next.y === start.y && next.sw === start.sw) return true;
+    if (isSamePlace(next, start)) return true;
     setPendingTopfiFrame(next);
     const ok = confirmLive("save");
     if (ok !== true && !(await ok)) { setPendingTopfiFrame(null); return; }
@@ -220,7 +281,7 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
       const scenePlace = Object.fromEntries((Object.keys(next) as Array<keyof typeof next>)
         .filter((field) => next[field] !== start[field]).map((field) => [field, next[field]]));
       const saved = await request<TopfiResponse>(`${api}/topfi`, {
-        method: "PUT", body: { scene_place: scenePlace, expected_scene_place: start }
+        method: "PUT", body: { scene_place: scenePlace, expected_scene_place: start, expected_overlay: scene }
       });
       // Eine ältere, noch laufende Abfrage darf die gespeicherte Platzierung nicht überschreiben.
       // exact, weil der Schlüssel auch Anfang von keys.topfiStatus ist.
@@ -229,13 +290,15 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
       return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
-        toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
+        toast(CONFLICT, "error");
         try {
           await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
-          const latest = await queryClient.fetchQuery<TopfiResponse>({ queryKey: keys.topfi(channelId),
-            queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal }), staleTime: 0 });
+          // Vielleicht liegt er jetzt in einer anderen Szene; bis das geladen ist, bleibt er gesperrt.
+          const [latest] = await Promise.all([queryClient.fetchQuery<TopfiResponse>({ queryKey: keys.topfi(channelId),
+            queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal }), staleTime: 0 }),
+          queryClient.invalidateQueries({ queryKey: keys.overlays(channelId) })]);
           queryClient.setQueryData(keys.topfi(channelId), latest);
-        } catch { toast("Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.", "error"); }
+        } catch { toast(RELOAD_FAILED, "error"); }
       } else toast(displayError(error), "error");
     } finally {
       setPendingTopfiFrame(null);
@@ -244,28 +307,32 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
     }
   }
 
-  async function writeWidget(start: WidgetView, wanted: WidgetPlace): Promise<boolean | void> {
-    if (!widgetsReady || widgetsBusyRef.current) return;
+  async function writeWidget(scene: string, start: WidgetView, wanted: WidgetPlace): Promise<boolean | void> {
+    const { place: before } = widgetInScene(start, scene);
+    if (!before || !widgetsReady || widgetsBusyRef.current) return;
     const place = clampWidgetPlace(wanted);
-    if (place.x === start.place.x && place.y === start.place.y && place.sw === start.place.sw) return true;
-    setPendingWidgetPlace({ id: start.id, place });
+    if (isSamePlace(place, before)) return true;
+    setPendingWidgetPlace({ scene, id: start.id, place });
     const ok = confirmLive("save");
     if (ok !== true && !(await ok)) { setPendingWidgetPlace(null); return; }
     widgetsBusyRef.current = true;
     setWidgetsBusy(true);
     try {
-      const saved = await saveWidget.run({ id: start.id, place, expected_revision: start.revision,
+      const saved = await saveWidget.run({ id: start.id, overlay: scene, place, expected_revision: start.revision,
         expected_record_id: start.record_id }, true);
       if (!saved) return;
       return true;
     } catch (error) {
       if (isPlacementConflict(error)) {
-        toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
+        toast(CONFLICT, "error");
         try {
           await queryClient.cancelQueries({ queryKey: keys.widgets(channelId) });
           await queryClient.fetchQuery(widgetsQueryOptions(channelId));
-        } catch { toast("Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.", "error"); }
-      } else toast(widgetErrorText(error), "error");
+        } catch { toast(RELOAD_FAILED, "error"); }
+      } else {
+        if (hasCode(error, "overlay_not_found")) reloadScenes();
+        toast(widgetErrorText(error), "error");
+      }
     } finally {
       setPendingWidgetPlace(null);
       widgetsBusyRef.current = false;
@@ -277,13 +344,20 @@ export function useScenePlacements({ channelId, sceneSize, hasSceneSize, alertsQ
     ready, topfiReady, widgetsReady, failed: placementError || widgetsQuery.isError, message, retry, retrying,
     pendingFrames, pendingWidgetPlace, widgets,
     topfiFrame: pendingTopfiFrame ?? { x: topfiPlace?.x ?? 64.84, y: topfiPlace?.y ?? 28.52, sw: topfiPlace?.sw ?? 26.56 },
+    topfiScene: sceneOfTopfi(scenes),
     busyAlertIds, topfiBusy, widgetsBusy, pending: nudgePending || busyAlertIds.size > 0 || topfiBusy || widgetsBusy,
     setNudge, flushNudge, placementsOf, isAlertBusy,
-    commitAlert: (start, frame, doc, confirmed) => track(start.id, writeAlert(start, frame, doc, confirmed)),
-    commitTopfi: (start, frame) => track("topfi", writeTopfi(start, frame)),
-    commitWidget: (start, place) => track(widgetTarget(start), writeWidget(start, place))
+    commitAlert: (scene, start, place) => track(start.id, moveAlert(scene, start, place)),
+    commitCrop: (start, cropped, confirmed) => track(start.id, writeCrop(start, cropped, confirmed)),
+    commitTopfi: (scene, start, frame) => track("topfi", writeTopfi(scene, start, frame)),
+    commitWidget: (scene, start, place) => track(widgetTarget(start), writeWidget(scene, start, place))
   };
 }
+
+const isSamePlace = (a: WidgetPlace, b: WidgetPlace): boolean => a.x === b.x && a.y === b.y && a.sw === b.sw;
+const isSameFrame = (a: AlertFrame | null, b: AlertFrame | undefined): boolean =>
+  a && b ? isSamePlace(a, b) && a.w === b.w && a.h === b.h : !a && !b;
+const hasCode = (error: unknown, code: string): boolean => error instanceof ApiError && error.code === code;
 
 function isPlacementConflict(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 409 &&

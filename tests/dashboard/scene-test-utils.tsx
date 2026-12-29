@@ -190,6 +190,13 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   const releaseAll = (resolvers: Array<() => void>): void => {
     for (const release of resolvers.splice(0)) release();
   };
+  /** Jemand anderes war schneller; der Alert steht danach woanders. */
+  const conflictAt = (alertRecord: SceneTestAlert): Response => {
+    latestAlert = { ...latestAlert, revision: Math.max(latestAlert.revision, alertRecord.revision) + 1,
+      doc: { ...latestAlert.doc, frame: { w: 1920, h: 1080, x: 4, y: 7, sw: 80 } } };
+    latestAlerts = latestAlerts.map((item) => item.id === latestAlert.id ? latestAlert : item);
+    return Response.json({ error: "revision_conflict" }, { status: 409 });
+  };
   const fetcher = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
@@ -227,14 +234,33 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       }
       return Response.json(alertRecord);
     }
+    if (url.pathname.endsWith("/alerts/places") && method === "PUT") {
+      const [wanted] = body?.alerts as Array<{ id: number; expected_revision: number; expected_record_id: string;
+        on: boolean; x: number; y: number; sw: number }>;
+      const placeAlert = (): Response => {
+        const found = latestAlerts.find((item) => item.id === wanted!.id);
+        if (!found) return Response.json({ error: "alert_not_found", id: wanted!.id }, { status: 404 });
+        if (options.sceneAlertConflict || wanted!.expected_revision !== found.revision) return conflictAt(found);
+        if (wanted!.expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
+        const { x, y, sw, on } = wanted!;
+        // Ohne Rahmen füllt der Alert die Szene; deren Größe wird dann seine Leinwand.
+        const box = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
+        const frame = { ...(found.doc.frame ?? { w: box.w, h: box.h }), x, y, sw };
+        const saved = { ...found, doc: { ...found.doc, frame }, revision: found.revision + 1 };
+        latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
+        if (saved.id === latestAlert.id) latestAlert = saved;
+        return Response.json({ alerts: [{ id: saved.id, record_id: saved.record_id, revision: saved.revision, frame,
+          places: [{ overlay: "main", on, place: { x, y, sw } }] }] });
+      };
+      if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
+        deferredAlertPlacementWrite = true;
+        return holdResponse(releaseAlertPlacementWrite, placeAlert, init.signal);
+      }
+      return placeAlert();
+    }
     if (url.pathname.includes("/alerts/") && method === "PUT" && alertRecord) {
       const saveAlert = (): Response => {
-        if (options.sceneAlertConflict || body?.expected_revision !== alertRecord.revision) {
-          latestAlert = { ...latestAlert, revision: Math.max(latestAlert.revision, alertRecord.revision) + 1,
-            doc: { ...latestAlert.doc, frame: { w: 1920, h: 1080, x: 4, y: 7, sw: 80 } } };
-          latestAlerts = latestAlerts.map((item) => item.id === latestAlert.id ? latestAlert : item);
-          return Response.json({ error: "revision_conflict" }, { status: 409 });
-        }
+        if (options.sceneAlertConflict || body?.expected_revision !== alertRecord.revision) return conflictAt(alertRecord);
         if (body?.expected_record_id !== alertRecord.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
         const saved = { ...alertRecord, name: String(body?.name ?? alertRecord.name),
           doc: (body?.doc as AlertDocument | undefined) ?? alertRecord.doc, revision: alertRecord.revision + 1 };
@@ -242,10 +268,6 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         if (saved.id === latestAlert.id) latestAlert = saved;
         return Response.json(saved);
       };
-      if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
-        deferredAlertPlacementWrite = true;
-        return holdResponse(releaseAlertPlacementWrite, saveAlert, init.signal);
-      }
       if (options.deferEditorAlertSave && !deferredEditorAlertSave) {
         deferredEditorAlertSave = true;
         return holdResponse(releaseEditorAlertSave, saveAlert, init.signal);

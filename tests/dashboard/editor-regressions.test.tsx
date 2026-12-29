@@ -1584,14 +1584,16 @@ describe("composition editor regression behavior", () => {
     const alert = fixtureAlert();
     let finishPlacement!: (response: Response) => void;
     let placementStarted!: () => void;
-    let submittedDoc: AlertDocument | undefined;
+    let answer: (() => Response) | undefined;
     const placementResponse = new Promise<Response>((resolve) => { finishPlacement = resolve; });
     const started = new Promise<void>((resolve) => { placementStarted = resolve; });
     const { window } = await initializeEditor(async (path, method, body, signal) => {
       if (path === "/api/c/1234/topfi" && method === "GET") return Response.json({ enabled: false,
         preview_media_id: null, embed: { subtitles: true }, scene_place: { x: 64, y: 28, sw: 26 } });
-      if (path === "/api/c/1234/alerts/1" && method === "PUT" && body) {
-        submittedDoc = (JSON.parse(body) as { doc: AlertDocument }).doc;
+      if (path === "/api/c/1234/alerts/places" && method === "PUT" && body) {
+        const [{ x, y, sw }] = (JSON.parse(body) as { alerts: [{ x: number; y: number; sw: number }] }).alerts;
+        answer = () => Response.json({ alerts: [{ id: 1, record_id: alert.record_id, revision: 2, frame: { w: 1920, h: 1080, x, y, sw },
+          places: [{ overlay: "main", on: true, place: { x, y, sw } }] }] });
         placementStarted();
         return waitForAbortableGate(placementResponse, signal);
       }
@@ -1609,10 +1611,10 @@ describe("composition editor regression behavior", () => {
 
       const open = query<HTMLButtonElement>(window.document, '[data-alert-open="1"]')!;
       expect(open.disabled).toBe(true);
-      finishPlacement(Response.json({ ...alert, doc: submittedDoc ?? alert.doc, revision: 2 }));
+      finishPlacement(answer!());
       await vi.waitFor(() => expect(open.disabled).toBe(false));
     } finally {
-      if (submittedDoc) finishPlacement(Response.json({ ...alert, doc: submittedDoc, revision: 2 }));
+      if (answer) finishPlacement(answer());
       await window.happyDOM.abort();
     }
   });

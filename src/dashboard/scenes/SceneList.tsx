@@ -7,6 +7,7 @@ import { selectOnKey } from "./SceneStage";
 
 interface SceneListProps {
   alerts: readonly EditorAlert[];
+  hasTopfi: boolean;
   widgets: readonly WidgetView[];
   selectedId: SceneTarget | null;
   hiddenTargets: ReadonlySet<SceneTarget>;
@@ -21,7 +22,7 @@ interface SceneListProps {
 }
 
 /** Alle Ziele der Szene mit Suche; das Auge blendet nur hier im Editor aus. */
-export function SceneList({ alerts, widgets, selectedId, hiddenTargets, visibleTargetCount, isReady, isBusy, onSelect, onOpen,
+export function SceneList({ alerts, hasTopfi, widgets, selectedId, hiddenTargets, visibleTargetCount, isReady, isBusy, onSelect, onOpen,
   onToggleVisibility, onShowAll, onShowOnly }: SceneListProps) {
   const [listQuery, setListQuery] = useState("");
   return <>
@@ -35,7 +36,7 @@ export function SceneList({ alerts, widgets, selectedId, hiddenTargets, visibleT
         onClick={() => { if (selectedId !== null) onShowOnly(selectedId); }}>Nur diesen zeigen</button>
     </div>
     <div className="scene-list-rows">
-      {[...alerts, "topfi" as const, ...widgets].map((item) => {
+      {[...alerts, ...(hasTopfi ? ["topfi" as const] : []), ...widgets].map((item) => {
         if (item === "topfi") return { id: item, name: "Topfi", alert: null };
         return "kind" in item ? { id: widgetTarget(item), name: item.name, alert: null } : { id: item.id, name: item.name, alert: item };
       }).filter(({ name }) => name.toLocaleLowerCase("de").includes(listQuery.trim().toLocaleLowerCase("de"))).map(({ id, name, alert }) => {

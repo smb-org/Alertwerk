@@ -15,11 +15,12 @@ import { renderDashboard } from "./test-utils";
 vi.mock("../../src/shared/widget-render", { spy: true });
 
 const place = { x: 10, y: 20, sw: 20 };
+const inMain = (wanted: WidgetView["place"]) => [{ overlay: "main", place: wanted }];
 const conflictText = "Diese Platzierung wurde inzwischen geändert – neu geladen.";
 
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Wortliste",
-    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: [], shown_in: [], ...patch };
+    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: inMain(patch.place ?? place), shown_in: [], ...patch };
 }
 
 interface Sent { method: string; path: string; body: Record<string, unknown> }
@@ -44,16 +45,19 @@ function answerWrite({ path, body }: Sent): Response {
     topfi = { ...topfi, scene_place: { ...topfi.scene_place, ...body.scene_place as object } };
     return Response.json(topfi);
   }
-  if (path === "/alerts/41") {
-    alert = { ...alert, doc: body.doc as typeof alert.doc, revision: alert.revision + 1 };
-    return Response.json(alert);
+  if (path === "/alerts/places") {
+    const [{ x, y, sw }] = body.alerts as [WidgetView["place"]];
+    const frame = { w: 1920, h: 1080, x, y, sw };
+    alert = { ...alert, doc: { ...alert.doc, frame }, revision: alert.revision + 1 };
+    return Response.json({ alerts: [{ id: alert.id, record_id: alert.record_id, revision: alert.revision, frame,
+      places: [{ overlay: "main", on: true, place: { x, y, sw } }] }] });
   }
   const found = stored.find(({ id }) => path === `/widgets/${String(id)}`);
   if (!found) return Response.json({ error: "widget_not_found" }, { status: 404 });
   if (body.expected_revision !== found.revision) return Response.json({ error: "revision_conflict" }, { status: 409 });
   if (body.expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
   const { name = found.name, settings = found.settings, place: wanted = found.place } = body as Partial<WidgetView>;
-  const saved = { ...found, name, settings, place: wanted, revision: found.revision + 1 };
+  const saved = { ...found, name, settings, place: wanted, places: inMain(wanted), revision: found.revision + 1 };
   stored = stored.map((item) => item === found ? saved : item);
   return Response.json(saved);
 }
@@ -106,7 +110,7 @@ const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row
 const rowNames = () => [...document.querySelectorAll(".scene-list-row strong")].map((name) => name.textContent);
 const puts = () => sent.filter(({ method }) => method === "PUT");
 const toSend = (wanted: object, expected = {}) => ({ method: "PUT", path: "/widgets/7",
-  body: { place: wanted, expected_revision: 3, expected_record_id: "record-a", ...expected } });
+  body: { overlay: "main", place: wanted, expected_revision: 3, expected_record_id: "record-a", ...expected } });
 
 function pointer(type: string, element: HTMLElement, clientX: number, clientY: number, altKey = false): void {
   const event = new window.Event(type, { bubbles: true });
@@ -171,9 +175,9 @@ describe("Widgets in der Szene", () => {
     const status = document.querySelector<HTMLElement>(".scene-placement-status")!;
     await waitFor(() => expect(status).toHaveTextContent("Widgets konnten nicht geladen werden."));
     drag(target("41")!, [100, 0]);
-    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/41"]));
+    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/places"]));
     drag(target("topfi")!, [50, 0]);
-    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/41", "/topfi"]));
+    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/places", "/topfi"]));
 
     isListFailing = false;
     fireEvent.click(within(status).getByRole("button", { name: "Erneut laden" }));

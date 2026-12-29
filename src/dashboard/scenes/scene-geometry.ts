@@ -1,6 +1,7 @@
 import type { Geometry, PositionedLayer } from "../../editor";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
+import { alertInScene, type PlacedAlert } from "./scene-places";
 
 /** Ein Alert über seine ID, Topfi oder ein Widget. */
 export type SceneTarget = number | "topfi" | `widget:${number}`;
@@ -25,9 +26,14 @@ export function aspectOfWidget({ kind, settings }: Pick<WidgetView, "kind" | "se
   return size ? size.w / size.h : 1;
 }
 
-/** Ein Alert ohne eigenen Rahmen füllt die Szene. */
-export function defaultAlertFrame(scene: CanvasSize): AlertFrame {
-  return { w: scene.w, h: scene.h, x: 0, y: 0, sw: 100 };
+/** Ein Alert ohne eigenen Rahmen füllt die erste Szene; deren Größe ist überall seine Leinwand. */
+export function defaultAlertFrame(mainSize: CanvasSize): AlertFrame {
+  return { w: mainSize.w, h: mainSize.h, x: 0, y: 0, sw: 100 };
+}
+
+/** Der Rahmen eines Alerts in einer Szene: seine Leinwand am Platz, den er dort hat. */
+export function alertFrameIn(alert: PlacedAlert, scene: string, mainSize: CanvasSize): AlertFrame {
+  return { ...(alert.doc?.frame ?? defaultAlertFrame(mainSize)), ...alertInScene(alert, scene).place };
 }
 
 /** Fläche eines Alerts in Prozent der Szene; die Höhe folgt aus dem Seitenverhältnis seiner Leinwand. */
@@ -45,16 +51,24 @@ export function clampSceneAlert(frame: AlertFrame): AlertFrame {
     sw: Math.max(1, Math.min(150, frame.sw)) };
 }
 
-/** Der ganze Rahmen, wie ihn der Server annimmt: auch die Leinwand in ganzen Pixeln und Grenzen. */
+/** Der ganze Rahmen beim Zuschneiden, wie ihn der Server annimmt: auch die Leinwand in ganzen Pixeln und Grenzen. */
 export function clampAlertFrame(frame: AlertFrame): AlertFrame {
   return { w: Math.max(50, Math.min(4096, Math.round(frame.w))), h: Math.max(50, Math.min(4096, Math.round(frame.h))),
     x: Math.max(-50, Math.min(150, frame.x)), y: Math.max(-50, Math.min(150, frame.y)),
     sw: Math.max(1, Math.min(150, frame.sw)) };
 }
 
+/** Der Server rechnet Topfi in jeder Szene im Raster 1920 × 1080: So hoch ist er dort in Prozent. */
+const topfiHeight = (sw: number): number => sw * 1920 / 1080;
+
+/** Bis zu welchem Y Topfi reicht, wenn er damit nicht an den unteren Rand dieser Szene kommt, sonst `null`. */
+export function lowestTopfiY(sw: number, scene: CanvasSize): number | null {
+  return scene.w / scene.h < 1920 / 1080 ? 100 - topfiHeight(sw) : null;
+}
+
 export function clampSceneTopfi(frame: TopfiFrame): TopfiFrame {
   const sw = Math.max(100 / 1920 * 100, Math.min(100, frame.sw));
-  const heightPct = sw * 1920 / 1080;
+  const heightPct = topfiHeight(sw);
   return { x: Math.max(0, Math.min(100, frame.x)), y: Math.max(-heightPct, Math.min(100 - heightPct, frame.y)), sw };
 }
 

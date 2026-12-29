@@ -7,13 +7,17 @@ import type { EditorAlert } from "../editor/preview";
 import { confirmLive, mayBeLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { clampWidgetPlace } from "../widgets/widget-data";
-import { clampSceneAlert, clampSceneTopfi, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
-import type { PlacementCommits } from "./use-scene-placements";
+import { clampSceneAlert, clampSceneTopfi, lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
+import { MAIN_SCENE } from "./scene-places";
+import type { PlacementCommits, ScenePlacements } from "./use-scene-placements";
 
 interface SceneValuesProps extends PlacementCommits {
+  sceneKey: string;
+  sceneSize: CanvasSize;
+  /** Leinwand der Alerts ohne eigenen Rahmen, auch beim Zuschneiden. */
+  mainSize: CanvasSize;
   alerts: readonly EditorAlert[];
   widgets: readonly WidgetView[];
-  sceneSize: CanvasSize;
   active: boolean;
   selectedId: SceneTarget | null;
   frameOf: (alert: EditorAlert) => AlertFrame;
@@ -21,6 +25,7 @@ interface SceneValuesProps extends PlacementCommits {
   topfiFrame: TopfiFrame;
   isReady: (target: SceneTarget) => boolean;
   isBusy: (target: SceneTarget) => boolean;
+  commitCrop: ScenePlacements["commitCrop"];
 }
 
 interface CropWarning {
@@ -41,8 +46,8 @@ export function commitFocusedNumber(): void {
 }
 
 /** Zahlenfelder für das gewählte Ziel: eine feste Fläche über der Liste, damit beim Wählen nichts springt. */
-export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, frameOf, placeOf, topfiFrame, isReady, isBusy,
-  commitAlert, commitTopfi, commitWidget }: SceneValuesProps) {
+export function SceneValues({ sceneKey, sceneSize, mainSize, alerts, widgets, active, selectedId, frameOf, placeOf, topfiFrame, isReady,
+  isBusy, commitAlert, commitCrop, commitTopfi, commitWidget }: SceneValuesProps) {
   const cropWarningRef = useRef<HTMLDivElement>(null);
   // Die Rückfrage gehört zum gewählten Ziel: Wechselt es oder verlässt man die Szene, verfällt sie.
   const [cropState, setCropState] = useState<{ active: boolean; target: SceneTarget | null; warning: CropWarning | null }>(
@@ -50,18 +55,18 @@ export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, fr
   if (cropState.active !== active || cropState.target !== selectedId) setCropState({ active, target: selectedId, warning: null });
   const cropWarning = cropState.warning;
   const setCropWarning = useCallback((warning: CropWarning | null): void => setCropState({ active, target: selectedId, warning }), [active, selectedId]);
-  const sceneSizeRef = useRef({ w: sceneSize.w, h: sceneSize.h });
+  const mainSizeRef = useRef({ w: mainSize.w, h: mainSize.h });
   useLayoutEffect(() => {
-    const previous = sceneSizeRef.current;
-    if (previous.w !== sceneSize.w || previous.h !== sceneSize.h) {
+    const previous = mainSizeRef.current;
+    if (previous.w !== mainSize.w || previous.h !== mainSize.h) {
       const warning = cropWarning;
       const activeElement = warning?.trigger.ownerDocument.activeElement;
       const focusIsInWarning = activeElement !== null && activeElement !== undefined && cropWarningRef.current?.contains(activeElement);
       setCropWarning(null);
       if (focusIsInWarning && warning?.trigger.isConnected) warning.trigger.focus({ preventScroll: true });
     }
-    sceneSizeRef.current = { w: sceneSize.w, h: sceneSize.h };
-  }, [cropWarning, sceneSize.h, sceneSize.w, setCropWarning]);
+    mainSizeRef.current = { w: mainSize.w, h: mainSize.h };
+  }, [cropWarning, mainSize.h, mainSize.w, setCropWarning]);
   useLayoutEffect(() => {
     const warning = cropWarning;
     if (!warning) return;
@@ -78,7 +83,7 @@ export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, fr
 
   function cropAlert(alert: EditorAlert, button: HTMLButtonElement): void {
     setCropWarning(null);
-    const cropped = cropFrameToContentDetailed(alert.doc, sceneSize);
+    const cropped = cropFrameToContentDetailed(alert.doc, mainSize);
     if (cropped.clamped && JSON.stringify(cropped.doc) === JSON.stringify(alert.doc)) {
       toast("Rahmen lässt sich nicht weiter verkleinern", "hint");
       return;
@@ -86,14 +91,13 @@ export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, fr
     if (!cropped.doc.frame) return;
     if (!cropped.clamped) {
       setCropWarning(null);
-      commitAlert(alert, cropped.doc.frame, cropped.doc);
+      void commitCrop(alert, cropped.doc);
       return;
     }
     if (mayBeLive()) {
       // Eine Frage statt zwei: die Zuschnitt-Warnung steht in der Stream-Rückfrage.
-      const { frame } = cropped.doc;
       const warning = `Beim Zuschneiden werden Werte begrenzt: ${describeCropClamps(cropped.clampedFields).join(", ")}.`;
-      void Promise.resolve(confirmLive("save", warning)).then((ok) => { if (ok) commitAlert(alert, frame, cropped.doc, true); });
+      void Promise.resolve(confirmLive("save", warning)).then((ok) => { if (ok) void commitCrop(alert, cropped.doc, true); });
       return;
     }
     const rect = button.getBoundingClientRect();
@@ -108,16 +112,20 @@ export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, fr
 
   const alert = alerts.find((item) => item.id === selectedId) ?? null;
   const widget = widgets.find((item) => widgetTarget(item) === selectedId) ?? null;
-  const chosen: PlacementSnapshot | null = selectedId === "topfi" ? { kind: "topfi", frame: topfiFrame }
-    : widget ? { kind: "widget", widget, frame: placeOf(widget) }
-      : alert ? { kind: "alert", alert, frame: frameOf(alert) } : null;
+  const chosen: PlacementSnapshot | null = selectedId === "topfi" ? { kind: "topfi", scene: sceneKey, frame: topfiFrame }
+    : widget ? { kind: "widget", scene: sceneKey, widget, frame: placeOf(widget) }
+      : alert ? { kind: "alert", scene: sceneKey, alert, frame: frameOf(alert) } : null;
+  const lowestY = lowestTopfiY(topfiFrame.sw, sceneSize);
   const name = widget?.name ?? alert?.name ?? "Topfi";
   const disabled = selectedId === null || !isReady(selectedId) || isBusy(selectedId);
 
   function commitNumber(version: PlacementSnapshot, key: "x" | "y" | "sw", value: number): void {
-    if (version.kind === "topfi") void commitTopfi(version.frame, { ...version.frame, [key]: value });
-    else if (version.kind === "widget") void commitWidget(version.widget, { ...version.frame, [key]: value });
-    else void commitAlert(version.alert, { ...version.frame, [key]: value });
+    if (version.kind === "topfi") void commitTopfi(version.scene, version.frame, { ...version.frame, [key]: value });
+    else if (version.kind === "widget") void commitWidget(version.scene, version.widget, { ...version.frame, [key]: value });
+    else {
+      const { x, y, sw } = version.frame;
+      void commitAlert(version.scene, version.alert, { x, y, sw, [key]: value });
+    }
   }
 
   return <>
@@ -128,8 +136,10 @@ export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, fr
           label={`${name} ${fieldLabels[field]} %`} field={field} id={String(selectedId)} disabled={disabled}
           value={chosen.frame[field === "width" ? "sw" : field]} snapshot={chosen} onCommit={commitNumber} />)}
       </div>
-      {chosen.kind === "topfi" && <span className="scene-values-note">Festes Widget, immer quadratisch.</span>}
-      {chosen.kind === "alert" && <button type="button" className="scene-crop float-trigger" data-scene-crop={chosen.alert.id}
+      {chosen.kind === "topfi" && <span className="scene-values-note">{lowestY === null ? "Festes Widget, immer quadratisch."
+        : `In dieser Szene reicht Topfi höchstens bis Y ${lowestY.toLocaleString("de", { maximumFractionDigits: 1 })}.`}</span>}
+      {/* Es ändert die Leinwand und damit den Alert in jeder Szene; deshalb nur dort, wo sein Rahmen steht. */}
+      {chosen.kind === "alert" && sceneKey === MAIN_SCENE && <button type="button" className="scene-crop float-trigger" data-scene-crop={chosen.alert.id}
         aria-expanded={cropWarning?.alert.id === chosen.alert.id} disabled={disabled} aria-label={`An Inhalt anpassen: ${name}`}
         onClick={(event) => cropAlert(chosen.alert, event.currentTarget)}>An Inhalt anpassen</button>}
     </div>}
@@ -141,7 +151,7 @@ export function SceneValues({ alerts, widgets, sceneSize, active, selectedId, fr
         <button type="button" className="btn-primary" onClick={() => {
           const current = cropWarning;
           setCropWarning(null);
-          if (current.doc.frame) commitAlert(current.alert, current.doc.frame, current.doc);
+          void commitCrop(current.alert, current.doc);
         }}>Trotzdem anpassen</button>
         <button type="button" className="btn-small" data-crop-warning-cancel onClick={() => {
           const current = cropWarning;
@@ -168,9 +178,10 @@ function describeCropClamps(fields: readonly CropClampField[]): string[] {
   return fields.length > 0 ? [...new Set(fields)].map((field) => labels[field]) : ["Rahmen wird begrenzt"];
 }
 
-type PlacementSnapshot = { kind: "alert"; alert: EditorAlert; frame: AlertFrame } |
+/** Stand und Szene, mit denen eine Eingabe begann. */
+type PlacementSnapshot = { scene: string } & ({ kind: "alert"; alert: EditorAlert; frame: AlertFrame } |
   { kind: "topfi"; frame: TopfiFrame } |
-  { kind: "widget"; widget: WidgetView; frame: WidgetPlace };
+  { kind: "widget"; widget: WidgetView; frame: WidgetPlace });
 
 function SceneNumber({ label, field, id, value, disabled = false, snapshot, onCommit }: {
   label: string;

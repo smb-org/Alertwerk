@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { alertGeometry, boxGeometry, clampAlertFrame, clampSceneTopfi, parseTarget, stackLabels, targetsAt } from "../../src/dashboard/scenes/scene-geometry";
+import { alertFrameIn, alertGeometry, boxGeometry, clampAlertFrame, clampSceneTopfi, lowestTopfiY, parseTarget, stackLabels,
+  targetsAt } from "../../src/dashboard/scenes/scene-geometry";
 
 const landscape = { w: 1920, h: 1080 };
 
@@ -9,6 +10,22 @@ describe("scene geometry", () => {
     expect(alertGeometry({ w: 1920, h: 1080, x: 0, y: 0, sw: 100 }, { w: 1080, h: 1920 }).h).toBeCloseTo(100 * 9 / 16 * 9 / 16, 10);
     expect(boxGeometry({ x: 3, y: 5, sw: 27 }, 1, landscape)).toEqual({ x: 3, y: 5, w: 27, h: 48 });
     expect(boxGeometry({ x: 3, y: 5, sw: 27 }, 2, landscape).h).toBe(24);
+  });
+
+  it("takes the canvas of an alert without a frame from the first scene, its place from the scene shown", () => {
+    const places = [{ overlay: "irl", on: true, place: { x: 5, y: 40, sw: 90 } }];
+    expect(alertFrameIn({ places }, "irl", landscape)).toEqual({ ...landscape, x: 5, y: 40, sw: 90 });
+    expect(alertFrameIn({ places }, "main", landscape)).toEqual({ ...landscape, x: 0, y: 0, sw: 100 });
+    const doc = { frame: { w: 800, h: 200, x: 1, y: 2, sw: 3 } } as never;
+    expect(alertFrameIn({ doc, places }, "irl", landscape)).toEqual({ w: 800, h: 200, x: 5, y: 40, sw: 90 });
+    expect(alertFrameIn({ doc, places }, "main", landscape)).toEqual({ w: 800, h: 200, x: 1, y: 2, sw: 3 });
+  });
+
+  it("knows how low Topfi gets where the scene is narrower than 16:9", () => {
+    expect(lowestTopfiY(45, { w: 1080, h: 1920 })).toBeCloseTo(20, 10);
+    expect(lowestTopfiY(45, landscape)).toBeNull();
+    expect(lowestTopfiY(45, { w: 2560, h: 1080 })).toBeNull();
+    expect(clampSceneTopfi({ x: 0, y: 99, sw: 45 }).y).toBeCloseTo(20, 10);
   });
 
   it("holds an alert frame in the limits of the server", () => {

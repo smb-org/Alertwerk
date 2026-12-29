@@ -125,6 +125,20 @@ describe("editor panel tab", () => {
   });
 });
 
+describe("Revision nach dem Platzieren in einer Szene", () => {
+  it("zieht nur die Revision desselben Alerts nach und lässt Entwurf und Verlauf stehen", () => {
+    const store = createEditorStore({ doc, name: "Alert", alert: { id: 7, recordId: "r", revision: 1 } });
+    store.actions.setName("Entwurf");
+    store.actions.adoptRevision({ id: 7, recordId: "r", revision: 2 }, 1);
+    expect(store.getSnapshot()).toMatchObject({ name: "Entwurf", dirty: true, canUndo: true, alert: { id: 7, recordId: "r", revision: 2 } });
+    // Falsche Revision davor, anderer Alert, wiedervergebene Nummer.
+    store.actions.adoptRevision({ id: 7, recordId: "r", revision: 9 }, 1);
+    store.actions.adoptRevision({ id: 8, recordId: "r", revision: 9 }, 2);
+    store.actions.adoptRevision({ id: 7, recordId: "neu", revision: 9 }, 2);
+    expect(store.getSnapshot().alert).toEqual({ id: 7, recordId: "r", revision: 2 });
+  });
+});
+
 describe("Antwort auf „Speichern“ mitten in einem Zug", () => {
   const saved = { id: 7, recordId: "r", revision: 2 };
   const place = (x: number) => ({ x, y: 20, w: 30, h: 15 });

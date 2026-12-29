@@ -18,10 +18,14 @@ import type { PlacementCommits } from "./use-scene-placements";
 export interface DragPreview { id: string; geometry: Geometry }
 
 interface SceneStageProps extends PlacementCommits {
+  sceneKey: string;
+  sceneSize: CanvasSize;
+  /** Leinwand der Alerts ohne eigenen Rahmen. */
+  mainSize: CanvasSize;
   alerts: readonly EditorAlert[];
+  hasTopfi: boolean;
   widgets: readonly WidgetView[];
   media: readonly EditorMedia[];
-  sceneSize: CanvasSize;
   background?: SceneBackground;
   active: boolean;
   selectedId: SceneTarget | null;
@@ -42,6 +46,8 @@ interface SceneStageProps extends PlacementCommits {
 }
 
 interface ActiveDrag {
+  /** Die Szene, in der die Geste begann. */
+  scene: string;
   id: string;
   handle: string;
   pointerId: number;
@@ -62,8 +68,8 @@ interface ActiveDrag {
 }
 
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
-export function SceneStage({ alerts, widgets, media, sceneSize, background, active, selectedId, hiddenTargets, positions, frameOf, placeOf,
-  topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isBusy, dragPreview, onDragPreview, onSelect, onOpen,
+export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, hiddenTargets,
+  positions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isBusy, dragPreview, onDragPreview, onSelect, onOpen,
   commitAlert, commitTopfi, commitWidget }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const activeDrag = useRef<ActiveDrag | null>(null);
@@ -72,8 +78,8 @@ export function SceneStage({ alerts, widgets, media, sceneSize, background, acti
   const image = useMemo(() => sceneBackgroundStyle(background, media), [background, media]);
   const selectedAlert = alerts.find((alert) => alert.id === selectedId) ?? null;
   const selectedScene = useMemo(() => selectedAlert
-    ? resolveEditorScene(selectedAlert.doc, media, sceneSize, tilePreviewType(selectedAlert), "normal") : null,
-  [media, sceneSize, selectedAlert]);
+    ? resolveEditorScene(selectedAlert.doc, media, mainSize, tilePreviewType(selectedAlert), "normal") : null,
+  [mainSize, media, selectedAlert]);
   const labelPositions = useMemo(() => stackLabels(positions.filter(({ id }) => !isWidgetTarget(parseTarget(id)))
     .map(({ id, x, y }) => dragPreview?.id === id ? { id, x: dragPreview.geometry.x, y: dragPreview.geometry.y } : { id, x, y }), selectedId),
   [dragPreview, positions, selectedId]);
@@ -119,7 +125,7 @@ export function SceneStage({ alerts, widgets, media, sceneSize, background, acti
       const startTopfi = id === "topfi" ? { ...topfiFrame } : null;
       const widget = widgets.find((item) => widgetTarget(item) === sceneTarget) ?? null;
       const aspect = frame ? frame.w / frame.h : widget ? aspectOfWidget(widget) : 1;
-      activeDrag.current = { id, handle, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      activeDrag.current = { scene: sceneKey, id, handle, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
         original: { x: geometry.x, y: geometry.y, w: geometry.w, h: geometry.h },
         current: { x: geometry.x, y: geometry.y, w: geometry.w, h: geometry.h }, alert, frame,
         topfiFrame: startTopfi, widget, aspect, captureElement: element, captured: false, moved: false, altKey: event.altKey };
@@ -187,13 +193,12 @@ export function SceneStage({ alerts, widgets, media, sceneSize, background, acti
         return;
       }
       if (current.id === "topfi" && current.topfiFrame) {
-        commitTopfi(current.topfiFrame,
+        commitTopfi(current.scene, current.topfiFrame,
           { x: current.current.x, y: current.current.y, sw: current.current.w });
       } else if (current.widget) {
-        commitWidget(current.widget, { x: current.current.x, y: current.current.y, sw: current.current.w });
+        commitWidget(current.scene, current.widget, { x: current.current.x, y: current.current.y, sw: current.current.w });
       } else if (current.alert && current.frame) {
-        commitAlert(current.alert, { ...current.frame, x: current.current.x, y: current.current.y,
-          sw: current.current.w });
+        commitAlert(current.scene, current.alert, { x: current.current.x, y: current.current.y, sw: current.current.w });
       }
     };
 
@@ -221,7 +226,7 @@ export function SceneStage({ alerts, widgets, media, sceneSize, background, acti
       stage.ownerDocument.removeEventListener("pointercancel", pointerCancel);
     };
   }, [alerts, positions, frameOf, isBusy, isReady, commitAlert, onSelect, commitTopfi,
-    commitWidget, onDragPreview, sceneSize, selectedId, topfiFrame, widgets, cycleFocusAtPoint]);
+    commitWidget, onDragPreview, sceneKey, sceneSize, selectedId, topfiFrame, widgets, cycleFocusAtPoint]);
 
   useEffect(() => {
     const drag = activeDrag.current;
@@ -276,7 +281,7 @@ export function SceneStage({ alerts, widgets, media, sceneSize, background, acti
         <span className="sr-only" data-scene-frame-geometry>{geometry.x},{geometry.y},{geometry.w},{geometry.h}</span>
       </div>;
     })}
-    {!hiddenTargets.has("topfi") && <div className={`scene-topfi${selectedId === "topfi" ? " is-selected" : " is-outline"}`} data-scene-id="topfi" data-scene-topfi
+    {hasTopfi && !hiddenTargets.has("topfi") && <div className={`scene-topfi${selectedId === "topfi" ? " is-selected" : " is-outline"}`} data-scene-id="topfi" data-scene-topfi
       role="group" aria-label="Topfi in der Szene" title="Topfi · festes Widget" aria-disabled={topfiDisabled}
       tabIndex={topfiDisabled ? -1 : 0}
       style={{ left: `${String(topfiDrag?.x ?? topfiFrame.x)}%`, top: `${String(topfiDrag?.y ?? topfiFrame.y)}%`,
@@ -311,7 +316,7 @@ export function SceneStage({ alerts, widgets, media, sceneSize, background, acti
         style={{ left: `${String(label.x)}%`, top: `calc(${String(label.y)}% + ${String(3 + label.stackIndex * 19)}px)`,
           zIndex: selectedId === alert.id ? 11 : 9 }}>{alert.name}</span>;
     })}
-    {!hiddenTargets.has("topfi") && (() => {
+    {hasTopfi && !hiddenTargets.has("topfi") && (() => {
       const label = labelPositions.get("topfi");
       return label && <span className="scene-frame-name" data-scene-label="topfi"
         style={{ left: `${String(label.x)}%`, top: `calc(${String(label.y)}% + ${String(3 + label.stackIndex * 19)}px)`,

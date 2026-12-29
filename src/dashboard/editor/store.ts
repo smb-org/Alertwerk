@@ -122,6 +122,8 @@ export interface EditorStore {
     markSaved: (doc: AlertDocument, name: string, alert: EditorAlertIdentity) => void;
     acknowledgeSaved: (submittedDoc: AlertDocument, submittedName: string, canonicalName: string, alert: EditorAlertIdentity,
       editorDoc?: AlertDocument) => void;
+    /** The saved alert went from `from` to `revision` and its document is still the same, so a draft of it stays savable. */
+    adoptRevision: (alert: EditorAlertIdentity, from: number) => void;
     undo: () => boolean;
     redo: () => boolean;
     clearHistory: () => void;
@@ -431,6 +433,10 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       state.canRedo = false;
       state.dirty = isDirty(state);
       publish();
+    },
+    adoptRevision(alert, from) {
+      if (state.alert.id !== alert.id || state.alert.recordId !== alert.recordId || state.alert.revision !== from) return;
+      update({ alert });
     },
     undo() { return historyMove("undo"); },
     redo() { return historyMove("redo"); },
