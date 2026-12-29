@@ -28,17 +28,17 @@ import { RUN_ACTIONS_ASK } from "../live/RunActionsCheck";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { conditionObject, defaultConditionValue, isListCondition } from "./rule-conditions";
-import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
+import { makeBlankRule, makeRuleCopy, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
   rulePayload, ruleTemplateAllowed, toRuleAction } from "./rule-draft";
 import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, lostTableNote, personalTableSavable,
   refreshPersonNames, visibleConditions } from "./personal-media-draft";
 import { usePersonalMediaLibrary, usePersonNames } from "./personal-media-library";
 import { effectiveTestPerson, personCheckFields, personSendTest, testPeople } from "./rule-test-person";
 import { hasSideEffects, NO_TEST_INPUT, ruleTestValues } from "./rule-test-values";
-import { applyWriteResult, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
-import { draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
+import { applyWriteResult, originalMissing, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
+import { adoptSaved, draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
 import { toastDeleted } from "../changes/restore";
-import type { ActionDraft, AlertChoice, CounterItem, MutationResult, MutationVariables, RuleList, RuleListItem,
+import type { ActionDraft, AlertChoice, CounterItem, MutationResult, MutationVariables, RuleDraft, RuleList, RuleListItem,
   WebhookTarget } from "./rule-types";
 
 const eventTypes = RULE_EVENT_TYPES;
@@ -208,6 +208,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   /** A write cancels every rules query; the gift tab's sub rules are loaded again afterwards, also when the write failed. */
   const runWrite = useCallback(async (variables: MutationVariables, confirmed?: true): Promise<MutationResult | undefined> => {
     try { return await write.run(variables, confirmed); }
+    catch (error) {
+      if (originalMissing(error)) void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, variables.eventType) });
+      throw error;
+    }
     finally {
       // Writes on the sub tab already reload this key (writes.tsx); a second load would keep the test buttons locked longer.
       if (variables.event_type !== "alertwerk.sub") void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, "alertwerk.sub") });
@@ -233,12 +237,14 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         value.conditions.all.every((condition) => !isListCondition(condition) ||
           lists.some((list) => list.id === conditionObject(condition.value).list_id))))),
     onDiscard: resetAfterDiscard,
-    save: async (submitted, approved) => {
+    save: async (submitted: RuleDraft, approved) => {
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
+      // Eine Kopie steht unter ihrem Original, auch mit Tabelle; gibt es das nicht mehr, ist sie eine neue Regel wie jede andere.
+      const after = submitted.id === 0 ? rules.find((rule) => rule.record_id && rule.record_id === submitted.copy_of)?.record_id : undefined;
       const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
         draft: refreshPersonNames(submitted, personNames), ...(selectedSaved ? { original: selectedSaved } : {}),
-        ...(submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: rules } : {}) }, approved);
+        ...(after ? { after } : submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: rules } : {}) }, approved);
       if (!result?.saved) return undefined;
       const base = result.created ?? result.saved;
       keptDrafts.saved(submitted, base);
@@ -246,8 +252,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       if (selectionGeneration.current === generation && eventType === submitted.event_type) {
         const current = draftRef.current;
         if (draftKey(current) === draftKey(submitted)) {
-          const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved :
-            { ...current, id: base.id, record_id: base.record_id, revision: base.revision };
+          const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved : adoptSaved(current, base);
           draftRef.current = adopted;
           commitDraft(adopted);
         }
@@ -665,13 +670,12 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     }
   }
 
-  function makeTemplate(kind: string): boolean {
-    if (!ruleTemplateAllowed(kind, eventType)) return false;
+  /** Öffnet einen fertigen Entwurf als neue Regel. Je Ereignisart gibt es nur einen; einen begonnenen ersetzt er erst nach Rückfrage. */
+  function openNewDraft(next: RuleDraft): void {
     const newKey = "new:" + eventType;
     const editingNew = creating && !selectedSaved;
     if ((keptRef.current.has(newKey) || (editingNew && dirty)) &&
-        !window.confirm("Den offenen Entwurf der neuen Regel ersetzen?")) return false;
-    const next = makeTemplateRule(kind, eventType, alerts);
+        !window.confirm("Den offenen Entwurf der neuen Regel ersetzen?")) return;
     if (editingNew) discard();
     else stash();
     dropDraft(newKey);
@@ -685,7 +689,17 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomSceneModes(new Set());
     setTemplateOpen(false);
     setDraft(next);
-    return true;
+    requestReveal();
+  }
+
+  function makeTemplate(kind: string): void {
+    if (ruleTemplateAllowed(kind, eventType)) openNewDraft(makeTemplateRule(kind, eventType, alerts));
+  }
+
+  /** Kopiert, was der Editor zu dieser Regel zeigt: ihren offenen oder beiseitegelegten Entwurf, sonst den gespeicherten Stand. */
+  function duplicateRule(rule: Rule): void {
+    const key = draftKey(rule);
+    openNewDraft(makeRuleCopy(rule, dirty && draftKey(draftRef.current) === key ? draftRef.current : keptRef.current.get(key)?.draft));
   }
 
   async function moveRule(rule: Rule, offset: number): Promise<void> {
@@ -948,14 +962,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         allRules={allRulesQuery.data?.rules} alerts={alerts} lists={lists} counters={counters} selectedId={selectedSaved?.id} busy={write.isPending}
         loading={rulesQuery} subLoading={subRulesQuery} loadingAnnounced={rulesLoadingAnnounced} templateOpen={templateOpen}
         onToggleTemplates={() => setTemplateOpen((open) => !open)}
-        onTemplate={(kind) => {
-          if (makeTemplate(kind)) {
-            setTemplateOpen(false);
-            requestReveal();
-          }
-        }}
+        onTemplate={makeTemplate}
         onNewRule={() => startNewRule()} onOpenSubRule={openSubRule} onSelect={selectRule}
-        onEdit={(rule) => { selectRule(rule); requestReveal(); }} openDrafts={openDrafts}
+        onEdit={(rule) => { selectRule(rule); requestReveal(); }} onDuplicate={duplicateRule} openDrafts={openDrafts}
         onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule} mediaLibrary={personalMedia.library}
         {...(creating ? { newDraft: { name: draft.name, selected: true, onOpen: () => setPane("edit") } }
           : newDraftKept ? { newDraft: { name: newDraftKept.draft.name, selected: false, onOpen: () => startNewRule() } } : {})} />

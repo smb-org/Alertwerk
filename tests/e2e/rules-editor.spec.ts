@@ -625,6 +625,35 @@ test("the test buttons keep their place while the values, hints and result chang
   }
 });
 
+test("a duplicated rule is saved directly below its original", async ({ page }) => {
+  const seeded = await seedPreviewRules(page);
+  await page.reload();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  const titles = page.locator("#rules .rule-row:not(.draft-row) .rule-title strong");
+  const before = await titles.allTextContents();
+  const row = page.locator(`#rules [data-rule-id="${String(seeded.multi)}"]`);
+  const original = await row.locator(".rule-title strong").innerText();
+  await row.locator(".rule-menu summary").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(row.getByRole("button", { name: "Duplizieren" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#name")).toHaveValue(`${original} (Kopie)`);
+  await expect(page.locator("#rules-editor-head")).toBeFocused();
+  await expect(titles).toHaveText(before);
+  await page.locator("[data-page-save]").click();
+  const at = before.indexOf(original) + 1;
+  const after = [...before.slice(0, at), `${original} (Kopie)`, ...before.slice(at)];
+  await expect(titles).toHaveText(after);
+  await expect(page.locator("[data-page-save]")).toBeDisabled();
+  await page.reload();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  await expect(titles).toHaveText(after);
+});
+
 test("an open draft survives switching rules and can be checked without saving", async ({ page }) => {
   await seedPreviewRules(page);
   await page.reload();

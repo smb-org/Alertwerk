@@ -17,7 +17,7 @@ import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
 function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
 export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
-  loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onToggle, onDelete,
+  loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onDuplicate, onToggle, onDelete,
   onMove, newDraft, openDrafts, mediaLibrary }: {
   query: string; onQuery: (query: string) => void;
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
@@ -27,6 +27,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
   loadingAnnounced: boolean; templateOpen: boolean;
   onToggleTemplates: () => void; onTemplate: (kind: string) => void; onNewRule: () => void;
   onOpenSubRule: (rule: Rule) => void; onSelect: (rule: Rule) => void; onEdit: (rule: Rule) => void;
+  onDuplicate: (rule: Rule) => void;
   onToggle: (rule: Rule) => Promise<void>; onDelete: (rule: Rule) => Promise<void>;
   onMove: (rule: Rule, offset: number) => Promise<void>;
   /** Die noch nie gespeicherte Regel im Editor. */
@@ -151,6 +152,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
           tableWarnings={tableWarnings(own)}
           onSelect={() => { onSelect(own); }}
           onEdit={() => { onEdit(own); }}
+          onDuplicate={() => { onDuplicate(own); }}
           onToggle={() => { onToggle(own).catch(ignoreRejectedWrite); }}
           onDelete={() => { onDelete(own).catch(ignoreRejectedWrite); }}
           onMove={(offset) => { onMove(own, offset).catch(ignoreRejectedWrite); }}

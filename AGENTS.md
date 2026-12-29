@@ -59,6 +59,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `media-update.ts`: freie Funktion für `PATCH /media/:id`, Name und Zuschnitt.
   - `overlay-caps.ts`: Fähigkeiten der Overlay-Seite aus `hello.caps`.
   - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
+  - `rule-position.ts`: Stelle einer neuen Regel, am Ende oder direkt unter einer anderen.
   - `voice-preview.ts`: freie Funktion für `POST /voices/preview`: Textlänge wie im Stream, Grenze für neu erzeugte Hörproben.
   - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht, und die Adresse eines Bilds für das Overlay.
   - `media-file.ts`: freie Funktionen dazu, die Datei eines Mediums zu ersetzen.

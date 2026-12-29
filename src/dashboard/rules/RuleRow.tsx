@@ -16,7 +16,7 @@ export function TableWarnings({ warnings }: { warnings: readonly string[] }) {
     <Icon name="warning" size={14} />{warning}</span>);
 }
 
-export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, tableWarnings = [], unsaved, onSelect, onEdit, onToggle, onDelete, onMove }: {
+export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, tableWarnings = [], unsaved, onSelect, onEdit, onDuplicate, onToggle, onDelete, onMove }: {
   rule: Rule;
   selected: boolean;
   rules: Rule[];
@@ -32,6 +32,7 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
   unsaved: boolean;
   onSelect: () => void;
   onEdit: () => void;
+  onDuplicate: () => void;
   onToggle: () => void;
   onDelete: () => void;
   onMove: (offset: -1 | 1) => void;
@@ -81,7 +82,9 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
   const menu = rule.is_fallback ? <span className="rule-fixed fallback-lock">fest</span>
     : <RuleMenu label={"Aktionen für „" + (isLegacyFallback ? "Alle Verlängerungen" : rule.name) + "“"}>
       <button type="button" className="rule-edit" onClick={onEdit}>Bearbeiten</button>
+      {/* „Alle Verlängerungen“ steht fest über „Sonst“, darunter ist kein Platz für eine Kopie. */}
       {!isLegacyFallback && <>
+        <button type="button" className="rule-edit" data-rule-duplicate disabled={busy} onClick={onDuplicate}>Duplizieren</button>
         <button type="button" className="rule-edit" aria-label="Nach oben verschieben" disabled={index === 0 || busy}
           onClick={() => onMove(-1)}>↑ Nach oben</button>
         <button type="button" className="rule-edit" aria-label="Nach unten verschieben"

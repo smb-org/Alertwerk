@@ -3,7 +3,7 @@ import { catalog } from "../labels";
 import { addPersonalTable } from "./personal-media-draft";
 import { isPlaybackAction } from "./rule-preview";
 import { parseConditionValue } from "./rule-conditions";
-import type { ActionDraft, AlertChoice, CounterItem, WebhookTarget } from "./rule-types";
+import type { ActionDraft, AlertChoice, CounterItem, RuleDraft, WebhookTarget } from "./rule-types";
 
 export function makeBlankRule(eventType: RuleEventType, alertId: number): Rule {
   return {
@@ -61,6 +61,24 @@ export function makeTemplateRule(kind: string, eventType: RuleEventType, alerts:
     next.conditions.all = [{ field: "twitch.viewers", op: "gte", value: 10 }];
   }
   return next;
+}
+
+const COPY_SUFFIX = " (Kopie)";
+const NAME_LIMIT = 80;
+
+/** Name einer Kopie. Namen dürfen doppelt vorkommen; ein zu langer wird vor dem Zusatz gekürzt. */
+export function copyName(name: string): string {
+  const base = name.trim().slice(0, NAME_LIMIT - COPY_SUFFIX.length);
+  // Kein halbes Emoji am Schnitt.
+  return base.replace(/[\uD800-\uDBFF]$/u, "").trimEnd() + COPY_SUFFIX;
+}
+
+/** Neue Regel mit dem Inhalt von `shown`, wie der Editor ihn zeigt. `original` ist der gespeicherte Stand derselben Regel. */
+export function makeRuleCopy(original: Rule, shown: Rule = original): RuleDraft {
+  const { event_type, enabled, conditions, text_override, cooldown_s, cooldown_scope, priority, include_gifts, always_actions,
+    choices, tts_user_text } = structuredClone(normalizeRuleForSentenceEditor(shown));
+  return { ...makeBlankRule(event_type, 0), enabled, conditions, text_override, cooldown_s, cooldown_scope, priority,
+    include_gifts, always_actions, choices, tts_user_text, name: copyName(shown.name.trim() || original.name), copy_of: original.record_id };
 }
 
 export function rulePayload(rule: Rule, original?: Rule): Record<string, unknown> {
