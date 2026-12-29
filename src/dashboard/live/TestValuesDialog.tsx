@@ -61,7 +61,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
           <span>{field.label}</span>
           <Control field={field} own={values[field.path]} preset={defaults?.[field.path]} disabled={off}
             onChange={(value) => set(field.path, value)} />
-          {off && <small>{only.note}</small>}
+          {only && <small>{only.note}</small>}
         </label>;
       })}
       {send && <RunActionsCheck className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}

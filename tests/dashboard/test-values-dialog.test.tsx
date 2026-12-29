@@ -209,6 +209,8 @@ describe("Beschenkter bei verschenkten Subs", () => {
   it("works for one sub only, says why, and keeps the typed name", () => {
     show({ type: "channel.subscription.gift" });
     expect(field()).toBeEnabled();
+    // Der Hinweis steht immer da: Erschiene er erst beim Ziehen, verschöbe er den Regler unter dem Zeiger.
+    expect(screen.getByText("Nur bei genau einem verschenkten Sub")).toBeInTheDocument();
     expect(field()).toHaveAttribute("maxlength", "25");
     fireEvent.change(field(), { target: { value: "Kim" } });
     fireEvent.change(range(/Anzahl Subs/u), { target: { value: "3" } });
