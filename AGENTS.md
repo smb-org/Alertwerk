@@ -31,21 +31,22 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `overlay-owner.ts`: freie Funktionen zur Wahl unter Sockets (offen, `hello`, frisches Lebenszeichen): Seite einer Szene (Aufrufer filtert nach Szene), Goal-Besitzer und die eine Seite für den OBS-Szenenwechsel.
   - `overlays/`: Szenen eines Kanals, freie Funktionen mit schmalem Kontext.
     - `read.ts`: Szenen lesen: `main` und die weiteren mit Schlüssel, Name, Größe und Link-Kennung; Szene zu einer Link-Kennung.
-    - `routes.ts`: Routen innerhalb des `ChannelObject`, samt dem, was nach einer Änderung für Token, offene Seiten und Topfi zu tun ist; antwortet ohne Adresse und Link-Kennung.
+    - `routes.ts`: Routen innerhalb des `ChannelObject` für Szenen, die Alerts darin und die Szene von Topfi, samt dem, was nach einer Änderung für Token, offene Seiten und Topfi zu tun ist; antwortet ohne Adresse und Link-Kennung.
     - `store.ts`: Szenen anlegen (auch als Kopie), ändern, löschen und ihnen eine neue Adresse geben, je mit Eintrag im Verlauf; was danach noch zu tun ist, steht an jeder Funktion.
     - `tokens.ts`: Medien-Token der weiteren Szenen, nur im Speicher und passend zur gespeicherten Link-Kennung.
     - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` lesen und als Ganzes schreiben (Zurückholen, Duplikat); welche Alerts in einer Szene eingeschaltet sind; was die API je Alert darüber sagt (`places`).
     - `place-alerts.ts`: Alerts in einer Szene ein- und ausschalten und verschieben, alle oder keiner mit einem Eintrag im Verlauf; in `main` schreibt der Platz `doc.frame`; Zeilen für ein Duplikat (`copy_of`).
     - `transfer.ts`: Szenen und Plätze in Export und Import: ausgeben, prüfen, den Szenen des Kanals zuordnen, schreiben.
+    - `move-topfi.ts`: Topfi in eine andere Szene legen (`moveTopfi`): Beschäftigt-Prüfung, Schreiben, Eintrag im Verlauf und neue Version in einer Transaktion.
     - `status.ts`: was `GET /status`, Ereignisliste und Ereignisdetail über Szenen sagen.
-    - `topfi.ts`: in welcher Szene Topfi liegt und wie groß sie ist, ob Topfi ein Ereignis noch übernehmen kann, welche Ereignisse Topfi nutzen.
+    - `topfi.ts`: in welcher Szene Topfi liegt und wie groß sie ist, ob Topfi ein Ereignis noch übernehmen kann, welche Ereignisse Topfi nutzen; `storedTopfi`: Ablageform der Topfi-Einstellungen samt `scene_place`, in der ersten Szene ohne `overlay`.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).
     - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Widgets, Szenen, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `members.ts` (Eintrag zu einer Rollenänderung), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).
     - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
     - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge, ruhende Plätze gelöschter Szenen und Medien endgültig entfernen).
     - Chat-Platz: `chat-activation.ts` (zurückgeholte Chat-Regeln vormerken, nach bestätigtem Platz einschalten, sonst aufgeben; Bedarf eines Kanals an EventSub-Typen und Chat-Platz).
     - Verweise und Revision: `references.ts` (Verweise von Regeln, Alerts und Widgets), `revision.ts` (Höchststand der Revision).
-    - Abrufen: `list.ts` (Liste und Detail).
+    - Abrufen: `list.ts` (Liste und Detail), `list-filter.ts` (Filter nach Person, Zeit und Name).
     - Zurückholen, prüfen: `plan.ts` (Einstieg, rein lesend), `history.ts` (Verlauf lesen), `target.ts` (Zielzustand ohne Regeln), `plan-rules.ts` und `plan-variants.ts` (Regeln, Varianten, Reihenfolge), `repair.ts` (Verweise neu verbinden), `lookup.ts` (Verweisprüfung, auch beim Speichern und Importieren), `upgrade.ts` (alte Stände umwandeln), `merge.ts` (Varianten einfügen, Gewichte, neue Namen), `removal.ts` (Importiertes entfernen), `usage.ts` (wartende Ereignisse), `steps.ts` (Vertrag der Schritte).
     - Zurückholen, anwenden: `apply.ts` (Plan neu rechnen und in einer Transaktion schreiben).
   - `widgets/`: Widgets, die im Overlay eingeblendet werden, freie Funktionen mit schmalem Kontext (`context.ts`).
@@ -59,6 +60,9 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - `seventv.ts`: Emotes von 7TV im Alarm-Tick abrufen, in `kv` halten und nach Namen nachschlagen.
     - `chat-state.ts`: ob ein Widget den Chat hört und warum nicht (`chat`), aus dem gespeicherten Stand des Abgleichs.
     - `routes.ts`: Routen innerhalb des `ChannelObject`.
+  - `store-failure.ts`: gemeinsame Fehlerform, wenn Widget, Szene oder Alert-Plätze nicht gespeichert werden (samt Revisionskonflikt).
+  - `event-log.ts`: lesende Teile des Event-Logs: Filter der Liste, Zählung für die Zeitleiste, Regelkennung am Ereignis.
+  - `rule-check.ts`: eine Regel prüfen, ohne zu speichern, und gegen gespeicherte Ereignisse zählen.
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
   - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
@@ -89,7 +93,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/changes-api.ts`: Routen des Kanals für Verlauf, Zurückholen (Prüfen, Anwenden mit Chat-Platz), Papierkorb und Vorschau gelöschter Medien.
 - `src/widgets-api.ts`: Routen des Kanals für Widgets (anlegen, ändern, löschen, ein- und ausblenden).
-- `src/overlays-api.ts`: Routen des Kanals für Szenen (lesen, anlegen, ändern, neue Adresse, löschen) und für die Alerts darin (`PUT /alerts/places`); nur hier bekommt eine Szene ihre Adresse, die Link-Kennung holt eine eigene Methode des `ChannelObject`.
+- `src/overlays-api.ts`: Routen des Kanals für Szenen (lesen, anlegen, ändern, neue Adresse, löschen), für die Alerts darin (`PUT /alerts/places`) und die Szene von Topfi (`PUT /topfi/overlay`); nur hier bekommt eine Szene ihre Adresse, die Link-Kennung holt eine eigene Methode des `ChannelObject`.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/auth-error-page.ts`: Fehlerseite der Anmelde-Routen, die der Browser direkt öffnet.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
