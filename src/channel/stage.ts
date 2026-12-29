@@ -79,6 +79,11 @@ export abstract class ChannelStage extends ChannelTopfi {
     const waitJobExpired: EventSqlRow[] = [];
     let clearStage = false;
     this.ctx.storage.transactionSync(() => {
+      // Only the version before put a sent alert back. It may have played already, so it is not sent again.
+      const sentBefore = this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM event WHERE status = 'queued' AND delivery_attempts > 0"
+      ).toArray();
+      for (const row of sentBefore) this.expireQueueEvent(row.seq, now, "stage_ack_timeout");
       const queueExpired = this.ctx.storage.sql.exec<{ seq: number }>(
         "SELECT seq FROM event WHERE status = 'queued' AND received_at <= ?", now - QUEUE_TTL_MS
       ).toArray();
@@ -166,18 +171,13 @@ export abstract class ChannelStage extends ChannelTopfi {
         typeof value.delivery_id !== "string" || holder.deadline_at <= Date.now()) return false;
     const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
     const currentOwner = this.isOwner(socket, "overlay");
+    // `stopping` is left over from the version before and counts as `sent`.
     if (!row || !["sent", "stopping"].includes(row.phase ?? "") || row.delivery_id !== value.delivery_id) return false;
     if (value.t === "started") {
-      if (row.phase === "stopping" && !currentOwner) return false;
       this.ctx.storage.sql.exec(
         "UPDATE event SET started_seen = 1, owner_gen = ?, phase = 'sent' WHERE seq = ? AND status = 'playing'",
         currentOwner ? attachment.ownerGen : row.owner_gen, row.seq
       );
-      return true;
-    }
-    if (row.phase === "stopping" && value.reason === "stopped" &&
-        (attachment.ownerGen === row.owner_gen || currentOwner)) {
-      this.requeuePlayback(row);
       return true;
     }
     const status = value.reason === "ok" ? "done" : "failed";
@@ -191,52 +191,6 @@ export abstract class ChannelStage extends ChannelTopfi {
       status, JSON.stringify(render), row.seq, value.delivery_id
     );
     return true;
-  }
-
-  protected stopPreviousPlayback(previousOwner: WebSocket | null): void {
-    this.ctx.storage.transactionSync(() => {
-      const holder = this.readStageHolder();
-      if (!holder || holder.status !== "playing" || holder.deadline_at <= Date.now()) return;
-      const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
-      if (!row || row.phase !== "sent" || row.started_seen === 1) return;
-      if (!previousOwner || previousOwner.readyState !== WebSocket.OPEN ||
-          readAttachment(previousOwner).ownerGen !== row.owner_gen) return;
-      this.ctx.storage.sql.exec("UPDATE event SET phase = 'stopping' WHERE seq = ? AND delivery_id = ?",
-        row.seq, row.delivery_id);
-      send(previousOwner, { t: "stop", delivery_id: row.delivery_id });
-    });
-  }
-
-  protected requeueStoppedPlayback(ownerGeneration: number): void {
-    const holder = this.readStageHolder();
-    if (!holder || holder.status !== "playing") return;
-    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
-    if (!row || !["sent", "stopping"].includes(row.phase ?? "") || row.owner_gen !== ownerGeneration ||
-        row.started_seen === 1) return;
-    this.requeuePlayback(row);
-  }
-
-  private requeuePlayback(row: EventSqlRow): void {
-    if (row.delivery_attempts < 1) {
-      const renderValue = parseJson(row.render);
-      const render = isRecord(renderValue) ? renderValue : {};
-      render.reason = "owner_changed";
-      render.at = Date.now();
-      this.ctx.storage.sql.exec(
-        `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, delivery_id = NULL,
-           owner_gen = NULL, delivery_attempts = delivery_attempts + 1, render = ? WHERE seq = ?`,
-        JSON.stringify(render), row.seq
-      );
-    } else {
-      const renderValue = parseJson(row.render);
-      const render = isRecord(renderValue) ? renderValue : {};
-      render.reason = "delivery_attempts_exhausted";
-      render.at = Date.now();
-      this.ctx.storage.sql.exec(
-        `UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, delivery_id = NULL,
-           owner_gen = NULL, render = ? WHERE seq = ?`, JSON.stringify(render), row.seq
-      );
-    }
   }
 
   protected async processFx(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher,
@@ -673,7 +627,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
     render.scene = built.scene;
     render.deadline_ms = built.deadlineMs;
-    // The plan keeps the choice for a redelivery; the log names a medium only if the scene shows its layer.
+    // The plan keeps the choice; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (prepared) {
       // Scene, deadline and trim are replaced together: a trim left by an earlier attempt never meets a new scene.

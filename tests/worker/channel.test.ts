@@ -7521,7 +7521,7 @@ describe("ChannelObject action execution", () => {
     anonymousOverlay.close();
   });
 
-  it("uses the overlay reconnect budget after a Topfi fallback POST", async () => {
+  it("sendet den Ersatz-Alert nach einem Abriss nicht noch einmal", async () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
@@ -7566,18 +7566,29 @@ describe("ChannelObject action execution", () => {
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
     await vi.waitFor(async () => expect(firstMessages.some((message) => message.t === "alert"),
       JSON.stringify(await instance.eventByMessageIdForTest(eventId))).toBe(true));
+    const sent = await instance.eventByMessageIdForTest(eventId);
+    expect(sent).toMatchObject({ status: "playing", phase: "sent", attempts: 1,
+      delivery_id: firstMessages.find((message) => message.t === "alert")!.delivery_id });
     first.close();
-    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
-      .toMatchObject({ status: "queued", attempts: 1, delivery_attempts: 1, phase: null }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeNull());
 
     const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const secondMessages: Array<Record<string, unknown>> = [];
     second.addEventListener("message", (message) => { secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
     second.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
-    await vi.waitFor(() => expect(secondMessages.some((message) => message.t === "alert")).toBe(true));
-    second.close();
-    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
-      .toMatchObject({ status: "failed", attempts: 1, delivery_attempts: 1, phase: null }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await instance.processTopfiForTest();
+    await instance.processQueuedAlertForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toEqual(sent);
+
+    await instance.advanceDueTransitionsForTest(Number(sent?.deadline_at));
+    await instance.processTopfiForTest();
+    await instance.processQueuedAlertForTest();
+    const expired = await instance.eventByMessageIdForTest(eventId);
+    expect(expired).toMatchObject({ status: "expired", attempts: 1, phase: null, deadline_at: null });
+    expect(JSON.parse(String(expired?.render))).toMatchObject({ reason: "stage_ack_timeout" });
+    expect(secondMessages.filter((message) => message.t === "alert")).toEqual([]);
+    expect((await instance.fetchCallsForTest()).filter((call) => call.method === "POST")).toHaveLength(1);
   });
 
   it("runs a counter action once, pushes its goal, and resets the value", async () => {
@@ -8693,77 +8704,58 @@ describe("ChannelObject WebSocket roles", () => {
     replacement.close();
   });
 
-  it("stops the previous owner before requeueing an unacknowledged delivery", async () => {
-    const channelId = "6006";
-    const stub = trackedChannelStub(channelId);
-    const instance = stub as unknown as ChannelTestStub;
-    const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
-    const firstMessages: Array<Record<string, unknown>> = [];
-    first.addEventListener("message", (message) => { firstMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
-    first.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
-    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
-    await instance.ingest("channel.raid", "1", "reload-raid", Date.now(), {
-      from_broadcaster_user_id: "raider", from_broadcaster_user_login: "raider",
-      from_broadcaster_user_name: "Raider", to_broadcaster_user_id: channelId, viewers: 5
-    }, { isTest: true });
-    await instance.scheduleAlarmForTest(Date.now() + 60_000);
+  it("lässt den Alert auf der alten Seite, wenn eine neue dazukommt", async () => {
+    const { stub, instance, openPage, raid } = await playbackChannel("6006");
+    const first = await openPage();
+    await raid("reload-raid");
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await vi.waitFor(async () => expect(firstMessages.some((message) => message.t === "alert"),
-      JSON.stringify(await instance.eventByMessageIdForTest("reload-raid"))).toBe(true));
-    const firstHelloAt = await instance.ownerHelloAtForTest("overlay");
-    await fireAlarmsNatively(stub);
-    const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
-    const secondMessages: Array<Record<string, unknown>> = [];
-    second.addEventListener("message", (message) => { secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
-    second.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
-    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(firstHelloAt ?? 0));
-    await vi.waitFor(() => expect(firstMessages.some((message) => message.t === "stop" &&
-      message.delivery_id === firstMessages.find((item) => item.t === "alert")?.delivery_id)).toBe(true));
-    expect((await instance.eventByMessageIdForTest("reload-raid"))?.attempts).toBe(0);
-    first.send(JSON.stringify({ t: "done", id: firstMessages.find((item) => item.t === "alert")?.id,
-      delivery_id: firstMessages.find((item) => item.t === "alert")?.delivery_id, reason: "stopped" }));
-    await vi.waitFor(async () => expect((await instance.eventByMessageIdForTest("reload-raid"))?.delivery_attempts).toBe(1));
-    await vi.waitFor(async () => expect(secondMessages.some((message) => message.t === "alert"),
-      JSON.stringify(await instance.eventByMessageIdForTest("reload-raid"))).toBe(true), { timeout: 10_000 });
-    const secondAlert = secondMessages.find((message) => message.t === "alert")!;
+    await vi.waitFor(() => expect(first.of("alert")).toHaveLength(1));
+    const alert = first.of("alert")[0]!;
+    const sent = await instance.eventByMessageIdForTest("reload-raid");
+    expect(sent).toMatchObject({ status: "playing", phase: "sent", delivery_id: alert.delivery_id });
 
-    expect((await instance.eventByMessageIdForTest("reload-raid"))?.delivery_attempts).toBe(1);
-    expect(secondAlert.delivery_id).not.toBe(firstMessages.find((message) => message.t === "alert")?.delivery_id);
+    const second = await openPage();
+    await raid("next-raid");
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await instance.eventByMessageIdForTest("reload-raid")).toEqual(sent);
+    expect(await instance.eventByMessageIdForTest("next-raid")).toMatchObject({ status: "queued" });
+
+    first.socket.send(JSON.stringify({ t: "done", id: alert.id, delivery_id: alert.delivery_id, reason: "ok" }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("reload-raid"))
+      .toMatchObject({ status: "done", phase: null, deadline_at: null, delivery_id: alert.delivery_id }));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await vi.waitFor(() => expect(second.of("alert")).toHaveLength(1));
+    expect(second.of("alert")[0]!.id).toBe(String((await instance.eventByMessageIdForTest("next-raid"))?.seq));
+    expect(first.of("alert")).toHaveLength(1);
+    expect([...first.of("stop"), ...second.of("stop")]).toEqual([]);
   });
 
-  it("requeues an unacknowledged delivery when its owner disconnects and applies the single retry limit", async () => {
-    const channelId = "6024";
-    const stub = trackedChannelStub(channelId);
-    const instance = stub as unknown as ChannelTestStub;
-    const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
-    const firstMessages: Array<Record<string, unknown>> = [];
-    first.addEventListener("message", (message) => { firstMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
-    first.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
-    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
-    await instance.ingest("channel.raid", "1", "disconnect-raid", Date.now(), {
-      from_broadcaster_user_id: "raider", from_broadcaster_user_login: "raider",
-      from_broadcaster_user_name: "Raider", to_broadcaster_user_id: channelId, viewers: 5
-    }, { isTest: true });
+  it("sendet nach einem Abriss vor started nicht noch einmal", async () => {
+    const { stub, instance, openPage, raid } = await playbackChannel("6024");
+    const first = await openPage();
+    await raid("disconnect-raid");
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await vi.waitFor(() => expect(first.of("alert")).toHaveLength(1));
+    const sent = await instance.eventByMessageIdForTest("disconnect-raid");
+    expect(sent).toMatchObject({ status: "playing", phase: "sent", started_seen: 0, delivery_id: first.of("alert")[0]!.delivery_id });
+    first.socket.close();
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeNull());
+
+    const second = await openPage();
+    await raid("waiting-raid");
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await instance.eventByMessageIdForTest("disconnect-raid")).toEqual(sent);
+    expect(await instance.eventByMessageIdForTest("waiting-raid")).toMatchObject({ status: "queued" });
+
+    await instance.advanceDueTransitionsForTest(Number(sent?.deadline_at));
+    const expired = await instance.eventByMessageIdForTest("disconnect-raid");
+    expect(expired).toMatchObject({ status: "expired", phase: null, deadline_at: null });
+    expect(JSON.parse(String(expired?.render))).toMatchObject({ reason: "stage_ack_timeout" });
     await instance.scheduleAlarmForTest(Date.now() + 60_000);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await vi.waitFor(() => expect(firstMessages.some((message) => message.t === "alert")).toBe(true));
-    const firstAlert = firstMessages.find((message) => message.t === "alert")!;
-    first.close();
-    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("disconnect-raid"))
-      .toMatchObject({ status: "queued", attempts: 0, delivery_attempts: 1, phase: null }));
-
-    await fireAlarmsNatively(stub);
-    const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
-    const secondMessages: Array<Record<string, unknown>> = [];
-    second.addEventListener("message", (message) => { secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
-    second.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
-    await vi.waitFor(() => expect(secondMessages.some((message) => message.t === "alert")).toBe(true), { timeout: 10_000 });
-    const secondAlert = secondMessages.find((message) => message.t === "alert")!;
-    expect(secondAlert.delivery_id).not.toBe(firstAlert.delivery_id);
-
-    second.close();
-    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("disconnect-raid"))
-      .toMatchObject({ status: "failed", attempts: 0, delivery_attempts: 1, phase: null }));
+    await vi.waitFor(() => expect(second.of("alert")).toHaveLength(1));
+    expect(second.of("alert")[0]!.id).toBe(String((await instance.eventByMessageIdForTest("waiting-raid"))?.seq));
+    expect(await instance.eventByMessageIdForTest("disconnect-raid")).toEqual(expired);
   });
 
   it("requires a valid role-specific hello before overlay or goal ownership", async () => {
@@ -9762,6 +9754,31 @@ describe("ChannelObject upgrade from schema 16", () => {
     }
   });
 });
+
+/** A channel whose alarm runs only on demand, with overlay pages and test raids that need no network. */
+async function playbackChannel(channelId: string) {
+  const stub = trackedChannelStub(channelId);
+  const instance = stub as unknown as ChannelTestStub;
+  /** Opens a page; it is the current one when this returns. */
+  const openPage = async () => {
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    const before = await instance.ownerHelloAtForTest("overlay") ?? 0;
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(before));
+    return { socket, of: (type: string) => messages.filter((message) => message.t === type) };
+  };
+  /** Queues a raid and leaves an alarm for `runDurableObjectAlarm`. */
+  const raid = async (id: string): Promise<void> => {
+    expect(await instance.ingest("channel.raid", "1", id, Date.now(), {
+      from_broadcaster_user_id: "raider", from_broadcaster_user_login: "raider",
+      from_broadcaster_user_name: "Raider", to_broadcaster_user_id: channelId, viewers: 5
+    }, { isTest: true })).toBe("accepted");
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
+  };
+  return { stub, instance, openPage, raid };
+}
 
 async function openSocket(
   stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<unknown>;

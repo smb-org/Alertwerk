@@ -325,7 +325,6 @@ export class ChannelObject extends ChannelTestHooks {
       .map((candidate) => readAttachment(candidate).ownerGen)
       .reduce((max, item) => Math.max(max, item), 0);
     const wasOwner = this.isOwner(socket, attachment.role);
-    const previousOverlayOwner = attachment.role === "overlay" && !wasOwner ? this.getOwner("overlay") : null;
     attachment.helloAt = Math.max(Date.now(), latestHello + 1);
     const caps = attachment.role === "overlay" ? knownCaps(value.caps) : [];
     if (caps.length > 0) attachment.caps = caps; else delete attachment.caps;
@@ -343,7 +342,6 @@ export class ChannelObject extends ChannelTestHooks {
     }
     if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
-    if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.trackBackgroundWork(this.nextWake());
   }
 
@@ -352,7 +350,6 @@ export class ChannelObject extends ChannelTestHooks {
     this.handledWebSocketCloses.add(socket);
     const attachment = readAttachment(socket);
     this.autoResponseTimestampsForTest.delete(attachment.helloAt);
-    if (attachment.role === "overlay") this.requeueStoppedPlayback(attachment.ownerGen);
     if (attachment.role === "overlay") this.getOwner("overlay");
     this.trackBackgroundWork(this.nextWake());
   }

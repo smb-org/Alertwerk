@@ -7,6 +7,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import { parseSceneTrim } from "../../src/shared/scene-trim";
 import type { AlertDocument, ResolvedScene, VideoLayer } from "../../src/shared/types";
 import { actorHeaders } from "./actor";
+import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -519,9 +520,7 @@ describe("stored scene and trim", () => {
       const first = await test.deliver();
       expect(clipOf(first)?.media?.trim).toEqual({ start_ms: 2_000, end_ms: 8_000 });
       const second = await test.reconnect(true);
-      await vi.waitFor(async () => expect(await test.row("again")).toMatchObject({ status: "playing", phase: "stopping" }));
-      test.overlay.socket.close();
-      await vi.waitFor(async () => expect(await test.row("again")).toMatchObject({ status: "queued", delivery_attempts: 1 }));
+      await putBack(test.stub, "again", { sentBefore: false });
       expect((await test.render("again")).trim).toMatchObject({ layers: [{ start_ms: 2_000, end_ms: 8_000 }] });
 
       await test.trim(id, start, end);

@@ -78,8 +78,8 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
   plan: Record<string, unknown> | null; choice: MediaChoice | null; replace?: LayerVideo
 } {
   return ctx.transactionSync(() => {
-    const row = ctx.sql.exec<{ plan: string | null; render: string | null; delivery_attempts: number }>(
-      "SELECT plan, render, delivery_attempts FROM event WHERE seq = ?", seq).toArray()[0];
+    const row = ctx.sql.exec<{ plan: string | null; render: string | null }>(
+      "SELECT plan, render FROM event WHERE seq = ?", seq).toArray()[0];
     const plan = parseJson(row?.plan ?? null);
     if (!row || !isRecord(plan)) return { plan: null, choice: null };
     const storedRender = parseJson(row.render);
@@ -90,8 +90,7 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
     };
 
     const alertId = alertIdFromPlan(plan);
-    // Only a return to the queue after sending counts as an attempt, an owner change during preparation does not.
-    const personal = pickPersonalMedia(ctx, plan, alertId, row.delivery_attempts > 0);
+    const personal = pickPersonalMedia(ctx, plan, alertId);
     if (personal && alertId !== null) {
       const rest = { ...plan.personal_media as Record<string, unknown> };
       delete rest.choice;
@@ -134,7 +133,7 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
     render.media_choice = { media_id: entry.id, name: entry.name, kind: entry.kind };
     save();
     if (!forced) {
-      // A redelivery leaves the reservation to the next event, unless that would repeat its entry.
+      // An event that was bound before leaves the reservation to the next event, unless that would repeat its entry.
       const nextId = kept && list.nextId !== entry.id ? list.nextId : null;
       ctx.sql.exec("UPDATE alert SET media_last_id = ?, media_next_id = ? WHERE id = ?", entry.id, nextId, alertId);
     }

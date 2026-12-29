@@ -9,6 +9,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -276,52 +277,6 @@ describe("media choice before playback", () => {
     expect((await test.instance.alertMediaStateForTest(alertId)).media_last_id).toBe(chosen);
   });
 
-  it("redelivers exactly once with the same choice when the socket breaks after alert and before started", async () => {
-    const test = await setup();
-    await listAlert(test, ["a", "b", "c"], { duration: exactDuration });
-    await test.enqueue("broken");
-    const first = await test.deliver();
-    const choice = await test.chosen("broken");
-    expect(choice).toEqual(expect.any(Number));
-    test.overlay.socket.close();
-    await vi.waitFor(async () => expect(await test.row("broken")).toMatchObject({ status: "queued", delivery_attempts: 1 }));
-
-    await test.instance.setMediaRandomForTest([0, 0.5, 0.99]);
-    const second = await openOverlay(test.instance, test.channelId);
-    const again = await test.deliver(second);
-    expect(again.delivery_id).not.toBe(first.delivery_id);
-    expect(clip(again)).toEqual(clip(first));
-    expect(await test.chosen("broken")).toBe(choice);
-    await test.finish("broken", again, second);
-    await test.instance.processQueuedAlertForTest();
-    expect(second.alerts()).toHaveLength(1);
-    expect(test.overlay.alerts()).toHaveLength(1);
-  });
-
-  it("redelivers exactly once with the same choice when a new hello precedes the close of the old socket", async () => {
-    const test = await setup();
-    await listAlert(test, ["a", "b", "c"], { duration: exactDuration });
-    await test.enqueue("replaced");
-    const first = await test.deliver();
-    const choice = await test.chosen("replaced");
-    expect(choice).toEqual(expect.any(Number));
-    const second = await openOverlay(test.instance, test.channelId);
-    await vi.waitFor(async () => expect(await test.row("replaced")).toMatchObject({ status: "playing", phase: "stopping" }));
-    await test.instance.processQueuedAlertForTest();
-    expect(second.alerts()).toHaveLength(0);
-
-    test.overlay.socket.close();
-    await vi.waitFor(async () => expect(await test.row("replaced")).toMatchObject({ status: "queued", delivery_attempts: 1 }));
-    await test.instance.setMediaRandomForTest([0, 0.5, 0.99]);
-    const again = await test.deliver(second);
-    expect(clip(again)).toEqual(clip(first));
-    expect(await test.chosen("replaced")).toBe(choice);
-    await test.finish("replaced", again, second);
-    expect(await test.row("replaced")).toMatchObject({ delivery_attempts: 1 });
-    await test.instance.processQueuedAlertForTest();
-    expect(second.alerts()).toHaveLength(1);
-  });
-
   it("does not repeat a redelivered entry in the next fresh event", async () => {
     const test = await setup();
     const { alertId, ids } = await listAlert(test);
@@ -329,8 +284,7 @@ describe("media choice before playback", () => {
     await test.enqueue("a");
     await test.deliver();
     expect(await test.chosen("a")).toBe(ids[0]);
-    test.overlay.socket.close();
-    await vi.waitFor(async () => expect(await test.row("a")).toMatchObject({ status: "queued" }));
+    await putBack(test.stub, "a", { sentBefore: false });
 
     const second = await openOverlay(test.instance, test.channelId);
     await test.enqueue("b");
@@ -371,8 +325,7 @@ describe("media choice before playback", () => {
     expect((await test.render("forced")).media_choice).toEqual({ media_id: ids[0], name: "a", kind: "video" });
     expect(await test.instance.alertMediaStateForTest(alertId)).toEqual(before);
 
-    test.overlay.socket.close();
-    await vi.waitFor(async () => expect(await test.row("forced")).toMatchObject({ status: "queued" }));
+    await putBack(test.stub, "forced", { sentBefore: false });
     await test.sql("UPDATE media SET pending_deletion = 1 WHERE id = ?", ids[0]!);
     const second = await openOverlay(test.instance, test.channelId);
     await test.deliver(second);
@@ -1339,8 +1292,7 @@ describe("event log without a visible list layer", () => {
     await test.enqueue("again", { is_anonymous: true });
     await test.deliver();
     const choice = await test.chosen("again");
-    test.overlay.socket.close();
-    await vi.waitFor(async () => expect(await test.row("again")).toMatchObject({ status: "queued", delivery_attempts: 1 }));
+    await putBack(test.stub, "again", { sentBefore: false });
     await test.instance.setMediaRandomForTest([0.99, 0, 0.5]);
     const second = await openOverlay(test.instance, test.channelId);
     const again = await test.deliver(second);

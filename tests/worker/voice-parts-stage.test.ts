@@ -10,6 +10,7 @@ import type { AlertDocument, ResolvedScene, VideoLayer, VoiceOrder, VoicePositio
 import { voicePartsNext, type VoicePartsState } from "../../src/shared/voice-parts-run";
 import { actorHeaders, testActor } from "./actor";
 import { serviceAccount } from "./google-account";
+import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -190,8 +191,6 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
       for (const resolve of release.splice(0)) resolve();
     });
   };
-  /** Die Seite geht weg; nach `send` und vor `started` wird das Ereignis neu eingereiht. */
-  const disconnect = (): void => socket.close(1000, "gone");
   /** Zählt, was der Kanal ab jetzt in den Audio-Speicher schreibt; danach ist ein Teil fertig. */
   const countStored = async (): Promise<{ value: number }> => {
     const count = { value: 0 };
@@ -234,7 +233,7 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
     await hello(socket, caps);
     await pending;
   };
-  return { instance, stub, countStored, forgetAudio, beforeFirstSynthesis, insertSound, switchCaps, mediaId, alertId, alerts, disconnect, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
+  return { instance, stub, countStored, forgetAudio, beforeFirstSynthesis, insertSound, switchCaps, mediaId, alertId, alerts, hangStorage, token: () => token, connect, hello: (caps: string[]) => hello(socket, caps),
     setAction, setDoc, row, render, enqueue, played, play, replay, spoken, detail };
 }
 
@@ -679,7 +678,7 @@ describe("audio storage that hangs with one audio at the start", () => {
   });
 });
 
-describe("redelivery after the overlay is lost before started", () => {
+describe("redelivery after a return to the queue", () => {
   it.each([["without order", { order: undefined }], ["with after, after", {}]] as const)(
     "replaces the voice diagnosis of the earlier attempt (%s)", async (_name, tts) => {
       const test = await setup({ tts });
@@ -692,8 +691,7 @@ describe("redelivery after the overlay is lost before started", () => {
       const fxOf = async () => ((await test.render("redelivery")).fx ?? []) as Array<Record<string, unknown>>;
       const before = await fxOf();
       expect(before.at(-1)).toEqual({ type: "tts", reason: "unavailable" });
-      test.disconnect();
-      await vi.waitFor(async () => expect(await test.row("redelivery")).toMatchObject({ status: "queued" }));
+      await putBack(test.stub, "redelivery", { sentBefore: false });
 
       await test.connect(CAPS);
       await test.instance.setFetchFixturesForTest([audio({ delayMs: 700 })]);
@@ -896,8 +894,7 @@ describe("one of two parts is missing", () => {
       await test.instance.processQueuedAlertForTest();
       await vi.waitFor(() => expect(test.alerts).toHaveLength(1));
       expect(ttsIssues((await test.detail("redelivery")).actions)).toEqual(["announcement_unavailable"]);
-      test.disconnect();
-      await vi.waitFor(async () => expect(await test.row("redelivery")).toMatchObject({ status: "queued" }));
+      await putBack(test.stub, "redelivery", { sentBefore: false });
 
       await test.connect(CAPS);
       // Sonst käme die Nachricht des ersten Versuchs aus dem Cache.
