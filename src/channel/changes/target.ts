@@ -9,8 +9,9 @@ import {
 } from "../../shared/widgets";
 import { isCounterName } from "../../actions/counter";
 import { remapWidgetMedia } from "../config-transfer";
-import { ALERT_LIMIT, LIST_MEMBER_LIMIT, USER_LIST_LIMIT } from "../constants";
+import { ALERT_LIMIT, LIST_MEMBER_LIMIT, MAIN_OVERLAY, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
+import type { StoredAlertPlace } from "../overlays/alert-places";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
 import { decodeWidgetSettings, encodeWidgetSettings } from "../widgets/store";
 import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
@@ -21,7 +22,7 @@ import { widgetMedia } from "./references";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
 import { CONFIG_GROUPS, readSettings } from "./settings";
-import { effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember,
+import { completeState, effectivePrint, readElementState, readMembersState, statePrint, type ElementState, type StoredListMember,
   type StoredWidgetPlace } from "./state";
 import { setContent, type AlertStep, type CounterValue, type ListMembersStep, type ListStep, type MemberChanges,
   type RestoreStep } from "./steps";
@@ -86,8 +87,8 @@ export class IdSpace {
 
 /** A record that will be there with this id. It is only written if `op` is not null. */
 interface PlannedRecord { key: string; element: RestoreElement; op: "insert" | "update" | null; id: number; name: string; source: number }
-/** `isKept`: the states it is made of cannot get lost, so they need not be held until they are written. */
-interface PlannedAlert extends PlannedRecord { isKept: boolean; doc: () => string }
+/** `isKept`: the states it is made of cannot get lost, so they need not be held until they are written. `places` as in `AlertStep`. */
+interface PlannedAlert extends PlannedRecord { isKept: boolean; doc: () => string; places: StoredAlertPlace[] | null }
 interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; isKept: boolean; members: () => MemberChanges }
 /** `widgetKind`, `settings` and `places` as in `WidgetStep`. */
 interface PlannedWidget extends PlannedRecord { widgetKind: string; settings: string; places: StoredWidgetPlace[] }
@@ -318,8 +319,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const stored = storedState(this.ctx, oldest);
     if (!stored.ok) return stored.issue;
     const kind = oldest.kind as ChangeElementKind;
-    const same = current !== null && effectivePrint(kind, stored.row) === effectivePrint(kind, current.row);
-    return { row: stored.row, source: oldest.seq, change: oldest, current, same,
+    const row = current === null ? stored.row : completeState(stored.row, current.row);
+    const same = current !== null && effectivePrint(kind, row) === effectivePrint(kind, current.row);
+    return { row, source: oldest.seq, change: oldest, current, same,
       ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) || this.isLeftByCleanup(taken, current) ? {}
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
   }
@@ -397,7 +399,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (typeof goal === "string") return this.refuse(changes, goal, required);
     const { row, current } = goal;
     const text = String(row.name);
-    if (goal.same) return { key, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), name: text,
+    const places = (row.places ?? null) as StoredAlertPlace[] | null;
+    if (goal.same) return { key, places, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), name: text,
       source: goal.source, isKept: true, doc: storedDocument(this.ctx, goal.change, null) };
     const kinds = new Map<number, string | null>();
     const repaired = this.askFor(`alert:${key}`, () => repairDocument(stripInertMedia(parseJson(String(row.doc))), (id) => {
@@ -410,7 +413,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       this.report(changes, issues.length > 0 ? issues : [{ code: "old_format" }], { impossible: true, required });
       return null;
     }
-    return { key, element: this.report(changes, issues, { name: text, required, overwrites: goal.overwrites }),
+    return { key, places, element: this.report(changes, issues, { name: text, required, overwrites: goal.overwrites }),
       op: current ? "update" : "insert", id: Number(current ? current.row.id : row.id), name: text, source: goal.source,
       isKept: goal.change.guarded, doc: storedDocument(this.ctx, goal.change, repaired.missing.length > 0 ? kinds : null) };
   }
@@ -620,9 +623,12 @@ export class TargetState implements ReferenceLookup, RuleTargets {
       return;
     }
     const issues: RestoreIssue[] = [];
-    let values = goal.row;
+    const content = { ...goal.row };
+    if (key === "topfi") delete content.overlay;
+    // Topfi stays in its scene, whatever the state says.
+    let values = key === "topfi" ? { ...content, overlay: goal.current?.row.overlay ?? MAIN_OVERLAY } : content;
     if (!goal.same) {
-      if (key === "topfi" && Object.keys(values).length > 0) {
+      if (key === "topfi" && Object.keys(content).length > 0) {
         const { preview_media_id: preview = null, embed } = values;
         if (!isTopfiEmbed(embed) || (preview !== null && !Number.isSafeInteger(preview))) {
           this.refuse(changes, "old_format");
@@ -741,8 +747,8 @@ function listStep({ kind, op, key, source, id, name: text, userIds, isKept, memb
   return step;
 }
 
-function alertStep({ op, key, source, id, name: text, isKept, doc }: PlannedAlert): RestoreStep {
-  const step: AlertStep = { kind: "alert", op: op!, key, source_seq: source, id, name: text, doc: "" };
+function alertStep({ op, key, source, id, name: text, isKept, doc, places }: PlannedAlert): RestoreStep {
+  const step: AlertStep = { kind: "alert", op: op!, key, source_seq: source, id, name: text, doc: "", places };
   setContent(step, "doc", isKept, doc);
   return step;
 }

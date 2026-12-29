@@ -1,6 +1,8 @@
 import type { ChangeElementKind } from "../../shared/changes";
 import { stripInertMedia } from "../../shared/compose";
+import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
+import { effectiveAlertPlaces, readAlertPlaces, type StoredAlertPlace } from "../overlays/alert-places";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
 import { alertReferences, ruleReferences, webhookTargets, widgetMedia, type ReferenceCounts, type ReferenceKind } from "./references";
@@ -35,7 +37,8 @@ export interface ElementState {
   name: string;
   /**
    * All columns as stored; JSON columns stay text, so a broken one is kept as it is. Lists also have `members`, widgets
-   * `places`. The order of the rules of an event type has only `record_ids`, from the first rule to the last. Settings have their keys.
+   * and alerts `places`. The order of the rules of an event type has only `record_ids`, from the first rule to the last.
+   * Settings have their keys. The `places` of an alert and the `overlay` of Topfi are missing in older states, see `completeState`.
    * Some members of a list have `user_ids`, whom a change was about, and `members`, who of them was on the list.
    */
   row: Record<string, unknown>;
@@ -76,7 +79,8 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
 
 /**
  * Columns that say when, where or in which revision a record is, not what it contains. A content column added later may
- * enter the print only if it differs from its default, so that prints stored before stay valid.
+ * enter the print only if it differs from its default, so that prints stored before stay valid. The scenes of an alert
+ * and of Topfi do that, see `elementContent`.
  */
 const NOT_CONTENT = ["id", "position", "revision", "updated_at", "created_at", "trashed_at",
   "activation_state", "activation_revision", "activation_operation"];
@@ -126,8 +130,18 @@ export function readElementState(ctx: ReadContext, kind: ChangeElementKind, key:
     Object.entries(stored).filter(([column]) => !source.omitted.includes(column)));
   if (kind === "list") row.members = readMembers(ctx, Number(row.id), null);
   if (kind === "widget") row.places = readPlaces(ctx, Number(row.id));
+  if (kind === "alert") row.places = readAlertPlaces(ctx, key);
   return { key, name: String(row[source.nameColumn]), row, print: contentPrint(elementContent(kind, row)),
     refs: elementRefs(ctx, kind, row) };
+}
+
+/**
+ * A stored state from before the scenes, with what it does not tell about them as it is today: bringing it back leaves
+ * that alone.
+ */
+export function completeState(row: Record<string, unknown>, current: Record<string, unknown>): Record<string, unknown> {
+  const missing = ["places", "overlay"].filter((name) => !Object.hasOwn(row, name) && Object.hasOwn(current, name));
+  return missing.length === 0 ? row : { ...row, ...Object.fromEntries(missing.map((name) => [name, current[name]])) };
 }
 
 /** Who of these people is on the list with this `record_id`, and with which values; null if there is no such list. */
@@ -231,6 +245,12 @@ function elementContent(kind: ChangeElementKind, row: Record<string, unknown>): 
     .map(([column, value]) => [column, json.includes(column) ? readableJson(value) : value]));
   if (kind === "list" || kind === "list_members") content.members = (row.members as StoredListMember[])
     .map(([userId, login, displayName]) => [userId, login, displayName]);
+  if (kind === "alert") {
+    const places = effectiveAlertPlaces((row.places ?? []) as StoredAlertPlace[]);
+    if (places.length > 0) content.places = places;
+    else delete content.places;
+  }
+  if (kind === "settings" && content.overlay === MAIN_OVERLAY) delete content.overlay;
   return content;
 }
 

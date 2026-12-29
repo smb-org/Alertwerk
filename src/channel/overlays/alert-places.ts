@@ -1,4 +1,4 @@
-/** In which scenes an alert plays, and at which place: free functions that only read. */
+/** In which scenes an alert plays, and at which place: free functions that only read, but for `writeAlertPlaces`. */
 import { placeInScene } from "../../shared/compose";
 import type { ScenePlace } from "../../shared/types";
 import { MAIN_OVERLAY } from "../constants";
@@ -27,6 +27,9 @@ export interface ReplayAlert { record_id: string; overlays: Record<string, Overl
 /** A scene an event is switched on in, whether or not it can get it. `view` as in `DeliveryOverlay`, still without a token. */
 interface EnabledOverlay { key: string; view: Pick<OverlayView, "place"> | null }
 
+/** A row of `overlay_alert` in a stored state: scene, left, top, width in percent of the scene, whether it is on there. */
+export type StoredAlertPlace = [overlay: string, x: number | null, y: number | null, sw: number | null, on: number];
+
 type PlaceRow = { overlay: string; x: number | null; y: number | null; sw: number | null; on: number };
 
 /** For an alert without a place of its own: from the top left over the whole width. */
@@ -37,6 +40,38 @@ function readPlace(value: unknown): OverlayPlace | null {
   if (!isRecord(value)) return null;
   const { x, y, sw } = value;
   return typeof x === "number" && typeof y === "number" && typeof sw === "number" ? { x, y, sw } : null;
+}
+
+/** All rows of an alert, also those of scenes that are deleted. */
+export function readAlertPlaces({ sql }: Pick<OverlayContext, "sql">, recordId: string): StoredAlertPlace[] {
+  return sql.exec<PlaceRow>(`SELECT overlay, x, y, sw, "on" FROM overlay_alert WHERE alert_record_id = ? ORDER BY overlay`, recordId)
+    .toArray().map((row) => [row.overlay, row.x, row.y, row.sw, row.on]);
+}
+
+/** Replaces all rows of an alert. Events may have another scene to wait for then, so the caller plans the next wake. */
+export function writeAlertPlaces({ sql }: Pick<OverlayContext, "sql">, recordId: string, places: readonly StoredAlertPlace[]): void {
+  sql.exec("DELETE FROM overlay_alert WHERE alert_record_id = ?", recordId);
+  for (const [overlay, x, y, sw, on] of places) {
+    sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, ?)`,
+      overlay, recordId, x, y, sw, on);
+  }
+}
+
+/** Only what differs from an alert without rows. In the first scene nothing but its switch counts, its place is `frame`. */
+export function effectiveAlertPlaces(places: readonly StoredAlertPlace[]): StoredAlertPlace[] {
+  return places.flatMap(([overlay, x, y, sw, on]): StoredAlertPlace[] => {
+    if (overlay === MAIN_OVERLAY) return on === 0 ? [[overlay, null, null, null, 0]] : [];
+    const place = readPlace({ x, y, sw });
+    return on === 1 || place ? [[overlay, place?.x ?? null, place?.y ?? null, place?.sw ?? null, on]] : [];
+  });
+}
+
+/** See `StoredAlertPlace`; each scene once. */
+export function isAlertPlaceList(value: unknown): value is StoredAlertPlace[] {
+  return Array.isArray(value) && value.every((place: unknown) => Array.isArray(place) && place.length === 5 &&
+    typeof place[0] === "string" && place[0] !== "" && (place[4] === 0 || place[4] === 1) &&
+    place.slice(1, 4).every((number) => number === null || Number.isFinite(number))) &&
+    new Set(value.map(([overlay]: StoredAlertPlace) => overlay)).size === value.length;
 }
 
 /** The alert as a delivery needs it, from its row and its document. */

@@ -1,7 +1,10 @@
 import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElement, RestoreInUse, RestorePlanChanged,
   RestoreResponse } from "../../shared/changes";
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
+import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
+import { writeAlertPlaces } from "../overlays/alert-places";
+import { topfiSceneSize } from "../overlays/topfi";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
 import { hideUnplacedWidgets } from "../widgets/scenes";
 import { removeWidgetRows } from "../widgets/store";
@@ -409,6 +412,7 @@ function writeAlert(ctx: ChangeContext, step: AlertStep, now: number): void {
     step.id, step.name, step.doc, now, step.key, nextRestoredRevision(ctx));
   else ctx.sql.exec("UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
     step.name, step.doc, now, step.id);
+  if (step.places) writeAlertPlaces(ctx, step.key, step.places);
 }
 
 /** Whether it is shown stays as it is, except in scenes it is no longer in. */
@@ -465,17 +469,21 @@ function writeSettings(ctx: ApplyContext, step: SettingsStep): boolean {
     ctx.writeKv("config", JSON.stringify({ ...Object.fromEntries(others), ...values }));
     return canonicalJson(ctx.sceneSize()) !== sizeBefore;
   }
-  const isEmpty = Object.keys(values).length === 0;
   const kvKey = OWN_ROW[key as keyof typeof OWN_ROW];
   if (key !== "topfi") {
-    ctx.writeKv(kvKey, isEmpty ? "null" : JSON.stringify(key === "block_terms" ? values.block_terms : values));
+    ctx.writeKv(kvKey, Object.keys(values).length === 0 ? "null" : JSON.stringify(key === "block_terms" ? values.block_terms : values));
     return false;
   }
   const stored = parseJson(ctx.readKv(kvKey));
   const wasEnabled = topfiDelegationEnabled(ctx.readKv(kvKey));
-  // The groups of the scene come first, so this is the size afterwards.
-  ctx.writeKv(kvKey, isEmpty ? "null" : JSON.stringify({ ...values,
-    scene_place: topfiScenePlacement(values.embed as TopfiEmbed, ctx.sceneSize()) }));
+  const { overlay, ...content } = values;
+  // Topfi stays in its scene, and the groups of the first one come before, so this is the size afterwards.
+  const next = {
+    ...(Object.keys(content).length === 0 ? {}
+      : { ...content, scene_place: topfiScenePlacement(content.embed as TopfiEmbed, topfiSceneSize(ctx)) }),
+    ...(overlay === undefined || overlay === MAIN_OVERLAY ? {} : { overlay })
+  };
+  ctx.writeKv(kvKey, Object.keys(next).length === 0 ? "null" : JSON.stringify(next));
   const isSwitched = wasEnabled !== topfiDelegationEnabled(ctx.readKv(kvKey));
   if (isSwitched) recordTopfiSwitch(ctx);
   return isSwitched || canonicalJson(isRecord(stored) ? stored.embed ?? null : null) !== canonicalJson(values.embed ?? null);

@@ -27,6 +27,7 @@ export const kindInfo: Record<ChangeElementKind, { one: string; many: string; ic
   list: { one: "Liste", many: "Listen", icon: "list" },
   list_members: { one: "Mitglieder der Liste", many: "Mitgliederlisten", icon: "list" },
   widget: { one: "Widget", many: "Widgets", icon: "widgets" },
+  overlay: { one: "Szene", many: "Szenen", icon: "layers" },
   settings: { one: "Einstellung", many: "Einstellungen", icon: "sliders" },
   topfi_secret: { one: "Topfi-Zugang", many: "Topfi-Zugänge", icon: "topfi" },
   webhook_target: { one: "Webhook", many: "Webhooks", icon: "plug" },
@@ -182,7 +183,8 @@ const fieldLabels: Record<string, string> = {
   platform_gift_user_id: "Geschenkkonto der Plattform", suppress_anonymous_gifts: "Anonyme Geschenke unterdrücken",
   queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
   trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
-  ...hotWordsLabels, ...textImageLabels, places: "Platz", settings: "Einstellungen"
+  ...hotWordsLabels, ...textImageLabels, places: "Platz", settings: "Einstellungen",
+  overlay: "Szene", w: "Breite", h: "Höhe"
 };
 
 export const fieldLabel = (field: string): string => fieldLabels[field] ?? (field.startsWith("doc.") ? field.slice(4) : field);
@@ -244,6 +246,18 @@ function placesText(places: unknown[]): string {
   }).join("; ") || "keine Angabe";
 }
 
+/**
+ * In welchen Szenen ein Alert läuft: Szene, X, Y, Breite und ob er dort an ist. Ein Stand kennt nur die Schlüssel der
+ * weiteren Szenen. Ohne eigene Angabe läuft der Alert in der ersten Szene und sonst in keiner.
+ */
+function alertPlacesText(places: unknown[]): string {
+  const rows = places.filter((place): place is unknown[] => Array.isArray(place));
+  const further = rows.filter(([overlay]) => overlay !== "main").map(([, x, y, sw, on]) =>
+    `weitere Szene ${on === 1 ? "an" : "aus"}${typeof x === "number" && typeof y === "number" && typeof sw === "number"
+      ? ` (X ${percent(x)}, Y ${percent(y)}, Breite ${percent(sw)})` : ""}`);
+  return [`erste Szene ${rows.some(([overlay, , , , on]) => overlay === "main" && on === 0) ? "aus" : "an"}`, ...further].join("; ");
+}
+
 /** Ob ein Stand Einträge mit Bild hat. Er trägt nur deren Ids. */
 export function stateHasImages(state: ChangeState | null): boolean {
   const items = record(state) && record(state.settings) ? state.settings.items : null;
@@ -290,7 +304,8 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (field === "format") return formatLabels[value as keyof typeof formatLabels] ?? String(value);
   if (field === "rotate_s") return `alle ${String(value)} s`;
   if (field === "items" && Array.isArray(value)) return itemsText(value);
-  if (field === "places" && Array.isArray(value)) return placesText(value);
+  if (field === "places" && Array.isArray(value)) return "doc" in state ? alertPlacesText(value) : placesText(value);
+  if (field === "overlay") return value === "main" ? "erste Szene" : "weitere Szene";
   if (field === "settings" && typeof value === "string") return "nicht lesbar";
   const { alerts, lists } = refNames(refs);
   if (field === "conditions" && record(value) && Array.isArray(value.all)) {

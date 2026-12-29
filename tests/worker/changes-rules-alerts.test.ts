@@ -228,7 +228,7 @@ describe("Alerts, Regeln und Reihenfolge im Verlauf", () => {
         actor_role: "manager", origin: null, reason: null, ...await expected[name]!() });
       expect(entries[0]!.at).toBeGreaterThanOrEqual(from);
       expect(entries[0]!.expires_at).toBe(entries[0]!.at + CHANGE_RETENTION_MS);
-      if (row) expect(entries[0]!.before, name).toEqual(row);
+      if (row) expect(entries[0]!.before, name).toEqual(write.path.startsWith("/rules") ? row : { ...row, places: [] });
     }
     expect(await orderOf(channel, "channel.raid")).not.toEqual(order);
   });

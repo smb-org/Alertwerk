@@ -204,7 +204,7 @@ describe("an import with a mistake in the widgets changes nothing", () => {
     ["no place", [exported({ places: [] })], "widgets[0].places", "main_required"],
     ["no place on main", [exported({ places: [{ ...place, overlay: "zweites" }] })], "widgets[0].places", "main_required"],
     ["two places on one overlay", [exported({ places: [place, { ...place, x: 5 }] })], "widgets[0].places[1].overlay", "duplicate"],
-    ["more than 10 places", [exported({ places: [place, ...Array.from({ length: 10 }, (_, index) =>
+    ["more than 20 places", [exported({ places: [place, ...Array.from({ length: 20 }, (_, index) =>
       ({ ...place, overlay: `overlay-${String(index)}` }))] })], "widgets[0].places", "place_limit"],
     ["an overlay key that is too long", [exported({ places: [place, { ...place, overlay: "x".repeat(41) }] })],
       "widgets[0].places[1].overlay", "text"],

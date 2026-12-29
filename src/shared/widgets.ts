@@ -7,7 +7,7 @@ export type WidgetKind = "hot_words" | "text_image";
 export const WIDGET_LIMIT = 20;
 export const WIDGET_NAME_MAX = 40;
 /** Plätze je Widget, also Overlays. Hält auch den Stand im Verlauf klein genug für eine Zeile. */
-export const WIDGET_PLACE_LIMIT = 10;
+export const WIDGET_PLACE_LIMIT = 20;
 /** Länge des Schlüssels eines Overlays. */
 export const WIDGET_OVERLAY_MAX = 40;
 
