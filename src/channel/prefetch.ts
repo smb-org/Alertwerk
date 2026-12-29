@@ -3,6 +3,7 @@ import { replaceLayerVideo } from "../shared/personal-media";
 import type { AlertDocument } from "../shared/types";
 import { isRecord, parseJson } from "./helpers";
 import { alertIdFromPlan, reserveNextMedia, storedMedia, type MediaChoiceContext } from "./media-choice";
+import { isForTopfi } from "./overlays/topfi";
 import { plannedPersonalVideo, readPersonalMediaState, suggestPersonalMedia } from "./personal-media";
 
 const PREFETCH_MAX = 10;
@@ -21,10 +22,7 @@ function readQueueHead(sql: SqlStorage): QueueHead | null {
   if (!row) return null;
   const parsed = parseJson(row.plan);
   const plan = isRecord(parsed) ? parsed : {};
-  const actions = Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
-  return { seq: row.seq, plan, alertId: alertIdFromPlan(plan),
-    topfiPending: actions.some((action) => action.type === "topfi") &&
-      !(isRecord(plan.topfi) && typeof plan.topfi.local === "string") };
+  return { seq: row.seq, plan, alertId: alertIdFromPlan(plan), topfiPending: isForTopfi(plan) };
 }
 
 /**

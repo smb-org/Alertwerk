@@ -165,7 +165,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       ).toArray()[0]?.kind;
       return apiJson({ enabled: isRecord(value) && value.enabled === true, embed,
         preview_media_id: previewKind === "image" ? previewMediaId : null,
-        scene_place: topfiScenePlacement(embed, this.sceneSize()) });
+        scene_place: topfiScenePlacement(embed, this.topfiSceneSize()) });
     }
     if (path === "/topfi" && request.method === "PUT") return await this.updateTopfiSettings(await readApiJson(request, 2_048), actor!);
     if (path === "/rules" && request.method === "GET") {
@@ -1208,7 +1208,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!validPlacePatch(patch)) {
         return apiValidation([{ field: "topfi", code: "shape" }]);
       }
-      const currentPlace = topfiScenePlacement(currentEmbed, this.sceneSize());
+      const currentPlace = topfiScenePlacement(currentEmbed, this.topfiSceneSize());
       const expectedPlace = value.expected_scene_place as Record<string, number> | undefined;
       if (expectedPlace && (expectedPlace.x !== currentPlace.x || expectedPlace.y !== currentPlace.y ||
           expectedPlace.sw !== currentPlace.sw)) return apiError("revision_conflict", 409);
@@ -1234,7 +1234,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (previewMediaId !== null && previewKind !== "image") return apiValidation([{ field: "preview_media_id", code: "media" }]);
     const embed = { x, foot, size, subtitles };
     const config = { enabled, embed, preview_media_id: previewMediaId,
-      scene_place: topfiScenePlacement(embed, this.sceneSize()) };
+      scene_place: topfiScenePlacement(embed, this.topfiSceneSize()) };
     // The scene a later version put Topfi in. It stays stored and is no part of the answer.
     const overlay = isRecord(stored) && typeof stored.overlay === "string" && stored.overlay ? { overlay: stored.overlay } : {};
     const embedChanged = currentEmbed.x !== x || currentEmbed.foot !== foot || currentEmbed.size !== size ||

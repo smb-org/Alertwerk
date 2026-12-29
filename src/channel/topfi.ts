@@ -13,6 +13,8 @@ import {
   parseTokenEncryptionKeys, readLimitedResponseText, send, topfiApiEndpoint
 } from "./helpers";
 import { MAIN_OVERLAY, QUEUE_TTL_MS } from "./constants";
+import { readOverlay } from "./overlays/read";
+import { topfiOverlay, topfiSceneSize } from "./overlays/topfi";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
 import { changeSettings, recordNamed } from "./changes/element";
 import { tryChange } from "./changes/record";
@@ -74,7 +76,7 @@ interface TopfiStatusBody {
 type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted" | "unavailable";
 
 export abstract class ChannelTopfi extends ChannelBase {
-  private observedOverlayOwner: WebSocket | null = null;
+  private observedTopfiPage: WebSocket | null = null;
   protected readonly autoResponseTimestampsForTest = new Map<number, Date | null>();
   private topfiPostSecretLookup = false;
   protected topfiPostSecretPauseEnabledForTest = false;
@@ -160,25 +162,61 @@ export abstract class ChannelTopfi extends ChannelBase {
     return version;
   }
 
+  /** The scene Topfi is in. */
+  protected topfiOverlay(): string {
+    return topfiOverlay(this.alertPlaceContext());
+  }
+
+  protected topfiSceneSize(): { w: number; h: number } {
+    return topfiSceneSize(this.alertPlaceContext());
+  }
+
   /**
-   * Only the owner gets the widget, but every open overlay may have embedded it when its page was loaded. Topfi serves
-   * a single widget, so once there is none to show, all of them have to drop it. The widget that speaks the current job
-   * may be in any of them: the stage state comes first, so each keeps its widget until the job is over, at the latest
-   * until the deadline of the stage.
+   * Brings all open overlays in line with the settings of Topfi. Call it after every change of them, also of the scene it
+   * is in, once the change is stored and the version of the config has been raised.
+   *
+   * Only one page gets the widget, but every open one may have embedded it when it was loaded. Topfi serves a single
+   * widget, so the pages of other scenes have to drop it, and once there is none to show, all of them. The widget that
+   * speaks the current job may be in any page of its scene: the stage state comes first, so each keeps its widget until
+   * the job is over, at the latest until the deadline of the stage.
    */
   protected notifyTopfiOverlayConfigChanged(): void {
-    if (!this.topfiDelegationEnabled() || !hasStoredTopfiSecret(this.readKv("topfi_secret"))) {
-      const message = { t: "topfi_config", version: this.topfiOverlayConfigVersion(), src: null,
-        scene: this.sceneSize() };
-      for (const socket of this.openOverlays()) {
+    const hasWidget = this.topfiDelegationEnabled() && hasStoredTopfiSecret(this.readKv("topfi_secret"));
+    const overlay = this.topfiOverlay();
+    for (const socket of this.openOverlays()) {
+      if (socketOverlay(socket) !== overlay) this.sendTopfiRemoval(socket);
+      else if (!hasWidget) {
         this.sendTopfiState(socket);
-        send(socket, message);
+        this.sendEmptyTopfiConfig(socket);
       }
-      return;
     }
-    const previousOwner = this.observedOverlayOwner;
-    const owner = this.getOwner("overlay");
-    if (owner && owner === previousOwner) this.trackBackgroundWork(this.sendTopfiConfig(owner));
+    if (!hasWidget) return;
+    const previousPage = this.observedTopfiPage;
+    const page = this.getOwner("overlay");
+    if (page && page === previousPage) this.trackBackgroundWork(this.sendTopfiConfig(page));
+  }
+
+  private sendEmptyTopfiConfig(socket: WebSocket): void {
+    send(socket, { t: "topfi_config", version: this.topfiOverlayConfigVersion(), src: null, scene: this.topfiSceneSize() });
+  }
+
+  /**
+   * For a page outside the scene of Topfi, which may still show it from before it moved. It does not move during a job,
+   * so there is none to wait for. Without any credentials so far no page can have a widget.
+   */
+  private sendTopfiRemoval(socket: WebSocket): void {
+    if (this.topfiOverlayConfigVersion() === 0 && !hasStoredTopfiSecret(this.readKv("topfi_secret"))) return;
+    send(socket, { t: "stage_clear" });
+    this.sendEmptyTopfiConfig(socket);
+  }
+
+  /** What a page has to know of Topfi after its `hello`; it may have missed anything before. */
+  protected sendTopfiHello(socket: WebSocket): void {
+    if (socketOverlay(socket) !== this.topfiOverlay()) this.sendTopfiRemoval(socket);
+    else if (this.isOwner(socket, "overlay", false)) {
+      this.sendTopfiState(socket);
+      this.trackBackgroundWork(this.sendTopfiConfig(socket));
+    }
   }
 
   private openOverlays(): WebSocket[] {
@@ -194,21 +232,34 @@ export abstract class ChannelTopfi extends ChannelBase {
     if (!this.isOwner(socket, "overlay")) return;
     for (let attempt = 0; attempt < 3; attempt++) {
       const version = this.topfiOverlayConfigVersion();
-      const generation = this.readLinkGenerations().overlay;
-      const config = await this.overlayConfig(generation);
+      const overlay = readOverlay(this.alertPlaceContext(), socketOverlay(socket));
+      const config = overlay?.linkId ? await this.sceneOverlayConfig(overlay.linkId)
+        : await this.overlayConfig(this.readLinkGenerations().overlay);
       if (!this.isOwner(socket, "overlay")) return;
       if (version !== this.topfiOverlayConfigVersion()) continue;
-      send(socket, { t: "topfi_config", version, src: config ? topfiFrameSource(config) : null, scene: this.sceneSize() });
+      send(socket, { t: "topfi_config", version, src: config ? topfiFrameSource(config) : null,
+        scene: this.topfiSceneSize() });
       return;
     }
   }
 
+  /** Topfi for the page behind the overlay link. Its address holds a key: null for every scene but the one it is in. */
   async overlayConfig(generation: number): Promise<TopfiOverlayConfig | null> {
+    return this.readTopfiOverlayConfig((channelId) => this.checkLink(channelId, "o", generation) ? MAIN_OVERLAY : null);
+  }
+
+  /** `overlayConfig` for the link of a further scene. */
+  async sceneOverlayConfig(linkId: string): Promise<TopfiOverlayConfig | null> {
+    return this.readTopfiOverlayConfig((channelId) => this.checkSceneLink(channelId, linkId));
+  }
+
+  /** `linkedOverlay`: the scene the link opens now, or null. */
+  private async readTopfiOverlayConfig(linkedOverlay: (channelId: string) => string | null): Promise<TopfiOverlayConfig | null> {
     const channelId = this.readKv("channel_id");
-    if (!channelId || !this.checkLink(channelId, "o", generation) || !this.topfiDelegationEnabled()) return null;
+    if (!channelId || linkedOverlay(channelId) !== this.topfiOverlay() || !this.topfiDelegationEnabled()) return null;
     const configVersion = this.topfiOverlayConfigVersion();
     const secret = await this.readTopfiSecret();
-    if (!secret || !this.checkLink(channelId, "o", generation) ||
+    if (!secret || linkedOverlay(channelId) !== this.topfiOverlay() ||
         configVersion !== this.topfiOverlayConfigVersion()) return null;
     const topfi = parseJson(this.readKv("topfi")) as Record<string, unknown> | null;
     const embed = isRecord(topfi?.embed) ? topfi.embed : {};
@@ -216,7 +267,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     const foot = numberInRange(embed.foot, -4_000, 6_000) ? embed.foot : 818;
     const size = numberInRange(embed.size, 20, 6_000) ? embed.size : 510;
     const subtitles = typeof embed.subtitles === "boolean" ? embed.subtitles : true;
-    return { overlayUrl: secret.overlayUrl, embed: { x, foot, size, subtitles }, scene: this.sceneSize(), configVersion };
+    return { overlayUrl: secret.overlayUrl, embed: { x, foot, size, subtitles }, scene: this.topfiSceneSize(), configVersion };
   }
 
   async topfiStatus(): Promise<{ status: number; body: TopfiStatusBody }> {
@@ -1327,8 +1378,8 @@ export abstract class ChannelTopfi extends ChannelBase {
   }
 
   /**
-   * The current owner, without any effect. `getOwner(role, false)` is no substitute: it remembers a new overlay owner
-   * without syncing it, so the sync would never happen. Only pages of the scene `overlay` count.
+   * The page of a scene, without any effect: the one its alerts, widgets and actions go to. Only pages of the scene
+   * `overlay` count. For Topfi: `getOwner`.
    */
   protected findOwner(role: SocketAttachment["role"], overlay: string = MAIN_OVERLAY): WebSocket | null {
     const sockets = this.getWebSockets(role).filter((socket) => socketOverlay(socket) === overlay);
@@ -1338,11 +1389,15 @@ export abstract class ChannelTopfi extends ChannelBase {
         : this.ctx.getWebSocketAutoResponseTimestamp(socket));
   }
 
-  /** The current owner. Sends the Topfi state and config to an overlay that has just become the owner. */
+  /**
+   * For the overlay the page that shows Topfi, in whichever scene that is. A page that has just become it gets the state
+   * and the config, so call this wherever the channel hears from its pages or works with them: a change may come without any
+   * message, when a page falls silent. With `syncOverlayOwner = false` the caller has to send both.
+   */
   protected getOwner(role: SocketAttachment["role"], syncOverlayOwner = true): WebSocket | null {
-    const owner = this.findOwner(role);
-    if (role === "overlay" && owner !== this.observedOverlayOwner) {
-      this.observedOverlayOwner = owner;
+    const owner = this.findOwner(role, role === "overlay" ? this.topfiOverlay() : MAIN_OVERLAY);
+    if (role === "overlay" && owner !== this.observedTopfiPage) {
+      this.observedTopfiPage = owner;
       if (owner && syncOverlayOwner) {
         this.sendTopfiState(owner);
         this.trackBackgroundWork(this.sendTopfiConfig(owner));

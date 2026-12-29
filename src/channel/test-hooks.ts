@@ -1238,7 +1238,8 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
 
   ownerHelloAtForTest(role: SocketAttachment["role"]): number | null {
     this.requireTestMode();
-    const owner = this.getOwner(role);
+    this.getOwner(role);
+    const owner = this.findOwner(role);
     return owner ? readAttachment(owner).helloAt : null;
   }
 

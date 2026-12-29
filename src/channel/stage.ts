@@ -33,6 +33,7 @@ import {
 } from "./scene-media";
 import { noteDeliveredAlert, placedAlert, readReplayAlert, type PlacedAlert } from "./overlays/alert-places";
 import { readOverlays } from "./overlays/read";
+import { isForTopfi } from "./overlays/topfi";
 import { systemActor } from "./changes/actor";
 import { changeElement } from "./changes/element";
 import { ChannelTopfi } from "./topfi";
@@ -85,9 +86,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     const open = targets.length > 0;
     return decideQueueTurn({
       receivedAt: row.received_at,
-      topfi: isRecord(plan) && Array.isArray(plan.actions) &&
-        plan.actions.some((action) => isRecord(action) && action.type === "topfi") &&
-        !(isRecord(plan.topfi) && typeof plan.topfi.local === "string"),
+      topfi: isForTopfi(plan),
       enabled: enabled.length > 0,
       open,
       othersOpen: !open && readOverlays(this.alertPlaceContext())
@@ -114,18 +113,14 @@ export abstract class ChannelStage extends ChannelTopfi {
     ).toArray()[0] ?? null;
   }
 
-  /** The page a scene plays on now. For the first scene through `getOwner`, which keeps Topfi in sync. */
-  private pageOf(overlay: string, syncOwner = true): WebSocket | null {
-    return overlay === MAIN_OVERLAY && syncOwner ? this.getOwner("overlay") : this.findOwner("overlay", overlay);
-  }
-
   protected isPageOfItsScene(socket: WebSocket): boolean {
-    return this.pageOf(socketOverlay(socket)) === socket;
+    return this.findOwner("overlay", socketOverlay(socket)) === socket;
   }
 
   /** The pages an event would go to now; `prepared` is the alert it was prepared with. */
   protected alertTargets(row: EventSqlRow, syncOwner = true, prepared: PlacedAlert | null = null): AlertTarget[] {
-    return selectTargets(this.deliveryOverlays(parseJson(row.plan), prepared), (key) => this.pageOf(key, syncOwner));
+    if (syncOwner) this.getOwner("overlay");
+    return selectTargets(this.deliveryOverlays(parseJson(row.plan), prepared), (key) => this.findOwner("overlay", key));
   }
 
   protected async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
@@ -206,7 +201,7 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   protected handleOverlayAck(socket: WebSocket, value: Record<string, unknown>): boolean {
     if (value.t === "fx_result") {
-      if (!this.isOwner(socket, "overlay") || typeof value.id !== "string") return false;
+      if (this.findOwner("overlay") !== socket || typeof value.id !== "string") return false;
       const rows = this.ctx.storage.sql.exec<{ seq: number; plan: string | null; fx_due_at: number | null }>(
         "SELECT seq, plan, fx_due_at FROM event WHERE fx_pending = 1 AND plan IS NOT NULL ORDER BY seq"
       ).toArray();
@@ -238,7 +233,7 @@ export abstract class ChannelStage extends ChannelTopfi {
       return false;
     }
     if (!row || row.seq.toString() !== value.id) return false;
-    const currentOwner = this.isOwner(socket, "overlay");
+    const currentOwner = this.findOwner("overlay") === socket;
     // `stopping` is left over from the version before and counts as `sent`. `done` with a deadline waits for other scenes.
     const acceptsReports = row.status === "done" ||
       row.status === "playing" && ["sent", "stopping"].includes(row.phase ?? "");
@@ -298,7 +293,8 @@ export abstract class ChannelStage extends ChannelTopfi {
             continue;
           }
           if (action.type === "obs_scene") {
-            const owner = this.getOwner("overlay");
+            this.getOwner("overlay");
+            const owner = this.findOwner("overlay");
             if (!owner) {
               this.saveFxAction(row.seq, index, { state: "failed", error: "overlay_unavailable" });
               continue;
@@ -579,7 +575,7 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   protected async processQueuedAlert(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     if (this.readStageHolder()) return;
-    // Also without a queued event: a change of the page is noticed here.
+    // Also without a queued event: a change of the page that shows Topfi is noticed here.
     this.getOwner("overlay");
     const turn = this.takeTurn(now);
     if (!turn) return;
@@ -852,7 +848,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     if (!holder || holder.phase === "prep" || holder.deadline_at <= now) return null;
     const key = nextPrefetchKey(this.ctx.storage.sql);
     if (key === null) return null;
-    const owner = syncOwner ? this.getOwner("overlay") : this.findOwner("overlay");
+    if (syncOwner) this.getOwner("overlay");
+    const owner = this.findOwner("overlay");
     if (!owner) return null;
     return readAttachment(owner).prefetchKey !== key && this.prefetchAttempted.get(owner) !== key ? owner : null;
   }

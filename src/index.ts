@@ -123,6 +123,7 @@ interface ChannelRpc {
     Promise<{ ok: boolean; error?: string }>;
   removeTopfiSecret(actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
+  sceneOverlayConfig(linkId: string): Promise<TopfiOverlayConfig | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
     configured?: boolean; credentials_stored: boolean; enabled?: boolean; checking?: boolean;
@@ -461,9 +462,10 @@ export async function handleRequest(
   const scenePathMatch = url.pathname.match(/^\/s\/([^/]+)$/u);
   if (scenePathMatch && request.method === "GET") {
     if (!isStrongSecret(env.LINK_KEY)) return errorResponse("link_signing_unavailable", 503);
-    if (!await resolveLink(env, scenePathMatch[1]!, (role) => role === "s")) return new Response(null, { status: 404, headers: noStoreHeaders() });
-    // Topfi is in the first scene: its address holds a key, which no other page may get.
-    const rendered = renderOverlayHtml(scenePathMatch[1]!, url.origin, null);
+    const resolved = await resolveLink(env, scenePathMatch[1]!, (role) => role === "s");
+    if (resolved?.verified.role !== "s") return new Response(null, { status: 404, headers: noStoreHeaders() });
+    const config = await resolved.stub.sceneOverlayConfig(resolved.verified.linkId);
+    const rendered = renderOverlayHtml(scenePathMatch[1]!, url.origin, config);
     return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
   }
   const rolePathMatch = url.pathname.match(/^\/(o|goal)\/([^/]+)$/u);

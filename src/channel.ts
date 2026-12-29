@@ -301,6 +301,8 @@ export class ChannelObject extends ChannelTestHooks {
       closeSocket(socket, "foreign_message");
       return;
     }
+    // Before anything else, so also before a `hello` moves `helloAt`: the page that shows Topfi may have changed.
+    if (attachment.role === "overlay") this.getOwner("overlay");
     if (!isRecord(value) || value.t !== "hello") {
       if (attachment.role === "overlay") {
         if (isRecord(value) && value.t === "topfi_msg") {
@@ -329,10 +331,8 @@ export class ChannelObject extends ChannelTestHooks {
     const latestGeneration = this.getWebSockets(attachment.role)
       .map((candidate) => readAttachment(candidate).ownerGen)
       .reduce((max, item) => Math.max(max, item), 0);
-    // `getOwner` for a page of any scene and before its `helloAt` moves: it keeps Topfi in sync.
-    const owner = this.getOwner(attachment.role);
     const overlay = socketOverlay(socket);
-    const wasOwner = (overlay === MAIN_OVERLAY ? owner : this.findOwner(attachment.role, overlay)) === socket;
+    const wasOwner = this.findOwner(attachment.role, overlay) === socket;
     attachment.helloAt = Math.max(Date.now(), latestHello + 1);
     const caps = attachment.role === "overlay" ? knownCaps(value.caps) : [];
     if (caps.length > 0) attachment.caps = caps; else delete attachment.caps;
@@ -345,10 +345,7 @@ export class ChannelObject extends ChannelTestHooks {
     // Never back: the page of one scene may say hello again while another scene already has a higher generation.
     this.writeKv(`${attachment.role}_owner_gen`, String(Math.max(attachment.ownerGen, persistedGeneration)));
     socket.serializeAttachment(attachment);
-    if (attachment.role === "overlay" && this.isOwner(socket, "overlay", false)) {
-      this.sendTopfiState(socket);
-      this.trackBackgroundWork(this.sendTopfiConfig(socket));
-    }
+    if (attachment.role === "overlay") this.sendTopfiHello(socket);
     // Widgets are only in the first scene yet, and their images carry its token.
     if (attachment.role === "overlay" && overlay === MAIN_OVERLAY) sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
@@ -779,7 +776,7 @@ export class ChannelObject extends ChannelTestHooks {
     this.trackBackgroundWork(new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => this.prefetchIfDue()));
   }
 
-  /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the overlay owner. */
+  /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the page that shows Topfi. */
   protected async nextWake(now = Date.now(), syncOwner = true): Promise<void> {
     this.unplannedEntries.exist = false;
     if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {

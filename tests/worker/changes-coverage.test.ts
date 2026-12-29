@@ -147,7 +147,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   confirmRestoredChatRules: { not: "Teil des Zurückholens; schaltet dessen Chat-Regeln ein, mit eigenem System-Eintrag (changes-chat.test.ts)" },
   listWebhookTargets: READS, listCounters: READS, counterGeneration: READS, exportConfig: READS,
   eventStatuses: READS, eventSubTypes: READS, chatRuleState: READS, getEventSubState: READS, getEventSubSyncStatus: READS,
-  oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, topfiJob: READS,
+  oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, sceneOverlayConfig: READS, topfiJob: READS,
   getStageHolder: READS, checkLink: READS, checkSceneLink: READS, mediaIsServable: READS, getLinkGenerations: READS,
   topfiStatus: { not: "fragt Topfi, speichert nur das letzte Ergebnis" }, requestTopfiCheck: TOPFI_CHECK, queueTopfiTest: EVENT,
   setEventSubSyncStatus: EVENTSUB, scheduleEventSubPartialRetry: EVENTSUB, noteSubscriptionCoverageFailures: EVENTSUB,
