@@ -1,10 +1,6 @@
 /** Version the migrations of this state lead to. */
-export const SCHEMA_VERSION = 18;
-/**
- * Highest stored version this state starts on without migrating. Tolerated is exactly what 19 adds: three tables that this
- * state does not read (`overlay`, `overlay_alert`, `widget_live_overlay`), so a revert from 19 keeps channels working.
- * This is not a general rule that one version more is always fine.
- */
+export const SCHEMA_VERSION = 19;
+/** Highest stored version this state starts on without migrating. It tolerates none above its own. */
 export const SCHEMA_TOLERATED_VERSION = 19;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
@@ -400,6 +396,39 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
       saved_at INTEGER NOT NULL,
       data TEXT
     )`
+  ] },
+  // Fixed contract: the fallback state before this version tolerates exactly this schema.
+  { version: 19, statements: [
+    `CREATE TABLE overlay (
+      id INTEGER PRIMARY KEY,
+      record_id TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      w INTEGER NOT NULL,
+      h INTEGER NOT NULL,
+      link_id TEXT NOT NULL UNIQUE,
+      revision INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE overlay_alert (
+      overlay TEXT NOT NULL,
+      alert_record_id TEXT NOT NULL,
+      x REAL,
+      y REAL,
+      sw REAL,
+      "on" INTEGER NOT NULL,
+      PRIMARY KEY (overlay, alert_record_id)
+    )`,
+    "CREATE INDEX overlay_alert_alert ON overlay_alert (alert_record_id)",
+    `CREATE TABLE widget_live_overlay (
+      widget_id INTEGER NOT NULL,
+      overlay TEXT NOT NULL,
+      shown_at INTEGER NOT NULL,
+      run_at INTEGER NOT NULL,
+      PRIMARY KEY (widget_id, overlay)
+    )`,
+    // What is shown already is shown in the first scene.
+    `INSERT INTO widget_live_overlay (widget_id, overlay, shown_at, run_at)
+      SELECT widget_id, 'main', shown_at, shown_at FROM widget_live`
   ] }
 ];
 

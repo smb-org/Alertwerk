@@ -3,6 +3,7 @@ import { exactVisual, exactVisualMs, sceneDeadlineMs, type MediaChoice } from ".
 import { clipLength, effectiveDurationMs, mediaTrim, type ClipLength, type MediaTrim } from "../shared/media-trim";
 import { sceneTrimFromScene, type SceneTrim } from "../shared/scene-trim";
 import type { AlertDocument, CanvasSize, EventRenderContext, RenderState, ResolvedScene } from "../shared/types";
+import { isRecord } from "./helpers";
 
 interface SceneMediaRow {
   r2_key: string;
@@ -148,4 +149,31 @@ export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): Al
     scene.tts = { ...scene.tts, start_ms: Math.min(scene.tts.start_ms, trim.voice_plan.first_ms) };
   }
   return { scene, deadlineMs, trim };
+}
+
+function refreshMediaUrl(value: unknown, token: string | null): unknown {
+  if (typeof value !== "string" || !value.startsWith("/media/")) return value;
+  if (!token) throw new Error("replay_media_token_unavailable");
+  const url = new URL(value, "https://alertwerk.invalid");
+  url.searchParams.set("t", token);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+/** A copy of a built scene whose media addresses carry `token`. Throws if there is an address but no token. */
+export function refreshSceneMediaCredentials(value: unknown, token: string | null): unknown {
+  if (!isRecord(value)) return value;
+  const scene = structuredClone(value);
+  if (isRecord(scene.sound)) scene.sound.url = refreshMediaUrl(scene.sound.url, token);
+  if (isRecord(scene.tts)) scene.tts.url = refreshMediaUrl(scene.tts.url, token);
+  if (isRecord(scene.voice_order) && Array.isArray(scene.voice_order.parts)) {
+    scene.voice_order.parts = scene.voice_order.parts.map((part) =>
+      isRecord(part) ? { ...part, url: refreshMediaUrl(part.url, token) } : part);
+  }
+  if (Array.isArray(scene.layers)) {
+    scene.layers = scene.layers.map((layer) => {
+      if (!isRecord(layer) || !isRecord(layer.media)) return layer;
+      return { ...layer, media: { ...layer.media, url: refreshMediaUrl(layer.media.url, token) } };
+    });
+  }
+  return scene;
 }

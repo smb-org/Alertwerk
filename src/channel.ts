@@ -16,7 +16,7 @@ import {
   reboundStoredDecisionTrace
 } from "./channel/helpers";
 import {
-  QUEUE_TTL_MS,
+  MAIN_OVERLAY, QUEUE_TTL_MS,
   EVENTSUB_RECONCILE_DELAYS, CLEANUP_INTERVAL_MS, TOKEN_REVALIDATION_INTERVAL_MS,
   SUB_NOTICE_TTL_MS,
   PENDING_EVAL_WAKE_SQL, ACCOUNT_AGE_CACHE_TTL_MS,
@@ -40,6 +40,7 @@ import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
 import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
 import { dropUnusedSevenTv, nextSevenTvAt, refreshSevenTv } from "./channel/widgets/seventv";
+import { socketOverlay } from "./channel/delivery";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
 export { runVersionedMigrations } from "./channel/schema";
@@ -308,7 +309,7 @@ export class ChannelObject extends ChannelTestHooks {
           this.trackBackgroundWork(this.nextWake());
           return;
         }
-        if (!this.isOwner(socket, attachment.role)) {
+        if (!this.isPageOfItsScene(socket)) {
           closeSocket(socket, "not_owner");
           return;
         }
@@ -324,8 +325,10 @@ export class ChannelObject extends ChannelTestHooks {
     const latestGeneration = this.getWebSockets(attachment.role)
       .map((candidate) => readAttachment(candidate).ownerGen)
       .reduce((max, item) => Math.max(max, item), 0);
-    const wasOwner = this.isOwner(socket, attachment.role);
-    const previousOverlayOwner = attachment.role === "overlay" && !wasOwner ? this.getOwner("overlay") : null;
+    // `getOwner` for a page of any scene and before its `helloAt` moves: it keeps Topfi in sync.
+    const owner = this.getOwner(attachment.role);
+    const overlay = socketOverlay(socket);
+    const wasOwner = (overlay === MAIN_OVERLAY ? owner : this.findOwner(attachment.role, overlay)) === socket;
     attachment.helloAt = Math.max(Date.now(), latestHello + 1);
     const caps = attachment.role === "overlay" ? knownCaps(value.caps) : [];
     if (caps.length > 0) attachment.caps = caps; else delete attachment.caps;
@@ -335,7 +338,8 @@ export class ChannelObject extends ChannelTestHooks {
       delete attachment.prefetchKey;
       this.prefetchAttempted.delete(socket);
     }
-    this.writeKv(`${attachment.role}_owner_gen`, String(attachment.ownerGen));
+    // Never back: the page of one scene may say hello again while another scene already has a higher generation.
+    this.writeKv(`${attachment.role}_owner_gen`, String(Math.max(attachment.ownerGen, persistedGeneration)));
     socket.serializeAttachment(attachment);
     if (attachment.role === "overlay" && this.isOwner(socket, "overlay", false)) {
       this.sendTopfiState(socket);
@@ -343,7 +347,6 @@ export class ChannelObject extends ChannelTestHooks {
     }
     if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
-    if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.trackBackgroundWork(this.nextWake());
   }
 
@@ -352,7 +355,6 @@ export class ChannelObject extends ChannelTestHooks {
     this.handledWebSocketCloses.add(socket);
     const attachment = readAttachment(socket);
     this.autoResponseTimestampsForTest.delete(attachment.helloAt);
-    if (attachment.role === "overlay") this.requeueStoppedPlayback(attachment.ownerGen);
     if (attachment.role === "overlay") this.getOwner("overlay");
     this.trackBackgroundWork(this.nextWake());
   }

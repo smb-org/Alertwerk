@@ -226,7 +226,7 @@ describe("Import im Verlauf", () => {
         counters: [counter.name] },
       removed: [{ index: 0, weight_pct: 100, alert_record_ids: [alert.record_id] }] });
     for (const kind of ["rule", "alert", "list"]) {
-      for (const item of of(kind)) expect(item, kind).toMatchObject({ guarded: 1, after_print: null, state_version: 18 });
+      for (const item of of(kind)) expect(item, kind).toMatchObject({ guarded: 1, after_print: null, state_version: 19 });
     }
 
     // Only what is different on the blocklist, among the counters and in the settings.

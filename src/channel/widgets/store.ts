@@ -8,15 +8,13 @@ import type { ChangeContext } from "../changes/context";
 import { changeElement } from "../changes/element";
 import { tableLookup, type ReferenceLookup } from "../changes/lookup";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
+import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetOutdated } from "../overlay-caps";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
-import { currentData } from "./live";
-
-/** The only overlay there is; `widget_place` is ready for more. */
-const OVERLAY = "main";
+import { currentData, writeHidden } from "./live";
 
 interface WidgetFailure {
   ok: false;
@@ -143,7 +141,7 @@ export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedI
  */
 export function removeWidgetRows(ctx: Pick<ChangeContext, "sql" | "readKv" | "writeKv">, id: number, revision: number): void {
   raiseRevisionHighWater(ctx, revision);
-  ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ?", id);
+  writeHidden(ctx, id);
   ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ?", id);
   ctx.sql.exec("DELETE FROM widget WHERE id = ?", id);
 }
@@ -161,7 +159,7 @@ export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null):
        place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data
      FROM widget LEFT JOIN widget_place AS place ON place.widget_id = widget.id AND place.overlay = ?
        LEFT JOIN widget_live AS live ON live.widget_id = widget.id
-     ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, OVERLAY, ...(id === null ? [] : [id])).toArray();
+     ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, MAIN_OVERLAY, ...(id === null ? [] : [id])).toArray();
 }
 
 /** Where the widget is, or where a new one would be if the place is missing. */
@@ -176,7 +174,7 @@ export function isPlaced({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): boole
 
 /** `isPlaced` for one widget, without loading it and the round it may have. */
 export function hasPlace(ctx: Pick<ChangeContext, "sql">, id: number): boolean {
-  return ctx.sql.exec("SELECT 1 FROM widget_place WHERE widget_id = ? AND overlay = ?", id, OVERLAY).toArray().length > 0;
+  return ctx.sql.exec("SELECT 1 FROM widget_place WHERE widget_id = ? AND overlay = ?", id, MAIN_OVERLAY).toArray().length > 0;
 }
 
 /** Of the data only the notice: the rest is not meant for anybody outside. */
@@ -193,7 +191,7 @@ function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner
 function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, place: WidgetPlace): void {
   ctx.sql.exec(`INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (widget_id, overlay) DO UPDATE SET x = excluded.x, y = excluded.y, sw = excluded.sw`,
-  id, OVERLAY, place.x, place.y, place.sw);
+  id, MAIN_OVERLAY, place.x, place.y, place.sw);
 }
 
 /** Taken names are asked for beforehand, so that no other error can look like one. */

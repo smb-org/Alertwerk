@@ -52,16 +52,14 @@ export function readPersonalMediaState(sql: SqlStorage, plan: unknown, alertId: 
 
 /**
  * Wählt das Video der Person: die Wahl eines früheren Versuchs, sonst den Vorschlag des Vorladens, sonst ein
- * zufälliges. Alle drei übergehen das zuletzt gespielte. Nur wenn das Ereignis schon einmal gesendet wurde
- * (`redelivery`), gilt seine Wahl auch dann. Schreibt nichts, `chooseMedia` legt die Wahl ab.
+ * zufälliges. Alle drei übergehen das zuletzt gespielte. Schreibt nichts, `chooseMedia` legt die Wahl ab.
  */
 export function pickPersonalMedia(ctx: Pick<MediaChoiceContext, "sql" | "random">, plan: unknown,
-  alertId: number | null, redelivery: boolean): PersonalMediaPick | null {
+  alertId: number | null): PersonalMediaPick | null {
   const state = readPersonalMediaState(ctx.sql, plan, alertId);
   if (!state || state.issue !== null) return state;
   const { target, videos } = state;
   const { choice, preload } = plannedVideos(plan, alertId, videos);
-  if (redelivery && choice) return { issue: null, target, video: choice };
   const fresh = freshPersonalVideos(ctx.sql, state.user_id, videos);
   const video = [choice, preload].find((planned) => planned && fresh.includes(planned)) ?? draw(fresh, ctx.random);
   return { issue: null, target, video };

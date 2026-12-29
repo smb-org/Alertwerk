@@ -7,9 +7,9 @@ import { fixtureFor } from "../../src/fixtures";
 import type { WorkerEnvironment } from "../../src/index";
 import { validateComposition } from "../../src/shared/compose";
 import { alertSpeech } from "../../src/shared/speech";
-import type { AlertDocument, TextLayer, VideoLayer } from "../../src/shared/types";
+import type { AlertDocument, AlertFrame, TextLayer, VideoLayer } from "../../src/shared/types";
 import {
-  EXPECTED_DELIVERY, SPEECH_BASELINE, VOICE_BASELINE_MEDIA, VOICE_SCENE_BASELINE, type DeliveryText
+  EXPECTED_DELIVERY, EXPECTED_PLACED_DELIVERY, SPEECH_BASELINE, VOICE_BASELINE_MEDIA, VOICE_SCENE_BASELINE, type DeliveryText
 } from "../fixtures/voice-scene-baseline";
 import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
@@ -43,8 +43,10 @@ interface StageChannel {
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
-  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown }>): Promise<void>;
+  setFetchFixturesForTest(responses: FetchFixture[]): Promise<void>;
 }
+
+interface FetchFixture { path?: string; bodyIncludes?: string; status?: number; body?: unknown }
 
 const SPEECH_MS = 5_000;
 const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
@@ -67,7 +69,30 @@ function voiceDocument(mediaId: number, anchored = false): AlertDocument {
     tts: { ...doc.tts, enabled: true, text: "Danke", read_user_text: true }, layers: [...layers, clip] };
 }
 
-async function setup(options: { anchored?: boolean; trimmed?: boolean; caps?: string[] } = {}) {
+const FRAME: AlertFrame = { w: 800, h: 600, x: 12.5, y: 20, sw: 40 };
+
+/** A small alert with one text and a video of 12 s, with a canvas and place of its own if `framed`. */
+function placedDocument(mediaId: number, framed: boolean, ordered: boolean): AlertDocument {
+  const doc = createStandardAlertDocument();
+  const title: TextLayer = { id: "title", type: "text", name: "Titel", text: "{name}", role: "main",
+    font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null, shadow: null, align: "center",
+    valign: "middle", max_lines: 1, bg: null, x: 0, y: 60, w: 100, h: 20, z: 2, opacity: 1, enter: still, exit: still,
+    states: ["normal"] };
+  const clip: VideoLayer = { id: "clip", type: "video", name: "Clip", media_id: mediaId, audio: true, loop: false,
+    fit: "cover", x: 0, y: 0, w: 100, h: 50, z: 1, opacity: 1, enter: still, exit: still, states: ["normal"] };
+  return { ...doc, ...(framed ? { frame: FRAME } : {}),
+    duration: { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true },
+    tts: { ...doc.tts, enabled: ordered, text: "Danke", read_user_text: true,
+      ...(ordered ? { order: { announcement: "before", message: "after" } } : {}) },
+    layers: [title, clip] };
+}
+
+/** Answer of the speech service for exactly this text. */
+const speechAnswer = (text: string, ms: number): FetchFixture =>
+  ({ bodyIncludes: JSON.stringify({ text }), body: { audioContent: btoa("x".repeat(ms * 4)) } });
+
+async function setup(options: { anchored?: boolean; trimmed?: boolean; caps?: string[];
+  doc?: (mediaId: number) => AlertDocument } = {}) {
   const channelId = uniqueTwitchId();
   const stub = env.CHANNEL.getByName(channelId);
   channelStubs.add(stub as unknown as ChannelAlarmStub);
@@ -100,7 +125,7 @@ async function setup(options: { anchored?: boolean; trimmed?: boolean; caps?: st
   const mediaId = await instance.insertMediaForTest("video", "clip", 12_000);
   if (options.trimmed) await request(`/media/${String(mediaId)}`, "PATCH", { trim_start_ms: 2_000, trim_end_ms: 8_000 }, 200);
   const created = await request("/alerts", "POST",
-    { name: "Stimme", doc: voiceDocument(mediaId, options.anchored), expected_revision: 0 }, 201);
+    { name: "Stimme", doc: options.doc?.(mediaId) ?? voiceDocument(mediaId, options.anchored), expected_revision: 0 }, 201);
   const ruleId = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ id: number }>(
     "SELECT id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1").one().id);
   await instance.setLegacyRuleActionsForTest(ruleId, [],
@@ -143,9 +168,15 @@ async function setup(options: { anchored?: boolean; trimmed?: boolean; caps?: st
 }
 
 function expectDelivery(actual: DeliveryText, name: keyof typeof EXPECTED_DELIVERY): void {
-  const expected: DeliveryText = EXPECTED_DELIVERY[name];
+  expectTexts(actual, EXPECTED_DELIVERY[name]);
+}
+
+function expectTexts(actual: DeliveryText, expected: DeliveryText): void {
   expect(actual.packet).toBe(expected.packet);
-  expect(actual.render).toBe(expected.render);
+  // `overlays` came later than the references. Everything else is compared as text, in its order.
+  const { overlays, ...render } = JSON.parse(actual.render) as Record<string, unknown>;
+  expect(JSON.stringify(render)).toBe(expected.render);
+  expect(overlays).toEqual({ main: "sent" });
 }
 
 describe("delivery baseline without an order of speech", () => {
@@ -184,5 +215,28 @@ describe("delivery baseline without an order of speech", () => {
     const test = await setup();
     await test.instance.setBlockTermsForTest(["Danke"]);
     expectDelivery(await test.play("policy"), "blocked term in the template");
+  });
+});
+
+describe("delivery baseline with and without a place of its own", () => {
+  it.each([["with frame", true], ["without frame", false]] as const)(
+    "keeps delivery and replay of a trimmed video %s", async (name, framed) => {
+      const test = await setup({ trimmed: true, doc: (mediaId) => placedDocument(mediaId, framed, false) });
+      expectTexts(await test.play("trimmed"), EXPECTED_PLACED_DELIVERY[`trim, ${name}`]);
+      expectTexts(await test.replay("trimmed"), EXPECTED_PLACED_DELIVERY[`trim, ${name}, replay`]);
+    });
+
+  it.each([
+    ["with frame", "with voice_parts", true, ["trim", "after_voice", "voice_parts"]],
+    ["with frame", "without voice_parts", true, ["trim", "after_voice"]],
+    ["without frame", "with voice_parts", false, ["trim", "after_voice", "voice_parts"]],
+    ["without frame", "without voice_parts", false, ["trim", "after_voice"]]
+  ] as const)("keeps delivery and replay of an order of speech %s for a page %s", async (name, page, framed, caps) => {
+    const test = await setup({ caps: [...caps], doc: (mediaId) => placedDocument(mediaId, framed, true) });
+    await test.instance.setFetchFixturesForTest(page === "with voice_parts"
+      ? [speechAnswer("Danke", 3_000), speechAnswer("Hallo zusammen!", 5_000)]
+      : [speechAnswer("Danke Hallo zusammen!", 8_000)]);
+    expectTexts(await test.play("ordered"), EXPECTED_PLACED_DELIVERY[`order, ${name}, page ${page}`]);
+    expectTexts(await test.replay("ordered"), EXPECTED_PLACED_DELIVERY[`order, ${name}, page ${page}, replay`]);
   });
 });

@@ -15,6 +15,7 @@ import {
 } from "./constants";
 import { MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelAdmin } from "./admin";
+import type { DeliveryOverlay } from "./delivery";
 import type { WidgetTiming } from "./widgets/chat-tap";
 import { parseSevenTvEmotes, SEVENTV_CHANNEL_KEY, SEVENTV_TEST_KEY, storeSevenTv } from "./widgets/seventv";
 
@@ -415,12 +416,28 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     for (const table of ["widget_live", "widget_place", "widget"]) this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
   }
 
+  private dropSchema19ForTest(): void {
+    for (const table of ["widget_live_overlay", "overlay_alert", "overlay"]) {
+      this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    }
+  }
+
+  /** The state before migration 19: without the tables for scenes. */
+  async prepareSchema18ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.dropSchema19ForTest();
+      this.writeKv("schema_version", "18");
+    });
+  }
+
   async prepareSchema15ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       this.writeKv("schema_version", "15");
     });
   }
@@ -432,6 +449,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       this.writeKv("schema_version", "14");
     });
   }
@@ -442,6 +460,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(media)").toArray()
         .map((column) => column.name);
       for (const name of ["trim_start_ms", "trim_end_ms"]) {
@@ -454,11 +473,11 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   /**
    * Turns schema 16 into schema 17 without the migration: both change tables with their indexes, `media.trashed_at` and
    * the three activation columns on rule. This is the fixed contract of schema 17 that migration 17 is compared with,
-   * not a draft of it. Does nothing on a channel that already is on version 17 or 18.
+   * not a draft of it. Does nothing on a channel that already is on version 17, 18 or 19.
    */
   async prepareSchema17ForTest(): Promise<void> {
     this.requireTestMode();
-    if (["17", "18"].includes(this.readKv("schema_version") ?? "")) return;
+    if (["17", "18", "19"].includes(this.readKv("schema_version") ?? "")) return;
     this.ctx.storage.transactionSync(() => {
       for (const statement of [
         `CREATE TABLE change_entry (
@@ -522,6 +541,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       this.writeKv("schema_version", "13");
     });
   }
@@ -574,6 +594,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
@@ -597,6 +618,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
@@ -617,6 +639,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "10");
     });
@@ -982,6 +1005,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropMediaTrimColumnsForTest();
       this.dropSchema17ForTest();
       this.dropSchema18ForTest();
+      this.dropSchema19ForTest();
       const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
       if (ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
         this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN is_legacy_fallback");
@@ -1216,6 +1240,20 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.requireTestMode();
     const owner = this.getOwner(role);
     return owner ? readAttachment(owner).helloAt : null;
+  }
+
+  /** Replaces the scenes every alert is in; null restores the real ones. */
+  setDeliveryOverlaysForTest(overlays: DeliveryOverlay[] | null): void {
+    this.requireTestMode();
+    this.deliveryOverlaysOverrideForTest = overlays;
+  }
+
+  /** Puts the open page with this `helloAt` into a scene. */
+  setSocketOverlayForTest(helloAt: number, overlay: string): void {
+    this.requireTestMode();
+    const socket = this.getWebSockets("overlay").find((candidate) => readAttachment(candidate).helloAt === helloAt);
+    if (!socket) throw new TypeError("overlay_socket_missing");
+    socket.serializeAttachment({ ...readAttachment(socket), overlay });
   }
 
   async setAutoResponseFreshnessForTest(helloAt: number, fresh: boolean): Promise<void> {

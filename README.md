@@ -56,7 +56,7 @@ Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und
 | 22174 | Für den Twitch-Mock reserviert |
 | 22175 | Playwright-E2E-Worker |
 
-Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Der jeweils neueste Overlay-Socket übernimmt die Wiedergabe; ein zusätzlicher Tab verschiebt sie vorübergehend von OBS in den Tab.
+Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Der jeweils neueste Overlay-Socket übernimmt die Wiedergabe; ein zusätzlicher Tab verschiebt sie ab dem nächsten Alert vorübergehend von OBS in den Tab. Ein laufender Alert bleibt, wo er begonnen hat.
 
 ## Test-Alert senden
 

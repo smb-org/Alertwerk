@@ -19,6 +19,8 @@ export interface SocketAttachment {
   counter?: string | null;
   /** Known capabilities from the overlay `hello` (currently only `trim`). */
   caps?: string[];
+  /** Key of the scene the page belongs to; without one it is the first scene (`main`). */
+  overlay?: string;
   /** `nextPrefetchKey` after the last prefetch attempt on this socket. */
   prefetchKey?: string;
 }

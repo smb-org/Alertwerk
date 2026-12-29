@@ -1,10 +1,10 @@
 import { env, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
-import { addChannel, call, identity, manageChannels, newRule, openOverlay, play, send, sql, type Channel,
+import { addChannel, call, identity, manageChannels, newRule, openOverlay, play, sql, type Channel,
   type Json } from "./restore-fixtures";
 import { leaveSchema19, raiseToSchema19 } from "./schema-19";
-import { exportOf, importInto, LOCAL_CHAT, newWidget, show, withoutReconciliation } from "./widget-fixtures";
+import { LOCAL_CHAT, newWidget, show, withoutReconciliation } from "./widget-fixtures";
 
 // The way back from a later version as one run. Going up again follows with real scenes.
 
@@ -17,9 +17,6 @@ const TYPES = [["A", "channel.cheer", "1"], ["B", "channel.follow", "2"], ["C", 
 
 const rows = (channel: Channel, table: string, order = "id"): Promise<Json[]> =>
   sql(channel, `SELECT * FROM ${table} ORDER BY ${order}`);
-const kept = async (channel: Channel): Promise<Json[][]> => [await rows(channel, "alert"), await rows(channel, "rule"),
-  await rows(channel, "change_entry", "seq"), await rows(channel, "change_element")];
-
 const liveRun = async (channel: Channel): Promise<number> =>
   (await sql(channel, "SELECT shown_at FROM widget_live"))[0]!.shown_at as number;
 
@@ -44,7 +41,7 @@ describe("Rückfall von Schema 19", () => {
     // Before the rollback.
     const a = await createAlert(channel, "A");
     const b = await createAlert(channel, "B");
-    const ruleA = await createRuleFor(channel, 0, a);
+    await createRuleFor(channel, 0, a);
     await createRuleFor(channel, 1, b);
     const widget = await newWidget(channel);
     await show(channel, widget);
@@ -86,29 +83,16 @@ describe("Rückfall von Schema 19", () => {
         .toEqual([{ status: "done" }]));
     }
 
-    // Deleting and importing stay locked and change nothing.
-    const exported = await exportOf(channel);
-    const before = await kept(channel);
-    const current = (await call(channel, "GET", "/alerts")).alerts as Json[];
-    const deletion = await send(channel, "DELETE", `/alerts/${String(b.id)}`, identity(current.find(({ id }) => id === b.id)!));
-    expect(await deletion.json()).toEqual({ error: "delete_locked" });
-    expect(deletion.status).toBe(503);
-    expect(await importInto(channel, exported)).toEqual({ status: 503, body: { error: "delete_locked" } });
-    expect(await kept(channel)).toEqual(before);
-    expect(before[1]!.map((rule) => rule.id)).toContain(ruleA.id);
-
     // What the later version stored about the alerts is as it was, and C has nothing.
     expect(await rows(channel, "overlay_alert", "overlay, alert_record_id")).toEqual(overlayAlert);
 
-    // A new run of the widget gets an earlier time than the old one; the old row stays and does not count for it.
+    // A new run of the widget gets an earlier time than the old one.
     await call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
     // After the restart the state of the subscriptions is no longer the local one in which a chat widget can be shown.
     await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     await show(channel, widget);
     const newRun = await liveRun(channel);
     expect(newRun).toBeLessThan(oldRun);
-    expect(await sql(channel, "SELECT widget_id, overlay, run_at FROM widget_live_overlay"))
-      .toEqual([{ widget_id: widget.id, overlay: "main", run_at: oldRun }]);
 
     expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "19" }]);
   });

@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AlertTarget } from "../../src/channel/delivery";
 import { playedMedia, summaryWithMedia } from "../../src/channel/media-choice";
 import { markPersonalMediaPlayed, readPersonalMediaState } from "../../src/channel/personal-media";
 import type { EventSqlRow } from "../../src/channel/types";
@@ -7,6 +8,7 @@ import {
   cleanupPersonalMedia, imageLayer, mediaDocument, mediaUrl, person, personalAlert, setupPersonalMedia, videoLayer,
   type Overlay
 } from "./personal-media-fixtures";
+import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { holdFetchRequest } from "./test-lifecycle";
 
@@ -140,22 +142,7 @@ describe("Vorschlag des Vorladens", () => {
   });
 });
 
-describe("Zustellwiederholung", () => {
-  it.each(BOTH)("behält das Video des Ereignisses (%s)", async (_name, list) => {
-    const test = await setupPersonalMedia();
-    const { videos } = await personalAlert(test, { list, durations: [5_000, 5_000, 5_000] });
-    await test.instance.setMediaRandomForTest([0.5]);
-    await test.enqueue("broken");
-    const first = await test.deliver();
-    const second = await test.reconnect("broken");
-    await test.instance.setMediaRandomForTest([0, 0]);
-    const again = await test.deliver(second);
-    expect(again.delivery_id).not.toBe(first.delivery_id);
-    expect(mediaUrl(again)).toBe(mediaUrl(first));
-    expect(await test.chosen("broken")).toBe(videos[1]);
-    expect(await test.lastPlayed()).toEqual([["1001", videos[1]]]);
-  });
-
+describe("zurückgelegtes Ereignis", () => {
   it("wählt neu, wenn das Video inzwischen gelöscht ist", async () => {
     const test = await setupPersonalMedia();
     const { videos } = await personalAlert(test);
@@ -167,23 +154,6 @@ describe("Zustellwiederholung", () => {
     expect(mediaUrl(await test.deliver(second))).toContain("media%2Fb?");
     expect(await test.chosen("deleted")).toBe(videos[1]);
   });
-
-  it.each([["bekommt", false], ["verliert", true]] as const)(
-    "behält das Video, wenn der Alert eine Medienliste %s", async (_name, list) => {
-      const test = await setupPersonalMedia();
-      const { alertId, own, videos } = await personalAlert(test, { list });
-      await test.instance.setMediaRandomForTest([0.99, 0, 0]);
-      await test.enqueue("changed");
-      await test.deliver();
-      const second = await test.reconnect("changed");
-      await test.instance.setAlertDocRawForTest(alertId, JSON.stringify(mediaDocument([
-        videoLayer(own[0]!, { id: "other", ...(list ? {} : { media_list: { ids: own } }) })])));
-      const again = await test.deliver(second);
-      expect(mediaUrl(again, "other")).toContain("media%2Fb?");
-      expect((await test.plan("changed")).personal_media).toMatchObject({
-        choice: { alert_id: alertId, layer_id: "other", media_id: videos[1] } });
-      expect((await test.render("changed")).media_choice).toMatchObject({ media_id: videos[1], personal: true });
-    });
 
   it("räumt Wahl und Grund des früheren Versuchs auf", async () => {
     const test = await setupPersonalMedia();
@@ -197,8 +167,7 @@ describe("Zustellwiederholung", () => {
     expect(await test.render("turns")).toMatchObject({ personal_media_issue: "no_video" });
     expect(await test.render("turns")).not.toHaveProperty("media_choice");
 
-    // Mehr als eine Trennung lässt das Ereignis scheitern, deshalb kommt es hier von Hand zurück in die Warteschlange.
-    await test.sql("UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, owner_gen = NULL WHERE message_id = 'turns'");
+    await putBack(test.stub, "turns", { sentBefore: false });
     await test.trash(videos[0]!, false);
     expect(mediaUrl(await test.deliver(second))).toContain("media%2Fa?");
     expect(await test.render("turns")).toMatchObject({ media_choice: { personal: true } });
@@ -210,7 +179,7 @@ describe("Wahl, die vor dem Senden zurückgestellt wurde", () => {
   /** Regel für eine Person, deren Avatar Twitch erst nennt: So lässt sich die Vorbereitung anhalten. */
   async function heldPerson(list: boolean) {
     const test = await setupPersonalMedia();
-    const { alertId, videos } = await personalAlert(test, { list, durations: [5_000, 5_000, 5_000] });
+    const { alertId, own, videos } = await personalAlert(test, { list, durations: [5_000, 5_000, 5_000] });
     const userId = uniqueTwitchId();
     await test.addRule([{ type: "alert", alert_id: alertId }], [person(userId, videos)]);
     await test.instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [] } }]);
@@ -226,7 +195,7 @@ describe("Wahl, die vor dem Senden zurückgestellt wurde", () => {
       expect((await test.render(id)).reason).toBe("owner_changed");
       return next;
     };
-    return { test, videos, userId, abortInPrep };
+    return { test, alertId, own, videos, userId, abortInPrep };
   }
 
   it.each(BOTH)("weicht aus, wenn ein überholendes Ereignis derselben Person ihr Video spielt (%s)", async (_name, list) => {
@@ -259,19 +228,20 @@ describe("Wahl, die vor dem Senden zurückgestellt wurde", () => {
     expect(await test.chosen("alone")).toBe(videos[2]);
   });
 
-  it("bleibt nach dem Senden gebunden, auch wenn die Wiederholung in der Vorbereitung abbricht", async () => {
-    const { test, videos, userId, abortInPrep } = await heldPerson(false);
-    await test.instance.setMediaRandomForTest([0, 0.99, 0.99]);
-    await test.enqueue("sent", userId);
-    const first = await test.deliver();
-    await test.reconnect("sent");
-    expect(await test.lastPlayed()).toEqual([[userId, videos[0]]]);
-    const third = await abortInPrep("sent");
-    expect(await test.row("sent")).toMatchObject({ delivery_attempts: 1 });
-    const again = await test.deliver(third);
-    expect(again.delivery_id).not.toBe(first.delivery_id);
-    expect(mediaUrl(again)).toBe(mediaUrl(first));
-  });
+  it.each([["bekommt", false], ["verliert", true]] as const)(
+    "behält das Video, wenn der Alert eine Medienliste %s", async (_name, list) => {
+      const { test, alertId, own, videos, userId, abortInPrep } = await heldPerson(list);
+      await test.instance.setMediaRandomForTest([0.5, 0, 0]);
+      await test.enqueue("changed", userId);
+      const second = await abortInPrep("changed");
+      await test.instance.setAlertDocRawForTest(alertId, JSON.stringify(mediaDocument([
+        videoLayer(own[0]!, { id: "other", ...(list ? {} : { media_list: { ids: own } }) })])));
+      const again = await test.deliver(second);
+      expect(mediaUrl(again, "other")).toContain("media%2Fb?");
+      expect((await test.plan("changed")).personal_media).toMatchObject({
+        choice: { alert_id: alertId, layer_id: "other", media_id: videos[1] } });
+      expect((await test.render("changed")).media_choice).toMatchObject({ media_id: videos[1], personal: true });
+    });
 });
 
 describe("was die Wahl nicht berührt", () => {
@@ -299,13 +269,14 @@ describe("was die Wahl nicht berührt", () => {
     await test.patchPlan("stale", "$.text_override", "Frischer Text");
     await runInDurableObject(test.stub, async (instance, state) => {
       const channel = instance as unknown as { getOwner(role: "overlay"): WebSocket; fetcher: typeof fetch;
-        buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number, deadlineAt: number,
+        buildAndSendReservedAlert(row: EventSqlRow, targets: AlertTarget[], deadlineAt: number,
           fetcher: typeof fetch): Promise<void> };
       const owner = channel.getOwner("overlay");
       const { ownerGen } = owner.deserializeAttachment() as { ownerGen: number };
       state.storage.sql.exec("UPDATE event SET status = 'playing', phase = 'prep', deadline_at = ?, owner_gen = ? WHERE seq = ?",
         Date.now() + 10_000, ownerGen, stale.seq);
-      await channel.buildAndSendReservedAlert(stale, owner, ownerGen, Date.now() + 8_000, channel.fetcher);
+      await channel.buildAndSendReservedAlert(stale, [{ overlay: { key: "main", view: null }, socket: owner, ownerGen }],
+        Date.now() + 8_000, channel.fetcher);
     });
     await vi.waitFor(() => expect(test.overlay.alerts()).toHaveLength(1));
     expect(test.overlay.alerts()[0]!.scene.layers.some((layer) => layer.text === "Frischer Text")).toBe(true);

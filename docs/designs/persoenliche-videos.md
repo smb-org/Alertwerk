@@ -160,7 +160,7 @@ Eine freie Funktion in `src/shared/personal-media.ts` bestimmt aus dem Alert-Dok
 Ein eigenes Modul `src/channel/personal-media.ts` mit freien Funktionen und dem Kontext von `MediaChoiceContext`; `kv` liest und schreibt es über dessen `sql`. `chooseMedia` (`src/channel/media-choice.ts`) ruft es in seiner Transaktion zuerst auf:
 
 1. Kein `plan.personal_media`, keine Ziel-Ebene oder kein vorhandenes Video der Person (nicht im Papierkorb, Art `video`): Es gilt die Medienliste des Alerts wie bisher. Der Grund kommt in `render`, und eine `choice` aus einem früheren Versuch entfällt aus dem Plan.
-2. Steht schon eine `choice` für denselben Alert im Plan und ist ihr Video vorhanden, gilt sie weiter, wenn das Ereignis schon einmal gesendet wurde (Zustellwiederholung, `delivery_attempts` größer 0). Kam es vor dem Senden zurück in die Warteschlange, etwa weil das Overlay während der Vorbereitung wechselte, zählt die `choice` wie ein Vorschlag: nur, wenn sie nicht das zuletzt gespielte Video der Person ist. Die Ebene wird neu bestimmt, sie kann inzwischen ersetzt worden sein.
+2. Steht schon eine `choice` für denselben Alert im Plan und ist ihr Video vorhanden (das Ereignis kam vor dem Senden zurück in die Warteschlange, etwa weil das Overlay während der Vorbereitung wechselte), zählt sie wie ein Vorschlag: nur, wenn sie nicht das zuletzt gespielte Video der Person ist. Die Ebene wird neu bestimmt, sie kann inzwischen ersetzt worden sein. Nach dem Senden wird nie neu zugestellt.
 3. Sonst gilt der Vorschlag `preload`, wenn er vorhanden und nicht das zuletzt gespielte Video der Person ist.
 4. Sonst gleichverteilt unter den vorhandenen Videos der Person, ohne das zuletzt gespielte. Bei nur einem entfällt der Ausschluss.
 5. `choice` in `plan` und `media_choice` in `render` schreiben. `plan.media_choice` der Liste entfällt.
@@ -169,7 +169,6 @@ Ein eigenes Modul `src/channel/personal-media.ts` mit freien Funktionen und dem 
 „Zuletzt gespielt“ wird nur dort geschrieben, nie beim Vorladen und nie schon bei der Wahl. Während ein Alert vorbereitet wird, läuft kein Vorladen (`prefetchTarget`), ein Vorschlag sieht also keinen veralteten Stand. Damit folgt für eine Person in der tatsächlichen Abspielfolge nie dasselbe Video auf sich selbst, auch wenn ein Ereignis mit Priorität überholt.
 
 - **Die Medienliste bleibt unberührt:** `media_last_id` und `media_next_id` des Alerts werden nicht gelesen und nicht geschrieben.
-- **Zustellwiederholung:** derselbe Eintrag, wie bei der Liste.
 - **Replay:** spielt die gespeicherte Szene, ändert nichts. Ist das Video inzwischen gelöscht, fehlt es im Replay, und das Log nennt es weiter; so ist es bei der Medienliste heute auch (`replayEvent`, `src/channel/admin.ts`).
 - **Regeltest:** durchläuft dieselben Schritte und zählt für „zuletzt gespielt“, wie ein zufälliger Test bei der Liste. Der Alert-Test im Alert-Editor (`force_alert_id`) läuft ohne Regel und kennt keine Person.
 - **Maßgeblich ist der Stand beim Wählen.** Wird das Video in den Sekunden danach gelöscht, fehlt es für dieses Mal, der Rest des Alerts läuft.
@@ -382,7 +381,7 @@ Regelliste und Linienplan:
 | Video nach dem Auswerten gelöscht | Wahl unter den übrigen; ohne übrige spielt der Alert unverändert |
 | Alert der Regel verliert seine Video-Ebene | Alert spielt unverändert, Event-Log nennt den Grund, Regelzeile warnt |
 | Alert nach dem Auswerten gespeichert | Ziel-Ebene wird beim Abspielen neu bestimmt |
-| Zustellwiederholung nach Verbindungsabbruch | dasselbe Video |
+| Verbindungsabbruch nach dem Senden | der Alert wird nicht noch einmal gesendet |
 | Replay | gespeicherte Szene, „zuletzt gespielt“ unverändert; ein inzwischen gelöschtes Video fehlt |
 | Topfi übernimmt | kein lokales Video; „zuletzt gespielt“ unverändert |
 | Topfi lehnt ab | Ersatz-Alert mit dem Video der Person, nicht vorgeladen |
@@ -401,7 +400,7 @@ Worker (`tests/worker`):
 - `evaluate`: trifft für Person in der Tabelle, `miss` sonst, anonymes Geschenk ohne und mit gesetzter ID, gesperrte Person, weitere Bedingungen, Cooldown, Varianten, Plan trägt Person und Videos. Die Spur enthält die Tabelle nicht.
 - Geschenk-Reihenfolge: Regel mit und ohne Haken, Person als Schenkende.
 - Ziel-Ebene: alle Zeilen der Tabelle in [Ziel-Ebene](#ziel-ebene).
-- Auswahl: nie dasselbe zweimal, auch wenn ein Ereignis derselben Person mit Priorität überholt; ein Video, gelöschtes Video, Zustellwiederholung, Replay, Topfi-Ersatz über `startLocalFallback`, Liste des Alerts bleibt unberührt (`media_last_id`, `media_next_id`), parallel geschriebene Aktionsergebnisse bleiben erhalten.
+- Auswahl: nie dasselbe zweimal, auch wenn ein Ereignis derselben Person mit Priorität überholt; ein Video, gelöschtes Video, vor dem Senden zurückgelegtes Ereignis, Replay, Topfi-Ersatz über `startLocalFallback`, Liste des Alerts bleibt unberührt (`media_last_id`, `media_next_id`), parallel geschriebene Aktionsergebnisse bleiben erhalten.
 - Szene und Länge: mit und ohne Liste, mit `exact`, mit fester Dauer, mit Zuschnitt. Ohne Liste mit zwei Videos (2 s für die Person, 12 s daneben) und `tts.order` „Ansage davor, Nachricht danach“: `visual_ms` bleibt 12 s, beide Ebenen stehen in `video.ends`.
 - Vorladen: Bei unveränderter Reihenfolge läuft das vorgeladene Video; der Vorschlag schreibt „zuletzt gespielt“ nicht; kein Vorschlag, solange Topfi übernehmen kann; ein Vorladen je Stand.
 - Öffentlicher Weg `POST …/test` mit `force_rule_id` und `force_person_id` bis zur Zustellung ans Overlay: Die Szene zeigt ein Video der Person, das Ereignis trägt die künstliche ID, eine Topfi-Hülle enthält die echte nicht. Unbekannte Person: `400`.
@@ -422,14 +421,14 @@ Fixtures nutzen erfundene Namen und kurze IDs; keine langen Ziffernfolgen.
 - [ ] Eine Sub-Regel mit Tabelle greift nur für eingetragene Personen; alle anderen bekommen die nächste Regel.
 - [ ] Der Alert spielt mit dem Video der Person. Text, Farben, Stimme und Dauer-Einstellung stammen aus dem Alert, „Eigener Text“ aus der Regel.
 - [ ] Das Video steht nicht in der Medienliste des Alerts, und deren Abwechslung ist nach dem Abspielen unverändert.
-- [ ] Bei mindestens zwei Videos folgt für dieselbe Person nie dasselbe direkt auf sich selbst, auch nicht bei überholendem Prioritäts-Ereignis; ausgenommen ist nur die Zustellwiederholung.
+- [ ] Bei mindestens zwei Videos folgt für dieselbe Person nie dasselbe direkt auf sich selbst, auch nicht bei überholendem Prioritäts-Ereignis.
 - [ ] Verschenkt eine Person aus der Tabelle Subs, läuft ihr Video nur mit dem Haken an der Regel. Anonyme Geschenke treffen nie, auch nicht mit gesetzter ID.
 - [ ] Eine umbenannte Person bekommt weiter ihr Video; der Editor zeigt den neuen Namen.
 - [ ] Videos mit 2 s, 12 s und 41 s laufen bei „so lang wie das Video“ 2 s, 12 s und 30 s, mit und ohne Medienliste im Alert.
 - [ ] Ein zugeschnittenes Video läuft in seinem Ausschnitt; ein Alert mit Sprachablauf endet nicht in der Frist.
 - [ ] In einem Alert ohne Medienliste mit zwei Videos läuft das zweite neben einem kürzeren Video der Person zu Ende, mit und ohne Sprachablauf.
 - [ ] Ändert sich die Reihenfolge der Warteschlange nicht, läuft das vorgeladene Video.
-- [ ] Zustellwiederholung und Replay spielen das Video des Ereignisses.
+- [ ] Ein Replay spielt das Video des Ereignisses.
 - [ ] Ein zugeordnetes Video lässt sich nicht löschen; die Mediathek nennt Regel und Person.
 - [ ] Hat der Alert keine Video-Ebene, speichert die Regel, warnt im Editor und in der Regelzeile, und der Alert spielt unverändert.
 - [ ] Die Tabelle übersteht Export und Import; ein fehlendes Video wird gemeldet und entfällt erst nach Bestätigung.

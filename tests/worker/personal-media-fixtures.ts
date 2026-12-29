@@ -7,6 +7,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import type { ChangeActor } from "../../src/shared/changes";
 import type { AlertDocument, ImageLayer, ResolvedScene, VideoLayer } from "../../src/shared/types";
 import { actorHeaders, testActor } from "./actor";
+import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -174,10 +175,9 @@ export async function setupPersonalMedia(options: { activate?: (channelId: strin
     await finish(replayId, alert);
     return { id: replayId, alert };
   };
-  /** Trennt das Overlay vor `started`; das Ereignis steht danach wieder in der Warteschlange. */
+  /** Legt das Ereignis zurück in die Warteschlange und öffnet eine neue Overlay-Seite. */
   const reconnect = async (id: string): Promise<Overlay> => {
-    overlay.socket.close();
-    await vi.waitFor(async () => expect(await row(id)).toMatchObject({ status: "queued" }));
+    await putBack(stub, id, { sentBefore: false });
     return openOverlay(instance, channelId, CAPS);
   };
   const openSecond = (): Promise<Overlay> => openOverlay(instance, channelId, CAPS);

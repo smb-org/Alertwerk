@@ -61,7 +61,7 @@ Schreiben in diese Spalten ändert weder `revision` noch `updated_at`, damit ein
 **Je Ereignis:**
 
 - `plan.media_choice: { alert_id, layer_id, media_id, forced? }` ist die verbindliche Wahl.
-- `render.media_choice: { media_id, name, kind }` ist der Stand für das Event-Log. Er bleibt nur, wenn die gespielte Szene die Ebene der Wahl enthält; fehlt sie (anonymer Cheer, gesperrte Person, Ebene nur im Zustand normal), nennt das Log kein Medium. `plan.media_choice` bleibt davon unberührt, damit eine Neuzustellung denselben Eintrag trifft.
+- `render.media_choice: { media_id, name, kind }` ist der Stand für das Event-Log. Er bleibt nur, wenn die gespielte Szene die Ebene der Wahl enthält; fehlt sie (anonymer Cheer, gesperrte Person, Ebene nur im Zustand normal), nennt das Log kein Medium. `plan.media_choice` bleibt davon unberührt, damit ein vor dem Senden zurückgelegtes Ereignis denselben Eintrag trifft.
 
 ### Auswahl und Persistenz
 
@@ -74,11 +74,11 @@ Die Auswahl läuft synchron am Anfang von `buildAndSendReservedAlert` (`src/chan
 
 Weitere Regeln:
 
-- **Wiederholung eines Ereignisses geht vor:** Wird ein Alert nach einem Verbindungsabbruch erneut zugestellt, spielt er seinen gespeicherten Eintrag, auch wenn ein überholender Alert gerade denselben gespielt hat. Das ist die einzige Ausnahme vom Wiederholungsverbot.
-- „Zuletzt gespielt“ wird beim Wählen gesetzt, nicht beim bestätigten Start. Scheitert die Zustellung endgültig, wird der Eintrag beim nächsten Mal übersprungen; das ist unschädlich **(F)**. Eine Zustellwiederholung behält ihre Wahl, verbucht sie aber erneut als `media_last_id` und leert `media_next_id`, falls dort derselbe Eintrag steht. Sonst könnte ein frisches Ereignis denselben Eintrag direkt danach noch einmal spielen.
+- **Wiederholung eines Ereignisses geht vor:** Wird ein Alert vor dem Senden zurückgelegt und neu vorbereitet, spielt er seinen gespeicherten Eintrag, auch wenn ein überholender Alert gerade denselben gespielt hat. Das ist die einzige Ausnahme vom Wiederholungsverbot.
+- „Zuletzt gespielt“ wird beim Wählen gesetzt, nicht beim bestätigten Start. Scheitert die Zustellung endgültig, wird der Eintrag beim nächsten Mal übersprungen; das ist unschädlich **(F)**. Ein zurückgelegtes Ereignis behält seine Wahl, verbucht sie aber erneut als `media_last_id` und leert `media_next_id`, falls dort derselbe Eintrag steht. Sonst könnte ein frisches Ereignis denselben Eintrag direkt danach noch einmal spielen.
 - **Maßgeblich ist der Stand beim Wählen.** Wird das Medium in den Sekunden danach gelöscht, während Avatar, Text und Stimme vorbereitet werden, fehlt es für dieses Mal wie heute, der Rest des Alerts läuft **(F)**.
 - Beim abschließenden Schreiben von `render` bleiben `media_choice` und parallel geschriebene Aktionsergebnisse erhalten. Ausnahme: Enthält die gespielte Szene die Ebene der Wahl nicht, entfällt `render.media_choice`.
-- Zufällige Tests durchlaufen dieselben Schritte. Erzwungene Tests und Replays ändern beide Spalten nie, auch nicht bei einer Zustellwiederholung.
+- Zufällige Tests durchlaufen dieselben Schritte. Erzwungene Tests und Replays ändern beide Spalten nie, auch nicht, wenn ein Ereignis zurückgelegt wurde.
 - Ist kein Eintrag mehr vorhanden, entfällt die Ebene wie heute bei fehlendem Medium, und der Rest des Alerts läuft.
 - Wurde die Liste zwischenzeitlich entfernt, läuft das Dokument, wie es ist.
 - Der Zufall ist für Tests austauschbar.
@@ -190,7 +190,7 @@ Neue Dateien in der Mediathek hochladen →
 
 | Fall | Verhalten |
 |---|---|
-| Zustellwiederholung nach Verbindungsabbruch | derselbe Eintrag |
+| Verbindungsabbruch nach dem Senden | der Alert wird nicht noch einmal gesendet |
 | Gewähltes Medium vor dem Abspielen gelöscht oder abgewählt | neue Wahl unter den übrigen |
 | Zwei Einträge, einer gelöscht | der übrige läuft jedes Mal |
 | Zwei Alerts mit denselben Medien | „zuletzt gespielt“ gilt je Alert, Wiederholung über Alerts hinweg ist möglich |
@@ -211,7 +211,7 @@ Neue Logik liegt in freien Funktionen: Auflösung und Länge unter `src/shared/`
 
 - [ ] Ein hochgeladenes Video ist nach Anhaken und Speichern Teil der Auswahl; keine Regel wurde geändert.
 - [ ] Bei mindestens zwei Einträgen folgt nie derselbe direkt auf sich selbst, auch nicht bei überholendem Prioritäts-Ereignis oder Topfi-Ersatz-Alert. Ausgenommen ist nur die Zustellwiederholung.
-- [ ] Zustellwiederholung und Replay spielen den Eintrag des Ereignisses. Nach einer Zustellwiederholung wählt ein frisches Ereignis einen anderen Eintrag.
+- [ ] Ein vor dem Senden zurückgelegtes Ereignis und ein Replay spielen den Eintrag des Ereignisses. Nach einem zurückgelegten Ereignis wählt ein frisches Ereignis einen anderen Eintrag.
 - [ ] Bricht die Verbindung in der Ladephase ab, läuft der Alert genau einmal, mit derselben Wahl.
 - [ ] Die Auswahl überschreibt keine parallel geschriebenen Aktionsergebnisse in `plan` und `render`.
 - [ ] Erzwungener Test und Replay lassen `media_last_id` und `media_next_id` unverändert, ein zufälliger Test nicht.

@@ -12,12 +12,13 @@ import {
   getEventActor, isRecord, parseJson, parseAllowedHttpsOrigin, numberInRange, readGeneration, readAttachment,
   parseTokenEncryptionKeys, readLimitedResponseText, send, topfiApiEndpoint
 } from "./helpers";
-import { QUEUE_TTL_MS } from "./constants";
+import { MAIN_OVERLAY, QUEUE_TTL_MS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
 import { changeSettings, recordNamed } from "./changes/element";
 import { tryChange } from "./changes/record";
 import type { ChangeActor } from "../shared/changes";
 import { selectSocketOwner } from "./overlay-owner";
+import { isReserved, socketOverlay, type AlertTarget } from "./delivery";
 import { findLastDelegation, type LastDelegation } from "./last-delegation";
 import {
   hasStoredTopfiSecret, removeTopfiCredentials, topfiDelegationEnabled, topfiSwitchGeneration, topfiWithdrawn,
@@ -88,7 +89,8 @@ export abstract class ChannelTopfi extends ChannelBase {
   private readonly earlyTopfiMessages = new Map<string, { at: number; value: Record<string, unknown> }>();
 
   protected abstract nextQueuedEvent(): EventSqlRow | null;
-  protected abstract buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number, deadlineAt: number, fetcher: typeof fetch): Promise<void>;
+  protected abstract alertTargets(row: EventSqlRow): AlertTarget[];
+  protected abstract buildAndSendReservedAlert(row: EventSqlRow, targets: AlertTarget[], deadlineAt: number, fetcher: typeof fetch): Promise<void>;
   protected abstract enforceQueueLimit(incomingSeq: number, priority: number, now: number): void;
   protected abstract expireQueueEvent(seq: number, now: number, reason?: string): void;
 
@@ -1149,8 +1151,8 @@ export abstract class ChannelTopfi extends ChannelBase {
 
   private async startLocalFallback(row: EventSqlRow, reason: string, now: number, deadlineAt: number,
     fetcher: typeof fetch, httpStatus?: number | null): Promise<void> {
-    const owner = this.getOwner("overlay");
-    const attachment = owner ? readAttachment(owner) : null;
+    const targets = this.alertTargets(row);
+    const reserved = targets[0] ?? null;
     const updated = this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
       if (!current || !["queued", "delegating"].includes(current.status)) return null;
@@ -1164,28 +1166,25 @@ export abstract class ChannelTopfi extends ChannelBase {
         last_reason: safeTopfiReason(reason) };
       delete localTopfi.may_play_until;
       plan.topfi = localTopfi;
-      const render = this.topfiRender(current, { state: owner ? "fallback" : "local", attempts: current.attempts,
+      const render = this.topfiRender(current, { state: reserved ? "fallback" : "local", attempts: current.attempts,
         reason: safeTopfiReason(reason), fallback: true,
         ...(httpStatus !== undefined ? { status: httpStatus } : {}) });
-      const status = owner ? "playing" : "queued";
-      const phase = owner ? "prep" : null;
-      const nextDeadline = owner ? now + 10_000 : null;
+      const status = reserved ? "playing" : "queued";
+      const phase = reserved ? "prep" : null;
+      const nextDeadline = reserved ? now + 10_000 : null;
       const result = this.ctx.storage.sql.exec(
         `UPDATE event SET status = ?, phase = ?, deadline_at = ?, next_try_at = NULL, owner_gen = ?,
            delivery_id = NULL, started_seen = 0, plan = ?, render = ?
          WHERE seq = ? AND status = ?`,
-        status, phase, nextDeadline, attachment?.ownerGen ?? null, JSON.stringify(plan), JSON.stringify(render),
+        status, phase, nextDeadline, reserved?.ownerGen ?? null, JSON.stringify(plan), JSON.stringify(render),
         current.seq, current.status);
       /* rowsWritten also counts index entries, so only zero means the row did not change. */
       if (result.rowsWritten === 0) return null;
-      return { row: this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0]!,
-        ownerGen: attachment?.ownerGen ?? null };
+      return this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0]!;
     });
     this.sendTopfiClear();
-    if (!updated || !owner || updated.ownerGen === null) return;
-    const liveAttachment = readAttachment(owner);
-    if (liveAttachment.ownerGen !== updated.ownerGen || !this.isOwner(owner, "overlay")) return;
-    await this.buildAndSendReservedAlert(updated.row, owner, updated.ownerGen, deadlineAt, fetcher);
+    if (!updated || !isReserved(targets, this.alertTargets(updated))) return;
+    await this.buildAndSendReservedAlert(updated, targets, deadlineAt, fetcher);
   }
 
   /**
@@ -1328,10 +1327,11 @@ export abstract class ChannelTopfi extends ChannelBase {
 
   /**
    * The current owner, without any effect. `getOwner(role, false)` is no substitute: it remembers a new overlay owner
-   * without syncing it, so the sync would never happen.
+   * without syncing it, so the sync would never happen. Only pages of the scene `overlay` count.
    */
-  protected findOwner(role: SocketAttachment["role"]): WebSocket | null {
-    return selectSocketOwner(this.getWebSockets(role), role, Date.now(), (socket, helloAt) =>
+  protected findOwner(role: SocketAttachment["role"], overlay: string = MAIN_OVERLAY): WebSocket | null {
+    const sockets = this.getWebSockets(role).filter((socket) => socketOverlay(socket) === overlay);
+    return selectSocketOwner(sockets, role, Date.now(), (socket, helloAt) =>
       this.autoResponseTimestampsForTest.has(helloAt)
         ? this.autoResponseTimestampsForTest.get(helloAt) ?? null
         : this.ctx.getWebSocketAutoResponseTimestamp(socket));

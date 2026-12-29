@@ -92,7 +92,7 @@ afterEach(() => cleanupWorkerTestEnvironment(stubs, new Set(), new Set()));
 describe("migration to schema 18", () => {
   it("starts an empty channel on schema 18 with the three widget tables", async () => {
     const id = await addChannel();
-    expect(await schemaVersion(id)).toBe("18");
+    expect(await schemaVersion(id)).toBe("19");
     expect(await shapeOf(id)).toEqual(EXPECTED);
     expect(await sql(id, "SELECT seq FROM change_entry")).toEqual([]);
   });
@@ -104,7 +104,7 @@ describe("migration to schema 18", () => {
     expect(await sql(migrated, "SELECT name FROM sqlite_master WHERE name LIKE 'widget%'")).toEqual([]);
     await channelStub(migrated).runMigrationsForTest(false);
 
-    expect(await schemaVersion(migrated)).toBe("18");
+    expect(await schemaVersion(migrated)).toBe("19");
     const statements = (id: string): Promise<Row[]> =>
       sql(id, "SELECT type, name, sql FROM sqlite_master WHERE tbl_name LIKE 'widget%' ORDER BY type, name");
     expect(await statements(migrated)).toEqual(await statements(fresh));
@@ -125,6 +125,6 @@ describe("migration to schema 18", () => {
       }
     });
     expect(outcome).toBe("invalid_schema_version");
-    await sql(id, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
+    await sql(id, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
   });
 });

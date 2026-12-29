@@ -15,7 +15,8 @@ import {
   isRecord, parseJson, isTwitchId, parseAllowedHttpsOrigin, numberInRange, readGeneration,
   parseTokenEncryptionKeys, topfiApiEndpoint
 } from "./helpers";
-import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
+import { MAIN_OVERLAY, TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
+import type { DeliveryOverlay } from "./delivery";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
 import type { ChangeContext, MediaDueCache, UnplannedEntries } from "./changes/context";
 import { recordNamed } from "./changes/element";
@@ -90,6 +91,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
   protected pendingEvalGapPauseEnteredForTest = false;
   protected readonly pendingEvalGapPauseResolversForTest: Array<() => void> = [];
   protected userAccessTokenOverrideForTest: string | null = null;
+  protected deliveryOverlaysOverrideForTest: DeliveryOverlay[] | null = null;
   protected readonly pendingBackgroundWork = new Set<Promise<unknown>>();
   protected fetcher: ActionFetcher = (input, init, beforeDispatch) =>
     this.fetchActionNetwork(input, init, undefined, beforeDispatch);
@@ -175,6 +177,12 @@ export abstract class ChannelBase extends DurableObject<Env> {
 
   protected directoryChannelId(): string | null {
     return this.readKv("channel_id") ?? this.readKv("suspension_channel_id");
+  }
+
+  /** The scenes an alert is in. Nothing else may decide this; so far every alert is in the first scene only. */
+  protected deliveryOverlays(alertId: number | null): DeliveryOverlay[] {
+    void alertId;
+    return this.deliveryOverlaysOverrideForTest ?? [{ key: MAIN_OVERLAY, view: null }];
   }
 
   protected sceneSize(): { w: number; h: number } {
