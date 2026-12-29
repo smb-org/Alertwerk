@@ -100,7 +100,7 @@ function write(channel: Channel, person: string, text: string, more: Json = {}):
   sequence += 1;
   return channel.rpc.ingest!(CHAT, "1", `nachricht-${String(sequence)}`, Date.now(), {
     broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
-    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: "fixture",
+    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: `chat-${String(sequence)}`,
     message_type: "text", message: { text, fragments: [{ type: "text", text }] }, badges: [], color: null, cheer: null,
     reply: null, channel_points_custom_reward_id: null, source_broadcaster_user_id: null, ...more });
 }

@@ -35,7 +35,7 @@ function write(channel: Channel, person: string, text: string, id?: string, more
   sequence += 1;
   return channel.rpc.ingest!(CHAT, "1", id ?? `nachricht-${String(sequence)}`, Date.now(), {
     broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
-    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: "fixture",
+    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: `chat-${String(sequence)}`,
     message_type: "text", message: { text, fragments: [{ type: "text", text }] },
     badges: person === MOD ? [{ set_id: "moderator", id: "1", info: "" }] : [], color: null, cheer: null, reply: null,
     channel_points_custom_reward_id: null, source_broadcaster_user_id: null, ...more });
@@ -395,6 +395,14 @@ describe("removing a word", () => {
     await write(channel, VIEWER, "2");
     await write(channel, VIEWER, "3");
     expect(await labelsOf(channel)).toEqual([["1", 0], ["3", 1]]);
+  });
+
+  it("lets the next answer of a message count instead of one that is removed", async () => {
+    const { channel } = await withWidget();
+    await write(channel, MOD, "!hotwords ja nein");
+    await write(channel, MOD, "!hotwords weg ja");
+    await write(channel, VIEWER, "ja, also nein");
+    expect(await labelsOf(channel)).toEqual([["nein", 1]]);
   });
 
   it("is only for those who may switch", async () => {

@@ -406,22 +406,21 @@ describe("an emote of 7TV", () => {
   });
 
   it("is the same answer as the word of its name", () => {
-    const answerOf = (answers: ReturnType<typeof word>[], message: string) => pickHotWordAnswer(messageOf(text(message)), answers, lookup)?.key;
+    const answerOf = (answers: ReturnType<typeof word>[], message: string) => pickHotWordAnswer(messageOf(text(message)), answers)?.key;
     expect(answerOf([seventv("catJAM"), word("2", "2")], "na catjam")).toBe("7tv a1");
     expect(answerOf([word("catjam", "catjam"), word("2", "2")], "na catJAM")).toBe("catjam");
     expect(answerOf([seventv("D:"), word("2", "2")], "oh D: 2")).toBe("7tv a2");
   });
 
   it("is an answer in capital or small letters, before the word that is left without its punctuation", () => {
-    const answerOf = (answers: ReturnType<typeof word>[], message: string, using?: typeof lookup) =>
-      pickHotWordAnswer(messageOf(text(message)), answers, using)?.key;
-    // Also if the set has lost it since.
-    for (const using of [lookup, undefined]) {
-      for (const message of ["d:", "oh D: 2", "d\u200b:"]) expect(answerOf([word("d", "d"), seventv("D:"), word("2", "2")], message, using)).toBe("7tv a2");
-      expect(answerOf([seventv("D:"), word("d", "d")], "d", using)).toBe("d");
-      expect(answerOf([seventv(":tf:"), word("2", "2")], ":TF:", using)).toBe("7tv a3");
-    }
-    expect(answerOf([seventv("D:"), word("2", "2")], "d", lookup)).toBeUndefined();
+    const answerOf = (answers: ReturnType<typeof word>[], message: string) =>
+      pickHotWordAnswer(messageOf(text(message)), answers)?.key;
+    // Whatever the set says by now.
+    for (const message of ["d:", "oh D: 2", "d\u200b:"]) expect(answerOf([word("d", "d"), seventv("D:"), word("2", "2")], message)).toBe("7tv a2");
+    expect(answerOf([seventv("D:"), word("d", "d")], "d")).toBe("d");
+    expect(answerOf([seventv(":tf:"), word("2", "2")], ":TF:")).toBe("7tv a3");
+    expect(answerOf([seventv("D:"), word("2", "2")], "d")).toBeUndefined();
+    expect(answerOf([word("d", "d"), word("2", "2")], "D:")).toBe("d");
     const command = (message: string) => parseHotWordsCommand(messageOf(text(message)), lookup);
     expect(command("!hotwords D: d:")).toBeNull();
     expect(command("!hotwords D: d: d")).toEqual({ type: "answers", answers: [seventv("D:"), word("d", "d")] });

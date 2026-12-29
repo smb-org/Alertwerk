@@ -15,7 +15,7 @@ const emote = (id: string, label: string): HotWordPick =>
 const seventv = (id: string, label: string, animated = false): HotWordPick =>
   pickHotWord({ text: label, fragments: [{ type: "text", text: label }] }, new Set(), () => ({ id, animated }))!;
 /** For tests in which it does not matter which message it was. */
-const countWord = (round: HotWordsRound, userId: string, word: HotWordPick, messageId = "fixture"): boolean =>
+const countWord = (round: HotWordsRound, userId: string, word: HotWordPick, messageId: string = crypto.randomUUID()): boolean =>
   countVote(round, userId, word, messageId);
 const person = (index: number): string => `person-${String(index)}`;
 
@@ -284,6 +284,19 @@ describe("a vote that is taken back", () => {
     expect(countWord(round, person(0), pick("ja"))).toBe(true);
     expect(round.words.ja).toMatchObject({ id: 0, n: 2 });
     expectConsistent(round);
+  });
+
+  it("is the only one of its message, also if that reads as another word when it is delivered again", () => {
+    const round = startRound();
+    expect(countWord(round, person(0), plain("catjam"), "m1")).toBe(true);
+    expect(countWord(round, person(0), seventv("a1", "catJAM"), "m1")).toBe(false);
+    expect(countWord(round, person(1), plain("catjam"), "m1")).toBe(true);
+    expectConsistent(round);
+  });
+
+  it("does not stand in the way of another one of a message without an id", () => {
+    const round = startRound();
+    for (const word of ["ja", "nein"]) expect(countWord(round, person(0), plain(word), "")).toBe(true);
   });
 
   it("is found after the round was stored", () => {

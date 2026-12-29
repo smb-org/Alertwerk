@@ -197,11 +197,15 @@ export function matchesHotWordBlockTerms(label: string, terms: readonly string[]
   return matchesBlockTerms(unify(label), terms.map(unify));
 }
 
-/** Die erste vorgegebene Antwort der Nachricht, wo immer sie steht. Füllwörter gibt es hier nicht. */
-export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[], seventv?: SevenTvLookup): HotWordPick | null {
+/**
+ * Die erste vorgegebene Antwort der Nachricht, die noch erlaubt ist, wo immer sie steht. Füllwörter gibt es hier nicht. Als
+ * Emote von 7TV gilt nur, was unter den Antworten eines ist: „D:“ bleibt sonst Text, auch wenn die Liste es inzwischen kennt.
+ */
+export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[],
+  isAllowed: (answer: HotWordPick) => boolean = () => true): HotWordPick | null {
   if (startsWithChatCommand(withoutInvisible(message.text))) return null;
-  for (const candidate of candidates(message.fragments, withKnownEmotes(answers, seventv))) {
-    const answer = candidate && answers.find((other) => isSameAnswer(other, candidate));
+  for (const candidate of candidates(message.fragments, withKnownEmotes(answers))) {
+    const answer = candidate && answers.find((other) => isAllowed(other) && isSameAnswer(other, candidate));
     if (answer) return answer;
   }
   return null;

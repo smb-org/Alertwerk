@@ -459,6 +459,24 @@ describe("in the chat", () => {
     expect(await rowsOf(channel)).toMatchObject([{ label: "D:", n: 1 }]);
   });
 
+  it("an answer typed before its emote was known still counts it, once the emote is there", async () => {
+    const channel = await shown();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 4_000);
+    await write(channel, channel.id, "!hotwords D: ja");
+    await channel.rpc.setSevenTvForTest!(EMOTES);
+    await write(channel, ANNA, "D:");
+    expect(await rowsOf(channel)).toMatchObject([{ label: "D", n: 1 }, { label: "ja", n: 0 }]);
+  });
+
+  it("an emote whose answer is removed does not count for the answer that is left without its punctuation", async () => {
+    const channel = await shown(...EMOTES);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 4_000);
+    await write(channel, channel.id, "!hotwords D: d");
+    await write(channel, channel.id, "!hotwords weg D:");
+    await write(channel, ANNA, "D:");
+    expect(await rowsOf(channel)).toEqual([{ label: "d", emote_id: null, n: 0 }]);
+  });
+
   it("it can be an answer, which its name in small letters gives as well", async () => {
     const channel = await shown(...EMOTES);
     const now = Date.now();

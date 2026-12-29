@@ -42,7 +42,7 @@ const words = (text: string): Json[] => [{ type: "text", text }];
 function message(channel: Channel, person: string, text: string, more: Json = {}): Json {
   return { broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
     chatter_user_id: person, chatter_user_login: `person_${String(PERSONS.indexOf(person))}`, chatter_user_name: "Person",
-    message_id: "fixture", message_type: "text", message: { text, fragments: words(text) }, badges: [], color: null, cheer: null,
+    message_id: `chat-${String(sequence)}`, message_type: "text", message: { text, fragments: words(text) }, badges: [], color: null, cheer: null,
     reply: null, channel_points_custom_reward_id: null, source_broadcaster_user_id: null, ...more };
 }
 
@@ -222,11 +222,11 @@ describe("in a round", () => {
   it("remembers a vote by the id of the message, not by that of its delivery", async () => {
     const channel = await addChannel();
     await running(channel);
-    await write(channel, ANNA, "ja", { message_id: "chat-1" });
+    await write(channel, ANNA, "ja", { message_id: "eigene-1" });
     await write(channel, BEN, "ja", { message_id: null });
     await within(channel, ({ runtime }) => {
       expect(withdrawVote(runtime.round!, ANNA, `nachricht-${String(sequence - 1)}`)).toBe(false);
-      expect(withdrawVote(runtime.round!, ANNA, "chat-1")).toBe(true);
+      expect(withdrawVote(runtime.round!, ANNA, "eigene-1")).toBe(true);
     });
     expect(await counts(channel)).toEqual({ ja: 1 });
   });

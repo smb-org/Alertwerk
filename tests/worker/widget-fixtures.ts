@@ -102,7 +102,7 @@ export function votesOf({ persons, words }: HotWordsRound): Record<string, Array
 export function fillWords(round: HotWordsRound): void {
   for (let index = Object.keys(round.words).length; index < HOT_WORDS_LIMITS.words; index += 1) {
     const word = { key: `wort${String(index)}`, label: "wort", emote_id: null };
-    for (const side of ["a", "b"]) expect(countWord(round, `${side}${String(index % 100)}`, word, "fixture")).toBe(true);
+    for (const side of ["a", "b"]) expect(countWord(round, `${side}${String(index % 100)}`, word, word.key)).toBe(true);
   }
 }
 

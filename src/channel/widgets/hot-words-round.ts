@@ -58,7 +58,8 @@ export function isRemoved({ removed }: HotWordsRound, { key, label }: Pick<HotWo
 }
 
 /**
- * Counts a person once for each word. Returns whether it did; if not, nothing but `capped` can have changed. If there is no
+ * Counts a person once for each word, and at most one word of each message with an id: delivered again, it can read as
+ * another one, if the emotes have changed. Returns whether it did; if not, nothing but `capped` can have changed. If there is no
  * room for a new word, the oldest one that only one person wrote loses its place, but never for a vote that does not count.
  * With answers there are no new words, so none of them ever loses its place.
  */
@@ -66,6 +67,8 @@ export function countWord(round: HotWordsRound, userId: string, pick: HotWordPic
   const own = round.persons[userId];
   if (hasCounted(round, userId, pick.key) || isRemoved(round, pick)) return false;
   if (round.answers && !round.words[pick.key]) return false;
+  const mark = messageMark(messageId);
+  if (messageId && own?.some(([, message]) => message === mark)) return false;
   if (own && own.length >= HOT_WORDS_LIMITS.wordsPerPerson) return false;
   if (!own && Object.keys(round.persons).length >= HOT_WORDS_LIMITS.persons) {
     round.capped = true;
@@ -81,7 +84,7 @@ export function countWord(round: HotWordsRound, userId: string, pick: HotWordPic
   }
 
   word.n += 1;
-  const vote: Vote = [word.id, messageMark(messageId)];
+  const vote: Vote = [word.id, mark];
   if (own) own.push(vote);
   else round.persons[userId] = [vote];
   return true;

@@ -197,7 +197,8 @@ function countMessage(ctx: ChatTapContext, { round, settings }: RunningRound, ev
 
   const text = { text: message.text, fragments: message.fragments };
   const seventv = (name: string): SevenTvEmote | undefined => sevenTvEmote(ctx, name);
-  const pick = round.answers ? pickHotWordAnswer(text, round.answers, seventv) : pickHotWord(text, fillers, seventv);
+  const pick = round.answers ? pickHotWordAnswer(text, round.answers, (answer) => !isRemoved(round, answer))
+    : pickHotWord(text, fillers, seventv);
   if (!pick || matchesHotWordBlockTerms(pick.label, ctx.blockTerms())) return;
   if (isRemoved(round, pick) || hasCounted(round, id, pick.key) || ctx.isBlocked(actor)) return;
   const wasCapped = round.capped;
