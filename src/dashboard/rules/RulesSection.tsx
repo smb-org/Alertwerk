@@ -922,6 +922,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       <RuleListPanel query={ruleQuery} onQuery={setRuleQuery} eventType={eventType} eventLabel={eventLabel} rules={rules} subRules={subRules}
         allRules={allRulesQuery.data?.rules} alerts={alerts} lists={lists} counters={counters} selectedId={selectedSaved?.id} busy={write.isPending}
         loading={rulesQuery} subLoading={subRulesQuery} loadingAnnounced={rulesLoadingAnnounced} templateOpen={templateOpen}
+        alertsLoading={alertsQuery.isPending && !alertsQuery.isFetched}
         onToggleTemplates={() => setTemplateOpen((open) => !open)}
         onTemplate={makeTemplate}
         onNewRule={() => startNewRule()} onOpenSubRule={openSubRule} onSelect={selectRule}

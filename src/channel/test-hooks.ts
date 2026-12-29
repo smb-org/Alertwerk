@@ -1,7 +1,7 @@
 import { HOT_WORDS_TIMING } from "../shared/hot-words";
 import type { EventStatus, RuleConditions } from "../shared/types";
 import { isCounterName } from "../actions/counter";
-import { encryptAesGcm } from "../crypto";
+import { createLinkId, encryptAesGcm } from "../crypto";
 import { MAX_TOPFI_RESPONSE_BYTES } from "../topfi";
 import type { UserToken } from "../twitch";
 import type { EventSqlRow, RuleSqlRow, SocketAttachment, TickFetchBudget, ActionFetcher } from "./types";
@@ -11,7 +11,7 @@ import {
 } from "./helpers";
 import {
   ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT, EVENTSUB_RECONCILE_DELAYS, REMOTE_FETCH_CONCURRENCY,
-  CATEGORY_CACHE_TTL_MS, ACCOUNT_AGE_CACHE_TTL_MS
+  CATEGORY_CACHE_TTL_MS, ACCOUNT_AGE_CACHE_TTL_MS, MAIN_OVERLAY
 } from "./constants";
 import { MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelAdmin } from "./admin";
@@ -1238,7 +1238,8 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
 
   ownerHelloAtForTest(role: SocketAttachment["role"]): number | null {
     this.requireTestMode();
-    const owner = this.getOwner(role);
+    this.getOwner(role);
+    const owner = this.findOwner(role);
     return owner ? readAttachment(owner).helloAt : null;
   }
 
@@ -1246,6 +1247,31 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   setDeliveryOverlaysForTest(overlays: DeliveryOverlay[] | null): void {
     this.requireTestMode();
     this.deliveryOverlaysOverrideForTest = overlays;
+  }
+
+  /**
+   * Creates a further scene, with an alert switched on in it if one is named; with `onlyHere` that alert is switched off
+   * in the first scene. The Worker signs its link.
+   */
+  async addOverlayForTest(input: { name: string; w: number; h: number; alertId: number | null; onlyHere: boolean }):
+      Promise<{ key: string; linkId: string }> {
+    this.requireTestMode();
+    const [key, linkId] = [crypto.randomUUID(), createLinkId()];
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("INSERT INTO overlay (record_id, name, w, h, link_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        key, input.name, input.w, input.h, linkId, Date.now());
+      if (input.alertId === null) return;
+      const added = this.ctx.storage.sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, "on")
+        SELECT ?, record_id, 1 FROM alert WHERE id = ?`, key, input.alertId);
+      if (added.rowsWritten === 0) throw new TypeError("alert_fixture_missing");
+      if (input.onlyHere) {
+        this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, "on")
+          SELECT ?, record_id, 0 FROM alert WHERE id = ?`, MAIN_OVERLAY, input.alertId);
+      }
+    });
+    await this.refreshOverlayTokens();
+    await this.nextWake();
+    return { key, linkId };
   }
 
   /** Puts the open page with this `helloAt` into a scene. */

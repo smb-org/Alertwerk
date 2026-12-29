@@ -168,6 +168,28 @@ describe("Pult", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Tests ausblenden" }));
     await waitFor(() => expect(calls.some((call) => call.search === "?limit=50&test=real")).toBe(true));
   });
+
+  it.each([
+    ["fertig", "Zuletzt", "Ruhe", { status: "done" }],
+    ["in einer anderen Szene noch spielend", "Spielt", "Spielt", { status: "done", still_playing: true }],
+    ["an Topfi gesendet", "Zuletzt", "Ruhe", { status: "delegated" }]
+  ])("nennt ein Ereignis, %s, als „%s“", async (_name, label, stage, state) => {
+    const event = { seq: 7, type: "channel.follow", user_name: "Beispiel", received_at: 0, is_test: false, ...state };
+    const last = { ...event, seq: 6, status: "done", still_playing: false };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path.endsWith("/events")) return Response.json({ events: [event, last] });
+      if (/\/events\/\d+$/u.test(path)) return Response.json({ playback: { scene: { canvas: { w: 1920, h: 1080 },
+        layers: [], visual_ms: 1, visible_ms: 1, volume: 1, sound: null, tts: null, state: "normal" } } });
+      if (path.endsWith("/counters")) return Response.json({ counters: [] });
+      return Response.json({});
+    }));
+    renderDashboard(desk());
+    const region = await screen.findByRole("region", { name: "Bühne" });
+    // Ein delegiertes Ereignis hat keine eigene Vorschau, dort zeigt die Bühne das davor.
+    expect(await within(region).findByText(new RegExp(`^${label}:`, "u"))).toBeInTheDocument();
+    expect(within(region).getByText(stage, { selector: "strong" })).toBeInTheDocument();
+  });
 });
 
 describe("summaryExtra", () => {

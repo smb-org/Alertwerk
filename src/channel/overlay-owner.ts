@@ -1,4 +1,7 @@
+import { MAIN_OVERLAY } from "./constants";
+import { socketOverlay } from "./delivery";
 import { readAttachment } from "./helpers";
+import { supportsObs } from "./overlay-caps";
 import type { SocketAttachment } from "./types";
 
 export function socketAutoResponseIsFresh(timestamp: Date | null, now = Date.now(), fallbackAt = now): boolean {
@@ -19,4 +22,16 @@ export function selectSocketOwner(sockets: WebSocket[], role: SocketAttachment["
   });
   candidates.sort((a, b) => readAttachment(b).helloAt - readAttachment(a).helloAt);
   return candidates[0] ?? null;
+}
+
+/**
+ * The one page that is asked to switch the scene in OBS, or the error. `latest` picks from sockets as above. In any scene
+ * a page with `obs` will do. Without one the page of the first scene is asked and answers for itself: it may be older
+ * than this capability.
+ */
+export function selectObsPage(sockets: WebSocket[], latest: (sockets: WebSocket[]) => WebSocket | null):
+WebSocket | "obs_not_configured" | "overlay_unavailable" {
+  return latest(sockets.filter(supportsObs)) ??
+    latest(sockets.filter((socket) => socketOverlay(socket) === MAIN_OVERLAY)) ??
+    (latest(sockets) ? "obs_not_configured" : "overlay_unavailable");
 }

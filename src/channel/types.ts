@@ -6,7 +6,8 @@ export interface AlarmWork {
   retryAt?: number | null;
   fxAt?: number | null;
   hasPendingEval?: boolean;
-  queued?: { oldestReceivedAt: number | null; deliverable: boolean } | null;
+  /** `expiresAt`: when the event whose turn it is expires, null while the stage is taken or Topfi may take the event. */
+  queued?: { oldestReceivedAt: number | null; deliverable: boolean; expiresAt?: number | null } | null;
   cleanupAt?: number | null;
   prefetchAt?: number | null;
   widgetHideAt?: number | null;
@@ -19,7 +20,7 @@ export interface SocketAttachment {
   counter?: string | null;
   /** Known capabilities from the overlay `hello` (currently only `trim`). */
   caps?: string[];
-  /** Key of the scene the page belongs to; without one it is the first scene (`main`). */
+  /** Key of the scene the page belongs to, from its checked link; without one it is the first scene (`main`). */
   overlay?: string;
   /** `nextPrefetchKey` after the last prefetch attempt on this socket. */
   prefetchKey?: string;

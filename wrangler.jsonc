@@ -25,6 +25,7 @@
     "run_worker_first": [
       "/health",
       "/o/*",
+      "/s/*",
       "/goal/*",
       "/stage/*",
       "/ws",

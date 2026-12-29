@@ -18,29 +18,42 @@ import {
   isRecord, parseJson, isTwitchId, numberInRange, getEventActor, readAttachment, send, requiresFx,
   safeAvatarUrl
 } from "./helpers";
-import { MAIN_OVERLAY, QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
+import { PREFETCH_LOOKAHEAD, QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
 import { prepareAlertSpeech, type AlertSpeech } from "./alert-speech";
 import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
 import { markPersonalMediaPlayed } from "./personal-media";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
 import {
-  advanceDelivery, allTargetsSupport, deliveryStates, hasOpenTargets, isReserved, selectTargets, settleDelivery,
-  socketOverlay, type AlertTarget, type DeliveryStates
+  advanceDelivery, allTargetsSupport, decideQueueTurn, deliveryStates, hasOpenTargets, isReserved, selectTargets,
+  settleDelivery, socketOverlay, type AlertTarget, type DeliveryStates, type QueueTurn
 } from "./delivery";
 import { sceneForTarget, supportsTrim, supportsVoiceParts } from "./overlay-caps";
+import { selectObsPage } from "./overlay-owner";
 import {
-  composeAlertScene, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
+  composeAlertScene, overlayMediaUrl, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
 } from "./scene-media";
+import { noteDeliveredAlert, placedAlert, readReplayAlert, sceneOfReplay, type PlacedAlert } from "./overlays/alert-places";
+import { readOverlays } from "./overlays/read";
+import { isForTopfi } from "./overlays/topfi";
 import { systemActor } from "./changes/actor";
 import { changeElement } from "./changes/element";
 import { ChannelTopfi } from "./topfi";
 
-/** Result of `prepareAlertScene`: the scene input and what the event log keeps about text and speech. */
+/** Result of `prepareAlertScene`: the scene input, its alert and what the event log keeps about text and speech. */
 interface PreparedAlert {
+  alert: PlacedAlert;
   input: AlertSceneInput;
   speech: AlertSpeech;
   aiOrigin: "claude" | "template" | "neutral";
+  /** The media token of the first scene that the addresses of the speech carry. */
+  linkToken: string | null;
 }
+
+/** What to load ahead while the stage is taken: the event and those of its pages that have yet to do it. */
+interface PrefetchTarget { seq: number; trim: boolean; pages: AlertTarget[] }
+
+/** The event whose alert is loaded ahead, with its pages. `waitsUntil`: when it expires if none of them opens. */
+interface EventAhead { seq: number; targets: AlertTarget[]; waitsUntil: number | null }
 
 export abstract class ChannelStage extends ChannelTopfi {
   protected lastChatReplyAt = 0;
@@ -63,36 +76,60 @@ export abstract class ChannelStage extends ChannelTopfi {
       "SELECT MIN(received_at) AS at FROM event WHERE status = 'queued'"
     ).toArray()[0]?.at;
     if (oldestReceivedAt === null || oldestReceivedAt === undefined) return null;
-    const next = this.nextQueuedEvent();
-    const plan = next ? parseJson(next.plan) : null;
-    const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
-    const hasTopfiWork = actions.some((action) => action.type === "topfi") &&
-      !(isRecord(plan) && isRecord(plan.topfi) && typeof plan.topfi.local === "string");
-    const hasTarget = (): boolean => next !== null && this.alertTargets(next, syncOwner).length > 0;
+    const next = this.readStageHolder() === null ? this.nextQueuedEvent() : null;
+    const turn = next && this.queueTurn(next, this.alertTargets(next, syncOwner));
     return {
       oldestReceivedAt,
-      deliverable: this.readStageHolder() === null && (hasTarget() || hasTopfiWork)
+      deliverable: turn?.state === "play" || turn?.state === "topfi",
+      expiresAt: turn && turn.state !== "topfi" ? turn.expiresAt : null
     };
   }
 
-  protected nextQueuedEvent(): EventSqlRow | null {
+  /**
+   * What becomes of this event while the stage is free and it is its turn; `targets` are its pages of now. The alarm is
+   * planned by it and the tick acts by it, so what is not due yet cannot wake the channel again at once.
+   */
+  private queueTurn(row: EventSqlRow, targets: AlertTarget[]): QueueTurn {
+    const plan = parseJson(row.plan);
+    const enabled = this.enabledOverlayKeys(plan);
+    const open = targets.length > 0;
+    return decideQueueTurn({
+      receivedAt: row.received_at,
+      topfi: isForTopfi(plan),
+      enabled: enabled.length > 0,
+      open,
+      othersOpen: !open && readOverlays(this.alertPlaceContext())
+        .some(({ key }) => !enabled.includes(key) && this.findOwner("overlay", key) !== null)
+    });
+  }
+
+  /** The alert to play now and its pages. Whatever is ahead of it and has waited long enough expires on the way. */
+  private takeTurn(now: number): { row: EventSqlRow; targets: AlertTarget[] } | null {
+    for (;;) {
+      const row = this.nextQueuedEvent();
+      if (!row) return null;
+      const targets = this.alertTargets(row);
+      const turn = this.queueTurn(row, targets);
+      if (turn.state === "topfi") return null;
+      if (turn.expiresAt > now) return turn.state === "play" ? { row, targets } : null;
+      this.expireQueueEvent(row.seq, now, turn.reason);
+    }
+  }
+
+  protected nextQueuedEvent(ahead = 0): EventSqlRow | null {
     return this.ctx.storage.sql.exec<EventSqlRow>(
-      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
+      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1 OFFSET ?", ahead
     ).toArray()[0] ?? null;
   }
 
-  /** The page a scene plays on now. For the first scene through `getOwner`, which keeps Topfi in sync. */
-  private pageOf(overlay: string, syncOwner = true): WebSocket | null {
-    return overlay === MAIN_OVERLAY && syncOwner ? this.getOwner("overlay") : this.findOwner("overlay", overlay);
-  }
-
   protected isPageOfItsScene(socket: WebSocket): boolean {
-    return this.pageOf(socketOverlay(socket)) === socket;
+    return this.findOwner("overlay", socketOverlay(socket)) === socket;
   }
 
-  /** The pages an event would go to now. */
-  protected alertTargets(row: EventSqlRow, syncOwner = true): AlertTarget[] {
-    return selectTargets(this.deliveryOverlays(alertIdFromPlan(parseJson(row.plan))), (key) => this.pageOf(key, syncOwner));
+  /** The pages an event would go to now; `prepared` is the alert it was prepared with. */
+  protected alertTargets(row: EventSqlRow, syncOwner = true, prepared: PlacedAlert | null = null): AlertTarget[] {
+    if (syncOwner) this.getOwner("overlay");
+    return selectTargets(this.deliveryOverlays(parseJson(row.plan), prepared), (key) => this.findOwner("overlay", key));
   }
 
   protected async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
@@ -173,37 +210,27 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   protected handleOverlayAck(socket: WebSocket, value: Record<string, unknown>): boolean {
     if (value.t === "fx_result") {
-      if (!this.isOwner(socket, "overlay") || typeof value.id !== "string") return false;
-      const rows = this.ctx.storage.sql.exec<{ seq: number; plan: string | null; fx_due_at: number | null }>(
-        "SELECT seq, plan, fx_due_at FROM event WHERE fx_pending = 1 AND plan IS NOT NULL ORDER BY seq"
-      ).toArray();
-      for (const row of rows) {
-        const plan = parseJson(row.plan);
-        if (!isRecord(plan) || !Array.isArray(plan.actions)) continue;
-        const index = plan.actions.findIndex((action) => isRecord(action) && action.type === "obs_scene" &&
-          action.state === "running" && action.fx_id === value.id);
-        if (index < 0) continue;
-        if (row.fx_due_at === null || row.fx_due_at <= Date.now()) {
-          this.saveFxAction(row.seq, index, { state: "unknown", error: "ack_deadline_expired" });
-          return true;
-        }
-        const error = typeof value.error === "string" ? value.error.slice(0, 200) : "obs_failed";
-        this.saveFxAction(row.seq, index, value.ok === true ? { state: "done" } : { state: "failed", error });
-        return true;
-      }
-      return false;
+      // Also for one that comes too late or from another page: that is no reason to close the page.
+      this.takeFxResult(socket, value);
+      return true;
     }
     if (value.t !== "started" && value.t !== "done") return false;
     const now = Date.now();
+    if (typeof value.delivery_id !== "string") return false;
     const holder = this.readStageHolder();
-    if (!holder || holder.seq.toString() !== value.id || typeof value.delivery_id !== "string" ||
-        holder.deadline_at <= now) return false;
-    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
-    const currentOwner = this.isOwner(socket, "overlay");
+    const row = holder && holder.deadline_at > now
+      ? this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0] : undefined;
+    if (value.t === "started" && row?.delivery_id !== value.delivery_id) {
+      // The page got to it too late, the stage may already belong to the next alert.
+      send(socket, { t: "stop", delivery_id: value.delivery_id });
+      return false;
+    }
+    if (!row || row.seq.toString() !== value.id) return false;
+    const currentOwner = this.findOwner("overlay") === socket;
     // `stopping` is left over from the version before and counts as `sent`. `done` with a deadline waits for other scenes.
-    const acceptsReports = row?.status === "done" ||
-      row?.status === "playing" && ["sent", "stopping"].includes(row.phase ?? "");
-    if (!row || !acceptsReports || row.delivery_id !== value.delivery_id) return false;
+    const acceptsReports = row.status === "done" ||
+      row.status === "playing" && ["sent", "stopping"].includes(row.phase ?? "");
+    if (!acceptsReports || row.delivery_id !== value.delivery_id) return false;
     const storedRender = parseJson(row.render);
     const states = deliveryStates(storedRender);
     const overlay = socketOverlay(socket);
@@ -221,6 +248,28 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     this.settleRow(row, value.reason === "ok" ? "ok" : "error", now, advanceDelivery(states, overlay, "done"));
     return true;
+  }
+
+  /** The result of a scene change in OBS, only from the page that was asked. */
+  private takeFxResult(socket: WebSocket, value: Record<string, unknown>): void {
+    const page = readAttachment(socket).ownerGen;
+    const rows = this.ctx.storage.sql.exec<{ seq: number; plan: string | null; fx_due_at: number | null }>(
+      "SELECT seq, plan, fx_due_at FROM event WHERE fx_pending = 1 AND plan IS NOT NULL ORDER BY seq"
+    ).toArray();
+    for (const row of rows) {
+      const plan = parseJson(row.plan);
+      if (!isRecord(plan) || !Array.isArray(plan.actions)) continue;
+      const index = plan.actions.findIndex((action) => isRecord(action) && action.type === "obs_scene" &&
+        action.state === "running" && action.fx_id === value.id && action.fx_page === page);
+      if (index < 0) continue;
+      if (row.fx_due_at === null || row.fx_due_at <= Date.now()) {
+        this.saveFxAction(row.seq, index, { state: "unknown", error: "ack_deadline_expired" });
+        return;
+      }
+      const error = typeof value.error === "string" ? value.error.slice(0, 200) : "obs_failed";
+      this.saveFxAction(row.seq, index, value.ok === true ? { state: "done" } : { state: "failed", error });
+      return;
+    }
   }
 
   protected async processFx(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher,
@@ -259,15 +308,19 @@ export abstract class ChannelStage extends ChannelTopfi {
             continue;
           }
           if (action.type === "obs_scene") {
-            const owner = this.getOwner("overlay");
-            if (!owner) {
-              this.saveFxAction(row.seq, index, { state: "failed", error: "overlay_unavailable" });
+            const fxId = crypto.randomUUID();
+            const dueAt = Date.now() + 3_000;
+            this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now(), fx_id: fxId }, dueAt);
+            await this.nextWake();
+            this.getOwner("overlay");
+            const page = selectObsPage(this.getWebSockets("overlay"), (sockets) => this.latestPage("overlay", sockets));
+            if (typeof page === "string") {
+              this.saveFxAction(row.seq, index, { state: "failed", error: page });
               continue;
             }
-            const fxId = crypto.randomUUID();
-            this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now(), fx_id: fxId }, Date.now() + 3_000);
-            await this.nextWake();
-            send(owner, obsSceneMessage(fxId, action as RuleAction & { type: "obs_scene" }));
+            // Stored with the action, because the object may sleep until the answer. `ownerGen` belongs to one connection.
+            this.saveFxAction(row.seq, index, { fx_page: readAttachment(page).ownerGen }, dueAt);
+            send(page, obsSceneMessage(fxId, action as RuleAction & { type: "obs_scene" }));
             break;
           }
           if (action.type === "chat_reply") {
@@ -540,23 +593,12 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   protected async processQueuedAlert(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     if (this.readStageHolder()) return;
-    // Also without a queued event: a change of the page is noticed here.
+    // Also without a queued event: a change of the page that shows Topfi is noticed here.
     this.getOwner("overlay");
-    const row = this.nextQueuedEvent();
-    if (!row) return;
-    const targets = this.alertTargets(row);
-    const first = targets[0];
-    if (!first) return;
-    if (row.received_at <= now - QUEUE_TTL_MS) {
-      this.expireQueueEvent(row.seq, now, "queue_ttl");
-      return;
-    }
-    const queuedPlan = parseJson(row.plan);
-    const queuedActions = isRecord(queuedPlan) && Array.isArray(queuedPlan.actions)
-      ? queuedPlan.actions.filter(isRecord) : [];
-    const topfiAction = queuedActions.find((action) => action.type === "topfi");
-    if (topfiAction && !(isRecord(queuedPlan) && isRecord(queuedPlan.topfi) &&
-        typeof queuedPlan.topfi.local === "string")) return;
+    const turn = this.takeTurn(now);
+    if (!turn) return;
+    const { row, targets } = turn;
+    const first = targets[0]!;
     const queuedRenderValue = parseJson(row.render);
     const queuedRender: Record<string, unknown> = isRecord(queuedRenderValue) ? { ...queuedRenderValue } : {};
     delete queuedRender.reason;
@@ -624,7 +666,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     // One synchronous section from here to the last `send`: no await may come in between.
-    const live = current ? this.alertTargets(current) : [];
+    const live = current ? this.alertTargets(current, true, prepared?.alert) : [];
     const voiceParts = allTargetsSupport(live, supportsVoiceParts);
     // Der Text der Teile passt nur zu Seiten mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
     const voicePartsLost = Boolean(prepared?.speech.voice) && !voiceParts;
@@ -648,8 +690,13 @@ export abstract class ChannelStage extends ChannelTopfi {
     let deadlineMs: number;
     let deliveries: Array<{ target: AlertTarget; scene: ResolvedScene }>;
     try {
+      const linkToken = this.readKv("overlay_media_token");
       built = stored ?? composeAlertScene(prepared!.input,
-        readSceneMedia(this.ctx.storage.sql, prepared!.input.doc, this.readKv("overlay_media_token")));
+        readSceneMedia(this.ctx.storage.sql, prepared!.input.doc, linkToken));
+      if (prepared && prepared.linkToken !== linkToken) {
+        // The first scene got a new link meanwhile and another one kept the event: the speech has the old token.
+        built = { ...built, scene: refreshSceneMediaCredentials(built.scene, linkToken) as ResolvedScene };
+      }
       const trim = canTrim ? built.trim : null;
       const scene = trim ? applySceneTrim(built.scene, trim) : built.scene;
       deadlineMs = trim ? trim.deadline_ms : built.deadlineMs;
@@ -663,10 +710,12 @@ export abstract class ChannelStage extends ChannelTopfi {
     const playbackDeadlineAt = Date.now() + deadlineMs + 3_000;
     const existingRender = parseJson(current.render);
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
-    render.scene = built.scene;
+    const overlays = live.map(({ overlay }) => overlay);
+    render.scene = replay ? sceneOfReplay(built.scene, overlays) : built.scene;
     render.deadline_ms = built.deadlineMs;
-    const states: DeliveryStates = Object.fromEntries(live.map(({ overlay }) => [overlay.key, "sent" as const]));
+    const states: DeliveryStates = Object.fromEntries(overlays.map(({ key }) => [key, "sent" as const]));
     render.overlays = states;
+    noteDeliveredAlert(render, prepared ? prepared.alert.recordId : readReplayAlert(plan)?.record_id ?? null, overlays);
     // The plan keeps the choice; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (prepared) {
@@ -703,7 +752,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     voiceParts: boolean, deadlineAt: number, fetcher: typeof fetch): Promise<PreparedAlert> {
     const alertId = alertIdFromPlan(planValue);
     if (alertId === null) throw new Error("alert_not_selected");
-    const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
+    const alertRow = this.ctx.storage.sql.exec<{ doc: string; record_id: string }>(
+      "SELECT doc, record_id FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
     const alertDoc = JSON.parse(alertRow.doc) as AlertDocument;
     // Ohne Medienliste gilt der Alert, als wäre er mit dem Video der Person gespeichert: Alle Videos zählen für das Ende.
@@ -765,7 +815,8 @@ export abstract class ChannelStage extends ChannelTopfi {
           blocked: row.blocked === 1, isAnonymous },
         canvas, ttsUrl: speech.ttsUrl, ttsMs: speech.ttsMs, voice: speech.voice, textOverride: planTextOverride, aiText
       },
-      speech, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template"
+      alert: placedAlert(alertRow.record_id, alertDoc.frame),
+      speech, linkToken, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template"
     };
   }
 
@@ -814,18 +865,43 @@ export abstract class ChannelStage extends ChannelTopfi {
     finally { if (timer !== undefined) clearTimeout(timer); }
   }
 
-  /** Overlay owner that has yet to load the media of the next alert while the stage is taken, otherwise null. */
-  protected prefetchTarget(now: number, syncOwner = true): WebSocket | null {
+  /**
+   * The event to load ahead for while the stage is taken: the first one that would not expire if it were its turn now,
+   * like in `takeTurn`. One that may still wait for its scene holds up the others there, so it is not skipped here either.
+   * Behind many that expire nothing is loaded ahead.
+   */
+  private eventAhead(now: number, syncOwner: boolean): EventAhead | null {
     const holder = this.readStageHolder();
     if (!holder || holder.phase === "prep" || holder.deadline_at <= now) return null;
-    const key = nextPrefetchKey(this.ctx.storage.sql);
-    if (key === null) return null;
-    const owner = syncOwner ? this.getOwner("overlay") : this.findOwner("overlay");
-    if (!owner) return null;
-    return readAttachment(owner).prefetchKey !== key && this.prefetchAttempted.get(owner) !== key ? owner : null;
+    for (let ahead = 0; ahead < PREFETCH_LOOKAHEAD; ahead += 1) {
+      const row = this.nextQueuedEvent(ahead);
+      if (!row) return null;
+      const targets = this.alertTargets(row, syncOwner);
+      const turn = this.queueTurn(row, targets);
+      if (turn.state === "topfi" || turn.expiresAt > now) {
+        return { seq: row.seq, targets, waitsUntil: turn.state === "wait" ? turn.expiresAt : null };
+      }
+    }
+    return null;
   }
 
-  /** Sends the media of the next alert ahead, at most once per state of the queue. */
+  /** When there is something to load ahead: now, or once an event that waits in vain lets the one behind it move up. */
+  protected prefetchAt(now: number, syncOwner: boolean): number | null {
+    const next = this.eventAhead(now, syncOwner);
+    return this.prefetchTarget(now, next) ? now : next?.waitsUntil ?? null;
+  }
+
+  /** Null unless a page has yet to load the media of the next alert. */
+  protected prefetchTarget(now: number, next = this.eventAhead(now, true)): PrefetchTarget | null {
+    if (!next) return null;
+    const { seq, targets } = next;
+    const key = nextPrefetchKey(this.ctx.storage.sql, seq);
+    const pages = targets.filter(({ socket }) =>
+      readAttachment(socket).prefetchKey !== key && this.prefetchAttempted.get(socket) !== key);
+    return pages.length > 0 ? { seq, trim: allTargetsSupport(targets, supportsTrim), pages } : null;
+  }
+
+  /** Sends the media of the next alert ahead, to each page at most once per state of the queue. */
   protected prefetchIfDue(): void {
     try {
       this.prefetchOnce();
@@ -833,31 +909,29 @@ export abstract class ChannelStage extends ChannelTopfi {
   }
 
   private prefetchOnce(): void {
-    const owner = this.prefetchTarget(Date.now());
-    if (!owner) return;
+    const next = this.prefetchTarget(Date.now());
+    if (!next) return;
     try {
-      const token = this.getOverlayToken();
-      if (!token) return;
-      const media = planNextPrefetch(this.mediaChoiceContext(), { trim: supportsTrim(owner) })
-        .map(({ media_id: id, kind, full, start_ms: start }) => {
-          const { r2_key: key } = this.ctx.storage.sql.exec<{ r2_key: string }>(
-            "SELECT r2_key FROM media WHERE id = ?", id).one();
-          return { url: `/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`, kind,
-            ...(full ? { full } : {}), ...(start !== undefined ? { start_ms: start } : {}) };
-        });
-      if (media.length > 0) send(owner, { t: "prefetch", media });
+      // Once for all pages, because it may reserve an entry.
+      const media = planNextPrefetch(this.mediaChoiceContext(), next.seq, { trim: next.trim });
+      for (const { overlay, socket } of media.length > 0 ? next.pages : []) {
+        const token = overlay.view?.mediaToken ?? this.overlayMediaToken(overlay.key);
+        if (!token) continue;
+        send(socket, { t: "prefetch", media: media.map(({ r2_key: file, kind, full, start_ms: start }) => ({
+          url: overlayMediaUrl(file, token), kind,
+          ...(full ? { full } : {}), ...(start !== undefined ? { start_ms: start } : {}) })) });
+      }
     } catch { /* Prefetch must never delay the current alert. */ }
     finally {
       // Read anew, because the attempt may have reserved an entry. Failed attempts count too: otherwise the attempt
       // stays due and the alarm fires without end. The in-memory note holds even if the attachment cannot be written.
-      const key = nextPrefetchKey(this.ctx.storage.sql);
-      if (key !== null) this.prefetchAttempted.set(owner, key);
-      owner.serializeAttachment({ ...readAttachment(owner), ...(key === null ? {} : { prefetchKey: key }) });
+      const key = nextPrefetchKey(this.ctx.storage.sql, next.seq);
+      for (const { socket } of next.pages) {
+        if (key === null) break;
+        this.prefetchAttempted.set(socket, key);
+        try { socket.serializeAttachment({ ...readAttachment(socket), prefetchKey: key }); } catch { /* See above. */ }
+      }
     }
-  }
-
-  private getOverlayToken(): string | null {
-    return this.readKv("overlay_media_token");
   }
 
   protected async refreshOverlayMediaToken(channelId: string): Promise<void> {

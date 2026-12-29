@@ -41,8 +41,12 @@ async function openOverlay(page: Page): Promise<Page> {
     window.WebSocket = class extends Native {
       constructor(url: string | URL, protocols?: string | string[]) { super(url, protocols); probe.sockets.push(this); }
       override send(data: string): void {
-        try { probe.sent.push({ at: performance.now(), value: JSON.parse(data) as Probe["sent"][number]["value"] }); }
-        catch { /* ping und andere Klartexte */ }
+        try {
+          const value = JSON.parse(data) as Probe["sent"][number]["value"];
+          probe.sent.push({ at: performance.now(), value });
+          // Den Alert stellt der Test zu, der Server kennt ihn nicht und beendete ihn auf `started` mit `stop`.
+          if (value.t === "started") return;
+        } catch { /* ping und andere Klartexte */ }
         super.send(data);
       }
     };

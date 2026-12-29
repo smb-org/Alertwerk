@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangesSection } from "../../src/dashboard/changes/ChangesSection";
 import { requestCheck, toastDeleted } from "../../src/dashboard/changes/restore";
-import { issueText } from "../../src/dashboard/changes/texts";
+import { fieldValue, issueText } from "../../src/dashboard/changes/texts";
 import { keys } from "../../src/dashboard/data/keys";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { registerDraft } from "../../src/dashboard/shell/drafts";
@@ -10,7 +10,7 @@ import { clearToast } from "../../src/dashboard/shell/toast";
 import { Icon } from "../../src/dashboard/shell/icons";
 import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import type { ChangeElementKind, ChangeListEntry, RestoreIssueCode, RestorePlan } from "../../src/shared/changes";
+import type { ChangeElementKind, ChangeListEntry, ChangeState, RestoreIssueCode, RestorePlan } from "../../src/shared/changes";
 import { renderDashboard, testClient } from "./test-utils";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); requestCheck(null); clearToast(); window.location.hash = ""; });
@@ -86,7 +86,7 @@ describe("Gründe", () => {
 describe("Unbekannte Art", () => {
   it("zeigt einen Eintrag unbekannter Art lesbar", async () => {
     const scene = entry(1, { restorable: false,
-      elements: [{ kind: "overlay" as ChangeElementKind, key: "szene", name: "Hochformat", summary: {} }] });
+      elements: [{ kind: "gadget" as ChangeElementKind, key: "szene", name: "Hochformat", summary: {} }] });
     api((call) => /\/changes\/\d+$/u.test(call.url) ? { ...scene, remaining_elements: 0, next_cursor: null,
       elements: [{ ...scene.elements[0], id: 1, refs: null, before: { name: "Hochformat", w: 1080, h: 1920 }, after: null,
         available: true }] } : standard(call, [scene]));
@@ -98,8 +98,33 @@ describe("Unbekannte Art", () => {
     expect(screen.queryByRole("button", { name: /Zurückholen/u })).not.toBeInTheDocument();
     const kinds = within(screen.getByRole<HTMLOptionElement>("option", { name: "Alle Arten" }).parentElement!).getAllByRole("option");
     expect(kinds.map((option) => option.getAttribute("value"))).toEqual(["", "alert", "rule", "rule_order", "media",
-      "counter", "list", "list_members", "widget", "settings", "topfi_secret", "webhook_target", "link", "channel", "oauth",
+      "counter", "list", "list_members", "widget", "overlay", "settings", "topfi_secret", "webhook_target", "link", "channel", "oauth",
       "migration", "member"]);
+  });
+});
+
+describe("Szenen", () => {
+  it("benennt einen Eintrag zu einer Szene und zeigt, was sich an ihr geändert hat", async () => {
+    const scene = entry(1, { action: "update", restorable: false,
+      elements: [{ kind: "overlay", key: "szene", name: "Hochformat", summary: { fields: ["name", "w", "h"] } }] });
+    api((call) => /\/changes\/\d+$/u.test(call.url) ? { ...scene, remaining_elements: 0, next_cursor: null,
+      elements: [{ ...scene.elements[0], id: 1, refs: null, before: { name: "Hochformat", w: 1080, h: 1920 },
+        after: { name: "Hoch", w: 720, h: 1280 }, available: true }] } : standard(call, [scene]));
+    open();
+    expect(await screen.findByRole("button", { name: /^Szene „Hochformat“ geändert/u })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Szenen" })).toHaveValue("overlay");
+    const side = screen.getByRole("complementary", { name: "Eintrag" });
+    for (const text of ["Breite", "1080", "720", "Höhe", "1920", "1280"]) expect(await within(side).findByText(text)).toBeInTheDocument();
+  });
+
+  it("sagt ohne Schlüssel, in welchen Szenen ein Alert läuft und in welcher Topfi", () => {
+    const places = (...rows: unknown[]) => fieldValue("places", { doc: {}, places: rows } as unknown as ChangeState, null);
+    expect(places()).toBe("erste Szene an");
+    expect(places(["main", null, null, null, 0], ["schluessel", 5, 60.5, 30, 1], ["zwei", null, null, null, 0]))
+      .toBe("erste Szene aus; weitere Szene an (X 5 %, Y 60,5 %, Breite 30 %); weitere Szene aus");
+    expect(fieldValue("places", { doc: {} } as unknown as ChangeState, null)).toBe("keine Angabe");
+    expect(fieldValue("overlay", { overlay: "main" } as unknown as ChangeState, null)).toBe("erste Szene");
+    expect(fieldValue("overlay", { overlay: "schluessel" } as unknown as ChangeState, null)).toBe("weitere Szene");
   });
 });
 

@@ -1,3 +1,4 @@
+import type { StoredAlertPlace } from "../overlays/alert-places";
 import type { StoredListMember, StoredWidgetPlace } from "./state";
 
 /**
@@ -60,7 +61,15 @@ export interface ListStep extends Step, MemberChanges { kind: "list"; op: "inser
 /** Only members change; `user_ids` are all people it is about. The list exists. */
 export interface ListMembersStep extends Step, MemberChanges { kind: "list_members"; id: number; user_ids: string[] }
 
-export interface AlertStep extends Step { kind: "alert"; op: "insert" | "update"; id: number; name: string; doc: string }
+/** `places` are all rows of the alert in `overlay_alert`; null leaves those there are, because the state does not tell. */
+export interface AlertStep extends Step {
+  kind: "alert";
+  op: "insert" | "update";
+  id: number;
+  name: string;
+  doc: string;
+  places: StoredAlertPlace[] | null;
+}
 
 /** `settings` is the text for the column, `places` are all places of the widget. */
 export interface WidgetStep extends Step {
@@ -104,7 +113,10 @@ export interface RuleStep extends Step { kind: "rule"; op: "insert" | "update"; 
  */
 export interface RuleOrderStep { kind: "rule_order"; key: string; source_seq: number | null; record_ids: string[] }
 
-/** The whole content of a group, as `readSettings` gives it. A setting that is missing in `values` was never saved. */
+/**
+ * The whole content of a group, as `readSettings` gives it, for Topfi with the scene it is in today. A setting that is
+ * missing in `values` was never saved.
+ */
 export interface SettingsStep extends Step { kind: "settings"; values: Record<string, unknown> }
 
 const ORDER: ReadonlyArray<RestoreStep["kind"]> =

@@ -1,12 +1,11 @@
 const encoder = new TextEncoder();
 
-export type LinkRole = "o" | "g";
+/** `o`: overlay page of the first scene, `s`: of a further scene, `g`: goal page. */
+export type LinkRole = "o" | "s" | "g";
 
-export interface VerifiedLink {
-  channelId: string;
-  role: LinkRole;
-  generation: number;
-}
+/** Links with a generation are replaced by counting it up, the one of a further scene by giving the scene a new link id. */
+export type VerifiedLink = { channelId: string; role: "o" | "g"; generation: number } |
+  { channelId: string; role: "s"; linkId: string };
 
 export interface SessionClaims {
   uid: string;
@@ -35,7 +34,8 @@ export const OAUTH_COOKIE_NAME = "__Host-aw_oauth";
 export const SESSION_TTL_SECONDS = 86_400;
 export const OAUTH_STATE_TTL_SECONDS = 600;
 
-const LINK_TOKEN_PATTERN = /^([0-9]{1,25})\.([og])(0|[1-9][0-9]*)\.([0-9a-f]{64})$/u;
+const LINK_TOKEN_PATTERN = /^([0-9]{1,25})\.(?:([og])(0|[1-9][0-9]*)|s([a-z0-9]{32,64}))\.([0-9a-f]{64})$/u;
+const LINK_ID_PATTERN = /^[a-z0-9]{32,64}$/u;
 const SESSION_TOKEN_PATTERN = /^([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/u;
 
 export async function constantTimeEqual(expected: string, supplied: string): Promise<boolean> {
@@ -65,12 +65,36 @@ export async function hmacHex(secret: string, value: string | Uint8Array): Promi
   return Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function signLink(secret: string, channelId: string, role: LinkRole, generation: number): Promise<string> {
-  if (!secret || !isChannelId(channelId) || !isLinkRole(role) || !isGeneration(generation)) {
+export async function signLink(secret: string, channelId: string, role: "o" | "g", generation: number): Promise<string> {
+  if (!secret || !isChannelId(channelId) || role !== "o" && role !== "g" || !isGeneration(generation)) {
     throw new TypeError("invalid_link_claims");
   }
   const mac = await hmacHex(secret, `link1|${channelId}|${role}|${generation}`);
   return `${channelId}.${role}${generation}.${mac}`;
+}
+
+/** The link of a further scene. */
+export async function signSceneLink(secret: string, channelId: string, linkId: string): Promise<string> {
+  if (!secret || !isChannelId(channelId) || !isLinkId(linkId)) throw new TypeError("invalid_link_claims");
+  return `${channelId}.s${linkId}.${await hmacHex(secret, `link1|${channelId}|s|${linkId}`)}`;
+}
+
+/** 128 random bits: nobody can guess the link id of a scene, nor tell it from the one of another. */
+export function createLinkId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function isLinkId(value: unknown): value is string {
+  return typeof value === "string" && LINK_ID_PATTERN.test(value);
+}
+
+/** The role of the socket that a page opened by this link may have. */
+export function linkSocketRole(role: LinkRole): "overlay" | "goal" {
+  switch (role) {
+    case "o": return "overlay";
+    case "s": return "overlay";
+    case "g": return "goal";
+  }
 }
 
 export async function verifyLink(secret: string, token: string, expectedRole?: LinkRole): Promise<VerifiedLink | null> {
@@ -78,14 +102,15 @@ export async function verifyLink(secret: string, token: string, expectedRole?: L
   const match = LINK_TOKEN_PATTERN.exec(token);
   if (!match) return null;
   const channelId = match[1]!;
-  const role = match[2] as LinkRole;
+  const linkId = match[4];
   const generation = Number(match[3]);
-  const suppliedMac = match[4]!;
-  if (!isGeneration(generation) || (expectedRole !== undefined && role !== expectedRole)) return null;
+  const link: VerifiedLink = linkId === undefined ? { channelId, role: match[2] as "o" | "g", generation }
+    : { channelId, role: "s", linkId };
+  const suppliedMac = match[5]!;
+  if (link.role !== "s" && !isGeneration(generation) || (expectedRole !== undefined && link.role !== expectedRole)) return null;
   try {
-    const expectedMac = await hmacHex(secret, `link1|${channelId}|${role}|${generation}`);
-    if (!await constantTimeEqual(expectedMac, suppliedMac)) return null;
-    return { channelId, role, generation };
+    const expectedMac = await hmacHex(secret, `link1|${channelId}|${link.role}|${linkId ?? generation}`);
+    return await constantTimeEqual(expectedMac, suppliedMac) ? link : null;
   } catch {
     return null;
   }
@@ -198,10 +223,6 @@ export async function decryptAesGcm(keyBytes: Uint8Array, envelope: AesGcmEnvelo
   }, key,
     ciphertext.buffer as ArrayBuffer);
   return decoder.decode(plaintext);
-}
-
-function isLinkRole(value: unknown): value is LinkRole {
-  return value === "o" || value === "g";
 }
 
 function isChannelId(value: unknown): value is string {

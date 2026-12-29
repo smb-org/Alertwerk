@@ -4822,3 +4822,47 @@ describe("own test values of a rule", () => {
     });
   });
 });
+
+describe("new rules while the alerts load", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const newRule = () => document.querySelector<HTMLButtonElement>("[data-new-rule]")!;
+  const fromTemplate = () => document.querySelector<HTMLButtonElement>("[data-rule-template]")!;
+
+  function mountWithAlerts(alerts: () => Promise<Response>) {
+    mountRules(async (input) => new URL(String(input), "https://alertwerk.test").pathname.endsWith("/alerts")
+      ? alerts() : Response.json({ rules: [] }));
+  }
+
+  it("waits for the first answer and then preselects the first alert", async () => {
+    let answer!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    mountWithAlerts(() => pending);
+    expect(newRule()).toBeDisabled();
+    expect(fromTemplate()).toBeDisabled();
+
+    await act(async () => { answer(Response.json({ alerts: [{ id: 3, name: "Alert 3" }] })); });
+    await vi.waitFor(() => expect(newRule()).toBeEnabled());
+    expect(fromTemplate()).toBeEnabled();
+    fireEvent.click(newRule());
+    await vi.waitFor(() => expect(document.querySelector("[data-choice-actions] [data-action-alert]")).toHaveValue("3"));
+  });
+
+  it("stays usable after the alerts failed, also while they are asked again", async () => {
+    let calls = 0;
+    mountWithAlerts(() => ++calls === 1
+      ? Promise.resolve(Response.json({ error: "internal" }, { status: 500 })) : new Promise<Response>(() => undefined));
+    await vi.waitFor(() => expect(queryClient.getQueryState(keys.alerts("1234"))?.status).toBe("error"));
+    await vi.waitFor(() => expect(newRule()).toBeEnabled());
+    expect(fromTemplate()).toBeEnabled();
+
+    act(() => { void queryClient.refetchQueries({ queryKey: keys.alerts("1234") }); });
+    await vi.waitFor(() => expect(calls).toBe(2));
+    expect(newRule()).toBeEnabled();
+    expect(fromTemplate()).toBeEnabled();
+  });
+});

@@ -184,7 +184,7 @@ describe("element state", () => {
       VALUES (?, 50, ?, 'Gast', 3)`, user, user);
     ctx.sql.exec("INSERT INTO media (id, r2_key, kind, mime, bytes, name, created_at) VALUES (5, 'c/x/geheim', 'video', 'video/mp4', 4, 'Clip', 1)");
     expect(Object.keys(read(ctx, "alert", "a").row)).toEqual(
-      columns("alert").filter((name) => name !== "media_last_id" && name !== "media_next_id"));
+      [...columns("alert").filter((name) => name !== "media_last_id" && name !== "media_next_id"), "places"]);
     expect(Object.keys(read(ctx, "rule", "r").row)).toEqual(columns("rule"));
     expect(Object.keys(read(ctx, "media", "5").row)).toEqual(columns("media").filter((name) => name !== "r2_key"));
     expect(read(ctx, "list", "l")).toMatchObject({ key: "l", name: "Gäste", row: { id: 50, record_id: "l", revision: 1,

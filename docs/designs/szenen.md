@@ -1,6 +1,6 @@
 # Szenen
 
-Entwurf für #271 unter dem Epic #264, freigegeben, noch nicht gebaut. Er baut auf [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 5.2, 6, 7.5, 7.6, 10) und beschreibt Verhalten und Verträge, keinen Code. Ein früherer Entwurf wollte Alerts nur in einem Haupt-Overlay; das ist verworfen **(N)**.
+Entwurf für #271 unter dem Epic #264, freigegeben; die Aufteilung steht unten. „Was heute gilt“ beschreibt den Stand vor dem Umbau. Er baut auf [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 5.2, 6, 7.5, 7.6, 10) und beschreibt Verhalten und Verträge, keinen Code. Ein früherer Entwurf wollte Alerts nur in einem Haupt-Overlay; das ist verworfen **(N)**.
 
 Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Code oder aus den Belegen am Ende.
 
@@ -36,7 +36,7 @@ Es bleibt bei **einer Bühne mit einem Halter**: Kanalweit läuft zu jeder Zeit 
 
 - **Ziele einer Zustellung:** je Szene, in der der Alert liegt, die eine Seite mit frischem Lebenszeichen und dem jüngsten `hello` dieser Szene. Eine zweite Seite desselben Links bekommt wie heute nichts.
 - **Jedes Ziel bekommt dieselbe Zustellung** (`id`, `delivery_id`, Frist) mit seinem eigenen `place` (Größe und Platz seiner Szene) und seinem eigenen Medien-Token. Gebaut wird einmal, und zwar nur mit Fähigkeiten (`trim`, `voice_parts`), die alle Ziele melden; angepasst wird je Seite an der Stelle, die heute `sceneForPage` ist. Der Stand je Szene (gesendet, begonnen, fertig) steht am Ereignis und geht nur vorwärts.
-- **Nach dem Senden wird nie neu eingereiht.** `stop` und der eine Wiederholungsversuch entfallen. Ein Ereignis, das beim Update schon einmal zurückgelegt war (`delivery_attempts` über 0), verfällt. Nur so gilt „höchstens einmal“ auch dann, wenn ein `started` verloren geht oder eine von mehreren Seiten schon spielt. Vor dem Senden (Vorbereitung) bleibt es beim heutigen Zurücklegen in die Warteschlange.
+- **Nach dem Senden wird nie neu eingereiht.** Der eine Wiederholungsversuch entfällt, `stop` geht nur noch an einen Socket, dessen `started` eintrifft, nachdem die Zustellung die Bühne verloren hat. Ein Ereignis, das beim Update schon einmal zurückgelegt war (`delivery_attempts` über 0), verfällt. Nur so gilt „höchstens einmal“ auch dann, wenn ein `started` verloren geht oder eine von mehreren Seiten schon spielt. Vor dem Senden (Vorbereitung) bleibt es beim heutigen Zurücklegen in die Warteschlange.
 - **Die Bühne wird frei, wenn jedes Ziel `done` gemeldet hat**, spätestens an der gemeinsamen Frist. So schneidet der nächste Alert keine Seite ab, die später begonnen hat, und zwei Alerts laufen nie in verschiedenen Szenen nebeneinander. Ein Ziel, dessen Verbindung abreißt, gilt nicht als fertig, denn seine Seite spielt weiter. Verbindet sich dieselbe Szene neu und meldet `done` mit der richtigen `delivery_id`, zählt das, sonst gilt die Frist.
 - **Ergebnis:** gespielt (`done`), sobald ein Ziel `done` mit `ok` gemeldet hat. Sonst wie heute: `failed` bei gemeldetem Fehler oder bei `started` ohne `done` bis zur Frist, `expired` ohne jede Quittung.
 
@@ -46,16 +46,16 @@ Es bleibt bei **einer Bühne mit einem Halter**: Kanalweit läuft zu jeder Zeit 
 | Eine Seite kommt dazu, während ein Alert läuft | Sie bekommt ihn nicht mehr und spielt ab dem nächsten mit. |
 | Ein Ziel wird langsam fertig oder meldet nichts | Der nächste Alert wartet höchstens bis zur Frist, also bis zu 3 s über die Länge hinaus. |
 | Nur eine verborgene Seite enthält den Alert | Er spielt dort ungesehen und in echter Länge. So bleibt ein Alert aus, den es in „IRL“ nicht geben soll **(N)**. |
-| Keine offene Seite enthält den Alert, andere Szenen sind offen | Er verfällt mit `scene_closed`, sobald er an der Reihe und älter als 15 s ist; **die 15 s laufen ab Eingang**, mehrere solche Alerts verfallen also zusammen und halten nichts auf. Er wird nicht überholt und nicht nachgeholt. Grenze: Lädt seine Szene genau dann neu und ist er schon älter, verfällt er. |
+| Keine offene Seite enthält den Alert, andere Szenen sind offen | Er verfällt mit `scene_closed`, sobald er an der Reihe und älter als 15 s ist; **die 15 s laufen ab Eingang**, mehrere solche Alerts verfallen also zusammen und halten nichts auf. Er wird nicht überholt und nicht nachgeholt. Grenze: Lädt seine Szene genau dann neu und ist er schon älter, verfällt er. Verbindet sie sich nach den 15 s, aber bevor der Server den fälligen Verfall vollzogen hat, spielt er noch. |
 | Gar keine Seite ist offen | wie heute: bis zu 120 s ab Eingang warten, dann `queue_ttl` |
 | Der Alert ist in keiner Szene eingeschaltet | verfällt sofort mit `no_scene`; Aktionen der Regel (Chat, Zähler, Webhook) laufen wie immer |
 | Zwei Szenen mit demselben Alert liegen in OBS übereinander | Er ist doppelt im Bild und doppelt zu hören. Die Anleitung warnt davor. |
 
 Das Ereignis merkt sich in `render`, in welchen Szenen es lief; die Ansicht „Ereignisse“ nennt sie.
 
-**Vorladen** geht an jede offene Seite, deren Szene den nächsten Alert enthält; der Merker je Socket (`prefetchKey`) bleibt. Weil das Token in der Adresse steht, lädt jede Szene ihre Medien einmal selbst.
+**Vorladen** geht an jede offene Seite, deren Szene den nächsten Alert enthält; der nächste ist das erste wartende Ereignis, das nicht gleich verfiele, gesucht unter höchstens zehn. Der Merker je Socket (`prefetchKey`) bleibt. Weil das Token in der Adresse steht, lädt jede Szene ihre Medien einmal selbst.
 
-**OBS-Szenenwechsel** geht an genau eine Seite: die mit dem jüngsten `hello`, die in `hello.caps` den neuen Wert `obs` meldet (ihre Adresse trägt `#obs=…`). Gibt es keine, scheitert er wie heute mit `obs_not_configured` oder `overlay_unavailable`. `fx_result` nimmt der Server von der Seite an, die er gefragt hat.
+**OBS-Szenenwechsel** geht an genau eine Seite: die mit dem jüngsten `hello`, die in `hello.caps` den neuen Wert `obs` meldet (ihre Adresse trägt `#obs=…`). Gibt es keine, geht die Anfrage an die Seite der ersten Szene, die selbst `obs_not_configured` meldet; so arbeiten Seiten weiter, die `obs` noch nicht melden. Ist sie nicht offen, scheitert er mit `obs_not_configured`, ohne jede offene Seite mit `overlay_unavailable`. `fx_result` nimmt der Server von der Seite an, die er gefragt hat.
 
 **„In OBS abspielen“** reiht den Alert wie heute ein; er spielt, wo er liegt. Liegt er nirgends, lehnt der Test mit `alert_not_in_scene` ab, statt still zu verfallen.
 
@@ -217,7 +217,7 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 | Seite aus der Zeit vor der Änderung noch offen | spielt weiter als erste Szene |
 | Alert wird in einer Szene ein- oder ausgeschaltet, während er wartet | zählt der Stand beim Senden |
 | Seite verarbeitet einen Alert erst nach der Frist, etwa nach einem langen Netzhänger | er spielt dort noch in voller Länge. Ist nur eine Seite offen, beendet ihn der nächste Alert; hat eine andere Seite derselben Szene übernommen, können sich beide überschneiden |
-| „Erneut abspielen“ | nimmt die gespeicherte Szene und setzt je Seite den heutigen Platz ein |
+| „Erneut abspielen“ | nimmt die gespeicherte Szene und spielt in den heutigen Szenen des Alerts, je am heutigen Platz. Ist der Alert gelöscht: nur in den Szenen von damals, je am damaligen Platz; gibt es keine mehr, `replay_overlay_gone` |
 | Kanal gesperrt | alle Seiten schließen wie heute, die Adressen gelten danach weiter |
 
 ## Prüfung
@@ -241,10 +241,11 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 |---|---|---|
 | 1 | Rückfallstand: Schema 19 dulden, Widget ohne Platz in `main` nicht zeigen, Verlauf mit Einträgen der neuen Art lesen | keine; wird vor PR 2 veröffentlicht |
 | 2 | Zustellung mit einer Szene umbauen: Ziele statt Besitzer, Ende nach allen Zielen, kein Neueinreihen nach dem Senden, `place` und Token je Seite; Migration 19 | eine Szene, ein Link, dieselben Plätze. Einzige Änderung: Reißt die Verbindung beim Start eines Alerts ab, kommt er nicht noch einmal. |
-| 3 | Weitere Szenen ganz auf dem Server, erst hier erreichbar: Routen, Plätze, Ein- und Ausschalten von Alerts je Szene, Einblenden von Widgets je Szene (`overlay` an `show` und `hide`), Link `/s/<token>`, Seite je Szene, Wartefrist, Medien-Tor für die neue Rolle, Topfi-Szene, `obs`, Vorladen, Verlauf, Export und Import (Widgets ohne Platz in `main` und unbekannte Arten lehnen eine Sicherung nicht mehr ab), `scenes` im Status | mit einer Szene wie nach PR 2; weitere über die API nutzbar |
+| 3a | Wiedergabe: Link `/s/<token>`, Seite je Szene, Medien-Tor für die neue Rolle, Zustellung je Szene, Wartefrist, Replay, Topfi-Szene, `obs`, Vorladen, ein Widget-Lauf in mehreren Szenen, `scenes` im Status, Szenenangaben in den Ständen des Verlaufs | mit einer Szene wie nach PR 2; weitere lassen sich noch nicht anlegen |
+| 3b | Verwaltung: Routen für Szenen, Plätze, Ein- und Ausschalten von Alerts je Szene, Einblenden von Widgets je Szene (`overlay` an `show` und `hide`), Topfi verlegen, Szenen im Verlauf, Export und Import (Widgets ohne Platz in `main` und unbekannte Arten lehnen eine Sicherung nicht mehr ab) | weitere Szenen über die API nutzbar |
 | 4 | Dashboard: Ort „Szenen“ mit Liste und Editor, das Auge als Schalter samt Sperren und Live-Rückfrage, umbenannte Werkzeuge der Vorschau, Szenen je Widget in Pult und „Widgets“, Hinweise in Galerie, Regel, Widgets und Pult, Leiste, Kopfzeile, Anleitung für OBS | macht alles zugänglich |
 
-Vor PR 3 gibt es keinen Weg, einen Alert in der ersten Szene auszuschalten oder in einer anderen einzuschalten, auch nicht über den Import; Einblenden wirkt bis dahin wie heute. Der Handversuch zum Ton liegt vor PR 3, der zur Last danach. Jeder PR zieht Spec und `AGENTS.md` nach: 2.3 Nr. 4 (Ziele statt eines Besitzers, kein Neueinreihen nach dem Senden) und Nr. 8 (eine Bühne, ein Halter, mehrere Seiten); PR 4 dazu `DESIGN.md` und die README.
+PR 2 bis 4 erscheinen in einem gemeinsamen Release; Rückweg ist der Stand aus PR 1. Vor 3b gibt es keinen Weg, einen Alert in der ersten Szene auszuschalten oder in einer anderen einzuschalten, auch nicht über den Import; Einblenden wirkt bis dahin wie heute. Der Handversuch zum Ton liegt vor 3a, der zur Last nach 3b. Jeder PR zieht Spec und `AGENTS.md` nach: 2.3 Nr. 4 (Ziele statt eines Besitzers, kein Neueinreihen nach dem Senden) und Nr. 8 (eine Bühne, ein Halter, mehrere Seiten); PR 4 dazu `DESIGN.md` und die README.
 
 ## Belege
 

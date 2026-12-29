@@ -1,3 +1,4 @@
+import { MAIN_OVERLAY } from "../constants";
 import { isRecord } from "../helpers";
 import type { ChangeContext } from "./context";
 
@@ -22,7 +23,7 @@ export const CONFIG_ROUTE_GROUPS: readonly SettingsGroup[] =
 
 /**
  * What is stored for a group, null for an unknown one. A setting that was never saved is missing; if the stored text is
- * broken, it is kept as `unreadable`.
+ * broken, it is kept as `unreadable`. Saved settings of Topfi always name its scene, also the first one.
  */
 export function readSettings(ctx: Pick<ChangeContext, "readKv">, group: string): Record<string, unknown> | null {
   const keys: readonly string[] | null = Object.hasOwn(CONFIG_GROUPS, group)
@@ -34,5 +35,6 @@ export function readSettings(ctx: Pick<ChangeContext, "readKv">, group: string):
   try { value = JSON.parse(stored); } catch { return { unreadable: stored }; }
   if (group === "block_terms") return { block_terms: value };
   if (!isRecord(value)) return { unreadable: stored };
+  if (group === "topfi") return { ...value, overlay: typeof value.overlay === "string" && value.overlay ? value.overlay : MAIN_OVERLAY };
   return keys ? Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key))) : value;
 }

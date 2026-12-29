@@ -85,6 +85,8 @@ export function displayError(error: unknown): string {
     invalid_test_event: "Der Test konnte nicht zusammengestellt werden.",
     replay_blocked: "Dieses Event kann nicht erneut abgespielt werden.",
     replay_scene_unavailable: "Die Alert-Szene ist nicht verfügbar.",
+    replay_overlay_gone: "Der Alert ist gelöscht, und die Szenen, in denen er lief, gibt es nicht mehr.",
+    alert_not_in_scene: "Dieser Alert ist in keiner Szene eingeschaltet.",
     rule_limit: "Die maximale Anzahl an Regeln ist erreicht.",
     topfi_integration_unavailable: "Die Topfi-Integration ist derzeit nicht verfügbar.",
     request_failed: "Die Anfrage konnte nicht abgeschlossen werden.",

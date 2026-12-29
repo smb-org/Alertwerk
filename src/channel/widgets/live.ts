@@ -1,26 +1,28 @@
 import type { HotWordPick } from "../../shared/hot-words";
 import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
 import { storedSchemaVersion, type ChangeContext } from "../changes/context";
-import { MAIN_OVERLAY } from "../constants";
+import { socketOverlay } from "../delivery";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
+import { overlayExists, readOverlay, readOverlays } from "../overlays/read";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
 import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
 import { parseRound, startRound, type HotWordsRound } from "./hot-words-round";
 import { serverKind } from "./kinds";
-import { decodeWidgetSettings, hasPlace, isPlaced, placeOf, readWidgets } from "./store";
+import { addToRun, placedOverlays, settleRun, shownOverlays } from "./scenes";
+import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
 
 /*
  * Which widgets are shown: the rows of `widget_live`. It is operation, not configuration, so nothing here writes an entry
- * in the history. `widget_live_overlay` says in which scenes a run is shown (`shown_at`: since when there; `run_at`: the
- * `shown_at` of the run): whoever writes or removes a row of `widget_live` does that with its rows there. Nothing reads
- * them yet. Nothing here plans an alarm either: whoever shows or hides calls `nextWake()` afterwards, which asks
- * `nextWidgetDueAt`.
+ * in the history. A widget has one run, whatever the number of scenes: one state, one `shown_at`, one time to hide.
+ * `widget_live_overlay` says in which scenes it is shown (`shown_at`: since when there; `run_at`: the `shown_at` of the
+ * run): whoever writes or removes a row of `widget_live` does that with its rows there. `scenes.ts` reads them. Nothing here
+ * plans an alarm: whoever shows or hides calls `nextWake()` afterwards, which asks `nextWidgetDueAt`.
  *
- * Every open overlay page that can show widgets hears of them, not only the one that gets the alerts. Showing and hiding
- * by hand send the message themselves; whoever changes what is shown in any other way calls `sendWidgets` once it is saved.
- * New counts are sent and saved by the timer in `chat-tap.ts`.
+ * Every open page that can show widgets hears of those in its scene, not only the one that gets the alerts. Showing and
+ * hiding by hand send the message themselves; whoever changes what is shown in any other way calls `sendWidgets` once it is
+ * saved. New counts are sent and saved by the timer in `chat-tap.ts`.
  *
  * The round of Hot Words that runs is in memory and newer than its row. Everything that reads it goes through
  * `roundInMemory`, so whoever removes a row needs to know nothing of the memory.
@@ -32,51 +34,94 @@ type RoundContext = Pick<WidgetContext, "sql" | "runtime">;
 /** The version that brought the tables for widgets. */
 export const WIDGET_SCHEMA_VERSION = 18;
 
-type ShowResult = { ok: true } | { ok: false; error: string; status: number };
+interface SwitchFailure { ok: false; error: string; status: number }
+type SwitchResult = { ok: true } | SwitchFailure;
+/** `run`: the run began anew or ended; `scenes`: it goes on, but in other scenes than before; null: all is as it was. */
+type SwitchChange = "run" | "scenes" | null;
 
-/** Always begins anew, also for a widget that is already shown. One that needs the chat is only shown while it hears it. */
-export function showWidget(ctx: WidgetContext, id: number, now: number): ShowResult {
-  const result = writeShown(ctx, id, now);
-  if (result.ok) announceSwitch(ctx, id);
-  return result;
+const OVERLAY_NOT_FOUND: SwitchFailure = { ok: false, error: "overlay_not_found", status: 404 };
+
+/**
+ * Shows the widget in a scene, or without `overlay` in all it is in. A run goes on as it is: only scenes that do not show it
+ * yet are added, with the state it has. One that needs the chat is only shown while it hears it.
+ */
+export function showWidget(ctx: WidgetContext, id: number, now: number, overlay: string | null = null): SwitchResult {
+  let result = OVERLAY_NOT_FOUND as ReturnType<typeof writeShown>;
+  ctx.transaction(() => { result = writeShown(ctx, id, now, { overlay }); });
+  if (!result.ok) return result;
+  announceSwitch(ctx, id, result.change);
+  return { ok: true };
 }
 
-/** Works in every state of the channel, and for a widget that is not shown. */
-export function hideWidget(ctx: WidgetContext, id: number): void {
-  if (writeHidden(ctx, id)) announceSwitch(ctx, id);
+/**
+ * Hides the widget in a scene, or without `overlay` everywhere; with the last scene the run ends. Works in every state of the
+ * channel, and for a widget that is not shown.
+ */
+export function hideWidget(ctx: WidgetContext, id: number, overlay: string | null = null): SwitchResult {
+  if (overlay !== null && !overlayExists(ctx, overlay)) return OVERLAY_NOT_FOUND;
+  let change = null as SwitchChange;
+  ctx.transaction(() => { change = writeHidden(ctx, id, overlay); });
+  if (change) announceSwitch(ctx, id, change);
+  return { ok: true };
 }
 
-/** `showWidget` without `announceSwitch`, for a transaction that writes more than this. With `answers`, only for Hot Words, nothing else counts. */
-export function writeShown(ctx: WidgetContext, id: number, now: number, answers: HotWordPick[] | null = null): ShowResult {
+/**
+ * `showWidget` without `announceSwitch`, for a transaction that writes more than this. With `answers`, only for Hot Words,
+ * nothing else counts: then a new run begins in any case, and where the widget was shown it stays shown since then.
+ */
+export function writeShown(ctx: WidgetContext, id: number, now: number,
+  { overlay = null, answers = null }: { overlay?: string | null; answers?: HotWordPick[] | null } = {}):
+  { ok: true; change: SwitchChange } | SwitchFailure {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
   const row = ctx.sql.exec<{ kind: string; settings: string }>("SELECT kind, settings FROM widget WHERE id = ?", id).toArray()[0];
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
   const info = widgetKindInfo(row.kind);
   if (!info) return { ok: false, error: "widget_kind_unknown", status: 400 };
-  if (!hasPlace(ctx, id)) return { ok: false, error: "widget_not_placed", status: 409 };
+  if (overlay !== null && !overlayExists(ctx, overlay)) return OVERLAY_NOT_FOUND;
+  const wanted = placedOverlays(ctx, id).filter((key) => overlay === null || key === overlay);
+  if (wanted.length === 0) return { ok: false, error: "widget_not_placed", status: 409 };
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   if (serverKind(row.kind).isEmpty(settings)) return { ok: false, error: "widget_empty", status: 409 };
+
+  const shown = shownOverlays(ctx, id, now);
+  const missing = wanted.filter((key) => !shown.includes(key));
+  const runAt = shown.length === 0 ? null : readWidgetLive(ctx, id)!.shown_at;
+  if (runAt !== null) {
+    settleRun(ctx, id, runAt);
+    if (!answers) {
+      addToRun(ctx, id, runAt, missing, now);
+      return { ok: true, change: missing.length > 0 ? "scenes" : null };
+    }
+    ctx.sql.exec("UPDATE widget_live_overlay SET run_at = ? WHERE widget_id = ?", now, id);
+  } else ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ?", id);
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
     id, now, now + info.hideAfterMs(settings), now, encodeData(answers ? startRound(answers) : serverKind(row.kind).start(settings)));
-  ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ?", id);
-  ctx.sql.exec("INSERT INTO widget_live_overlay (widget_id, overlay, shown_at, run_at) VALUES (?, ?, ?, ?)",
-    id, MAIN_OVERLAY, now, now);
-  return { ok: true };
+  addToRun(ctx, id, now, missing, now);
+  return { ok: true, change: "run" };
 }
 
-/** `hideWidget` without `announceSwitch`. Returns whether the widget was shown. */
-export function writeHidden(ctx: Sql, id: number): boolean {
+/** `hideWidget` without `announceSwitch`, and without a check of the scene. Null if the widget was not shown there. */
+export function writeHidden(ctx: Sql, id: number, overlay: string | null = null): SwitchChange {
+  const run = readWidgetLive(ctx, id);
+  if (!run) return null;
+  if (overlay !== null) {
+    settleRun(ctx, id, run.shown_at);
+    const removed = ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ? AND overlay = ? RETURNING overlay", id, overlay).toArray();
+    if (removed.length === 0) return null;
+    if (ctx.sql.exec("SELECT 1 FROM widget_live_overlay WHERE widget_id = ? LIMIT 1", id).toArray().length > 0) return "scenes";
+  }
   ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ?", id);
-  return ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ? RETURNING widget_id", id).toArray().length > 0;
+  ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ?", id);
+  return "run";
 }
 
 /**
  * What follows once a widget was shown or hidden. Never call it before that is saved: if saving fails, the round in memory
- * goes on, with the counts that are not saved yet.
+ * goes on, with the counts that are not saved yet. It also goes on if only the scenes have changed.
  */
-export function announceSwitch(ctx: WidgetContext, id: number): void {
-  forgetRound(ctx.runtime, id);
+export function announceSwitch(ctx: WidgetContext, id: number, change: SwitchChange): void {
+  if (change === "run") forgetRound(ctx.runtime, id);
   sendWidgets(ctx);
 }
 
@@ -174,58 +219,88 @@ export function clearWidgetLive(ctx: Sql): void {
   ctx.sql.exec("DELETE FROM widget_live");
 }
 
-/** Sends all shown widgets, also if there are none: to this page, or to every open one. */
+/** Sends each page the widgets that are shown in its scene, also if there are none: to this page, or to every open one. */
 export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
-  const pages = ctx.widgetSockets().filter(supportsWidgets);
-  const sockets = socket ? [socket].filter(supportsWidgets) : pages;
-  if (sockets.length === 0) return;
-  const items = shownItems(ctx);
-  // `now` is for the clock of the page. `shownWidgets` leaves it out, or every look would find a difference.
-  const message = { t: "widgets", now: Date.now(), scene: ctx.sceneSize(), items };
-  for (const receiver of sockets) ctx.send(receiver, message);
   const { runtime } = ctx;
-  const shown = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
-  if (sockets.length === pages.length) runtime.lastSent = shown;
-  // Another page did not get this. Where the two now differ, no text is right for both, and the next look has to send.
-  else for (const [id, text] of runtime.lastSent) if (shown.get(id) !== text) runtime.lastSent.delete(id);
+  const pages = pagesByOverlay(ctx);
+  const receivers = socket ? new Map(supportsWidgets(socket) ? [[socketOverlay(socket), [socket]]] : []) : pages;
+  if (receivers.size === 0) return;
+  const dataOf = currentData(ctx);
+  for (const [key, sockets] of receivers) {
+    const overlay = readOverlay(ctx, key);
+    if (!overlay) continue;
+    const items = shownItems(ctx, key, dataOf);
+    // `now` is for the clock of the page. `shownWidgets` leaves it out, or every look would find a difference.
+    const message = { t: "widgets", now: Date.now(), scene: { w: overlay.w, h: overlay.h }, items };
+    for (const receiver of sockets) ctx.send(receiver, message);
+    const shown = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
+    const known = runtime.lastSent.get(key);
+    // Another page did not get this. Where the two now differ, no text is right for both, and the next look has to send.
+    if (sockets.length !== pages.get(key)?.length) {
+      for (const [id, text] of known ?? []) if (shown.get(id) !== text) known!.delete(id);
+    } else if (shown.size > 0) runtime.lastSent.set(key, shown);
+    else runtime.lastSent.delete(key);
+  }
 }
 
 /**
- * Sends the state of one widget to every open page: only what the kind makes of it leaves the server. Does nothing for a
- * widget that is not shown or not in the scene, nor with `onlyIfChanged` if every page already shows the same.
+ * Sends the state of one widget to every open page of the scenes it is shown in: only what the kind makes of it leaves the
+ * server. Does nothing in the other scenes, nor with `onlyIfChanged` where every page already shows the same.
  */
 export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = false): void {
-  const sockets = ctx.widgetSockets().filter(supportsWidgets);
-  const row = sockets.length === 0 ? undefined : readWidgets(ctx, id)[0];
-  const info = row && widgetKindInfo(row.kind);
-  if (!row || !info || !isPlaced(row) || row.hide_at === null) return;
-  const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  const data = serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms(), ctx.mediaUrl);
-  const shown = JSON.stringify(data);
-  if (onlyIfChanged && ctx.runtime.lastSent.get(id) === shown) return;
-  for (const receiver of sockets) ctx.send(receiver, { t: "widget_data", id, data });
-  ctx.runtime.lastSent.set(id, shown);
+  const { lastSent } = ctx.runtime;
+  const pages = pagesByOverlay(ctx);
+  if (pages.size === 0) return;
+  const dataOf = currentData(ctx);
+  for (const [key, sockets] of pages) {
+    const row = readWidgets(ctx, id, key)[0];
+    const info = row && widgetKindInfo(row.kind);
+    if (!row || !info || !row.is_here) continue;
+    const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
+    const data = serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms(), (media) => ctx.mediaUrl(media, key));
+    const shown = JSON.stringify(data);
+    // For each scene on its own: another one may have got the same text already.
+    if (onlyIfChanged && lastSent.get(key)?.get(id) === shown) continue;
+    for (const receiver of sockets) ctx.send(receiver, { t: "widget_data", id, data });
+    lastSent.set(key, (lastSent.get(key) ?? new Map<number, string>()).set(id, shown));
+  }
+}
+
+/** The open pages that can show widgets, by the scene they belong to. */
+function pagesByOverlay(ctx: Pick<WidgetContext, "widgetSockets">): Map<string, WebSocket[]> {
+  const pages = new Map<string, WebSocket[]>();
+  for (const socket of ctx.widgetSockets().filter(supportsWidgets)) {
+    const key = socketOverlay(socket);
+    const sockets = pages.get(key);
+    if (sockets) sockets.push(socket);
+    else pages.set(key, [socket]);
+  }
+  return pages;
 }
 
 /**
- * What the pages show, as a text to compare: only if it differs do they need a message. Null if no widget is shown, whatever
- * the size of the scene.
+ * What the pages show in all scenes, as a text to compare: only if it differs do they need a message. Null if no widget is
+ * shown; a scene without one does not count, whatever its size.
  */
-export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize" | "runtime" | "blockTerms" | "mediaUrl">): string | null {
-  const items = shownItems(ctx);
-  return items.length === 0 ? null : JSON.stringify({ scene: ctx.sceneSize(), items });
+export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "readKv" | "sceneSize" | "runtime" | "blockTerms" | "mediaUrl">): string | null {
+  const dataOf = currentData(ctx);
+  const scenes = readOverlays(ctx).flatMap(({ key, w, h }) => {
+    const items = shownItems(ctx, key, dataOf);
+    return items.length === 0 ? [] : [{ overlay: key, scene: { w, h }, items }];
+  });
+  return scenes.length === 0 ? null : JSON.stringify(scenes);
 }
 
-/** By id, without a kind that this version does not know and without a widget that is not in the scene. */
-function shownItems(ctx: RoundContext & Pick<WidgetContext, "blockTerms" | "mediaUrl">): WidgetItem[] {
-  const dataOf = currentData(ctx);
-  return readWidgets(ctx, null).flatMap((row): WidgetItem[] => {
+/** What is shown in a scene, by id, without a kind that this version does not know. */
+function shownItems(ctx: Pick<WidgetContext, "sql" | "blockTerms" | "mediaUrl">, overlay: string,
+  dataOf: ReturnType<typeof currentData>): WidgetItem[] {
+  return readWidgets(ctx, null, overlay).flatMap((row): WidgetItem[] => {
     const info = widgetKindInfo(row.kind);
-    if (!info || !isPlaced(row) || row.shown_at === null || row.hide_at === null) return [];
+    if (!info || !row.is_here || row.shown_at === null || row.hide_at === null) return [];
     const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
     return [{ id: row.id, kind: row.kind, v: info.v, name: row.name, place: placeOf(row), shown_at: row.shown_at,
       hide_at: row.hide_at, settings: info.display(settings),
-      data: serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms(), ctx.mediaUrl) }];
+      data: serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms(), (media) => ctx.mediaUrl(media, overlay)) }];
   });
 }
 

@@ -56,6 +56,8 @@ import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { readImageUrl } from "./scene-media";
+import { isStillPlaying, playbackOverlays } from "./overlays/status";
+import { isReplayGone, takeReplayAlert } from "./overlays/alert-places";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
@@ -92,7 +94,7 @@ function slugCounterLabel(label: string): string {
 /** A row of the event list: the scalar columns, payload and trace, and two fields from plan and render as JSON. */
 type EventListRow = Pick<EventSqlRow, "seq" | "message_id" | "event_type" | "event_version" | "user_id" | "user_login" |
   "user_name" | "received_at" | "occurred_at" | "status" | "phase" | "rule_id" | "choice_index" | "blocked" |
-  "is_test" | "delivery_id" | "payload" | "trace"> & { replay_of: string | null; media_choice: string | null };
+  "is_test" | "delivery_id" | "payload" | "trace" | "deadline_at"> & { replay_of: string | null; media_choice: string | null };
 
 interface StoredWebhookTarget {
   id: string;
@@ -163,7 +165,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       ).toArray()[0]?.kind;
       return apiJson({ enabled: isRecord(value) && value.enabled === true, embed,
         preview_media_id: previewKind === "image" ? previewMediaId : null,
-        scene_place: topfiScenePlacement(embed, this.sceneSize()) });
+        scene_place: topfiScenePlacement(embed, this.topfiSceneSize()) });
     }
     if (path === "/topfi" && request.method === "PUT") return await this.updateTopfiSettings(await readApiJson(request, 2_048), actor!);
     if (path === "/rules" && request.method === "GET") {
@@ -386,7 +388,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     // Only the fields of the list: a stored scene can be large, and broken JSON in plan or render yields NULL.
     const rows = this.ctx.storage.sql.exec<EventListRow>(
       `SELECT seq, message_id, event_type, event_version, user_id, user_login, user_name, received_at, occurred_at,
-         status, phase, rule_id, choice_index, blocked, is_test, delivery_id, payload, trace,
+         status, phase, rule_id, choice_index, blocked, is_test, delivery_id, payload, trace, deadline_at,
          CASE WHEN json_valid(plan) THEN plan -> '$.replay_of' END AS replay_of,
          CASE WHEN json_valid(render) THEN render -> '$.media_choice' END AS media_choice
        FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...values, limit + 1
@@ -411,7 +413,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       status: row.status, phase: row.phase, rule_id: row.rule_id, ...eventRuleRef(trace, row.rule_id),
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
-      delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null
+      delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null,
+      ...(isStillPlaying(row, Date.now()) ? { still_playing: true } : {})
     };
   }
 
@@ -468,7 +471,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       tts_text: blocked && typeof render.tts_text === "string" ? "[maskiert]" : render.tts_text ?? null,
       tts_voice: render.tts_voice ?? null, cache_hit: render.cache_hit ?? null,
       deadline_ms: render.deadline_ms ?? null, delivery_id: row.delivery_id,
-      media_choice: playedMedia(render), personal_media_issue: render.personal_media_issue
+      media_choice: playedMedia(render), personal_media_issue: render.personal_media_issue,
+      overlays: playbackOverlays(this.alertPlaceContext(), render)
     };
     return apiJson({ event: {
       seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
@@ -508,11 +512,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const render: Record<string, unknown> = { ...sourceRenderValue, replay_of: source.seq, fx: [] };
     delete render.reason;
     delete render.at;
-    // Where the original was sent; the replay gets its own targets.
-    delete render.overlays;
+    const replayAlert = takeReplayAlert(render, parseJson(source.plan));
+    if (replayAlert && isReplayGone(this.alertPlaceContext(), replayAlert)) return apiError("replay_overlay_gone", 409);
     const plan = { replay_of: source.seq, rule_id: source.rule_id, choice_index: source.choice_index,
       replayed_by: replayedBy && isTwitchId(replayedBy) ? replayedBy : null,
-      ctx: {}, actions: [], text_override: null };
+      ctx: {}, actions: [], text_override: null, ...(replayAlert ? { replay_alert: replayAlert } : {}) };
     const ref = eventRuleRef(parseJson(source.trace), source.rule_id);
     const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay",
       ...(ref.rule_record_id ? { rule_ref: { record_id: ref.rule_record_id, revision: ref.rule_revision! } } : {}) };
@@ -1206,7 +1210,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!validPlacePatch(patch)) {
         return apiValidation([{ field: "topfi", code: "shape" }]);
       }
-      const currentPlace = topfiScenePlacement(currentEmbed, this.sceneSize());
+      const currentPlace = topfiScenePlacement(currentEmbed, this.topfiSceneSize());
       const expectedPlace = value.expected_scene_place as Record<string, number> | undefined;
       if (expectedPlace && (expectedPlace.x !== currentPlace.x || expectedPlace.y !== currentPlace.y ||
           expectedPlace.sw !== currentPlace.sw)) return apiError("revision_conflict", 409);
@@ -1232,7 +1236,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (previewMediaId !== null && previewKind !== "image") return apiValidation([{ field: "preview_media_id", code: "media" }]);
     const embed = { x, foot, size, subtitles };
     const config = { enabled, embed, preview_media_id: previewMediaId,
-      scene_place: topfiScenePlacement(embed, this.sceneSize()) };
+      scene_place: topfiScenePlacement(embed, this.topfiSceneSize()) };
     // The scene a later version put Topfi in. It stays stored and is no part of the answer.
     const overlay = isRecord(stored) && typeof stored.overlay === "string" && stored.overlay ? { overlay: stored.overlay } : {};
     const embedChanged = currentEmbed.x !== x || currentEmbed.foot !== foot || currentEmbed.size !== size ||
@@ -1759,9 +1763,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   protected widgetContext(): WidgetContext {
-    return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
+    return { ...this.changeContext(), isSuspended: () => this.isSuspended(),
+      widgetSockets: () => this.getWebSockets("overlay"),
       overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
-      mediaUrl: (id) => readImageUrl(this.ctx.storage.sql, id, this.readKv("overlay_media_token")),
+      mediaUrl: (id, overlay) => readImageUrl(this.ctx.storage.sql, id, this.overlayMediaToken(overlay)),
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
       syncStatus: () => this.getEventSubSyncStatus(),
       enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}),
@@ -1788,7 +1793,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
   }
 
-  /** Tells every open overlay which widgets are shown. */
+  /** Tells every open page which widgets are shown in its scene. */
   protected notifyWidgets(): void {
     sendWidgets(this.widgetContext());
   }

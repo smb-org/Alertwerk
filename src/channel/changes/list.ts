@@ -23,7 +23,7 @@ const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order",
   "settings"];
 
 const KINDS: readonly string[] = [...RESTORABLE, "media", "topfi_secret", "webhook_target", "link", "channel", "oauth",
-  "migration", "member"];
+  "migration", "member", "overlay"];
 
 /** Kinds of which `readElementState` can tell what there is today. */
 const READABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "counter", "widget", "settings", "media"];

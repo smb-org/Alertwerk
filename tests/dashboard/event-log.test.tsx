@@ -3,6 +3,7 @@ import { QueryClient, keepPreviousData } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
+import { ApiError, displayError } from "../../src/dashboard/data/api";
 import { EventLogSection } from "../../src/dashboard/event-log/EventLogSection";
 import { phaseTexts, reasonTexts } from "../../src/dashboard/event-log/codes";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -384,12 +385,15 @@ describe("Event-Log", () => {
     await waitFor(() => expect(document.querySelector("[data-event-log-detail]")).toHaveTextContent("Wähle ein Ereignis"));
   });
 
-  it("localizes replay rate-limit errors", async () => {
+  it.each([
+    ["replay_rate_limited", 429, "Minute"],
+    ["replay_overlay_gone", 409, "Der Alert ist gelöscht, und die Szenen, in denen er lief, gibt es nicht mehr."]
+  ])("localizes the replay error %s", async (code, status, text) => {
     eventLog((call) => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [{ ...event, seq: 63 }], next_before: null });
       if (call.url.pathname.endsWith("/events/63")) return Response.json({ event: { ...event, seq: 63, version: "2", payload: {} },
         trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
-      if (call.url.pathname.endsWith("/events/63/replay")) return Response.json({ error: "replay_rate_limited" }, { status: 429 });
+      if (call.url.pathname.endsWith("/events/63/replay")) return Response.json({ error: code }, { status });
       return Response.json({});
     });
     await waitFor(() => expect(document.querySelector('[data-event-seq="63"]')).toBeInTheDocument());
@@ -397,8 +401,8 @@ describe("Event-Log", () => {
     const replay = await screen.findByRole("button", { name: "Erneut abspielen" });
     await waitFor(() => expect(replay).toBeEnabled());
     fireEvent.click(replay);
-    await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveTextContent("Minute"));
-    expect(document.querySelector("[data-toast]")).not.toHaveTextContent("replay_rate_limited");
+    await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveTextContent(text));
+    expect(document.querySelector("[data-toast]")).not.toHaveTextContent(code);
   });
 
   it("recomputes relative Event-Log ranges on refresh but keeps pagination fixed", async () => {
@@ -542,6 +546,16 @@ describe("Event-Log", () => {
     expect([...new Set(codes)].filter((code) => !reasonTexts[code])).toEqual([]);
     const phases = ["channel/topfi.ts", "channel/stage.ts"].flatMap((file) => find(file, /phase = '([a-z_]+)'/gu));
     expect([...new Set(phases)].filter((phase) => !phaseTexts[phase])).toEqual([]);
+  });
+
+  it("says why an alert expired that had no scene to play in", () => {
+    const delivery = readFileSync("src/channel/delivery.ts", "utf8");
+    for (const [code, text] of [["scene_closed", "Keine Szene mit diesem Alert war geöffnet"],
+      ["no_scene", "In keiner Szene eingeschaltet"]] as const) {
+      expect(delivery).toContain(`reason: "${code}"`);
+      expect(reasonTexts[code]).toBe(text);
+    }
+    expect(displayError(new ApiError(409, "alert_not_in_scene"))).toBe("Dieser Alert ist in keiner Szene eingeschaltet.");
   });
 
   it("says that loading failed, not saving, and offers to reload", async () => {

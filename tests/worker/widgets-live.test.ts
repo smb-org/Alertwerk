@@ -48,7 +48,7 @@ async function alarm(channel: Channel): Promise<void> {
 }
 
 describe("showing and hiding", () => {
-  it("begins with the time and the data of the kind, and always anew", async () => {
+  it("begins with the time and the data of the kind, and anew only after hiding", async () => {
     const channel = await addChannel();
     const { id } = await newWidget(channel);
     await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5}'");
@@ -63,6 +63,11 @@ describe("showing and hiding", () => {
       expect(hideAfterMs).toHaveBeenCalledWith({ entries: 5 });
       expect(start).toHaveBeenCalledWith({ entries: 5 });
 
+      expect(showWidget(ctx, id as number, NOW + 500)).toEqual({ ok: true });
+      expect(readWidgetLive(ctx, id as number)).toEqual({ shown_at: NOW, hide_at: NOW + 5_000, data: { round: 1 } });
+      expect(start).toHaveBeenCalledTimes(1);
+
+      hideWidget(ctx, id as number);
       expect(showWidget(ctx, id as number, NOW + 1_000)).toEqual({ ok: true });
       expect(ctx.sql.exec("SELECT * FROM widget_live").toArray())
         .toEqual([{ widget_id: id, shown_at: NOW + 1_000, hide_at: NOW + 6_000, saved_at: NOW + 1_000, data: null }]);

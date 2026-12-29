@@ -17,7 +17,8 @@
         "doc": "{\"v\":2,\"duration\":{\"mode\":\"media\",\"min_ms\":3000,\"max_ms\":20000},\"volume\":0.8,\"sound_media_id\":4,\"ai\":{\"enabled\":false,\"prompt\":\"\"},\"tts\":{\"enabled\":true,\"provider\":\"google\",\"voice\":\"de-DE-Chirp3-HD-Kore\",\"read_user_text\":false,\"text\":\"Danke, {name}\"},\"layers\":[{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"video\",\"type\":\"video\",\"name\":\"Video\",\"x\":0,\"y\":0,\"w\":100,\"h\":60,\"z\":1,\"media_id\":3,\"fit\":\"contain\",\"audio\":true,\"loop\":false},{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"text\",\"type\":\"text\",\"name\":\"Text\",\"x\":10,\"y\":70,\"w\":80,\"h\":20,\"z\":2,\"text\":\"{name} feiert mit\",\"role\":\"main\",\"font\":\"Schibsted Grotesk\",\"weight\":700,\"size_pct\":8,\"color\":\"#ffffff\",\"stroke\":null,\"shadow\":null,\"align\":\"center\",\"valign\":\"middle\",\"max_lines\":2,\"bg\":null}]}",
         "updated_at": 7000,
         "revision": 3,
-        "record_id": "alert-tanz"
+        "record_id": "alert-tanz",
+        "places": []
       }
     },
     {
@@ -36,7 +37,8 @@
         "doc": "{\"v\":2,\"duration\":{\"mode\":\"media\",\"min_ms\":3000,\"max_ms\":20000},\"volume\":0.8,\"sound_media_id\":4,\"ai\":{\"enabled\":false,\"prompt\":\"\"},\"tts\":{\"enabled\":true,\"provider\":\"google\",\"voice\":\"de-DE-Chirp3-HD-Kore\",\"read_user_text\":false,\"text\":\"Danke, {name}\"},\"layers\":[{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"video\",\"type\":\"video\",\"name\":\"Video\",\"x\":0,\"y\":0,\"w\":100,\"h\":60,\"z\":1,\"media_id\":3,\"fit\":\"contain\",\"audio\":true,\"loop\":false,\"start\":\"after_voice\"},{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"text\",\"type\":\"text\",\"name\":\"Text\",\"x\":10,\"y\":70,\"w\":80,\"h\":20,\"z\":2,\"text\":\"{name} feiert mit\",\"role\":\"main\",\"font\":\"Schibsted Grotesk\",\"weight\":700,\"size_pct\":8,\"color\":\"#ffffff\",\"stroke\":null,\"shadow\":null,\"align\":\"center\",\"valign\":\"middle\",\"max_lines\":2,\"bg\":null,\"end\":\"with_voice\"}]}",
         "updated_at": 7000,
         "revision": 3,
-        "record_id": "alert-jubel"
+        "record_id": "alert-jubel",
+        "places": []
       }
     },
     {
@@ -356,7 +358,8 @@
           "foot": 818,
           "size": 510,
           "subtitles": true
-        }
+        },
+        "overlay": "main"
       }
     }
   ]

@@ -147,15 +147,14 @@ describe("Zeilen je Szene", () => {
     expect(await rowsPerScene(channel)).toEqual([]);
   });
 
-  it("hinterlässt nach keinem Weg Zeilen ohne Lauf: erneutes Einblenden", async () => {
+  it("lässt bei erneutem Einblenden den Lauf und seine Zeile stehen", async () => {
     const channel = await addChannel();
     const widget = await shownWidget(channel);
     const [first] = await live(channel);
     vi.spyOn(Date, "now").mockReturnValue((first!.shown_at as number) + 1_000);
     await show(channel, widget);
-    const runs = await live(channel);
-    expect(runs[0]!.shown_at).not.toBe(first!.shown_at);
-    expect(await rowsPerScene(channel)).toEqual(expected(runs));
+    expect(await live(channel)).toEqual([first]);
+    expect(await rowsPerScene(channel)).toEqual(expected([first!]));
   });
 
   it.each([["vorgestellter", 60 * 60_000], ["zurückgestellter", -60 * 60_000]])(

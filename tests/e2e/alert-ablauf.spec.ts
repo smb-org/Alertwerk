@@ -404,6 +404,8 @@ async function openOverlay(page: Page, withoutOrder = false): Promise<Page> {
             outgoing = JSON.stringify(value);
           }
           probe.sent.push({ at: performance.now(), value });
+          // Den Alert stellt der Test zu, der Server kennt ihn nicht und beendete ihn auf `started` mit `stop`.
+          if (value.t === "started") return;
         } catch { /* ping und andere Klartexte */ }
         super.send(outgoing);
       }

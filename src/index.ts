@@ -7,11 +7,15 @@ import {
   OAUTH_STATE_TTL_SECONDS,
   readOAuthStateCookie,
   readSessionCookie,
+  linkSocketRole,
   signLink,
+  signSceneLink,
   verifyLink,
   type LinkRole,
-  type SessionClaims
+  type SessionClaims,
+  type VerifiedLink
 } from "./crypto";
+import type { OverlayStatus } from "./channel/overlays/status";
 import { authErrorPage } from "./auth-error-page";
 import type { AllowMissing } from "./channel/config-import";
 import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
@@ -109,6 +113,7 @@ interface ChannelRpc {
   activate(channelId: string): Promise<boolean>;
   prepare(channelId: string): Promise<boolean>;
   checkLink(channelId: string, role: LinkRole, generation: number, mediaKey?: string): Promise<boolean>;
+  checkSceneLink(channelId: string, linkId: string, mediaKey?: string): Promise<string | null>;
   mediaIsServable(key: string): Promise<boolean>;
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
@@ -119,6 +124,7 @@ interface ChannelRpc {
     Promise<{ ok: boolean; error?: string }>;
   removeTopfiSecret(actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
+  sceneOverlayConfig(linkId: string): Promise<TopfiOverlayConfig | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
     configured?: boolean; credentials_stored: boolean; enabled?: boolean; checking?: boolean;
@@ -128,13 +134,14 @@ interface ChannelRpc {
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
   tapChatForTest(event: unknown, messageId: string): Promise<void>;
+  addOverlayForTest(input: { name: string; w: number; h: number; alertId: number | null; onlyHere: boolean }): Promise<{ key: string; linkId: string }>;
   importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
-  actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
+  actionStatus(): Promise<OverlayStatus & { configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
+    live_since: number | null;
     queue_size: number; last_alert: { at: number; type: string } | null }>;
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
   addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string; error?: string }>;
@@ -270,6 +277,7 @@ export async function handleRequest(
     });
   }
   if (url.pathname === "/__test/chat" && request.method === "POST" && isLocalTestMode(env)) return tapTestChat(request, env);
+  if (url.pathname === "/__test/overlay" && request.method === "POST" && isLocalTestMode(env)) return addTestOverlay(request, env);
   const isSettingsShell = url.pathname === "/channels" || /^\/settings\/[0-9]{1,25}$/u.test(url.pathname);
   if (isSettingsShell && request.method === "GET") return serveShell(request, env);
   if (url.pathname === "/" && request.method === "GET") {
@@ -452,18 +460,27 @@ export async function handleRequest(
   }
 
   if (url.pathname.startsWith("/stage/")) return new Response(null, { status: 404, headers: noStoreHeaders() });
+  const scenePathMatch = url.pathname.match(/^\/s\/([^/]+)$/u);
+  if (scenePathMatch && request.method === "GET") {
+    if (!isStrongSecret(env.LINK_KEY)) return errorResponse("link_signing_unavailable", 503);
+    const resolved = await resolveLink(env, scenePathMatch[1]!, (role) => role === "s");
+    if (resolved?.verified.role !== "s") return new Response(null, { status: 404, headers: noStoreHeaders() });
+    const config = await resolved.stub.sceneOverlayConfig(resolved.verified.linkId);
+    const rendered = renderOverlayHtml(scenePathMatch[1]!, url.origin, config);
+    return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
+  }
   const rolePathMatch = url.pathname.match(/^\/(o|goal)\/([^/]+)$/u);
   if (rolePathMatch && request.method === "GET") {
     if (!isStrongSecret(env.LINK_KEY)) return errorResponse("link_signing_unavailable", 503);
     const expectedRole = rolePathMatch[1] === "o" ? "o" : "g";
-    const resolved = await resolveLink(env, rolePathMatch[2]!, expectedRole);
+    const resolved = await resolveLink(env, rolePathMatch[2]!, (role) => role === expectedRole);
     if (!resolved) return new Response(null, { status: 404, headers: noStoreHeaders() });
-    if (expectedRole === "o") {
+    if (resolved.verified.role === "o") {
       const config = await resolved.stub.overlayConfig(resolved.verified.generation);
       const rendered = renderOverlayHtml(rolePathMatch[2]!, url.origin, config);
       return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
     }
-    if (expectedRole === "g") {
+    if (resolved.verified.role === "g") {
       const counter = url.searchParams.get("counter") ?? url.searchParams.get("c");
       const rendered = renderGoalHtml(rolePathMatch[2]!, url.origin, counter);
       return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
@@ -477,9 +494,9 @@ export async function handleRequest(
     const token = protocol.find((value) => value.startsWith("tok."))?.slice(4);
     const requestedRole = socketRole(url.searchParams.get("r"));
     if (!protocol.includes("alertwerk.v1") || !token || !requestedRole) return new Response(null, { status: 404 });
-    const resolved = await resolveLink(env, token, requestedRole.code);
+    // The object checks the link again and takes the scene from it; nothing here tells it one.
+    const resolved = await resolveLink(env, token, (role) => linkSocketRole(role) === requestedRole);
     if (!resolved) return new Response(null, { status: 404, headers: noStoreHeaders() });
-    if (resolved.verified.role !== requestedRole.code) return new Response(null, { status: 404 });
     return resolved.stub.fetch(channelRequest(url.pathname + url.search, request));
   }
 
@@ -1025,7 +1042,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
     const stub = env.CHANNEL.getByName(channelId);
     const generations = await stub.getLinkGenerations();
-    const roles: Array<{ key: "overlay" | "goal"; role: LinkRole; path: string }> = [
+    const roles: Array<{ key: "overlay" | "goal"; role: "o" | "g"; path: string }> = [
       { key: "overlay", role: "o", path: "o" },
       { key: "goal", role: "g", path: "goal" }
     ];
@@ -1046,7 +1063,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const linkConfig = getLinkConfig(env);
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
     const linkRole = rotateMatch[1] as "overlay" | "goal";
-    const code: LinkRole = linkRole === "overlay" ? "o" : "g";
+    const code = linkRole === "overlay" ? "o" : "g";
     if (channelStatus !== "active" && channelStatus !== "invited") return errorResponse("channel_not_active", 409);
     const stub = env.CHANNEL.getByName(channelId);
     const generation = await stub.rotateLink(linkRole, actor);
@@ -1286,6 +1303,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       fields: [{ field: "force_alert_id", code: "not_found" }] }, { status: 400, headers: noStoreHeaders() });
     if (result === "force_media_mismatch") return Response.json({ error: "validation_failed",
       fields: [{ field: "force_media_id", code: "not_in_list" }] }, { status: 400, headers: noStoreHeaders() });
+    if (result === "alert_not_in_scene") return errorResponse("alert_not_in_scene", 409);
     return result === "invalid_input"
       ? errorResponse("invalid_test_event", 400)
       : result === "suspended"
@@ -1421,14 +1439,14 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
   const token = url.searchParams.get("t");
   if (token) {
     if (!isStrongSecret(env.LINK_KEY)) return errorResponse("link_signing_unavailable", 503);
-    const verified = await verifyLink(env.LINK_KEY ?? "", token, "o");
-    if (!verified || (channelId !== null && verified.channelId !== channelId) ||
+    const verified = await verifyLink(env.LINK_KEY, token);
+    if (!verified || linkSocketRole(verified.role) !== "overlay" || (channelId !== null && verified.channelId !== channelId) ||
         (segments[0] !== "c" && segments[0] !== "default" &&
           !(segments[0] === "tts" && segments.length >= 3 && channelId !== undefined))) {
       return new Response(null, { status: 404, headers: noStoreHeaders() });
     }
     const stub = env.CHANNEL.getByName(verified.channelId);
-    if (!await stub.checkLink(verified.channelId, verified.role, verified.generation, key)) {
+    if (!await isOpenLink(stub, verified, key)) {
       return new Response(null, { status: 404, headers: noStoreHeaders() });
     }
     return serveMedia(request, env, key);
@@ -1450,16 +1468,20 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
   return serveMedia(request, env, key);
 }
 
-async function resolveLink(env: WorkerEnvironment, token: string, role: LinkRole): Promise<{
-  verified: NonNullable<Awaited<ReturnType<typeof verifyLink>>>;
-  stub: ChannelRpc;
-} | null> {
+/** `accepts`: which roles a link may have here. */
+async function resolveLink(env: WorkerEnvironment, token: string, accepts: (role: LinkRole) => boolean):
+    Promise<{ verified: VerifiedLink; stub: ChannelRpc } | null> {
   if (!isStrongSecret(env.LINK_KEY)) return null;
-  const verified = await verifyLink(env.LINK_KEY ?? "", token, role);
-  if (!verified) return null;
+  const verified = await verifyLink(env.LINK_KEY, token);
+  if (!verified || !accepts(verified.role)) return null;
   const stub = env.CHANNEL.getByName(verified.channelId);
-  if (!await stub.checkLink(verified.channelId, role, verified.generation)) return null;
-  return { verified, stub };
+  return await isOpenLink(stub, verified) ? { verified, stub } : null;
+}
+
+/** Asks the channel whether a link with a valid signature still opens something, with a media key also that file. */
+async function isOpenLink(stub: ChannelRpc, link: VerifiedLink, ...mediaKey: [] | [string]): Promise<boolean> {
+  return link.role === "s" ? await stub.checkSceneLink(link.channelId, link.linkId, ...mediaKey) !== null
+    : stub.checkLink(link.channelId, link.role, link.generation, ...mediaKey);
 }
 
 async function currentSession(request: Request, env: WorkerEnvironment): Promise<SessionClaims | null> {
@@ -1521,10 +1543,8 @@ function directory(env: WorkerEnvironment): DirectoryRpc {
   return env.DIRECTORY.getByName("directory");
 }
 
-function socketRole(value: string | null): { name: "overlay" | "goal"; code: LinkRole } | null {
-  if (value === "overlay") return { name: "overlay", code: "o" };
-  if (value === "goal") return { name: "goal", code: "g" };
-  return null;
+function socketRole(value: string | null): ReturnType<typeof linkSocketRole> | null {
+  return value === "overlay" || value === "goal" ? value : null;
 }
 
 function isStrongSecret(value: string | undefined): value is string {
@@ -1580,6 +1600,22 @@ async function tapTestChat(request: Request, env: WorkerEnvironment): Promise<Re
   if (seventv !== undefined) await channel.setSevenTvForTest(seventv);
   for (const message of messages as Array<{ message_id: string }>) await channel.tapChatForTest(message, message.message_id);
   return new Response(null, { status: 204, headers: noStoreHeaders() });
+}
+
+/** Creates a further scene in the E2E channel and answers with its link: so far no route of the product creates one. */
+async function addTestOverlay(request: Request, env: WorkerEnvironment): Promise<Response> {
+  const linkConfig = getLinkConfig(env);
+  if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
+  const parsed = await readJson(request, 1_024);
+  if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+  const { name, w = 1920, h = 1080, alert_id: alertId = null, only_here: onlyHere = false } =
+    isRecord(parsed.value) ? parsed.value : {};
+  const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+  if (typeof name !== "string" || name.length < 1 || name.length > 40 || !isPositive(w) || !isPositive(h) ||
+      alertId !== null && !isPositive(alertId) || typeof onlyHere !== "boolean") return errorResponse("invalid_overlay_fixture", 400);
+  const { key, linkId } = await env.CHANNEL.getByName(E2E_CHANNEL_ID).addOverlayForTest({ name, w, h, alertId, onlyHere });
+  return Response.json({ key, url: `${linkConfig.base}/s/${await signSceneLink(linkConfig.key, E2E_CHANNEL_ID, linkId)}` },
+    { status: 201, headers: noStoreHeaders() });
 }
 
 function getLinkConfig(env: WorkerEnvironment): { key: string; base: string } | null {

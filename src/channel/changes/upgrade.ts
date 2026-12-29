@@ -1,5 +1,6 @@
 import type { ChangeElementKind } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
+import { isAlertPlaceList } from "../overlays/alert-places";
 import { SCHEMA_VERSION } from "../schema";
 import { alertReferences, ruleReferences } from "./references";
 
@@ -74,7 +75,8 @@ function hasForm(kind: ChangeElementKind, row: StateRow): boolean {
   const json = (column: string): unknown => parseJson(row[column] as string);
   switch (kind) {
     case "alert":
-      return texts("record_id", "name", "doc") && numbers("id", "revision") && alertReferences(json("doc")) !== null;
+      return texts("record_id", "name", "doc") && numbers("id", "revision") && alertReferences(json("doc")) !== null &&
+        (row.places === undefined || isAlertPlaceList(row.places)); // Missing in older states.
     case "rule":
       return texts("record_id", "event_type", "name", "cooldown_scope", "conditions", "always_actions", "choices") &&
         numbers("id", "position", "enabled", "cooldown_s", "priority", "is_fallback", "is_legacy_fallback", "include_gifts", "revision") &&
@@ -94,7 +96,7 @@ function hasForm(kind: ChangeElementKind, row: StateRow): boolean {
       return texts("name", "kind") && numbers("id") && optional("number", "trim_start_ms", "trim_end_ms");
     case "settings":
       // `readSettings` keeps a broken setting like this. No group has a setting with this name.
-      return !Object.hasOwn(row, "unreadable");
+      return !Object.hasOwn(row, "unreadable") && (row.overlay === undefined || typeof row.overlay === "string");
     default:
       return false; // Nothing of the other kinds is ever stored or restored.
   }

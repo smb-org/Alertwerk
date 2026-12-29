@@ -3,7 +3,7 @@ import type { ChangeActor } from "./shared/changes";
 import { isCounterName } from "./actions/counter";
 import { DEFAULT_GOOGLE_TTS_VOICE } from "./shared/voice";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument } from "./composition-presets";
-import { verifyLink, type LinkRole } from "./crypto";
+import { linkSocketRole, verifyLink } from "./crypto";
 import { isValidTopfiJobId } from "./topfi";
 import type {
   EventSqlRow, RuleSqlRow, AlarmWork, SocketAttachment,
@@ -35,7 +35,8 @@ import { cleanUpUploads, isUploadCleanupDue, nextUploadCleanupAt } from "./chann
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { recordFallbackTrash } from "./channel/changes/trash";
-import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
+import { isValidCaps, knownCaps } from "./channel/overlay-caps";
+import { overlayStatus, type OverlayStatus } from "./channel/overlays/status";
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
 import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
@@ -90,6 +91,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
   if (work.hasPendingEval) candidates.push(now);
   if (work.queued?.oldestReceivedAt != null) {
     if (work.queued.deliverable) candidates.push(now);
+    addCandidate(candidates, work.queued.expiresAt);
     candidates.push(work.queued.oldestReceivedAt + QUEUE_TTL_MS);
   }
   return candidates.length === 0 ? null : Math.max(now, Math.min(...candidates));
@@ -112,6 +114,7 @@ export class ChannelObject extends ChannelTestHooks {
       // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
       recordFallbackTrash(this.changeContext(), Date.now());
       if (this.appTokenOnly) return;
+      await this.refreshOverlayTokens();
       // Before anything can be sent: the alarm for these may have been missed. Pages can still be connected from before.
       if (hideDueWidgets(this.changeContext(), Date.now()) > 0) this.notifyWidgets();
       await this.ensureSeeded();
@@ -136,14 +139,16 @@ export class ChannelObject extends ChannelTestHooks {
     }
     const url = new URL(request.url);
     const role = url.searchParams.get("r");
-    if (!isSocketRole(role) || !await this.requestHasRoleCredential(request, role)) return new Response(null, { status: 404 });
+    const overlay = isSocketRole(role) ? await this.requestOverlay(request, role) : null;
+    if (!isSocketRole(role) || overlay === null) return new Response(null, { status: 404 });
     const counter = role === "goal" ? url.searchParams.get("c") : null;
     if (counter !== null && !isCounterName(counter)) return new Response(null, { status: 404 });
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role, helloAt: 0, ownerGen: 0, counter } satisfies SocketAttachment);
+    server.serializeAttachment({ role, helloAt: 0, ownerGen: 0, counter,
+      ...(overlay === MAIN_OVERLAY ? {} : { overlay }) } satisfies SocketAttachment);
     return new Response(null, {
       status: 101,
       webSocket: client,
@@ -297,6 +302,8 @@ export class ChannelObject extends ChannelTestHooks {
       closeSocket(socket, "foreign_message");
       return;
     }
+    // Before anything else, so also before a `hello` moves `helloAt`: the page that shows Topfi may have changed.
+    if (attachment.role === "overlay") this.getOwner("overlay");
     if (!isRecord(value) || value.t !== "hello") {
       if (attachment.role === "overlay") {
         if (isRecord(value) && value.t === "topfi_msg") {
@@ -325,10 +332,8 @@ export class ChannelObject extends ChannelTestHooks {
     const latestGeneration = this.getWebSockets(attachment.role)
       .map((candidate) => readAttachment(candidate).ownerGen)
       .reduce((max, item) => Math.max(max, item), 0);
-    // `getOwner` for a page of any scene and before its `helloAt` moves: it keeps Topfi in sync.
-    const owner = this.getOwner(attachment.role);
     const overlay = socketOverlay(socket);
-    const wasOwner = (overlay === MAIN_OVERLAY ? owner : this.findOwner(attachment.role, overlay)) === socket;
+    const wasOwner = this.findOwner(attachment.role, overlay) === socket;
     attachment.helloAt = Math.max(Date.now(), latestHello + 1);
     const caps = attachment.role === "overlay" ? knownCaps(value.caps) : [];
     if (caps.length > 0) attachment.caps = caps; else delete attachment.caps;
@@ -341,10 +346,7 @@ export class ChannelObject extends ChannelTestHooks {
     // Never back: the page of one scene may say hello again while another scene already has a higher generation.
     this.writeKv(`${attachment.role}_owner_gen`, String(Math.max(attachment.ownerGen, persistedGeneration)));
     socket.serializeAttachment(attachment);
-    if (attachment.role === "overlay" && this.isOwner(socket, "overlay", false)) {
-      this.sendTopfiState(socket);
-      this.trackBackgroundWork(this.sendTopfiConfig(socket));
-    }
+    if (attachment.role === "overlay") this.sendTopfiHello(socket);
     if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     this.trackBackgroundWork(this.nextWake());
@@ -428,14 +430,17 @@ export class ChannelObject extends ChannelTestHooks {
       recordNamed(changes, { kind: "link", key: role, action: "rotate", actor, now: Date.now() });
     });
     if (refused) return refused.error;
-    for (const socket of this.ctx.getWebSockets(role)) closeSocket(socket, "link_rotated");
+    // Pages of further scenes have the same role, but a link of their own.
+    for (const socket of this.ctx.getWebSockets(role)) {
+      if (socketOverlay(socket) === MAIN_OVERLAY) closeSocket(socket, "link_rotated");
+    }
     if (role === "overlay") await this.refreshOverlayMediaToken(channelId);
     return generations[role];
   }
 
-  async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
+  async actionStatus(): Promise<OverlayStatus & { configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
+    live_since: number | null;
     queue_size: number; last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
@@ -460,21 +465,18 @@ export class ChannelObject extends ChannelTestHooks {
         "SELECT started_at FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
       ).toArray()[0]?.started_at ?? null
       : null;
-    const overlaySocketCount = this.getWebSockets("overlay").length;
     const queueSize = this.ctx.storage.sql.exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
     ).one().n;
-    const overlayOwner = this.findOwner("overlay");
+    const overlays = overlayStatus({ ...this.alertPlaceContext(), sql: this.ctx.storage.sql },
+      this.getWebSockets("overlay"), (key) => this.findOwner("overlay", key));
     return {
       configured,
       unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
       last_greet: lastGreet,
       greet_failure_reason: lastGreet?.reason ?? null,
       live_since: liveSince,
-      overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
-        ready: overlayOwner !== null,
-        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, overlayOwner),
-        order_outdated: overlayOrderOutdated(this.ctx.storage.sql, overlayOwner) },
+      ...overlays,
       queue_size: queueSize,
       last_alert: findLatestAlert(this.ctx.storage.sql)
     };
@@ -771,7 +773,7 @@ export class ChannelObject extends ChannelTestHooks {
     this.trackBackgroundWork(new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => this.prefetchIfDue()));
   }
 
-  /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the overlay owner. */
+  /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the page that shows Topfi. */
   protected async nextWake(now = Date.now(), syncOwner = true): Promise<void> {
     this.unplannedEntries.exist = false;
     if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
@@ -855,7 +857,7 @@ export class ChannelObject extends ChannelTestHooks {
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
       cleanupAt,
-      prefetchAt: this.prefetchTarget(now, syncOwner) ? now : null,
+      prefetchAt: this.prefetchAt(now, syncOwner),
       widgetHideAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
@@ -933,14 +935,16 @@ export class ChannelObject extends ChannelTestHooks {
     return removed;
   }
 
-  private async requestHasRoleCredential(request: Request, role: SocketAttachment["role"]): Promise<boolean> {
+  /** The scene of a page that opens a socket, only ever from its checked link; for a goal page `main`. Null: no access. */
+  private async requestOverlay(request: Request, role: SocketAttachment["role"]): Promise<string | null> {
     const requested = request.headers.get("Sec-WebSocket-Protocol")?.split(",").map((part) => part.trim()) ?? [];
-    if (!requested.includes("alertwerk.v1")) return false;
+    if (!requested.includes("alertwerk.v1")) return null;
     const token = requested.find((part) => part.startsWith("tok."))?.slice(4);
-    if (!this.env.LINK_KEY || this.env.LINK_KEY.length < 32 || !token) return false;
-    const roleCode = linkRoleCode(role);
-    const verified = await verifyLink(this.env.LINK_KEY, token, roleCode);
-    return verified !== null && this.checkLink(verified.channelId, verified.role, verified.generation);
+    if (!this.env.LINK_KEY || this.env.LINK_KEY.length < 32 || !token) return null;
+    const verified = await verifyLink(this.env.LINK_KEY, token);
+    if (!verified || linkSocketRole(verified.role) !== role) return null;
+    if (verified.role === "s") return this.checkSceneLink(verified.channelId, verified.linkId);
+    return this.checkLink(verified.channelId, verified.role, verified.generation) ? MAIN_OVERLAY : null;
   }
 }
 
@@ -1008,10 +1012,6 @@ function isValidHello(role: SocketAttachment["role"], value: Record<string, unkn
 
 function addCandidate(values: number[], value: number | null | undefined): void {
   if (typeof value === "number" && Number.isFinite(value)) values.push(value);
-}
-
-function linkRoleCode(role: SocketAttachment["role"]): LinkRole {
-  return role === "overlay" ? "o" : "g";
 }
 
 function isRulePlaybackAction(value: unknown): boolean {

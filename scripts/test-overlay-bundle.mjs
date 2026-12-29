@@ -111,6 +111,8 @@ assert.equal(startedNow(), startedBefore, "bundled overlay waits while the video
 trimMedia.seeking = false;
 trimmedVideo.dispatchEvent(new browserWindow.Event("seeked"));
 assert.equal(startedNow(), startedBefore + 1, "bundled overlay starts once the video stands at its start");
+assert.equal(JSON.parse(linkSocket.sent.find((value) => JSON.parse(value).t === "hello")).caps.at(-1), "obs",
+  "a page with a readable OBS fragment says so in its hello");
 linkSocket.dispatch("message", { data: JSON.stringify({ t: "obs", id: "bundle-check", scene: "Starting",
   return_scene: "Main", after_ms: 0 }) });
 const obsSocket = harness.sockets.find((socket) => socket.url.startsWith("ws://127.0.0.1:4455"));

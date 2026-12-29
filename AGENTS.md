@@ -11,7 +11,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 - `src/channel-request.ts`: einziger Weg, einen Request an das `ChannelObject` zu bauen; Header mit `x-alertwerk-` sind intern, die vom Client werden verworfen.
 - `src/channel/`: Teile von `channel.ts`. Die Klassen bilden eine Vererbungskette: `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelEventSub` → `ChannelEvaluation` → `ChannelSubscriptions` → `ChannelIngest` → `ChannelAdmin` → `ChannelTestHooks` → `ChannelObject` (in `channel.ts`). `channel.ts` exportiert weiter, was andere Dateien importieren.
   - `base.ts`: `ChannelBase`, abstrakte Basisklasse: `kv`, Zustand aktiv/gesperrt, Regeln lesen, Tokens, Netzwerk mit Tick-Budget.
-  - `topfi.ts`: `ChannelTopfi`: Topfi-Zugang, Versand, Relay, Ersatz-Alert, Overlay-Besitzer und Seite je Szene.
+  - `topfi.ts`: `ChannelTopfi`: Topfi-Zugang, Versand, Relay, Ersatz-Alert, Abgleich der Topfi-Seiten; Seite je Szene und Seite der Topfi-Szene.
   - `stage.ts`: `ChannelStage`: Bühne, Sockets, Queue, Ziele und Quittungen, Szene, Aktionen.
   - `eventsub.ts`: `ChannelEventSub`: EventSub-Abos, Abgleich, Lease, Sperre.
   - `evaluation.ts`: `ChannelEvaluation`: Auswertungskontext, Cooldown, Chat-Schutz, Follow-Welle, Caches.
@@ -20,14 +20,20 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `admin.ts`: `ChannelAdmin`: Verwaltungs-API (Regeln, Alerts, Medien, Listen, Event-Log, Webhooks, Zähler).
   - `test-hooks.ts`: `ChannelTestHooks`: alle `…ForTest`-Methoden, nur mit `TEST_MODE` nutzbar.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
-  - `delivery.ts`: freie Funktionen ohne Datenbank zu den Zielen einer Alert-Zustellung: eine Seite je Szene, ihr Stand (`render.overlays`), Ergebnis nach Quittung oder Frist.
+  - `delivery.ts`: freie Funktionen ohne Datenbank zur Alert-Zustellung: was aus dem vordersten wartenden Ereignis wird (spielen, warten, Verfall), eine Seite je Zielszene, ihr Stand (`render.overlays`), Ergebnis nach Quittung oder Frist.
   - `alert-usage.ts`: freie Funktionen dazu, welche Regeln und Ereignisse einen Alert verwenden, und wie die Regeln beim Löschen umgestellt werden.
   - `placeholder-usage.ts`: freie Funktion dazu, ob eine Regel samt Varianten und Alerts einen Platzhalter benutzt.
   - `gift-recipient.ts`: freie Funktionen dazu, wer ein einzelnes verschenktes Sub bekommen hat: Chat-Hinweis lesen, Merker für Hinweise vor dem Geschenk (`kv`), Zuordnung in beide Richtungen, Stempel `alertwerk_gift`.
-  - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
+  - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Medien des nächsten Alerts zum Vorladen (gesendet wird in `stage.ts`), Alert-Test (`force_alert_id`).
   - `alert-speech.ts`: freie Funktion, die die Sprache einer Zustellung vorbereitet: ein Audio am Anfang oder Ansage und Nachricht nach `tts.order`.
   - `rule-test.ts`: freie Funktionen dazu, ob ein Regeltest noch die Regel meint, die das Dashboard zeigt (Datensatz und Revision).
-  - `overlay-owner.ts`: freie Funktionen zur Wahl unter Sockets (offen, `hello`, frisches Lebenszeichen): Seite einer Szene (Aufrufer filtert nach Szene) und Goal-Besitzer.
+  - `overlay-owner.ts`: freie Funktionen zur Wahl unter Sockets (offen, `hello`, frisches Lebenszeichen): Seite einer Szene (Aufrufer filtert nach Szene), Goal-Besitzer und die eine Seite für den OBS-Szenenwechsel.
+  - `overlays/`: Szenen eines Kanals, freie Funktionen mit schmalem Kontext.
+    - `read.ts`: Szenen lesen: `main` und die weiteren mit Schlüssel, Name, Größe und Link-Kennung; Szene zu einer Link-Kennung.
+    - `tokens.ts`: Medien-Token der weiteren Szenen, nur im Speicher und passend zur gespeicherten Link-Kennung.
+    - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` lesen und für das Zurückholen schreiben.
+    - `status.ts`: was `GET /status`, Ereignisliste und Ereignisdetail über Szenen sagen.
+    - `topfi.ts`: in welcher Szene Topfi liegt und wie groß sie ist, ob Topfi ein Ereignis noch übernehmen kann, welche Ereignisse Topfi nutzen.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).
     - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `members.ts` (Eintrag zu einer Rollenänderung), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).
     - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
@@ -39,7 +45,8 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - Zurückholen, anwenden: `apply.ts` (Plan neu rechnen und in einer Transaktion schreiben).
   - `widgets/`: Widgets, die im Overlay eingeblendet werden, freie Funktionen mit schmalem Kontext (`context.ts`).
     - `store.ts`: lesen, anlegen, ändern, löschen, je mit Eintrag im Verlauf (`changeElement`); ob eine Art angelegt werden darf.
-    - `live.ts`: ein- und ausblenden (`widget_live` samt `widget_live_overlay`, ohne Eintrag im Verlauf), Fälliges ausblenden, die Nachrichten `widgets` und `widget_data` senden; laufende Runde im Speicher mit der Datenbank abgleichen, laden und verwerfen.
+    - `live.ts`: ein- und ausblenden, je Szene oder in allen, in denen das Widget liegt (`widget_live` samt `widget_live_overlay`, ohne Eintrag im Verlauf), Fälliges ausblenden, die Nachrichten `widgets` und `widget_data` je Szene senden; laufende Runde im Speicher mit der Datenbank abgleichen, laden und verwerfen.
+    - `scenes.ts`: in welchen Szenen ein Widget liegt und in welchen sein Lauf zu sehen ist (`widget_live_overlay`); blendet dort aus, wo es nicht mehr liegt.
     - `kinds.ts`: was eine Art auf dem Server tut: ob es etwas zu zeigen gibt, ihr Stand und was das Overlay bekommt (auch Bildadressen).
     - `hot-words-round.ts`: Runde von Hot Words: zählen, Stimmen zurücknehmen, Wörter sperren, feste Antworten, Grenzen, Rangliste, gespeicherten Stand prüfen.
     - `chat-tap.ts`: Chat vor den Regeln mithören: `!hotwords`, Zählen, Zeitgeber für Senden und Zwischenstand; einzige Stelle für Schlüssel mit `w:` in `seen_id`.
@@ -63,7 +70,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
   - `rule-position.ts`: Stelle einer neuen Regel, am Ende oder direkt unter einer anderen.
   - `voice-preview.ts`: freie Funktion für `POST /voices/preview`: Textlänge wie im Stream, Grenze für neu erzeugte Hörproben.
-  - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht, die Adresse eines Bilds für das Overlay und der Austausch der Medien-Token einer gebauten Szene.
+  - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht, die Adresse einer Datei für die Seiten einer Szene (mit deren Token) und der Austausch der Medien-Token einer gebauten Szene.
   - `media-file.ts`: freie Funktionen dazu, die Datei eines Mediums zu ersetzen.
   - `personal-media.ts`: freie Funktionen für das Video der Person beim Abspielen: vorhandene Videos lesen, wählen, fürs Vorladen vorschlagen, als zuletzt gespielt merken (`kv`).
   - `media-references.ts`: freie Funktion dazu, wo ein Medium benutzt wird (Alerts, Regeln, Widgets, Szene, Topfi), für „Benutzt von“ und den Löschschutz.

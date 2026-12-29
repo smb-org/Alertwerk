@@ -2,7 +2,7 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
-import { addChannel, manageChannels, sql, type Channel, type Json } from "./restore-fixtures";
+import { addChannel, call, manageChannels, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import { changeWidget, newWidget, openPage, SETTINGS, show, votesOf, withoutReconciliation, withoutWidgetTimer } from "./widget-fixtures";
 
@@ -264,6 +264,7 @@ describe("a notification of removed messages", () => {
     expect([timeouts.size, timeouts.get("person-1"), timeouts.has("person-2"), timeouts.has("person-3")])
       .toEqual([200, round.shownAt + 11, false, true]);
 
+    await call(round.channel, "POST", `/widgets/${String(round.widget.id)}/hide`);
     await show(round.channel, round.widget);
     expect(await runtimeOf(round)).toMatchObject({ deletedMessages: new Set(), timeouts: new Map() });
   });

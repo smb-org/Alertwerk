@@ -216,7 +216,7 @@ describe("Import im Verlauf", () => {
     expect(old.rules.some((row) => row.is_fallback === 1)).toBe(true);
     const withoutQueue = (row: Json): Json => Object.fromEntries(Object.entries(row)
       .filter(([column]) => !["media_last_id", "media_next_id"].includes(column)));
-    expect(of("alert").map((item) => item.before)).toEqual(old.alerts.map(withoutQueue));
+    expect(of("alert").map((item) => item.before)).toEqual(old.alerts.map((row) => ({ ...withoutQueue(row), places: [] })));
     expect(of("list")).toMatchObject([{ element_key: list.record_id, element_name: "Gäste",
       before: { name: "Gäste", members: [["70", "gast", "GAST", expect.any(Number)]] } }]);
     // The rule was read while its alert and list were still there.
