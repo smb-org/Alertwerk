@@ -84,6 +84,15 @@ describe("need for the notices", () => {
     expect(await effectOf(channel, () => save(channel, saved, [play(alert)]))).toEqual(LOST);
   });
 
+  it("does not come with a variant that never plays", async () => {
+    const channel = await giftChannel();
+    const [alert, named] = [await alertWith(channel, "Geschenk", "{event}"), await alertWith(channel, "Mit Namen", TEXT)];
+    const rule = await giftRule(channel, [play(alert)]);
+    let saved: Json = {};
+    expect(await effectOf(channel, async () => { saved = await save(channel, rule, [play(alert, 100), play(named, 0, chat(TEXT))]); })).toEqual(NONE);
+    expect(await effectOf(channel, () => save(channel, saved, [play(alert, 99), play(named, 1)]))).toEqual(GAINED);
+  });
+
   it("follows the document of an alert", async () => {
     const channel = await giftChannel();
     let alert = await alertWith(channel, "Geschenk", "{event}");
@@ -176,6 +185,13 @@ describe("what the need leaves alone", () => {
   const SNAPSHOT = JSON.stringify({ generation: 4, done_at: 1 });
   const enable = (channel: Channel, enabled: string[]): Promise<unknown> => channel.rpc.setEventSubState!({ ids: enabled,
     enabledTypesById: Object.fromEntries(enabled.map((type) => [type, type])) });
+  /** The way of a real reconciliation. */
+  const reconcile = async (channel: Channel, enabled: string[]): Promise<void> => {
+    const lease = await channel.rpc.beginEventSubReconcile!() as { generation: number; leaseId: string };
+    expect(await channel.rpc.persistEventSubState!(lease.generation, { ids: enabled,
+      enabledTypesById: Object.fromEntries(enabled.map((type) => [type, type])) })).toBe(true);
+    await channel.rpc.endEventSubReconcile!(lease.leaseId, true);
+  };
   const revoke = (channel: Channel): Promise<unknown> => channel.rpc.onRevocation!(NOTICE, "1",
     { broadcaster_user_id: channel.id, user_id: channel.id }, "notification_failures_exceeded", NOTICE);
   const keep = (channel: Channel): Promise<Json[]> =>
@@ -198,6 +214,33 @@ describe("what the need leaves alone", () => {
     expect(await kv(channel, "sub_snapshot")).toBe(SNAPSHOT);
     await remove(channel, "/rules", rule);
     expect(await kv(channel, "sub_snapshot")).toBe(SNAPSHOT);
+  });
+
+  it("keeps the snapshot through reconciliations for a gift rule alone", async () => {
+    const channel = await giftChannel();
+    const alert = await alertWith(channel, "Geschenk", TEXT);
+    const before = await types(channel);
+    await reconcile(channel, before);
+    await keep(channel);
+    await giftRule(channel, [play(alert)]);
+    await reconcile(channel, await types(channel));
+    expect(await kv(channel, "sub_snapshot")).toBe(SNAPSHOT);
+    await reconcile(channel, before);
+    expect(await kv(channel, "sub_snapshot")).toBe(SNAPSHOT);
+  });
+
+  it("gives the snapshot up when a sub rule joins a gift rule that already has the notices", async () => {
+    const channel = await giftChannel();
+    const alert = await alertWith(channel, "Geschenk", TEXT);
+    await giftRule(channel, [play(alert)]);
+    await reconcile(channel, await types(channel));
+    await keep(channel);
+    await newRule(channel, [play(alert)], { event_type: SUB, name: "Sub" });
+    const dropped = JSON.parse((await kv(channel, "sub_snapshot"))!) as Json;
+    expect(dropped).toMatchObject({ generation: 5, baseline_stale: true });
+    expect(dropped).not.toHaveProperty("done_at");
+    await reconcile(channel, await types(channel));
+    expect(JSON.parse((await kv(channel, "sub_snapshot"))!)).toMatchObject({ generation: 6, baseline_stale: true });
   });
 
   it("still gives the snapshot up when a sub rule loses the notices", async () => {

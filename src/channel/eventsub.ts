@@ -12,6 +12,7 @@ import { storedSchemaVersion } from "./changes/context";
 import { changeRefusal, tryChange } from "./changes/record";
 import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
 import type { ChangeActor } from "../shared/changes";
+import type { Rule } from "../shared/types";
 import { ruleUsesPlaceholder } from "./placeholder-usage";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
@@ -122,9 +123,8 @@ export abstract class ChannelEventSub extends ChannelStage {
 
   /** Who got a gifted sub is only in the chat notice. */
   protected giftsNeedRecipient(): boolean {
-    return this.evaluationRules("channel.subscription.gift").some((rule) => rule.enabled &&
-      (hasRuleAction(rule.always_actions) || hasRuleChoice(rule.choices)) &&
-      ruleUsesPlaceholder({ sql: this.ctx.storage.sql }, rule, ["recipient"]));
+    return this.evaluationRules("channel.subscription.gift")
+      .some((rule) => ruleNeedsRecipient({ sql: this.ctx.storage.sql }, rule));
   }
 
   /** The migrations ask before there is a table for widgets, and that answer must not outlive them. */
@@ -972,6 +972,13 @@ export abstract class ChannelEventSub extends ChannelStage {
         (hasRuleAction(rule.always_actions) || hasRuleChoice(rule.choices));
     });
   }
+}
+
+/** Whether a gift that matches this rule may show who got it. A variant with 0 % never plays. */
+export function ruleNeedsRecipient(ctx: { sql: SqlStorage }, rule: Rule): boolean {
+  return rule.enabled && (hasRuleAction(rule.always_actions) || hasRuleChoice(rule.choices)) &&
+    ruleUsesPlaceholder(ctx, { ...rule, choices: Array.isArray(rule.choices)
+      ? rule.choices.filter((choice) => isRecord(choice) && (choice.weight_pct as number) > 0) : [] }, ["recipient"]);
 }
 
 function hasRuleAction(value: unknown): boolean {
