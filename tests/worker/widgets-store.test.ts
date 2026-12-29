@@ -106,7 +106,8 @@ describe("history", () => {
       const seq = lastSeq(ctx);
       const widget = created(ctx, "  Wörter ");
       expect(widget).toEqual({ id: 1, record_id: expect.any(String), revision: 1, kind: "hot_words", name: "Wörter", settings: SETTINGS,
-        place: DEFAULT_WIDGET_PLACE, live: null, chat: "error", overlay_outdated: false });
+        place: DEFAULT_WIDGET_PLACE, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], live: null, chat: "error",
+        overlay_outdated: false });
       expect(listWidgets(ctx)).toEqual([widget]);
       expect(rows(ctx, "SELECT * FROM widget_place")).toEqual([{ widget_id: 1, overlay: "main", ...DEFAULT_WIDGET_PLACE }]);
       expect(entriesAfter(ctx, seq)).toEqual([{ action: "create", actor_id: testActor.id, element_kind: "widget",
@@ -123,7 +124,8 @@ describe("history", () => {
         const widget = created(ctx);
         const seq = lastSeq(ctx);
         const result = updateWidget(ctx, widget.id, { ...patch, ...identity(widget) }, testActor, NOW + 1);
-        expect(result).toEqual({ ok: true, widget: { ...widget, ...patch, revision: widget.revision + 1 } });
+        expect(result).toEqual({ ok: true, widget: { ...widget, ...patch,
+          places: [{ overlay: "main", place: "place" in patch ? patch.place : DEFAULT_WIDGET_PLACE }], revision: widget.revision + 1 } });
         expect(entriesAfter(ctx, seq)).toEqual([{ action: "update", actor_id: testActor.id, element_kind: "widget",
           element_key: widget.record_id, element_name: "Wörter", after_print: expect.any(String),
           summary: { fields: [field], ...("name" in patch ? { name: "Neu" } : {}) },

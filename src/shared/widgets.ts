@@ -64,7 +64,13 @@ export interface WidgetView {
   kind: string;
   name: string;
   settings: Record<string, unknown>;
+  /** Platz in der ersten Szene; ohne einen dort der Standardplatz. */
   place: WidgetPlace;
+  /** Die Szenen, in denen es liegt, die erste vorn. */
+  places: Array<{ overlay: string; place: WidgetPlace }>;
+  /** Schlüssel der Szenen, in denen es zu sehen ist. */
+  shown_in: string[];
+  /** Der Lauf, gleich in welcher Szene. */
   live: { shown_at: number; hide_at: number; notice: string | null } | null;
   chat: WidgetChatState;
   overlay_outdated: boolean;

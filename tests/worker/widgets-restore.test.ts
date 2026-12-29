@@ -179,7 +179,7 @@ describe("a change of a widget", () => {
     await restore(channel, [changed.seq as number]);
     expect(await notices()).toBe(1);
     expect(await widgets(channel)).toEqual([{ ...widget, revision: Number(changed.revision) + 1,
-      live: { shown_at: 1, hide_at: 2, notice: null } }]);
+      shown_in: ["main"], live: { shown_at: 1, hide_at: 2, notice: null } }]);
     expect(await places(channel)).toEqual([{ widget_id: widget.id, overlay: "main", ...widget.place as Json }]);
   });
 

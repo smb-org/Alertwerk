@@ -1802,7 +1802,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected widgetContext(): WidgetContext {
     return { ...this.changeContext(), isSuspended: () => this.isSuspended(),
       widgetSockets: () => this.getWebSockets("overlay"),
-      overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
+      overlayOwner: (overlay) => this.findOwner("overlay", overlay), sceneSize: () => this.sceneSize(),
       mediaUrl: (id, overlay) => readImageUrl(this.ctx.storage.sql, id, this.overlayMediaToken(overlay)),
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
       syncStatus: () => this.getEventSubSyncStatus(),

@@ -86,14 +86,16 @@ describe("routes for widgets", () => {
 
       const made = await send(channel.id, channel[role], "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
       expect(made).toEqual({ status: 201, body: { id: 1, record_id: expect.any(String), revision: expect.any(Number),
-        kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE, live: null, chat: "pending",
+        kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE,
+        places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], live: null, chat: "pending",
         overlay_outdated: false } });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [made.body] } });
 
       const place = { x: 1, y: 2, sw: 30 };
       const changed = await send(channel.id, channel[role], "PUT", "/widgets/1", { name: "Neu", settings: SETTINGS, place,
         ...identity(made.body!) });
-      expect(changed).toEqual({ status: 200, body: { ...made.body, name: "Neu", place, revision: made.body!.revision + 1 } });
+      expect(changed).toEqual({ status: 200, body: { ...made.body, name: "Neu", place,
+        places: [{ overlay: "main", place }], revision: made.body!.revision + 1 } });
 
       expect(await send(channel.id, channel[role], "DELETE", "/widgets/1", identity(changed.body!))).toEqual({ status: 204, body: null });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [] } });
@@ -122,6 +124,19 @@ describe("routes for widgets", () => {
       }
     }
     expect(await send(channel.id, channel.owner, "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [widget] } });
+  });
+
+  it("place a widget in a scene made through the API and take it out again", async () => {
+    const channel = await addChannel();
+    const { body: scene } = await send(channel.id, channel.owner, "POST", "/overlays", { name: "IRL", w: 1080, h: 1920 });
+    const { body: widget } = await send(channel.id, channel.manager, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
+    const place = { x: 1, y: 2, sw: 30 };
+    const placed = await send(channel.id, channel.manager, "PUT", "/widgets/1", { overlay: scene!.key, place, ...identity(widget!) });
+    expect(placed).toMatchObject({ status: 200, body: { place: DEFAULT_WIDGET_PLACE,
+      places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }, { overlay: scene!.key, place }] } });
+    const removed = await send(channel.id, channel.manager, "PUT", "/widgets/1",
+      { overlay: scene!.key, place: null, ...identity(placed.body!) });
+    expect(removed).toMatchObject({ status: 200, body: { places: [{ overlay: "main" }] } });
   });
 
   it("pass on why something was refused", async () => {

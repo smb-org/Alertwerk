@@ -1,7 +1,7 @@
 import type { ChangeActor } from "../../shared/changes";
 import type { TextImageSettings } from "../../shared/text-image";
 import {
-  DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo,
+  DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, WIDGET_PLACE_LIMIT, widgetKindInfo,
   type WidgetKindInfo, type WidgetPlace, type WidgetView
 } from "../../shared/widgets";
 import type { ChangeContext } from "../changes/context";
@@ -11,13 +11,16 @@ import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revisio
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetOutdated } from "../overlay-caps";
+import { overlayExists, readOverlays } from "../overlays/read";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
 import { currentData, writeHidden } from "./live";
+import { hideUnplacedWidgets, placedOverlays, readWidgetScenes } from "./scenes";
 
-export type WidgetResult = { ok: true; widget: WidgetView } | StoreFailure;
+/** `hasHidden`: the change took the widget out of a scene that showed it, so the pages need to hear of it. */
+export type WidgetResult = { ok: true; widget: WidgetView; hasHidden?: boolean } | StoreFailure;
 
 type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
@@ -47,9 +50,8 @@ export function decodeWidgetSettings(text: string): { v: number; settings: Recor
 }
 
 export function listWidgets(ctx: WidgetContext): WidgetView[] {
-  const owner = ctx.overlayOwner();
-  const dataOf = currentData(ctx);
-  return readWidgets(ctx, null).map((row) => widgetView(ctx, row, owner, dataOf));
+  const view = widgetViews(ctx, null);
+  return readWidgets(ctx, null).map(view);
 }
 
 export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
@@ -77,18 +79,23 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
     id = ctx.sql.exec<{ id: number }>(
       "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
       recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), nextRestoredRevision(ctx), now).one().id;
-    writePlace(ctx, id, DEFAULT_WIDGET_PLACE);
+    writePlace(ctx, id, MAIN_OVERLAY, DEFAULT_WIDGET_PLACE);
   }));
-  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!) };
+  return { ok: true, widget: readView(ctx, id) };
 }
 
-/** Changes only what `patch` names. Settings are replaced as a whole. */
+/**
+ * Changes only what `patch` names. Settings are replaced as a whole. `place` is the place in the scene `overlay`, without
+ * one in the first. Null takes the widget out of that scene, which has to be named: without `overlay` it is refused.
+ */
 export function updateWidget(ctx: WidgetContext, id: number,
-  patch: { name?: string; settings?: unknown; place?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
+  patch: { name?: string; settings?: unknown; place?: unknown; overlay?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
   const row = readWidgets(ctx, id)[0];
   if (!row) return failure("widget_not_found", 404);
   const conflict = identityConflict(row, patch);
   if (conflict) return conflict;
+  const overlay = patch.overlay === undefined ? MAIN_OVERLAY : typeof patch.overlay === "string" ? patch.overlay : "";
+  if (!overlayExists(ctx, overlay)) return failure("overlay_not_found", 404);
   const name = patch.name === undefined ? row.name : patch.name.trim();
   const nameIssue = patch.name === undefined ? null : nameProblem(ctx, name, id);
   if (nameIssue) return nameIssue;
@@ -102,15 +109,26 @@ export function updateWidget(ctx: WidgetContext, id: number,
     if (missing.length > 0) return invalid(missing);
     settings = encodeWidgetSettings(info, checked.settings);
   }
-  const place = patch.place === undefined ? null : validateWidgetPlace(patch.place);
-  if (patch.place !== undefined && place === null) return invalid([{ field: "place", code: "range" }]);
+  const takesOut = patch.place === null && patch.overlay !== undefined;
+  const place = patch.place === undefined || takesOut ? null : validateWidgetPlace(patch.place);
+  if (patch.place !== undefined && !takesOut && place === null) return invalid([{ field: "place", code: "range" }]);
+  if (place) {
+    const placed = placedOverlays(ctx, id);
+    if (!placed.includes(overlay) && placed.length >= WIDGET_PLACE_LIMIT) return failure("widget_place_limit", 409);
+  }
+
+  let hasHidden = false;
 
   ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
     ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
-    if (place) writePlace(ctx, id, place);
+    if (place) writePlace(ctx, id, overlay, place);
+    if (takesOut) {
+      ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ? AND overlay = ?", id, overlay);
+      hasHidden = hideUnplacedWidgets(ctx, id);
+    }
   }));
-  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!) };
+  return { ok: true, widget: readView(ctx, id), ...(hasHidden ? { hasHidden } : {}) };
 }
 
 /** Returns the widget as it was. */
@@ -120,10 +138,12 @@ export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedI
   if (!row) return failure("widget_not_found", 404);
   const conflict = identityConflict(row, expected);
   if (conflict) return conflict;
+  // Its places are read now, the round in memory only once the widget is gone, which drops it.
+  const view = widgetViews(ctx, id);
   ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
     removeWidgetRows(ctx, id, row.revision);
   }));
-  return { ok: true, widget: widgetView(ctx, row) };
+  return { ok: true, widget: view(row) };
 }
 
 /**
@@ -165,21 +185,38 @@ export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): Widget
   return x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw };
 }
 
-/** Of the data only the notice: the rest is not meant for anybody outside. */
-function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner(), dataOf = currentData(ctx)): WidgetView {
-  const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
-  return {
-    id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
-    place: placeOf(row),
-    live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
-    chat: widgetChatState(ctx, kind), overlay_outdated: row.is_here === 1 && overlayWidgetOutdated(owner, kind)
+/** Turns rows of `readWidgets` into what the API delivers. Call it with the id of the rows, or with null for all. */
+function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) => WidgetView {
+  const scenesOf = readWidgetScenes(ctx, readOverlays(ctx).map(({ key }) => key), only);
+  let dataOf: ReturnType<typeof currentData> | undefined;
+  const owners = new Map<string, WebSocket | null>();
+  const ownerOf = (overlay: string): WebSocket | null => {
+    if (!owners.has(overlay)) owners.set(overlay, ctx.overlayOwner(overlay));
+    return owners.get(overlay)!;
+  };
+  return (row) => {
+    const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
+    const { places, shownIn } = scenesOf(id);
+    dataOf ??= currentData(ctx);
+    return {
+      id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
+      place: placeOf(row), places, shown_in: shownIn,
+      // Of the data only the notice: the rest is not meant for anybody outside.
+      live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
+      chat: widgetChatState(ctx, kind),
+      overlay_outdated: shownIn.some((overlay) => overlayWidgetOutdated(ownerOf(overlay), kind))
+    };
   };
 }
 
-function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, place: WidgetPlace): void {
+function readView(ctx: WidgetContext, id: number): WidgetView {
+  return widgetViews(ctx, id)(readWidgets(ctx, id)[0]!);
+}
+
+function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, overlay: string, place: WidgetPlace): void {
   ctx.sql.exec(`INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (widget_id, overlay) DO UPDATE SET x = excluded.x, y = excluded.y, sw = excluded.sw`,
-  id, MAIN_OVERLAY, place.x, place.y, place.sw);
+  id, overlay, place.x, place.y, place.sw);
 }
 
 /** Taken names are asked for beforehand, so that no other error can look like one. */

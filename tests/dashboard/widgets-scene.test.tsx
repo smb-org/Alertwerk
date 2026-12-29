@@ -19,7 +19,7 @@ const conflictText = "Diese Platzierung wurde inzwischen geändert – neu gelad
 
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Wortliste",
-    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, ...patch };
+    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: [], shown_in: [], ...patch };
 }
 
 interface Sent { method: string; path: string; body: Record<string, unknown> }

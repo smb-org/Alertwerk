@@ -10,8 +10,8 @@ export interface WidgetContext extends ChangeContext, ChatStateContext {
   isSuspended(): boolean;
   /** Every connection of a page, of whichever scene and whatever it is able to show. */
   widgetSockets(): WebSocket[];
-  /** The page of the first scene that gets the alerts. Asking must have no effect on who that is. */
-  overlayOwner(): WebSocket | null;
+  /** The page of a scene that gets its alerts. Asking must have no effect on who that is. */
+  overlayOwner(overlay: string): WebSocket | null;
   /** The size of the first scene. Those of the others are in `overlay` (`readOverlay`). */
   sceneSize(): { w: number; h: number };
   /**
