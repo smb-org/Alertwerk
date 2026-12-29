@@ -57,6 +57,7 @@ import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { readImageUrl } from "./scene-media";
+import { isReplayGone, takeReplayAlert } from "./overlays/alert-places";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
@@ -509,11 +510,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const render: Record<string, unknown> = { ...sourceRenderValue, replay_of: source.seq, fx: [] };
     delete render.reason;
     delete render.at;
-    // Where the original was sent; the replay gets its own targets.
-    delete render.overlays;
+    const replayAlert = takeReplayAlert(render, parseJson(source.plan));
+    if (replayAlert && isReplayGone(this.alertPlaceContext(), replayAlert)) return apiError("replay_overlay_gone", 409);
     const plan = { replay_of: source.seq, rule_id: source.rule_id, choice_index: source.choice_index,
       replayed_by: replayedBy && isTwitchId(replayedBy) ? replayedBy : null,
-      ctx: {}, actions: [], text_override: null };
+      ctx: {}, actions: [], text_override: null, ...(replayAlert ? { replay_alert: replayAlert } : {}) };
     const ref = eventRuleRef(parseJson(source.trace), source.rule_id);
     const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay",
       ...(ref.rule_record_id ? { rule_ref: { record_id: ref.rule_record_id, revision: ref.rule_revision! } } : {}) };

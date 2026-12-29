@@ -1,0 +1,138 @@
+/** In which scenes an alert plays, and at which place: free functions that only read. */
+import { placeInScene } from "../../shared/compose";
+import type { ScenePlace } from "../../shared/types";
+import { MAIN_OVERLAY } from "../constants";
+import { deliveryStates, type DeliveryOverlay } from "../delivery";
+import { isRecord } from "../helpers";
+import { alertIdFromPlan } from "../media-choice";
+import { overlayExists, readOverlays, type OverlayContext } from "./read";
+
+export interface AlertPlaceContext extends OverlayContext {
+  /** The media token of a scene, null while it has none. */
+  overlayMediaToken(overlay: string): string | null;
+}
+
+/** A place in percent of a scene, whatever its size. */
+export type OverlayPlace = Pick<ScenePlace, "x" | "y" | "sw">;
+
+/** An alert by its identity, with the place it has in the first scene; null if it fills that scene. */
+export interface PlacedAlert { recordId: string; frame: OverlayPlace | null }
+
+/**
+ * `plan.replay_alert`: which alert a replay shows and in which scenes the original ran. Only a deleted alert plays by
+ * these places. The one in the first scene is part of the stored scene and therefore null here.
+ */
+export interface ReplayAlert { record_id: string; overlays: Record<string, OverlayPlace | null> }
+
+type PlaceRow = { overlay: string; x: number | null; y: number | null; sw: number | null; on: number };
+
+/** For an alert without a place of its own: from the top left over the whole width. */
+const WHOLE_WIDTH: OverlayPlace = { x: 0, y: 0, sw: 100 };
+const ONLY_MAIN: readonly DeliveryOverlay[] = [{ key: MAIN_OVERLAY, view: null }];
+
+function readPlace(value: unknown): OverlayPlace | null {
+  if (!isRecord(value)) return null;
+  const { x, y, sw } = value;
+  return typeof x === "number" && typeof y === "number" && typeof sw === "number" ? { x, y, sw } : null;
+}
+
+/** The alert as a delivery needs it, from its row and its document. */
+export function placedAlert(recordId: string, frame: unknown): PlacedAlert {
+  return { recordId, frame: readPlace(frame) };
+}
+
+function findAlert(ctx: AlertPlaceContext, column: "id" | "record_id", value: number | string): PlacedAlert | null {
+  const row = ctx.sql.exec<{ record_id: string; frame: string | null }>(
+    `SELECT record_id, CASE WHEN json_valid(doc) THEN doc -> '$.frame' END AS frame FROM alert WHERE ${column} = ?`,
+    value).toArray()[0];
+  return row ? placedAlert(row.record_id, row.frame === null ? null : JSON.parse(row.frame)) : null;
+}
+
+/**
+ * The scenes an alert is switched on in: the first one unless a row says otherwise, a further one only with a row. A
+ * further scene without a token is left out, because its page would get the addresses of the first scene.
+ */
+function alertOverlays(ctx: AlertPlaceContext, { recordId, frame }: PlacedAlert): DeliveryOverlay[] {
+  const rows = new Map(ctx.sql.exec<PlaceRow>(
+    `SELECT overlay, x, y, sw, "on" FROM overlay_alert WHERE alert_record_id = ?`, recordId
+  ).toArray().map((row) => [row.overlay, row]));
+  return readOverlays(ctx).flatMap(({ key, w, h }): DeliveryOverlay[] => {
+    const row = rows.get(key);
+    if (key === MAIN_OVERLAY) return row?.on === 0 ? [] : [{ key, view: null }];
+    const mediaToken = row?.on === 1 ? ctx.overlayMediaToken(key) : null;
+    if (mediaToken === null) return [];
+    return [{ key, view: { place: placeInScene({ w, h }, readPlace(row) ?? frame ?? WHOLE_WIDTH), mediaToken } }];
+  });
+}
+
+/** Where a replay plays: like its alert today, or, once that is deleted, where the original ran and nowhere else. */
+function replayOverlays(ctx: AlertPlaceContext, origin: ReplayAlert): DeliveryOverlay[] {
+  const alert = findAlert(ctx, "record_id", origin.record_id);
+  if (alert) {
+    const place = alert.frame && placeInScene(ctx.sceneSize(), alert.frame);
+    return alertOverlays(ctx, alert).map((overlay) =>
+      overlay.key === MAIN_OVERLAY ? { ...overlay, view: { place, mediaToken: null } } : overlay);
+  }
+  return readOverlays(ctx).flatMap(({ key, w, h }): DeliveryOverlay[] => {
+    if (!Object.hasOwn(origin.overlays, key)) return [];
+    if (key === MAIN_OVERLAY) return [{ key, view: null }];
+    const mediaToken = ctx.overlayMediaToken(key);
+    return mediaToken === null ? []
+      : [{ key, view: { place: placeInScene({ w, h }, origin.overlays[key] ?? WHOLE_WIDTH), mediaToken } }];
+  });
+}
+
+/**
+ * The scenes an event goes to by its plan. `prepared` is the alert it was prepared with; that one counts from then on,
+ * even if it is deleted or its id is given to another alert meanwhile. An alert nobody can identify any more belongs to
+ * the first scene: a replay from before the identity was stored, or an event whose alert is gone.
+ */
+export function planOverlays(ctx: AlertPlaceContext, plan: unknown, prepared: PlacedAlert | null = null): DeliveryOverlay[] {
+  if (isRecord(plan) && Number.isSafeInteger(plan.replay_of)) {
+    const origin = readReplayAlert(plan);
+    return origin ? replayOverlays(ctx, origin) : [...ONLY_MAIN];
+  }
+  const alertId = alertIdFromPlan(plan);
+  const alert = prepared ?? (alertId === null ? null : findAlert(ctx, "id", alertId));
+  return alert ? alertOverlays(ctx, alert) : [...ONLY_MAIN];
+}
+
+export function readReplayAlert(plan: unknown): ReplayAlert | null {
+  const stored = isRecord(plan) ? plan.replay_alert : null;
+  if (!isRecord(stored) || typeof stored.record_id !== "string" || !isRecord(stored.overlays)) return null;
+  return { record_id: stored.record_id,
+    overlays: Object.fromEntries(Object.entries(stored.overlays).map(([key, place]) => [key, readPlace(place)])) };
+}
+
+/** Notes in `render` which alert went out and where it is in the further scenes, for a later replay. */
+export function noteDeliveredAlert(render: Record<string, unknown>, recordId: string | null, overlays: DeliveryOverlay[]): void {
+  const places = overlays.flatMap(({ key, view }) => {
+    const place = key === MAIN_OVERLAY ? null : readPlace(view?.place);
+    return place ? [[key, place] as const] : [];
+  });
+  if (recordId === null) delete render.alert_record_id;
+  else render.alert_record_id = recordId;
+  if (places.length === 0) delete render.overlay_places;
+  else render.overlay_places = Object.fromEntries(places);
+}
+
+/**
+ * Takes out of the copied `render` what belongs to the delivery of the original and returns it for the plan of the
+ * replay. A replay that was never delivered passes on what its own plan (`sourcePlan`) says.
+ */
+export function takeReplayAlert(render: Record<string, unknown>, sourcePlan: unknown): ReplayAlert | null {
+  const { overlays, alert_record_id: recordId, overlay_places: storedPlaces } = render;
+  delete render.overlays;
+  delete render.alert_record_id;
+  delete render.overlay_places;
+  if (overlays === undefined) return readReplayAlert(sourcePlan);
+  if (typeof recordId !== "string") return null;
+  const places = isRecord(storedPlaces) ? storedPlaces : {};
+  return { record_id: recordId, overlays: Object.fromEntries(Object.keys(deliveryStates({ overlays }))
+    .map((key) => [key, key === MAIN_OVERLAY ? null : readPlace(places[key])])) };
+}
+
+/** Whether a replay has nowhere left to play: its alert is deleted, and so is every scene the original ran in. */
+export function isReplayGone(ctx: AlertPlaceContext, { record_id: recordId, overlays }: ReplayAlert): boolean {
+  return findAlert(ctx, "record_id", recordId) === null && !Object.keys(overlays).some((key) => overlayExists(ctx, key));
+}

@@ -245,6 +245,6 @@ export async function setup(options: { ordered?: boolean; overlays?: DeliveryOve
     expect((await row("current")).deadline_at).toBe(deadlineAt);
     await instance.advanceDueTransitionsForTest(deadlineAt);
   };
-  return { stub, instance, alertId, attachments, sayHello, connect, settle, request, setAction, row, render, enqueue,
+  return { channelId, stub, instance, alertId, attachments, sayHello, connect, settle, request, setAction, row, render, enqueue,
     deliver, prepare, close, report, breakOff, playing, expectTaken, expectFree, passDeadline, ruleId, mainToken: token };
 }

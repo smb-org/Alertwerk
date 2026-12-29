@@ -31,12 +31,14 @@ import { sceneForTarget, supportsTrim, supportsVoiceParts } from "./overlay-caps
 import {
   composeAlertScene, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
 } from "./scene-media";
+import { noteDeliveredAlert, placedAlert, readReplayAlert, type PlacedAlert } from "./overlays/alert-places";
 import { systemActor } from "./changes/actor";
 import { changeElement } from "./changes/element";
 import { ChannelTopfi } from "./topfi";
 
-/** Result of `prepareAlertScene`: the scene input and what the event log keeps about text and speech. */
+/** Result of `prepareAlertScene`: the scene input, its alert and what the event log keeps about text and speech. */
 interface PreparedAlert {
+  alert: PlacedAlert;
   input: AlertSceneInput;
   speech: AlertSpeech;
   aiOrigin: "claude" | "template" | "neutral";
@@ -90,9 +92,9 @@ export abstract class ChannelStage extends ChannelTopfi {
     return this.pageOf(socketOverlay(socket)) === socket;
   }
 
-  /** The pages an event would go to now. */
-  protected alertTargets(row: EventSqlRow, syncOwner = true): AlertTarget[] {
-    return selectTargets(this.deliveryOverlays(alertIdFromPlan(parseJson(row.plan))), (key) => this.pageOf(key, syncOwner));
+  /** The pages an event would go to now; `prepared` is the alert it was prepared with. */
+  protected alertTargets(row: EventSqlRow, syncOwner = true, prepared: PlacedAlert | null = null): AlertTarget[] {
+    return selectTargets(this.deliveryOverlays(parseJson(row.plan), prepared), (key) => this.pageOf(key, syncOwner));
   }
 
   protected async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
@@ -195,15 +197,21 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     if (value.t !== "started" && value.t !== "done") return false;
     const now = Date.now();
+    if (typeof value.delivery_id !== "string") return false;
     const holder = this.readStageHolder();
-    if (!holder || holder.seq.toString() !== value.id || typeof value.delivery_id !== "string" ||
-        holder.deadline_at <= now) return false;
-    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
+    const row = holder && holder.deadline_at > now
+      ? this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0] : undefined;
+    if (value.t === "started" && row?.delivery_id !== value.delivery_id) {
+      // The page got to it too late, the stage may already belong to the next alert.
+      send(socket, { t: "stop", delivery_id: value.delivery_id });
+      return false;
+    }
+    if (!row || row.seq.toString() !== value.id) return false;
     const currentOwner = this.isOwner(socket, "overlay");
     // `stopping` is left over from the version before and counts as `sent`. `done` with a deadline waits for other scenes.
-    const acceptsReports = row?.status === "done" ||
-      row?.status === "playing" && ["sent", "stopping"].includes(row.phase ?? "");
-    if (!row || !acceptsReports || row.delivery_id !== value.delivery_id) return false;
+    const acceptsReports = row.status === "done" ||
+      row.status === "playing" && ["sent", "stopping"].includes(row.phase ?? "");
+    if (!acceptsReports || row.delivery_id !== value.delivery_id) return false;
     const storedRender = parseJson(row.render);
     const states = deliveryStates(storedRender);
     const overlay = socketOverlay(socket);
@@ -624,7 +632,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     // One synchronous section from here to the last `send`: no await may come in between.
-    const live = current ? this.alertTargets(current) : [];
+    const live = current ? this.alertTargets(current, true, prepared?.alert) : [];
     const voiceParts = allTargetsSupport(live, supportsVoiceParts);
     // Der Text der Teile passt nur zu Seiten mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
     const voicePartsLost = Boolean(prepared?.speech.voice) && !voiceParts;
@@ -667,6 +675,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     render.deadline_ms = built.deadlineMs;
     const states: DeliveryStates = Object.fromEntries(live.map(({ overlay }) => [overlay.key, "sent" as const]));
     render.overlays = states;
+    noteDeliveredAlert(render, prepared ? prepared.alert.recordId : readReplayAlert(plan)?.record_id ?? null,
+      live.map(({ overlay }) => overlay));
     // The plan keeps the choice; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (prepared) {
@@ -703,7 +713,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     voiceParts: boolean, deadlineAt: number, fetcher: typeof fetch): Promise<PreparedAlert> {
     const alertId = alertIdFromPlan(planValue);
     if (alertId === null) throw new Error("alert_not_selected");
-    const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
+    const alertRow = this.ctx.storage.sql.exec<{ doc: string; record_id: string }>(
+      "SELECT doc, record_id FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
     const alertDoc = JSON.parse(alertRow.doc) as AlertDocument;
     // Ohne Medienliste gilt der Alert, als wäre er mit dem Video der Person gespeichert: Alle Videos zählen für das Ende.
@@ -765,6 +776,7 @@ export abstract class ChannelStage extends ChannelTopfi {
           blocked: row.blocked === 1, isAnonymous },
         canvas, ttsUrl: speech.ttsUrl, ttsMs: speech.ttsMs, voice: speech.voice, textOverride: planTextOverride, aiText
       },
+      alert: placedAlert(alertRow.record_id, alertDoc.frame),
       speech, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template"
     };
   }

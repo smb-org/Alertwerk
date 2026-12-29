@@ -132,7 +132,7 @@ interface ChannelRpc {
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
   tapChatForTest(event: unknown, messageId: string): Promise<void>;
-  addOverlayForTest(input: { name: string; w: number; h: number; alertId: number | null }): Promise<{ key: string; linkId: string }>;
+  addOverlayForTest(input: { name: string; w: number; h: number; alertId: number | null; onlyHere: boolean }): Promise<{ key: string; linkId: string }>;
   importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
@@ -1604,11 +1604,12 @@ async function addTestOverlay(request: Request, env: WorkerEnvironment): Promise
   if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
   const parsed = await readJson(request, 1_024);
   if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-  const { name, w = 1920, h = 1080, alert_id: alertId = null } = isRecord(parsed.value) ? parsed.value : {};
+  const { name, w = 1920, h = 1080, alert_id: alertId = null, only_here: onlyHere = false } =
+    isRecord(parsed.value) ? parsed.value : {};
   const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
   if (typeof name !== "string" || name.length < 1 || name.length > 40 || !isPositive(w) || !isPositive(h) ||
-      alertId !== null && !isPositive(alertId)) return errorResponse("invalid_overlay_fixture", 400);
-  const { key, linkId } = await env.CHANNEL.getByName(E2E_CHANNEL_ID).addOverlayForTest({ name, w, h, alertId });
+      alertId !== null && !isPositive(alertId) || typeof onlyHere !== "boolean") return errorResponse("invalid_overlay_fixture", 400);
+  const { key, linkId } = await env.CHANNEL.getByName(E2E_CHANNEL_ID).addOverlayForTest({ name, w, h, alertId, onlyHere });
   return Response.json({ key, url: `${linkConfig.base}/s/${await signSceneLink(linkConfig.key, E2E_CHANNEL_ID, linkId)}` },
     { status: 201, headers: noStoreHeaders() });
 }

@@ -3,9 +3,9 @@ import type { EventStatus, ScenePlace } from "../shared/types";
 import { MAIN_OVERLAY } from "./constants";
 import { isRecord, readAttachment } from "./helpers";
 
-/** What a scene changes about the built alert for its page. */
+/** What a scene changes about the built alert for its page. Only the first scene goes without `mediaToken`: it is built with that one. */
 export interface OverlayView { place: ScenePlace | null; mediaToken: string | null }
-/** A scene that holds the alert; `view: null` means the alert goes out as it was built, always so for the first scene. */
+/** A scene that holds the alert; `view: null` means the alert goes out as it was built, so for the first scene except in a replay. */
 export interface DeliveryOverlay { key: string; view: OverlayView | null }
 export type DeliveryState = "sent" | "started" | "done";
 export type DeliveryStates = Record<string, DeliveryState>;

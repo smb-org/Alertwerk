@@ -9,6 +9,7 @@ import type {
   ResolvedScene,
   SceneAfterVoice,
   SceneEarlyEnd,
+  ScenePlace,
   TextLayer,
   VoicePosition
 } from "./types";
@@ -258,6 +259,11 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
   return { valid: errors.length === 0, errors };
 }
 
+/** The place of an alert as the page gets it: in percent, with the size of the scene they refer to. */
+export function placeInScene(scene: CanvasSize, { x, y, sw }: Pick<ScenePlace, "x" | "y" | "sw">): ScenePlace {
+  return { scene: { ...scene }, x, y, sw };
+}
+
 export function resolveScene(
   doc: AlertDocument,
   requestedState: RenderState,
@@ -391,7 +397,7 @@ export function resolveScene(
   const spoken = voiceParts ? voiceParts.parts[0]! : voice;
   return {
     canvas: { ...canvas },
-    ...(doc.frame ? { place: { scene: { ...sceneSize }, x: doc.frame.x, y: doc.frame.y, sw: doc.frame.sw } } : {}),
+    ...(doc.frame ? { place: placeInScene(sceneSize, doc.frame) } : {}),
     state,
     visual_ms: timing.visual_ms,
     visible_ms: timing.visible_ms,

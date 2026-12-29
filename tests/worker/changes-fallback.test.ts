@@ -236,7 +236,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(await schema19Tables(channel)).toEqual(before);
   });
 
-  it("spielt auf Schema 19 auch einen in main ausgeschalteten Alert", async () => {
+  it("spielt auf Schema 19 einen in main ausgeschalteten Alert erst wieder, wenn er an ist", async () => {
     const channel = await addChannel();
     const stub = channelStub(channel.id);
     const alert = await createAlert(channel, "In main aus");
@@ -262,6 +262,13 @@ describe("schema 17 and the fallback from a later schema", () => {
     await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, "on")
       SELECT 'main', record_id, 0 FROM alert WHERE id = ?`, alert.id);
 
+    const waiting = fixtureFor("channel.cheer", { broadcasterId: channel.id, actorId: "viewer-fallback" });
+    expect(await stub.ingest("channel.cheer", "1", "off", Date.now(), waiting, { isTest: true })).toBe("accepted");
+    await stub.processQueuedAlertForTest();
+    expect(await sql(channel, "SELECT status FROM event WHERE message_id = 'off'")).toEqual([{ status: "queued" }]);
+    expect(delivered()).toHaveLength(1);
+    await sql(channel, "DELETE FROM event WHERE message_id = 'off'");
+    await sql(channel, `UPDATE overlay_alert SET "on" = 1`);
     const onNineteen = await play("on-schema-19");
 
     expect(onNineteen.scene).toEqual(onEighteen.scene);

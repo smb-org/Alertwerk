@@ -64,17 +64,22 @@ describe("Rückfall von Schema 19", () => {
     await move(channel, a, places[0]!);
     await move(channel, b, places[1]!);
 
-    // Every alert plays at its place, also the one that is off in `main`.
+    // Every alert that is on in `main` plays at its place. A is off there and does not play.
     const overlay = await openOverlay(channel);
     const delivered = (): Json[] => overlay.messages.filter((message) => message.t === "alert");
-    for (const [index, [name, type, version]] of TYPES.entries()) {
+    const trigger = async ([name, type, version]: (typeof TYPES)[number]): Promise<string> => {
       const messageId = `rollback-${name}`;
       const event = fixtureFor(type, { broadcasterId: channel.id, actorId: `viewer-${name}` });
       expect(await channel.rpc.ingest!(type, version, messageId, Date.now(), event, { isTest: true })).toBe("accepted");
       await channel.rpc.processQueuedAlertForTest!();
+      return messageId;
+    };
+    for (const [index, entry] of TYPES.slice(1).entries()) {
+      const [name] = entry;
+      const messageId = await trigger(entry);
       await vi.waitFor(() => expect(delivered()).toHaveLength(index + 1));
       const message = delivered()[index]!;
-      const { x, y, sw } = places[index]!;
+      const { x, y, sw } = places[index + 1]!;
       expect(message.scene.place, name).toMatchObject({ x, y, sw });
       for (const t of ["started", "done"]) {
         overlay.socket.send(JSON.stringify({ t, id: message.id, delivery_id: message.delivery_id, reason: "ok" }));
@@ -82,6 +87,9 @@ describe("Rückfall von Schema 19", () => {
       await vi.waitFor(async () => expect(await sql(channel, "SELECT status FROM event WHERE message_id = ?", messageId))
         .toEqual([{ status: "done" }]));
     }
+    const off = await trigger(TYPES[0]);
+    expect(await sql(channel, "SELECT delivery_id FROM event WHERE message_id = ?", off)).toEqual([{ delivery_id: null }]);
+    expect(delivered()).toHaveLength(2);
 
     // What the later version stored about the alerts is as it was, and C has nothing.
     expect(await rows(channel, "overlay_alert", "overlay, alert_record_id")).toEqual(overlayAlert);

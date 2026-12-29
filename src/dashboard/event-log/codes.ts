@@ -114,6 +114,7 @@ export function replayErrorMessage(error: unknown): string {
   const code = error instanceof ApiError ? error.code : "";
   const messages: Record<string, string> = {
     replay_scene_unavailable: "Für dieses Ereignis ist keine gespeicherte Szene vorhanden.",
+    replay_overlay_gone: "Der Alert ist gelöscht, und die Szenen, in denen er lief, gibt es nicht mehr.",
     replay_blocked: "Dieses Ereignis ist inzwischen durch Sperrliste oder Sperrbegriffe blockiert.",
     replay_rate_limited: "Zu viele Wiedergaben. Bitte warte eine Minute.",
     replay_queue_full: "Die Wiedergabe-Warteschlange ist voll.",

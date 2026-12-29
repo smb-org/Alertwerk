@@ -17,6 +17,7 @@ import {
 } from "./helpers";
 import { MAIN_OVERLAY, TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import type { DeliveryOverlay } from "./delivery";
+import { planOverlays, type AlertPlaceContext, type PlacedAlert } from "./overlays/alert-places";
 import { overlayByLink } from "./overlays/read";
 import { overlayTokenOf, refreshOverlayTokens, type OverlayTokens } from "./overlays/tokens";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
@@ -202,10 +203,14 @@ export abstract class ChannelBase extends DurableObject<Env> {
     return this.readKv("channel_id") ?? this.readKv("suspension_channel_id");
   }
 
-  /** The scenes an alert is in. Nothing else may decide this; so far every alert is in the first scene only. */
-  protected deliveryOverlays(alertId: number | null): DeliveryOverlay[] {
-    void alertId;
-    return this.deliveryOverlaysOverrideForTest ?? [{ key: MAIN_OVERLAY, view: null }];
+  protected alertPlaceContext(): AlertPlaceContext {
+    return { sql: this.ctx.storage.sql, readKv: (key) => this.readKv(key), sceneSize: () => this.sceneSize(),
+      overlayMediaToken: (overlay) => this.overlayMediaToken(overlay) };
+  }
+
+  /** The scenes an event goes to, open or not. Nothing else may decide this. `prepared`: see `planOverlays`. */
+  protected deliveryOverlays(plan: unknown, prepared: PlacedAlert | null = null): DeliveryOverlay[] {
+    return this.deliveryOverlaysOverrideForTest ?? planOverlays(this.alertPlaceContext(), plan, prepared);
   }
 
   protected sceneSize(): { w: number; h: number } {
