@@ -89,9 +89,9 @@ async function check(name, run) {
   catch (error) { failures.push(`${name}\n${error instanceof Error ? error.stack ?? error.message : String(error)}`); }
 }
 
-await check("hello names widgets last", async () => {
+await check("hello names all capabilities", async () => {
   const page = await open();
-  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image"]);
+  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "obs"]);
   await page.close();
 });
 

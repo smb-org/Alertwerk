@@ -16,9 +16,11 @@ interface QueueHead {
   topfiPending: boolean;
 }
 
-function readQueueHead(sql: SqlStorage): QueueHead | null {
+/** The waiting event `seq`, or the head of the queue. */
+function readQueueHead(sql: SqlStorage, seq: number | null): QueueHead | null {
   const row = sql.exec<{ seq: number; plan: string | null }>(
-    "SELECT seq, plan FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1").toArray()[0];
+    `SELECT seq, plan FROM event WHERE status = 'queued' AND seq = COALESCE(?, seq)
+     ORDER BY priority DESC, seq ASC LIMIT 1`, seq).toArray()[0];
   if (!row) return null;
   const parsed = parseJson(row.plan);
   const plan = isRecord(parsed) ? parsed : {};
@@ -26,11 +28,12 @@ function readQueueHead(sql: SqlStorage): QueueHead | null {
 }
 
 /**
- * Identifies what the overlay should have loaded for the head of the queue; null when the queue is empty. Reads only
- * and must not throw on broken data, because the scheduler compares it on every wake.
+ * Identifies what the pages should have loaded for the waiting event `seq`, by default the head of the queue; null when
+ * it does not wait. The same for every scene. Reads only and must not throw on broken data, because the scheduler
+ * compares it on every wake.
  */
-export function nextPrefetchKey(sql: SqlStorage): string | null {
-  const head = readQueueHead(sql);
+export function nextPrefetchKey(sql: SqlStorage, seq: number | null = null): string | null {
+  const head = readQueueHead(sql, seq);
   if (!head) return null;
   const alert = head.alertId === null ? undefined : sql.exec<{ revision: number; media_next_id: number | null }>(
     "SELECT revision, media_next_id FROM alert WHERE id = ?", head.alertId).toArray()[0];
@@ -73,13 +76,14 @@ function documentAhead(ctx: MediaChoiceContext, { seq, plan, topfiPending }: Que
 }
 
 /**
- * Media of the next alert, the chosen one first: a video of the person, suggested in the plan of the event, or the
- * list entry, reserved if the event has no choice of its own. With `trim` (the owner can trim) the fully loaded video
- * carries its trimmed start as `start_ms`.
+ * Media of the alert of the waiting event `seq`, the chosen one first: a video of the person, suggested in the plan of
+ * the event, or the list entry, reserved if the event has no choice of its own. Because it reserves, one call is for all
+ * pages. With `trim` (all of them can trim, as for the delivery) the fully loaded video carries its trimmed start as
+ * `start_ms`.
  */
-export function planNextPrefetch(ctx: MediaChoiceContext, options: { trim: boolean } = { trim: false }):
-Array<{ media_id: number; kind: MediaKind; full?: true; start_ms?: number }> {
-  const head = readQueueHead(ctx.sql);
+export function planNextPrefetch(ctx: MediaChoiceContext, seq: number, options: { trim: boolean }):
+Array<{ media_id: number; r2_key: string; kind: MediaKind; full?: true; start_ms?: number }> {
+  const head = readQueueHead(ctx.sql, seq);
   // A replay plays its stored scene, not the alert document.
   if (!head || head.alertId === null || Number.isSafeInteger(head.plan.replay_of)) return [];
   const alert = ctx.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", head.alertId).toArray()[0];
@@ -91,10 +95,11 @@ Array<{ media_id: number; kind: MediaKind; full?: true; start_ms?: number }> {
   }
   if (doc.sound_media_id !== null) ids.add(doc.sound_media_id);
   return [...ids].slice(0, PREFETCH_MAX).flatMap((id) => {
-    const media = ctx.sql.exec<{ kind: MediaKind }>("SELECT kind FROM media WHERE id = ?", id).toArray()[0];
+    const media = ctx.sql.exec<{ r2_key: string; kind: MediaKind }>("SELECT r2_key, kind FROM media WHERE id = ?", id).toArray()[0];
     if (!media) return [];
     const full = id === chosenId && media.kind === "video" && !head.topfiPending;
     const start = full && options.trim ? trimStart(ctx.sql, id) : 0;
-    return [{ media_id: id, kind: media.kind, ...(full ? { full: true as const } : {}), ...(start > 0 ? { start_ms: start } : {}) }];
+    return [{ media_id: id, r2_key: media.r2_key, kind: media.kind,
+      ...(full ? { full: true as const } : {}), ...(start > 0 ? { start_ms: start } : {}) }];
   });
 }

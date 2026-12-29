@@ -2091,7 +2091,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
       onOpen:(socket,sendSocket)=>{
-        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image']});
+        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',...(obsSettings?['obs']:[])]});
         if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
         if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
       },

@@ -95,3 +95,35 @@ test("ein Alert, der nur in einer weiteren Szene an ist, spielt dort und nicht i
   await expect(main.overlay.locator("#canvas [data-layer-id]")).toHaveCount(0);
   expect([main.isConnected(), further.isConnected()]).toEqual([true, true]);
 });
+
+test("der OBS-Szenenwechsel geht an die Seite, deren Adresse #obs= trägt, auch in einer weiteren Szene", async ({ page, context }) => {
+  await openSettings(page);
+  const { links } = await api<{ links: { overlay: string } }>(page, "GET", "/links");
+  const scene = await addScene(page, "Mit OBS");
+  const frames = { sent: [] as string[][], received: [] as string[][] };
+  // An diesem Port antwortet niemand: Es zählt nur, wer gefragt wird und antwortet.
+  for (const url of [`${scene.url}#obs=127.0.0.1:9&pw=geheim`, links.overlay, `${scene.url}#obs=nicht/lesbar`]) {
+    const [sent, received]: [string[], string[]] = [[], []];
+    frames.sent.push(sent);
+    frames.received.push(received);
+    const overlay = await context.newPage();
+    overlay.on("websocket", (socket) => {
+      if (!new URL(socket.url()).pathname.endsWith("/ws")) return;
+      socket.on("framesent", ({ payload }) => { sent.push(String(payload)); });
+      socket.on("framereceived", ({ payload }) => { received.push(String(payload)); });
+    });
+    await overlay.goto(url);
+    await expect.poll(() => sent.some((text) => text.includes('"t":"hello"'))).toBe(true);
+  }
+  const caps = frames.sent.map((sent) => (JSON.parse(sent.find((text) => text.includes('"t":"hello"'))!) as { caps: string[] }).caps);
+  expect(caps.map((names) => names.includes("obs"))).toEqual([true, false, false]);
+  expect(JSON.stringify(frames.sent)).not.toContain("geheim");
+
+  const { id } = await api<{ id: number }>(page, "POST", "/rules", { event_type: "channel.raid", name: "OBS", enabled: true, priority: 0,
+    conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    always_actions: [{ type: "obs_scene", scene: "Pause" }], choices: [], expected_revision: 0 });
+  await api(page, "POST", "/test", { type: "channel.raid", force_rule_id: id, run_fx: true });
+  await expect.poll(() => frames.sent[0]!.filter((text) => text.includes('"t":"fx_result"')).length, { timeout: 15_000 }).toBe(1);
+  const asked = frames.received.map((received) => received.filter((text) => text.startsWith('{"t":"obs"')).length);
+  expect(asked).toEqual([1, 0, 0]);
+});

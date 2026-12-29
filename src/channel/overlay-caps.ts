@@ -4,7 +4,7 @@ import { readAttachment } from "./helpers";
 import { refreshSceneMediaCredentials } from "./scene-media";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
-export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image"] as const;
+export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image", "obs"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
 const MAX_CAPS = 8;
@@ -36,6 +36,11 @@ export function supportsVoiceParts(socket: WebSocket | null): boolean {
 
 export function supportsWidgets(socket: WebSocket | null): boolean {
   return supports(socket, "widgets");
+}
+
+/** Whether the page can switch the scene in OBS: its address says how to reach it. */
+export function supportsObs(socket: WebSocket | null): boolean {
+  return supports(socket, "obs");
 }
 
 /**

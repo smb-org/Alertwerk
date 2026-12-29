@@ -23,8 +23,8 @@ export interface SceneMedia {
   rows: Map<number, SceneMediaRow>;
 }
 
-/** The address of a file for the overlay. It carries the token of the overlay link, so it is only for what the pages get. */
-function overlayMediaUrl(key: string, linkToken: string): string {
+/** The address of a file for the overlay. It carries the token of a scene's link, so it is only for what its pages get. */
+export function overlayMediaUrl(key: string, linkToken: string): string {
   return `/media/${encodeURIComponent(key)}?t=${encodeURIComponent(linkToken)}`;
 }
 

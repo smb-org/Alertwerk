@@ -1,8 +1,12 @@
-import { runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { signLink } from "../../src/crypto";
+import type { WorkerEnvironment } from "../../src/index";
 import type { AlertDocument } from "../../src/shared/types";
-import { cleanupDeliveryTests, FRAME, setup, type Page } from "./delivery-fixtures";
-import { addOverlay, placeAlert, removeOverlay, type AlertPlace, type TestOverlay } from "./overlays-fixtures";
+import { testActor } from "./actor";
+import { CAPS, cleanupDeliveryTests, FRAME, setup, type Page } from "./delivery-fixtures";
+import type { AlertMessage } from "./personal-media-fixtures";
+import { addOverlay, openPage, placeAlert, removeOverlay, type AlertPlace, type TestOverlay } from "./overlays-fixtures";
 
 // Alerts and scenes as the tables hold them, without the targets that other tests of the delivery hand in.
 
@@ -173,6 +177,29 @@ describe("Zustellung nach den Tabellen", () => {
     expect(test.places(irl)).toEqual([{ scene: size(test.irl), ...OTHER }]);
     expect((await test.render("preparing")).overlays).toEqual({ [test.irl.key]: "sent", [test.gaming.key]: "sent" });
   });
+
+  it.each([["Ansage und Nachricht als Teile", undefined], ["ein Audio am Anfang", ["trim"]]])(
+    "gibt der neuen Seite der ersten Szene nach einem neuen Link auch die Sprache mit dem neuen Token: %s", async (_name, caps) => {
+      const test = await channel({ ordered: true });
+      await test.place(test.irl.key, PLACE);
+      const [main, irl] = [await test.connect("main", caps), await test.connect(test.irl.key, caps)];
+      const work = await test.prepare("rotated");
+      const object = test.instance as unknown as { rotateLink(role: string, actor: unknown): Promise<number> };
+      const generation = await object.rotateLink("overlay", testActor);
+      const token = await signLink((env as unknown as WorkerEnvironment).LINK_KEY!, test.channelId, "o", generation);
+      const renewed = await openPage((request) => test.instance.fetch(request), token, { caps: caps ?? CAPS });
+      await renewed.settle();
+      await work.finish(irl);
+      await renewed.settle();
+      renewed.socket.close();
+      expect(test.count(main, irl)).toEqual([0, 1]);
+      test.expectOwnToken(irl, test.irl.token);
+      const alerts = renewed.messages.filter(({ t }) => t === "alert") as unknown as AlertMessage[];
+      expect(alerts.map(({ scene }) => [Boolean(scene.tts), scene.voice_order?.parts.length ?? 0])).toEqual([[true, caps ? 0 : 2]]);
+      const packets = alerts.map((alert) => JSON.stringify(alert));
+      expect(new Set([...packets[0]!.matchAll(/[?&]t=([^"&\\]+)/gu)].map((match) => match[1]))).toEqual(new Set([token]));
+      expect(JSON.stringify(await test.render("rotated"))).not.toContain(test.mainToken);
+    });
 
   it("legt zurück, wenn der Alert in der Vorbereitung überall ausgeschaltet wird, und spielt nach dem Einschalten", async () => {
     const test = await channel();

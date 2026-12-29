@@ -860,7 +860,7 @@ export class ChannelObject extends ChannelTestHooks {
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
       cleanupAt,
-      prefetchAt: this.prefetchTarget(now, syncOwner) ? now : null,
+      prefetchAt: this.prefetchAt(now, syncOwner),
       widgetHideAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();

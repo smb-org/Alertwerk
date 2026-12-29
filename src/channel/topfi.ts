@@ -1382,7 +1382,10 @@ export abstract class ChannelTopfi extends ChannelBase {
    * `overlay` count. For Topfi: `getOwner`.
    */
   protected findOwner(role: SocketAttachment["role"], overlay: string = MAIN_OVERLAY): WebSocket | null {
-    const sockets = this.getWebSockets(role).filter((socket) => socketOverlay(socket) === overlay);
+    return this.latestPage(role, this.getWebSockets(role).filter((socket) => socketOverlay(socket) === overlay));
+  }
+
+  protected latestPage(role: SocketAttachment["role"], sockets: WebSocket[]): WebSocket | null {
     return selectSocketOwner(sockets, role, Date.now(), (socket, helloAt) =>
       this.autoResponseTimestampsForTest.has(helloAt)
         ? this.autoResponseTimestampsForTest.get(helloAt) ?? null
