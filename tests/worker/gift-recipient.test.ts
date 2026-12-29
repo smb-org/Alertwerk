@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
+import { renderSafeChatReply } from "../../src/actions/chat_reply";
 import { renderDiscordWebhookTemplate } from "../../src/actions/webhook";
 import { parseEvent } from "../../src/events";
 import { fixtureFor, giftTestStamp, testFixture } from "../../src/fixtures";
@@ -80,8 +81,15 @@ describe("{recipient}", () => {
     const render = (blocked: boolean, terms: string[]) =>
       renderDiscordWebhookTemplate("Sub an {recipient}", { recipient: "Tom" }, blocked, terms);
     expect(render(false, [])).toBe("Sub an Tom");
-    expect(render(true, [])).toBe("Sub an");
-    expect(render(false, ["tom"])).toBeNull();
+    expect(render(true, [])).toBe("Sub an jemanden");
+    expect(render(false, ["tom"])).toBe("Sub an jemanden");
+    expect(renderDiscordWebhookTemplate("Sub an {recipient}", { recipient: "" }, true, [])).toBe("Sub an");
+    const reply = (recipient: string, blocked: boolean, terms: string[]) =>
+      renderSafeChatReply("Sub an {recipient}", { recipient }, blocked, terms);
+    expect(reply("Tom", false, [])).toBe("Sub an Tom");
+    expect(reply("Tom", true, [])).toBe("Sub an jemanden");
+    expect(reply("Tom", false, ["tom"])).toBe("Sub an jemanden");
+    expect(reply("", true, [])).toBe("Sub an");
   });
 });
 

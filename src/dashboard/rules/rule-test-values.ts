@@ -7,7 +7,7 @@ import { GIFT_RECIPIENT_PATH } from "../../shared/gift-recipient";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
 import { concreteSubType, isRenewalOnlyField } from "../../shared/subscription";
 import type { EventType, Rule, RuleCondition, RuleConditions } from "../../shared/types";
-import { testBodyFields, testFields } from "../live/test-values";
+import { presetNumber, testBodyFields, testFields } from "../live/test-values";
 import { eventLabels } from "../labels";
 import { giftTestFields } from "./gift-rules-ui";
 import { ruleTestFields } from "./rule-test-fields";
@@ -68,7 +68,7 @@ export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, ca
   const fields = { ...defaults, ...own };
   // Ein eigener Beschenkter zählt nur bei einem Sub, auch in der Kurzfassung.
   const shown = { ...own };
-  if (Number(fields.total ?? 1) !== 1) delete shown[GIFT_RECIPIENT_PATH];
+  if (presetNumber(fields.total, 1) !== 1) delete shown[GIFT_RECIPIENT_PATH];
   return {
     type, kind, presetKind, defaults, fields, hidden: nameless ? ["user_name"] : [],
     own: [...(kind !== presetKind ? [eventLabels[type]!] : []), ...ownTexts(type, shown)],

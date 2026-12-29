@@ -219,6 +219,12 @@ describe("Beschenkter bei verschenkten Subs", () => {
     expect(field()).toBeEnabled();
   });
 
+  it("stays usable while the derived amount is unfinished", () => {
+    show({ type: "channel.subscription.gift", defaults: { total: Number.NaN } });
+    expect(range(/Anzahl Subs/u)).toHaveValue("1");
+    expect(field()).toBeEnabled();
+  });
+
   it("follows a derived amount", () => {
     show({ type: "channel.subscription.gift", defaults: { total: 5 } });
     expect(field()).toBeDisabled();

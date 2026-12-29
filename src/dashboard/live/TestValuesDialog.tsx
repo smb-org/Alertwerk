@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { eventLabels } from "../labels";
 import { RunActionsCheck } from "./RunActionsCheck";
-import { testFields, type TestField } from "./test-values";
+import { presetNumber, testFields, type TestField } from "./test-values";
 import "../styles/test-values.css";
 
 type Values = Record<string, string>;
@@ -44,7 +44,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   /** Die Zahl, mit der der Test läuft: eigene, sonst Vorgabe, sonst die des Beispielereignisses. */
   const effective = (path: string): number => {
     const field = testFields[type]?.find((item) => item.path === path);
-    return Number(values[path] || (defaults?.[path] ?? (field?.kind === "number" ? field.value : undefined)));
+    return values[path] ? Number(values[path]) : presetNumber(defaults?.[path], field?.kind === "number" ? field.value : Number.NaN);
   };
 
   return <dialog ref={ref} className="lv-values" aria-labelledby="lv-values-title"
@@ -99,7 +99,7 @@ function Control({ field, own, preset, disabled, onChange }: {
 function NumberControl({ field, own, preset, onChange }: {
   field: Extract<TestField, { kind: "number" }>; own: string | undefined; preset: unknown; onChange: (value: string) => void;
 }) {
-  const base = usable(preset) && Number.isFinite(Number(preset)) ? Number(preset) : field.value;
+  const base = presetNumber(preset, field.value);
   const value = own ? Number(own) : base;
   // Eine Vorgabe aus einer Bedingung darf außerhalb liegen: Grenzen und Schritt geben nach, statt sie zu kappen.
   // Solange das Fenster offen ist, geben sie nur weiter nach; sonst spränge die Skala beim Ziehen.

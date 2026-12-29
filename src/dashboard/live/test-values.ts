@@ -51,6 +51,11 @@ const fieldsByType: Partial<Record<EventType, FieldOf[]>> = {
 export const testFields: Record<string, TestField[]> = Object.fromEntries(Object.entries(fieldsByType)
   .map(([type, fields]) => [type, fields.map((field) => field(fixtureFor(type as EventType)))]));
 
+/** Die Zahl zu einer Vorgabe; ohne brauchbare, etwa bei einer unfertigen Bedingung, die des Beispielereignisses. */
+export function presetNumber(preset: unknown, fallback: number): number {
+  return preset !== undefined && preset !== null && preset !== "" && Number.isFinite(Number(preset)) ? Number(preset) : fallback;
+}
+
 /** Nur Geändertes geht an den Server, alles andere bleibt bei den Fixtures. */
 export function testBodyFields(type: string, values: Record<string, string>): Record<string, unknown> | undefined {
   const fields: Record<string, unknown> = {};
