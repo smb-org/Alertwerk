@@ -169,7 +169,8 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
   const sockets = socket ? [socket].filter(supportsWidgets) : pages;
   if (sockets.length === 0) return;
   const items = shownItems(ctx);
-  const message = { t: "widgets", scene: ctx.sceneSize(), items };
+  // `now` is for the clock of the page. `shownWidgets` leaves it out, or every look would find a difference.
+  const message = { t: "widgets", now: Date.now(), scene: ctx.sceneSize(), items };
   for (const receiver of sockets) ctx.send(receiver, message);
   const { runtime } = ctx;
   const shown = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));

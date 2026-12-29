@@ -90,7 +90,7 @@ describe("an import", () => {
     const news = await openPage(channel);
     expect((await accepted(importInto(channel, body))).imported).toMatchObject({ widgets: 0 });
     expect(await stored(channel)).toEqual({ widget: [], widget_place: [], widget_live: [] });
-    expect(await news()).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]);
+    expect(await news()).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [] }]);
   });
 
   it("does not show the widget that takes the id of a shown one", async () => {
@@ -111,7 +111,7 @@ describe("an import", () => {
     const news = await openPage(channel);
     const { settings } = await exportOf(channel);
     await accepted(importWidgets(channel, [exported()], { settings: { ...settings, alert_box: { preset: "custom", w: 800, h: 600 } } }));
-    expect(await news()).toEqual([{ t: "widgets", scene: { w: 800, h: 600 }, items: [] }]);
+    expect(await news()).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 800, h: 600 }, items: [] }]);
   });
 
   it("sends nothing while no widget is shown, or if it is refused", async () => {

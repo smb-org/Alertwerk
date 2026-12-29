@@ -1598,8 +1598,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     addEventListener('resize',()=>{sizeCanvas(canvasSize,canvasPlace);resizeTopfi();});sizeCanvas(canvasSize,null);
     // hide_at is server time, and the clock of this computer may be wrong. The page therefore counts on from the time the
     // server rendered it; that lags by the loading time, so a widget never disappears too early.
-    // It also lags after the computer has slept. A shown_at is never later than the server time, so the newest one sets the
-    // clock forward, never back.
+    // It also lags after the computer has slept. Each message about the widgets names the server time, which sets the clock
+    // forward, never back.
     const pageRenderedAt=${renderedAt},pageStartedAt=performance.now();
     let clockAhead=0;
     const serverNow=()=>pageRenderedAt+performance.now()-pageStartedAt+clockAhead;
@@ -1624,10 +1624,10 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       if(widgetLayer.children.length>0)widgetTimer=setTimeout(hideDueWidgets,Math.ceil(next-now));
     };
     const dropWidgets=()=>{clearWidgets(widgetLayer);hideDueWidgets();};
-    const showWidgets=(scene,items)=>{
+    const showWidgets=(scene,items,now)=>{
       if(!scene||!(scene.w>0)||!(scene.h>0)||!Array.isArray(items))return;
       widgetScene={w:scene.w,h:scene.h};sizeWidgets();
-      for(const item of items)if(item&&Number.isFinite(item.shown_at))clockAhead+=Math.max(0,item.shown_at-serverNow());
+      if(Number.isFinite(now))clockAhead+=Math.max(0,now-serverNow());
       renderWidgets(widgetLayer,widgetScene,items,serverNow(),{at:textImageAt,size:textImageSize});hideDueWidgets();
     };
     const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
@@ -2104,7 +2104,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         else if(value.t==='topfi_config')applyTopfiConfig(value);
         else if(value.t==='stage_expect'){topfiExpectation={event_id:value.event_id,job_id:value.job_id??null,deadline_at:value.deadline_at};topfiExpectationDeadline.set(topfiExpectation);}
         else if(value.t==='stage_clear'){topfiExpectationDeadline.clear();topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();}
-        else if(value.t==='widgets')showWidgets(value.scene,value.items);
+        else if(value.t==='widgets')showWidgets(value.scene,value.items,value.now);
         else if(value.t==='widget_data')renderWidgetData(widgetLayer,value.id,value.data);
       },
       onClose:(_event,ended)=>{if(active&&active.waiting)discard(active);if(ended)dropWidgets();},

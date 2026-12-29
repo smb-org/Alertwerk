@@ -49,6 +49,8 @@ async function open(options) {
     layer,
     show: (items, scene = SCENE, socket = page.link) =>
       page.send({ t: "widgets", scene, items: items.map(item) }, socket),
+    /** Mit der Serverzeit `now`, in ms ab dem Laden der Seite; was keine Zahl ist, geht unverändert hinaus. */
+    showAt: (now, items) => page.send({ t: "widgets", now: typeof now === "number" ? loadedAt + now : now, scene: SCENE, items: items.map(item) }),
     widget: (id) => layer.querySelector(`[data-widget-id="${String(id)}"]`),
     shown: () => [...layer.children].map((element) => Number(element.dataset.widgetId)),
     openTimers: () => page.timers.filter((timer) => !timer.cancelled)
@@ -629,16 +631,30 @@ await check("a widget that is hidden after more than an hour disappears on time"
 });
 
 // Nach dem Ruhezustand: `performance.now` stand, die Serverzeit lief weiter.
-await check("a shown_at ahead of the clock of the page sets it forward, never back", async () => {
+await check("the server time in the message sets the clock of the page forward, never back", async () => {
   const page = await open();
-  const schedule = { every_min: 20, for_s: 30 };
-  page.show([textImage([{ text: "A" }], { shown: 5 * HOUR, settings: { schedule } })]);
-  assert.deepEqual(visibleOf(page), [0]);
+  const banner = textImage([{ text: "A" }], { settings: { schedule: { every_min: 20, for_s: 30 } } });
+  page.show([banner]);
   await page.advanceTo(30_000);
   assert.deepEqual(visibleOf(page), [], "the schedule runs");
-  // Ein älteres `shown_at` stellt die Uhr nicht zurück: Was vor der Zeit des neueren fällig war, bleibt fällig.
-  page.show([{ id: 2, hide: 4 * HOUR }, { id: 3, hide: 6 * HOUR }]);
-  assert.deepEqual(page.shown(), [3]);
+  // Schon vorher eingeblendet: Fünf Stunden später beginnt ein Auftritt, zehn Sekunden davon sind um.
+  const words = { id: 2, data: SAMPLE, hide: 5 * HOUR + 15_000 };
+  page.showAt(5 * HOUR + 10_000, [banner, words]);
+  assert.deepEqual(visibleOf(page), [0]);
+  assert.equal(rowsOf(page, 2).length, SAMPLE.rows.length);
+  await page.advanceTo(34_999);
+  assert.deepEqual(page.shown(), [1, 2], "not hidden too early");
+  await page.advanceTo(35_000);
+  assert.deepEqual(page.shown(), [1]);
+  await page.advanceTo(49_999);
+  assert.deepEqual(visibleOf(page), [0]);
+  await page.advanceTo(50_000);
+  assert.deepEqual(visibleOf(page), []);
+  // Eine frühere Zeit stellt nichts zurück, eine fehlende oder unlesbare stellt nichts vor.
+  for (const now of [HOUR, undefined, null, "morgen"]) {
+    page.showAt(now, [{ id: 2, hide: 4 * HOUR }, { id: 3, shown: 7 * HOUR, hide: 6 * HOUR }]);
+    assert.deepEqual(page.shown(), [3], String(now));
+  }
   await page.close();
 });
 
