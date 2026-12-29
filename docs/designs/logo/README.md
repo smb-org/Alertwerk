@@ -42,3 +42,38 @@ Fünf Richtungen zur Bewertung. Je Richtung gibt es das freigestellte Zeichen un
 
 > One just-hatched egg reduced to two solid shell pieces, a flat vector mark seen straight on. Start from an upright egg silhouette about 10 units wide, with a broad round belly and a narrower blunt crown. Split it above its widest point. Give the fracture one broad step, 3 units across and 2 units deep, with a matching edge on the cap. Lift the cap, shift it 1 unit to the right and tilt it about 10 degrees clockwise. Keep at least 2 units of clear air between every facing edge. The lower shell carries about two thirds of the visual weight. Center the finished pair inside a 12 by 12 area on a square 16-unit canvas with generous clear margins. Use solid #ffc93c on a uniform #10201f background. Both pieces must also read in #10201f on a light tab. Show only the dark master. No chick, face, shell pattern, floating chips, motion lines, text, letters, speech bubble, mockup, frame, shadow, gradient, gloss, 3D, glow or watermark.
 
+
+# Zweite Runde: überarbeitete Weiche
+
+## 1. Stellhebel
+
+- Dateien: `turnout-lever.png`, `turnout-lever-blatt.png`
+- Modell: gpt-image-2.6-sunburst-text-to-image (0,06 $)
+- Prompt:
+
+> Create one flat vector-style logomark of a thrown railway lever. Use a square 16-unit grid, origin top left, y increasing downward. Fill a disk centered at (5,4.5) with radius 2.5. Form the shaft from polygon [(4,5),(6,4),(12,12),(9,13)] and the low pedestal from polygon [(8,10),(11,10),(14,14),(5,14)]. Boolean-union all three into one uninterrupted silhouette with no seams. The round grip leans left and the broad foot sits right of center. Use one solid foreground color, signal #ffc93c, on a uniform ground #10201f background. Keep the specified centered composition and clear outer padding. Preserve the silhouette for single-ink reproduction. No pivot dot, extra rail, free bar, arrow, lettering, mockup, canvas frame, shadow, gradient, or second version.
+
+## 2. Weichenlaterne
+
+- Dateien: `turnout-lantern.png`, `turnout-lantern-blatt.png`
+- Modell: nano-banana-3 (0,045 $)
+- Prompt:
+
+> Create one compact flat vector-style railway switch lantern mark. Work on a square 16-unit grid, origin top left, y downward. Draw one solid housing with vertices [(2,5),(7,2),(10,2),(14,5),(14,14),(2,14)]. The top has a short flat ridge. Subtract exactly two rectangular apertures: a tall left window from (4,6) to (7,12), and a short right window from (9,8) to (12,11). Let the background show through both. The two-unit center pillar and solid floor are essential. Use ink #f1f5ee for the entire housing on uniform ground #10201f. Center the compact mark with the specified two-unit margin. Use only one foreground ink. No handle, chimney, door, signal arrow, lettering, mockup, canvas frame, shadow, gradient, or second version.
+
+## 3. Herzstück
+
+- Dateien: `turnout-frog.png`, `turnout-frog-blatt.png`
+- Modell: nano-banana-3 (0,045 $)
+- Prompt:
+
+> Create one flat vector-style mark based on the crossing nose of a railway turnout, viewed from above. Use a 16-by-16 grid, origin top left, y downward. Draw exactly three separate filled polygons. Central metal nose: [(8,2),(11,6),(8,11),(5,6)]. Left cheek: [(2,6),(7,13),(7,14),(2,12)]. Right cheek: [(14,6),(9,13),(9,14),(14,12)]. Preserve the mirror symmetry, open diagonal gaps and visible gap between the two lower tips. All three are broad metal masses with sharp ends. Use a single ink #f1f5ee on solid ground #10201f. Center the assembly with generous clear padding as specified. No stems, rail outlines, sleepers, arrowheads, enclosing shield, lettering, mockup, canvas frame, shadow, gradient, or second version.
+
+## 4. Gestellte Gabel
+
+- Dateien: `turnout-fork.png`, `turnout-fork-blatt.png`
+- Modell: nano-banana-3 (0,045 $)
+- Prompt:
+
+> Create one flat vector-style turnout fork seen from above. Use a square 16-unit grid, origin top left, y downward. Fill exactly one polygon through [(3,2),(7,2),(7,7),(9,7),(11,4),(14,6),(11,10),(9,11),(9,14),(5,14),(5,10),(3,8)], then close it. Keep the tall left jaw vertical, the shorter right jaw blunt and oblique, the notch open to the top, and the shared bottom stem four units wide. Render this as a solid cut-metal silhouette. Use signal #ffc93c as the sole foreground ink on a uniform ground #10201f background. Keep it optically centered with ample clear space to every canvas edge. No centerlines, terminal dots, arrowheads, traffic-sign surround, detached bars, lettering, mockup, canvas frame, shadow, gradient, or second version.
+
