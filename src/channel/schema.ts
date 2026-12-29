@@ -1,11 +1,11 @@
 /** Version the migrations of this state lead to. */
 export const SCHEMA_VERSION = 18;
 /**
- * Highest stored version this state starts on without migrating. Currently its own version: nothing later is tolerated.
- * To make a later version revertible, a state that tolerates exactly what that version adds has to run first. This is
- * not a general rule that one version more is always fine.
+ * Highest stored version this state starts on without migrating. Tolerated is exactly what 19 adds: three tables that this
+ * state does not read (`overlay`, `overlay_alert`, `widget_live_overlay`), so a revert from 19 keeps channels working.
+ * This is not a general rule that one version more is always fine.
  */
-export const SCHEMA_TOLERATED_VERSION = 18;
+export const SCHEMA_TOLERATED_VERSION = 19;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,

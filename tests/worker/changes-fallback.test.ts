@@ -9,7 +9,10 @@ import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { openOverlay, sockets, type Rpc } from "./restore-fixtures";
+import { leaveSchema19, raiseToSchema19 } from "./schema-19";
 import { uniqueTwitchId } from "./test-ids";
+import { LOCAL_CHAT } from "./widget-fixtures";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface DirectoryRpc {
@@ -30,6 +33,8 @@ interface ChannelRpc {
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
   exportConfig(): Promise<{ status: number; json: string }>;
   importConfig(body: Json, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }>;
+  processQueuedAlertForTest(): Promise<void>;
+  setEventSubSyncStatus(status: unknown): Promise<void>;
 }
 
 interface Channel { id: string; cookie: string }
@@ -87,14 +92,35 @@ async function schemaVersion(channel: Channel): Promise<string> {
 }
 
 const onLaterSchema = new Set<Channel>();
+const onSchema19 = new Set<Channel>();
 
 /**
- * As if a later version had migrated the channel and this state ran after a rollback. The version is raised under the
- * running object: a start would reject it, because nothing above the own version is tolerated at the moment.
+ * As if a later version had migrated the channel and this state ran after a rollback. Only the version is raised, under the
+ * running object; `raiseToSchema19` adds the tables as well.
  */
 async function simulateLaterSchema(channel: Channel): Promise<void> {
   onLaterSchema.add(channel);
   await sql(channel, "UPDATE kv SET value = ? WHERE key = 'schema_version'", String(SCHEMA_VERSION + 1));
+}
+
+async function goToSchema19(channel: Channel): Promise<void> {
+  onSchema19.add(channel);
+  await raiseToSchema19(env.CHANNEL.getByName(channel.id));
+}
+
+/** Everything that schema 19 adds, with its rows. */
+async function schema19Tables(channel: Channel): Promise<Json[][]> {
+  return [await sql(channel, "SELECT * FROM overlay ORDER BY id"),
+    await sql(channel, "SELECT * FROM overlay_alert ORDER BY overlay, alert_record_id"),
+    await sql(channel, "SELECT * FROM widget_live_overlay ORDER BY widget_id, overlay")];
+}
+
+async function showNewWidget(channel: Channel): Promise<Json> {
+  // Without a subscription for the chat, as in local operation, so that the widget can be shown.
+  await channelStub(channel.id).setEventSubSyncStatus(LOCAL_CHAT);
+  const widget = await apiJson(channel, "/widgets", "POST", { kind: "hot_words", name: "Wörter" }, 201);
+  expect((await api(channel, `/widgets/${widget.id}/show`, "POST", {})).status).toBe(204);
+  return widget;
 }
 
 /** An own image with its file, as an upload leaves it. */
@@ -158,13 +184,15 @@ beforeEach(suspendActiveChannels);
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  // Otherwise a later start of the object would fail.
+  for (const channel of onSchema19) await leaveSchema19(env.CHANNEL.getByName(channel.id));
+  onSchema19.clear();
+  // No channel is left behind on a later schema.
   for (const channel of onLaterSchema) {
     await sql(channel, "UPDATE kv SET value = ? WHERE key = 'schema_version'", String(SCHEMA_VERSION));
   }
   onLaterSchema.clear();
   await suspendActiveChannels();
-  await cleanupWorkerTestEnvironment(stubs, new Set(), new Set());
+  await cleanupWorkerTestEnvironment(stubs, new Set(), sockets);
 });
 
 describe("schema 17 and the fallback from a later schema", () => {
@@ -187,10 +215,87 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(await schemaVersion(channel)).toBe("18");
   });
 
-  it("rejects schema 19", async () => {
+  it("startet auf Schema 19 neu, ohne zu migrieren", async () => {
+    const channel = await addChannel();
+    const alert = await createAlert(channel, "Vor dem Rückfall");
+    await createRule(channel, "Regel", alert.id);
+    await showNewWidget(channel);
+    await goToSchema19(channel);
+    await sql(channel, `INSERT INTO overlay (record_id, name, w, h, link_id, updated_at)
+      VALUES ('record-zweite', 'Zweite', 1280, 720, 'link-zweite', 1)`);
+    await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on")
+      SELECT 'record-zweite', record_id, 1, 2, 3, 1 FROM alert WHERE id = ?`, alert.id);
+    const before = await schema19Tables(channel);
+    expect(before.map((rows) => rows.length)).toEqual([1, 1, 1]);
+
+    await evictDurableObject(env.CHANNEL.getByName(channel.id));
+    const { alerts } = await apiJson(channel, "/alerts");
+
+    expect((alerts as Json[]).map((item) => item.id)).toContain(alert.id);
+    expect(await schemaVersion(channel)).toBe("19");
+    expect(await schema19Tables(channel)).toEqual(before);
+  });
+
+  it("spielt auf Schema 19 auch einen in main ausgeschalteten Alert", async () => {
+    const channel = await addChannel();
+    const stub = channelStub(channel.id);
+    const alert = await createAlert(channel, "In main aus");
+    await createRule(channel, "Regel", alert.id);
+    const overlay = await openOverlay({ ...channel, login: "", rpc: env.CHANNEL.getByName(channel.id) as unknown as Rpc });
+    const delivered = (): Json[] => overlay.messages.filter((message) => message.t === "alert");
+    const play = async (messageId: string): Promise<Json> => {
+      const count = delivered().length;
+      const event = fixtureFor("channel.cheer", { broadcasterId: channel.id, actorId: "viewer-fallback" });
+      expect(await stub.ingest("channel.cheer", "1", messageId, Date.now(), event, { isTest: true })).toBe("accepted");
+      await stub.processQueuedAlertForTest();
+      await vi.waitFor(() => expect(delivered()).toHaveLength(count + 1));
+      const message = delivered()[count]!;
+      for (const t of ["started", "done"]) {
+        overlay.socket.send(JSON.stringify({ t, id: message.id, delivery_id: message.delivery_id, reason: "ok" }));
+      }
+      await vi.waitFor(async () => expect(await sql(channel, "SELECT status FROM event WHERE message_id = ?", messageId))
+        .toEqual([{ status: "done" }]));
+      return message;
+    };
+    const onEighteen = await play("on-schema-18");
+    await goToSchema19(channel);
+    await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, "on")
+      SELECT 'main', record_id, 0 FROM alert WHERE id = ?`, alert.id);
+
+    const onNineteen = await play("on-schema-19");
+
+    expect(onNineteen.scene).toEqual(onEighteen.scene);
+    expect(delivered()).toHaveLength(2);
+  });
+
+  it("läuft auf Schema 19 im Alarm durch", async () => {
+    const channel = await addChannel();
+    const stub = channelStub(channel.id);
+    await showNewWidget(channel);
+    await goToSchema19(channel);
+    await evictDurableObject(env.CHANNEL.getByName(channel.id));
+    // The start itself hides what is due, so the widget only becomes due after it.
+    await apiJson(channel, "/alerts");
+    expect(await sql(channel, "SELECT widget_id FROM widget_live")).toHaveLength(1);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const later = Date.now() + 31 * 24 * 60 * 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    await stub.suppressAlarmsForTest(false);
+    await stub.runAlarmForTest();
+    await stub.suppressAlarmsForTest(true);
+    vi.restoreAllMocks();
+
+    expect(Number((await sql(channel, "SELECT value FROM kv WHERE key = 'cleanup_next_at'"))[0]!.value))
+      .toBeGreaterThan(later);
+    expect(await sql(channel, "SELECT widget_id FROM widget_live")).toEqual([]);
+    expect(await schemaVersion(channel)).toBe("19");
+  });
+
+  it("rejects schema 20", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
-    await sql(channel, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '20' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
     const outcome = await runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: unknown) => {
       try {
