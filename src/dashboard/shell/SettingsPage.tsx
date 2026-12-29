@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { HeaderOverlayStatus } from "./OverlayStatus";
@@ -22,7 +22,7 @@ import { Icon } from "./icons";
 import { QuickSearch } from "../search/QuickSearch";
 import { useSearchShortcut } from "../search/shortcut";
 import { useViewHistory } from "./useViewHistory";
-import { placeOf, places, type ViewId } from "./views";
+import { isSameAddress, placeOf, places, type ViewAddress, type ViewId } from "./views";
 import { toast } from "./toast";
 import { Toasts } from "./Toasts";
 import { ListsSection } from "../sections/ListsSection";
@@ -35,7 +35,11 @@ import { useSessionChannels, useSubscriptions } from "../sections/connection-dat
 import { setOpenChanges } from "../changes/restore";
 import { ChangesSection } from "../changes/ChangesSection";
 import { trashHeadingId } from "../sections/MediaTrash";
-import type { SceneRequest, SceneTarget } from "../scenes/scene-geometry";
+import { scenesQueryOptions } from "../scenes/scene-data";
+import { widgetTarget, type SceneRequest, type SceneTarget } from "../scenes/scene-geometry";
+import { MAIN_SCENE, sceneOfTopfi } from "../scenes/scene-places";
+import type { OverlayInfo } from "../../shared/overlays";
+import type { WidgetView } from "../../shared/widgets";
 
 const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
   ok: { text: "Twitch wurde autorisiert und EventSub ist eingerichtet." },
@@ -46,9 +50,13 @@ const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
 
 export function SettingsPage({ channelId }: { channelId: string }) {
   const [mediaDetour, setMediaDetour] = useState(false);
+  const queryClient = useQueryClient();
   const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
+  const sceneRequests = useRef(0);
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
-  const [activeSection, select, show] = useViewHistory(canLeaveView);
+  const { view: activeSection, detail, select, show } = useViewHistory(canLeaveView);
+  // Gilt nur, bis man die Szene verlässt: Wer später zurückkommt, wählt neu.
+  if (sceneRequest && (activeSection !== "scene" || detail !== sceneRequest.scene)) setSceneRequest(undefined);
   const channelsQuery = useQuery({
     queryKey: keys.channels,
     queryFn: ({ signal }) => request<ChannelListResponse>("/api/channels", { signal })
@@ -85,6 +93,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   useEventSubResult(channelId);
   const openable = channel !== undefined && canOpenChannel(channel);
+  // „In der Szene platzieren“ auf der Seite Topfi führt in seine Szene.
+  const isTopfiShown = openable && activeSection === "topfi";
+  useEffect(() => {
+    if (isTopfiShown) void queryClient.prefetchQuery(scenesQueryOptions(channelId));
+  }, [channelId, isTopfiShown, queryClient]);
   const identity = openable ? channelIdentity(channelsQuery.data, channelId) : null;
   useChannelTitle(identity);
 
@@ -99,14 +112,39 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const invited = isInvitedGuest(channel);
   const foreign = identity.ownership === "foreign";
 
-  function selectSection(name: ViewId, focus = false): boolean {
-    if (!select(name)) return false;
+  function selectSection(name: ViewId, focus = false, part: string | null = null): boolean {
+    if (!select(name, part)) return false;
     if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
     return true;
   }
 
-  function openScene(target?: SceneTarget): void {
-    if (selectSection("scene") && target !== undefined) setSceneRequest((current) => ({ id: (current?.id ?? 0) + 1, target }));
+  /** Die Szene, in der das Ziel liegt, sonst die erste; `null`, solange die Liste dafür fehlt. */
+  function sceneOf(target: SceneTarget | undefined): string | null {
+    if (typeof target !== "string") return MAIN_SCENE;
+    if (target === "topfi") {
+      const { queryKey } = scenesQueryOptions(channelId);
+      const scenes = queryClient.getQueryData<OverlayInfo[]>(queryKey);
+      // Nach einem Fehler nicht auf die nächsten Versuche warten.
+      return scenes || queryClient.getQueryState(queryKey)?.fetchFailureCount ? sceneOfTopfi(scenes) : null;
+    }
+    // Der Server nennt die Plätze in der Reihenfolge der Szenen.
+    return queryClient.getQueryData<WidgetView[]>(keys.widgets(channelId))
+      ?.find(({ id }) => target === widgetTarget({ id }))?.places[0]?.overlay ?? MAIN_SCENE;
+  }
+
+  /** Öffnet den Editor einer Szene, mit `target` ist es dort gewählt. */
+  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false): void {
+    if (scene === null) {
+      const from = window.location.href;
+      void queryClient.fetchQuery(scenesQueryOptions(channelId)).catch(() => undefined).then((scenes) => {
+        // Wer inzwischen woanders ist, bleibt dort.
+        if (window.location.href === from) openScene(target, sceneOfTopfi(scenes), focus);
+      });
+      return;
+    }
+    if (!selectSection("scene", focus, scene) || target === undefined) return;
+    sceneRequests.current += 1;
+    setSceneRequest({ id: sceneRequests.current, target, scene });
   }
 
   function openEvent(seq: number): void {
@@ -120,6 +158,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   /** Derselbe Weg wie beim Klick in der Leiste, samt Rückfrage; die Seite wählt dann selbst die Stelle. */
   function jumpTo(target: JumpTarget): void {
+    if (target.kind === "scene") {
+      // Ein Ziel fokussiert der Editor selbst.
+      openScene(target.target, target.scene, target.target === undefined);
+      return;
+    }
     // Eine Regel fokussiert ihre Zeile selbst.
     if (!selectSection(viewOfTarget(target), target.kind !== "rule" && target.kind !== "newRule")) return;
     setJump((current) => ({ ...target, id: (current?.id ?? 0) + 1 }));
@@ -181,8 +224,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 active={activeSection === "alerts" || activeSection === "scene"}
                 editorActive={activeSection === "alerts"}
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
-                sceneRequest={sceneRequest} jump={jump}
-                onOpenScene={openScene} canOpenAlerts={() => canLeaveView(activeSection, "alerts")}
+                sceneKey={detail} sceneRequest={sceneRequest} jump={jump}
+                onOpenScene={(target, scene) => openScene(target, scene)} onOpenScenes={() => selectSection("scene")}
+                canOpenAlerts={() => canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null })}
                 onOpenAlerts={() => show("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenMedia={() => { setMediaDetour(true); show("media"); }}
@@ -207,10 +251,13 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   </>;
 }
 
-/** Alerts und Szene verlieren ungespeicherte Änderungen nur nach Rückfrage, egal über welchen Weg gewechselt wird. */
-function canLeaveView(from: ViewId, to: ViewId): boolean {
-  if ((from !== "alerts" && from !== "scene") || from === to || !getDraftSnapshot().get(from)?.dirty) return true;
-  return window.confirm(from === "scene"
+/**
+ * Alerts und Szenen verlieren ungespeicherte Änderungen nur nach Rückfrage, egal über welchen Weg gewechselt wird. Das
+ * gilt auch von einer Szene zur nächsten und zur Liste.
+ */
+function canLeaveView(from: ViewAddress, to: ViewAddress): boolean {
+  if ((from.view !== "alerts" && from.view !== "scene") || isSameAddress(from, to) || !getDraftSnapshot().get(from.view)?.dirty) return true;
+  return window.confirm(from.view === "scene"
     ? "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?"
     : "Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
 }

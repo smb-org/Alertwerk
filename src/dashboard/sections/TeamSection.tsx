@@ -86,7 +86,7 @@ export function TeamSection({ channelId, role }: { channelId: string; role: stri
       </div>
       <aside className="ch-rights">
         <h2>Manager dürfen</h2>
-        <ul><li>Regeln, Alerts und Szene einrichten</li><li>Medien, Zähler, Listen und Stimme pflegen</li>
+        <ul><li>Regeln, Alerts und Szenen einrichten</li><li>Medien, Zähler, Listen und Stimme pflegen</li>
           <li>Test-Ereignisse senden</li></ul>
         <h2>Nur der Besitzer darf</h2>
         <ul><li>Manager einladen und entfernen</li><li>Medien endgültig löschen</li>

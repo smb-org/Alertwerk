@@ -132,7 +132,7 @@ async function type(label: string, value: string): Promise<void> {
 }
 
 async function openScene() {
-  window.history.replaceState(null, "", "#alerts/szene");
+  window.history.replaceState(null, "", "#szenen");
   const view = renderDashboard(<SettingsPage channelId="1234" />);
   await waitFor(() => expect(target("41")).toHaveAttribute("aria-disabled", "false"));
   return view;
@@ -277,7 +277,7 @@ describe("Platzieren", () => {
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await screen.findByRole("textbox", { name: "Einträge" }), { target: { value: "7" } });
-    openView("Szene");
+    openView("Szenen");
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     fireEvent.change(document.querySelector("[data-scene-toolbar] .scene-box-settings select")!, { target: { value: "9:16" } });
     expect([...getDraftSnapshot()].filter(([, { dirty }]) => dirty).map(([name]) => name).sort()).toEqual(["scene", "widgets"]);
@@ -452,7 +452,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await nameField(), { target: { value: "Wörter" } });
-    openView("Szene");
+    openView("Szenen");
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     drag(frame(), [50, 0]);
     await waitFor(() => expect(stored[0]!.revision).toBe(4));
@@ -481,7 +481,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     openView("Widgets");
     const button = () => screen.findByRole("button", { name: "In der Szene platzieren" });
     fireEvent.click(await button());
-    expect(window.location.hash).toBe("#alerts/szene");
+    expect(window.location.hash).toBe("#szenen/main");
     await waitFor(() => expect(frame()).toHaveFocus());
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
 
@@ -493,7 +493,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
   });
 
   describe("„In der Szene platzieren“, solange die Szenengröße lädt", () => {
-    const heading = () => screen.getByRole("heading", { name: "Szene" });
+    const heading = () => screen.getByRole("heading", { name: "Szenen" });
     let finish: () => void;
 
     beforeEach(async () => {

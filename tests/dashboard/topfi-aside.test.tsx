@@ -578,7 +578,7 @@ describe("Topfi-Seite: Vorschau", () => {
 
   it("opens the scene for Topfi twice in a row", async () => {
     await setup();
-    openView("Szene");
+    openView("Szenen");
     const sceneBox = () => find("[data-scene-topfi]");
     await waitFor(() => expect(sceneBox()).toHaveAttribute("aria-disabled", "false"));
     openTopfi();
@@ -586,7 +586,7 @@ describe("Topfi-Seite: Vorschau", () => {
     for (let round = 0; round < 2; round++) {
       openTopfi();
       fireEvent.click(within(page()).getByRole("button", { name: "In der Szene platzieren" }));
-      expect(viewLink("Szene")).toHaveAttribute("aria-current", "page");
+      expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
       expect(sceneBox()).toHaveClass("is-selected");
       expect(sceneBox()).toHaveFocus();
       sceneBox()!.blur();

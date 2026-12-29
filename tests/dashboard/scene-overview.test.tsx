@@ -887,7 +887,7 @@ describe("Szenenansicht", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
     expect(document.querySelector("[data-scene-topfi]")).toHaveAttribute("aria-disabled", "true");
     expect(document.querySelector("[data-scene-topfi]")).toHaveClass("is-selected");
-    expect(screen.getByRole("heading", { name: "Szene" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Szenen" })).toHaveFocus();
     app.finishConfigLoad();
   });
 

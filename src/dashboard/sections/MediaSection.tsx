@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { validateUpload } from "../../editor";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import { markDeleting, useIsDeleting } from "../data/media-deleting";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
@@ -355,7 +356,8 @@ function itemLength(item: MediaItem): string {
 function jumpOf({ kind, id }: MediaUse): { target: JumpTarget; label: (name: string) => string } | null {
   if (typeof id !== "number") return null;
   if (kind === "alert") return { target: { kind: "alert", alertId: id }, label: (name) => `Alert ${name} öffnen` };
-  if (kind === "scene") return { target: { kind: "view", view: "scene" }, label: () => "Szene öffnen" };
+  // Der Hintergrund steht im Editor der ersten Szene.
+  if (kind === "scene") return { target: { kind: "scene", scene: MAIN_SCENE }, label: () => "Szene öffnen" };
   if (kind === "topfi") return { target: { kind: "view", view: "topfi" }, label: () => "Topfi-Einstellungen öffnen" };
   if (kind === "rule") return { target: { kind: "rule", ruleId: id }, label: (name) => `Regel ${name} öffnen` };
   if (kind === "widget") return { target: { kind: "widget", widgetId: id }, label: (name) => `Widget ${name} öffnen` };

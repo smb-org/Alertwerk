@@ -72,14 +72,14 @@ test.beforeEach(async ({ page }) => {
 test("SPA shell keeps its frame and head in place while views change", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const sections = [
-    { id: "rules", name: "Regeln" }, { id: "alerts", name: "Galerie" }, { id: "scene", name: "Szene" },
+    { id: "rules", name: "Regeln" }, { id: "alerts", name: "Alerts" }, { id: "scene", name: "Szenen" },
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
     { id: "team", name: "Team" }, { id: "widgets", name: "Widgets" },
     { id: "desk", name: "Pult" }, { id: "event-log", name: "Ereignisse" }, { id: "changes", name: "Änderungen" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
-  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
+  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
   await expect(page.locator("[data-panel]")).toHaveCount(sections.length);
   const frame = async () => ({ rail: await rail.boundingBox(), header: await page.locator(".channel-header").boundingBox(),
     live: await page.locator("[data-live-status]").boundingBox(), overlay: await page.locator("[data-shell-status]").boundingBox() });
@@ -119,6 +119,74 @@ test("every view has an address that survives reload, back and forward", async (
   await expect(page.locator('[data-panel="topfi"]')).toBeVisible();
   await page.goto(page.url().replace(/#.*$/u, "#nirgends"));
   await expect(page.locator('[data-panel="desk"]')).toBeVisible();
+});
+
+test("scenes have their own addresses, and staying keeps scene and address", async ({ page }) => {
+  const scene = await page.evaluate(async () => {
+    const response = await fetch("/api/c/4567/overlays", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Hochkant", w: 1080, h: 1920 }) });
+    if (!response.ok) throw new Error(`scene: ${response.status}`);
+    return await response.json() as { key: string; record_id: string; revision: number };
+  });
+  const own = `#szenen/${scene.key}`;
+  const heading = (name: string) => page.locator('[data-panel="scene"]').getByRole("heading", { name, exact: true, level: 1 });
+  const hash = () => page.evaluate(() => window.location.hash);
+  // Wie in der Adresszeile: Der Browser legt den Eintrag selbst an.
+  const type = (address: string) => page.evaluate((value) => { window.location.hash = value; }, address);
+  const answers: boolean[] = [];
+  page.on("dialog", (dialog) => { void (answers.shift() ? dialog.accept() : dialog.dismiss()); });
+  try {
+    await openView(page, "counters");
+    // Die frühere Adresse hinterlässt nur einen Eintrag, von dem „Zurück“ nicht wieder nach vorn führt.
+    await type("#alerts/szene");
+    await expect(heading("Szenen")).toBeVisible();
+    await expect.poll(hash).toBe("#szenen");
+    await page.goBack();
+    await expect(page.locator('[data-panel="counters"]')).toBeVisible();
+    expect(await hash()).toBe("#material/zaehler");
+    await page.goForward();
+    await expect(heading("Szenen")).toBeVisible();
+
+    await type(own);
+    await expect(heading("Hochkant")).toBeVisible();
+    await expect(page.locator("[data-box-settings]")).toHaveCount(0);
+    await page.reload();
+    await expect(heading("Hochkant")).toBeVisible();
+    await type("#szenen/main");
+    await expect(heading("Szenen")).toBeVisible();
+    await page.goBack();
+    await expect(heading("Hochkant")).toBeVisible();
+    await page.goForward();
+    await expect(heading("Szenen")).toBeVisible();
+
+    const preset = page.locator("[data-box-preset]");
+    await preset.selectOption("9:16", { force: true });
+    for (const leave of [() => page.evaluate(() => { window.history.back(); }), () => page.evaluate(() => { window.history.go(-2); }),
+      () => type(own), () => page.locator('.rail [data-place="scenes"]').click()]) {
+      answers.push(false);
+      await Promise.all([page.waitForEvent("dialog"), leave()]);
+      await expect.poll(hash).toBe("#szenen/main");
+      await expect(preset).toHaveValue("9:16");
+    }
+    answers.push(true);
+    await page.goBack();
+    await expect(heading("Hochkant")).toBeVisible();
+    expect(await hash()).toBe(own);
+    await expect(page.locator("[data-page-save-state]")).toHaveText("Ungespeichert: Größe der ersten Szene");
+    await page.locator("[data-page-discard]").click();
+
+    await type("#szenen/gibtesnicht");
+    await expect(page.getByText("Diese Szene gibt es nicht mehr.")).toBeVisible();
+    await expect(heading("Szenen")).toBeFocused();
+    await page.getByRole("link", { name: "Zu den Szenen" }).click();
+    await expect(page.locator("[data-scene-stage]")).toBeVisible();
+    expect(await hash()).toBe("#szenen");
+  } finally {
+    await page.evaluate(async ({ key, record_id, revision }) => {
+      await fetch(`/api/c/4567/overlays/${key}`, { method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, expected_record_id: record_id }) });
+    }, scene);
+  }
 });
 
 test.describe("overlay warning", () => {

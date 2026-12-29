@@ -7,7 +7,12 @@ import { alertInScene, type PlacedAlert } from "./scene-places";
 export type SceneTarget = number | "topfi" | `widget:${number}`;
 
 /** Ein Klick, der die Szene für ein Ziel öffnet. Die eigene Kennung macht auch den zweiten Klick wirksam. */
-export interface SceneRequest { id: number; target: SceneTarget }
+export interface SceneRequest {
+  id: number;
+  target: SceneTarget;
+  /** Schlüssel der Szene, für die es gilt; ohne Angabe die gezeigte. */
+  scene?: string;
+}
 
 /** Topfis Platz in Prozent der Szene; seine Box ist immer quadratisch. */
 export interface TopfiFrame { x: number; y: number; sw: number }

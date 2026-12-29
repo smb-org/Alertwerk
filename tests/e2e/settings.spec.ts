@@ -134,7 +134,7 @@ test.afterEach(async ({ page }) => {
 
 test("settings navigation, media, lists, alert-box sizing, and fixed save controls", async ({ page }) => {
   await expect(page.getByRole("navigation", { name: "Einstellungsbereiche" }).locator("[data-place]"))
-    .toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
+    .toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
   const savebar = page.locator(".savebar");
   const saveBefore = await savebar.boundingBox();
 

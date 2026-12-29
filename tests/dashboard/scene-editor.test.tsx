@@ -138,7 +138,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 let store: EditorStore;
 
-/** Der Editor mit einer beliebigen Szene; die Seite selbst zeigt vorerst nur die erste. */
+/** Der Editor mit einer beliebigen Szene, ohne die Seite darum. */
 function Harness({ sceneKey, ownStore }: { sceneKey: string; ownStore: EditorStore }) {
   const api = "/api/c/1234";
   const alertsQuery = useQuery({ queryKey: keys.alerts("1234"), queryFn: () => request<AlertsResponse>(`${api}/alerts`) });
@@ -151,7 +151,7 @@ function Harness({ sceneKey, ownStore }: { sceneKey: string; ownStore: EditorSto
   const placements = useScenePlacements({ channelId: "1234", store: ownStore, scenes: list, mainSize: config.size,
     hasMainSize: config.hasSize, hasSceneSize: shown !== undefined, alertsQuery, configQuery, topfiQuery, widgetsQuery });
   return <>
-    <SceneEditor store={ownStore} active requestLoading={false} sceneKey={sceneKey} sceneSize={shown ?? mainSize} mainSize={config.size}
+    <SceneEditor store={ownStore} active requestLoading={false} sceneKey={sceneKey} title="Szene" sceneSize={shown ?? mainSize} mainSize={config.size}
       alerts={alertsQuery.data?.alerts ?? []} media={[]} overlayUrl="" topfiSubtitles config={config} placements={placements}
       onSelect={() => undefined} onOpenAlert={() => undefined} />
     <Toasts />
@@ -483,6 +483,8 @@ describe("Wechsel der Szene", () => {
     const { show } = await openScene("irl");
     await type("widget:7", "Wortliste X %", "77", false);
     show("main");
+    // Jede Szene beginnt mit eigener Auswahl.
+    fireEvent.click(await waitFor(() => row("widget:7")!));
     const input = await screen.findByLabelText("Wortliste X %");
     await waitFor(() => expect(input).toHaveValue(10));
     fireEvent.blur(input);

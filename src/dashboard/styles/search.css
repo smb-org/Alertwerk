@@ -25,6 +25,8 @@
 /* Einstieg: unten in der Leiste, auf dem Telefon als Zeichen im Kopf. */
 .rail .rail-search{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;min-height:58px;margin-top:auto;padding:0;border:0;border-radius:var(--r-ctl);background:none;color:var(--color-muted);font-size:12px;font-weight:600}
 .rail .rail-search:hover{background:var(--color-raised);color:var(--color-ink)}
+/* Bei wenig Höhe nur das Zeichen, der Knopf hat seinen Namen im aria-label. */
+@media(max-height:619px) and (min-width:900px){.rail .rail-search{min-height:36px}.rail .rail-search span{display:none}}
 .channel-header .header-search{display:none}
 @media(max-width:899px){
   .rail .rail-search{display:none}

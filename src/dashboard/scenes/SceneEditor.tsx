@@ -12,14 +12,14 @@ import "../styles/scene.css";
 import { clampWidgetPlace } from "../widgets/widget-data";
 import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, clampSceneAlert, clampSceneTopfi, widgetTarget,
   type SceneRequest, type SceneTarget, type TopfiFrame } from "./scene-geometry";
-import { widgetInScene } from "./scene-places";
+import { MAIN_SCENE, widgetInScene } from "./scene-places";
 import { SceneList } from "./SceneList";
 import { SceneStage, type DragPreview } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
 import type { SceneConfig } from "./use-scene-config";
 import type { ScenePlacements } from "./use-scene-placements";
 
-interface SceneEditorProps {
+export interface SceneEditorProps {
   /** Hält den Entwurf der Szenengröße, den auch der Alert-Editor zeigt. */
   store: EditorStore;
   active: boolean;
@@ -28,12 +28,14 @@ interface SceneEditorProps {
   requestLoading: boolean;
   /** Schlüssel der gezeigten Szene. */
   sceneKey: string;
+  title: string;
   /** Ihre Größe: Bühne und Höhe der Rahmen. */
   sceneSize: CanvasSize;
   /** Größe der ersten Szene: die Leinwand jedes Alerts ohne eigenen Rahmen, in jeder Szene. */
   mainSize: CanvasSize;
   alerts: readonly EditorAlert[];
   media: readonly EditorMedia[];
+  /** Adresse der ersten Szene. */
   overlayUrl: string;
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
@@ -45,12 +47,21 @@ interface SceneEditorProps {
 
 const topfiVisibilityKey = "system:topfi";
 
+/**
+ * Der Editor einer Szene. Jede hat ihre eigene Instanz: Gesten, getippte Zahlen, Auswahl und Ausgeblendetes enden mit ihr.
+ * Bliebe das Ausgeblendete, fehlte in der nächsten Szene etwas, das dort niemand ausgeblendet hat.
+ */
+export function SceneEditor(props: SceneEditorProps) {
+  return <OpenScene key={props.sceneKey} {...props} />;
+}
+
 /** Kopf mit Größe und Hintergrund, dazu Bühne und Liste; hält Auswahl und Sichtbarkeit im Editor. */
-export function SceneEditor({ store, active, request, requestLoading, sceneKey, sceneSize, mainSize, alerts, media, overlayUrl,
+function OpenScene({ store, active, request, requestLoading, sceneKey, title, sceneSize, mainSize, alerts, media, overlayUrl,
   topfiSubtitles, topfiPreviewUrl, config, placements, onSelect, onOpenAlert }: SceneEditorProps) {
   const { widgets: allWidgets, topfiScene } = placements;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
   const hasTopfi = topfiScene === sceneKey;
+  const isMain = sceneKey === MAIN_SCENE;
   const [selectedSceneId, setSelectedSceneId] = useState<SceneTarget | null>(null);
   const [visibilityState, setVisibilityState] = useState<{ alerts: readonly EditorAlert[]; widgets: readonly WidgetView[];
     hasTopfi: boolean; hiddenKeys: ReadonlySet<string> }>(() => ({ alerts, widgets, hasTopfi, hiddenKeys: new Set() }));
@@ -129,18 +140,19 @@ export function SceneEditor({ store, active, request, requestLoading, sceneKey, 
   }
 
   return <div className="scene-overview" data-scene-overview>
-    <h1 className="panel-title" data-panel-heading="scene" ref={headingRef} tabIndex={-1}>Szene</h1>
+    <h1 className="panel-title" data-panel-heading="scene" ref={headingRef} tabIndex={-1}>{title}</h1>
     {active && <div className="scene-toolbar" data-scene-toolbar>
-      <div className="scene-toolbar-box-row">
+      {/* Größe und Adresse meinen beide die erste Szene. */}
+      {isMain && <div className="scene-toolbar-box-row">
         <BoxSettings store={store} onReload={() => { void config.reload(); }} reloading={config.reloading} />
-      </div>
+      </div>}
       <div className="scene-toolbar-background-row">
         <SceneBackgroundControl value={config.background ?? { kind: "checker" }} media={media}
           disabled={config.backgroundPending} onChange={(value) => { void config.changeBackground(value); }} />
       </div>
       <div className="scene-toolbar-actions-row">
-        <button type="button" className="btn-small" data-copy-overlay-url disabled={!overlayUrl}
-          onClick={() => { void copyOverlayUrl(); }}>Overlay-URL kopieren</button>
+        {isMain && <button type="button" className="btn-small" data-copy-overlay-url disabled={!overlayUrl}
+          onClick={() => { void copyOverlayUrl(); }}>Overlay-URL kopieren</button>}
         <details className="scene-help" data-scene-help onKeyDown={closeDetailsOnEscape}>
           <summary className="float-trigger" aria-label="Hilfe zur Szenenplatzierung">?</summary>
           <div className="scene-help-popover float">
@@ -160,8 +172,7 @@ export function SceneEditor({ store, active, request, requestLoading, sceneKey, 
       {placements.failed && <button type="button" className="btn-small" disabled={placements.retrying}
         onClick={() => { void placements.retry(); }}>Erneut laden</button>}
     </div>
-    {/* Eigene Instanz je Szene: Gesten, getippte Zahlen und die Frage zum Zuschneiden enden mit ihr. */}
-    <SceneWorkspace key={sceneKey} sceneKey={sceneKey} sceneSize={sceneSize} mainSize={mainSize} alerts={alerts} widgets={widgets}
+    <SceneWorkspace sceneKey={sceneKey} sceneSize={sceneSize} mainSize={mainSize} alerts={alerts} widgets={widgets}
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} placements={placements}
       selectedId={focusedTarget} hiddenTargets={hiddenTargets} visibleTargetCount={visibleTargets.length}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
@@ -226,7 +237,7 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
   hiddenTargets, visibleTargetCount, topfiSubtitles, topfiPreviewUrl, onSelect, onToggleVisibility, onShowAll, onShowOnly,
   onOpen }: SceneWorkspaceProps) {
   const { topfiFrame, pendingFrames, pendingWidgetPlace, ready, topfiReady, widgetsReady, busyAlertIds, topfiBusy, widgetsBusy,
-    setNudge, commitAlert, commitTopfi, commitWidget } = placements;
+    setNudge, hasScene, commitAlert, commitTopfi, commitWidget } = placements;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
 
   const frameOf = useCallback((alert: EditorAlert): AlertFrame =>
@@ -256,9 +267,9 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
     nudge.current = null;
     setDragPreview(null);
     setNudge(null);
-    return pending.commit();
-  }, [setNudge]);
-  // Beim Verlassen der Szene geht eine noch ruhende Verschiebung nicht verloren.
+    return hasScene(sceneKey) ? pending.commit() : undefined;
+  }, [hasScene, sceneKey, setNudge]);
+  // Beim Verlassen der Szene geht eine noch ruhende Verschiebung nicht verloren, außer es gibt die Szene nicht mehr.
   useEffect(() => () => { flushNudge(); }, [flushNudge]);
   useEffect(() => { if (!active) flushNudge(); }, [active, flushNudge]);
 

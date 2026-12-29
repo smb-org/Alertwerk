@@ -420,15 +420,60 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
   });
 }
 
-test("the rail holds seven places and the whole search at 1280 x 560", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 560 });
-  const rail = page.locator(".rail");
-  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
-  const search = rail.getByRole("button", { name: "Schnellsuche öffnen" });
-  await expect(search).toBeInViewport({ ratio: 1 });
-  await search.click({ trial: true });
-  const [last, button] = [(await rail.locator("[data-place]").last().boundingBox())!, (await search.boundingBox())!];
-  expect(last.y + last.height, "„Suchen“ liegt unter dem letzten Ort").toBeLessThanOrEqual(button.y);
-  expect(await rail.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
-  await shot(page, "t6-1280-leiste");
-});
+for (const [width, height] of [[1280, 470], [1280, 610], [1280, 620], [1519, 739], [899, 740], [360, 740]] as const) {
+  test(`the rail holds eight places and the search at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const isWide = width >= 900;
+    const rail = page.locator(".rail");
+    await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
+    // Schmal liegen „Änderungen“ und „Suchen“ im Kopf.
+    const places = rail.locator("[data-place]:visible");
+    await expect(places).toHaveCount(isWide ? 8 : 7);
+    const header = page.locator(".channel-header");
+    const others = isWide ? [rail.getByRole("button", { name: "Schnellsuche öffnen" })]
+      : [header.getByRole("button", { name: "Änderungen", exact: true }), header.getByRole("button", { name: "Schnellsuche öffnen" })];
+    for (const other of others) {
+      await expect(other).toBeInViewport({ ratio: 1 });
+      await other.click({ trial: true });
+    }
+    await page.evaluate(async () => { await document.fonts.ready; });
+    // Gewählt ist das Wort fetter und damit breiter.
+    for (const place of await places.all()) {
+      await place.click();
+      await expect(place).toHaveAttribute("aria-current", "page");
+      const items = await places.evaluateAll((links) => links.map((link) => {
+        const box = link.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(link.querySelector("span")!);
+        const word = text.getBoundingClientRect();
+        const icon = link.querySelector("svg")!.getBoundingClientRect();
+        return { name: link.textContent, left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height,
+          fits: word.left >= box.left && word.right <= box.right && icon.top >= box.top && word.top >= icon.bottom && word.bottom <= box.bottom };
+      }));
+      for (const [index, item] of items.entries()) {
+        expect(item.fits, `${item.name}: Zeichen und Wort ganz im Feld`).toBe(true);
+        expect(Math.min(item.width, item.height), item.name).toBeGreaterThanOrEqual(isWide ? 36 : 44);
+        expect(item.bottom, item.name).toBeLessThanOrEqual(height);
+        expect(item.right, item.name).toBeLessThanOrEqual(width);
+        const before = items[index - 1];
+        if (before) expect(isWide ? item.top >= before.bottom : item.left >= before.right, `${item.name} überdeckt nichts`).toBe(true);
+      }
+      if (isWide) {
+        const search = (await others[0]!.boundingBox())!;
+        expect(search.height).toBeGreaterThanOrEqual(36);
+        expect(search.y, "„Suchen“ liegt unter dem letzten Ort").toBeGreaterThanOrEqual(items.at(-1)!.bottom);
+      }
+      expect(await rail.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(0);
+    }
+    if (process.env.SHOT_DIR) {
+      console.log(width, height, JSON.stringify(await rail.evaluate((element) => {
+        const boxes = [...element.querySelectorAll("[data-place],.rail-search")].map((item) => item.getBoundingClientRect())
+          .filter((box) => box.height > 0);
+        return { places: [boxes[0]!.width, boxes[0]!.height], last: [boxes.at(-1)!.width, boxes.at(-1)!.height],
+          bottom: boxes.at(-1)!.bottom, gap: boxes.at(-1)!.top - boxes.at(-2)!.bottom };
+      })));
+    }
+    await openView(page, "scene");
+    await shot(page, `leiste-${String(width)}x${String(height)}`);
+  });
+}

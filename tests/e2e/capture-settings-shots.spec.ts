@@ -763,7 +763,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     });
     await openView(capturePage, "rules");
     await capturePage.evaluate(async () => { await document.fonts.ready; });
-    const sections = [["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["media", "Medien"], ["counters", "Zähler"],
+    const sections = [["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szenen"], ["media", "Medien"], ["counters", "Zähler"],
       ["lists", "Listen"], ["voice", "Stimme"], ["connection", "Verbindung"], ["topfi", "Topfi"], ["event-log", "Ereignisse"]]
       .map(([key, label]) => ({ key: key!, label: label! }));
     for (const section of sections.filter((item) =>

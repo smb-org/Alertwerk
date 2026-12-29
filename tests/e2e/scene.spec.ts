@@ -1021,7 +1021,7 @@ test("a short placement list ends with its last entry and leaves the stage heigh
   });
   expect(layout.list.bottom - layout.lastRow, "kein leerer Rest unter der letzten Platzierung").toBeLessThanOrEqual(12);
   expect(Math.abs(layout.list.top - layout.wrap.top), "Oberkanten bündig").toBeLessThanOrEqual(1);
-  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 232, 0);
+  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 211, 0);
 });
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
@@ -1055,7 +1055,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560
     const start = await layout();
     expect(start.scrollers, "kein eigener Scrollbereich").toBe(0);
     expect(start.lastRow).toBeLessThanOrEqual(start.list.bottom);
-    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 232, 0);
+    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 211, 0);
     expect(start.stage.width / start.stage.height).toBeCloseTo(16 / 9, 2);
 
     await page.evaluate(() => { window.scrollTo(0, 200); });

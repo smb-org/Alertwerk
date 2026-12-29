@@ -70,6 +70,8 @@ export interface ScenePlacements extends PlacementCommits {
   /** Eine ruhende Verschiebung meldet, womit man sie sofort schreibt, danach `null`. */
   setNudge: (flush: (() => unknown) | null) => void;
   flushNudge: () => void;
+  /** Ob es die Szene noch gibt, nach dem letzten Stand der Liste; ohne Liste ja. */
+  hasScene: (key: string) => boolean;
   /** Laufende Platzierungen eines Alerts, auch solche, die noch auf die Rückfrage warten. */
   placementsOf: (alertId: number) => Array<Promise<boolean>>;
   isAlertBusy: (alertId: number) => boolean;
@@ -114,6 +116,8 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
     setNudgePending(flush !== null);
   }, []);
   const flushNudge = useCallback((): void => { nudgeFlush.current?.(); }, []);
+  const hasScene = useCallback((key: string): boolean => key === MAIN_SCENE ||
+    (queryClient.getQueryData<OverlayInfo[]>(keys.overlays(channelId))?.some((scene) => scene.key === key) ?? true), [channelId, queryClient]);
   // Laufende Platzierungen; jede liefert, ob sie geschrieben ist.
   const running = useRef(new Map<Promise<boolean>, SceneTarget>());
   const track = useCallback((target: SceneTarget, write: Promise<unknown>): Promise<boolean> => {
@@ -346,7 +350,7 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
     topfiFrame: pendingTopfiFrame ?? { x: topfiPlace?.x ?? 64.84, y: topfiPlace?.y ?? 28.52, sw: topfiPlace?.sw ?? 26.56 },
     topfiScene: sceneOfTopfi(scenes),
     busyAlertIds, topfiBusy, widgetsBusy, pending: nudgePending || busyAlertIds.size > 0 || topfiBusy || widgetsBusy,
-    setNudge, flushNudge, placementsOf, isAlertBusy,
+    setNudge, flushNudge, hasScene, placementsOf, isAlertBusy,
     commitAlert: (scene, start, place) => track(start.id, moveAlert(scene, start, place)),
     commitCrop: (start, cropped, confirmed) => track(start.id, writeCrop(start, cropped, confirmed)),
     commitTopfi: (scene, start, frame) => track("topfi", writeTopfi(scene, start, frame)),

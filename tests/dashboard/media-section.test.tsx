@@ -933,7 +933,7 @@ describe("Medien usage links", () => {
     ]);
     for (const [button, target] of [
       ["Alert Sub Alerts öffnen", { kind: "alert", alertId: 3 }],
-      ["Szene öffnen", { kind: "view", view: "scene" }],
+      ["Szene öffnen", { kind: "scene", scene: "main" }],
       ["Topfi-Einstellungen öffnen", { kind: "view", view: "topfi" }]
     ] as const) {
       fireEvent.click(screen.getByRole("button", { name: button }));

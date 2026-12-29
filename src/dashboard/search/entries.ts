@@ -1,6 +1,7 @@
 // Was die Schnellsuche findet, als reine Funktion aus den geladenen Daten.
 import { RULE_EVENT_TYPES, type Rule, type RuleEventType } from "../../shared/types";
 import { eventLine, type GlyphName } from "../event-log/icons";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import type { IconName } from "../shell/icons";
 import type { JumpTarget } from "../shell/jump";
 import { places } from "../shell/views";
@@ -39,7 +40,7 @@ function settings(trashed: boolean): Entry[] {
       `testen Testereignis ${RULE_EVENT_TYPES.map(lineName).join(" ")}`],
     ["Geschenk-Filter", "lock", "Listen", { kind: "view", view: "lists", anchor: "[data-gifts-open]", click: true },
       "Gift anonym verschenkte Subs ignorieren"],
-    ["Szenengröße und Hintergrund", "layers", "Szene", { kind: "view", view: "scene" }, "Format Auflösung Platzierung"],
+    ["Szenengröße und Hintergrund", "scenes", "Szenen", { kind: "scene", scene: MAIN_SCENE }, "Format Auflösung Platzierung"],
     ["Standardstimme", "mic", "Stimme", { kind: "view", view: "voice" }, "Sprachausgabe TTS vorlesen"],
     ["OBS-Browserquellen", "obs", "Verbindung", { kind: "view", view: "connection", anchor: `${connection} .ch-columns > :nth-child(1) h2` },
       "Overlay URL Adresse Goal"],

@@ -32,9 +32,9 @@ describe("the place for widgets", () => {
   }));
   const rail = () => screen.getByRole("navigation", { name: "Einstellungsbereiche" });
 
-  it("has seven places and its own address", () => {
+  it("has eight places and its own address", () => {
     expect(places.map((place) => place.label))
-      .toEqual(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
+      .toEqual(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
     expect(viewFromHash("#widgets")).toBe("widgets");
   });
 
@@ -59,8 +59,8 @@ describe("the place for widgets", () => {
     fireEvent.keyDown(link("Alerts"), { key: "ArrowDown" });
     expect(link("Widgets")).toHaveFocus();
     fireEvent.keyDown(link("Widgets"), { key: "ArrowRight" });
-    expect(link("Material")).toHaveFocus();
-    fireEvent.keyDown(link("Material"), { key: "ArrowUp" });
+    expect(link("Szenen")).toHaveFocus();
+    fireEvent.keyDown(link("Szenen"), { key: "ArrowUp" });
     expect(link("Widgets")).toHaveFocus();
   });
 });

@@ -57,7 +57,7 @@ export function AlertOverview({ store, active, children, alerts, media, savedSce
     (!activeFilter || usageOf(alert).some((entry) => entry.event === activeFilter)));
   const showTopfi = !activeFilter && matches("Topfi");
   const editorConflict = useEditor(store, (snapshot) => snapshot.editorConflict);
-  return <section className="panel alerts-route-panel" id="panel-alerts" aria-label="Galerie"
+  return <section className="panel alerts-route-panel" id="panel-alerts" aria-label="Alerts"
     data-panel="alerts" hidden={!active}>
     <div className="alert-overview" data-alert-overview hidden={editorOpen}>
       <div className="overview-head"><h1 className="panel-title" data-panel-heading="alerts">Alerts</h1>

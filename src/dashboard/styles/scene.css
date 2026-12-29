@@ -1,5 +1,14 @@
 /* Szene: Leinwand in der Mitte, Platzierungen daneben. */
-.scene-overview{--scene-height:calc(100dvh - 232px);position:relative;display:grid;grid-template-rows:auto 20px auto;align-content:start;gap:8px;min-width:0}
+.scene-overview{--scene-height:calc(100dvh - 224px);position:relative;display:grid;grid-template-rows:auto auto 20px auto;align-content:start;gap:8px;min-width:0}
+@media(max-height:800px){.scene-overview{--scene-height:calc(100dvh - 211px)}}
+.scene-overview .panel-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Statt des Editors: Szene fehlt, lädt oder ließ sich nicht laden. */
+.scene-missing{display:grid;justify-items:start;gap:12px}
+.scene-missing p{margin:0}
+.scene-missing-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-height:36px}
+.scene-missing-link{display:inline-flex;align-items:center;min-height:36px;color:var(--color-ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-missing-link:hover{text-decoration-color:currentColor}
+@media(max-width:899px){.scene-missing-link{min-height:44px}}
 .scene-toolbar{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-width:0}
 .scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{display:flex;align-items:center;gap:8px;min-width:0}
 .scene-toolbar-actions-row{margin-left:auto}

@@ -28,16 +28,18 @@ const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(c
 const readScenes = async (channelId: string, signal?: AbortSignal): Promise<OverlayInfo[]> =>
   (await request<{ overlays?: OverlayInfo[] }>(`${channelApi(channelId)}/overlays`, { signal })).overlays ?? [];
 
+/** Die Abfrage der Szenen, auch für einen Abruf ohne Komponente. */
+export const scenesQueryOptions = (channelId: string) => ({
+  queryKey: keys.overlays(channelId),
+  queryFn: ({ signal }: { signal: AbortSignal }) => readScenes(channelId, signal)
+});
+
 /**
  * Die Szenen des Kanals, die erste vorn. Nennt die Statusabfrage andere Schlüssel als die Liste, hat jemand anderes eine
  * Szene angelegt oder gelöscht: Dann lädt sie je Abweichung einmal nach.
  */
 export function useScenes(channelId: string, { enabled }: { enabled: boolean }) {
-  const query = useQuery({
-    queryKey: keys.overlays(channelId),
-    queryFn: ({ signal }) => readScenes(channelId, signal),
-    enabled
-  });
+  const query = useQuery({ ...scenesQueryOptions(channelId), enabled });
   // Liest nur mit: Abgefragt wird der Status im Kopf der Seite.
   const status = useConnectionStatus(channelId, { enabled: false });
   const handled = useRef<string | null>(null);

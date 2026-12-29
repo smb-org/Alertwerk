@@ -16,6 +16,7 @@ import { AlertEditor } from "./AlertEditor";
 import { AlertOverview } from "./AlertOverview";
 import { AlertDeleteDialog, type AlertDeleteBody } from "./AlertDeleteDialog";
 import { eventLabels as eventNames } from "../labels";
+import { loadError } from "../event-log/codes";
 import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, previewTestFields, type EditorAlert, type EditorMedia } from "./preview";
@@ -26,7 +27,8 @@ import { toastDeleted } from "../changes/restore";
 import type { SceneRequest, SceneTarget } from "../scenes/scene-geometry";
 import { useScenes } from "../scenes/scene-data";
 import { MAIN_SCENE } from "../scenes/scene-places";
-import { SceneEditor } from "../scenes/SceneEditor";
+import { ScenesSection } from "../scenes/ScenesSection";
+import { useShownScene } from "../scenes/use-shown-scene";
 import { useSceneConfig, type ConfigResponse } from "../scenes/use-scene-config";
 import { useScenePlacements, type AlertsResponse, type TopfiResponse } from "../scenes/use-scene-placements";
 import { useWidgets } from "../widgets/widget-data";
@@ -51,16 +53,20 @@ const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
-export function AlertsSection({ channelId, active = true, editorActive = active, sceneRequest, onOpenScene = () => undefined,
+export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = null, sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts", jump }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
+  /** Die Szene aus der Adresse; ohne sie die erste. */
+  sceneKey?: string | null;
   sceneRequest?: SceneRequest;
   jump?: Jump;
   activeSection?: "inactive" | "alerts" | "scene";
-  onOpenScene?: (target?: SceneTarget) => void;
+  onOpenScene?: (target?: SceneTarget, scene?: string) => void;
+  /** Zur Liste der Szenen. */
+  onOpenScenes?: () => void;
   onOpenAlerts?: () => void;
   canOpenAlerts?: () => boolean;
   onOpenTopfiSettings?: () => void;
@@ -137,12 +143,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   });
   const topfiStatusQuery = useQuery(topfiStatusQueryOptions(channelId));
   const widgetsQuery = useWidgets(channelId, { enabled: activeSection === "scene" });
-  const scenesQuery = useScenes(channelId, { enabled: activeSection === "scene" });
-  // Der Editor zeigt die erste Szene; ihre Größe steht in den Einstellungen.
-  const sceneKey = MAIN_SCENE;
-  const sceneSize = sceneConfig.size;
+  // Auch die Galerie: Ihre Kachel führt zu Topfi in dessen Szene.
+  const scenesQuery = useScenes(channelId, { enabled: activeSection !== "inactive" });
+  const shownScene = useShownScene(scenesQuery, sceneKey, activeSection === "scene");
   const placements = useScenePlacements({ channelId, store, scenes: scenesQuery.data, mainSize: sceneConfig.size,
-    hasMainSize: sceneConfig.hasSize, hasSceneSize: sceneConfig.hasSize, alertsQuery, configQuery, topfiQuery, widgetsQuery });
+    hasMainSize: sceneConfig.hasSize, hasSceneSize: shownScene.key === MAIN_SCENE ? sceneConfig.hasSize : shownScene.size !== null, alertsQuery, configQuery, topfiQuery, widgetsQuery });
   const { flushNudge, isAlertBusy, placementsOf } = placements;
   const sceneSizeDraft = snapshot.boxDirty;
   const alertDraftDirty = Boolean(snapshot.doc && editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
@@ -467,6 +472,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     const unregisterScene = registerDraft("scene", {
       dirty: snapshot.boxDirty,
+      // In einer weiteren Szene ist das Feld nicht zu sehen, von dem er handelt.
+      ...(shownScene.key === MAIN_SCENE ? {} : { subject: "Größe der ersten Szene" }),
       pending: placements.pending || sceneConfig.pending,
       valid: sceneConfig.valid,
       save: saveScene,
@@ -474,7 +481,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     return () => { unregisterAlerts(); unregisterScene(); };
   }, [alertDraftDirty, alertSaveWrite.isPending, deleteWrite.isPending, discard, discardScene, manualSavePending, placements.pending, save,
-    saveScene, sceneConfig.pending, sceneConfig.valid, snapshot.boxDirty, snapshot.editorOpen]);
+    saveScene, sceneConfig.pending, sceneConfig.valid, shownScene.key, snapshot.boxDirty, snapshot.editorOpen]);
 
   function setPending(id: number, value: boolean): void {
     if (value) pendingIdsRef.current.add(id); else pendingIdsRef.current.delete(id);
@@ -506,9 +513,9 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (running.length > 0) {
       void Promise.all(running).then((written) => {
         if (openRequest.current !== attempt) return;
-        // Die Meldung steht schon; aus der Schnellsuche geht es zurück in die Szene.
+        // Die Meldung steht schon; aus der Schnellsuche geht es zurück in dieselbe Szene.
         if (!written.every(Boolean)) {
-          if (sectionRef.current !== "scene") onOpenScene();
+          if (sectionRef.current !== "scene") onOpenScene(undefined, shownScene.key);
           return;
         }
         const latest = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts
@@ -675,18 +682,17 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         sceneBackground={sceneConfig.background} savedSceneSize={sceneConfig.size} sceneSizeDraft={sceneSizeDraft}
         backgroundPending={sceneConfig.backgroundPending} onBackgroundChange={(value) => { void sceneConfig.changeBackground(value); }} />
     </AlertOverview>
-    <section className="panel scene-route-panel" id="panel-scene" aria-label="Szene" data-panel="scene" hidden={activeSection !== "scene"}>
-      <SceneEditor store={store} active={activeSection === "scene"} request={sceneRequest}
-        requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
-        sceneKey={sceneKey} sceneSize={sceneSize} mainSize={sceneConfig.size}
-        alerts={alertsWithUsage} media={media} overlayUrl={overlayUrl}
-        topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} placements={placements}
-        onSelect={cancelOpen}
-        onOpenAlert={(alert) => {
-          if (!canOpenAlerts()) return;
-          void open(alert, onOpenAlerts);
-        }} />
-    </section>
+    <ScenesSection scene={shownScene} listError={scenesQuery.error && loadError(scenesQuery.error)}
+      onReloadList={() => { void scenesQuery.refetch(); }} onOpenList={onOpenScenes} onOpenMain={() => onOpenScene(undefined, MAIN_SCENE)}
+      store={store} active={activeSection === "scene"} request={sceneRequest}
+      requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
+      mainSize={sceneConfig.size} alerts={alertsWithUsage} media={media} overlayUrl={overlayUrl}
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} placements={placements}
+      onSelect={cancelOpen}
+      onOpenAlert={(alert) => {
+        if (!canOpenAlerts()) return;
+        void open(alert, onOpenAlerts);
+      }} />
   </div>;
 }
 
