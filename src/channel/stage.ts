@@ -24,14 +24,15 @@ import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-c
 import { markPersonalMediaPlayed } from "./personal-media";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
 import {
-  advanceDelivery, allTargetsSupport, deliveryStates, hasOpenTargets, isReserved, selectTargets, settleDelivery,
-  socketOverlay, type AlertTarget, type DeliveryStates
+  advanceDelivery, allTargetsSupport, decideQueueTurn, deliveryStates, hasOpenTargets, isReserved, selectTargets,
+  settleDelivery, socketOverlay, type AlertTarget, type DeliveryStates, type QueueTurn
 } from "./delivery";
 import { sceneForTarget, supportsTrim, supportsVoiceParts } from "./overlay-caps";
 import {
   composeAlertScene, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
 } from "./scene-media";
 import { noteDeliveredAlert, placedAlert, readReplayAlert, type PlacedAlert } from "./overlays/alert-places";
+import { readOverlays } from "./overlays/read";
 import { systemActor } from "./changes/actor";
 import { changeElement } from "./changes/element";
 import { ChannelTopfi } from "./topfi";
@@ -65,16 +66,46 @@ export abstract class ChannelStage extends ChannelTopfi {
       "SELECT MIN(received_at) AS at FROM event WHERE status = 'queued'"
     ).toArray()[0]?.at;
     if (oldestReceivedAt === null || oldestReceivedAt === undefined) return null;
-    const next = this.nextQueuedEvent();
-    const plan = next ? parseJson(next.plan) : null;
-    const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
-    const hasTopfiWork = actions.some((action) => action.type === "topfi") &&
-      !(isRecord(plan) && isRecord(plan.topfi) && typeof plan.topfi.local === "string");
-    const hasTarget = (): boolean => next !== null && this.alertTargets(next, syncOwner).length > 0;
+    const next = this.readStageHolder() === null ? this.nextQueuedEvent() : null;
+    const turn = next && this.queueTurn(next, this.alertTargets(next, syncOwner));
     return {
       oldestReceivedAt,
-      deliverable: this.readStageHolder() === null && (hasTarget() || hasTopfiWork)
+      deliverable: turn?.state === "play" || turn?.state === "topfi",
+      expiresAt: turn && turn.state !== "topfi" ? turn.expiresAt : null
     };
+  }
+
+  /**
+   * What becomes of this event while the stage is free and it is its turn; `targets` are its pages of now. The alarm is
+   * planned by it and the tick acts by it, so what is not due yet cannot wake the channel again at once.
+   */
+  private queueTurn(row: EventSqlRow, targets: AlertTarget[]): QueueTurn {
+    const plan = parseJson(row.plan);
+    const enabled = this.enabledOverlayKeys(plan);
+    const open = targets.length > 0;
+    return decideQueueTurn({
+      receivedAt: row.received_at,
+      topfi: isRecord(plan) && Array.isArray(plan.actions) &&
+        plan.actions.some((action) => isRecord(action) && action.type === "topfi") &&
+        !(isRecord(plan.topfi) && typeof plan.topfi.local === "string"),
+      enabled: enabled.length > 0,
+      open,
+      othersOpen: !open && readOverlays(this.alertPlaceContext())
+        .some(({ key }) => !enabled.includes(key) && this.findOwner("overlay", key) !== null)
+    });
+  }
+
+  /** The alert to play now and its pages. Whatever is ahead of it and has waited long enough expires on the way. */
+  private takeTurn(now: number): { row: EventSqlRow; targets: AlertTarget[] } | null {
+    for (;;) {
+      const row = this.nextQueuedEvent();
+      if (!row) return null;
+      const targets = this.alertTargets(row);
+      const turn = this.queueTurn(row, targets);
+      if (turn.state === "topfi") return null;
+      if (turn.expiresAt > now) return turn.state === "play" ? { row, targets } : null;
+      this.expireQueueEvent(row.seq, now, turn.reason);
+    }
   }
 
   protected nextQueuedEvent(): EventSqlRow | null {
@@ -550,21 +581,10 @@ export abstract class ChannelStage extends ChannelTopfi {
     if (this.readStageHolder()) return;
     // Also without a queued event: a change of the page is noticed here.
     this.getOwner("overlay");
-    const row = this.nextQueuedEvent();
-    if (!row) return;
-    const targets = this.alertTargets(row);
-    const first = targets[0];
-    if (!first) return;
-    if (row.received_at <= now - QUEUE_TTL_MS) {
-      this.expireQueueEvent(row.seq, now, "queue_ttl");
-      return;
-    }
-    const queuedPlan = parseJson(row.plan);
-    const queuedActions = isRecord(queuedPlan) && Array.isArray(queuedPlan.actions)
-      ? queuedPlan.actions.filter(isRecord) : [];
-    const topfiAction = queuedActions.find((action) => action.type === "topfi");
-    if (topfiAction && !(isRecord(queuedPlan) && isRecord(queuedPlan.topfi) &&
-        typeof queuedPlan.topfi.local === "string")) return;
+    const turn = this.takeTurn(now);
+    if (!turn) return;
+    const { row, targets } = turn;
+    const first = targets[0]!;
     const queuedRenderValue = parseJson(row.render);
     const queuedRender: Record<string, unknown> = isRecord(queuedRenderValue) ? { ...queuedRenderValue } : {};
     delete queuedRender.reason;

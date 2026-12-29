@@ -12,6 +12,9 @@ export const reasonTexts: Record<string, string> = {
   remote_eval_failed: "Prüfung bei Twitch fehlgeschlagen",
   remote_eval_invalid: "Antwort der Prüfung war ungültig",
   rule_changed_during_evaluation: "Regel wurde während der Prüfung geändert",
+  // Warteschlange
+  scene_closed: "Keine Szene mit diesem Alert war geöffnet",
+  no_scene: "In keiner Szene eingeschaltet",
   // Aktionen
   ack_deadline_expired: "Keine Bestätigung vom Overlay",
   outcome_unknown: "Ausgang unbekannt",

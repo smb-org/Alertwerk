@@ -1300,6 +1300,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       fields: [{ field: "force_alert_id", code: "not_found" }] }, { status: 400, headers: noStoreHeaders() });
     if (result === "force_media_mismatch") return Response.json({ error: "validation_failed",
       fields: [{ field: "force_media_id", code: "not_in_list" }] }, { status: 400, headers: noStoreHeaders() });
+    if (result === "alert_not_in_scene") return errorResponse("alert_not_in_scene", 409);
     return result === "invalid_input"
       ? errorResponse("invalid_test_event", 400)
       : result === "suspended"

@@ -1,6 +1,8 @@
 import { type EventType, EVENT_TYPES } from "../shared/types";
 
 export const QUEUE_TTL_MS = 120_000;
+/** How long an alert waits for one of its scenes while only other scenes are open, from its arrival. */
+export const SCENE_CLOSED_TTL_MS = 15_000;
 export const SEEN_ID_TTL_MS = 60 * 60_000;
 export const SUB_MERGE_WINDOW_MS = 60_000;
 export const PENDING_EVAL_TTL_MS = 5 * 60_000;

@@ -17,7 +17,7 @@ import {
 } from "./helpers";
 import { MAIN_OVERLAY, TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import type { DeliveryOverlay } from "./delivery";
-import { planOverlays, type AlertPlaceContext, type PlacedAlert } from "./overlays/alert-places";
+import { enabledOverlayKeys, planOverlays, type AlertPlaceContext, type PlacedAlert } from "./overlays/alert-places";
 import { overlayByLink } from "./overlays/read";
 import { overlayTokenOf, refreshOverlayTokens, type OverlayTokens } from "./overlays/tokens";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
@@ -211,6 +211,11 @@ export abstract class ChannelBase extends DurableObject<Env> {
   /** The scenes an event goes to, open or not. Nothing else may decide this. `prepared`: see `planOverlays`. */
   protected deliveryOverlays(plan: unknown, prepared: PlacedAlert | null = null): DeliveryOverlay[] {
     return this.deliveryOverlaysOverrideForTest ?? planOverlays(this.alertPlaceContext(), plan, prepared);
+  }
+
+  /** The scenes an event is switched on in. Unlike `deliveryOverlays` also one without a token, which cannot get it. */
+  protected enabledOverlayKeys(plan: unknown): string[] {
+    return this.deliveryOverlaysOverrideForTest?.map(({ key }) => key) ?? enabledOverlayKeys(this.alertPlaceContext(), plan);
   }
 
   protected sceneSize(): { w: number; h: number } {

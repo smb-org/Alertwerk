@@ -1,6 +1,6 @@
 /** The targets of an alert delivery and their state per scene: free functions, without database. */
 import type { EventStatus, ScenePlace } from "../shared/types";
-import { MAIN_OVERLAY } from "./constants";
+import { MAIN_OVERLAY, QUEUE_TTL_MS, SCENE_CLOSED_TTL_MS } from "./constants";
 import { isRecord, readAttachment } from "./helpers";
 
 /** What a scene changes about the built alert for its page. Only the first scene goes without `mediaToken`: it is built with that one. */
@@ -13,6 +13,21 @@ export type DeliveryStates = Record<string, DeliveryState>;
 export interface DeliveryRow { status: EventStatus; reason: string | null; startedSeen: boolean }
 /** `held`: the row keeps its deadline and with it the stage. */
 export interface DeliveryResult { status: EventStatus; reason: string | null; held: boolean }
+/** The first waiting event while the stage is free. */
+export interface QueueHead {
+  receivedAt: number;
+  /** Topfi may still take the event. */
+  topfi: boolean;
+  /** Whether its alert is switched on in any scene, open or not. */
+  enabled: boolean;
+  /** Whether one of these scenes can get it now. */
+  open: boolean;
+  /** Whether a scene without the alert has a page. */
+  othersOpen: boolean;
+}
+/** `play` and `wait` hold until `expiresAt`, then the event expires with `reason`. */
+export type QueueTurn = { state: "topfi" }
+  | { state: "play" | "wait"; expiresAt: number; reason: "no_scene" | "scene_closed" | "queue_ttl" };
 export interface AlertTarget { overlay: DeliveryOverlay; socket: WebSocket; ownerGen: number }
 
 const STATE_ORDER: readonly DeliveryState[] = ["sent", "started", "done"];
@@ -39,6 +54,17 @@ export function allTargetsSupport(targets: AlertTarget[], supports: (socket: Web
 export function isReserved(reserved: AlertTarget[], current: AlertTarget[]): boolean {
   return reserved.some((before) =>
     current.some((now) => now.socket === before.socket && now.ownerGen === before.ownerGen));
+}
+
+/**
+ * What becomes of the event whose turn it is. `expiresAt` counts from its arrival, so events that waited together also
+ * expire together. It is the only time the alarm needs: before it nothing changes by itself.
+ */
+export function decideQueueTurn({ receivedAt, topfi, enabled, open, othersOpen }: QueueHead): QueueTurn {
+  if (topfi) return { state: "topfi" };
+  if (!enabled) return { state: "wait", expiresAt: receivedAt, reason: "no_scene" };
+  if (!open && othersOpen) return { state: "wait", expiresAt: receivedAt + SCENE_CLOSED_TTL_MS, reason: "scene_closed" };
+  return { state: open ? "play" : "wait", expiresAt: receivedAt + QUEUE_TTL_MS, reason: "queue_ttl" };
 }
 
 function isDeliveryState(value: unknown): value is DeliveryState {

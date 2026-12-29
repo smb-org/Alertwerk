@@ -3,6 +3,7 @@ import { QueryClient, keepPreviousData } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
+import { ApiError, displayError } from "../../src/dashboard/data/api";
 import { EventLogSection } from "../../src/dashboard/event-log/EventLogSection";
 import { phaseTexts, reasonTexts } from "../../src/dashboard/event-log/codes";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -545,6 +546,16 @@ describe("Event-Log", () => {
     expect([...new Set(codes)].filter((code) => !reasonTexts[code])).toEqual([]);
     const phases = ["channel/topfi.ts", "channel/stage.ts"].flatMap((file) => find(file, /phase = '([a-z_]+)'/gu));
     expect([...new Set(phases)].filter((phase) => !phaseTexts[phase])).toEqual([]);
+  });
+
+  it("says why an alert expired that had no scene to play in", () => {
+    const delivery = readFileSync("src/channel/delivery.ts", "utf8");
+    for (const [code, text] of [["scene_closed", "Keine Szene mit diesem Alert war geöffnet"],
+      ["no_scene", "In keiner Szene eingeschaltet"]] as const) {
+      expect(delivery).toContain(`reason: "${code}"`);
+      expect(reasonTexts[code]).toBe(text);
+    }
+    expect(displayError(new ApiError(409, "alert_not_in_scene"))).toBe("Dieser Alert ist in keiner Szene eingeschaltet.");
   });
 
   it("says that loading failed, not saving, and offers to reload", async () => {

@@ -6,7 +6,8 @@ export interface AlarmWork {
   retryAt?: number | null;
   fxAt?: number | null;
   hasPendingEval?: boolean;
-  queued?: { oldestReceivedAt: number | null; deliverable: boolean } | null;
+  /** `expiresAt`: when the event whose turn it is expires, null while the stage is taken or Topfi may take the event. */
+  queued?: { oldestReceivedAt: number | null; deliverable: boolean; expiresAt?: number | null } | null;
   cleanupAt?: number | null;
   prefetchAt?: number | null;
   widgetHideAt?: number | null;

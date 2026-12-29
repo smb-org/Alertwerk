@@ -126,7 +126,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       }
     }
     const resolveForcedAlert = () => typeof opts.forceAlertId === "number"
-      ? resolveAlertTest(this.ctx.storage.sql, opts.forceAlertId,
+      ? resolveAlertTest({ sql: this.ctx.storage.sql, enabledOverlayKeys: (plan) => this.enabledOverlayKeys(plan) }, opts.forceAlertId,
         typeof opts.forceMediaId === "number" ? opts.forceMediaId : undefined,
         typeof opts.forceAlertRecordId === "string" ? opts.forceAlertRecordId : undefined) : null;
     let alertTest = resolveForcedAlert();
@@ -599,7 +599,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (error instanceof Error && error.message === "fixture_ingest_rollback") return "invalid_input";
       throw error;
     }
-    if (outcome === "force_rule_changed" || outcome === "force_alert_missing" || outcome === "force_media_mismatch") return outcome;
+    if (outcome === "force_rule_changed" || outcome === "force_alert_missing" || outcome === "force_media_mismatch" ||
+      outcome === "alert_not_in_scene") return outcome;
     if (shouldTrackChat && !isTest) this.trackChatMessage(now, actor.id, outcome === "silent");
     if (outcome !== "duplicate" && outcome !== "silent") await this.wakeForNewEvent(now);
     return outcome as "duplicate" | "accepted" | "silent";

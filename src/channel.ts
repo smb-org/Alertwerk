@@ -90,6 +90,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
   if (work.hasPendingEval) candidates.push(now);
   if (work.queued?.oldestReceivedAt != null) {
     if (work.queued.deliverable) candidates.push(now);
+    addCandidate(candidates, work.queued.expiresAt);
     candidates.push(work.queued.oldestReceivedAt + QUEUE_TTL_MS);
   }
   return candidates.length === 0 ? null : Math.max(now, Math.min(...candidates));

@@ -265,7 +265,8 @@ describe("schema 17 and the fallback from a later schema", () => {
     const waiting = fixtureFor("channel.cheer", { broadcasterId: channel.id, actorId: "viewer-fallback" });
     expect(await stub.ingest("channel.cheer", "1", "off", Date.now(), waiting, { isTest: true })).toBe("accepted");
     await stub.processQueuedAlertForTest();
-    expect(await sql(channel, "SELECT status FROM event WHERE message_id = 'off'")).toEqual([{ status: "queued" }]);
+    expect(await sql(channel, "SELECT status, render ->> '$.reason' AS reason FROM event WHERE message_id = 'off'"))
+      .toEqual([{ status: "expired", reason: "no_scene" }]);
     expect(delivered()).toHaveLength(1);
     await sql(channel, "DELETE FROM event WHERE message_id = 'off'");
     await sql(channel, `UPDATE overlay_alert SET "on" = 1`);

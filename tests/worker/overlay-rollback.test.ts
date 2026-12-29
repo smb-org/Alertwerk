@@ -88,7 +88,8 @@ describe("Rückfall von Schema 19", () => {
         .toEqual([{ status: "done" }]));
     }
     const off = await trigger(TYPES[0]);
-    expect(await sql(channel, "SELECT delivery_id FROM event WHERE message_id = ?", off)).toEqual([{ delivery_id: null }]);
+    expect(await sql(channel, "SELECT status, render ->> '$.reason' AS reason, delivery_id FROM event WHERE message_id = ?", off))
+      .toEqual([{ status: "expired", reason: "no_scene", delivery_id: null }]);
     expect(delivered()).toHaveLength(2);
 
     // What the later version stored about the alerts is as it was, and C has nothing.
