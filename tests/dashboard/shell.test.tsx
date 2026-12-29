@@ -2,6 +2,7 @@ import { openView, openViewWhenReady, viewLink, channelMenuLink } from "./naviga
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
+import { readFileSync } from "node:fs";
 import { LoginScreen } from "../../src/dashboard/shell/LoginScreen";
 import { NotFound } from "../../src/dashboard/shell/NotFound";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
@@ -36,7 +37,21 @@ function SaveBarHarness() {
   </>;
 }
 
+/** Das Zeichen in diesem Ausschnitt muss denselben Pfad haben wie das Favicon. */
+function expectLogo(root: Element | null): void {
+  const path = readFileSync("assets/favicon.svg", "utf8").match(/ d="([^"]+)"/u)![1];
+  expect(root?.querySelector("svg.logo[aria-hidden=true] path")?.getAttribute("d")).toBe(path);
+}
+
 describe("settings shell", () => {
+  it("shows the same mark as the favicon on the sign-in and not-found screens", () => {
+    for (const screenElement of [<LoginScreen />, <NotFound />]) {
+      const { container, unmount } = renderDashboard(screenElement);
+      expectLogo(container.querySelector(".global-brand"));
+      unmount();
+    }
+  });
+
   function stubSettingsApiWithAlert(): void {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), "https://alertwerk.test").pathname;
@@ -93,6 +108,7 @@ describe("settings shell", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
+    expectLogo(screen.getByRole("navigation", { name: "Einstellungsbereiche" }).querySelector(".rail-brand"));
     const rail = within(screen.getByRole("navigation", { name: "Einstellungsbereiche" }));
     expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
     expect(rail.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");

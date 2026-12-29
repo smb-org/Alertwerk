@@ -372,6 +372,15 @@ Stehen mehrere runde Elemente nebeneinander, werden sie zu Text mit Linie oder A
 
 ## Components
 
+### Logo
+
+„Gestellte Weiche“: Ein Gleis kommt herein und biegt an der gestellten Weiche nach oben ab, der gerade Weg bleibt als kurzer Stumpf stehen.
+
+- **Raster:** 16×16, ein Pfad, Bandstärke 3. Favicon `assets/favicon.svg`, in der Anwendung `shell/Logo.tsx` (beide mit demselben Pfad).
+- **Farben:** einfarbig; auf dunklem Grund `signal` (#ffc93c), auf hellem `ground` (#10201f). Das Favicon folgt `prefers-color-scheme`.
+- **Größe und Abstand:** mindestens 16px; Freiraum ringsum mindestens eine Bandstärke (3/16 der Breite).
+- **Nicht:** verzerren, zweite Farbe, Verlauf, Schatten, Rahmen.
+
 ### Buttons
 
 - Meist 32px oder 36px hoch (Touch 44px), 8px, transparent; Hover mit Fläche oder Rahmen. Die Grundregel setzt `raised` und 1px `line`, die Seiten-CSS nimmt beides meist zurück.

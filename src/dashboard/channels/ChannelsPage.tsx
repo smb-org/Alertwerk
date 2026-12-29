@@ -5,6 +5,7 @@ import { keys } from "../data/keys";
 import { roleLabels } from "../labels";
 import { channelError } from "../sections/channel-errors";
 import { ChannelAvatar } from "../shell/ChannelAvatar";
+import { Logo } from "../shell/Logo";
 import { LoginScreen } from "../shell/LoginScreen";
 import { LogoutButton } from "../shell/LogoutButton";
 import { Toasts } from "../shell/Toasts";
@@ -73,7 +74,7 @@ export function ChannelsPage() {
     <Toasts channel />
     <div className="ch-picker">
       <header className="global-header">
-        <div className="global-brand"><strong>Alertwerk</strong></div>
+        <div className="global-brand"><Logo size={24} /><strong>Alertwerk</strong></div>
         <div className="global-status"><LogoutButton /></div>
       </header>
       <main className="ch-picker-main" aria-busy={loading}>

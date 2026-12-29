@@ -31,6 +31,7 @@ export function authErrorPage(error: string, status: number, clearCookie?: strin
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · Alertwerk</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root{color-scheme:dark}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;box-sizing:border-box;background:#10201f;color:#f1f5ee;font:16px/1.5 system-ui,sans-serif}
@@ -54,7 +55,7 @@ a:focus-visible{outline:2px solid #ffc93c;outline-offset:2px}
   const headers = new Headers({
     "Cache-Control": "no-store",
     "Content-Type": "text/html; charset=utf-8",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " +
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; " +
       "frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff"

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { isMac } from "../platform";
 import { Icon } from "./icons";
+import { Logo } from "./Logo";
 import { hashOf, placeOf, places, type Place, type ViewId } from "./views";
 
 const CLOSE_AFTER = 250;
@@ -86,7 +87,7 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
   const onPointer = (event: PointerEvent, action: () => void) => { if (event.pointerType === "mouse") action(); };
 
   return <nav className="rail" aria-label="Einstellungsbereiche" onKeyDown={onKeyDown}>
-    <div className="rail-brand"><Icon name="rules" size={26} /><span>Alertwerk</span></div>
+    <div className="rail-brand"><Logo size={26} /><span>Alertwerk</span></div>
     <ul>
       {places.map((place) => <li key={place.id} data-rail-item
         onPointerEnter={(event) => onPointer(event, () => show(place))}
