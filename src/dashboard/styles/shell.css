@@ -201,7 +201,8 @@ input[type=range]{accent-color:var(--color-line-ctl)}
 /* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
 @layer base{
 .global-header{min-width:0;min-height:64px;padding:12px 28px;border-bottom:1px solid var(--color-line);display:flex;align-items:center;justify-content:space-between;gap:16px}
-.global-brand{display:flex;align-items:baseline;gap:12px;min-width:0}
+.global-brand{display:flex;align-items:center;gap:8px;min-width:0}
+.global-brand .logo{flex:none;color:var(--color-signal)}
 .global-brand strong{font-size:20px;letter-spacing:-.02em}
 .global-brand span{color:var(--color-muted);font-size:12px}
 .global-status{display:flex;align-items:center;gap:8px}

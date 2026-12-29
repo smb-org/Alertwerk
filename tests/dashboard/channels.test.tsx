@@ -29,6 +29,7 @@ describe("channel picker", () => {
     renderDashboard(<ChannelsPage />);
 
     expect(await screen.findByRole("heading", { name: "Fixture Channel" })).toBeInTheDocument();
+    expect(screen.getByText("Alertwerk").previousElementSibling).toHaveClass("logo");
     expect(screen.getByText("@fixture_channel")).toBeInTheDocument();
     expect(screen.getByText("Besitzer")).toBeInTheDocument();
     // Super-admins may now open invited channels too (issue #84).

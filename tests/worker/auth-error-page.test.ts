@@ -12,6 +12,8 @@ describe("auth error page", () => {
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(response.headers.get("content-security-policy")).toContain("img-src 'self';");
+    expect(body).toContain("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
     expect(body).toContain("<html lang=\"de\">");
     expect(body).toContain("href=\"/auth/login\"");
     expect(body).toContain("Anmeldung abgebrochen");
