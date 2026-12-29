@@ -21,12 +21,17 @@ const api = <T>(page: Page, method: string, path: string, body: unknown = {}): P
   return response.json();
 }, [method, path, JSON.stringify(body)] as const) as Promise<T>;
 
-/** Eine Szene, die es bisher nur über die Test-Route gibt; der Alert ist nur in ihr eingeschaltet. */
+/** Legt eine Szene an. Der Alert ist danach nur in ihr eingeschaltet, nicht in der ersten. */
 async function addScene(page: Page, name: string, onlyAlertId?: number): Promise<{ key: string; url: string }> {
-  const response = await page.context().request.post("/__test/overlay", { data: { name, w: 1280, h: 720,
-    ...(onlyAlertId === undefined ? {} : { alert_id: onlyAlertId, only_here: true }) } });
-  expect(response.status(), await response.text()).toBe(201);
-  return await response.json() as { key: string; url: string };
+  const scene = await api<{ key: string; url: string }>(page, "POST", "/overlays", { name, w: 1280, h: 720 });
+  if (onlyAlertId === undefined) return scene;
+  for (const [overlay, on] of [[scene.key, true], ["main", false]] as const) {
+    const { id, revision, record_id } = await api<{ id: number; revision: number; record_id: string }>(page, "GET", `/alerts/${onlyAlertId}`);
+    const { alerts } = await api<{ alerts: unknown[] }>(page, "PUT", "/alerts/places", { overlay,
+      alerts: [{ id, expected_revision: revision, expected_record_id: record_id, on }] });
+    expect(alerts).toHaveLength(1);
+  }
+  return scene;
 }
 
 /** Öffnet eine Seite, wie OBS es tut, und wartet auf ihr `hello`. */

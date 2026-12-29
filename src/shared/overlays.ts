@@ -1,4 +1,5 @@
 /** Grenzen und Typen für die Szenen eines Kanals, für Server und Dashboard. */
+import type { AlertFrame } from "./types";
 
 /** Szenen je Kanal, die erste mitgezählt. */
 export const OVERLAY_LIMIT = 20;
@@ -26,4 +27,22 @@ export interface OverlayInfo {
   topfi: boolean;
   /** Zahl der verbundenen Seiten. */
   connected: number;
+}
+
+/** Zustand und Platz eines Alerts in einer Szene. Eine weitere Szene ohne solche Angabe: aus, am Platz aus `frame`. */
+export interface AlertPlaceInfo {
+  overlay: string;
+  on: boolean;
+  /** In Prozent dieser Szene. `null`, wenn der Alert dort keinen eigenen hat: dann gilt `frame`, sonst links oben in voller Breite. */
+  place: Pick<AlertFrame, "x" | "y" | "sw"> | null;
+}
+
+/** Ein geänderter Alert in der Antwort von `PUT /alerts/places`: was sich an ihm geändert haben kann. */
+export interface PlacedAlertInfo {
+  id: number;
+  record_id: string;
+  revision: number;
+  /** `doc.frame`, der Platz in der ersten Szene. */
+  frame: AlertFrame | null;
+  places: AlertPlaceInfo[];
 }

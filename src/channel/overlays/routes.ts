@@ -9,11 +9,14 @@ import type { WidgetContext } from "../widgets/context";
 import { sendWidgets } from "../widgets/live";
 import { widgetCountIn } from "../widgets/scenes";
 import { alertCountIn } from "./alert-places";
+import { placeAlerts } from "./place-alerts";
 import { countPages } from "./status";
 import { createOverlay, deleteOverlay, listOverlays, rotateOverlayLink, updateOverlay, type StoredOverlay } from "./store";
 import { topfiOverlay } from "./topfi";
 
 const OVERLAY_REQUEST_BYTES = 2 * 1024;
+/** An alert takes at most about 250 bytes with all its numbers at full length, and a request may name `ALERT_LIMIT` of them. */
+const PLACES_REQUEST_BYTES = 32 * 1024;
 
 export interface OverlayRouteContext extends WidgetContext {
   /** Asks the directory a second time who acts, for what managers may not do; throws an `AuthorizationError`. */
@@ -27,8 +30,8 @@ export interface OverlayRouteContext extends WidgetContext {
 export type StoredOverlayInfo = Omit<OverlayInfo, "url">;
 
 /**
- * The routes for scenes, or null for any other path. The caller plans the alarm after a write; the tokens of the scenes are
- * renewed by then. The first scene is not rotated here but by `rotateLink`.
+ * The routes for scenes and for the alerts in them, or null for any other path. The caller plans the alarm after a write;
+ * the tokens of the scenes are renewed by then. The first scene is not rotated here but by `rotateLink`.
  */
 export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Request, path: string,
   actor: ChangeActor): Promise<Response | null> {
@@ -43,6 +46,12 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     if (!made.ok) return refuse(made);
     await ctx.refreshOverlayTokens();
     return apiJson(describer(ctx)(made.overlay), 201);
+  }
+  if (path === "/alerts/places" && request.method === "PUT") {
+    const body = await readBody(request, ["overlay", "alerts"], PLACES_REQUEST_BYTES);
+    if (body instanceof Response) return body;
+    const placed = placeAlerts(ctx, { overlay: body.overlay, alerts: body.alerts }, actor, Date.now());
+    return placed.ok ? apiJson({ alerts: placed.alerts }) : refuse(placed);
   }
   const overlay = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})$/u);
   if (overlay && request.method === "PUT") {
@@ -108,8 +117,9 @@ async function confirm(ctx: OverlayRouteContext, actor: ChangeActor): Promise<Ch
   }
 }
 
-async function readBody(request: Request, allowed: readonly string[]): Promise<Record<string, unknown> | Response> {
-  const parsed = await readApiJson(request, OVERLAY_REQUEST_BYTES);
+async function readBody(request: Request, allowed: readonly string[], maxBytes = OVERLAY_REQUEST_BYTES):
+Promise<Record<string, unknown> | Response> {
+  const parsed = await readApiJson(request, maxBytes);
   if (!parsed.ok) return apiError(parsed.error, parsed.status);
   const unknown = Object.keys(parsed.value).find((key) => !allowed.includes(key));
   return unknown === undefined ? parsed.value : apiValidation([{ field: unknown, code: "unknown_key" }]);
@@ -119,6 +129,6 @@ function done(): Response {
   return new Response(null, { status: 204, headers: noStoreHeaders() });
 }
 
-function refuse({ error, status, fields, revision, record_id }: StoreFailure): Response {
-  return apiError(error, status, { fields, revision, record_id });
+function refuse({ error, status, fields, revision, record_id, id }: StoreFailure): Response {
+  return apiError(error, status, { fields, id, revision, record_id });
 }

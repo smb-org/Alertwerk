@@ -9,7 +9,6 @@ import {
   readSessionCookie,
   linkSocketRole,
   signLink,
-  signSceneLink,
   verifyLink,
   type LinkRole,
   type SessionClaims,
@@ -136,7 +135,6 @@ interface ChannelRpc {
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
   tapChatForTest(event: unknown, messageId: string): Promise<void>;
-  addOverlayForTest(input: { name: string; w: number; h: number; alertId: number | null; onlyHere: boolean }): Promise<{ key: string; linkId: string }>;
   importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
@@ -279,7 +277,6 @@ export async function handleRequest(
     });
   }
   if (url.pathname === "/__test/chat" && request.method === "POST" && isLocalTestMode(env)) return tapTestChat(request, env);
-  if (url.pathname === "/__test/overlay" && request.method === "POST" && isLocalTestMode(env)) return addTestOverlay(request, env);
   const isSettingsShell = url.pathname === "/channels" || /^\/settings\/[0-9]{1,25}$/u.test(url.pathname);
   if (isSettingsShell && request.method === "GET") return serveShell(request, env);
   if (url.pathname === "/" && request.method === "GET") {
@@ -1605,22 +1602,6 @@ async function tapTestChat(request: Request, env: WorkerEnvironment): Promise<Re
   if (seventv !== undefined) await channel.setSevenTvForTest(seventv);
   for (const message of messages as Array<{ message_id: string }>) await channel.tapChatForTest(message, message.message_id);
   return new Response(null, { status: 204, headers: noStoreHeaders() });
-}
-
-/** Creates a further scene in the E2E channel and answers with its link: so far no route of the product creates one. */
-async function addTestOverlay(request: Request, env: WorkerEnvironment): Promise<Response> {
-  const linkConfig = getLinkConfig(env);
-  if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
-  const parsed = await readJson(request, 1_024);
-  if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-  const { name, w = 1920, h = 1080, alert_id: alertId = null, only_here: onlyHere = false } =
-    isRecord(parsed.value) ? parsed.value : {};
-  const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
-  if (typeof name !== "string" || name.length < 1 || name.length > 40 || !isPositive(w) || !isPositive(h) ||
-      alertId !== null && !isPositive(alertId) || typeof onlyHere !== "boolean") return errorResponse("invalid_overlay_fixture", 400);
-  const { key, linkId } = await env.CHANNEL.getByName(E2E_CHANNEL_ID).addOverlayForTest({ name, w, h, alertId, onlyHere });
-  return Response.json({ key, url: `${linkConfig.base}/s/${await signSceneLink(linkConfig.key, E2E_CHANNEL_ID, linkId)}` },
-    { status: 201, headers: noStoreHeaders() });
 }
 
 function getLinkConfig(env: WorkerEnvironment): { key: string; base: string } | null {

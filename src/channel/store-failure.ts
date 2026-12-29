@@ -1,4 +1,4 @@
-/** Why a widget or a scene was not stored, as its route answers it. */
+/** Why a widget, a scene or the places of alerts were not stored, as its route answers it. */
 export interface StoreFailure {
   ok: false;
   error: string;
@@ -7,6 +7,8 @@ export interface StoreFailure {
   /** Of the record as it is now, for a conflict. */
   revision?: number;
   record_id?: string;
+  /** Which record of the request it is about, if that names several. */
+  id?: number;
 }
 
 export interface ExpectedIdentity { expected_revision: unknown; expected_record_id: unknown }

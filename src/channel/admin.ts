@@ -58,7 +58,8 @@ import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { readImageUrl } from "./scene-media";
 import { handleOverlayRoute } from "./overlays/routes";
 import { isStillPlaying, playbackOverlays } from "./overlays/status";
-import { isReplayGone, takeReplayAlert } from "./overlays/alert-places";
+import { alertPlaceViews, isReplayGone, takeReplayAlert, writeAlertPlaces } from "./overlays/alert-places";
+import { placesToCopy } from "./overlays/place-alerts";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
@@ -105,6 +106,8 @@ interface StoredWebhookTarget {
   iv: string;
   ct: string;
 }
+
+type AlertAnswerRow = { id: number; record_id: string; name: string; doc: string; revision: number };
 
 export abstract class ChannelAdmin extends ChannelIngest {
   private readonly widgetRuntime = createWidgetRuntime();
@@ -208,10 +211,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.deleteRule(Number(ruleMatch[1]), parsed.value, actor!, isRollbackRequest(request));
     }
     if (path === "/alerts" && request.method === "GET") {
-      return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
-        "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id"
-      ).toArray().map((row) => ({ id: row.id, record_id: row.record_id, name: row.name,
-        doc: stripInertMedia(parseJson(row.doc)), revision: row.revision })) });
+      return apiJson({ alerts: this.ctx.storage.sql.exec<AlertAnswerRow>(
+        "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id").toArray().map(this.alertDescriber()) });
     }
     if (path === "/alerts" && request.method === "POST") {
       const parsed = await readApiJson(request, 72 * 1024);
@@ -222,10 +223,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (usageMatch && request.method === "GET") return this.readAlertUsage(Number(usageMatch[1]));
     const alertMatch = path.match(/^\/alerts\/([1-9][0-9]*)$/u);
     if (alertMatch && request.method === "GET") {
-      const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+      const row = this.ctx.storage.sql.exec<AlertAnswerRow>(
         "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", Number(alertMatch[1])
       ).toArray()[0];
-      return row ? apiJson({ ...row, doc: stripInertMedia(parseJson(row.doc)) }) : apiError("alert_not_found", 404);
+      return row ? apiJson(this.alertDescriber()(row)) : apiError("alert_not_found", 404);
     }
     if (alertMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 72 * 1024);
@@ -913,6 +914,15 @@ export abstract class ChannelAdmin extends ChannelIngest {
       events: alertEvents(this.ctx.storage.sql, id) }) : apiError("alert_not_found", 404);
   }
 
+  /** Turns stored alerts into what the API says about them, with their places. Take one for all alerts of an answer. */
+  private alertDescriber(): (row: AlertAnswerRow) => Record<string, unknown> {
+    const placesOf = alertPlaceViews(this.alertPlaceContext());
+    return (row) => {
+      const doc = stripInertMedia(parseJson(row.doc));
+      return { ...row, doc, places: placesOf(row.record_id, doc) };
+    };
+  }
+
   private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
@@ -924,19 +934,23 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
+    const places = value.copy_of === undefined ? [] : placesToCopy(this.alertPlaceContext(), value.copy_of);
+    if (!places) return apiValidation([{ field: "copy_of", code: "not_found" }]);
     const now = Date.now();
     const recordId = crypto.randomUUID();
-    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () =>
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () => {
       this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-        name, JSON.stringify(doc), now, recordId)));
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+        name, JSON.stringify(doc), now, recordId);
+      writeAlertPlaces(this.ctx.storage, recordId, places);
+    }));
+    const row = this.ctx.storage.sql.exec<AlertAnswerRow>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", name
     ).one();
-    return apiJson({ ...row, doc: parseJson(row.doc) }, 201);
+    return apiJson(this.alertDescriber()(row), 201);
   }
 
   private updateAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+    const row = this.ctx.storage.sql.exec<AlertAnswerRow>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).toArray()[0];
     if (!row) return apiError("alert_not_found", 404);
@@ -961,13 +975,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
         "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
         name, JSON.stringify(doc), now, id, row.revision, row.record_id
       )));
-    const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+    const updated = this.ctx.storage.sql.exec<AlertAnswerRow>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
     followRuleNeeds(this.chatActivationContext(), needsBefore);
     // A saved edit may change the entry that is already loaded ahead; the scheduler decides whether to load again.
     this.trackBackgroundWork(this.nextWake());
-    return apiJson({ ...updated, doc: parseJson(updated.doc) });
+    return apiJson(this.alertDescriber()(updated));
   }
 
   private deleteAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {

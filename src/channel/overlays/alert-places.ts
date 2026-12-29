@@ -1,5 +1,6 @@
 /** In which scenes an alert plays, and at which place: free functions that only read, but for `writeAlertPlaces`. */
 import { placeInScene } from "../../shared/compose";
+import type { AlertPlaceInfo } from "../../shared/overlays";
 import type { ResolvedScene, ScenePlace } from "../../shared/types";
 import { MAIN_OVERLAY } from "../constants";
 import { deliveryStates, type DeliveryOverlay, type OverlayView } from "../delivery";
@@ -75,6 +76,30 @@ export function isAlertPlaceList(value: unknown): value is StoredAlertPlace[] {
     new Set(value.map(([overlay]: StoredAlertPlace) => overlay)).size === value.length;
 }
 
+/** Where an alert is in a scene, with its row there if it has one. In the first scene only `frame` counts. */
+export function currentPlace(overlay: string, row: Record<"x" | "y" | "sw", number | null>, frame: unknown): OverlayPlace {
+  return (overlay === MAIN_OVERLAY ? null : readPlace(row)) ?? readPlace(frame) ?? WHOLE_WIDTH;
+}
+
+/**
+ * Tells for each alert, by its `record_id` and its document, its switch and its place in the first scene and in every scene
+ * that has a row for it. Reads the rows of all alerts at once.
+ */
+export function alertPlaceViews(ctx: OverlayContext): (recordId: string, doc: unknown) => AlertPlaceInfo[] {
+  const scenes = readOverlays(ctx).map(({ key }) => key);
+  const rows = new Map<string, Map<string, PlaceRow>>();
+  for (const { alert_record_id: recordId, ...row } of ctx.sql.exec<PlaceRow & { alert_record_id: string }>(
+    `SELECT alert_record_id, overlay, x, y, sw, "on" FROM overlay_alert`).toArray()) {
+    const places = rows.get(recordId) ?? new Map<string, PlaceRow>();
+    rows.set(recordId, places.set(row.overlay, row));
+  }
+  return (recordId, doc) => scenes.flatMap((overlay): AlertPlaceInfo[] => {
+    const row = rows.get(recordId)?.get(overlay);
+    if (overlay === MAIN_OVERLAY) return [{ overlay, on: row?.on !== 0, place: readPlace(isRecord(doc) ? doc.frame : null) }];
+    return row ? [{ overlay, on: row.on === 1, place: readPlace(row) }] : [];
+  });
+}
+
 /** The alert as a delivery needs it, from its row and its document. */
 export function placedAlert(recordId: string, frame: unknown): PlacedAlert {
   return { recordId, frame: readPlace(frame) };
@@ -109,11 +134,10 @@ export function alertCountIn({ sql }: Pick<OverlayContext, "sql">, overlay: stri
 
 /** These alerts, each with the place it has there. */
 export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace }> {
-  const isMain = overlay === MAIN_OVERLAY;
   return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; frame: string | null }>(
     `SELECT alert.record_id, place.x, place.y, place.sw, CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
-     ${ALERTS_IN} ORDER BY alert.id`, overlay, isMain ? 1 : 0).toArray()
-    .map((row) => ({ recordId: row.record_id, place: (isMain ? null : readPlace(row)) ?? readPlace(parseJson(row.frame)) ?? WHOLE_WIDTH }));
+     ${ALERTS_IN} ORDER BY alert.id`, overlay, overlay === MAIN_OVERLAY ? 1 : 0).toArray()
+    .map((row) => ({ recordId: row.record_id, place: currentPlace(overlay, row, parseJson(row.frame)) }));
 }
 
 /** Where a replay plays: like its alert today, or, once that is deleted, where the original ran and nowhere else. */

@@ -2306,7 +2306,7 @@ describe("multichannel Worker routes", () => {
     expect(await rejected({ TEST_MODE: "1", PUBLIC_BASE_URL: "https://localhost.example" })).toBe("test_host_rejected");
   });
 
-  const testRoutes = [["/__test/chat", "invalid_chat_fixture"], ["/__test/overlay", "invalid_overlay_fixture"]] as const;
+  const testRoutes = [["/__test/chat", "invalid_chat_fixture"]] as const;
   it.each(testRoutes)("has the test route %s only in TEST_MODE on localhost", async (route, refused) => {
     const local = "http://localhost:22175";
     const answer = async (path: string, vars: Partial<WorkerEnvironment>, method = "POST"): Promise<unknown> => {

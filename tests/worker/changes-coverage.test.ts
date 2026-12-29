@@ -65,7 +65,6 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "POST /admin/channels/*/suspend": logged("Sperren", "Freigeben", "Sperre im Alarm"),
   "POST /__test/session": { not: "nur mit TEST_MODE auf localhost" },
   "POST /__test/chat": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
-  "POST /__test/overlay": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
   "GET /auth/login": SESSION, "GET /auth/me": SESSION, "POST /auth/logout": SESSION,
   "GET /auth/authorize": { not: "leitet zu Twitch weiter, erst die Rückkehr speichert" },
   "GET /auth/callback": logged("Autorisieren"),
@@ -106,7 +105,8 @@ const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS,
 /** `src/overlays-api.ts`, and `src/channel/overlays/routes.ts`: the Worker sends the first scene to `rotateLink`. */
 const OVERLAYS_ROUTES: Record<string, Coverage> = {
   "GET /overlays": READS, "POST /overlays": logged("Szene anlegen"), "PUT /overlays/*": logged("Szene ändern"),
-  "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen")
+  "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen"),
+  "PUT /alerts/places": logged("Alert platzieren", "Alert ausschalten")
 };
 const CHANNEL_OVERLAY_ROUTES: Record<string, Coverage> = { ...OVERLAYS_ROUTES, "POST /overlays/*/rotate": logged("Szenen-Link") };
 
@@ -454,6 +454,15 @@ const CALLS: Record<string, Call> = {
   "Szene löschen": { action: "delete", kinds: ["overlay"], ownerOnly: true, write: async (channel) => {
     const overlay = await newOverlay(channel);
     return { method: "DELETE", path: `/overlays/${String(overlay.key)}`, body: identity(overlay) };
+  } },
+  "Alert platzieren": { action: "update", kinds: ["alert"], write: async (channel) => {
+    const [overlay, alert] = [await newOverlay(channel), await newAlert(channel)];
+    return { method: "PUT", path: "/alerts/places", body: { overlay: overlay.key,
+      alerts: [{ id: alert.id, ...identity(alert), on: true, x: 10, y: 20, sw: 30 }] } };
+  } },
+  "Alert ausschalten": { action: "update", kinds: ["alert"], write: async (channel) => {
+    const alert = await newAlert(channel);
+    return { method: "PUT", path: "/alerts/places", body: { overlay: "main", alerts: [{ id: alert.id, ...identity(alert), on: false }] } };
   } },
   "Szenen-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async (channel) =>
     ({ method: "POST", path: `/overlays/${String((await newOverlay(channel)).key)}/rotate` }) },
@@ -843,6 +852,6 @@ describe("Wirkung", () => {
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);
-    expect(missing).toEqual(["POST /__test/chat", "POST /__test/overlay", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
+    expect(missing).toEqual(["POST /__test/chat", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
   });
 });

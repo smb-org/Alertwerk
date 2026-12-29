@@ -403,33 +403,3 @@ describe("Token je Szene", () => {
     });
   });
 });
-
-describe("Test-Route", () => {
-  const local = { ...testEnv, PUBLIC_BASE_URL: "http://localhost:22175" } as unknown as WorkerEnvironment;
-  const post = (body: unknown): Promise<Response> => handleRequest(new Request("http://localhost:22175/__test/overlay", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), local);
-
-  it("legt im E2E-Kanal eine Szene an, auf Wunsch mit einem Alert, und nennt ihren Link", async () => {
-    const { id } = await addChannel("4567");
-    const alertId = await inObject(id, (_object, state) =>
-      state.storage.sql.exec<{ id: number }>("SELECT id FROM alert ORDER BY id LIMIT 1").one().id);
-    const response = await post({ name: "IRL", w: 1280, h: 720, alert_id: alertId });
-    expect(response.status).toBe(201);
-    const { key, url } = await response.json() as { key: string; url: string };
-    expect(url).toMatch(/^http:\/\/localhost:22175\/s\/4567\.s[0-9a-f]{32}\.[0-9a-f]{64}$/u);
-    expect(await statusOf(new URL(url).pathname)).toBe(200);
-    expect(await mediaTokenOf(id, key)).toBe(url.split("/s/")[1]);
-    await inObject(id, (_object, state) => {
-      expect(state.storage.sql.exec("SELECT overlay, x, \"on\" FROM overlay_alert").toArray()).toEqual([{ overlay: key, x: null, on: 1 }]);
-      state.storage.sql.exec("DELETE FROM overlay_alert");
-      state.storage.sql.exec("DELETE FROM overlay");
-    });
-  });
-
-  it("lehnt anderes ab", async () => {
-    for (const body of [[], {}, { name: "" }, { name: "IRL", w: "x" }, { name: "IRL", h: 0 }, { name: "IRL", alert_id: "1" }]) {
-      const response = await post(body);
-      expect([response.status, await response.json()], JSON.stringify(body)).toEqual([400, { error: "invalid_overlay_fixture" }]);
-    }
-  });
-});
