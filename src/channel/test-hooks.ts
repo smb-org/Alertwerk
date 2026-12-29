@@ -1,7 +1,7 @@
 import { HOT_WORDS_TIMING } from "../shared/hot-words";
 import type { EventStatus, RuleConditions } from "../shared/types";
 import { isCounterName } from "../actions/counter";
-import { encryptAesGcm } from "../crypto";
+import { createLinkId, encryptAesGcm } from "../crypto";
 import { MAX_TOPFI_RESPONSE_BYTES } from "../topfi";
 import type { UserToken } from "../twitch";
 import type { EventSqlRow, RuleSqlRow, SocketAttachment, TickFetchBudget, ActionFetcher } from "./types";
@@ -1246,6 +1246,24 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   setDeliveryOverlaysForTest(overlays: DeliveryOverlay[] | null): void {
     this.requireTestMode();
     this.deliveryOverlaysOverrideForTest = overlays;
+  }
+
+  /** Creates a further scene, with an alert switched on in it if one is named. The Worker signs its link. */
+  async addOverlayForTest(input: { name: string; w: number; h: number; alertId: number | null }):
+      Promise<{ key: string; linkId: string }> {
+    this.requireTestMode();
+    const [key, linkId] = [crypto.randomUUID(), createLinkId()];
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("INSERT INTO overlay (record_id, name, w, h, link_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        key, input.name, input.w, input.h, linkId, Date.now());
+      if (input.alertId === null) return;
+      const added = this.ctx.storage.sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, "on")
+        SELECT ?, record_id, 1 FROM alert WHERE id = ?`, key, input.alertId);
+      if (added.rowsWritten === 0) throw new TypeError("alert_fixture_missing");
+    });
+    await this.refreshOverlayTokens();
+    await this.nextWake();
+    return { key, linkId };
   }
 
   /** Puts the open page with this `helloAt` into a scene. */

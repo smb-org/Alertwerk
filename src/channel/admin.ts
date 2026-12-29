@@ -35,7 +35,8 @@ import {
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson, send
 } from "./helpers";
-import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
+import { EVENT_VERSIONS, ALERT_LIMIT, MAIN_OVERLAY, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
+import { socketOverlay } from "./delivery";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { playedMedia, summaryWithMedia } from "./media-choice";
 import { shownGiftRecipient, testGiftStamp } from "./gift-recipient";
@@ -1759,7 +1760,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   protected widgetContext(): WidgetContext {
-    return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
+    return { ...this.changeContext(), isSuspended: () => this.isSuspended(), 
+      widgetSockets: () => this.getWebSockets("overlay").filter((socket) => socketOverlay(socket) === MAIN_OVERLAY),
       overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
       mediaUrl: (id) => readImageUrl(this.ctx.storage.sql, id, this.readKv("overlay_media_token")),
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),

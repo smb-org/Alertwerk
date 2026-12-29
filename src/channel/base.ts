@@ -3,7 +3,7 @@ import type {
   EventStatus, EventType, Rule, RuleAction, RuleChoice, RuleConditions, RuleEventType
 } from "../shared/types";
 import { matchesBlockTerms } from "../text-policy";
-import { decryptAesGcm, encryptAesGcm, type AesGcmEnvelope, type LinkRole } from "../crypto";
+import { decryptAesGcm, encryptAesGcm, isLinkId, type AesGcmEnvelope, type LinkRole } from "../crypto";
 import {
   createAppAccessToken, getUserByLogin, getUsers, getUsersByLogins, refreshUserToken, validateUserToken,
   OAUTH_REQUIRED_SCOPES, type UserToken
@@ -17,6 +17,8 @@ import {
 } from "./helpers";
 import { MAIN_OVERLAY, TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import type { DeliveryOverlay } from "./delivery";
+import { overlayByLink } from "./overlays/read";
+import { overlayTokenOf, refreshOverlayTokens, type OverlayTokens } from "./overlays/tokens";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
 import type { ChangeContext, MediaDueCache, UnplannedEntries } from "./changes/context";
 import { recordNamed } from "./changes/element";
@@ -68,6 +70,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
   private userRefreshPromise: Promise<UserToken> | null = null;
   private userRefreshPromiseFetcher: typeof fetch | null = null;
   protected overlayMediaTokenWrites = 0;
+  private readonly overlayTokens: OverlayTokens = new Map();
   private chatRulesCache: Rule[] | null = null;
   /** Whether a widget needs the chat; null to read it again. Only `widgetsWantChat` fills it. */
   protected widgetChatWanted: boolean | null = null;
@@ -162,8 +165,16 @@ export abstract class ChannelBase extends DurableObject<Env> {
   checkLink(channelId: string, role: LinkRole, generation: number, mediaKey?: string): boolean {
     if (!isTwitchId(channelId) || channelId !== this.readKv("channel_id") || !this.isLinkable()) return false;
     if (!Number.isSafeInteger(generation) || generation < 0) return false;
-    const generations = this.readLinkGenerations();
-    return generations[linkRoleName(role)] === generation && (mediaKey === undefined || this.mediaIsServable(mediaKey));
+    const name = linkRoleName(role);
+    return name !== null && this.readLinkGenerations()[name] === generation &&
+      (mediaKey === undefined || this.mediaIsServable(mediaKey));
+  }
+
+  /** `checkLink` for the link of a further scene: the key of the scene, or null if the link opens nothing. */
+  checkSceneLink(channelId: string, linkId: string, mediaKey?: string): string | null {
+    if (!isTwitchId(channelId) || channelId !== this.readKv("channel_id") || !this.isLinkable()) return null;
+    if (!isLinkId(linkId) || mediaKey !== undefined && !this.mediaIsServable(mediaKey)) return null;
+    return overlayByLink({ sql: this.ctx.storage.sql }, linkId);
   }
 
   /** Apart from `checkLink`, which refuses a channel without usable links: its dashboard still shows its media. */
@@ -173,6 +184,18 @@ export abstract class ChannelBase extends DurableObject<Env> {
 
   getLinkGenerations(): LinkGenerations {
     return this.readLinkGenerations();
+  }
+
+  /** Call it after every change of scenes: until then a new scene, or one with a new link, has no media token. */
+  protected refreshOverlayTokens(): Promise<void> {
+    const linkKey = this.env.LINK_KEY && this.env.LINK_KEY.length >= 32 ? this.env.LINK_KEY : null;
+    return refreshOverlayTokens({ sql: this.ctx.storage.sql }, this.overlayTokens, linkKey, this.readKv("channel_id"));
+  }
+
+  /** The token for the media addresses of a scene. Only for its own pages, never for those of another scene. */
+  protected overlayMediaToken(overlay: string): string | null {
+    return overlay === MAIN_OVERLAY ? this.readKv("overlay_media_token") || null
+      : overlayTokenOf({ sql: this.ctx.storage.sql }, this.overlayTokens, overlay);
   }
 
   protected directoryChannelId(): string | null {
@@ -881,6 +904,11 @@ function validGeneration(value: unknown): number {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
 }
 
-function linkRoleName(role: LinkRole): keyof LinkGenerations {
-  return role === "o" ? "overlay" : "goal";
+/** The generation a link depends on; null for a further scene, which `checkSceneLink` checks. */
+function linkRoleName(role: LinkRole): keyof LinkGenerations | null {
+  switch (role) {
+    case "o": return "overlay";
+    case "g": return "goal";
+    case "s": return null;
+  }
 }

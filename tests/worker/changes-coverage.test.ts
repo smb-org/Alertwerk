@@ -55,7 +55,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "POST in handleEventSub": logged("Widerruf"),
   "GET in handleChannelApi": CHECK, "GET in handleMediaGate": READS,
   "GET in handleRequest": { not: "/admin/c/<id>/export oder import, siehe dort" },
-  "GET /": READS, "GET /(o|goal)/*": READS, "GET /health": READS, "GET /ws": { not: "Verbindung einer Bühne" },
+  "GET /": READS, "GET /(o|goal)/*": READS, "GET /s/*": READS, "GET /health": READS, "GET /ws": { not: "Verbindung einer Bühne" },
   "GET /api/channels": { not: "Profilbilder sind ein Zwischenspeicher von Twitch im DirectoryObject" },
   "GET /admin/c/*/topfi/status": READS, "GET /admin/c/*/(export|import)": { not: "Export liest nur" },
   "POST /admin/c/*/(export|import)": logged("Import"),
@@ -63,6 +63,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "POST /admin/channels/*/suspend": logged("Sperren", "Freigeben", "Sperre im Alarm"),
   "POST /__test/session": { not: "nur mit TEST_MODE auf localhost" },
   "POST /__test/chat": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
+  "POST /__test/overlay": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
   "GET /auth/login": SESSION, "GET /auth/me": SESSION, "POST /auth/logout": SESSION,
   "GET /auth/authorize": { not: "leitet zu Twitch weiter, erst die Rückkehr speichert" },
   "GET /auth/callback": logged("Autorisieren"),
@@ -147,7 +148,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   listWebhookTargets: READS, listCounters: READS, counterGeneration: READS, exportConfig: READS,
   eventStatuses: READS, eventSubTypes: READS, chatRuleState: READS, getEventSubState: READS, getEventSubSyncStatus: READS,
   oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, topfiJob: READS,
-  getStageHolder: READS, checkLink: READS, mediaIsServable: READS, getLinkGenerations: READS,
+  getStageHolder: READS, checkLink: READS, checkSceneLink: READS, mediaIsServable: READS, getLinkGenerations: READS,
   topfiStatus: { not: "fragt Topfi, speichert nur das letzte Ergebnis" }, requestTopfiCheck: TOPFI_CHECK, queueTopfiTest: EVENT,
   setEventSubSyncStatus: EVENTSUB, scheduleEventSubPartialRetry: EVENTSUB, noteSubscriptionCoverageFailures: EVENTSUB,
   setEventSubState: EVENTSUB, beginEventSubReconcile: EVENTSUB, endEventSubReconcile: EVENTSUB, persistEventSubState: EVENTSUB,
@@ -814,6 +815,6 @@ describe("Wirkung", () => {
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);
-    expect(missing).toEqual(["POST /__test/chat", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
+    expect(missing).toEqual(["POST /__test/chat", "POST /__test/overlay", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
   });
 });

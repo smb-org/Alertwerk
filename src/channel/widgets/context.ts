@@ -8,7 +8,7 @@ export interface WidgetContext extends ChangeContext, ChatStateContext {
   runtime: WidgetRuntime;
   blockTerms(): string[];
   isSuspended(): boolean;
-  /** Every connection of an overlay page, whatever it is able to show. */
+  /** Every connection of a page of the first scene, whatever it is able to show. Widgets are shown nowhere else yet. */
   widgetSockets(): WebSocket[];
   /** The page that gets the alerts. Asking must have no effect on who that is. */
   overlayOwner(): WebSocket | null;

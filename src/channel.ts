@@ -3,7 +3,7 @@ import type { ChangeActor } from "./shared/changes";
 import { isCounterName } from "./actions/counter";
 import { DEFAULT_GOOGLE_TTS_VOICE } from "./shared/voice";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument } from "./composition-presets";
-import { verifyLink, type LinkRole } from "./crypto";
+import { linkSocketRole, verifyLink } from "./crypto";
 import { isValidTopfiJobId } from "./topfi";
 import type {
   EventSqlRow, RuleSqlRow, AlarmWork, SocketAttachment,
@@ -112,6 +112,7 @@ export class ChannelObject extends ChannelTestHooks {
       // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
       recordFallbackTrash(this.changeContext(), Date.now());
       if (this.appTokenOnly) return;
+      await this.refreshOverlayTokens();
       // Before anything can be sent: the alarm for these may have been missed. Pages can still be connected from before.
       if (hideDueWidgets(this.changeContext(), Date.now()) > 0) this.notifyWidgets();
       await this.ensureSeeded();
@@ -136,14 +137,16 @@ export class ChannelObject extends ChannelTestHooks {
     }
     const url = new URL(request.url);
     const role = url.searchParams.get("r");
-    if (!isSocketRole(role) || !await this.requestHasRoleCredential(request, role)) return new Response(null, { status: 404 });
+    const overlay = isSocketRole(role) ? await this.requestOverlay(request, role) : null;
+    if (!isSocketRole(role) || overlay === null) return new Response(null, { status: 404 });
     const counter = role === "goal" ? url.searchParams.get("c") : null;
     if (counter !== null && !isCounterName(counter)) return new Response(null, { status: 404 });
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role, helloAt: 0, ownerGen: 0, counter } satisfies SocketAttachment);
+    server.serializeAttachment({ role, helloAt: 0, ownerGen: 0, counter,
+      ...(overlay === MAIN_OVERLAY ? {} : { overlay }) } satisfies SocketAttachment);
     return new Response(null, {
       status: 101,
       webSocket: client,
@@ -345,7 +348,8 @@ export class ChannelObject extends ChannelTestHooks {
       this.sendTopfiState(socket);
       this.trackBackgroundWork(this.sendTopfiConfig(socket));
     }
-    if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
+    // Widgets are only in the first scene yet, and their images carry its token.
+    if (attachment.role === "overlay" && overlay === MAIN_OVERLAY) sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     this.trackBackgroundWork(this.nextWake());
   }
@@ -428,7 +432,10 @@ export class ChannelObject extends ChannelTestHooks {
       recordNamed(changes, { kind: "link", key: role, action: "rotate", actor, now: Date.now() });
     });
     if (refused) return refused.error;
-    for (const socket of this.ctx.getWebSockets(role)) closeSocket(socket, "link_rotated");
+    // Pages of further scenes have the same role, but a link of their own.
+    for (const socket of this.ctx.getWebSockets(role)) {
+      if (socketOverlay(socket) === MAIN_OVERLAY) closeSocket(socket, "link_rotated");
+    }
     if (role === "overlay") await this.refreshOverlayMediaToken(channelId);
     return generations[role];
   }
@@ -933,14 +940,16 @@ export class ChannelObject extends ChannelTestHooks {
     return removed;
   }
 
-  private async requestHasRoleCredential(request: Request, role: SocketAttachment["role"]): Promise<boolean> {
+  /** The scene of a page that opens a socket, only ever from its checked link; for a goal page `main`. Null: no access. */
+  private async requestOverlay(request: Request, role: SocketAttachment["role"]): Promise<string | null> {
     const requested = request.headers.get("Sec-WebSocket-Protocol")?.split(",").map((part) => part.trim()) ?? [];
-    if (!requested.includes("alertwerk.v1")) return false;
+    if (!requested.includes("alertwerk.v1")) return null;
     const token = requested.find((part) => part.startsWith("tok."))?.slice(4);
-    if (!this.env.LINK_KEY || this.env.LINK_KEY.length < 32 || !token) return false;
-    const roleCode = linkRoleCode(role);
-    const verified = await verifyLink(this.env.LINK_KEY, token, roleCode);
-    return verified !== null && this.checkLink(verified.channelId, verified.role, verified.generation);
+    if (!this.env.LINK_KEY || this.env.LINK_KEY.length < 32 || !token) return null;
+    const verified = await verifyLink(this.env.LINK_KEY, token);
+    if (!verified || linkSocketRole(verified.role) !== role) return null;
+    if (verified.role === "s") return this.checkSceneLink(verified.channelId, verified.linkId);
+    return this.checkLink(verified.channelId, verified.role, verified.generation) ? MAIN_OVERLAY : null;
   }
 }
 
@@ -1008,10 +1017,6 @@ function isValidHello(role: SocketAttachment["role"], value: Record<string, unkn
 
 function addCandidate(values: number[], value: number | null | undefined): void {
   if (typeof value === "number" && Number.isFinite(value)) values.push(value);
-}
-
-function linkRoleCode(role: SocketAttachment["role"]): LinkRole {
-  return role === "overlay" ? "o" : "g";
 }
 
 function isRulePlaybackAction(value: unknown): boolean {

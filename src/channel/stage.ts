@@ -836,7 +836,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     const owner = this.prefetchTarget(Date.now());
     if (!owner) return;
     try {
-      const token = this.getOverlayToken();
+      const token = this.overlayMediaToken(MAIN_OVERLAY);
       if (!token) return;
       const media = planNextPrefetch(this.mediaChoiceContext(), { trim: supportsTrim(owner) })
         .map(({ media_id: id, kind, full, start_ms: start }) => {
@@ -854,10 +854,6 @@ export abstract class ChannelStage extends ChannelTopfi {
       if (key !== null) this.prefetchAttempted.set(owner, key);
       owner.serializeAttachment({ ...readAttachment(owner), ...(key === null ? {} : { prefetchKey: key }) });
     }
-  }
-
-  private getOverlayToken(): string | null {
-    return this.readKv("overlay_media_token");
   }
 
   protected async refreshOverlayMediaToken(channelId: string): Promise<void> {

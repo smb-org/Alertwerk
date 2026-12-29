@@ -2306,7 +2306,8 @@ describe("multichannel Worker routes", () => {
     expect(await rejected({ TEST_MODE: "1", PUBLIC_BASE_URL: "https://localhost.example" })).toBe("test_host_rejected");
   });
 
-  it("has the test route for chat only in TEST_MODE on localhost", async () => {
+  const testRoutes = [["/__test/chat", "invalid_chat_fixture"], ["/__test/overlay", "invalid_overlay_fixture"]] as const;
+  it.each(testRoutes)("has the test route %s only in TEST_MODE on localhost", async (route, refused) => {
     const local = "http://localhost:22175";
     const answer = async (path: string, vars: Partial<WorkerEnvironment>, method = "POST"): Promise<unknown> => {
       const response = await handleRequest(new Request(`https://alertwerk.test${path}`, { method,
@@ -2319,10 +2320,10 @@ describe("multichannel Worker routes", () => {
     for (const vars of [{}, { DEV_MODE: "1" }, { TEST_MODE: "0" }, { TEST_MODE: "true" },
       { TEST_MODE: "1", PUBLIC_BASE_URL: undefined }, { TEST_MODE: "1", PUBLIC_BASE_URL: "https://alertwerk.example" },
       { TEST_MODE: "1", PUBLIC_BASE_URL: "https://localhost.example" }]) {
-      expect(await answer("/__test/chat", vars), JSON.stringify(vars)).toEqual(unknown);
+      expect(await answer(route, vars), JSON.stringify(vars)).toEqual(unknown);
     }
-    expect(await answer("/__test/chat", { TEST_MODE: "1" }, "GET")).toEqual(unknown);
-    expect(await answer("/__test/chat", { TEST_MODE: "1" })).toMatchObject([400, expect.anything(), '{"error":"invalid_chat_fixture"}']);
+    expect(await answer(route, { TEST_MODE: "1" }, "GET")).toEqual(unknown);
+    expect(await answer(route, { TEST_MODE: "1" })).toMatchObject([400, expect.anything(), `{"error":"${refused}"}`]);
   });
 
   it("returns record identities with alert and list collection revisions and list updates", async () => {
