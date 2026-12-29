@@ -30,6 +30,7 @@ import {
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { readPersonalMedia } from "../shared/personal-media";
+import { singleGift, takeGiftHint } from "./gift-recipient";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
@@ -239,6 +240,10 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         return;
       }
       if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
+      const gift = !isTest && !blocked && type === "channel.subscription.gift"
+        ? singleGift(eventForParse, firstDeliveryTs as number) : null;
+      const giftStamp = gift && takeGiftHint(this.ctx.storage.sql, gift, now, (who) => this.isBlockedActor(who));
+      if (giftStamp) eventForParse = { ...eventForParse, alertwerk_gift: giftStamp };
       if (!isTest && type === "channel.subscription.message" && actor.id && (event.cumulative_months as number) > 1) {
         rememberResubHint(this.ctx.storage.sql, actor.id, now);
       }

@@ -16,6 +16,7 @@ import {
   SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, SUB_SNAPSHOT_RETRY_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEvaluation } from "./evaluation";
+import { acceptsGiftNotice, applyGiftNotice, readGiftNotice } from "./gift-recipient";
 import { ruleUsesPlaceholder } from "./placeholder-usage";
 import { rememberResubHint, withPriorSub } from "./prior-sub";
 
@@ -51,6 +52,10 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
     if (!this.isActivated() || !channelId || event.broadcaster_user_id !== channelId ||
         !eventSubConditionMatches(type, channelId, metadata.condition) ||
         !this.hasEventSub(metadata.subscriptionId, type, version, metadata.condition)) return "unsubscribed";
+    if (type === "channel.chat.notification" &&
+        (event.notice_type === "sub_gift" || event.notice_type === "community_sub_gift")) {
+      return this.ingestGiftNotice(event, messageId, firstDeliveryTs as number);
+    }
 
     let userId: string;
     let noticeKind: "sub" | "prime" | "gift" | null = null;
@@ -266,6 +271,24 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
       }
       this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, ?)",
         messageId, now, arrivalSeq);
+      return "silent";
+    });
+    if (outcome !== "duplicate") await this.nextWake(now);
+    return outcome;
+  }
+
+  /** Wer ein Geschenk bekommen hat. Den Bestand der Subs berührt das nicht. Das Teure, der Bedarf, kommt zuletzt. */
+  private async ingestGiftNotice(event: Record<string, unknown>, messageId: string, at: number): Promise<"duplicate" | "silent"> {
+    const now = Date.now();
+    const { sql } = this.ctx.storage;
+    const notice = readGiftNotice(event, at);
+    if (!notice || !acceptsGiftNotice(sql, notice, now) || this.isBlockedActor(notice.gifter) ||
+        !this.giftsNeedRecipient()) return "silent";
+    const outcome = this.ctx.storage.transactionSync((): "duplicate" | "silent" => {
+      if (sql.exec("SELECT 1 FROM seen_id WHERE message_id = ?", messageId).toArray().length > 0) return "duplicate";
+      applyGiftNotice(sql, notice, now, (actor) => this.isBlockedActor(actor));
+      sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, ?)",
+        messageId, now, this.nextArrivalSequence());
       return "silent";
     });
     if (outcome !== "duplicate") await this.nextWake(now);

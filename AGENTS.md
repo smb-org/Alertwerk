@@ -22,6 +22,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
   - `alert-usage.ts`: freie Funktionen dazu, welche Regeln und Ereignisse einen Alert verwenden, und wie die Regeln beim Löschen umgestellt werden.
   - `placeholder-usage.ts`: freie Funktion dazu, ob eine Regel samt Varianten und Alerts einen Platzhalter benutzt.
+  - `gift-recipient.ts`: freie Funktionen dazu, wer ein einzelnes verschenktes Sub bekommen hat: Chat-Hinweis lesen, Merker für Hinweise vor dem Geschenk (`kv`), Zuordnung in beide Richtungen, Stempel `alertwerk_gift`.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `alert-speech.ts`: freie Funktion, die die Sprache einer Zustellung vorbereitet: ein Audio am Anfang oder Ansage und Nachricht nach `tts.order`.
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
