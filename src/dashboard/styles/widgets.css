@@ -2,7 +2,7 @@
 
 .wg-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
 .mt-page .wg-widget{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
-.wg-widget>.mt-title h2{font-size:26px;font-weight:800}
+.wg-widget>.mt-title h2{font-size:26px;font-weight:800;line-height:1.15}
 
 /* Hinzufügen */
 .wg-add{position:relative;flex:none}
@@ -20,17 +20,21 @@
 .wg-switch{display:flex;align-items:flex-start;gap:4px 12px;min-height:44px;min-width:0;margin:0}
 .wg-switch .wg-toggle{flex:none;width:112px;height:36px;min-height:36px;padding:0;font-size:14px;font-weight:600}
 .wg-state{display:flex;flex:1 1 0;flex-wrap:wrap;align-items:center;gap:0 12px;min-width:0;min-height:36px;font-size:14px}
-.wg-state p{min-width:0;margin:0}
+.wg-state p{min-width:0;margin:0;text-wrap:balance}
 .wg-switch .wg-link{min-height:32px;padding:0 2px;border:0;background:transparent;color:var(--color-ink);font-size:13px;text-decoration:underline;text-underline-offset:3px}
 .wg-switch .wg-link:disabled{color:var(--color-muted)}
 .wg-outdated{display:flex;flex-basis:100%;align-items:center;gap:6px;color:var(--color-signal);font-size:13px}
 .wg-outdated svg{flex:none}
 
-/* Einstellungen von Hot Words */
+/* Liste aller Widgets neben dem gewählten */
+.wg-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:20px 32px;align-items:start}
+.wg-layout[data-list]{grid-template-columns:240px minmax(0,1fr)}
+
+/* Einstellungen */
 .wg-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 48px;align-items:start}
 .wg-column{display:grid;gap:12px;align-content:start;grid-template-columns:minmax(0,1fr);min-width:0}
 .wg-field{display:grid;gap:4px;align-content:start;min-width:0}
-.wg-field>label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
+:is(.wg-field,.wg-text-image .color-field)>label,.wg-label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
 .wg-input{display:flex;align-items:center;gap:8px;min-width:0}
 .wg-input input{flex:1 1 0;max-width:420px}
 .mt-page .wg-input .wg-number{flex:none;width:72px;font-variant-numeric:tabular-nums}
@@ -44,10 +48,46 @@
 .wg-list{display:grid;gap:4px;min-width:0}
 .wg-list .term-chip>span{min-width:0}
 
+/* Text und Bild. Zahlen im Satz tragen nur eine Unterlinie. */
+.wg-text-image,.wg-item{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
+.wg-input select{flex:0 1 420px;height:36px}
+.wg-input textarea{flex:1 1 0;max-width:420px;min-height:60px;font-size:14px;resize:vertical}
+.wg-schedule .wg-help{flex-basis:100%}
+.wg-sentence{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-height:36px;font-size:14px}
+.mt-page .wg-sentence .wg-number{width:56px;height:32px;min-height:32px;padding:0 4px;border-width:0 0 1px;border-color:var(--color-line-ctl);border-radius:0;background:transparent;text-align:center;font-variant-numeric:tabular-nums}
+.mt-page .wg-sentence .wg-number[aria-invalid=true]{border-color:var(--color-danger)}
+/* Schachbrett wie in Galerie und Szene: Hier ist das Overlay durchsichtig. */
+.wg-preview{position:relative;width:100%;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px}
+.wg-items{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-width:0;min-height:36px}
+.wg-picks{flex-wrap:wrap;min-width:0}
+.wg-picks button{display:flex;align-items:center;gap:6px;max-width:180px;padding:0 10px}
+.wg-picks svg{flex:none;color:var(--color-signal)}
+.wg-picks button[aria-pressed=true] svg{color:inherit}
+.wg-picks span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wg-style{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 24px}
+.wg-style>.wg-field:first-child{flex:0 1 200px}
+.wg-style select{height:36px}
+.wg-style .color-field{width:160px;margin:0}
+.wg-style .property-field{display:grid;gap:4px}
+.mt-page .wg-style .property-field input{width:100%;height:36px}
+.wg-style .color-field-open{height:36px}
+.wg-background{display:flex;align-items:flex-end;gap:12px}
+.wg-background>.wg-field{width:160px}
+.wg-background p{line-height:36px}
+.wg-clear{display:flex;align-items:center;gap:8px;min-height:36px;font-size:14px;cursor:pointer}
+.wg-clear input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--color-signal)}
+
+/* Neben der Liste wird es für zwei Spalten zu eng. */
+@media(max-width:1199px){.wg-layout[data-list] .wg-form{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:899px){
+  .wg-layout[data-list]{grid-template-columns:minmax(0,1fr)}
+  .mt-names.wg-names{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mt-page .mt-names.wg-names button{display:grid;gap:0;justify-content:stretch}
   .wg-form{grid-template-columns:minmax(0,1fr)}
-  .wg-add>summary,.wg-add>div button,.wg-operators label{min-height:44px}
+  .wg-add>summary,.wg-add>div button,.wg-operators label,.wg-sentence,.wg-clear,.mt-page .wg-text-image .mt-link{min-height:44px}
   .wg-switch .wg-toggle,.wg-input button,.mt-page .wg-input input{height:44px;min-height:44px}
+  .wg-input select,.wg-style select,.wg-style .color-field-open,.mt-page :is(.wg-style .property-field input,.wg-sentence .wg-number){height:44px}
+  .wg-background p{line-height:44px}
   .wg-state,.wg-switch .wg-link{min-height:44px}
   /* Der Grund an einem Listenfeld oder halb breiten Feld braucht hier zwei Zeilen. */
   :is(.wg-list,.wg-pair) .wg-help{min-height:40px}

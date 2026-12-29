@@ -1,6 +1,7 @@
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { widgetKindInfo, type WidgetItem, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
@@ -126,7 +127,7 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
   await expect(shown).toContainText("Schreib ein Wort in den Chat");
 
   // Der Platz in der Szene, die mittig und ganz in das Fenster passt.
-  const { size } = widgetKindInfo("hot_words")!;
+  const size = widgetKindInfo("hot_words")!.size({});
   const expectInPlace = async () => {
     const { scene } = messages.at(-1)!;
     const viewport = overlay.viewportSize()!;
@@ -155,6 +156,61 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
   await api(page, "POST", `/widgets/${String(widget.id)}/hide`);
   await expect(shown).toHaveCount(0);
   await load(() => overlay.reload());
+  await expect(shown).toHaveCount(0);
+});
+
+/** „Text und Bild“ mit zwei Einträgen nur aus Text. */
+async function newTextImage(page: Page, settings: { rotate_s: number; schedule: { every_min: number; for_s: number } | null }) {
+  await signIn(page);
+  await removeWidgets(page);
+  const items = ["Erster", "Zweiter"].map((text) => ({ ...defaultTextImageItem(), text }));
+  return await api(page, "POST", "/widgets", { kind: "text_image", name: "Wechsel im Test",
+    settings: { ...defaultTextImageSettings(), ...settings, items } }) as WidgetView;
+}
+
+const entriesOf = (shown: Locator): [Locator, Locator] =>
+  [shown.locator("[data-widget-entry]").nth(0), shown.locator("[data-widget-entry]").nth(1)];
+
+test("text and image: a page that loads later is in the same phase", async ({ page, context }) => {
+  // So lang, dass das Neuladen auch auf langsamen Rechnern in denselben Eintrag fällt.
+  const widget = await newTextImage(page, { rotate_s: 10, schedule: null });
+  const { overlay, messages, load, shown } = await openOverlay(page, context, widget);
+  const [first, second] = entriesOf(shown);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  await expect(first).toBeVisible();
+  const { shown_at } = messages.at(-1)!.items[0]!;
+  await expect(second).toBeVisible({ timeout: 20_000 });
+  await load(() => overlay.reload());
+  // Begänne die Seite von vorn, stünde hier zehn Sekunden lang der erste.
+  await expect(second).toBeVisible();
+  await expect(first).toBeHidden();
+  expect(messages.at(-1)!.items[0]!.shown_at).toBe(shown_at);
+});
+
+test("text and image: a schedule shows and pauses, and the entries go on where they were", async ({ page, context }) => {
+  const widget = await newTextImage(page, { rotate_s: 20, schedule: { every_min: 1, for_s: 30 } });
+  const { links } = await api(page, "GET", "/links") as { links: { overlay: string } };
+  const overlay = await context.newPage();
+  // Die Uhr der Seite läuft mit und lässt sich vorstellen, statt eine Minute zu warten.
+  await overlay.clock.install();
+  await overlay.goto(links.overlay);
+  const shown = overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
+  const [first, second] = entriesOf(shown);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  await expect(first).toBeVisible();
+  await overlay.clock.fastForward(22_000);
+  await expect(second).toBeVisible();
+  await expect(first).toBeHidden();
+  await overlay.clock.fastForward(14_000);
+  await expect(second).toBeHidden();
+  await expect(first).toBeHidden();
+  await expect(shown).toHaveCount(1);
+  // Der zweite Auftritt: Vom zweiten Eintrag waren erst zehn Sekunden zu sehen.
+  await overlay.clock.fastForward(25_000);
+  await expect(second).toBeVisible();
+  await expect(first).toBeHidden();
+
+  await api(page, "POST", `/widgets/${String(widget.id)}/hide`);
   await expect(shown).toHaveCount(0);
 });
 

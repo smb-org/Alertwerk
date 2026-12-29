@@ -54,6 +54,7 @@ import { sendWidgets, shownWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
+import { readImageUrl } from "./scene-media";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
@@ -1238,7 +1239,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
       channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
       wake: () => this.trackBackgroundWork(this.nextWake()),
-      usedBy: () => mediaReferences(this.changeContext()).get(id) ?? [] });
+      usedBy: () => mediaReferences(this.changeContext()).get(id) ?? [],
+      shownWidgets: () => shownWidgets(this.widgetContext()), notifyWidgets: () => { this.notifyWidgets(); } });
     if (response.ok) await this.nextWake();
     return response;
   }
@@ -1744,6 +1746,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected widgetContext(): WidgetContext {
     return { ...this.changeContext(), isSuspended: () => this.isSuspended(), widgetSockets: () => this.getWebSockets("overlay"),
       overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
+      mediaUrl: (id) => readImageUrl(this.ctx.storage.sql, id, this.readKv("overlay_media_token")),
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
       syncStatus: () => this.getEventSubSyncStatus(),
       enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}),

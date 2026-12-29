@@ -22,10 +22,12 @@ runInNewContext(bundle.outputFiles[0].text, pageContext);
 const { renderOverlayHtml, widgetKindInfo } = pageContext.Page;
 
 const HINT = "Schreib ein Wort in den Chat";
-const { size, v, sample: SAMPLE } = widgetKindInfo("hot_words");
+const { size: sizeOf, v, sample: SAMPLE } = widgetKindInfo("hot_words");
+const size = sizeOf({});
 const SCENE = { w: 1920, h: 1080 };
 const PLACE = { x: 3, y: 5, sw: 29 };
 const HOUR = 60 * 60 * 1000;
+const YEARS = 10 * 365 * 24 * HOUR;
 
 const still = { type: "none", delay_ms: 0, duration_ms: 0 };
 const alertOf = (id, place = null) => ({ t: "alert", id, delivery_id: `${id}-delivery`, deadline_ms: 6_000, scene: {
@@ -35,18 +37,20 @@ const alertOf = (id, place = null) => ({ t: "alert", id, delivery_id: `${id}-del
     style: { font: "Schibsted Grotesk", weight: 700, size_pct: 10, color: "#ffffff", stroke: null, shadow: null,
       align: "left", valign: "middle", max_lines: 1, bg: null } }] } });
 
-/** Öffnet eine Seite; `items` ergänzt, was der Test nicht nennt, `hide` zählt in ms ab dem Laden der Seite. */
+/** Öffnet eine Seite; `items` ergänzt, was der Test nicht nennt, `hide` und `shown` zählen in ms ab dem Laden der Seite. */
 async function open(options) {
   const page = await createOverlayHarness(options);
   page.link.dispatch("open");
   const loadedAt = Number(/const pageRenderedAt=(\d+)/u.exec(page.script)?.[1]);
   const layer = page.window.document.getElementById("widgets");
-  const item = ({ hide = HOUR, ...values }) => ({ id: 1, kind: "hot_words", v, name: "Hot Words", place: PLACE,
-    hide_at: loadedAt + hide, settings: {}, data: null, ...values });
+  const item = ({ hide = HOUR, shown = 0, ...values }) => ({ id: 1, kind: "hot_words", v, name: "Hot Words", place: PLACE,
+    shown_at: loadedAt + shown, hide_at: loadedAt + hide, settings: {}, data: null, ...values });
   return Object.assign(page, {
     layer,
     show: (items, scene = SCENE, socket = page.link) =>
       page.send({ t: "widgets", scene, items: items.map(item) }, socket),
+    /** Mit der Serverzeit `now`, in ms ab dem Laden der Seite; was keine Zahl ist, geht unverändert hinaus. */
+    showAt: (now, items) => page.send({ t: "widgets", now: typeof now === "number" ? loadedAt + now : now, scene: SCENE, items: items.map(item) }),
     widget: (id) => layer.querySelector(`[data-widget-id="${String(id)}"]`),
     shown: () => [...layer.children].map((element) => Number(element.dataset.widgetId)),
     openTimers: () => page.timers.filter((timer) => !timer.cancelled)
@@ -66,6 +70,17 @@ const headOf = (page, id = 1) => {
   const text = page.widget(id).textContent;
   return text.slice(0, text.length - rowsOf(page, id).map(({ element }) => element.textContent).join("").length);
 };
+/** „Text und Bild“: Einträge und Einstellungen ergänzt wie bei `show`. */
+const entry = (values) => ({ media_id: null, text: "", font: "Schibsted Grotesk", size: "m", color: "#f1f5ee",
+  background: "#182c2b", ...values });
+const textImage = (entries, { media = {}, hide = YEARS, settings = {}, ...values } = {}) => ({ kind: "text_image", hide, data: { media },
+  settings: { items: entries.map(entry), rotate_s: 10, schedule: null, format: "banner", ...settings }, ...values });
+const entriesOf = (page, id = 1) => [...page.widget(id).querySelectorAll("[data-widget-entry]")];
+/** Die Nummern der Einträge, die zu sehen sind. */
+const visibleOf = (page, id = 1) => entriesOf(page, id).flatMap(({ style }, index) => {
+  assert.equal(style.opacity === "1", style.visibility === "visible");
+  return style.opacity === "1" ? [index] : [];
+});
 const word = (label, n, emote_id = null) => ({ label, emote_id, n });
 
 const failures = [];
@@ -76,7 +91,7 @@ async function check(name, run) {
 
 await check("hello names widgets last", async () => {
   const page = await open();
-  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets"]);
+  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image"]);
   await page.close();
 });
 
@@ -450,6 +465,199 @@ await check("a new message decides when a widget disappears", async () => {
   await page.close();
 });
 
+await check("text and image: the area follows the format", async () => {
+  const page = await open();
+  for (const [format, height] of [["strip", 100], ["banner", 200], ["wide", 450], ["square", 800]]) {
+    page.show([textImage([{ text: "Hallo" }], { settings: { format } })]);
+    const { style } = page.widget(1);
+    assert.deepEqual([style.width, style.height], ["800px", `${String(height)}px`]);
+    assert.equal(style.transform, `translate(${String(PLACE.x / 100 * SCENE.w)}px,${String(PLACE.y / 100 * SCENE.h)}px) scale(${
+      String(PLACE.sw / 100 * SCENE.w / 800)})`);
+  }
+  await page.close();
+});
+
+await check("text and image: text is never HTML, the name is not shown", async () => {
+  const page = await open();
+  page.show([textImage([{ text: " <img src=x onerror=alert(1)> & <b>ja</b>\nzwei " }], { name: "Sponsoren" })]);
+  assert.equal(page.widget(1).textContent, "<img src=x onerror=alert(1)> & <b>ja</b>\nzwei");
+  assert.equal(page.layer.querySelector("img, b"), null);
+  await page.close();
+});
+
+await check("text and image: only what an entry has is drawn, and nothing for an image that is missing", async () => {
+  const page = await open();
+  page.show([textImage([{ media_id: 1 }, { media_id: 1, text: " \n " }, { media_id: 2, text: "beides" }, { text: "Text" },
+    { media_id: 3, text: "ohne Adresse" }, { media_id: 3 }], { media: { 1: "/media/a?t=x", 2: "/media/b?t=x" } })]);
+  const drawn = () => entriesOf(page).map((element) => [element.querySelector("img")?.getAttribute("src") ?? null,
+    element.textContent, element.style.background !== ""]);
+  assert.deepEqual(drawn(), [["/media/a?t=x", "", true], ["/media/a?t=x", "", true], ["/media/b?t=x", "beides", true],
+    [null, "Text", true], [null, "ohne Adresse", true], [null, "", false]]);
+  const alignOf = (index) => entriesOf(page)[index].lastElementChild.style.textAlign;
+  assert.deepEqual([2, 3, 4].map(alignOf), ["left", "center", "center"]);
+  for (const index of [0, 2]) entriesOf(page)[index].querySelector("img").dispatchEvent(new page.window.Event("error"));
+  assert.deepEqual(drawn().slice(0, 3), [[null, "", false], ["/media/a?t=x", "", true], [null, "beides", true]]);
+  assert.equal(alignOf(2), "center");
+  await page.close();
+});
+
+await check("text and image: the entries take turns, with and without a connection", async () => {
+  const page = await open();
+  page.show([textImage([{ text: "a" }, { text: "b" }, { text: "c" }])]);
+  const elements = entriesOf(page);
+  assert.match(elements[0].style.transition, /opacity 400ms/u);
+  const seen = [visibleOf(page)];
+  for (const second of [9.999, 10, 19.999, 20, 30]) {
+    if (second === 20) page.link.dispatch("close", { code: 1006, reason: "" });
+    await page.advanceTo(second * 1000);
+    seen.push(visibleOf(page));
+  }
+  assert.deepEqual(seen, [[0], [0], [1], [1], [2], [0]]);
+  assert.deepEqual(entriesOf(page), elements, "nothing is drawn anew");
+  await page.close();
+});
+
+await check("text and image: a schedule shows and hides, and a page that loads later is in the same phase", async () => {
+  const widget = (shown) => textImage(["a", "b", "c", "d", "e"].map((text) => ({ text })),
+    { shown, settings: { schedule: { every_min: 2, for_s: 30 } } });
+  const phases = [[0, [0]], [10, [1]], [29.999, [2]], [30, []], [119.999, []], [120, [3]], [140, [0]], [150, []], [240, [1]]];
+  const page = await open();
+  page.show([widget(0)]);
+  for (const [second, visible] of phases) {
+    await page.advanceTo(second * 1000);
+    assert.deepEqual(visibleOf(page), visible, String(second));
+  }
+  await page.close();
+  for (const [second, visible] of phases) {
+    const later = await open();
+    later.show([widget(second * -1000)]);
+    assert.deepEqual(visibleOf(later), visible, `loaded after ${String(second)} s`);
+    await later.close();
+  }
+});
+
+await check("text and image: changes hard for those who asked for less motion", async () => {
+  const page = await open();
+  page.window.matchMedia = (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" });
+  page.show([textImage([{ text: "a" }, { text: "b" }])]);
+  assert.deepEqual(entriesOf(page).map(({ style }) => style.transition), ["none", "none"]);
+  await page.close();
+});
+
+await check("text and image: all images load at once, and stay when the layer is built anew", async () => {
+  const page = await open();
+  const media = { 1: "/media/a?t=x", 2: "/media/b?t=x" };
+  const entries = [{ media_id: 1 }, { media_id: 2, text: "b" }, { media_id: 1, text: "c" }];
+  const images = () => [...page.layer.querySelectorAll("img")];
+  page.show([textImage(entries, { media }), { id: 2 }]);
+  const before = images();
+  assert.deepEqual(before.map((image) => image.getAttribute("src")), ["/media/a?t=x", "/media/b?t=x", "/media/a?t=x"]);
+  page.show([{ id: 2 }, textImage(entries, { media })]);
+  assert.deepEqual(images().map((image) => before.indexOf(image)), [0, 1, 2]);
+  // Der Fehler gehört zum neuen Eintrag, nicht zu dem, für den das Bild zuerst geladen wurde.
+  page.show([textImage([{ media_id: 1, text: "neu" }], { media })]);
+  assert.equal(images()[0], before[0]);
+  before[0].dispatchEvent(new page.window.Event("error"));
+  assert.deepEqual([images().length, page.widget(1).textContent], [0, "neu"]);
+  page.show([textImage([{ media_id: 1 }], { media: { 1: "/media/neu?t=x" } })]);
+  assert.deepEqual(images().map((image) => image.getAttribute("src")), ["/media/neu?t=x"]);
+  await page.close();
+});
+
+await check("text and image: widget_data and unreadable data change nothing", async () => {
+  const page = await open();
+  page.show([textImage([{ text: "a" }, { text: "b" }])]);
+  const elements = entriesOf(page);
+  for (const data of [null, { media: {} }, { media: { 1: "/x" } }, SAMPLE, 7]) page.send({ t: "widget_data", id: 1, data });
+  assert.deepEqual(entriesOf(page), elements);
+  assert.deepEqual(visibleOf(page), [0]);
+  for (const data of [null, 7, "x", [], {}, { media: null }, { media: { 1: 5 } }]) {
+    page.show([{ ...textImage([{ media_id: 1, text: "a" }]), data }]);
+    assert.equal(page.widget(1).textContent, "a", JSON.stringify(data));
+    assert.equal(page.layer.querySelector("img"), null, JSON.stringify(data));
+  }
+  page.show([textImage([])]);
+  assert.deepEqual([page.shown(), entriesOf(page)], [[1], []]);
+  await page.close();
+});
+
+await check("text and image: Hot Words next to it stays as it is, also when an image fails", async () => {
+  const page = await open();
+  page.show([textImage([{ text: "a" }, { media_id: 1, text: "b" }], { media: { 1: "/media/a?t=x" } }), { id: 2, data: SAMPLE, hide: 15_000 }]);
+  const nodes = [...page.widget(2).querySelectorAll("*")];
+  await page.advanceTo(10_000);
+  page.widget(1).querySelector("img").dispatchEvent(new page.window.Event("error"));
+  assert.deepEqual(visibleOf(page), [1]);
+  assert.ok([...page.widget(2).querySelectorAll("*")].every((node, index) => node === nodes[index]));
+  await page.advanceTo(15_000);
+  assert.deepEqual(page.shown(), [1], "hide_at applies between two changes");
+  await page.advanceTo(20_000);
+  assert.deepEqual(visibleOf(page), [0]);
+  await page.close();
+});
+
+// Ein Zeitgeber über 2^31-1 ms feuert im Browser sofort: Ohne Deckel liefe die Seite in OBS in einer Dauerschleife.
+for (const [name, settings, most] of [["one entry", {}, 0], ["two entries every ten minutes", { rotate_s: 600 }, 6],
+  ["a schedule", { schedule: { every_min: 240, for_s: 3600 } }, 1]]) {
+  await check(`hide_at in ten years never becomes a loop: ${name}`, async () => {
+    const page = await open();
+    const entries = settings.rotate_s ? [{ text: "a" }, { text: "b" }] : [{ text: "a" }];
+    const before = page.timers.length;
+    page.show([textImage(entries, { settings })]);
+    const waits = () => page.timers.slice(before).filter(({ callback }) => callback.name === "hideDueWidgets");
+    const days = 2;
+    await page.advanceTo(days * 24 * HOUR);
+    assert.deepEqual(page.shown(), [1]);
+    assert.ok(waits().every(({ delay }) => Number.isInteger(delay) && delay >= 1 && delay <= HOUR), JSON.stringify(waits().map(({ delay }) => delay)));
+    assert.ok(waits().length >= days * 24, "it goes on");
+    assert.ok(waits().length <= days * 24 * Math.max(1, most) + 2, `${String(waits().length)} timers`);
+    assert.equal(waits().filter(({ cancelled }) => !cancelled).length, 1, "one timer");
+    page.show([]);
+    assert.equal(waits().filter(({ cancelled }) => !cancelled).length, 0);
+    await page.close();
+  });
+}
+
+await check("a widget that is hidden after more than an hour disappears on time", async () => {
+  const page = await open();
+  page.show([{ id: 1, hide: 2.5 * HOUR }, textImage([{ text: "a" }], { id: 2, hide: 3 * HOUR })]);
+  await page.advanceTo(2.5 * HOUR - 1);
+  assert.deepEqual(page.shown(), [1, 2]);
+  await page.advanceTo(2.5 * HOUR);
+  assert.deepEqual(page.shown(), [2]);
+  await page.advanceTo(3 * HOUR);
+  assert.deepEqual(page.shown(), []);
+  await page.close();
+});
+
+// Nach dem Ruhezustand: `performance.now` stand, die Serverzeit lief weiter.
+await check("the server time in the message sets the clock of the page forward, never back", async () => {
+  const page = await open();
+  const banner = textImage([{ text: "A" }], { settings: { schedule: { every_min: 20, for_s: 30 } } });
+  page.show([banner]);
+  await page.advanceTo(30_000);
+  assert.deepEqual(visibleOf(page), [], "the schedule runs");
+  // Schon vorher eingeblendet: Fünf Stunden später beginnt ein Auftritt, zehn Sekunden davon sind um.
+  const words = { id: 2, data: SAMPLE, hide: 5 * HOUR + 15_000 };
+  page.showAt(5 * HOUR + 10_000, [banner, words]);
+  assert.deepEqual(visibleOf(page), [0]);
+  assert.equal(rowsOf(page, 2).length, SAMPLE.rows.length);
+  await page.advanceTo(34_999);
+  assert.deepEqual(page.shown(), [1, 2], "not hidden too early");
+  await page.advanceTo(35_000);
+  assert.deepEqual(page.shown(), [1]);
+  await page.advanceTo(49_999);
+  assert.deepEqual(visibleOf(page), [0]);
+  await page.advanceTo(50_000);
+  assert.deepEqual(visibleOf(page), []);
+  // Eine frühere Zeit stellt nichts zurück, eine fehlende oder unlesbare stellt nichts vor.
+  for (const now of [HOUR, undefined, null, "morgen"]) {
+    page.showAt(now, [{ id: 2, hide: 4 * HOUR }, { id: 3, shown: 7 * HOUR, hide: 6 * HOUR }]);
+    assert.deepEqual(page.shown(), [3], String(now));
+  }
+  await page.close();
+});
+
 await check("a playing alert does not notice", async () => {
   const play = async (messages) => {
     const page = await open();
@@ -458,9 +666,11 @@ await check("a playing alert does not notice", async () => {
     const title = page.canvas.querySelector('[data-layer-id="title"]');
     await page.advanceTo(1_000);
     if (messages) {
-      page.show([{ id: 1, hide: 3_000 }], { w: 1280, h: 720 });
+      page.show([{ id: 1, hide: 3_000 }, textImage([{ text: "a" }, { media_id: 1 }],
+        { id: 2, media: { 1: "/media/a?t=x" }, settings: { rotate_s: 3 } })], { w: 1280, h: 720 });
       page.send({ t: "widget_data", id: 1, data: null });
-      assert.deepEqual(page.shown(), [1]);
+      page.widget(2).querySelector("img").dispatchEvent(new page.window.Event("error"));
+      assert.deepEqual(page.shown(), [1, 2]);
     }
     assert.equal(page.canvas.querySelector('[data-layer-id="title"]'), title);
     assert.equal(page.canvas.style.cssText, canvas);

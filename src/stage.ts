@@ -3,6 +3,7 @@ import type { MediaTrim } from "./shared/media-trim";
 import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
 import { lateWaitUntil, overlayTiming, voiceTransition, type LayerWindow } from "./shared/voice-order";
 import { voicePartsEnd, voicePartsNext } from "./shared/voice-parts-run";
+import { textImageAt, textImageSize } from "./shared/text-image";
 import { clearWidgets, renderWidgetData, renderWidgets } from "./shared/widget-render";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
@@ -1512,6 +1513,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const renderWidgets=${renderWidgets.toString()};
     const renderWidgetData=${renderWidgetData.toString()};
     const clearWidgets=${clearWidgets.toString()};
+    const textImageAt=${textImageAt.toString()};
+    const textImageSize=${textImageSize.toString()};
     const root=document.getElementById('root');
     const canvas=document.getElementById('canvas');
     const topfiState=JSON.parse(${topfiConfig});
@@ -1595,8 +1598,11 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     addEventListener('resize',()=>{sizeCanvas(canvasSize,canvasPlace);resizeTopfi();});sizeCanvas(canvasSize,null);
     // hide_at is server time, and the clock of this computer may be wrong. The page therefore counts on from the time the
     // server rendered it; that lags by the loading time, so a widget never disappears too early.
+    // It also lags after the computer has slept. Each message about the widgets names the server time, which sets the clock
+    // forward, never back.
     const pageRenderedAt=${renderedAt},pageStartedAt=performance.now();
-    const serverNow=()=>pageRenderedAt+performance.now()-pageStartedAt;
+    let clockAhead=0;
+    const serverNow=()=>pageRenderedAt+performance.now()-pageStartedAt+clockAhead;
     const widgetLayer=document.getElementById('widgets');
     let widgetScene=canvasSize,widgetTimer=null;
     const sizeWidgets=()=>{
@@ -1605,17 +1611,24 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       widgetLayer.style.transform='translate('+fit.left+'px,'+fit.top+'px) scale('+fit.scale+')';
     };
     addEventListener('resize',sizeWidgets);sizeWidgets();
-    // Removes what is due and waits for the next one, with or without a connection.
+    // Removes what is due, shows the entry whose turn it is, and waits for the next change, with or without a connection.
+    // Never longer than an hour: a timer beyond 2^31-1 ms fires at once, and hide_at can be years away.
     const hideDueWidgets=()=>{
       if(widgetTimer!==null)clearTimeout(widgetTimer);widgetTimer=null;
-      const now=serverNow();let next=Infinity;
-      for(const element of [...widgetLayer.children]){const hideAt=Number(element.dataset.hideAt);if(hideAt<=now)element.remove();else next=Math.min(next,hideAt);}
-      if(next<Infinity)widgetTimer=setTimeout(hideDueWidgets,next-now);
+      const now=serverNow();let next=now+60*60*1000;
+      for(const element of [...widgetLayer.children]){
+        const hideAt=Number(element.dataset.hideAt);
+        if(hideAt<=now){element.remove();continue;}
+        for(const at of [hideAt,element.showWidgetAt?.(now)])if(at>now&&at<next)next=at;
+      }
+      if(widgetLayer.children.length>0)widgetTimer=setTimeout(hideDueWidgets,Math.ceil(next-now));
     };
     const dropWidgets=()=>{clearWidgets(widgetLayer);hideDueWidgets();};
-    const showWidgets=(scene,items)=>{
+    const showWidgets=(scene,items,now)=>{
       if(!scene||!(scene.w>0)||!(scene.h>0)||!Array.isArray(items))return;
-      widgetScene={w:scene.w,h:scene.h};sizeWidgets();renderWidgets(widgetLayer,widgetScene,items,serverNow());hideDueWidgets();
+      widgetScene={w:scene.w,h:scene.h};sizeWidgets();
+      if(Number.isFinite(now))clockAhead+=Math.max(0,now-serverNow());
+      renderWidgets(widgetLayer,widgetScene,items,serverNow(),{at:textImageAt,size:textImageSize});hideDueWidgets();
     };
     const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
     const dropEntrance=(playing,state)=>{
@@ -2078,7 +2091,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
       onOpen:(socket,sendSocket)=>{
-        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets']});
+        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image']});
         if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
         if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
       },
@@ -2091,7 +2104,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         else if(value.t==='topfi_config')applyTopfiConfig(value);
         else if(value.t==='stage_expect'){topfiExpectation={event_id:value.event_id,job_id:value.job_id??null,deadline_at:value.deadline_at};topfiExpectationDeadline.set(topfiExpectation);}
         else if(value.t==='stage_clear'){topfiExpectationDeadline.clear();topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();}
-        else if(value.t==='widgets')showWidgets(value.scene,value.items);
+        else if(value.t==='widgets')showWidgets(value.scene,value.items,value.now);
         else if(value.t==='widget_data')renderWidgetData(widgetLayer,value.id,value.data);
       },
       onClose:(_event,ended)=>{if(active&&active.waiting)discard(active);if(ended)dropWidgets();},

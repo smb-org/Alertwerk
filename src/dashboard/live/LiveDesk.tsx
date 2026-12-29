@@ -7,7 +7,11 @@ import { LiveCounters } from "./LiveCounters";
 import { LiveWidgets } from "./LiveWidgets";
 import { Stage } from "./Stage";
 import { TestDesk } from "./TestDesk";
+import { useWidgets } from "../widgets/widget-data";
 import "../styles/live.css";
+
+/** Mehr Zeilen nähmen dem Ereignisstrom in niedrigen Fenstern die Höhe. */
+const WIDGETS_BESIDE = 2;
 
 export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, role = "manager", admin = false, onJump = () => undefined }: {
   channelId: string; active: boolean; onOpenEvent: (seq: number) => void; onOpenView: (view: ViewId) => void;
@@ -15,6 +19,9 @@ export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, role = "m
 }) {
   // Liest nur mit: abgefragt wird der Status vom Kopf.
   const { since, failed, status } = useLiveSince(channelId, false);
+  // Abgefragt werden sie in `LiveWidgets`.
+  const isWide = (useWidgets(channelId, { enabled: active }).data?.length ?? 0) > WIDGETS_BESIDE;
+  const widgets = <LiveWidgets channelId={channelId} active={active} canRetry={role === "owner" || role === "admin"} />;
   const openConnection = () => onOpenView("connection");
 
   return <div className="lv-root">
@@ -32,8 +39,9 @@ export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, role = "m
       <div className="lv-side">
         <LiveCounters channelId={channelId} active={active} onOpenCounters={() => onOpenView("counters")} />
         <EventStream channelId={channelId} active={active} onOpenEvent={onOpenEvent} admin={admin} onJump={onJump} />
-        <LiveWidgets channelId={channelId} active={active} canRetry={role === "owner" || role === "admin"} />
+        {!isWide && widgets}
       </div>
     </div>
+    {isWide && widgets}
   </div>;
 }

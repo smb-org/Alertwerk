@@ -1,7 +1,8 @@
 /** Vokabular der Widget-Arten für Server, Dashboard und Overlay. */
 import { defaultHotWordsSettings, HOT_WORDS_SAMPLE, validateHotWordsSettings } from "./hot-words";
+import { defaultTextImageSettings, TEXT_IMAGE_SAMPLE, textImageSize, validateTextImageSettings } from "./text-image";
 
-export type WidgetKind = "hot_words";
+export type WidgetKind = "hot_words" | "text_image";
 
 export const WIDGET_LIMIT = 20;
 export const WIDGET_NAME_MAX = 40;
@@ -18,15 +19,15 @@ export const DEFAULT_WIDGET_PLACE: WidgetPlace = { x: 3, y: 5, sw: 29 };
 export interface WidgetKindInfo {
   kind: WidgetKind;
   label: string;
-  /** Höchstens eines je Kanal. */
-  single: boolean;
+  /** So viele je Kanal. */
+  max: number;
   /** Version der Einstellungen und der Anzeige. */
   v: number;
   needsChat: boolean;
   /** Ob sich die Art anlegen lässt. */
   available: boolean;
   /** Eigene Maße in Pixeln. */
-  size: { w: number; h: number };
+  size(settings: Record<string, unknown>): { w: number; h: number };
   /** Späteste Zeit bis zum automatischen Ausblenden. */
   safetyMs: number;
   /** Beispieldaten für die Szene im Dashboard. */
@@ -47,6 +48,7 @@ export interface WidgetItem {
   v: number;
   name: string;
   place: WidgetPlace;
+  shown_at: number;
   hide_at: number;
   settings: Record<string, unknown>;
   data: unknown;
@@ -73,11 +75,11 @@ const HOT_WORDS_SAFETY_MS = 6 * 60 * 60 * 1000;
 const HOT_WORDS: WidgetKindInfo = {
   kind: "hot_words",
   label: "Hot Words",
-  single: true,
+  max: 1,
   v: 1,
   needsChat: true,
   available: true,
-  size: { w: 560, h: 560 },
+  size: () => ({ w: 560, h: 560 }),
   safetyMs: HOT_WORDS_SAFETY_MS,
   sample: HOT_WORDS_SAMPLE,
   defaults: () => ({ ...defaultHotWordsSettings() }),
@@ -89,8 +91,30 @@ const HOT_WORDS: WidgetKindInfo = {
   hideAfterMs: ({ auto_hide_min }) => typeof auto_hide_min === "number" ? auto_hide_min * 60 * 1000 : HOT_WORDS_SAFETY_MS
 };
 
+/** Zehn Jahre: Ein Banner bleibt, bis jemand es ausblendet. */
+const TEXT_IMAGE_SAFETY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+
+const TEXT_IMAGE: WidgetKindInfo = {
+  kind: "text_image",
+  label: "Text und Bild",
+  max: 10,
+  v: 1,
+  needsChat: false,
+  available: true,
+  size: ({ format }) => textImageSize(format),
+  safetyMs: TEXT_IMAGE_SAFETY_MS,
+  sample: TEXT_IMAGE_SAMPLE,
+  defaults: () => ({ ...defaultTextImageSettings() }),
+  validate(raw) {
+    const checked = validateTextImageSettings(raw);
+    return checked.ok ? { ok: true, settings: { ...checked.settings } } : checked;
+  },
+  display: ({ items, rotate_s, schedule, format }) => ({ items, rotate_s, schedule, format }),
+  hideAfterMs: () => TEXT_IMAGE_SAFETY_MS
+};
+
 export function widgetKindInfo(kind: string): WidgetKindInfo | null {
-  return kind === HOT_WORDS.kind ? HOT_WORDS : null;
+  return kind === HOT_WORDS.kind ? HOT_WORDS : kind === TEXT_IMAGE.kind ? TEXT_IMAGE : null;
 }
 
 /** Bereiche wie bei `frame` in `compose.ts`; liefert eine Kopie oder `null`. */

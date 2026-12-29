@@ -11,7 +11,7 @@ import { stateHasTable } from "./personal-media-text";
 import { channelApi, planRestore, type CheckEntry } from "./restore";
 import {
   actorText, canRestore, changedRows, elementName, entryTitle, fieldLabel, fieldValue, flatState, fullTime, isBringBack,
-  issueText, kindOf, lastChangeText, noRestoreText, remainingText, ruleSentence, widgetFields
+  issueText, kindOf, lastChangeText, noRestoreText, remainingText, ruleSentence, stateHasImages, widgetFields
 } from "./texts";
 
 export function Detail({ channelId, seq, foreign, working, primary, focus, onBack, onBringBack }: {
@@ -114,9 +114,10 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
   const [preview, setPreview] = useState(showPreview);
   const { before, after, refs, available } = element;
   const changed = before !== null && after !== null;
-  // Die Stände tragen nur die Ids der Videos; die Namen kennt allein die heutige Mediathek.
+  // Die Stände tragen nur die Ids der Videos und Bilder; die Namen kennt allein die heutige Mediathek.
   const media = useQuery({
-    queryKey: keys.media(channelId), enabled: stateHasTable(before) || stateHasTable(after), placeholderData: undefined,
+    queryKey: keys.media(channelId), placeholderData: undefined,
+    enabled: [before, after].some((state) => stateHasTable(state) || (changed && stateHasImages(state))),
     queryFn: ({ signal }) => request<{ media?: Array<{ id: number; name: string }> }>(`${channelApi(channelId)}/media`, { signal })
   });
   const rows = changedRows(element, new Map((media.data?.media ?? []).map((item) => [item.id, item.name])));

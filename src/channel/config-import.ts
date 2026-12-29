@@ -17,14 +17,15 @@ import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { importElements, minimumImportBytes } from "./changes/import";
 import { validateAlertDocument, validateRuleReferences, type ReferenceLookup } from "./changes/lookup";
 import { ChangeLogError, changeErrorStatus, recordChange, requireProtectedRoom } from "./changes/record";
+import { widgetMedia } from "./changes/references";
 import { nextRestoredRevision, raiseRevisionHighWater } from "./changes/revision";
 import type { ChangeActor } from "../shared/changes";
 import {
   docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult,
-  remapPersonalMedia
+  remapPersonalMedia, remapWidgetMedia
 } from "./config-transfer";
 import { clearWidgetLive } from "./widgets/live";
-import { decodeWidgetSettings, encodeWidgetSettings, widgetKindUsable } from "./widgets/store";
+import { decodeWidgetSettings, encodeWidgetSettings, fieldsWithoutImage, widgetKindUsable } from "./widgets/store";
 
 type CounterState = { name: string; label: string; value: number; goal: number | null };
 
@@ -56,6 +57,7 @@ const RULE_EXPORT_KEYS = ["id", "event_type", "position", "enabled", "name", "co
 const WIDGET_EXPORT_KEYS = ["kind", "name", "settings", "places"];
 
 interface ImportedWidget {
+  path: string;
   info: WidgetKindInfo;
   name: string;
   settings: Record<string, unknown>;
@@ -120,7 +122,7 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
  * channel untouched, also a history without room for that. Media and webhook targets are matched in
  * this channel (media by name, kind and size; targets by name). References without a match reject the import
  * with a list, unless `allowMissing` is set: then the sound of an alert is cleared, layers with such a media and
- * webhook actions are dropped.
+ * webhook actions are dropped, and an item of a widget keeps only its text.
  */
 /**
  * `true` allows whatever is missing. A caller that names what it confirmed (comma separated export ids) is asked again
@@ -262,7 +264,15 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     return [{ name: item.name, label, value: item.value as number, goal: item.goal as number | null }];
   });
 
-  const widgets = readWidgetSection(widgetsInput, ctx.testMode, (field, code) => { errors.push({ field, code }); });
+  const widgetImages: number[] = [];
+  const widgets = readWidgetSection(widgetsInput, ctx.testMode, (field, code) => { errors.push({ field, code }); }).map((widget) => {
+    const { path, info: { kind }, settings } = widget;
+    widgetImages.push(...widgetMedia(kind, settings));
+    // A missing one is asked about below. One that is there and no image is a mistake in the file.
+    const kindOf = (id: number): string | null => mediaMap.has(id) ? ctx.references.mediaKind(mediaMap.get(id)!) : "image";
+    for (const field of fieldsWithoutImage(kind, settings, kindOf)) errors.push({ field: `${path}.settings.${field}`, code: "media_kind" });
+    return { ...widget, settings: remapWidgetMedia(kind, settings, mediaMap) };
+  });
 
   // Settings: the part the settings route knows, plus the TTS voice.
   const { voice, ...configInput } = settingsInput;
@@ -312,7 +322,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   }
 
   const referencedMedia = new Set<number>([...alertsInput.flatMap((item) => isRecord(item) ? docMediaIds(item.doc) : []),
-    ...(backgroundMedia === null ? [] : [backgroundMedia])]);
+    ...(backgroundMedia === null ? [] : [backgroundMedia]), ...widgetImages]);
   for (const id of tableMedia) referencedMedia.add(id);
   const missingMedia = [...referencedMedia].filter((id) => !mediaMap.has(id)).sort((a, b) => a - b)
     .map((id) => ({ id, name: exportedMedia.get(id)?.name ?? null, kind: exportedMedia.get(id)?.kind ?? null,
@@ -469,7 +479,7 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
   report: (field: string, code: string) => void): ImportedWidget[] {
   if (input.length > WIDGET_LIMIT) report("widgets", "widget_limit");
   const names = new Set<string>();
-  const kinds = new Set<string>();
+  const kinds = new Map<string, number>();
   return input.flatMap((item, index) => {
     const path = `widgets[${String(index)}]`;
     if (!isRecord(item)) {
@@ -491,8 +501,8 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
       return [];
     }
     if (!widgetKindUsable(info.kind, testMode)) report(`${path}.kind`, "widget_kind_unavailable");
-    else if (info.single && kinds.has(info.kind)) report(`${path}.kind`, "widget_kind_taken");
-    kinds.add(info.kind);
+    else if ((kinds.get(info.kind) ?? 0) >= info.max) report(`${path}.kind`, info.max > 1 ? "widget_kind_limit" : "widget_kind_taken");
+    kinds.set(info.kind, (kinds.get(info.kind) ?? 0) + 1);
 
     if (!isRecord(item.settings)) {
       report(`${path}.settings`, "object_required");
@@ -503,7 +513,7 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
       for (const { field, code } of checked.fields) report(`${path}.settings.${field}`, code);
       return [];
     }
-    return [{ info, name, settings: checked.settings, places }];
+    return [{ path, info, name, settings: checked.settings, places }];
   });
 }
 

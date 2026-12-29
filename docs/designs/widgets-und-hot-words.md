@@ -85,8 +85,8 @@ widget_live  widget_id PRIMARY KEY, shown_at, hide_at, saved_at, data (JSON oder
 - **Widget und Platz sind getrennt (N).** `overlay` ist heute immer `main`; mit #271 bekommt ein Widget je Overlay eine Zeile. `x`, `y`, `sw` sind Prozentwerte wie bei `frame`. Die eigenen Maße liefert die Art, eine Stapelfolge gibt es nicht: Widgets liegen in der Reihenfolge ihrer `id`.
 - **Es gibt einen Namen.** Er steht im Dashboard und, wo die Art einen Titel zeigt, auch im Overlay.
 - **Eingeblendet ist ein Widget genau dann, wenn es eine Zeile in `widget_live` hat.** `data` trägt den Laufzeitstand der Art. Ausblenden ist ein `DELETE`: Sichtbarkeit und Laufzeitstand verschwinden zusammen, ein Zwischenzustand ist nicht möglich.
-- `hide_at` ist immer gesetzt: das eingestellte automatische Aus, sonst die Sicherheitsgrenze der Art (6.4).
-- Höchstens 20 Widgets je Kanal. Eine Art kann sich auf ein Exemplar beschränken (`single`).
+- `hide_at` ist immer gesetzt: das eingestellte automatische Aus, sonst die Sicherheitsgrenze der Art (6.4). Text und Bild hat keine praktische Grenze, `hide_at` liegt zehn Jahre voraus: Ein Banner soll nicht mitten im Stream verschwinden, und ein Zeitplan gilt auch am nächsten Tag. Weil `setTimeout` jenseits von 2^31−1 ms sofort feuert, wartet der Zeitgeber der Overlay-Seite höchstens eine Stunde und rechnet dann neu.
+- Höchstens 20 Widgets je Kanal, je Art höchstens `max`: Hot Words 1, Text und Bild 10.
 - **Identität wie bei Alerts:** Ändern und Löschen verlangen `expected_revision` und `expected_record_id`. Ein gelöschtes, importiertes oder zurückgeholtes Widget bekommt eine Revision, die es im Kanal noch nie gab. Eine offene, veraltete Seite trifft so nie ein Ersatz-Widget, auch wenn es dieselbe `id` trägt.
 
 ### 5.2 Arten (F)
@@ -95,29 +95,30 @@ widget_live  widget_id PRIMARY KEY, shown_at, hide_at, saved_at, data (JSON oder
 
 | Angabe | Bedeutung |
 |---|---|
-| `kind`, `label`, `single` | Bezeichner, Name in der Oberfläche, höchstens eines je Kanal |
+| `kind`, `label`, `max` | Bezeichner, Name in der Oberfläche, Höchstzahl je Kanal |
 | `v`, `defaults()`, `validate(raw)` | Version, Vorgabe und Prüfung der Einstellungen |
 | `display(settings)` | der Teil der Einstellungen, den das Overlay bekommt |
 | `needsChat` | die Art braucht `channel.chat.message`, dazu die Abos zur Moderation (5.6) |
-| `size` | eigene Breite und Höhe in Pixeln |
+| `size(settings)` | eigene Breite und Höhe in Pixeln; bei Text und Bild folgt sie dem Format |
 | `sample` | Beispieldaten für die Szene im Dashboard |
 | `available` | ob die Art sich anlegen lässt (10). Gilt für **jeden** Weg, der anlegt: API, Import, Zurückholen; nur `TEST_MODE` hebt es auf |
 | `safetyMs`, `hideAfterMs(settings)` | späteste Zeit bis zum automatischen Ausblenden, und die nach den Einstellungen |
 
-Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen mit schmalem Kontext, nicht in der Klassenkette. Eine Art besetzt vier Stellen (`kinds.ts`): `start(settings)` liefert den Laufzeitstand beim Einblenden, `read(stored)` prüft ihn beim Laden, `view(data, settings, blockTerms)` liefert, was das Overlay bekommt, `notice(data)` einen Hinweis für das Dashboard. Chat-Nachrichten verarbeitet der Abgriff (6.2). Jede Art hat **eine** Zeichenfunktion innerhalb von `renderWidgets` (`src/shared/widget-render.ts`), in sich geschlossen und ins Overlay-Skript kopiert wie `voice-parts-run.ts`. Das Dashboard zeichnet mit ihr in der Szene die Beispieldaten. **Eine neue Art ist ein Eintrag im Vokabular, ein Modul auf dem Server und eine Zeichenfunktion**, ohne Schema- oder Protokolländerung.
+Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen mit schmalem Kontext, nicht in der Klassenkette. Eine Art besetzt fünf Stellen (`kinds.ts`): `isEmpty(settings)` sagt, ob es nichts zu zeigen gibt (dann lehnt `show` ab), `start(settings)` liefert den Laufzeitstand beim Einblenden, `read(stored)` prüft ihn beim Laden, `view(data, settings, blockTerms, mediaUrl)` liefert, was das Overlay bekommt, auch die Adressen von Bildern, `notice(data)` einen Hinweis für das Dashboard. Chat-Nachrichten verarbeitet der Abgriff (6.2). Jede Art hat **eine** Zeichenfunktion innerhalb von `renderWidgets` (`src/shared/widget-render.ts`), in sich geschlossen und ins Overlay-Skript kopiert wie `voice-parts-run.ts`. Das Dashboard zeichnet mit ihr in der Szene die Beispieldaten. **Eine neue Art ist ein Eintrag im Vokabular, ein Modul auf dem Server und eine Zeichenfunktion**, ohne Schema- oder Protokolländerung.
 
 ### 5.3 Anzeige im Overlay (F)
 
 - Neue Fähigkeit `widgets` in `hello.caps`. Die Seite bekommt eine dritte Schicht zwischen Topfi und Alerts: Topfi 0, Widgets 1, Alerts 2. Ein Alert liegt also immer über einem Widget.
 - Server → Overlay, nur an Sockets mit `widgets`:
-  - `{t:"widgets", scene:{w,h}, items:[{id, kind, v, name, place:{x,y,sw}, hide_at, settings, data}]}`: alle eingeblendeten Widgets, vollständig. Kommt nach jedem `hello`, nach Ein- und Ausblenden und wenn sich sonst ändert, was zu sehen ist: Einstellungen oder Platz eines eingeblendeten Widgets, Szenengröße, Sperrbegriffe. `settings` enthält nur, was die Anzeige braucht.
+  - `{t:"widgets", now, scene:{w,h}, items:[{id, kind, v, name, place:{x,y,sw}, shown_at, hide_at, settings, data}]}`: alle eingeblendeten Widgets, vollständig. Kommt nach jedem `hello`, nach Ein- und Ausblenden und wenn sich sonst ändert, was zu sehen ist: Einstellungen oder Platz eines eingeblendeten Widgets, Szenengröße, Sperrbegriffe, die Datei eines gezeigten Bilds. `settings` enthält nur, was die Anzeige braucht, `now` ist die Serverzeit beim Senden.
   - `{t:"widget_data", id, data}`: neuer Stand eines Widgets, ersetzt den alten ganz.
 - **Alle** offenen Overlay-Seiten mit der Fähigkeit bekommen die Nachrichten, nicht nur der Besitzer. Widgets haben keinen Ton und brauchen keine Quittung, so wie Zählerstände. Das Overlay sendet zu Widgets nichts zurück.
 - **Besitz der Alert-Bühne bleibt, wie er ist.** Eine zweite offene Seite desselben Links kann schon heute die Alerts übernehmen; Widgets ändern daran nichts und brauchen keinen eigenen Socket-Vertrag. Getrennte Seiten für Widgets und Alerts sind Sache von #271.
 - Widgets sind kein Halter der Bühne. Regel 8 der Spec („eine Bühne, ein Halter“) gilt weiter nur für Alerts und Topfi; ein Widget bleibt sichtbar, während ein Alert spielt.
 - **Reconnect und Neuladen:** `widgets` nach jedem `hello` stellt den Stand her, auch nach einem Deploy.
+- **Was sich mit der Zeit ändert, rechnet die Seite** aus `shown_at` und der Serverzeit: Wechsel und Zeitplan von Text und Bild brauchen keine Nachricht, und jede Seite zeigt dieselbe Phase. Ihre Uhr zählt ab dem Bau der Seite auf dem Server und wird mit jeder Nachricht `widgets` auf deren `now` vorgestellt, wenn sie dahinter liegt, etwa nach einem Ruhezustand; zurück geht sie nie.
 - **Die Seite räumt selbst auf:** Schließt der Server mit `link_rotated` oder `channel_suspended`, leert sie die Widget-Schicht sofort. Außerdem blendet sie jedes Widget bei seinem `hide_at` aus, auch ohne Verbindung. Sonst bliebe eine Rangliste im OBS-Bild stehen, die der Server längst gelöscht hat.
-- **Alte Seiten** ohne `widgets` bekommen nichts und zeigen nichts. Ist ein Widget eingeblendet und der Besitzer hat die Fähigkeit nicht, sagen Pult und „Widgets“: „OBS-Quelle neu laden“, wie beim Zuschnitt (`overlayTrimOutdated`).
+- **Alte Seiten** ohne `widgets` bekommen nichts und zeigen nichts. Ist ein Widget eingeblendet und der Besitzer hat die Fähigkeit nicht, sagen Pult und „Widgets“: „OBS-Quelle neu laden“, wie beim Zuschnitt (`overlayTrimOutdated`). Das gilt je Widget nach seiner Art: Text und Bild braucht zusätzlich die Fähigkeit `text_image`, sonst zeigte eine Seite, die nur `widgets` kennt, still nichts.
 - Eine Art oder Version, die die Seite nicht kennt, lässt sie aus.
 
 ### 5.4 Ein- und Ausblenden (F)
@@ -131,10 +132,10 @@ Auf dem Server liegt die Logik unter `src/channel/widgets/` als freie Funktionen
 ### 5.5 Verlauf, Export, Import (F)
 
 - Neue Elementart `widget`, Schlüssel `record_id`. Ihr Stand umfasst Name, Art, Einstellungen und alle Plätze. Anlegen, Ändern, Verschieben und Löschen schreiben je einen Eintrag in derselben Transaktion (`changes/element.ts`). Die Art kommt in `RESTORABLE` und in `kindInfo` des Dashboards; ein gelöschtes Widget kommt über „Änderungen“ zurück wie ein Alert, der Papierkorb bleibt den Medien vorbehalten.
-- Widgets verweisen in dieser Fassung auf nichts (keine Medien, Alerts oder Listen), `references.ts` bleibt unberührt.
+- **Medien:** Nur Text und Bild verweist auf etwas, auf Bilder (`widgetMedia` in `references.ts`). Die Verweise schützen vor dem Löschen und stehen unter „Benutzt von“. Beim Zurückholen kommt ein Bild aus dem Papierkorb mit; ein endgültig gelöschtes wird genannt und fällt aus dem Eintrag. Ein Eintrag ohne Bild und Text entfällt, das Widget bleibt.
 - **Export:** neuer Schlüssel `widgets` mit Name, Art, Einstellungen und Plätzen, nie mit Laufzeitstand. Er fehlt ganz, wenn der Kanal kein Widget hat. `EXPORT_VERSION` bleibt 1.
-- **Import:** ersetzt alle Widgets des Kanals, wie Alerts und Zähler; ein fehlender Schlüssel `widgets` heißt „keine“. Eingeblendete werden dabei ausgeblendet. Zwei Widgets einer `single`-Art oder eine Art, die sich nicht anlegen lässt, sind ein Formfehler, bevor irgendetwas geändert ist.
-- **Import zurücknehmen:** Ein importiertes Widget, das seither niemand geändert hat, verschwindet mit; ein geändertes bleibt und wird genannt, wie bei Alerts. Das ersetzte Widget kommt zurück. Grenze (20) und `single` gelten für den Zustand danach: Passt es nicht, ist der Schritt „nicht möglich“ (`limit_reached`).
+- **Import:** ersetzt alle Widgets des Kanals, wie Alerts und Zähler; ein fehlender Schlüssel `widgets` heißt „keine“. Eingeblendete werden dabei ausgeblendet. Mehr Widgets einer Art als ihr `max` oder eine Art, die sich nicht anlegen lässt, sind ein Formfehler, bevor irgendetwas geändert ist. Bilder werden wie die der Alerts zugeordnet; fehlende nennt die Rückfrage, mit Zustimmung behält der Eintrag nur seinen Text und entfällt ohne.
+- **Import zurücknehmen:** Ein importiertes Widget, das seither niemand geändert hat, verschwindet mit; ein geändertes bleibt und wird genannt, wie bei Alerts. Das ersetzte Widget kommt zurück. Grenze (20) und `max` gelten für den Zustand danach: Passt es nicht, ist der Schritt „nicht möglich“ (`limit_reached`).
 - **Inventur** (`tests/worker/changes-coverage.test.ts`): die schreibenden Routen als `logged`, `show` und `hide` mit Grund „Betrieb, keine Konfiguration“.
 
 ### 5.6 Chat-Bedarf eines Widgets (F)
@@ -173,10 +174,10 @@ Unter `/api/c/:id`, alle für `owner`, `manager` und `admin` wie Alerts. Wer im 
 | Route | Vertrag |
 |---|---|
 | `GET /widgets` | Liste mit `id`, `record_id`, `revision`, `kind`, `name`, `settings`, `place`, `live:{shown_at, hide_at, notice}\|null`, `chat` (5.6), `overlay_outdated` |
-| `POST /widgets` | `{kind, name, settings?}` → 201. Fehler: `widget_kind_unknown`, `widget_kind_unavailable`, `widget_kind_taken`, `widget_limit`, `validation_failed`, `chat_capacity`, `authorization_unavailable` (5.6) |
+| `POST /widgets` | `{kind, name, settings?}` → 201. Fehler: `widget_kind_unknown`, `widget_kind_unavailable`, `widget_kind_taken`, `widget_kind_limit`, `widget_limit`, `validation_failed`, `chat_capacity`, `authorization_unavailable` (5.6) |
 | `PUT /widgets/:id` | `{name?, settings?, place?:{x,y,sw}, expected_revision, expected_record_id}` → 200, sonst 409 `revision_conflict` oder `record_identity_conflict` |
 | `DELETE /widgets/:id` | `{expected_revision, expected_record_id}`; blendet aus und löscht |
-| `POST /widgets/:id/show` | beginnt neu → 204. Fehler: `widget_not_found`, `chat_unavailable`, `channel_suspended` |
+| `POST /widgets/:id/show` | beginnt neu → 204. Fehler: `widget_not_found`, `chat_unavailable`, `channel_suspended`, `widget_empty` |
 | `POST /widgets/:id/hide` | immer 204, auch wenn nichts zu sehen war |
 
 ### 5.8 Oberfläche (F)
@@ -186,6 +187,7 @@ Unter `/api/c/:id`, alle für `owner`, `manager` und `admin` wie Alerts. Wer im 
 - **Pult:** Zeile „Widgets“ mit einem Schalter je Widget und seinem Zustand in Worten. Einblenden wirkt sofort in den Stream und geht deshalb durch die Live-Rückfrage, Ausblenden nicht. Ein Zustand `chat`, der das Einblenden sperrt, sperrt nie das Ausblenden. Vor dem Einblenden sieht das Dashboard nach, ob das Widget schon läuft, und startet eine laufende Runde nicht neu; die Route `show` beginnt weiter immer neu.
 - **Probe im echten Overlay:** Einen eigenen Probemodus mit Beispieldaten gibt es nicht. Wer den Platz in OBS sehen will, blendet ein: Die leere Fläche mit Name und Hinweiszeile steht sofort (6.8).
 - **Gespeichert** wird über die Speicherleiste, die Karte hat keinen eigenen Knopf dafür.
+- **Mehrere Widgets** stehen als Liste neben dem gewählten; die Skizze zeigt das Formular von Hot Words ([DESIGN.md](../../DESIGN.md)).
 
 ```
 Widgets                                                  Widget hinzufügen
@@ -215,7 +217,7 @@ Hot Words    ausgeblendet · Chat verbunden
 | `extra_fillers` | leer | höchstens 100 Wörter | N |
 | `ignored_logins` | `fossabot` | höchstens 50 Logins | N |
 
-Füllwörter werden immer übersprungen, einen Schalter dafür gibt es nicht. Der Titel im Overlay ist der Name des Widgets. Die Art ist `single`: Mit zwei Hot-Words-Widgets wäre `!hotwords` mehrdeutig.
+Füllwörter werden immer übersprungen, einen Schalter dafür gibt es nicht. Der Titel im Overlay ist der Name des Widgets. Die Art geht nur einmal (`max` 1): Mit zwei Hot-Words-Widgets wäre `!hotwords` mehrdeutig.
 
 ### 6.2 Einhängen in den Chat-Eingang (F)
 
@@ -489,5 +491,5 @@ Alles mit **(F)** ist eine Festlegung dieses Entwurfs. Die mit der größten Wir
 
 ## 12 Ausblick
 
-- **#268 bis #270:** neue Arten nach 5.2. Bilder brauchen Verweise auf Medien; dann kommt `widget` in `references.ts`. Fremdes HTML braucht ein iframe mit `sandbox` und eigener CSP-Quelle.
+- **Weitere Arten** nach 5.2. Text und Bild ist eine davon ([Spec](alertwerk-spec.md)). Fremdes HTML (#270) braucht ein iframe mit `sandbox` und eigener CSP-Quelle.
 - **#271:** `widget_place.overlay` nimmt den Schlüssel des Overlays auf, `widgets` geht je Socket nur mit den Plätzen seines Overlays hinaus. Die Tabellen bleiben. Dort ist auch zu klären, welche Seite die Alerts spielt, wenn mehrere offen sind; heute ist es die mit dem jüngsten `hello`.

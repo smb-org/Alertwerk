@@ -84,6 +84,16 @@ export function alertReferences(doc: unknown): ReferenceCounts | null {
   return counts;
 }
 
+/**
+ * The media of a widget, each once; none for a kind that shows no media. Settings or items that are unreadable are
+ * skipped. The settings may still have their `v`.
+ */
+export function widgetMedia(kind: string, settings: unknown): number[] {
+  if (kind !== "text_image" || !isRecord(settings) || !Array.isArray(settings.items)) return [];
+  return [...new Set((settings.items as unknown[]).flatMap((item) =>
+    isRecord(item) && Number.isSafeInteger(item.media_id) ? [item.media_id as number] : []))];
+}
+
 /** Whether any target is referenced less often than before. An unreadable state counts as a loss. */
 export function losesReferences(before: ReferenceCounts | null, after: ReferenceCounts | null): boolean {
   if (before === null || after === null) return true;

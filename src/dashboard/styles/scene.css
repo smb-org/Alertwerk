@@ -49,6 +49,7 @@
 /* Kein border: Die Schicht darin muss genau so breit sein wie der Platz im Overlay. Die Linie liegt über der Zeichnung. */
 .scene-widget{cursor:move}
 .scene-widget::after{position:absolute;inset:0;border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);pointer-events:none;content:""}
+.scene-widget-name{display:grid;place-items:center;height:100%;padding:0 8px;background:var(--color-scrim);font-size:12px;font-weight:700;line-height:1.2;text-align:center;overflow-wrap:anywhere}
 .scene-widget.is-selected{outline:none}
 .scene-widget.is-selected::after{border:2px solid var(--color-signal)}
 .scene-widget-layer{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:none}

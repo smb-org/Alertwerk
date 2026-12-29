@@ -24,7 +24,7 @@ import { ReplaceMediaFile } from "./ReplaceMediaFile";
 /** Eine Stelle, die das Medium nutzt; ein Alert kommt je Ebene einmal. */
 interface MediaUse {
   name: string;
-  kind?: "alert" | "scene" | "topfi" | string;
+  kind?: "alert" | "scene" | "topfi" | "rule" | "widget" | string;
   id?: number;
   /** Nur bei `rule`: Anzeigenamen der Personen, deren Zeile das Medium nennt. */
   people?: string[];
@@ -212,7 +212,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
     const references = apiError?.data?.used_by;
     if (Array.isArray(references) && references.length > 0) {
       const names = references.map((reference) => !isRecord(reference) || typeof reference.name !== "string" || !reference.name
-        ? "" : reference.kind === "rule" ? ruleName(reference.name) : reference.name).filter(Boolean).join(", ");
+        ? "" : placeName(reference.kind, reference.name)).filter(Boolean).join(", ");
       toast(names ? `Medium wird noch verwendet: ${names}` : displayError(error), "error");
       return;
     }
@@ -358,16 +358,20 @@ function jumpOf({ kind, id }: MediaUse): { target: JumpTarget; label: (name: str
   if (kind === "scene") return { target: { kind: "view", view: "scene" }, label: () => "Szene öffnen" };
   if (kind === "topfi") return { target: { kind: "view", view: "topfi" }, label: () => "Topfi-Einstellungen öffnen" };
   if (kind === "rule") return { target: { kind: "rule", ruleId: id }, label: (name) => `Regel ${name} öffnen` };
+  if (kind === "widget") return { target: { kind: "widget", widgetId: id }, label: (name) => `Widget ${name} öffnen` };
   return null;
 }
 
-const ruleName = (name: string): string => `Regel „${name}“`;
+/** Regeln und Widgets nennen ihre Art, Alerts sind der Normalfall. */
+const placeName = (kind: unknown, name: string): string =>
+  kind === "rule" ? `Regel „${name}“` : kind === "widget" ? `Widget „${name}“` : name;
 
 /** Eine Regel nennt dazu die Person, ab zwei die Anzahl. */
 function usageText({ kind, name, people }: MediaUse): string {
-  if (kind !== "rule") return name;
+  const place = placeName(kind, name);
+  if (kind !== "rule") return place;
   const who = people?.length === 1 ? people[0] : people?.length ? personCountText(people.length) : null;
-  return who ? `${ruleName(name)} · ${who}` : ruleName(name);
+  return who ? `${place} · ${who}` : place;
 }
 
 /** Jede Stelle steht nur einmal da, auch wenn sie das Medium mehrfach nutzt. */

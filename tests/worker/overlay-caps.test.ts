@@ -2,7 +2,7 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { signLink } from "../../src/crypto";
-import { overlayWidgetsOutdated, supportsWidgets } from "../../src/channel/overlay-caps";
+import { KNOWN_OVERLAY_CAPS, overlayWidgetOutdated, supportsWidgets } from "../../src/channel/overlay-caps";
 import type { WorkerEnvironment } from "../../src/index";
 import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
@@ -282,21 +282,24 @@ describe("overlay capability voice_parts", () => {
 });
 
 describe("overlay capability widgets", () => {
-  it("is only missed by a connected owner while a widget is shown", async () => {
+  it("is only missed by a connected owner, and text_image needs one of its own", async () => {
     const { hello, stub } = await setup();
-    /** Without a shown widget; then with one: for no owner, for the owner, and whether it has the capability. */
-    const outdated = () => runInDurableObject(stub, (instance: unknown, state: DurableObjectState) => {
-      const { sql } = state.storage;
+    /** For no owner; for the owner with hot_words and with text_image; and whether it has the capability. */
+    const outdated = () => runInDurableObject(stub, (instance: unknown) => {
       const owner = (instance as { findOwner(role: "overlay"): WebSocket | null }).findOwner("overlay");
-      const hidden = overlayWidgetsOutdated(sql, owner);
-      sql.exec("INSERT INTO widget_live (widget_id, shown_at, hide_at, saved_at) VALUES (1, 1, 1, 1)");
-      const answers = [hidden, overlayWidgetsOutdated(sql, null), overlayWidgetsOutdated(sql, owner), supportsWidgets(owner)];
-      sql.exec("DELETE FROM widget_live");
-      return answers;
+      return [overlayWidgetOutdated(null, "hot_words") || overlayWidgetOutdated(null, "text_image"),
+        overlayWidgetOutdated(owner, "hot_words"), overlayWidgetOutdated(owner, "text_image"), supportsWidgets(owner)];
     });
     await hello("overlay", { caps: ["trim", "after_voice", "voice_parts"] });
-    expect(await outdated()).toEqual([false, false, true, false]);
+    expect(await outdated()).toEqual([false, true, true, false]);
     await hello("overlay", { caps: ["widgets"] });
+    expect(await outdated()).toEqual([false, false, true, true]);
+    await evictDurableObject(stub);
+    expect(await outdated()).toEqual([false, false, true, true]);
+    await hello("overlay", { caps: ["text_image"] });
+    expect(await outdated()).toEqual([false, true, true, false]);
+    // All that a page sends has to fit into the limits for `caps`.
+    await hello("overlay", { caps: [...KNOWN_OVERLAY_CAPS] });
     expect(await outdated()).toEqual([false, false, false, true]);
     await evictDurableObject(stub);
     expect(await outdated()).toEqual([false, false, false, true]);

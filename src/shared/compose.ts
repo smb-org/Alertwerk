@@ -65,7 +65,7 @@ export interface ResolveSceneOptions {
 }
 
 const VOICE_POSITIONS: VoicePosition[] = ["before", "with", "after"];
-const FONT_FAMILIES = new Set(["Schibsted Grotesk", "Commit Mono"]);
+export const FONT_FAMILIES = new Set(["Schibsted Grotesk", "Commit Mono"]);
 const COLOR_PATTERN = /^#[\da-f]{6}(?:[\da-f]{2})?$/iu;
 const ID_PATTERN = /^[a-z0-9_]{1,12}$/u;
 const STATES = new Set<RenderState>(["normal", "neutral"]);
@@ -665,7 +665,7 @@ function validRing(value: unknown): boolean {
     isColor(value.color) && inRange(value.width_pct, 0.1, 5));
 }
 
-function isColor(value: unknown): boolean {
+export function isColor(value: unknown): boolean {
   return typeof value === "string" && COLOR_PATTERN.test(value);
 }
 

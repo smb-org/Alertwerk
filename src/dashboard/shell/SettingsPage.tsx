@@ -142,7 +142,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo}
       canPurge={channel.role !== "manager"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
-    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} role={channel.role}
+    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} role={channel.role} jump={jump}
       onPlaceInScene={(id) => openScene(`widget:${id}`)} />,
   };
 

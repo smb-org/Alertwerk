@@ -1,45 +1,86 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
 import { toastDeleted } from "../changes/restore";
+import { clearConflictToast } from "../data/writes";
+import { revealStacked } from "../sections/stacked";
 import { closeDetailsOnEscape } from "../shell/close-details";
 import { discardDraft } from "../shell/drafts";
+import { useJump, type Jump } from "../shell/jump";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
-import { HotWordsForm, useHotWordsDraft } from "./HotWordsForm";
+import { HotWordsForm } from "./HotWordsForm";
+import { TextImageForm } from "./TextImageForm";
 import { useWidgets, useWidgetWrites } from "./widget-data";
-import { kindTakenText, widgetErrorText, widgetGoneText } from "./widget-texts";
+import { noInput, type WidgetFormProps } from "./widget-draft";
+import { kindFullText, widgetErrorText, widgetGoneText } from "./widget-texts";
 import { WidgetSwitch } from "./WidgetSwitch";
 import "../styles/widgets.css";
 
 const noWidgets: WidgetView[] = [];
 /** Als `Record`, damit eine neue Art hier nicht vergessen wird. */
-const kinds = Object.keys({ hot_words: true } satisfies Record<WidgetKind, true>)
+const kinds = Object.keys({ hot_words: true, text_image: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
-export function WidgetsSection({ channelId, active, role, onPlaceInScene = () => undefined }: {
+export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene = () => undefined }: {
   channelId: string;
   active: boolean;
   role: string;
+  jump?: Jump;
   onPlaceInScene?: (id: number) => void;
 }) {
   const query = useWidgets(channelId, { enabled: active, poll: true });
   const { createWidget, deleteWidget } = useWidgetWrites(channelId);
   const [addError, setAddError] = useState("");
-  const widgets = query.data ?? noWidgets;
-  const widget = widgets.find(({ kind }) => kind === "hot_words");
-  const editor = useHotWordsDraft(channelId, widget);
-  /** Auch ohne Widget, wenn es während einer Eingabe verschwunden ist. */
-  const isFormShown = widget !== undefined || editor.draft !== null;
-  if (isFormShown && addError) setAddError("");
+  // Eine Art, die diese Fassung nicht kennt, hat hier kein Formular.
+  const widgets = useMemo(() => (query.data ?? noWidgets).filter(({ kind }) => widgetKindInfo(kind) !== null), [query.data]);
+  /** Das gewählte Widget, wie zuletzt geladen. */
+  const [selected, setSelected] = useState<WidgetView | null>(null);
+  const [{ isDirty, isSaving }, setInput] = useState(noInput);
+  const editorRef = useRef<HTMLElement>(null);
+  const widget = widgets.find(({ id, kind }) => id === selected?.id && kind === selected.kind);
+  // Verschwindet das gewählte, folgt das erste. Eine Eingabe hält es fest, bis sie verworfen ist.
+  const current = widget ?? (isDirty ? selected : widgets[0] ?? null);
+  if (current !== selected) setSelected(current);
+  if (current && addError) setAddError("");
+  const currentKey = current && `${current.kind}:${String(current.id)}`;
+  useEffect(() => () => clearConflictToast("widgets"), [currentKey]);
+  // Beim Anlegen und Löschen wird der Entwurf am Ende verworfen: Solange nimmt die Seite keine Eingabe an.
+  const isReplacing = createWidget.isPending || deleteWidget.isPending;
+  // Beim Speichern geht nur das Wechseln nicht: Lehnt der Server ab, wäre die Eingabe weg.
+  const isBusy = isReplacing || isSaving;
   // Jede weitere Abfrage steht ohne Daten wieder auf „lädt“, die Meldung soll dabei stehen bleiben.
   const hasFailed = !query.data && (query.isError || query.errorUpdateCount > 0);
 
+  const mayLeave = (question: string): boolean =>
+    !isDirty || window.confirm(`„${current?.name ?? ""}“ hat ungespeicherte Änderungen. ${question}`);
+
+  function select(next: WidgetView): void {
+    if (next.id === current?.id && next.kind === current.kind) return;
+    if (!mayLeave("Trotzdem das Widget wechseln?")) return;
+    setSelected(next);
+    revealStacked(() => editorRef.current);
+  }
+
+  useJump(jump, active, (target) => {
+    if (target.kind !== "widget") return true;
+    if (isBusy) return false;
+    const wanted = widgets.find(({ id }) => id === target.widgetId);
+    if (!wanted) return query.isError || (query.data !== undefined && !query.isFetching);
+    select(wanted);
+    return true;
+  });
+
   async function add(kind: string): Promise<void> {
     setAddError("");
+    if (!mayLeave("Trotzdem ein neues Widget anlegen?")) return;
     try {
-      if (!await createWidget.run({ kind })) return;
+      const created = await createWidget.run({ kind });
+      if (!created) return;
+      discardDraft("widgets");
+      setSelected(created);
       toast("Widget angelegt.");
       window.requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-widget-name]")?.focus({ preventScroll: true }));
+      revealStacked(() => editorRef.current);
     } catch (error) { setAddError(widgetErrorText(error)); }
   }
 
@@ -54,27 +95,34 @@ export function WidgetsSection({ channelId, active, role, onPlaceInScene = () =>
     } catch { /* The write hook reports the conflict or error. */ }
   }
 
-  const addMenu = <AddWidget widgets={widgets} isPending={createWidget.isPending} onAdd={(kind) => { void add(kind); }} />;
+  const addMenu = <AddWidget widgets={widgets} isPending={isBusy} onAdd={(kind) => { void add(kind); }} />;
 
   return <div className="mt-page">
     <div className="wg-head">
       <h1 className="panel-title" data-panel-heading="widgets">Widgets</h1>
-      {isFormShown && addMenu}
+      {current && addMenu}
     </div>
-    {isFormShown ? <article className="wg-widget">
-      <div className="mt-title">
-        <h2>{widget?.name ?? editor.draft?.name}</h2>
-        {widget && <>
-          <button type="button" className="mt-link mt-push" onClick={() => onPlaceInScene(widget.id)}>In der Szene platzieren</button>
-          <button type="button" className="mt-link mt-danger" disabled={deleteWidget.isPending}
-            onClick={() => { void remove(widget); }}>Widget löschen</button>
-        </>}
-      </div>
-      {widget
-        ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} />
-        : <p className="wg-switch" role="status">{widgetGoneText}</p>}
-      <HotWordsForm editor={editor} />
-    </article> : hasFailed ? <section className="mt-state" role="alert">
+    {current ? <div className="wg-layout" data-list={widgets.length > 1 || undefined} inert={isReplacing}>
+      {/* Ein Widget allein braucht keine Liste. */}
+      {widgets.length > 1 && <ul className="mt-names wg-names" aria-label="Alle Widgets" inert={isBusy}>
+        {widgets.map((item) => <li key={item.id}><button type="button" aria-pressed={item === widget} onClick={() => select(item)}>
+          <span title={item.name}>{item.name}</span><small>{item.live ? "Eingeblendet" : "Ausgeblendet"}</small></button></li>)}
+      </ul>}
+      <article key={currentKey} ref={editorRef} className="wg-widget">
+        <div className="mt-title">
+          <h2>{current.name}</h2>
+          {widget && <>
+            <button type="button" className="mt-link mt-push" onClick={() => onPlaceInScene(widget.id)}>In der Szene platzieren</button>
+            <button type="button" className="mt-link mt-danger" disabled={deleteWidget.isPending}
+              onClick={() => { void remove(widget); }}>Widget löschen</button>
+          </>}
+        </div>
+        {widget
+          ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} />
+          : <p className="wg-switch" role="status">{widgetGoneText}</p>}
+        <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />
+      </article>
+    </div> : hasFailed ? <section className="mt-state" role="alert">
       <h2>Widgets konnten nicht geladen werden.</h2>
       <button type="button" className="btn-small" onClick={() => { void query.refetch(); }}>Neu laden</button>
     </section> : !query.data ? <section className="mt-state" aria-busy="true">
@@ -89,7 +137,11 @@ export function WidgetsSection({ channelId, active, role, onPlaceInScene = () =>
   </div>;
 }
 
-/** Die Arten, die es gibt. Eine, die nur einmal geht und schon da ist, bleibt mit Grund gesperrt. */
+function WidgetForm({ kind, ...props }: WidgetFormProps & { kind: string }) {
+  return kind === "hot_words" ? <HotWordsForm {...props} /> : <TextImageForm {...props} />;
+}
+
+/** Die Arten, die es gibt. Eine, von der schon so viele da sind, wie gehen, bleibt mit Grund gesperrt. */
 function AddWidget({ widgets, isPending, onAdd }: { widgets: WidgetView[]; isPending: boolean; onAdd: (kind: string) => void }) {
   return <details className="wg-add" onKeyDown={closeDetailsOnEscape} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -97,12 +149,12 @@ function AddWidget({ widgets, isPending, onAdd }: { widgets: WidgetView[]; isPen
     <summary className="float-trigger">Widget hinzufügen</summary>
     {/* Safari fokussiert Knöpfe beim Klick nicht: ohne preventDefault schließt das Menü, bevor der Klick ankommt. */}
     <div className="float float-menu" onMouseDown={(event) => event.preventDefault()}>
-      {kinds.map(({ kind, label, single }) => {
-        const isTaken = single && widgets.some((widget) => widget.kind === kind);
-        return <button type="button" key={kind} disabled={isTaken || isPending} onClick={(event) => {
+      {kinds.map((info) => {
+        const isFull = widgets.filter(({ kind }) => kind === info.kind).length >= info.max;
+        return <button type="button" key={info.kind} disabled={isFull || isPending} onClick={(event) => {
           event.currentTarget.closest("details")!.open = false;
-          onAdd(kind);
-        }}>{label}{isTaken && <small>{kindTakenText}</small>}</button>;
+          onAdd(info.kind);
+        }}>{info.label}{isFull && <small>{kindFullText(info)}</small>}</button>;
       })}
     </div>
   </details>;

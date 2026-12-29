@@ -12,7 +12,8 @@ export type JumpTarget =
   { kind: "alert"; alertId: number } |
   { kind: "media"; mediaId: number } |
   { kind: "counter"; name: string } |
-  { kind: "list"; listId: number };
+  { kind: "list"; listId: number } |
+  { kind: "widget"; widgetId: number };
 
 /** Jede Kennung gilt einmal. */
 export type Jump = JumpTarget & { id: number };
@@ -24,6 +25,7 @@ export function viewOfTarget(target: JumpTarget): ViewId {
     case "media": return "media";
     case "counter": return "counters";
     case "list": return "lists";
+    case "widget": return "widgets";
     default: return "rules";
   }
 }

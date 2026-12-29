@@ -6,6 +6,7 @@ import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
 import { renderDashboard } from "./test-utils";
 
@@ -225,6 +226,19 @@ describe("widgets on the desk", () => {
     const side = document.querySelector(".lv-side")!;
     expect(side.lastElementChild).toBe(screen.getByRole("region", { name: "Widgets" }));
     expect(side.lastElementChild!.previousElementSibling).toBe(screen.getByRole("region", { name: "Ereignisstrom" }));
+  });
+
+  it("stands below stage and stream over the whole width from three widgets on", async () => {
+    stored = [1, 2, 3].map((id) => widget({ id, name: `Banner ${String(id)}`, kind: "text_image", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), schedule: { every_min: 20, for_s: 30 }, items: id === 1 ? [] : [defaultTextImageItem()] } }));
+    await open();
+    await waitFor(() => expect(row().getAllByRole("listitem")).toHaveLength(3));
+    expect(document.querySelector(".lv-grid")!.nextElementSibling).toBe(screen.getByRole("region", { name: "Widgets" }));
+    expect(document.querySelector(".lv-side")!.children).toHaveLength(2);
+    expect(row().getAllByRole("listitem").map((item) => item.querySelector(".wg-state")!.textContent)).toEqual([
+      "Ausgeblendet · Noch kein Eintrag.", "Ausgeblendet · alle 20 Min. für 30 s", "Ausgeblendet · alle 20 Min. für 30 s"]);
+    expect(row().getByRole("button", { name: "Einblenden: Banner 1" })).toBeDisabled();
+    expect(row().getByRole("button", { name: "Einblenden: Banner 2" })).toBeEnabled();
   });
 
   it.each([["without a widget", false], ["while the list loads for the first time", true]])(

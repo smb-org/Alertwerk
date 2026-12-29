@@ -2,7 +2,7 @@ import { useId } from "react";
 import type { WidgetView } from "../../shared/widgets";
 import { Icon } from "../shell/icons";
 import { useWidgetWrites } from "./widget-data";
-import { chatStateText, overlayOutdatedText, widgetStateText } from "./widget-texts";
+import { chatStateText, isWidgetEmpty, overlayOutdatedText, widgetStateText } from "./widget-texts";
 import "../styles/widgets.css";
 
 /**
@@ -20,13 +20,13 @@ export function WidgetSwitch({ channelId, widget, canRetry }: { channelId: strin
 
   return <div className="wg-switch">
     <button type="button" className="wg-toggle" aria-label={`${label}: ${widget.name}`} aria-describedby={stateId}
-      disabled={!isShown && chat.blocksShow} onClick={toggle}>{label}</button>
+      disabled={!isShown && (chat.blocksShow || isWidgetEmpty(widget))} onClick={toggle}>{label}</button>
     <div className="wg-state">
-      <p id={stateId} aria-live="polite">{widgetStateText(widget.live, chat.text)}</p>
+      <p id={stateId} aria-live="polite">{widgetStateText(widget, chat.text)}</p>
       {chat.action === "retry" && <button type="button" className="wg-link" aria-label={`Erneut versuchen: ${widget.name}`}
         disabled={retryChat.isPending} onClick={() => { void retryChat.run().catch(() => undefined); }}>Erneut versuchen</button>}
       {isShown && widget.overlay_outdated && <p className="wg-outdated"><Icon name="warning" size={16} />
-        <span>{overlayOutdatedText}</span></p>}
+        <span>{overlayOutdatedText(widget.kind)}</span></p>}
     </div>
   </div>;
 }
