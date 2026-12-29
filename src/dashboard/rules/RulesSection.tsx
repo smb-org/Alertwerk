@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { topfiInRuleTest } from "../../shared/rule-test";
 import { RULE_EVENT_TYPES, type Rule, type RuleAction, type RuleCondition, type RuleEventType } from "../../shared/types";
 import { TOPFI_TYPES } from "../../topfi";
 import { ApiError, request } from "../data/api";
@@ -25,7 +26,7 @@ import { RuleTestPanel, type RuleAnswer } from "./RuleTestPanel";
 import { dependsOnLive, hasRulesAbove, ruleCheck, textAlertId, verdictWithoutCheck } from "./rule-check";
 import { useRuleCheck } from "./use-rule-check";
 import { revealRuleEditor } from "./reveal-editor";
-import { RUN_ACTIONS_ASK } from "../live/RunActionsCheck";
+import { RUN_ACTIONS_ASK, RUN_TOPFI_ASK } from "../live/RunActionsCheck";
 import { confirmLive } from "../shell/live-ask";
 import { useLiveSince } from "../shell/LiveBlock";
 import { toast } from "../shell/toast";
@@ -407,11 +408,15 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       retry: () => { void rulesQuery.refetch(); } }
     : { ...checked, above };
 
-  // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
+  // Hat er nichts zu entscheiden, ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
   // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
   const forcedSaved = forceChoiceIsValid ? selectedSaved?.choices[forcedChoiceIndex] : undefined;
-  const runFx = runActions && selectedSaved !== null && hasSideEffects(forcedSaved
+  const sideEffects = selectedSaved !== null && hasSideEffects(forcedSaved
     ? { always_actions: selectedSaved.always_actions, choices: [forcedSaved] } : selectedSaved);
+  // Steht Topfi fest, spricht es auch ohne Haken; das entscheidet der Server ebenso.
+  const topfiByChance = selectedSaved !== null &&
+    topfiInRuleTest(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null) === "maybe";
+  const runFx = runActions && (sideEffects || topfiByChance);
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draftRef.current, ...patch });
   }
@@ -780,7 +785,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (!testReady || !selectedSaved) return;
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
-    const ok = confirmLive("test", runFx ? RUN_ACTIONS_ASK : undefined);
+    const ok = confirmLive("test", !runFx ? undefined : sideEffects ? RUN_ACTIONS_ASK : RUN_TOPFI_ASK);
     if (ok !== true && !(await ok)) return;
     const { fields, body: personBody } = personSendTest(test.fields, testPerson);
     const body: Record<string, unknown> = {
@@ -896,7 +901,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     onForceChoice={setForceChoice}
     includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={setTestAs}
     people={people} personId={testPersonId} onPerson={setTestPersonId}
-    sideEffects={selectedSaved !== null && hasSideEffects(selectedSaved)} runActions={runActions} onRunActions={setRunActions}
+    sideEffects={sideEffects} topfiByChance={topfiByChance} runActions={runActions} onRunActions={setRunActions}
     dirty={checkDraft} confirmed={confirmed}
     loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
     testing={selectedSaved ? testingRules.has(selectedSaved.id) : undefined} onSend={sendRuleTest} />;

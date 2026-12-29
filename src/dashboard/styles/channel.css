@@ -86,7 +86,6 @@
 .ch-results{display:grid}
 .ch-results>*{grid-area:1/1;margin:0}
 .ch-results[data-testing]>:first-child{visibility:hidden}
-.ch-check{display:inline-flex;align-items:center;gap:8px;min-height:28px}
 .ch-secrets summary{display:flex;align-items:baseline;gap:8px;min-height:36px;cursor:pointer;list-style:none}
 .ch-secrets summary::-webkit-details-marker{display:none}
 .ch-secrets summary h2{font-size:14px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}

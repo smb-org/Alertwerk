@@ -64,6 +64,7 @@
 .lv-send .btn-primary{flex:1}
 .lv-send select,.lv-send .btn-primary{box-sizing:border-box;height:36px;min-height:36px}
 .lv-send label{display:flex;align-items:center;gap:8px;min-height:36px;margin:0;font-size:13px}
+.lv-send-note{flex-basis:100%;color:var(--color-muted);font-size:12px;line-height:16px}
 
 .lv-counters header,.lv-stream header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px}
 .lv-counters header{justify-content:space-between;min-height:28px}

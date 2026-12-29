@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ruleTestFields, testPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
 import { personCheckFields, personSendTest } from "../../src/dashboard/rules/rule-test-person";
+import { topfiInRuleTest } from "../../src/shared/rule-test";
 import { hasSideEffects, NO_TEST_INPUT, ruleTestValues, type RuleTestInput } from "../../src/dashboard/rules/rule-test-values";
 import { fieldsForRuleEvent } from "../../src/shared/catalog";
 import type { PersonalMediaPerson } from "../../src/shared/personal-media";
 import { concreteSubType } from "../../src/shared/subscription";
-import type { RuleAction, RuleCondition, RuleEventType } from "../../src/shared/types";
+import type { Rule, RuleAction, RuleCondition, RuleEventType } from "../../src/shared/types";
 
 const person: PersonalMediaPerson = { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [1] };
 
@@ -183,13 +184,35 @@ it("keeps the body of a test below its limit with the longest texts", () => {
   expect(new TextEncoder().encode(body).length).toBeLessThan(4_096);
 });
 
+describe("Topfi in the test of a rule", () => {
+  const choice = (weight_pct: number, type: "alert" | "topfi") => ({ weight_pct,
+    actions: [type === "topfi" ? { type, fallback_alert_id: 1 } : { type, alert_id: 1 }] as RuleAction[] });
+  const rule = (...choices: Rule["choices"]) => ({ always_actions: [], choices });
+
+  it("is certain for the chosen variant and wherever chance has nothing else", () => {
+    const mixed = rule(choice(50, "alert"), choice(50, "topfi"));
+    expect([null, 0, 1].map((forced) => topfiInRuleTest(mixed, forced))).toEqual(["maybe", "never", "certain"]);
+    expect(topfiInRuleTest(rule(choice(100, "topfi")), null)).toBe("certain");
+    expect(topfiInRuleTest(rule(choice(50, "topfi"), choice(50, "topfi")), null)).toBe("certain");
+    expect(topfiInRuleTest({ always_actions: choice(0, "topfi").actions, choices: [] }, null)).toBe("certain");
+  });
+
+  it("leaves out variants without a share unless they are chosen", () => {
+    const parked = rule(choice(100, "alert"), choice(0, "topfi"));
+    expect([null, 1].map((forced) => topfiInRuleTest(parked, forced))).toEqual(["never", "certain"]);
+    expect(topfiInRuleTest(rule(choice(0, "alert"), choice(100, "topfi")), null)).toBe("certain");
+    expect(topfiInRuleTest(rule(), null)).toBe("never");
+  });
+});
+
 describe("extra actions of a rule", () => {
   const alert: RuleAction = { type: "alert", alert_id: 1 };
   const silent: RuleAction = { type: "ignore", count_as: null };
+  const topfi: RuleAction = { type: "topfi", fallback_alert_id: 1 };
 
   it.each<RuleAction>([
     { type: "chat_reply", mode: "fixed", text: "Hallo" }, { type: "webhook", target_id: "a", template: "Hallo" },
-    { type: "obs_scene", scene: "Raid" }, { type: "counter", counter: "raids", delta: 1 }, { type: "topfi", fallback_alert_id: 1 },
+    { type: "obs_scene", scene: "Raid" }, { type: "counter", counter: "raids", delta: 1 },
     { type: "ignore", count_as: "raids" }
   ])("count $type, always and in a single variant", (action) => {
     expect(hasSideEffects({ always_actions: [action], choices: [] })).toBe(true);
@@ -197,7 +220,8 @@ describe("extra actions of a rule", () => {
       { weight_pct: 0, actions: [silent, action] }] })).toBe(true);
   });
 
-  it("do not count alerts and plain ignoring", () => {
+  it("do not count Topfi, alerts and plain ignoring", () => {
+    expect(hasSideEffects({ always_actions: [topfi], choices: [{ weight_pct: 100, actions: [topfi, silent] }] })).toBe(false);
     expect(hasSideEffects({ always_actions: [silent], choices: [{ weight_pct: 100, actions: [alert] }] })).toBe(false);
     expect(hasSideEffects({ always_actions: [alert], choices: [] })).toBe(false);
   });

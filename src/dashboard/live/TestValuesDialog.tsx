@@ -67,7 +67,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
         </label>;
       })}
       {below}
-      {send && <RunActionsCheck className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
+      {send && <RunActionsCheck topfi className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
       <footer>
         {send ? <>
           <button type="button" onClick={onClose}>Abbrechen</button>

@@ -29,6 +29,7 @@ import {
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { readPersonalMedia } from "../shared/personal-media";
+import { topfiInRuleTest } from "../shared/rule-test";
 import { ruleNeedsRecipient } from "./eventsub";
 import { endGiftWait, pendingRule, singleGift, takeGiftHint, testGiftStamp } from "./gift-recipient";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
@@ -508,7 +509,10 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           ...(inputOptions.isTest ? { opts: inputOptions } : {}) };
         const hasAlert = actions.some((action) => action.type === "alert" || action.type === "topfi");
         if (actions.some((action) => action.type === "topfi")) {
-          plan.topfi = { job_id: null, latest_end_at: null, last_reason: null };
+          // Stored with the event, because the rule may change before the event is sent.
+          const certain = isTest && inputOptions.forceRuleId !== undefined &&
+            topfiInRuleTest(decision.rule, inputOptions.forceChoice ?? null) === "certain";
+          plan.topfi = { job_id: null, latest_end_at: null, last_reason: null, ...(certain ? { test_certain: true } : {}) };
         }
         const onlyIgnore = actions.length > 0 && actions.every((action) => action.type === "ignore");
         if (onlyIgnore) status = "ignored";

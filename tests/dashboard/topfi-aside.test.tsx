@@ -668,4 +668,15 @@ describe("Topfi-Seite: letzte Delegation", () => {
       expect(find("[data-event-log-detail-heading]")).toHaveFocus();
     }
   });
+
+  it("always sends the test to Topfi, without a box to allow it", async () => {
+    const app = await setup({ topfiStatus: status() });
+    openTopfi();
+    const button = screen.getByRole("button", { name: "Topfi testen" });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(within(page()).queryByRole("checkbox", { name: /senden/u })).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi/test")).map((call) => call.body))
+      .toEqual([{ run_fx: true }]));
+  });
 });

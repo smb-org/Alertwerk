@@ -597,7 +597,8 @@ export abstract class ChannelTopfi extends ChannelBase {
             payload: eventPayload, isTest: currentQueued.is_test === 1 });
           const options = parseJson(currentQueued.opts);
           const isReplay = Number.isSafeInteger(currentTopfiPlan.replay_of);
-          const simulated = currentQueued.is_test === 1 && (!isRecord(options) || options.runFx !== true);
+          const simulated = currentQueued.is_test === 1 && currentTopfiPlan.test_certain !== true &&
+            (!isRecord(options) || options.runFx !== true);
           const precheck = !this.topfiDelegationEnabled() ? "disabled" : !secret ? "not_configured" :
             !TOPFI_TYPES.includes(currentQueued.event_type as typeof TOPFI_TYPES[number]) ? "unsupported_type" :
               !envelope || envelope.bytes > MAX_ENVELOPE_BYTES ? "too_large" : currentQueued.blocked === 1 ? "blocked" :
