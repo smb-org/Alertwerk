@@ -184,7 +184,7 @@ test("vom Anlegen bis zum Overlay spielt das Video der Person, für alle anderen
   await expect(first).toContainText(name);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // Getestet wird die gewählte Person; mit der Tabelle allein gibt es nichts zu prüfen.
+  // Getestet wird die gewählte Person; mit der Tabelle allein ist die Antwort ohne Prüfung klar.
   const bar = page.locator("[data-rule-test-bar]");
   const summary = bar.locator("[data-test-summary]");
   await expect(summary).toHaveText("Person_B · Neuer Sub · Stufe 1");
@@ -192,15 +192,17 @@ test("vom Anlegen bis zum Overlay spielt das Video der Person, für alle anderen
   await bar.locator("[data-test-person]").selectOption({ label: "Person_A" });
   await bar.getByRole("button", { name: "Fertig" }).click();
   await expect(summary).toHaveText("Person_A · Neuer Sub · Stufe 1");
+  await expect(bar.locator("[data-rule-answer]")).toHaveText("greift bei den Personen der Liste");
   await expect(bar.locator("[data-rule-check]")).toHaveCount(0);
 
   // Mit einer weiteren Bedingung wertet die Prüfung den Entwurf wirklich aus, mit der ID der gewählten Person.
-  await page.locator("#add-condition").click();
-  await page.locator("#conditions .condition").last().getByLabel("Feld", { exact: true }).selectOption("twitch.tier");
   const check = page.waitForRequest((request) => request.url().endsWith("/preview") && request.method() === "POST" &&
     (request.postData() ?? "").includes('"user_id":"1001"'));
-  await bar.locator("[data-rule-check]").click();
+  await page.locator("#add-condition").click();
+  await page.locator("#conditions .condition").last().getByLabel("Feld", { exact: true }).selectOption("twitch.tier");
   await check;
+  await expect(bar.locator("[data-rule-answer]")).toHaveText("würde greifen");
+  await bar.locator("[data-rule-check]").click();
   await expect(bar.locator("[data-rule-verdict]")).toHaveText(/^Diese Regel würde greifen/u);
   await expect(bar.locator(".condition-result").filter({ hasText: "Video je Person (2 Personen)" }))
     .toContainText("passt");

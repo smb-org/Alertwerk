@@ -84,8 +84,8 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
   - `shell/`: Rahmen mit Leiste, Kopf, Ansichten (`views.ts`), Speicherstand, Meldungen und Live-Rückfrage.
-  - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom, Widgets); Fenster „Testwerte“ und Regler-Knopf, auch für Regel und Alert-Editor. `event-log/`: Ansicht „Ereignisse“.
-  - `rules/`: Linienplan und Regel-Editor. `editor/`: Galerie, Alert-Editor, Szene.
+  - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom, Widgets); Fenster „Testwerte“, auch für Regel und Alert-Editor, und Regler-Knopf, auch für den Alert-Editor. `event-log/`: Ansicht „Ereignisse“.
+  - `rules/`: Linienplan und Regel-Editor; Testzeile (`RuleTestPanel.tsx`) mit der Antwort, ob die Regel greift (`rule-check.ts` für Anfrage und Wortlaut, `use-rule-check.ts` für den Ablauf). `editor/`: Galerie, Alert-Editor, Szene.
   - `widgets/`: Ansicht „Widgets“ (`WidgetsSection.tsx`), Liste plus Formular je Art (`HotWordsForm.tsx`, `TextImageForm.tsx`, gemeinsamer Entwurf in `widget-draft.ts`, Feld mit Fehlerzeile in `WidgetField.tsx`), Schalter zum Ein- und Ausblenden (auch im Pult), Abfrage und Schreibwege (`widget-data.ts`, auch für die Szene), Texte zu Zuständen und Fehlern (`widget-texts.ts`).
   - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
   - `color/`: Farbfeld mit Farbwähler, für jede Farbe der Oberfläche; `editor/layer-colors.ts` bindet es an die Farben einer Ebene.

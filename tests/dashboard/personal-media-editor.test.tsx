@@ -9,7 +9,7 @@ import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { PersonalMediaPerson } from "../../src/shared/personal-media";
 import type { Rule, RuleCondition } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
-import { testSetting } from "./test-setting";
+import { ruleAnswered, testSetting } from "./test-setting";
 
 const personA: PersonalMediaPerson = { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [12] };
 const personB: PersonalMediaPerson = { user_id: "1002", login: "person_b", display_name: "Person_B", media_ids: [15] };
@@ -805,10 +805,6 @@ describe("Hinweise im Editor", () => {
 describe("Testen mit einer Person", () => {
   // Zu prüfen gibt es nur etwas, wenn neben der Tabelle eine Bedingung steht.
   const tier: RuleCondition = { field: "twitch.tier", op: "eq", value: "1000" };
-  const check = async () => {
-    await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
-    fireEvent.click(find("[data-rule-check]"));
-  };
   const send = async () => {
     await vi.waitFor(() => expect(find("[data-rule-test-send]").disabled).toBe(false));
     const before = sent("POST", "/test").length;
@@ -824,8 +820,8 @@ describe("Testen mit einer Person", () => {
     const summary = () => find("[data-test-summary]").textContent;
     expect(summary()).toBe("Person_A · Neuer Sub · Stufe 1");
     choose("1002");
-    await check();
-    await vi.waitFor(() => expect(previews()).toHaveLength(1));
+    await ruleAnswered();
+    expect(previews()).toHaveLength(1);
     expect(previews()[0]!.body.fields).toMatchObject({ user_id: "1002", user_login: "person_b", user_name: "Person_B" });
     expect(summary()).toBe("Person_B · Neuer Sub · Stufe 1");
 
@@ -844,13 +840,13 @@ describe("Testen mit einer Person", () => {
   it("zeigt mit einer Person kein Feld „Name“; ihr Name gilt überall, die ID nur als `force_person_id`", async () => {
     await open([makeRule(1, "Persönlich", [tier, table(personA, personB)])]);
     choose("1002");
-    fireEvent.click(screen.getByRole("button", { name: "Testwerte einstellen" }));
+    fireEvent.click(find("[data-test-summary]"));
     const dialog = within(document.querySelector<HTMLElement>("dialog.lv-values")!);
     expect(dialog.queryByRole("textbox", { name: "Name" })).toBeNull();
     fireEvent.change(dialog.getByRole("combobox", { name: /Stufe/u }), { target: { value: "2000" } });
     fireEvent.submit(document.querySelector("dialog.lv-values form")!);
-    await check();
-    await vi.waitFor(() => expect(previews()).toHaveLength(1));
+    await ruleAnswered();
+    expect(previews()).toHaveLength(1);
     const body = await send();
     expect(body.fields).toMatchObject({ tier: "2000", user_login: "person_b", user_name: "Person_B" });
     expect(previews()[0]!.body.fields).toEqual({ ...body.fields as object, user_id: "1002" });
@@ -859,8 +855,8 @@ describe("Testen mit einer Person", () => {
 
   it("lässt beide Anfragen ohne Tabelle, wie sie waren", async () => {
     await open([makeRule(1, "Ohne", [{ field: "twitch.user_id", op: "eq", value: "1001" }])]);
-    await check();
-    await vi.waitFor(() => expect(previews()).toHaveLength(1));
+    await ruleAnswered();
+    expect(previews()).toHaveLength(1);
     const body = await send();
     expect(body).not.toHaveProperty("force_person_id");
     expect(body.fields).toEqual(previews()[0]!.body.fields);
@@ -868,19 +864,21 @@ describe("Testen mit einer Person", () => {
     expect(body.fields).not.toHaveProperty("user_login");
   });
 
-  it("zeigt kein Ergebnis für eine Person, die nicht mehr gewählt ist", async () => {
+  it("prüft neu, sobald eine andere Person gewählt ist, und verwirft die überholte Antwort", async () => {
     await open([makeRule(1, "Persönlich", [tier, table(personA, personB)])]);
-    await check();
-    await vi.waitFor(() => expect(find("[data-rule-verdict]")).not.toBeNull());
-    choose("1002");
-    expect(find("[data-rule-verdict]")).toBeNull();
-
+    await ruleAnswered();
     const asked = gate((call) => call.path.endsWith("/preview"));
-    await check();
+    choose("1002");
+    expect(find("[data-rule-answer]")).toHaveAttribute("aria-busy", "true");
     await vi.waitFor(() => expect(asked.asked()).toBe(true));
     choose("1001");
     await act(async () => { asked.open(); await tick(); });
-    expect(find("[data-rule-verdict]")).toBeNull();
+    // Das Ergebnis der ersten Person gilt noch: keine neue Anfrage, und die späte Antwort ersetzt es nicht.
+    expect(find("[data-rule-answer]")).toHaveAttribute("aria-busy", "false");
+    choose("1002");
+    expect(find("[data-rule-answer]")).toHaveAttribute("aria-busy", "true");
+    await ruleAnswered();
+    expect(previews().map((call) => (call.body.fields as { user_id?: string }).user_id)).toEqual(["1001", "1002", "1002"]);
   });
 
   it("vergisst die Wahl beim Regelwechsel", async () => {

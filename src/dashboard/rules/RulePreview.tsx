@@ -11,12 +11,11 @@ export type PreviewSource = "ready" | "loading" | "failed";
 const sourceMessages = { loading: "Vorschau wird geladen …", failed: "Die Vorschau ist nicht verfügbar." };
 
 /**
- * Vorschau der gewählten Regel mit ihren ungespeicherten Änderungen. `checkedText` ist der Text aus
- * „Würde die Regel greifen?“ und steht anstelle der Bildunterschrift. `sample` sind die Testwerte der Regel.
+ * Vorschau der gewählten Regel mit ihren ungespeicherten Änderungen. `sample` sind die Testwerte der Regel.
  */
-export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, alertSource, checkedText, sample }: {
+export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, alertSource, sample }: {
   channelId: string; rule: Rule; ruleSource: PreviewSource; forcedIndex: number | null;
-  alerts: ReadonlyArray<{ id: number; name: string; doc?: AlertDocument }>; alertSource: PreviewSource; checkedText: string | null;
+  alerts: ReadonlyArray<{ id: number; name: string; doc?: AlertDocument }>; alertSource: PreviewSource;
   sample: TestSample;
 }) {
   const sceneSize = useSavedSceneSize(channelId);
@@ -26,13 +25,13 @@ export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, 
 
   if (result?.kind === "topfi") return <>
     <TopfiScenePreview channelId={channelId} />
-    <PreviewText variant={variant} caption={checkedText ?? "Topfi spielt diesen Alert."} />
+    <PreviewText variant={variant} caption="Topfi spielt diesen Alert." />
   </>;
 
   const alert = result?.kind === "alert" ? alerts.find((item) => item.id === result.alert_id) : undefined;
   if (alert?.doc) return <AlertPreview channelId={channelId} alert={{ name: alert.name, doc: alert.doc }}
     eventType={rule.event_type} conditions={rule.conditions} textOverride={rule.text_override}
-    variant={variant} caption={checkedText} forRule sample={sample} />;
+    variant={variant} forRule sample={sample} />;
 
   let message: string;
   if (ruleSource !== "ready") message = sourceMessages[ruleSource];
@@ -44,6 +43,6 @@ export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, 
   else message = alert ? sourceMessages.failed : "Der Alert dieser Regel fehlt.";
   return <>
     <div className="aside-preview scene-ratio-preview" style={sceneRatioStyle(sceneSize)}><p>{message}</p></div>
-    <PreviewText variant={variant} caption={checkedText} />
+    <PreviewText variant={variant} caption={null} />
   </>;
 }

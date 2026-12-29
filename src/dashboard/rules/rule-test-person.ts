@@ -17,7 +17,7 @@ export function effectiveTestPerson(people: readonly PersonalMediaPerson[],
   return people.find((person) => person.user_id === chosenId) ?? people[0] ?? null;
 }
 
-/** Testwerte für „Würde die Regel greifen?“: Die Prüfung stellt nichts zu, deshalb geht die ID mit, damit die Tabelle trifft. */
+/** Testwerte für die Prüfung, ob die Regel greift: Sie stellt nichts zu, deshalb geht die ID mit, damit die Tabelle trifft. */
 export function personCheckFields(fields: Record<string, unknown>,
   person: PersonalMediaPerson | null): Record<string, unknown> {
   return person ? { ...fields, user_id: person.user_id, ...nameFields(person) } : fields;
