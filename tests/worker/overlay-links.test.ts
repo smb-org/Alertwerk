@@ -222,7 +222,8 @@ describe("WebSocket", () => {
     page.socket.send(JSON.stringify({ t: "topfi_msg", type: "ready" }));
     await inObject(id, (object) => object.notifyWidgets());
     await page.settle();
-    expect(page.messages).toEqual([]);
+    // Only its own list: after its `hello` and with the notice.
+    expect(page.messages).toEqual([1, 2].map(() => ({ t: "widgets", now: expect.any(Number), scene: { w: scene.w, h: scene.h }, items: [] })));
     expect([main.closed, page.closed]).toEqual([[], []]);
   });
 

@@ -3,6 +3,7 @@ import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElem
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { isRecord, parseJson } from "../helpers";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
+import { hideUnplacedWidgets } from "../widgets/scenes";
 import { removeWidgetRows } from "../widgets/store";
 import { ACTOR_MISSING, isChangeActor } from "./actor";
 import { AuthorizationError, type CheckedSession } from "./authorize";
@@ -410,7 +411,7 @@ function writeAlert(ctx: ChangeContext, step: AlertStep, now: number): void {
     step.name, step.doc, now, step.id);
 }
 
-/** Whether it is shown stays as it is. */
+/** Whether it is shown stays as it is, except in scenes it is no longer in. */
 function writeWidget(ctx: ChangeContext, step: WidgetStep, now: number): void {
   if (step.op === "insert") ctx.sql.exec(
     "INSERT INTO widget (id, record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -421,6 +422,7 @@ function writeWidget(ctx: ChangeContext, step: WidgetStep, now: number): void {
   for (const [overlay, x, y, sw] of step.places) {
     ctx.sql.exec("INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)", step.id, overlay, x, y, sw);
   }
+  hideUnplacedWidgets(ctx, step.id);
 }
 
 /** A new rule gets its place from the order of its event type, which follows. */

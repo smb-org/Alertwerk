@@ -34,6 +34,8 @@ type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
   x: number | null; y: number | null; sw: number | null; shown_at: number | null; hide_at: number | null;
   data: string | null;
+  /** Whether the widget is shown in the scene it was read for. */
+  is_here: number;
 };
 
 /** Whether a widget of this kind may be created, on every way that creates one. */
@@ -152,29 +154,26 @@ export function hasChatWidget(ctx: Pick<ChangeContext, "sql">): boolean {
     .some(({ kind }) => widgetKindInfo(kind)?.needsChat === true);
 }
 
-/** All widgets, or the one with this id. */
-export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null): WidgetRow[] {
+/**
+ * All widgets, or the one with this id, with the place they have in a scene. `is_here` follows `scenes.ts`: a run without any
+ * row that counts is shown in the first scene.
+ */
+export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null, overlay: string = MAIN_OVERLAY): WidgetRow[] {
   return ctx.sql.exec<WidgetRow>(
     `SELECT widget.id, widget.record_id, widget.kind, widget.name, widget.settings, widget.revision,
-       place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data
+       place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data,
+       place.overlay IS NOT NULL AND live.shown_at IS NOT NULL AND (here.overlay IS NOT NULL OR place.overlay = '${MAIN_OVERLAY}' AND
+         NOT EXISTS (SELECT 1 FROM widget_live_overlay AS run WHERE run.widget_id = widget.id AND run.run_at = live.shown_at)) AS is_here
      FROM widget LEFT JOIN widget_place AS place ON place.widget_id = widget.id AND place.overlay = ?
        LEFT JOIN widget_live AS live ON live.widget_id = widget.id
-     ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, MAIN_OVERLAY, ...(id === null ? [] : [id])).toArray();
+       LEFT JOIN widget_live_overlay AS here
+         ON here.widget_id = widget.id AND here.overlay = place.overlay AND here.run_at = live.shown_at
+     ${id === null ? "" : "WHERE widget.id = ?"} ORDER BY widget.id`, overlay, ...(id === null ? [] : [id])).toArray();
 }
 
 /** Where the widget is, or where a new one would be if the place is missing. */
 export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): WidgetPlace {
   return x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw };
-}
-
-/** Whether the widget is in the scene. A later version can leave one with places in other scenes only. */
-export function isPlaced({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): boolean {
-  return x !== null && y !== null && sw !== null;
-}
-
-/** `isPlaced` for one widget, without loading it and the round it may have. */
-export function hasPlace(ctx: Pick<ChangeContext, "sql">, id: number): boolean {
-  return ctx.sql.exec("SELECT 1 FROM widget_place WHERE widget_id = ? AND overlay = ?", id, MAIN_OVERLAY).toArray().length > 0;
 }
 
 /** Of the data only the notice: the rest is not meant for anybody outside. */
@@ -184,7 +183,7 @@ function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
     place: placeOf(row),
     live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
-    chat: widgetChatState(ctx, kind), overlay_outdated: shown_at !== null && isPlaced(row) && overlayWidgetOutdated(owner, kind)
+    chat: widgetChatState(ctx, kind), overlay_outdated: row.is_here === 1 && overlayWidgetOutdated(owner, kind)
   };
 }
 

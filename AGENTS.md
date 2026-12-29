@@ -40,6 +40,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `widgets/`: Widgets, die im Overlay eingeblendet werden, freie Funktionen mit schmalem Kontext (`context.ts`).
     - `store.ts`: lesen, anlegen, ändern, löschen, je mit Eintrag im Verlauf (`changeElement`); ob eine Art angelegt werden darf.
     - `live.ts`: ein- und ausblenden (`widget_live` samt `widget_live_overlay`, ohne Eintrag im Verlauf), Fälliges ausblenden, die Nachrichten `widgets` und `widget_data` senden; laufende Runde im Speicher mit der Datenbank abgleichen, laden und verwerfen.
+    - `scenes.ts`: in welchen Szenen ein Widget liegt und in welchen sein Lauf zu sehen ist (`widget_live_overlay`); blendet dort aus, wo es nicht mehr liegt.
     - `kinds.ts`: was eine Art auf dem Server tut: ob es etwas zu zeigen gibt, ihr Stand und was das Overlay bekommt (auch Bildadressen).
     - `hot-words-round.ts`: Runde von Hot Words: zählen, Stimmen zurücknehmen, Wörter sperren, feste Antworten, Grenzen, Rangliste, gespeicherten Stand prüfen.
     - `chat-tap.ts`: Chat vor den Regeln mithören: `!hotwords`, Zählen, Zeitgeber für Senden und Zwischenstand; einzige Stelle für Schlüssel mit `w:` in `seen_id`.

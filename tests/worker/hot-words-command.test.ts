@@ -6,7 +6,7 @@ import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
 import type { HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { widgetKindInfo } from "../../src/shared/widgets";
-import { addChannel, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
+import { addChannel, call, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
   alarmAt, changeWidget, newWidget, openPage, PLACE, planAlarms, SETTINGS, show, unplace, votesOf, widgets, withoutReconciliation,
@@ -382,6 +382,7 @@ describe("removing a word", () => {
     const { channel, widget } = await withWidget();
     await show(channel, widget);
     await write(channel, MOD, "!hotwords weg blöd");
+    await call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
     await show(channel, widget);
     await write(channel, VIEWER, "blöd");
     expect(await labelsOf(channel)).toEqual([["blöd", 1]]);

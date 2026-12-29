@@ -8,14 +8,17 @@ export interface WidgetContext extends ChangeContext, ChatStateContext {
   runtime: WidgetRuntime;
   blockTerms(): string[];
   isSuspended(): boolean;
-  /** Every connection of a page of the first scene, whatever it is able to show. Widgets are shown nowhere else yet. */
+  /** Every connection of a page, of whichever scene and whatever it is able to show. */
   widgetSockets(): WebSocket[];
-  /** The page that gets the alerts. Asking must have no effect on who that is. */
+  /** The page of the first scene that gets the alerts. Asking must have no effect on who that is. */
   overlayOwner(): WebSocket | null;
-  /** The scene of the channel, as alerts are placed in it. */
+  /** The size of the first scene. Those of the others are in `overlay` (`readOverlay`). */
   sceneSize(): { w: number; h: number };
-  /** The address of an image for the overlay, null for one that is missing. It holds a token: only for the pages. */
-  mediaUrl(id: number): string | null;
+  /**
+   * The address of an image for the pages of a scene, null for one that is missing or while the scene has no token. It holds
+   * the token of that scene: nobody else may get it.
+   */
+  mediaUrl(id: number, overlay: string): string | null;
   send(socket: WebSocket, message: unknown): void;
   /** Lifts `available`, so that a kind can be tested before it is released. */
   testMode: boolean;

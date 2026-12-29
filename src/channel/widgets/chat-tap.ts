@@ -13,7 +13,8 @@ import {
 } from "./live";
 import { wasRemoved } from "./moderation";
 import { sevenTvEmote } from "./seventv";
-import { decodeWidgetSettings, hasPlace } from "./store";
+import { placedOverlays, shownOverlays } from "./scenes";
+import { decodeWidgetSettings } from "./store";
 
 /**
  * Before the id of a message in `seen_id`, for a command that was obeyed. Only this file reads and writes these rows: the
@@ -40,8 +41,8 @@ export interface WidgetRuntime {
   isUnsent: boolean;
   /** When the timer last looked after the pages, also if there was nothing to send. Not part of the round. */
   lastSentAt: number;
-  /** What every open page shows of each widget: its view as a text. Without an entry nobody knows. */
-  lastSent: Map<number, string>;
+  /** What every open page of a scene shows of each widget, by the key of the scene: its view as a text. Without an entry nobody knows. */
+  lastSent: Map<string, Map<number, string>>;
   /** Set exactly while something is unsent or unsaved. */
   timer: ReturnType<typeof setTimeout> | null;
   /** Made of the settings with this text. */
@@ -106,34 +107,36 @@ function readCommand(ctx: ChatTapContext, { message }: Record<string, unknown>, 
 function obeySwitch(ctx: ChatTapContext, command: Exclude<HotWordsCommand, { type: "remove" }>, event: Record<string, unknown>,
   messageId: string, now: number): void {
   // Not `readWidgets`: anybody in the chat gets here, and the data of a round can be large.
-  const widget = ctx.sql.exec<{ id: number; settings: string; shown_at: number | null; hide_at: number | null }>(
-    `SELECT widget.id, widget.settings, live.shown_at, live.hide_at
+  const widget = ctx.sql.exec<{ id: number; settings: string; last_shown_at: number | null }>(
+    `SELECT widget.id, widget.settings, MAX(live.shown_at, COALESCE((SELECT MAX(shown_at) FROM widget_live_overlay AS here
+       WHERE here.widget_id = widget.id AND here.run_at = live.shown_at), 0)) AS last_shown_at
      FROM widget LEFT JOIN widget_live AS live ON live.widget_id = widget.id
      WHERE widget.kind = 'hot_words' ORDER BY widget.id LIMIT 1`).toArray()[0];
   if (!widget || !mayOperate(ctx, event, settingsOf(widget.settings).operators)) return;
   // Without a place nothing is switched: `writeShown` would refuse, but a running one would still be hidden.
-  if (!hasPlace(ctx, widget.id)) return;
+  if (placedOverlays(ctx, widget.id).length === 0) return;
   const { lastToggleAt, timing } = ctx.runtime;
-  // Showing in any way locks through `shown_at`, also after a restart. That a command hid the widget is only in memory.
-  if (command.type !== "stop" && now - Math.max(widget.shown_at ?? 0, lastToggleAt) < timing.toggleLockMs) return;
+  // Showing in any way and in any scene locks through `shown_at`, also after a restart. That a command hid the widget is only in memory.
+  if (command.type !== "stop" && now - Math.max(widget.last_shown_at ?? 0, lastToggleAt) < timing.toggleLockMs) return;
   if (wasObeyed(ctx, messageId)) return;
   const answers = command.type === "answers" ? command.answers : null;
   if (answers?.some(({ label }) => matchesHotWordBlockTerms(label, ctx.blockTerms()))) return;
 
-  // The pages have already hidden one that is overdue, even if the alarm is late.
-  const isShown = widget.hide_at !== null && widget.hide_at > now;
+  // In any scene. The pages have already hidden one that is overdue, even if the alarm is late.
+  const isShown = shownOverlays(ctx, widget.id, now).length > 0;
   let hasSwitched = false as boolean;
   ctx.transaction(() => {
     if (answers || command.type === "toggle" && !isShown) {
-      hasSwitched = writeShown(ctx, widget.id, now, answers).ok;
+      hasSwitched = writeShown(ctx, widget.id, now, { answers }).ok;
       if (!hasSwitched) return;
-    } else hasSwitched = writeHidden(ctx, widget.id);
+    } else hasSwitched = writeHidden(ctx, widget.id) !== null;
     noteObeyed(ctx, messageId, now);
   });
   if (!hasSwitched) return;
   ctx.runtime.lastToggleAt = now;
   ctx.wake();
-  announceSwitch(ctx, widget.id);
+  // Showing met no run that goes on, so it began one; hiding ended one.
+  announceSwitch(ctx, widget.id, "run");
 }
 
 /**

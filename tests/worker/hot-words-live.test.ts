@@ -225,10 +225,11 @@ describe("sending", () => {
     const news = await openPage(channel);
     await write(channel, ANNA, "ja");
     await time.pass(channel, 0);
+    await call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
     await show(channel, widget);
     await write(channel, BEN, "nein");
     await time.pass(channel, sendMs - 1);
-    expect((await news()).map(({ t }) => t as string)).toEqual(["widget_data", "widgets"]);
+    expect((await news()).map(({ t }) => t as string)).toEqual(["widget_data", "widgets", "widgets"]);
     await time.pass(channel, 1);
     expect(await news()).toMatchObject([{ t: "widget_data", data: { rows: [row("nein", 1)] } }]);
   });

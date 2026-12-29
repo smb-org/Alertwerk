@@ -346,8 +346,7 @@ export class ChannelObject extends ChannelTestHooks {
     this.writeKv(`${attachment.role}_owner_gen`, String(Math.max(attachment.ownerGen, persistedGeneration)));
     socket.serializeAttachment(attachment);
     if (attachment.role === "overlay") this.sendTopfiHello(socket);
-    // Widgets are only in the first scene yet, and their images carry its token.
-    if (attachment.role === "overlay" && overlay === MAIN_OVERLAY) sendWidgets(this.widgetContext(), socket);
+    if (attachment.role === "overlay") sendWidgets(this.widgetContext(), socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     this.trackBackgroundWork(this.nextWake());
   }

@@ -1,7 +1,6 @@
 import type { HotWordsSettings } from "../../shared/hot-words";
 import type { TextImageData, TextImageSettings } from "../../shared/text-image";
 import { widgetMedia } from "../changes/references";
-import type { WidgetContext } from "./context";
 import { parseRound, roundView, startRound, type HotWordsRound } from "./hot-words-round";
 
 /** What a kind does on the server with `widget_live.data`, which only the kind itself understands. */
@@ -12,8 +11,8 @@ export interface ServerWidgetKind {
   start(settings: Record<string, unknown>): unknown;
   /** The data out of what is stored, checked. The others get this, or what the kind has in memory, and trust both. */
   read(stored: unknown): unknown;
-  /** What the overlay gets of the data. */
-  view(data: unknown, settings: Record<string, unknown>, blockTerms: readonly string[], mediaUrl: WidgetContext["mediaUrl"]): unknown;
+  /** What the pages of a scene get of the data. `mediaUrl` gives the addresses for that scene. */
+  view(data: unknown, settings: Record<string, unknown>, blockTerms: readonly string[], mediaUrl: (id: number) => string | null): unknown;
   /** Code of a notice for the dashboard, or null. */
   notice(data: unknown): string | null;
 }

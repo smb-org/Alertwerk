@@ -209,6 +209,7 @@ describe("in a round", () => {
 
     // Delivered again in the next round, which goes by its own beginning, also after a restart.
     await vi.waitFor(() => { expect(Date.now()).toBeGreaterThan(first + 1); });
+    await call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
     await show(channel, widget);
     for (const restart of [false, true]) {
       if (restart) await evictDurableObject(env.CHANNEL.getByName(channel.id));
@@ -530,6 +531,7 @@ describe("the round in memory", () => {
       showWidget(ctx, id as number, now);
       tap(ANNA);
       expect(ctx.runtime.round!.words.ja!.n).toBe(1);
+      hideWidget(ctx, id as number);
       showWidget(ctx, id as number, now);
       tap(BEN);
       expect(votesOf(ctx.runtime.round!)).toEqual({ [BEN]: ["ja"] });
