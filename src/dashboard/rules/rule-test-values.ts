@@ -32,6 +32,8 @@ export interface RuleTestValues {
   type: EventType;
   /** Neu oder Resub; `null` bei anderen Regeln und als Geschenk. */
   kind: SubKind | null;
+  /** Die Art, die aus den Bedingungen folgt. */
+  presetKind: SubKind | null;
   fields: Record<string, unknown>;
   /** Die abgeleiteten Werte, im Fenster die Vorgabe. */
   defaults: Record<string, unknown>;
@@ -50,9 +52,9 @@ export function hasSideEffects(rule: Pick<Rule, "always_actions" | "choices">): 
 
 export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, catalogFields: FieldDescriptor[], input: RuleTestInput,
   { gift, person }: { gift: boolean; person: PersonalMediaPerson | null }): RuleTestValues {
-  const preset: SubKind | null = rule.event_type !== "alertwerk.sub" || gift ? null
+  const presetKind: SubKind | null = rule.event_type !== "alertwerk.sub" || gift ? null
     : concreteSubType({ conditions: rule.conditions }) === SUB_KIND_TYPES.renewal ? "renewal" : "new";
-  const kind = preset && (input.kind ?? preset);
+  const kind = presetKind && (input.kind ?? presetKind);
   const type = gift ? GIFT_EVENT : kind ? SUB_KIND_TYPES[kind] : rule.event_type as EventType;
   const conditions = kind ? { ...rule.conditions, all: conditionsOfKind(rule.conditions.all, kind) } : rule.conditions;
   const derived = ruleTestFields({ event_type: rule.event_type, conditions }, catalogFields);
@@ -63,8 +65,8 @@ export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, ca
   const own = testBodyFields(type, values) ?? {};
   if (Object.hasOwn(own, "cumulative_months")) own["ctx.sub_months"] = own.cumulative_months;
   return {
-    type, kind, defaults, fields: { ...defaults, ...own }, hidden: nameless ? ["user_name"] : [],
-    own: [...(kind !== preset ? [eventLabels[type]!] : []), ...ownTexts(type, own)],
+    type, kind, presetKind, defaults, fields: { ...defaults, ...own }, hidden: nameless ? ["user_name"] : [],
+    own: [...(kind !== presetKind ? [eventLabels[type]!] : []), ...ownTexts(type, own)],
     sample: { type, values: personSendTest(own, person).fields, conditions: gift ? { ...conditions,
       all: conditions.all.filter((condition) => fieldForCondition(GIFT_EVENT, condition.field) !== undefined) } : conditions }
   };

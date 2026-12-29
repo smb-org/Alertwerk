@@ -453,20 +453,20 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setPreview(null);
   }
 
-  /** Eine andere Regel oder ein anderer Entwurf im Editor. */
-  function nextSelection(): void {
+  /** Neue Auswahl im Editor. `next` ist ihr `draftKey`: Dieselbe Regel und derselbe Entwurf behalten die eigenen Testwerte. */
+  function nextSelection(next: string | null): void {
     selectionGeneration.current += 1;
     nextEdit();
     setForceChoice("");
     setTestPersonId(null);
-    setTestInput(NO_TEST_INPUT);
+    if (next === null || next !== selectedKey) setTestInput(NO_TEST_INPUT);
   }
 
   function switchType(next: RuleEventType): void {
     if (next === eventType) return;
     setView("line");
     stash();
-    nextSelection();
+    nextSelection(null);
     setEventType(next);
     setSelectedRuleState(null);
     setCreating(false);
@@ -489,7 +489,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   function selectRule(rule: Rule): void {
     if (dirty && selectedRule?.id === rule.id) { setPane("edit"); return; }
     stash();
-    nextSelection();
+    nextSelection(draftKey(rule));
     setPane("edit");
     setSelectedRuleState(rule);
     setDraft(normalizeRuleForSentenceEditor(rule));
@@ -504,7 +504,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   function startNewRule(type: RuleEventType = eventType): void {
     // Eine schon begonnene neue Regel dieser Art geht weiter: Ihr Entwurf kommt mit der Auswahl zurück.
     stash();
-    nextSelection();
+    nextSelection("new:" + type);
     setView("line");
     setEventType(type);
     setPane("edit");
@@ -656,7 +656,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (editingNew) discard();
     else stash();
     dropDraft(newKey);
-    nextSelection();
+    nextSelection(null);
     setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
@@ -848,7 +848,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       return;
     }
     stash();
-    nextSelection();
+    nextSelection(draftKey(rule));
     setView("line");
     setEventType(rule.event_type);
     clearPreview();
@@ -904,7 +904,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
   const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
   const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
-  const testPanel = <RuleTestPanel summary={testSummary(test, fields)} pane={pane} test={test} input={testInput} onInput={setTestInput}
+  const testPanel = <RuleTestPanel summary={testSummary(test, fields)} pane={pane} ruleKey={testInputKey} test={test} input={testInput} onInput={setTestInput}
     target={selectedSaved ? "„" + (selectedSaved.is_fallback ? "Sonst" : selectedSaved.name) + "“" : "Neue Regel"}
     preview={preview} lists={lists} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}

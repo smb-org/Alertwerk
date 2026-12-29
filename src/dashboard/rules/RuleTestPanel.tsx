@@ -72,7 +72,7 @@ export function testSummary({ fields: values, own }: Pick<RuleTestValues, "field
 /** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection, weil jede Entwurfsänderung sie verwirft. */
 export function RuleTestPanel({ target, pane, summary, preview, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
   sideEffects, runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend,
-  people = [], personId = null, onPerson, test, input = NO_TEST_INPUT, onInput }: {
+  people = [], personId = null, onPerson, ruleKey = null, test, input = NO_TEST_INPUT, onInput }: {
   target: string; pane: "list" | "edit"; summary: string; preview: RuleCheckResult | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
   /** Die getestete Regel hat Zusatzaktionen; ohne sie gibt es den Haken nicht. */
@@ -83,6 +83,8 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   /** Personen der Tabelle „Video je Person“; ohne sie gibt es die Auswahl nicht. */
   people?: readonly PersonalMediaPerson[] | undefined; personId?: string | null | undefined;
   onPerson?: ((userId: string) => void) | undefined;
+  /** Die gespeicherte Regel, der die eigenen Testwerte gehören; `null` bei einer neuen. */
+  ruleKey?: string | null | undefined;
   /** Für das Fenster „Testwerte“; ohne sie gibt es den Regler nicht. */
   test?: RuleTestValues | undefined; input?: RuleTestInput | undefined; onInput?: ((input: RuleTestInput) => void) | undefined;
 }) {
@@ -96,6 +98,12 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   const byCheck = openedByCheck && checkable;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  // Wechselt die Regel von selbst, schließt ihr Fenster. Eine neue behält es beim ersten Speichern, wie ihre Werte.
+  const [seenRuleKey, setSeenRuleKey] = useState(ruleKey);
+  if (seenRuleKey !== ruleKey) {
+    setSeenRuleKey(ruleKey);
+    if (seenRuleKey !== null) setEditing(false);
+  }
   const pop = useRef<HTMLDivElement>(null);
   // Eine Kante des Fensters steht an der Kante seines Auslösers, solange es ins Bild passt.
   useLayoutEffect(() => {
@@ -210,7 +218,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
         <legend>Art</legend>
         {(Object.keys(SUB_KIND_TYPES) as SubKind[]).map((kind) => <label className="property-check" key={kind}>
           <input type="radio" name="rule-test-kind" data-test-kind={kind} checked={test.kind === kind}
-            onChange={() => onInput?.({ ...input, kind })} />{eventLabels[SUB_KIND_TYPES[kind]]}</label>)}
+            onChange={() => onInput?.({ ...input, kind: kind === test.presetKind ? null : kind })} />{eventLabels[SUB_KIND_TYPES[kind]]}</label>)}
       </fieldset>}
     </TestValuesDialog>}
   </div>;

@@ -65,6 +65,12 @@ describe("new sub or resub", () => {
       kind: "renewal", own: [], defaults: { cumulative_months: 12 } });
   });
 
+  it("names the preset kind beside the chosen one", () => {
+    expect(sub([], { kind: "renewal" })).toMatchObject({ kind: "renewal", presetKind: "new" });
+    expect(sub([{ field: "ctx.sub_months", op: "gte", value: 12 }], { kind: "new" })).toMatchObject({ kind: "new", presetKind: "renewal" });
+    expect(values("channel.raid", []).presetKind).toBeNull();
+  });
+
   it("sends a rule without conditions as a resub with own months in both keys", () => {
     const test = sub([], { kind: "renewal", values: { cumulative_months: "12", "message.text": "Ein Jahr!" } });
     expect(test).toMatchObject({ type: "channel.subscription.message", kind: "renewal", own: ["Resub", "Monate 12", "Nachricht Ein Jahr!"] });

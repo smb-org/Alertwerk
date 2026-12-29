@@ -7,7 +7,7 @@ import "../styles/test-values.css";
 type Values = Record<string, string>;
 
 /**
- * Testwerte als Überlagerung: ein natives Dialogfenster, Escape schließt und der Fokus geht zurück.
+ * Testwerte als Überlagerung: ein natives Dialogfenster, Escape und „Zurück“ im Browser schließen, der Fokus geht zurück.
  * Mit `send` sendet der Fuß den Test (Pult); ohne gelten Änderungen sofort, der Fuß setzt zurück oder schließt.
  */
 export function TestValuesDialog({ type, values, onChange, defaults, hidden, children, send, onReset, onClose }: {
@@ -24,11 +24,20 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const close = useRef(onClose);
+  useEffect(() => { close.current = onClose; });
   useEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
     const dialog = ref.current!;
     dialog.showModal();
-    return () => { dialog.close(); trigger?.focus({ preventScroll: true }); };
+    // „Zurück“ blendet die Ansicht nur aus; das Fenster sperrte sonst die nächste.
+    const leave = () => close.current();
+    window.addEventListener("popstate", leave);
+    return () => {
+      window.removeEventListener("popstate", leave);
+      dialog.close();
+      if (!trigger?.closest("[hidden]")) trigger?.focus({ preventScroll: true });
+    };
   }, []);
   const set = (path: string, value: string) => onChange({ ...values, [path]: value });
 

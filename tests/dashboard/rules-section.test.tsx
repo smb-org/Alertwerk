@@ -4209,6 +4209,62 @@ describe("own test values of a rule", () => {
     expect(facts()).toBe(": Anzahl Raider 50");
   });
 
+  describe("when the same rule is opened again", () => {
+    const setName = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); done(); };
+
+    it("keeps the own values, from the list and from the plan", async () => {
+      mount();
+      await open(77);
+      setName();
+      fireEvent.click(find("[data-pane-back]"));
+      await open(77);
+      expect(facts()).toContain("Name Kim");
+      fireEvent.click(button("Linienplan"));
+      await vi.waitFor(() => expect(find("[data-rule-stop='77']")).not.toBeNull());
+      fireEvent.click(find("[data-rule-stop='77']"));
+      await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+      expect(facts()).toContain("Name Kim");
+      await open(78);
+      await open(77);
+      expect(facts()).toBe(": Anzahl Raider 50");
+    });
+
+    it("keeps those of a rule nobody has chosen yet", async () => {
+      mount();
+      await vi.waitFor(() => expect(find<HTMLTextAreaElement>("#name").value).toBe("Round trip"));
+      setName();
+      await open(77);
+      expect(facts()).toContain("Name Kim");
+    });
+
+    it("keeps those of a new rule until it is another draft", async () => {
+      mount();
+      await open(77);
+      fireEvent.click(find("[data-new-rule]"));
+      setName();
+      fireEvent.change(find("#name"), { target: { value: "Frisch" } });
+      fireEvent.click(find("[data-new-rule]"));
+      expect(find<HTMLTextAreaElement>("#name").value).toBe("Frisch");
+      expect(facts()).toContain("Name Kim");
+      await open(77);
+      expect(facts()).toBe(": Anzahl Raider 50");
+    });
+  });
+
+  it("follows the conditions again after choosing the preset kind", async () => {
+    mount();
+    await open(79, "alertwerk.sub");
+    fireEvent.click(button("Testwerte einstellen"));
+    const kind = (name: string) => within(dialog()).getByRole("radio", { name });
+    fireEvent.click(kind("Resub"));
+    fireEvent.click(kind("Neuer Sub"));
+    rules = rules.map((rule) => rule.id === 79 ? { ...rule, revision: 5,
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] } } : rule);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.rules("1234") }); });
+    await vi.waitFor(() => expect(kind("Resub")).toBeChecked());
+    expect(facts()).not.toContain("eigene Werte");
+  });
+
   describe("when the shown rule changes by itself", () => {
     const setName = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); done(); };
     const shownRule = () => find<HTMLTextAreaElement>("#name").value;
@@ -4222,6 +4278,21 @@ describe("own test values of a rule", () => {
       await reload();
       await vi.waitFor(() => expect(shownRule()).toBe("Zweite"));
       expect(facts()).toBe(": Anzahl Raider 50");
+    });
+
+    it("closes the open window with the rule that is gone, not with another one", async () => {
+      mount();
+      await open(77);
+      fireEvent.click(button("Testwerte einstellen"));
+      type("textbox", /Name/u, "Kim");
+      rules = [RAID, SUB];
+      await reload();
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='78']")).toBeNull());
+      expect(within(dialog()).getByRole("textbox", { name: /Name/u })).toHaveValue("Kim");
+      rules = [SECOND, SUB];
+      await reload();
+      await vi.waitFor(() => expect(shownRule()).toBe("Zweite"));
+      expect(find("dialog")).toBeNull();
     });
 
     it("goes back to the preset when another rule moves up and none was chosen", async () => {
@@ -4259,9 +4330,11 @@ describe("own test values of a rule", () => {
       fireEvent.click(find("[data-new-rule]"));
       fireEvent.change(find("#name"), { target: { value: "Frisch" } });
       setName();
+      fireEvent.click(button("Testwerte einstellen"));
       saveRules();
       await vi.waitFor(() => expect(find<HTMLInputElement>("#rule-id").value).toBe("90"));
       expect(facts()).toContain("Name Kim");
+      expect(within(dialog()).getByRole("textbox", { name: /Name/u })).toHaveValue("Kim");
     });
   });
 

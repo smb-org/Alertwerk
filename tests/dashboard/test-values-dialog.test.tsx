@@ -67,6 +67,31 @@ describe("Testwerte-Fenster ohne Senden", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("closes on „Zurück“ of the browser with the current callback", () => {
+    const [first, current] = [vi.fn(), vi.fn()];
+    const dialog = (onClose: () => void) => <TestValuesDialog type="channel.raid" values={{}} onChange={vi.fn()} onClose={onClose} />;
+    const view = render(dialog(first));
+    view.rerender(dialog(current));
+    fireEvent.popState(window);
+    expect(first).not.toHaveBeenCalled();
+    expect(current).toHaveBeenCalledOnce();
+    view.unmount();
+    fireEvent.popState(window);
+    expect(current).toHaveBeenCalledOnce();
+  });
+
+  it("gives the focus back after „Zurück“ only when the view is still shown", () => {
+    for (const hidden of [false, true]) {
+      const { trigger } = show({ type: "channel.raid" });
+      screen.getByRole("textbox", { name: "Name" }).focus();
+      trigger.parentElement!.hidden = hidden;
+      fireEvent.popState(window);
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(document.activeElement === trigger, String(hidden)).toBe(!hidden);
+      cleanup();
+    }
+  });
+
   it("keeps typed keys away from the page behind", () => {
     const onKeyDown = vi.fn();
     render(<div onKeyDown={onKeyDown}><TestValuesDialog type="channel.raid" values={{}} onChange={vi.fn()} onClose={vi.fn()} /></div>);
