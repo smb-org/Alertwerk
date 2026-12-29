@@ -1,4 +1,5 @@
 import type { ChangeActor } from "../../shared/changes";
+import { isDocumentTooLarge } from "../../shared/compose";
 import type { PlacedAlertInfo } from "../../shared/overlays";
 import type { AlertFrame } from "../../shared/types";
 import { validateWidgetPlace } from "../../shared/widgets";
@@ -51,7 +52,7 @@ export function placeAlerts(ctx: PlaceAlertsContext, input: { overlay: unknown; 
     const conflict = identityConflict(row, item);
     if (conflict) return { ...conflict, id: item.id };
     const change = changeOf(ctx, overlay, row, item);
-    if (change === "unreadable") return invalid([{ field: `alerts[${String(index)}].doc`, code: "object_required" }]);
+    if (typeof change === "string") return invalid([{ field: `alerts[${String(index)}].doc`, code: change }]);
     if (change) changes.push(change);
   }
   if (changes.length === 0) return { ok: true, alerts: [] };
@@ -71,8 +72,11 @@ export function placesToCopy(ctx: OverlayContext, recordId: unknown): StoredAler
   return readAlertPlaces(ctx, recordId).filter(([overlay]) => overlayExists(ctx, overlay));
 }
 
-/** What has to be written, null if nothing. A place in the first scene needs a document that can be read. */
-function changeOf(ctx: OverlayContext, overlay: string, row: AlertRow, wanted: WantedAlert): AlertChange | "unreadable" | null {
+/**
+ * What has to be written, null if nothing, or why the document cannot be: a place in the first scene needs one that can be
+ * read and is not too large with its `frame`.
+ */
+function changeOf(ctx: OverlayContext, overlay: string, row: AlertRow, wanted: WantedAlert): AlertChange | "object_required" | "document_too_large" | null {
   const isMain = overlay === MAIN_OVERLAY;
   const doc = parseJson(row.doc);
   const frame = isRecord(doc) && isRecord(doc.frame) ? doc.frame as unknown as AlertFrame : null;
@@ -82,10 +86,11 @@ function changeOf(ctx: OverlayContext, overlay: string, row: AlertRow, wanted: W
   if (!isMoved && wanted.on === (isMain ? row.on !== 0 : row.on === 1)) return null;
   const change = { row, on: wanted.on, place, doc: row.doc, frame };
   if (!isMain || !isMoved) return change;
-  if (!isRecord(doc)) return "unreadable";
+  if (!isRecord(doc)) return "object_required";
   // Without a frame the alert fills the first scene, so that is the size of its canvas.
   const moved = { ...(frame ?? ctx.sceneSize()), ...place };
-  return { ...change, doc: JSON.stringify({ ...doc, frame: moved }), frame: moved };
+  const json = JSON.stringify({ ...doc, frame: moved });
+  return isDocumentTooLarge(json) ? "document_too_large" : { ...change, doc: json, frame: moved };
 }
 
 function write({ sql }: PlaceAlertsContext, overlay: string, { row, on, place, doc }: AlertChange, now: number): void {

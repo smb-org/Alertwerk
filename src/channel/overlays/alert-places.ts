@@ -83,13 +83,14 @@ export function currentPlace(overlay: string, row: Record<"x" | "y" | "sw", numb
 
 /**
  * Tells for each alert, by its `record_id` and its document, its switch and its place in the first scene and in every scene
- * that has a row for it. Reads the rows of all alerts at once.
+ * that has a row for it. Reads the rows of all alerts that exist at once; those of deleted or replaced ones stay unread.
  */
 export function alertPlaceViews(ctx: OverlayContext): (recordId: string, doc: unknown) => AlertPlaceInfo[] {
   const scenes = readOverlays(ctx).map(({ key }) => key);
   const rows = new Map<string, Map<string, PlaceRow>>();
   for (const { alert_record_id: recordId, ...row } of ctx.sql.exec<PlaceRow & { alert_record_id: string }>(
-    `SELECT alert_record_id, overlay, x, y, sw, "on" FROM overlay_alert`).toArray()) {
+    `SELECT alert_record_id, overlay, x, y, sw, "on" FROM overlay_alert
+     WHERE alert_record_id IN (SELECT record_id FROM alert)`).toArray()) {
     const places = rows.get(recordId) ?? new Map<string, PlaceRow>();
     rows.set(recordId, places.set(row.overlay, row));
   }

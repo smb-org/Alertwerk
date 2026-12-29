@@ -77,11 +77,14 @@ export function insertOverlay({ sql }: Pick<ChangeContext, "sql">, { key, name, 
  * Changes only what `patch` names; the places in the scene are in percent and stay. The first scene has only its name here,
  * because its size is a setting. It has no revision either, so `expected_revision` and `expected_record_id` do not count.
  *
+ * `bumpTopfiVersion` is called in the transaction if the size changes and Topfi is in this scene.
+ *
  * Afterwards, only if it is `resized`: send its pages their widgets, which carry the size of the scene (`sendWidgets`), and
  * the settings of Topfi if that is in this scene.
  */
 export function updateOverlay(ctx: OverlayStoreContext, key: string,
-  patch: { name?: unknown; w?: unknown; h?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): OverlayResult<{ resized: boolean }> {
+  patch: { name?: unknown; w?: unknown; h?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number,
+  bumpTopfiVersion?: () => void): OverlayResult<{ resized: boolean }> {
   const before = readStored(ctx, key);
   if (!before) return NOT_FOUND;
   const conflict = before.revision === null ? null : identityConflict({ revision: before.revision, record_id: key }, patch);
@@ -94,12 +97,16 @@ export function updateOverlay(ctx: OverlayStoreContext, key: string,
       : sizeProblems({ w, h }))];
   if (problems.length > 0) return invalid(problems);
 
-  ctx.transaction(() => changeElement(ctx, { kind: "overlay", key, actor, now }, () => {
-    if (isMain) ctx.writeKv(MAIN_NAME_KEY, name);
-    else ctx.sql.exec("UPDATE overlay SET name = ?, w = ?, h = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?",
-      name, w as number, h as number, now, key);
-  }));
-  return { ok: true, overlay: readStored(ctx, key)!, resized: w !== before.w || h !== before.h };
+  const resized = w !== before.w || h !== before.h;
+  ctx.transaction(() => {
+    changeElement(ctx, { kind: "overlay", key, actor, now }, () => {
+      if (isMain) ctx.writeKv(MAIN_NAME_KEY, name);
+      else ctx.sql.exec("UPDATE overlay SET name = ?, w = ?, h = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?",
+        name, w as number, h as number, now, key);
+    });
+    if (resized && topfiOverlay(ctx) === key) bumpTopfiVersion?.();
+  });
+  return { ok: true, overlay: readStored(ctx, key)!, resized };
 }
 
 /**

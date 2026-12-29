@@ -183,6 +183,28 @@ describe("PUT /alerts/places in der ersten Szene", () => {
     expect(await place(channel, "main", item(own, false))).toMatchObject([{ frame: null, places: [inMain(false)] }]);
     expect(await sql(channel, "SELECT doc FROM alert WHERE id = ?", own.id)).toEqual([{ doc: "{kaputt" }]);
   });
+
+  it("ein Dokument, das mit dem Rahmen zu groß würde, wird abgelehnt, Aus- und Einschalten geht", async () => {
+    const channel = await addChannel();
+    const [other, full] = [await framed(channel, "Anderer"), await newAlert(channel, "Voll")];
+    const bytes = (text: string): number => new TextEncoder().encode(text).byteLength;
+    const base = documentWith(null);
+    const free = 64 * 1024 - bytes(JSON.stringify(base));
+    // Mostly characters of two bytes: the limit counts bytes.
+    const prompt = "ä".repeat(Math.floor(free / 2)) + "x".repeat(free % 2);
+    const text = JSON.stringify({ ...base, ai: { enabled: false, prompt } });
+    expect(bytes(text)).toBe(64 * 1024);
+    await sql(channel, "UPDATE alert SET doc = ? WHERE id = ?", text, full.id);
+    const before = await everything(channel);
+
+    expect(await put(channel, "main", [item(other, true, PLACE), item(full, true, PLACE)]))
+      .toEqual(invalid("alerts[1].doc", "document_too_large"));
+    expect(await everything(channel)).toEqual(before);
+
+    const [off] = await place(channel, "main", item(full, false));
+    await place(channel, "main", item(off!, true));
+    expect(await sql(channel, "SELECT doc FROM alert WHERE id = ?", full.id)).toEqual([{ doc: text }]);
+  });
 });
 
 describe("Ein Aufruf", () => {

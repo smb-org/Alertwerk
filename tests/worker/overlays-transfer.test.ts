@@ -217,6 +217,24 @@ describe("Import", () => {
     expect(await scenes(source)).toEqual(there);
   });
 
+  it("nach zweimaligem Import nennen die Alerts ihre Plätze, die Zeilen der ersetzten Alerts bleiben", async () => {
+    const [{ channel: source }, channel] = [await setup(), await addChannel()];
+    const body = await exportOf(source);
+    await accepted(importInto(channel, body));
+    const placed = async (): Promise<Json[]> => sql(channel, "SELECT alert_record_id, overlay FROM overlay_alert ORDER BY 1, 2");
+    const replaced = await placed();
+    expect(replaced).not.toEqual([]);
+    await accepted(importInto(channel, body));
+    const [irl, pause] = [await sceneOf(channel, "IRL"), await sceneOf(channel, "Pause")];
+
+    const dance = ((await call(channel, "GET", "/alerts")).alerts as Json[]).find(({ name }) => name === "Tanz")!;
+    expect(dance.places).toEqual([{ overlay: "main", on: false, place: null },
+      { overlay: irl.record_id, on: true, place: { x: 5, y: 60.5, sw: 30 } },
+      { overlay: pause.record_id, on: false, place: { x: 1, y: 2, sw: 3 } }]);
+    expect((await call(channel, "GET", `/alerts/${String(dance.id)}`)).places).toEqual(dance.places);
+    expect(await placed()).toEqual(expect.arrayContaining(replaced));
+  });
+
   it("„main“ ist immer die erste Szene, gleich wie sie heißt, und bekommt den Namen der Sicherung", async () => {
     const channel = await addChannel();
     await nameMain(channel, "Stream");
@@ -336,7 +354,10 @@ describe("Import", () => {
     ["der Name der ersten Szene", { overlays: [scene, { key: "main", name: "IRL" }] }, "overlays[0].name", "duplicate"],
     ["ein Name der ersten Szene, den hier schon eine andere hat", { overlays: [{ ...MAIN, name: "Belegt" }, scene] }, "overlays[0].name", "duplicate"],
     ["eine zu kleine Szene", { overlays: [MAIN, { ...scene, w: 199 }] }, "overlays[1].w", "range"],
-    ["eine Größe mit Komma", { overlays: [MAIN, { ...scene, h: 500.5 }] }, "overlays[1].h", "range"]
+    ["eine Größe mit Komma", { overlays: [MAIN, { ...scene, h: 500.5 }] }, "overlays[1].h", "range"],
+    ["ein Schlüssel, der ein Objekt ist", { overlays: [MAIN, { ...scene, key: { toString: 1 } }] }, "overlays[1].key", "text"],
+    ["eine Breite, die ein Objekt ist", { overlays: [MAIN, { ...scene, w: { toString: 1 } }] }, "overlays[1].w", "range"],
+    ["eine Höhe, die ein Objekt ist", { overlays: [MAIN, { ...scene, h: { toString: 1 } }] }, "overlays[1].h", "range"]
   ])("ein Fehler in den Szenen ändert nichts: %s", async (_what, more, field, code) => {
     const channel = await addChannel();
     await addOverlay(channel.id, { name: "Belegt" });

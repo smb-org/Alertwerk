@@ -227,6 +227,24 @@ describe("Szene ändern", () => {
     });
   });
 
+  it("ruft für eine neue Größe der Szene von Topfi in der Transaktion zurück, sonst nicht", async () => {
+    await inChannel((ctx) => {
+      const [irl, gaming] = [added(ctx), added(ctx, "Gaming")];
+      ctx.writeKv("topfi", JSON.stringify({ overlay: irl.key }));
+      let calls = 0;
+      const bump = (): void => { calls += 1; };
+      const before = snapshot(ctx);
+      expect(() => updateOverlay(ctx, irl.key, { w: 720, ...identity(irl) }, testActor, NOW, () => { throw new Error("nein"); }))
+        .toThrow("nein");
+      expect(snapshot(ctx)).toEqual(before);
+      updateOverlay(ctx, gaming.key, { w: 720, ...identity(gaming) }, testActor, NOW, bump);
+      updateOverlay(ctx, irl.key, { name: "Unterwegs", ...identity(irl) }, testActor, NOW, bump);
+      expect(calls).toBe(0);
+      updateOverlay(ctx, irl.key, { w: 720, expected_revision: 2, expected_record_id: irl.key }, testActor, NOW, bump);
+      expect(calls).toBe(1);
+    });
+  });
+
   it("lehnt Unbekanntes, Veraltetes und Ungültiges ab, ohne etwas zu ändern", async () => {
     await inChannel((ctx) => {
       const irl = added(ctx);

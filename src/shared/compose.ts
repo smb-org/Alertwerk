@@ -109,13 +109,18 @@ export function stripInertMedia(doc: unknown): unknown {
   return isChanged ? { ...doc, layers } : doc;
 }
 
+/** `json` as `JSON.stringify` writes the document, which is how it is stored. */
+export function isDocumentTooLarge(json: string): boolean {
+  return new TextEncoder().encode(json).byteLength > 64 * 1024;
+}
+
 export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<number, string>): CompositionValidation {
   const errors: CompositionIssue[] = [];
   const add = (path: string, code: string): void => { errors.push({ path, code }); };
   if (!isRecord(value)) return { valid: false, errors: [{ path: "$", code: "object_required" }] };
 
   const json = JSON.stringify(value);
-  if (new TextEncoder().encode(json).byteLength > 64 * 1024) add("$", "document_too_large");
+  if (isDocumentTooLarge(json)) add("$", "document_too_large");
   if (value.v !== 2) add("v", "version");
   if (hasOwn(value, "frame") && (!isRecord(value.frame) || Object.keys(value.frame).length !== 5 ||
       !Number.isInteger(value.frame.w) || !inRange(value.frame.w, 50, 4096) ||

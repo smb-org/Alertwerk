@@ -320,7 +320,9 @@ describe("Ändern", () => {
     const version = async (): Promise<number> =>
       Number((await sql(channel, "SELECT value FROM kv WHERE key = 'topfi_overlay_config_version'"))[0]!.value);
     const before = await version();
-    await ask(channel, "PUT", `/overlays/${irl.key}`, { w: 1_280, h: 720, ...identity(irl) });
+    const renamed = await ask(channel, "PUT", `/overlays/${irl.key}`, { name: "Neu", ...identity(irl) });
+    expect(await version(), "a new name is no new version").toBe(before);
+    await ask(channel, "PUT", `/overlays/${irl.key}`, { w: 1_280, h: 720, ...identity(renamed.body!) });
     expect(await version()).toBe(before + 1);
     await vi.waitFor(() => expect(page.messages.filter(({ t }) => t === "topfi_config")).toEqual([
       { t: "topfi_config", version: before + 1, src: expect.stringContaining("https://topfi.example/"), scene: { w: 1_280, h: 720 } }]));

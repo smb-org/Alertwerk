@@ -71,14 +71,11 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     if (body instanceof Response) return body;
     const key = overlay[1]!;
     const changed = updateOverlay(ctx, key, { name: body.name, w: body.w, h: body.h, expected_revision: body.expected_revision,
-      expected_record_id: body.expected_record_id }, actor, Date.now());
+      expected_record_id: body.expected_record_id }, actor, Date.now(), () => { ctx.bumpTopfiVersion(); });
     if (!changed.ok) return refuse(changed);
     if (changed.resized) {
       sendWidgets(ctx);
-      if (topfiOverlay(ctx) === key) {
-        ctx.bumpTopfiVersion();
-        ctx.notifyTopfi();
-      }
+      if (topfiOverlay(ctx) === key) ctx.notifyTopfi();
     }
     return apiJson(describer(ctx)(changed.overlay));
   }

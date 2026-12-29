@@ -90,7 +90,9 @@ export function readOverlaySection(ctx: OverlayContext, input: readonly unknown[
     if (names.has(name)) report(`${path}.name`, "duplicate");
     names.add(name);
     for (const { field, code } of sizeProblems({ w, h })) report(`${path}.${field}`, code);
-    further.push({ path, exportKey: String(key), name, w: Number(w), h: Number(h) });
+    // Only what passed the checks: a value out of JSON need not turn into a string or a number without throwing.
+    further.push({ path, exportKey: isOverlayKey(key) ? key : "", name,
+      w: typeof w === "number" ? w : 0, h: typeof h === "number" ? h : 0 });
   });
   const { path: mainPath, name: mainName } = main ?? { path: "overlays", name: null };
   if (mainName === null) report("overlays", "main_required");
