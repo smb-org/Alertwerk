@@ -1,6 +1,8 @@
+import { createStandardAlertDocument } from "../../src/composition-presets";
 import { openKind, openLine, openView } from "./navigation";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
+import { call, openOverlay } from "./zuschnitt-helpers";
 
 interface RuleApiItem { id: number; record_id: string; revision: number }
 const rulesByPage = new WeakMap<import("@playwright/test").Page, RuleApiItem[]>();
@@ -679,4 +681,51 @@ test("line names stay cut out of their lines, also with a draft on an unfolded t
     .filter((name) => getComputedStyle(name).backgroundColor === "rgba(0, 0, 0, 0)").map((name) => name.textContent));
   expect(bare).toEqual([]);
   await expect(page.locator(".plan-label")).toHaveCount(await page.locator("[data-line]").count());
+});
+
+test("eine Sub-Regel ohne Bedingungen spielt mit eigenen Testwerten als Resub im Overlay", async ({ page }) => {
+  const doc = createStandardAlertDocument();
+  const message = doc.layers.find((layer) => layer.id === "message");
+  if (message?.type === "text") message.text = "{name} seit {months} Monaten";
+  const alert = await call<{ id: number }>(page, "POST", "/alerts",
+    { name: `Resub-Test ${crypto.randomUUID()}`, doc, expected_revision: 0 });
+  expect(alert.status, JSON.stringify(alert.body)).toBe(201);
+  const rule = await call<{ id: number }>(page, "POST", "/rules", {
+    event_type: "alertwerk.sub", name: `Sub ohne Bedingungen ${crypto.randomUUID()}`, enabled: true, priority: 0,
+    conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+    choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alert.body.id }] }], expected_revision: 0
+  });
+  expect(rule.status, JSON.stringify(rule.body)).toBe(201);
+
+  try {
+    await page.reload();
+    await openLine(page, "alertwerk.sub");
+    await page.locator(`#rules [data-rule-id="${String(rule.body.id)}"] .rule-info`).click();
+    const bar = page.locator("[data-rule-test-bar]");
+    await expect(bar.locator("[data-rule-test-send]")).toHaveText("In OBS abspielen");
+    await expect(bar.locator("[data-rule-check]")).toHaveCount(0);
+
+    await bar.getByRole("button", { name: "Testwerte einstellen" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator('[data-test-kind="renewal"]').check();
+    await dialog.getByRole("slider", { name: /Monate/u }).fill("12");
+    await dialog.getByRole("textbox", { name: "Name" }).fill("Testgast");
+    await dialog.getByRole("button", { name: "Fertig" }).click();
+    await expect(dialog).toHaveCount(0);
+
+    const overlay = await openOverlay(page);
+    await bar.locator("[data-rule-test-send]").click();
+    await expect(overlay.locator("#canvas")).toContainText("Testgast seit 12 Monaten", { timeout: 15_000 });
+    await overlay.close();
+  } finally {
+    // Erst die Regel, sie verweist auf den Alert; der ist gesperrt, solange er noch spielt.
+    const current = (await call<{ rules: RuleApiItem[] }>(page, "GET", "/rules")).body.rules
+      .find((item) => item.id === rule.body.id)!;
+    await call(page, "DELETE", `/rules/${String(current.id)}`,
+      { expected_revision: current.revision, expected_record_id: current.record_id });
+    const stored = (await call<{ alerts: RuleApiItem[] }>(page, "GET", "/alerts")).body.alerts
+      .find((item) => item.id === alert.body.id)!;
+    await expect.poll(async () => (await call(page, "DELETE", `/alerts/${String(stored.id)}`,
+      { expected_revision: stored.revision, expected_record_id: stored.record_id })).status, { timeout: 30_000 }).not.toBe(409);
+  }
 });
