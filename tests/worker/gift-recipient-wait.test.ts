@@ -242,6 +242,18 @@ describe("a name goes to one gift only", () => {
     expect([await stampOf(channel, "g1"), await stampOf(channel, "g2")]).toEqual([undefined, undefined]);
   });
 
+  it("a total alone never rules a gift out: a notice that fits none of the open gifts is dropped", async () => {
+    const { channel } = await giftChannel();
+    await sendGift(channel, "g10", { total: 10 });
+    await sendGift(channel, "g11", { total: 11 });
+    await tell(channel, "n12", TOM, { total: 12 });
+    expect(await hints(channel)).toBeNull();
+    await sendGift(channel, "g12", { total: 12 });
+    later(HOLD_MS);
+    await settle(channel);
+    expect(await statuses(channel, "g10", "g11", "g12")).toEqual(["queued:jemanden", "queued:jemanden", "queued:jemanden"]);
+  });
+
   it("a second gift right after a matched one needs the total, too", async () => {
     const { channel } = await giftChannel();
     await sendGift(channel, "g1");
@@ -484,6 +496,20 @@ describe("order and cooldown", () => {
       later(HOLD_MS);
       for (let tick = 0; tick < 3; tick += 1) await settle(channel);
       expect(await status(channel, "g1", "s1")).toEqual(["queued", "cooldown"]);
+    });
+
+    it("a rule that starts to take the gift while it waits holds its subs, too", async () => {
+      const channel = await sharedChannel([{ cooldown_s: 60, include_gifts: true, enabled: false }]);
+      await sendGift(channel, "g1");
+      const { rules } = await call(channel, "GET", `/rules?event_type=${SUB}`);
+      const before = (rules as Json[]).find((entry) => entry.name === "Davor")!;
+      await save(channel, before, before.choices as Json[], { name: "Davor", include_gifts: true, cooldown_s: 60 });
+      await subscribe(channel, "s1");
+      expect(await status(channel, "g1", "s1")).toEqual(["pending_eval", "pending_eval"]);
+      later(HOLD_MS);
+      for (let tick = 0; tick < 3; tick += 1) await settle(channel);
+      expect(await status(channel, "g1", "s1")).toEqual(["queued", "cooldown"]);
+      expect((await eventOf(channel, "g1")).rule_id).toBe(before.id);
     });
 
     it("a sub with a cooldown of another rule plays at once", async () => {

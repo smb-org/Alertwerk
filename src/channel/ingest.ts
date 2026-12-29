@@ -30,7 +30,7 @@ import {
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { readPersonalMedia } from "../shared/personal-media";
 import { ruleNeedsRecipient } from "./eventsub";
-import { endGiftWait, singleGift, takeGiftHint, testGiftStamp } from "./gift-recipient";
+import { endGiftWait, pendingRule, singleGift, takeGiftHint, testGiftStamp } from "./gift-recipient";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
@@ -438,7 +438,10 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         trace = decision.trace;
         status = "pending_eval";
         plan = { ctx: decision.snapshot, pending_fields: decision.fields };
-        if (waitsForRecipient) plan.hold_until = now + SUB_NOTICE_HOLD_MS;
+        if (waitsForRecipient) {
+          plan.hold_until = now + SUB_NOTICE_HOLD_MS;
+          plan.hold_rules = pendingRule(this.evaluationRules(type), trace)?.state;
+        }
         if (subscribeNoticeHoldRequired) plan.notice_hold_required = true;
         if (subscriptionBaselineGeneration !== undefined) {
           plan.sub_baseline_generation = subscriptionBaselineGeneration;

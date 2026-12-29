@@ -1,5 +1,7 @@
 import { giftTestStamp } from "../fixtures";
 import type { GiftStamp } from "../shared/gift-recipient";
+import type { DecisionTrace } from "../rules";
+import type { Rule } from "../shared/types";
 import { isRecord, isSubscriptionTier, isTwitchId, parseJson } from "./helpers";
 import type { EventActor, EventSqlRow } from "./types";
 
@@ -79,7 +81,9 @@ const isNear = (left: SingleGift, right: SingleGift): boolean => left.gifterId =
 /**
  * Die einzige Zuordnung, für beide Reihenfolgen. Kommt ein zweites Geschenk oder ein zweiter Hinweis infrage, entscheidet
  * nur die Gesamtzahl. Schon zugeordnete und abgelaufene Geschenke zählen dabei mit: Die erste Zuordnung kann falsch
- * gewesen sein, und ein verspäteter Hinweis darf nicht das nächste Geschenk treffen.
+ * gewesen sein, und ein verspäteter Hinweis darf nicht das nächste Geschenk treffen. Solange ein nahes Geschenk ohne
+ * Zuordnung da ist, wird ein unpassender Hinweis verworfen, auch wenn die Gesamtzahlen es ausschließen würden: Die Zahl
+ * allein schließt nie aus.
  */
 function belongTogether(gift: SingleGift, hint: SingleGift, gifts: readonly SingleGift[],
   hints: readonly SingleGift[]): boolean {
@@ -133,12 +137,24 @@ export function endGiftWait(sql: SqlStorage, row: EventSqlRow, now: number): str
   return ended;
 }
 
+type RuleState = Pick<Rule, "id" | "record_id" | "revision" | "enabled">;
+
+/** Die Regel, die in der Spur auf `pending` steht, und der Stand aller eingeschalteten Regeln bis zu ihr. */
+export function pendingRule(rules: readonly RuleState[], trace: unknown): { index: number; state: string } | null {
+  const entries = isRecord(trace) && Array.isArray(trace.rules) ? trace.rules as DecisionTrace["rules"] : [];
+  const id = entries.find((entry) => entry.outcome === "pending")?.id;
+  const enabled = rules.filter((rule) => rule.enabled);
+  const index = enabled.findIndex((rule) => rule.id === id);
+  return index < 0 ? null : { index,
+    state: enabled.slice(0, index + 1).map((rule) => `${rule.record_id ?? rule.id}:${rule.revision}`).join() };
+}
+
 /**
  * Das früheste Geschenk, das auf seinen Namen wartet und einen dieser Cooldowns nehmen kann. Steht seine Regel fest, zählt
- * nur sie. Fehlen noch andere Angaben, zählt auch jede Regel danach.
+ * nur sie. Fehlen noch andere Angaben, zählt auch jede Regel danach. Hat sich bis zu ihr eine Regel geändert, zählen alle.
  */
 export function waitingGiftFor(sql: SqlStorage, claims: readonly CooldownClaim[],
-  giftRules: () => ReadonlyArray<{ id: number; enabled: boolean }>, beforeSeq = Number.MAX_SAFE_INTEGER): CooldownPredecessor | null {
+  giftRules: () => readonly RuleState[], beforeSeq = Number.MAX_SAFE_INTEGER): CooldownPredecessor | null {
   if (claims.length === 0) return null;
   const gifts = sql.exec<CooldownPredecessor & { user_id: string | null; trace: string | null }>(
     `SELECT seq, received_at, user_id, plan, trace FROM event WHERE status = 'pending_eval'
@@ -148,12 +164,10 @@ export function waitingGiftFor(sql: SqlStorage, claims: readonly CooldownClaim[]
   const rules = giftRules().filter((rule) => rule.enabled);
   return gifts.find((gift) => {
     const plan = parseJson(gift.plan);
-    const trace = parseJson(gift.trace);
-    const pending = isRecord(trace) && Array.isArray(trace.rules)
-      ? trace.rules.find((entry) => isRecord(entry) && entry.outcome === "pending") as { id: number } | undefined : undefined;
-    const first = rules.findIndex((rule) => rule.id === pending?.id);
-    const isChosen = first >= 0 && isRecord(plan) && Array.isArray(plan.pending_fields) && plan.pending_fields.length === 0;
-    const reachable = isChosen ? [rules[first]!] : rules.slice(Math.max(first, 0));
+    const pending = pendingRule(rules, parseJson(gift.trace));
+    const isCurrent = pending !== null && isRecord(plan) && plan.hold_rules === pending.state;
+    const isChosen = isCurrent && Array.isArray(plan.pending_fields) && plan.pending_fields.length === 0;
+    const reachable = !isCurrent ? rules : isChosen ? [rules[pending.index]!] : rules.slice(pending.index);
     return claims.some((claim) => (claim.scopeKey === "rule" || claim.scopeKey === gift.user_id) &&
       reachable.some((rule) => rule.id === claim.ruleId));
   }) ?? null;
