@@ -1,3 +1,4 @@
+import type { WidgetView } from "../../shared/widgets";
 import type { ChangeContext } from "../changes/context";
 import { MAIN_OVERLAY } from "../constants";
 import { overlayExists } from "../overlays/read";
@@ -15,6 +16,37 @@ type Sql = Pick<ChangeContext, "sql">;
 export function placedOverlays(ctx: Sql, id: number): string[] {
   return ctx.sql.exec<{ overlay: string }>("SELECT overlay FROM widget_place WHERE widget_id = ? ORDER BY overlay", id).toArray()
     .map(({ overlay }) => overlay).filter((overlay) => overlayExists(ctx, overlay));
+}
+
+/** Where a widget is, and in which of these scenes it is shown. */
+export interface WidgetScenes {
+  places: WidgetView["places"];
+  shownIn: string[];
+}
+
+/**
+ * `shownOverlays` and the places of one widget or with null of all, in one go and in the order of `known`, which names the
+ * scenes that exist. A run that is overdue still counts here, as it does for the pages until the alarm has hidden it.
+ */
+export function readWidgetScenes(ctx: Sql, known: readonly string[], id: number | null): (widgetId: number) => WidgetScenes {
+  const bindings = id === null ? [] : [id];
+  const places = ctx.sql.exec<{ widget_id: number; overlay: string; x: number; y: number; sw: number }>(
+    `SELECT widget_id, overlay, x, y, sw FROM widget_place ${id === null ? "" : "WHERE widget_id = ?"}`, ...bindings).toArray();
+  const runs = ctx.sql.exec<{ widget_id: number; overlay: string | null }>(`SELECT live.widget_id, here.overlay
+    FROM widget_live AS live LEFT JOIN widget_live_overlay AS here ON here.widget_id = live.widget_id AND here.run_at = live.shown_at
+    ${id === null ? "" : "WHERE live.widget_id = ?"}`, ...bindings).toArray();
+  return (widgetId) => {
+    const own = known.flatMap((key) => places.filter((place) => place.widget_id === widgetId && place.overlay === key)
+      .map(({ overlay, x, y, sw }) => ({ overlay, place: { x, y, sw } })));
+    const run = runs.filter((row) => row.widget_id === widgetId).map((row) => row.overlay ?? MAIN_OVERLAY);
+    return { places: own, shownIn: own.map(({ overlay }) => overlay).filter((overlay) => run.includes(overlay)) };
+  };
+}
+
+/** How many widgets are in a scene, shown or not. */
+export function widgetCountIn(ctx: Sql, overlay: string): number {
+  return ctx.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM widget_place WHERE overlay = ? AND widget_id IN (SELECT id FROM widget)",
+    overlay).one().n;
 }
 
 /** The scenes the widget is shown in at `now`; none for a run that is overdue and only waits for the alarm. */

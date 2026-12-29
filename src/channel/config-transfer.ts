@@ -10,8 +10,8 @@ export const EXPORT_VERSION = 1;
 /** Upper bound for an import body: 100 alerts of 72 KiB each plus rules, lists and counters. */
 export const IMPORT_MAX_BYTES = 8 * 1024 * 1024;
 
-export const EXPORT_KEYS = ["format", "version", "rules", "alerts", "lists", "counters", "webhook_targets", "media",
-  "widgets", "settings"] as const;
+export const EXPORT_KEYS = ["format", "version", "rules", "overlays", "alerts", "lists", "counters", "webhook_targets",
+  "media", "widgets", "settings"] as const;
 
 export interface TransferResult { status: number; body: Record<string, unknown> }
 

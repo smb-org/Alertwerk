@@ -42,6 +42,16 @@ async function removeWidgets(page: Page): Promise<void> {
   }
 }
 
+/** Auch die Szenen gehören allen Specs; die erste lässt sich nicht löschen. */
+async function removeScenes(page: Page): Promise<void> {
+  const { overlays } = await api(page, "GET", "/overlays") as
+    { overlays: Array<{ key: string; name: string; revision: number; record_id: string }> };
+  for (const { key, name, revision, record_id } of overlays) {
+    if (name !== "Zweite im Test") continue;
+    await api(page, "DELETE", `/overlays/${key}`, { expected_revision: revision, expected_record_id: record_id });
+  }
+}
+
 /** Ein neues Widget, sobald es sich einblenden lässt: Bis dahin gleicht der Kanal seine Abos ab. */
 async function newWidget(page: Page, name: string, settings: Record<string, unknown> = {}): Promise<WidgetView> {
   await signIn(page);
@@ -53,8 +63,8 @@ async function newWidget(page: Page, name: string, settings: Record<string, unkn
 }
 
 /** Eine Overlay-Seite. Jede geladene bekommt den Stand, auch den leeren; erst dann sagt „kein Widget“ etwas aus. */
-async function openOverlay(page: Page, context: BrowserContext, widget: WidgetView) {
-  const { links } = await api(page, "GET", "/links") as { links: { overlay: string } };
+async function openOverlay(page: Page, context: BrowserContext, widget: WidgetView, url?: string) {
+  const address = url ?? (await api(page, "GET", "/links") as { links: { overlay: string } }).links.overlay;
   const overlay = await context.newPage();
   const messages: Shown[] = [];
   overlay.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
@@ -67,7 +77,7 @@ async function openOverlay(page: Page, context: BrowserContext, widget: WidgetVi
     await go();
     await expect.poll(() => messages.length).toBeGreaterThan(before);
   };
-  await load(() => overlay.goto(links.overlay));
+  await load(() => overlay.goto(address));
   return { overlay, messages, load, shown: overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`) };
 }
 
@@ -212,6 +222,34 @@ test("text and image: a schedule shows and pauses, and the entries go on where t
 
   await api(page, "POST", `/widgets/${String(widget.id)}/hide`);
   await expect(shown).toHaveCount(0);
+});
+
+test("a widget in two scenes is hidden in one and stays in the other", async ({ page, context }) => {
+  await signIn(page);
+  await removeWidgets(page);
+  await removeScenes(page);
+  const widget = await api(page, "POST", "/widgets", { kind: "text_image", name: "In zwei Szenen",
+    settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }) as WidgetView;
+  const scene = await api(page, "POST", "/overlays", { name: "Zweite im Test", w: 1080, h: 1920 }) as { key: string; url: string };
+  await api(page, "PUT", `/widgets/${String(widget.id)}`, { overlay: scene.key, place: { x: 10, y: 10, sw: 40 },
+    expected_revision: widget.revision, expected_record_id: widget.record_id });
+  const first = await openOverlay(page, context, widget);
+  const second = await openOverlay(page, context, widget, scene.url);
+
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  await expect(first.shown).toBeVisible();
+  await expect(second.shown).toBeVisible();
+
+  await api(page, "POST", `/widgets/${String(widget.id)}/hide`, { overlay: "main" });
+  await expect(first.shown).toHaveCount(0);
+  await expect(second.shown).toBeVisible();
+  // Also a page that loads now finds it only there.
+  await first.load(() => first.overlay.reload());
+  await second.load(() => second.overlay.reload());
+  await expect(second.shown).toBeVisible();
+  await expect(first.shown).toHaveCount(0);
+
+  await removeScenes(page);
 });
 
 test("Hot Words counts the chat until the streamer stops it", async ({ page, context }) => {

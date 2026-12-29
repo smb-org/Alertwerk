@@ -2,8 +2,10 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import adminSource from "../../src/channel/admin.ts?raw";
 import apiSource from "../../src/changes-api.ts?raw";
+import overlayRoutesSource from "../../src/channel/overlays/routes.ts?raw";
 import widgetRoutesSource from "../../src/channel/widgets/routes.ts?raw";
 import indexSource from "../../src/index.ts?raw";
+import overlaysApiSource from "../../src/overlays-api.ts?raw";
 import widgetsApiSource from "../../src/widgets-api.ts?raw";
 import { createSessionCookie } from "../../src/crypto";
 import { DirectoryObject } from "../../src/directory";
@@ -63,7 +65,6 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "POST /admin/channels/*/suspend": logged("Sperren", "Freigeben", "Sperre im Alarm"),
   "POST /__test/session": { not: "nur mit TEST_MODE auf localhost" },
   "POST /__test/chat": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
-  "POST /__test/overlay": { not: "nur mit TEST_MODE auf localhost, sonst unbekannt" },
   "GET /auth/login": SESSION, "GET /auth/me": SESSION, "POST /auth/logout": SESSION,
   "GET /auth/authorize": { not: "leitet zu Twitch weiter, erst die Rückkehr speichert" },
   "GET /auth/callback": logged("Autorisieren"),
@@ -101,6 +102,14 @@ const WIDGETS_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, "POST 
 const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS, "POST /widgets/*/show": OPERATION,
   "POST /widgets/*/hide": OPERATION, ...WIDGET_WRITES };
 
+/** `src/overlays-api.ts`, and `src/channel/overlays/routes.ts`: the Worker sends the first scene to `rotateLink`. */
+const OVERLAYS_ROUTES: Record<string, Coverage> = {
+  "GET /overlays": READS, "POST /overlays": logged("Szene anlegen"), "PUT /overlays/*": logged("Szene ändern"),
+  "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen"),
+  "PUT /alerts/places": logged("Alert platzieren", "Alert ausschalten"), "PUT /topfi/overlay": logged("Topfi verlegen")
+};
+const CHANNEL_OVERLAY_ROUTES: Record<string, Coverage> = { ...OVERLAYS_ROUTES, "POST /overlays/*/rotate": logged("Szenen-Link") };
+
 /** `handleRulesCrud`: everything the Worker passes on. */
 const CHANNEL_ROUTES: Record<string, Coverage> = {
   "GET /alerts": READS, "GET /alerts/*": READS, "GET /alerts/*/usage": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
@@ -135,7 +144,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   trim: { not: "räumt Ereignisse und andere Laufzeitdaten auf" },
   inspectSchema: { not: "nur mit TEST_MODE" }, insertFixtureEvents: { not: "nur mit TEST_MODE" },
   ingest: { not: "Ereignis, steht im Event-Log; einen neuen Zähler daraus legt der Alarm an" },
-  rotateLink: logged("Overlay-Link", "Goal-Link"),
+  rotateLink: logged("Overlay-Link", "Goal-Link", "Hauptszenen-Link"),
   addWebhookTarget: logged("Webhook-Ziel anlegen"), deleteWebhookTarget: logged("Webhook-Ziel löschen"),
   createCounter: logged("Zähler anlegen"), updateCounter: logged("Zähler setzen", "Zähler setzen, neu"),
   patchCounter: logged("Zähler ändern"),
@@ -148,7 +157,7 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   listWebhookTargets: READS, listCounters: READS, counterGeneration: READS, exportConfig: READS,
   eventStatuses: READS, eventSubTypes: READS, chatRuleState: READS, getEventSubState: READS, getEventSubSyncStatus: READS,
   oauthStatus: READS, isEventSubReconcileCurrent: READS, hasEventSub: READS, overlayConfig: READS, sceneOverlayConfig: READS, topfiJob: READS,
-  getStageHolder: READS, checkLink: READS, checkSceneLink: READS, mediaIsServable: READS, getLinkGenerations: READS,
+  getStageHolder: READS, checkLink: READS, checkSceneLink: READS, mediaIsServable: READS, getLinkGenerations: READS, getOverlayLinks: READS,
   topfiStatus: { not: "fragt Topfi, speichert nur das letzte Ergebnis" }, requestTopfiCheck: TOPFI_CHECK, queueTopfiTest: EVENT,
   setEventSubSyncStatus: EVENTSUB, scheduleEventSubPartialRetry: EVENTSUB, noteSubscriptionCoverageFailures: EVENTSUB,
   setEventSubState: EVENTSUB, beginEventSubReconcile: EVENTSUB, endEventSubReconcile: EVENTSUB, persistEventSubState: EVENTSUB,
@@ -159,7 +168,8 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
 /** Reached only from within the object, so the Worker cannot be seen calling them. */
 const INTERNAL_METHODS = ["alarm", "getUserAccessToken"];
 
-const INVENTORY = { WORKER_ROUTES, CHANGES_ROUTES, WIDGETS_ROUTES, CHANNEL_ROUTES, CHANNEL_WIDGET_ROUTES, CHANNEL_METHODS };
+const INVENTORY = { WORKER_ROUTES, CHANGES_ROUTES, WIDGETS_ROUTES, OVERLAYS_ROUTES, CHANNEL_ROUTES, CHANNEL_WIDGET_ROUTES, CHANNEL_OVERLAY_ROUTES,
+  CHANNEL_METHODS };
 
 const SUPER_ADMIN_ID = "9001";
 const DAY = 24 * 60 * 60 * 1000;
@@ -297,6 +307,7 @@ const newRule = (channel: Channel, values?: Json): Promise<Json> =>
   call(channel, "POST", "/rules", { ...ruleBody(values), expected_revision: 0 });
 const newList = (channel: Channel): Promise<Json> => call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
 const newWidget = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
+const newOverlay = (channel: Channel): Promise<Json> => call(channel, "POST", "/overlays", { name: "IRL", w: 1080, h: 1920 });
 const MEMBER = { user_id: "71", login: "gast", display_name: "Gast" };
 const newMedium = async (channel: Channel): Promise<string> =>
   `/media/${String((await call(channel, "POST", "/media", undefined, true)).id)}`;
@@ -434,6 +445,29 @@ const CALLS: Record<string, Call> = {
     const widget = await newWidget(channel);
     return { method: "DELETE", path: `/widgets/${String(widget.id)}`, body: identity(widget) };
   } },
+  "Szene anlegen": { action: "create", kinds: ["overlay"], write: async () =>
+    ({ method: "POST", path: "/overlays", body: { name: "Neu", w: 1920, h: 1080 } }) },
+  "Szene ändern": { action: "update", kinds: ["overlay"], write: async (channel) => {
+    const overlay = await newOverlay(channel);
+    return { method: "PUT", path: `/overlays/${String(overlay.key)}`, body: { name: "Umbenannt", ...identity(overlay) } };
+  } },
+  "Szene löschen": { action: "delete", kinds: ["overlay"], ownerOnly: true, write: async (channel) => {
+    const overlay = await newOverlay(channel);
+    return { method: "DELETE", path: `/overlays/${String(overlay.key)}`, body: identity(overlay) };
+  } },
+  "Alert platzieren": { action: "update", kinds: ["alert"], write: async (channel) => {
+    const [overlay, alert] = [await newOverlay(channel), await newAlert(channel)];
+    return { method: "PUT", path: "/alerts/places", body: { overlay: overlay.key,
+      alerts: [{ id: alert.id, ...identity(alert), on: true, x: 10, y: 20, sw: 30 }] } };
+  } },
+  "Alert ausschalten": { action: "update", kinds: ["alert"], write: async (channel) => {
+    const alert = await newAlert(channel);
+    return { method: "PUT", path: "/alerts/places", body: { overlay: "main", alerts: [{ id: alert.id, ...identity(alert), on: false }] } };
+  } },
+  "Szenen-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async (channel) =>
+    ({ method: "POST", path: `/overlays/${String((await newOverlay(channel)).key)}/rotate` }) },
+  "Hauptszenen-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async () =>
+    ({ method: "POST", path: "/overlays/main/rotate" }) },
   "Einstellungen": { action: "update", kinds: ["settings"], write: async (channel) => ({ method: "PUT", path: "/config",
     body: { queue_max: 7, expected_revision: (await call(channel, "GET", "/config")).revision } }) },
   "Stimme": { action: "update", kinds: ["settings"], write: async (channel) => {
@@ -442,6 +476,8 @@ const CALLS: Record<string, Call> = {
   } },
   "Topfi-Einstellungen": { action: "update", kinds: ["settings"], write: async () =>
     ({ method: "PUT", path: "/topfi", body: { embed: { x: 1 } } }) },
+  "Topfi verlegen": { action: "update", kinds: ["settings"], write: async (channel) =>
+    ({ method: "PUT", path: "/topfi/overlay", body: { overlay: (await newOverlay(channel)).key } }) },
   "Topfi-Zugang setzen": { action: "update", kinds: ["topfi_secret"], write: async () =>
     ({ method: "PUT", path: "/topfi/secrets", body: TOPFI }) },
   "Topfi-Zugang entfernen": { action: "delete", kinds: ["settings", "topfi_secret"], write: async (channel) => {
@@ -590,7 +626,9 @@ const ROUTES: Record<Exclude<keyof typeof INVENTORY, "CHANNEL_METHODS">, Route[]
   CHANGES_ROUTES: readRoutes(apiSource),
   WIDGETS_ROUTES: readRoutes(widgetsApiSource),
   CHANNEL_ROUTES: readRoutes(readFunction(adminSource, "protected async handleRulesCrud(")),
-  CHANNEL_WIDGET_ROUTES: readRoutes(widgetRoutesSource)
+  CHANNEL_WIDGET_ROUTES: readRoutes(widgetRoutesSource),
+  OVERLAYS_ROUTES: readRoutes(overlaysApiSource),
+  CHANNEL_OVERLAY_ROUTES: readRoutes(overlayRoutesSource)
 };
 
 /** All methods of the class and what it inherits, without what TypeScript hides and without the hooks for tests. */
@@ -620,7 +658,7 @@ function expectPassed(name: string, sent: Passed, reached: Passed): void {
     }
     const route = ROUTES[table].find((item) => item.key === row)!;
     if (row.includes(" in ")) continue;
-    const paths = [...table === "CHANNEL_ROUTES" || table === "CHANNEL_WIDGET_ROUTES" ? reached : sent].filter((item) => item.startsWith(`${route.method} `))
+    const paths = [...table.startsWith("CHANNEL_") ? reached : sent].filter((item) => item.startsWith(`${route.method} `))
       .map((item) => item.slice(route.method.length + 1));
     expect(paths.some(route.matches), `${row} by ${paths.join(", ")}`).toBe(true);
   }
@@ -642,7 +680,8 @@ afterEach(async () => {
 });
 
 describe("Inventur", () => {
-  for (const table of ["WORKER_ROUTES", "CHANGES_ROUTES", "WIDGETS_ROUTES", "CHANNEL_ROUTES", "CHANNEL_WIDGET_ROUTES"] as const) {
+  for (const table of ["WORKER_ROUTES", "CHANGES_ROUTES", "WIDGETS_ROUTES", "OVERLAYS_ROUTES", "CHANNEL_ROUTES", "CHANNEL_WIDGET_ROUTES",
+    "CHANNEL_OVERLAY_ROUTES"] as const) {
     it(`jede Route im Quelltext ist zugeordnet, und nichts Erfundenes (${table})`, () => {
       expect(ROUTES[table].map((route) => route.key).sort()).toEqual(Object.keys(INVENTORY[table]).sort());
     });
@@ -815,6 +854,6 @@ describe("Wirkung", () => {
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);
-    expect(missing).toEqual(["POST /__test/chat", "POST /__test/overlay", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
+    expect(missing).toEqual(["POST /__test/chat", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
   });
 });

@@ -4,8 +4,8 @@ import type { ChangeContext } from "../changes/context";
 import { MAIN_OVERLAY } from "../constants";
 
 /** What the first scene is called until somebody names it. */
-const MAIN_NAME = "Hauptszene";
-const MAIN_NAME_KEY = "overlay_main_name";
+export const MAIN_NAME = "Hauptszene";
+export const MAIN_NAME_KEY = "overlay_main_name";
 
 export interface OverlayContext extends Pick<ChangeContext, "sql" | "readKv"> {
   /** The size of the first scene, which is part of the settings. */
@@ -27,8 +27,12 @@ const ROWS = `SELECT record_id, name, w, h, link_id FROM overlay
 
 const fromRow = ({ record_id: key, name, w, h, link_id: linkId }: OverlayRow): Overlay => ({ key, name, w, h, linkId });
 
+export function mainOverlayName({ readKv }: Pick<OverlayContext, "readKv">): string {
+  return readKv(MAIN_NAME_KEY) || MAIN_NAME;
+}
+
 function readMain(ctx: OverlayContext): Overlay {
-  return { key: MAIN_OVERLAY, name: ctx.readKv(MAIN_NAME_KEY) || MAIN_NAME, ...ctx.sceneSize(), linkId: null };
+  return { key: MAIN_OVERLAY, name: mainOverlayName(ctx), ...ctx.sceneSize(), linkId: null };
 }
 
 /** The first scene and then the further ones, the oldest first. */

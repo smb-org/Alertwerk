@@ -231,14 +231,14 @@ export async function readLimitedResponseText(response: Response, maxBytes: numb
 }
 
 /** Reads a JSON object of at most `maxBytes`, also if the length in the header is missing or wrong. */
-export async function readApiJson(request: Request, maxBytes: number): Promise<
+export async function readApiJson(request: Request, maxBytes: number, { allowEmpty = false } = {}): Promise<
   { ok: true; value: Record<string, unknown> } | { ok: false; status: number; error: string }
 > {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) > maxBytes)) {
     return { ok: false, status: 413, error: "body_too_large" };
   }
-  if (!request.body) return { ok: false, status: 400, error: "invalid_json" };
+  if (!request.body) return allowEmpty ? { ok: true, value: {} } : { ok: false, status: 400, error: "invalid_json" };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
@@ -257,7 +257,7 @@ export async function readApiJson(request: Request, maxBytes: number): Promise<
     const bytes = new Uint8Array(totalBytes);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+    value = allowEmpty && totalBytes === 0 ? {} : JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
   } catch {
     try { await reader.cancel(); } catch { /* Body may already be closed. */ }
     return { ok: false, status: 400, error: "invalid_json" };

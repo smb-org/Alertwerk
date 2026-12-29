@@ -1,10 +1,11 @@
 import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElement, RestoreInUse, RestorePlanChanged,
   RestoreResponse } from "../../shared/changes";
-import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
+import { createLinkId } from "../../crypto";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { writeAlertPlaces } from "../overlays/alert-places";
-import { topfiSceneSize } from "../overlays/topfi";
+import { MAIN_NAME_KEY, overlayExists, readOverlay } from "../overlays/read";
+import { eventsUsingTopfi, storedTopfi, topfiOverlay, topfiSceneSize } from "../overlays/topfi";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
 import { hideUnplacedWidgets } from "../widgets/scenes";
 import { removeWidgetRows } from "../widgets/store";
@@ -19,10 +20,10 @@ import { canonicalJson } from "./print";
 import { ChangeLogError, changeErrorStatus, recordChange, recording, type ElementChange } from "./record";
 import { reserveCounterNames } from "./removal";
 import { nextRestoredRevision, raiseRevisionHighWater } from "./revision";
-import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, type SettingsGroup } from "./settings";
+import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS, OWN_ROW, readSettings, type SettingsGroup } from "./settings";
 import { readElementState, readMembersState, statePrint, type ElementState, type StoredListMember } from "./state";
-import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, RemoveStep, RestoreStep, RuleColumns,
-  RuleOrderStep, RuleStep, SettingsStep, WidgetStep } from "./steps";
+import type { AlertStep, CounterStep, ListMembersStep, ListStep, MediaStep, MemberChanges, OverlayStep, RemoveStep, RestoreStep,
+  RuleColumns, RuleOrderStep, RuleStep, SettingsStep, WidgetStep } from "./steps";
 import { restoreMedia } from "./trash";
 import { eventsUsingAlerts, eventsUsingCounters } from "./usage";
 
@@ -122,15 +123,25 @@ export async function applyRestore(ctx: RestoreEntryContext, input: ApplyRestore
   return answer;
 }
 
-/** Events that wait or play with something that would be removed, as for a single deletion. */
+/** Events that wait or play with something that would be removed, as for a single deletion, or with Topfi if it would move. */
 function eventsUsing(ctx: ChangeContext, steps: readonly RestoreStep[]): EventUse[] {
   const keys = (kind: RemoveStep["element_kind"]): string[] =>
     steps.flatMap((step) => step.kind === "remove" && step.element_kind === kind ? [step.key] : []);
   const [alerts, counters] = [keys("alert"), new Set(keys("counter"))];
   const ids = new Set(alerts.length === 0 ? [] : ctx.sql.exec<{ id: number }>(
     "SELECT id FROM alert WHERE record_id IN (SELECT value FROM json_each(?))", JSON.stringify(alerts)).toArray().map((row) => row.id));
-  const found = [...ids.size > 0 ? eventsUsingAlerts(ctx, ids) : [], ...counters.size > 0 ? eventsUsingCounters(ctx, counters) : []];
+  const found = [...ids.size > 0 ? eventsUsingAlerts(ctx, ids) : [], ...counters.size > 0 ? eventsUsingCounters(ctx, counters) : [],
+    ...movesTopfi(ctx, steps) ? eventsUsingTopfi(ctx) : []];
   return [...new Map(found.map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id);
+}
+
+/** Whether Topfi is in another scene afterwards. Its settings can also name a scene that is missing and comes back now. */
+function movesTopfi(ctx: ChangeContext, steps: readonly RestoreStep[]): boolean {
+  const settings = steps.find((step): step is SettingsStep => step.kind === "settings" && step.key === "topfi")?.values ??
+    readSettings(ctx, "topfi");
+  const key = typeof settings?.overlay === "string" ? settings.overlay : MAIN_OVERLAY;
+  const exists = overlayExists(ctx, key) || steps.some((step) => step.kind === "overlay" && step.key === key);
+  return (exists ? key : MAIN_OVERLAY) !== topfiOverlay(ctx);
 }
 
 /** What follows from any saved change, once for the whole restore and only after its transaction. `before` is from before it. */
@@ -193,6 +204,8 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
   if (reserved.length > 0) reserveCounterNames(ctx, reserved);
   const names = freeNames(ctx, all);
   const revised = new Set<string>();
+  const topfiScene = (): string => canonicalJson([topfiOverlay(ctx), topfiSceneSize(ctx)]);
+  const topfiBefore = topfiScene();
   let isConfigChanged = false;
   let isOverlayChanged = false;
   for (const step of all) {
@@ -224,6 +237,7 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
         details = { source_seqs: step.source_seqs,
           value: ctx.sql.exec<{ value: number }>("SELECT value FROM counter WHERE name = ?", step.key).one().value };
         break;
+      case "overlay": writeOverlay(ctx, step, now); break;
       case "widget": writeWidget(ctx, step, now); break;
       case "alert": writeAlert(ctx, step, now); break;
       case "rule": {
@@ -247,10 +261,10 @@ function* restoredElements(ctx: ApplyContext, { elements, steps, reserved }: Pla
     yield { ...element, guarded: element.guarded || isGuarded, summary: { ...element.summary, ...details }, ...(step.source_seq === null ? {} : { sourceSeq: step.source_seq }) };
   }
   if (isConfigChanged) ctx.writeKv("settings_revision", String(Number(ctx.readKv("settings_revision") ?? 1) + 1));
-  if (isOverlayChanged) ctx.bumpTopfiOverlayVersion();
+  if (isOverlayChanged || topfiScene() !== topfiBefore) ctx.bumpTopfiOverlayVersion();
 }
 
-const TABLES = { rule: "rule", alert: "alert", list: "user_list", widget: "widget" } as const;
+const TABLES = { rule: "rule", alert: "alert", list: "user_list", overlay: "overlay", widget: "widget" } as const;
 
 /** Deletes something an import created, as its own route would do it. */
 function removeImported(ctx: ChangeContext, { element_kind: kind, key, source_seq: sourceSeq, source_seqs: sources }: RemoveStep): ElementChange {
@@ -332,9 +346,9 @@ Pick<RestoreChatRule, "state" | "reason"> | null {
   return { state: "off", ...(reason ? { reason } : {}) };
 }
 
-/** Kinds with unique names that a restore can swap between two records. */
-function isRenamed(step: RestoreStep): step is AlertStep | ListStep | WidgetStep {
-  return step.kind === "alert" || step.kind === "list" || step.kind === "widget";
+/** Kinds with unique names that a restore can swap between two records. The first scene is no record. */
+function isRenamed(step: RestoreStep): step is AlertStep | ListStep | WidgetStep | OverlayStep & { id: number } {
+  return step.kind === "alert" || step.kind === "list" || step.kind === "widget" || step.kind === "overlay" && step.id !== null;
 }
 
 /** Names are unique. Records that get another one give theirs up first, so that two of them can swap. Returns those names. */
@@ -415,6 +429,16 @@ function writeAlert(ctx: ChangeContext, step: AlertStep, now: number): void {
   if (step.places) writeAlertPlaces(ctx, step.key, step.places);
 }
 
+/** A scene that comes back gets a new address, because the old one may be the reason why it was deleted. */
+function writeOverlay(ctx: ChangeContext, { op, key, id, name, size }: OverlayStep, now: number): void {
+  if (size === null) ctx.writeKv(MAIN_NAME_KEY, name);
+  else if (op === "insert") ctx.sql.exec(
+    "INSERT INTO overlay (id, record_id, name, w, h, link_id, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    id, key, name, size.w, size.h, createLinkId(), nextRestoredRevision(ctx), now);
+  else ctx.sql.exec("UPDATE overlay SET name = ?, w = ?, h = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?",
+    name, size.w, size.h, now, key);
+}
+
 /** Whether it is shown stays as it is, except in scenes it is no longer in. */
 function writeWidget(ctx: ChangeContext, step: WidgetStep, now: number): void {
   if (step.op === "insert") ctx.sql.exec(
@@ -458,7 +482,7 @@ function writeOrder(ctx: ChangeContext, step: RuleOrderStep, revised: ReadonlySe
   }
 }
 
-/** Replaces the whole group and returns whether the overlays have to load the frame of Topfi again. */
+/** Replaces the whole group and returns whether the overlays have to load the frame of Topfi again, but for its scene. */
 function writeSettings(ctx: ApplyContext, step: SettingsStep): boolean {
   const { key, values } = step;
   if (Object.hasOwn(CONFIG_GROUPS, key)) {
@@ -476,14 +500,10 @@ function writeSettings(ctx: ApplyContext, step: SettingsStep): boolean {
   }
   const stored = parseJson(ctx.readKv(kvKey));
   const wasEnabled = topfiDelegationEnabled(ctx.readKv(kvKey));
-  const { overlay, ...content } = values;
-  // Topfi stays in its scene, and the groups of the first one come before, so this is the size afterwards.
-  const next = {
-    ...(Object.keys(content).length === 0 ? {}
-      : { ...content, scene_place: topfiScenePlacement(content.embed as TopfiEmbed, topfiSceneSize(ctx)) }),
-    ...(overlay === undefined || overlay === MAIN_OVERLAY ? {} : { overlay })
-  };
-  ctx.writeKv(kvKey, Object.keys(next).length === 0 ? "null" : JSON.stringify(next));
+  const { overlay = MAIN_OVERLAY, ...content } = values;
+  // The scenes and the size of the first one come before, so this is the size afterwards.
+  const { w, h } = readOverlay(ctx, String(overlay)) ?? ctx.sceneSize();
+  ctx.writeKv(kvKey, storedTopfi(content, overlay, { w, h }));
   const isSwitched = wasEnabled !== topfiDelegationEnabled(ctx.readKv(kvKey));
   if (isSwitched) recordTopfiSwitch(ctx);
   return isSwitched || canonicalJson(isRecord(stored) ? stored.embed ?? null : null) !== canonicalJson(values.embed ?? null);

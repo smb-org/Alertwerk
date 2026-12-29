@@ -56,8 +56,10 @@ import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { readImageUrl } from "./scene-media";
+import { handleOverlayRoute } from "./overlays/routes";
 import { isStillPlaying, playbackOverlays } from "./overlays/status";
-import { isReplayGone, takeReplayAlert } from "./overlays/alert-places";
+import { alertPlaceViews, isReplayGone, takeReplayAlert, writeAlertPlaces } from "./overlays/alert-places";
+import { placesToCopy } from "./overlays/place-alerts";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
@@ -104,6 +106,8 @@ interface StoredWebhookTarget {
   iv: string;
   ct: string;
 }
+
+type AlertAnswerRow = { id: number; record_id: string; name: string; doc: string; revision: number };
 
 export abstract class ChannelAdmin extends ChannelIngest {
   private readonly widgetRuntime = createWidgetRuntime();
@@ -207,10 +211,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.deleteRule(Number(ruleMatch[1]), parsed.value, actor!, isRollbackRequest(request));
     }
     if (path === "/alerts" && request.method === "GET") {
-      return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
-        "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id"
-      ).toArray().map((row) => ({ id: row.id, record_id: row.record_id, name: row.name,
-        doc: stripInertMedia(parseJson(row.doc)), revision: row.revision })) });
+      return apiJson({ alerts: this.ctx.storage.sql.exec<AlertAnswerRow>(
+        "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id").toArray().map(this.alertDescriber()) });
     }
     if (path === "/alerts" && request.method === "POST") {
       const parsed = await readApiJson(request, 72 * 1024);
@@ -221,10 +223,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (usageMatch && request.method === "GET") return this.readAlertUsage(Number(usageMatch[1]));
     const alertMatch = path.match(/^\/alerts\/([1-9][0-9]*)$/u);
     if (alertMatch && request.method === "GET") {
-      const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+      const row = this.ctx.storage.sql.exec<AlertAnswerRow>(
         "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", Number(alertMatch[1])
       ).toArray()[0];
-      return row ? apiJson({ ...row, doc: stripInertMedia(parseJson(row.doc)) }) : apiError("alert_not_found", 404);
+      return row ? apiJson(this.alertDescriber()(row)) : apiError("alert_not_found", 404);
     }
     if (alertMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 72 * 1024);
@@ -364,12 +366,25 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return deleteList(this.changeContext(), Number(listMatch[1]), parsed.value, actor!);
     }
-    return await this.handleWidgets(request, path, actor!) ?? apiError("not_found", 404);
+    return await this.handleWidgets(request, path, actor!) ?? await this.handleOverlays(request, path, actor!) ??
+      apiError("not_found", 404);
   }
 
   private async handleWidgets(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
     const response = await handleWidgetRoute({ ...this.chatActivationContext(), ...this.widgetContext() }, request, path, actor);
     // Showing, hiding and deleting move the time at which the next widget has to be hidden.
+    if (response?.ok && request.method !== "GET") await this.nextWake();
+    return response;
+  }
+
+  private async handleOverlays(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
+    const response = await handleOverlayRoute({ ...this.widgetContext(),
+      confirmOwner: (person) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), ["owner", "admin"]),
+      refreshOverlayTokens: () => this.refreshOverlayTokens(),
+      bumpTopfiVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
+      notifyTopfi: () => { this.notifyTopfiOverlayConfigChanged(); }
+    }, request, path, actor);
+    // Also if no page was open: an alert that waits may have lost its scene, or found one.
     if (response?.ok && request.method !== "GET") await this.nextWake();
     return response;
   }
@@ -900,6 +915,15 @@ export abstract class ChannelAdmin extends ChannelIngest {
       events: alertEvents(this.ctx.storage.sql, id) }) : apiError("alert_not_found", 404);
   }
 
+  /** Turns stored alerts into what the API says about them, with their places. Take one for all alerts of an answer. */
+  private alertDescriber(): (row: AlertAnswerRow) => Record<string, unknown> {
+    const placesOf = alertPlaceViews(this.alertPlaceContext());
+    return (row) => {
+      const doc = stripInertMedia(parseJson(row.doc));
+      return { ...row, doc, places: placesOf(row.record_id, doc) };
+    };
+  }
+
   private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
@@ -911,19 +935,23 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
+    const places = value.copy_of === undefined ? [] : placesToCopy(this.alertPlaceContext(), value.copy_of);
+    if (!places) return apiValidation([{ field: "copy_of", code: "not_found" }]);
     const now = Date.now();
     const recordId = crypto.randomUUID();
-    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () =>
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () => {
       this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-        name, JSON.stringify(doc), now, recordId)));
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+        name, JSON.stringify(doc), now, recordId);
+      writeAlertPlaces(this.ctx.storage, recordId, places);
+    }));
+    const row = this.ctx.storage.sql.exec<AlertAnswerRow>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", name
     ).one();
-    return apiJson({ ...row, doc: parseJson(row.doc) }, 201);
+    return apiJson(this.alertDescriber()(row), 201);
   }
 
   private updateAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+    const row = this.ctx.storage.sql.exec<AlertAnswerRow>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).toArray()[0];
     if (!row) return apiError("alert_not_found", 404);
@@ -948,13 +976,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
         "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
         name, JSON.stringify(doc), now, id, row.revision, row.record_id
       )));
-    const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+    const updated = this.ctx.storage.sql.exec<AlertAnswerRow>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
     followRuleNeeds(this.chatActivationContext(), needsBefore);
     // A saved edit may change the entry that is already loaded ahead; the scheduler decides whether to load again.
     this.trackBackgroundWork(this.nextWake());
-    return apiJson({ ...updated, doc: parseJson(updated.doc) });
+    return apiJson(this.alertDescriber()(updated));
   }
 
   private deleteAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
@@ -1717,6 +1745,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
   async importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }> {
     if (!isChangeActor(actor)) return { status: 500, json: JSON.stringify({ error: ACTOR_MISSING.error }) };
     const result = applyImport(this.configTransferContext(), body, allowMissing, actor);
+    if (result.status === 200) {
+      // In this order, as after a restore.
+      await this.refreshOverlayTokens();
+      await this.nextWake();
+    }
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
@@ -1745,7 +1778,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
       shownWidgets: () => shownWidgets(this.widgetContext()),
       notifyWidgets: () => { this.notifyWidgets(); }
     }, input);
-    if (answer.status === 200) await this.nextWake();
+    if (answer.status === 200) {
+      // Before the wake: an alert only waits for scenes that have their token.
+      await this.refreshOverlayTokens();
+      await this.nextWake();
+    }
     return { status: answer.status, json: JSON.stringify(answer.body) };
   }
 
@@ -1765,7 +1802,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected widgetContext(): WidgetContext {
     return { ...this.changeContext(), isSuspended: () => this.isSuspended(),
       widgetSockets: () => this.getWebSockets("overlay"),
-      overlayOwner: () => this.findOwner("overlay"), sceneSize: () => this.sceneSize(),
+      overlayOwner: (overlay) => this.findOwner("overlay", overlay), sceneSize: () => this.sceneSize(),
       mediaUrl: (id, overlay) => readImageUrl(this.ctx.storage.sql, id, this.overlayMediaToken(overlay)),
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
       syncStatus: () => this.getEventSubSyncStatus(),
@@ -1822,7 +1859,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       testMode: this.widgetContext().testMode,
       shownWidgets: () => shownWidgets(this.widgetContext()),
       notifyWidgets: () => { this.notifyWidgets(); },
-      wake: () => this.trackBackgroundWork(this.nextWake())
+      sceneSize: () => this.sceneSize(),
+      bumpTopfiOverlayVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
+      notifyTopfiOverlay: () => this.notifyTopfiOverlayConfigChanged()
     };
   }
 }

@@ -3,7 +3,7 @@ import { expect, vi } from "vitest";
 import { createLinkId, signSceneLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 
-// Scenes, alerts in them and their pages, laid out directly in the tables: nothing in the product creates a scene yet.
+// Scenes, alerts in them and their pages, laid out directly in the tables, past the routes and the history.
 
 export interface TestOverlay { key: string; name: string; w: number; h: number; linkId: string; token: string }
 export interface AlertPlace { on?: boolean; x?: number | null; y?: number | null; sw?: number | null }

@@ -1,4 +1,5 @@
 import type { ChangeElementKind } from "../../shared/changes";
+import { MAIN_OVERLAY } from "../constants";
 import { parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { elementChange, membersChange } from "./element";
@@ -13,15 +14,17 @@ const REPLACED = [["rule", "SELECT record_id AS key FROM rule ORDER BY event_typ
   ["widget", "SELECT record_id AS key FROM widget ORDER BY id"]] as const;
 const SYSTEM_LISTS = "SELECT record_id AS key FROM user_list WHERE system = 1 ORDER BY id";
 const COUNTERS = "SELECT name AS key FROM counter ORDER BY name";
+/** Without the first scene, which has no record and always exists. */
+const OVERLAYS = "SELECT record_id AS key FROM overlay ORDER BY id";
 
 /** The settings an import can change; Topfi is not among them. */
 const IMPORTED_SETTINGS: readonly SettingsGroup[] = [...CONFIG_ROUTE_GROUPS, "voice"];
 
 /**
  * All elements of an import, whose writes are made by `replace` on the way: first every record it deletes, with its state,
- * then what it changed in place (members of the blocklist, counters, settings), then every record it created, with only
- * its print. All states are protected. An imported counter has its new value in `summary`, and `was_reserved` if its
- * name was reserved for a deleted counter; `replace` lifts that.
+ * then what it changed in place (members of the blocklist, counters, settings) with its scenes, changed or created, then
+ * every other record it created. A created one has only its print. All states are protected. An imported counter has its new
+ * value in `summary`, and `was_reserved` if its name was reserved for a deleted counter; `replace` lifts that.
  *
  * The states of the deleted records are given away one by one, because together they can be nearly as large as the memory
  * of the object. So use the result once, and only for `recordChange` within the transaction of the import. Errors of
@@ -41,6 +44,7 @@ export function* importElements(ctx: ChangeContext, replace: () => void): Genera
   const lists = readAll("list", keys(SYSTEM_LISTS));
   const counters = readAll("counter", keys(COUNTERS));
   const settings = readAll("settings", IMPORTED_SETTINGS);
+  const overlays = readAll("overlay", [MAIN_OVERLAY, ...keys(OVERLAYS)]);
   const reserved = recording(() => {
     const names = parseJson(ctx.readKv("counter_name_tombstones"));
     return new Set<unknown>(Array.isArray(names) ? names : []);
@@ -63,6 +67,10 @@ export function* importElements(ctx: ChangeContext, replace: () => void): Genera
   for (const [key, before] of settings) {
     const after = read("settings", key);
     if (before?.print !== after?.print) yield change("settings", key, before, after);
+  }
+  for (const key of [MAIN_OVERLAY, ...keys(OVERLAYS)]) {
+    const [before, after] = [overlays.get(key) ?? null, read("overlay", key)];
+    if (before?.print !== after?.print) yield change("overlay", key, before, after);
   }
   for (const [kind, query] of REPLACED) {
     for (const key of keys(query)) yield change(kind, key, null, read(kind, key));

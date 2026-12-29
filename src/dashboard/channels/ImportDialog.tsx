@@ -8,7 +8,8 @@ import { exportConfig } from "./export-config";
 import { liveLabel } from "./live-label";
 
 interface Missing { missing_media?: Array<{ name?: string | null; id: number }>; missing_webhook_targets?: Array<{ name?: string | null; id: string }> }
-interface Imported extends Missing { imported: { rules: number; alerts: number; lists: number; counters: number } }
+interface Skipped { widgets: Array<{ name: string }>; places: Array<{ kind: "alert" | "widget"; name: string }> }
+interface Imported extends Missing { skipped?: Skipped; imported: { rules: number; alerts: number; lists: number; counters: number } }
 interface ExportFile { content: Record<string, unknown>; counts: string }
 
 const count = (value: unknown) => Array.isArray(value) ? value.length : 0;
@@ -18,6 +19,22 @@ function missingText(missing: Missing): string {
   const targets = (missing.missing_webhook_targets ?? []).map((item) => item.name ?? item.id);
   return [media.length ? `Medien: ${media.join(", ")}` : "", targets.length ? `Webhook-Ziele: ${targets.join(", ")}` : ""]
     .filter(Boolean).join(" · ");
+}
+
+/** Was der Import ohne Rückfrage weglässt, jeder Name nur einmal. */
+function skippedText({ widgets, places }: Skipped = { widgets: [], places: [] }): string {
+  const placed = new Set(places.map(({ kind, name }) => `${kind === "alert" ? "Alert" : "Widget"} „${name}“`));
+  return [widgets.length ? `Widgets unbekannter Art: ${widgets.map(({ name }) => name || "ohne Namen").join(", ")}` : "",
+    placed.size ? `Plätze in unbekannten Szenen: ${[...placed].join(", ")}` : ""].filter(Boolean).join(" · ");
+}
+
+/** Der Pfad eines ungültigen Eintrags; eine Szene steht mit ihrem Namen da, denn in der Datei heißt sie anders. */
+function fieldLabel(field: string, content: Record<string, unknown>): string {
+  const [match, index] = /^overlays(?:\[(\d+)\])?/u.exec(field) ?? [];
+  if (match === undefined) return field.replace(/\.overlay$/u, "");
+  if (index === undefined) return "Szenen";
+  const scene = Array.isArray(content.overlays) ? content.overlays[Number(index)] as { name?: unknown } | null : null;
+  return typeof scene?.name === "string" && scene.name.trim() ? `Szene „${scene.name.trim()}“` : `Szene ${String(Number(index) + 1)}`;
 }
 
 /** `?allow_missing=1` samt dem, was die Rückfrage genannt hat: Fehlt inzwischen mehr, fragt der Server erneut. */
@@ -70,7 +87,7 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
       if (turn !== choice.current) return;
       setFile({ content, counts: `${String(count(content.rules))} Regeln, ${String(count(content.alerts))} Alerts, ` +
         `${String(count(content.lists))} Listen, ${String(count(content.counters))} Zähler, ` +
-        `${String(count(content.widgets))} Widgets` });
+        `${String(count(content.widgets))} Widgets` + (content.overlays === undefined ? "" : `, ${String(count(content.overlays))} Szenen`) });
     } catch { if (turn === choice.current) setProblem("Die Datei ist kein Alertwerk-Export."); }
   }
 
@@ -81,7 +98,7 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
       const result = await request<Imported>(
         `/admin/c/${encodeURIComponent(channelId)}/import${missing ? confirmedQuery(missing) : ""}`,
         { method: "POST", body: file.content });
-      const left = missingText(result);
+      const left = [missingText(result), skippedText(result.skipped)].filter(Boolean).join(" · ");
       toast(`Konfiguration in ${name} importiert. Der ersetzte Stand steht im Änderungsverlauf.` +
         (left ? ` Weggelassen: ${left}.` : ""));
       close();
@@ -89,8 +106,11 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
       if (error instanceof ApiError && error.code === "missing_references") {
         setMissing(error.data as Missing);
       } else if (error instanceof ApiError && error.code === "validation_failed") {
-        const fields = (error.data?.fields ?? []).slice(0, 3).map((field) => field.field).join(", ");
-        setProblem(`Die Datei enthält ungültige Einträge (${fields}). Nichts wurde geändert.`);
+        const fields = error.data?.fields ?? [];
+        const labels = [...new Set(fields.map(({ field = "" }) => fieldLabel(field, file.content)))].slice(0, 3).join(", ");
+        const isNameTaken = fields.some(({ field = "", code }) => code === "duplicate" && /^overlays\[\d+\]\.name$/u.test(field));
+        setProblem(`Die Datei enthält ungültige Einträge (${labels}). ` +
+          `${isNameTaken ? "Zwei Szenen können nicht gleich heißen. " : ""}Nichts wurde geändert.`);
       } else setProblem(channelError(error));
     } finally { setBusy(false); }
   }
@@ -100,7 +120,8 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
     <h2 id="ch-import-title">Konfiguration in {name} importieren</h2>
     <p><strong>Ersetzt:</strong> alle Regeln, Alerts, Listen, Zähler, Widgets und die Einstellungen (Grenzen,
       Zeitzone, Follow-Welle, Szene, Sperrbegriffe, Stimme).</p>
-    <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen und Ereignisse.</p>
+    <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen, Ereignisse und Szenen, die nicht in der
+      Datei stehen.</p>
     <p>Der ersetzte Stand wird im Änderungsverlauf gesichert. Ungespeicherte Änderungen in offenen Fenstern dieses
       Kanals lassen sich danach nicht mehr speichern.</p>
     {/* Die Zeile bleibt stehen, damit der Dialog nicht springt, wenn sich der Status ändert. */}

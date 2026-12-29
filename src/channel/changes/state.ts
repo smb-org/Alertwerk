@@ -3,6 +3,7 @@ import { stripInertMedia } from "../../shared/compose";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { effectiveAlertPlaces, readAlertPlaces, type StoredAlertPlace } from "../overlays/alert-places";
+import { mainOverlayName } from "../overlays/read";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
 import { alertReferences, ruleReferences, webhookTargets, widgetMedia, type ReferenceCounts, type ReferenceKind } from "./references";
@@ -74,6 +75,8 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
   list: { table: "user_list", keyColumn: "record_id", nameColumn: "name", omitted: [], json: [] },
   counter: { table: "counter", keyColumn: "name", nameColumn: "label", omitted: [], json: [] },
   widget: { table: "widget", keyColumn: "record_id", nameColumn: "name", omitted: [], json: ["settings"] },
+  // The link id opens the scene, so it is a secret. The first scene has no row, see `readMainOverlay`.
+  overlay: { table: "overlay", keyColumn: "record_id", nameColumn: "name", omitted: ["link_id"], json: [] },
   media: { table: "media", keyColumn: "id", nameColumn: "name", omitted: ["r2_key"], json: [] }
 };
 
@@ -110,10 +113,11 @@ export function effectivePrint(kind: ChangeElementKind, row: Record<string, unkn
 }
 
 /**
- * The current state of an alert, a rule, a list with its members, a counter, a widget with its places, a medium, a group
- * of settings or the order of the rules of an event type; null if it does not exist, but an order and settings always do. The key is the `record_id`,
- * the name of a counter, the id of a medium, the `SettingsGroup` or the event type. For some members of a list there is
- * `readMembersState`. Read it before anything it points to is deleted.
+ * The current state of an alert, a rule, a list with its members, a counter, a widget with its places, a scene, a medium, a
+ * group of settings or the order of the rules of an event type; null if it does not exist, but an order, settings and the
+ * first scene always do. The key is the `record_id`, `main` for the first scene, the name of a counter, the id of a medium,
+ * the `SettingsGroup` or the event type. For some members of a list there is `readMembersState`. Read it before anything it
+ * points to is deleted.
  */
 export function readElementState(ctx: ReadContext, kind: ChangeElementKind, key: string): ElementState | null {
   if (kind === "rule_order") return readRuleOrder(ctx, key);
@@ -122,6 +126,7 @@ export function readElementState(ctx: ReadContext, kind: ChangeElementKind, key:
     if (row === null) throw new TypeError("no_settings_group");
     return { key, name: key, row, print: contentPrint(elementContent(kind, row)), refs: null };
   }
+  if (kind === "overlay" && key === MAIN_OVERLAY) return readMainOverlay(ctx);
   const source = RECORD_KINDS[kind];
   if (!source) throw new TypeError(`no_record_kind:${kind}`);
   const stored = ctx.sql.exec(`SELECT * FROM ${source.table} WHERE ${source.keyColumn} = ?`, key).toArray()[0];
@@ -228,6 +233,13 @@ function readPlaces(ctx: SqlContext, widgetId: number): StoredWidgetPlace[] {
   return ctx.sql.exec<{ overlay: string; x: number; y: number; sw: number }>(
     "SELECT overlay, x, y, sw FROM widget_place WHERE widget_id = ? ORDER BY overlay", widgetId
   ).toArray().map((place) => [place.overlay, place.x, place.y, place.sw]);
+}
+
+/** Only the name: the size of the first scene is a setting and has its own entries. */
+function readMainOverlay(ctx: ReadContext): ElementState {
+  const name = mainOverlayName(ctx);
+  const row = { record_id: MAIN_OVERLAY, name };
+  return { key: MAIN_OVERLAY, name, row, print: contentPrint(elementContent("overlay", row)), refs: null };
 }
 
 function readRuleOrder(ctx: SqlContext, eventType: string): ElementState {

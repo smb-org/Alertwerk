@@ -208,6 +208,8 @@ export type RestoreIssueCode =
   | "chat_slot_full"
   /** The placement comes back, the switch stays off. */
   | "topfi_not_configured"
+  /** The scene Topfi was in is gone, so it stays in the one of today. */
+  | "overlay_missing"
   /** The history only tells that it happened, for example that something was created or a secret was set. */
   | "not_restorable" | "trim_exceeds_file";
 
@@ -327,7 +329,10 @@ export interface RestoreResponse {
 /** 409 of `POST /changes/restore`; nothing was changed. `plan` is the one of now, null if an entry has expired since. */
 export interface RestorePlanChanged { error: "plan_changed"; plan: RestorePlan | null }
 
-/** 409 of `POST /changes/restore`; nothing was changed. These events still need something imported that would go. */
+/**
+ * 409 of `POST /changes/restore`; nothing was changed. These events still need something imported that would go, or Topfi
+ * where it is, although it would move to another scene.
+ */
 export interface RestoreInUse { error: "in_use"; used_by: EventUse[] }
 
 /** An event that waits or plays. `id` is its `seq`, `name` its status. */

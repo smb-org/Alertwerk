@@ -1,6 +1,7 @@
 import { MEDIA_TRASH_RETENTION_MS, type ChangeElementKind, type RestoreElement, type RestoreIssue,
   type RestoreIssueCode, type RestoreLastChange } from "../../shared/changes";
 import { validateMediaTrim } from "../../shared/media-trim";
+import { OVERLAY_LIMIT, OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN } from "../../shared/overlays";
 import { isGoogleTtsVoice } from "../../shared/voice";
 import { stripInertMedia } from "../../shared/compose";
 import { deriveVideoAnchors } from "../../shared/voice-parts";
@@ -12,6 +13,7 @@ import { remapWidgetMedia } from "../config-transfer";
 import { ALERT_LIMIT, LIST_MEMBER_LIMIT, MAIN_OVERLAY, USER_LIST_LIMIT } from "../constants";
 import { isDisplayName, isListName, isLogin, isRecord, isTwitchId, numberInRange, parseJson, validateAlertName } from "../helpers";
 import type { StoredAlertPlace } from "../overlays/alert-places";
+import { mainOverlayName, overlayExists } from "../overlays/read";
 import { hasStoredTopfiSecret } from "../topfi-credentials";
 import { decodeWidgetSettings, encodeWidgetSettings } from "../widgets/store";
 import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedSince, lastMediaName, lastOtherChange, latestDeletion, storedState, type HistoryContext,
@@ -28,6 +30,9 @@ import { setContent, type AlertStep, type CounterValue, type ListMembersStep, ty
   type RestoreStep } from "./steps";
 import { trashOperationId } from "./trash";
 import type { StateRow } from "./upgrade";
+
+/** More places than a widget can ever have had, also in scenes that are deleted: such a state is broken. */
+const STORED_PLACE_LIMIT = 1_000;
 
 /** What planning a restore needs of a channel. */
 export interface RestoreContext extends HistoryContext {
@@ -60,7 +65,7 @@ export function selected(selection: RestoreSelection, kind: string): Array<[stri
 export class IdSpace {
   private readonly used: Set<number>;
 
-  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule" | "widget", removed: ReadonlySet<number>) {
+  constructor(ctx: HistoryContext, table: "alert" | "user_list" | "rule" | "overlay" | "widget", removed: ReadonlySet<number>) {
     this.used = new Set(ctx.sql.exec<{ id: number }>(`SELECT id FROM ${table}`).toArray().map((row) => row.id)
       .filter((id) => !removed.has(id)));
   }
@@ -92,6 +97,8 @@ interface PlannedAlert extends PlannedRecord { isKept: boolean; doc: () => strin
 interface PlannedList extends PlannedRecord { kind: "list" | "list_members"; userIds: string[]; isKept: boolean; members: () => MemberChanges }
 /** `widgetKind`, `settings` and `places` as in `WidgetStep`. */
 interface PlannedWidget extends PlannedRecord { widgetKind: string; settings: string; places: StoredWidgetPlace[] }
+/** `size` as in `OverlayStep`. The `id` of the first scene means nothing. */
+interface PlannedOverlay extends PlannedRecord { size: { w: number; h: number } | null }
 interface PlannedCounter extends Omit<PlannedRecord, "id"> { goal: number | null; value: CounterValue; taken: number[] }
 
 /** A state to go back to, compared with today. */
@@ -112,6 +119,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   private readonly alerts = new Map<string, PlannedAlert | null>();
   private readonly lists = new Map<string, PlannedList | null>();
   private readonly counters = new Map<string, PlannedCounter | null>();
+  private readonly overlays = new Map<string, PlannedOverlay | null>();
   private readonly widgets = new Map<string, PlannedWidget | null>();
   private readonly direct: RestoreStep[] = [];
   /** Who asked for what, both as `kind:key`. */
@@ -122,6 +130,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     this.tables = tableLookup(ctx, () => ctx.webhookTargets());
     this.alertIds = new IdSpace(ctx, "alert", removedIds(selection, "alert"));
     this.listIds = new IdSpace(ctx, "user_list", removedIds(selection, "list"));
+    this.planOverlays();
     for (const [key, changes] of selected(selection, "media")) this.planMedia(key, changes);
     this.planLists();
     for (const [key, changes] of selected(selection, "counter")) this.counters.set(key, this.planCounter(key, changes));
@@ -296,7 +305,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         max - widgetsToday.filter((widget) => widget.kind === kind).length);
     }
     name(widgets, widgetsToday, WIDGET_NAME_MAX, (text) => text);
-    return [...this.direct, ...lists.filter(isWritten).map(listStep),
+    return [...this.direct, ...planned(this.overlays).filter(isWritten).map(overlayStep), ...lists.filter(isWritten).map(listStep),
       ...counters.filter(isWritten).map((counter): RestoreStep => ({ kind: "counter", op: counter.op!, key: counter.key,
         source_seq: counter.source, label: counter.name, goal: counter.goal, value: counter.value, source_seqs: counter.taken })),
       ...widgets.filter(isWritten).map(widgetStep), ...alerts.filter(isWritten).map(alertStep)];
@@ -423,6 +432,36 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     return { code: "media_missing", ...(name === undefined ? {} : { name }) };
   }
 
+  /** Nothing asks for a scene that is not selected, so this can be finished before all that is in scenes. */
+  private planOverlays(): void {
+    for (const [key, changes] of selected(this.selection, "overlay")) this.overlays.set(key, this.planOverlay(key, changes));
+    const overlays = planned(this.overlays);
+    const today = this.ctx.sql.exec<Named>("SELECT record_id AS key, name FROM overlay WHERE record_id <> ?", MAIN_OVERLAY).toArray();
+    limit(overlays, OVERLAY_LIMIT - 1 - today.length);
+    name(overlays, [{ key: MAIN_OVERLAY, name: mainOverlayName(this.ctx) }, ...today], OVERLAY_NAME_MAX, (text) => text);
+    new IdSpace(this.ctx, "overlay", new Set()).assign(overlays.filter((overlay) => overlay.op === "insert"));
+  }
+
+  /** A scene that somebody created has no state before that, so taking something back never deletes one. */
+  private planOverlay(key: string, changes: readonly HistoryElement[]): PlannedOverlay | null {
+    const goal = this.goal(changes, readElementState(this.ctx, "overlay", key));
+    if (typeof goal === "string") return this.refuse(changes, goal);
+    const { row, current } = goal;
+    const text = String(row.name);
+    const size = key === MAIN_OVERLAY ? null : { w: Number(row.w), h: Number(row.h) };
+    const isSize = (value: number): boolean => Number.isInteger(value) && numberInRange(value, OVERLAY_SIZE_MIN, OVERLAY_SIZE_MAX);
+    if (text.trim().length < 1 || text.length > OVERLAY_NAME_MAX || key.length > WIDGET_OVERLAY_MAX ||
+        (size !== null && !(isSize(size.w) && isSize(size.h)))) return this.refuse(changes, "old_format");
+    return { key, element: this.report(changes, [], { name: text, overwrites: goal.overwrites }), id: Number((current?.row ?? row).id),
+      op: goal.same ? null : current ? "update" : "insert", name: text, source: goal.source, size };
+  }
+
+  /** Whether there will be a scene with this key. */
+  private hasOverlay(key: string): boolean {
+    const overlay = this.overlays.get(key);
+    return overlayExists(this.ctx, key) || (overlay ? overlay.element.status !== "impossible" : false);
+  }
+
   /** An image that is gone for good leaves its item, as with an import. */
   private planWidget(key: string, changes: readonly HistoryElement[]): PlannedWidget | null {
     const goal = this.goal(changes, readElementState(this.ctx, "widget", key));
@@ -436,7 +475,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     // Settings of a later version could be valid by accident and mean something else.
     const checked = info && stored && stored.v <= info.v ? info.validate(stored.settings) : null;
     if (!info || !checked?.ok || text.length < 1 || text.length > WIDGET_NAME_MAX ||
-        common.places.length > WIDGET_PLACE_LIMIT ||
+        common.places.length > STORED_PLACE_LIMIT || common.places.filter(([overlay]) => this.hasOverlay(overlay)).length > WIDGET_PLACE_LIMIT ||
         !common.places.every(([overlay, x, y, sw]) => overlay.length > 0 && overlay.length <= WIDGET_OVERLAY_MAX &&
           validateWidgetPlace({ x, y, sw })) ||
         new Set(common.places.map(([overlay]) => overlay)).size < common.places.length) return this.refuse(changes, "old_format");
@@ -624,13 +663,23 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     }
     const issues: RestoreIssue[] = [];
     const content = { ...goal.row };
-    if (key === "topfi") delete content.overlay;
-    // Topfi stays in its scene, whatever the state says.
-    let values = key === "topfi" ? { ...content, overlay: goal.current?.row.overlay ?? MAIN_OVERLAY } : content;
+    let values = content;
+    if (key === "topfi") {
+      delete content.overlay;
+      const today = goal.current?.row.overlay ?? MAIN_OVERLAY;
+      let overlay = goal.row.overlay ?? today;
+      // Topfi always is in exactly one scene, so it stays where it is.
+      if (overlay !== today && !this.hasOverlay(String(overlay))) {
+        const lost = latestDeletion(this.ctx, "overlay", String(overlay))?.name;
+        issues.push({ code: "overlay_missing", ...(lost === undefined ? {} : { name: lost }) });
+        overlay = today;
+      }
+      values = { ...content, overlay };
+    }
     if (!goal.same) {
       if (key === "topfi" && Object.keys(content).length > 0) {
         const { preview_media_id: preview = null, embed } = values;
-        if (!isTopfiEmbed(embed) || (preview !== null && !Number.isSafeInteger(preview))) {
+        if (embed !== undefined && !isTopfiEmbed(embed) || (preview !== null && !Number.isSafeInteger(preview))) {
           this.refuse(changes, "old_format");
           return;
         }
@@ -662,9 +711,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         }
       }
     }
-    this.report(changes, issues, { overwrites: goal.overwrites });
-    const print = statePrint("settings", values);
-    if (print !== goal.current?.print) this.direct.push({ kind: "settings", key, source_seq: goal.source, values });
+    const isChanged = statePrint("settings", values) !== goal.current?.print;
+    this.report(changes, issues, { overwrites: isChanged ? goal.overwrites : undefined });
+    if (isChanged) this.direct.push({ kind: "settings", key, source_seq: goal.source, values });
   }
 }
 
@@ -673,8 +722,13 @@ export function buildTargetState(ctx: RestoreContext, selection: RestoreSelectio
   return new TargetState(ctx, selection);
 }
 
-/** Whether a change can be taken back: it has a state before, or there was nothing before an import. */
-function isTaken(change: HistoryElement): boolean { return change.stateVersion !== null || isCreation(change); }
+/**
+ * Whether a change can be taken back: it has a state before, or there was nothing before an import. Not for a scene that was
+ * copied, the only creation with states: it stays, and so do the places it gave to alerts and widgets.
+ */
+function isTaken(change: HistoryElement): boolean {
+  return change.stateVersion !== null && change.action !== "create" || isCreation(change);
+}
 
 function plus(value: CounterValue, more: number): CounterValue {
   return "set" in value ? { set: value.set + more } : { add: value.add + more };
@@ -755,6 +809,10 @@ function alertStep({ op, key, source, id, name: text, isKept, doc, places }: Pla
 
 function widgetStep({ op, key, source, id, name: text, widgetKind, settings, places }: PlannedWidget): RestoreStep {
   return { kind: "widget", op: op!, key, source_seq: source, id, name: text, widget_kind: widgetKind, settings, places };
+}
+
+function overlayStep({ op, key, source, id, name: text, size }: PlannedOverlay): RestoreStep {
+  return { kind: "overlay", op: op!, key, source_seq: source, id: size === null ? null : id, name: text, size };
 }
 
 interface Named extends Record<string, SqlStorageValue> { key: string; name: string }

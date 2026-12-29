@@ -1,4 +1,5 @@
 import type { ChangeElementKind } from "../../shared/changes";
+import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { isAlertPlaceList } from "../overlays/alert-places";
 import { SCHEMA_VERSION } from "../schema";
@@ -92,6 +93,9 @@ function hasForm(kind: ChangeElementKind, row: StateRow): boolean {
       return texts("name", "label") && numbers("value") && optional("number", "goal");
     case "widget":
       return texts("record_id", "kind", "name", "settings") && numbers("id", "revision") && isPlaceList(row.places);
+    case "overlay":
+      // Of the first scene there is only the name.
+      return texts("record_id", "name") && (row.record_id === MAIN_OVERLAY || numbers("id", "w", "h", "revision"));
     case "media":
       return texts("name", "kind") && numbers("id") && optional("number", "trim_start_ms", "trim_end_ms");
     case "settings":

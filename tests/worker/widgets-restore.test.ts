@@ -179,7 +179,7 @@ describe("a change of a widget", () => {
     await restore(channel, [changed.seq as number]);
     expect(await notices()).toBe(1);
     expect(await widgets(channel)).toEqual([{ ...widget, revision: Number(changed.revision) + 1,
-      live: { shown_at: 1, hide_at: 2, notice: null } }]);
+      shown_in: ["main"], live: { shown_at: 1, hide_at: 2, notice: null } }]);
     expect(await places(channel)).toEqual([{ widget_id: widget.id, overlay: "main", ...widget.place as Json }]);
   });
 
@@ -228,7 +228,7 @@ describe("a stored state that cannot be written again", () => {
     ["a name that is too long", { name: "x".repeat(41) }, "old_format"],
     ["a place out of range", { places: [["main", 1, 2, 0]] }, "old_format"],
     ["two places on one overlay", { places: [["main", 1, 2, 3], ["main", 4, 5, 6]] }, "old_format"],
-    ["more than 20 places", { places: Array.from({ length: 21 }, (_, index) => [`overlay-${String(index)}`, 1, 2, 3]) }, "old_format"],
+    ["more places than there ever were scenes", { places: Array.from({ length: 1_001 }, (_, index) => [`overlay-${String(index)}`, 1, 2, 3]) }, "old_format"],
     ["an overlay key that is too long", { places: [["main", 1, 2, 3], ["x".repeat(41), 1, 2, 3]] }, "old_format"]
   ];
   for (const [what, patch, code] of cases) {

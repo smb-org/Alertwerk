@@ -1,7 +1,7 @@
 import type { ChangeContext } from "./context";
 
 /**
- * Highest revision a removed or replaced alert, rule, list or widget ever had. A restored record and every new
+ * Highest revision a removed or replaced alert, rule, list, widget or scene ever had. A restored record and every new
  * widget get a higher one, so a stale editor cannot overwrite it. Call inside the transaction that removes the record.
  */
 const KEY = "revision_high_water";

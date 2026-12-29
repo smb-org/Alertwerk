@@ -18,15 +18,21 @@ const api = <T>(page: Page, method: string, path: string, body: unknown = {}): P
   const response = await fetch(`/api/c/4567${path}`, { method,
     ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
   if (!response.ok) throw new Error(`${method} ${path}: ${response.status}`);
-  return response.json();
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
 }, [method, path, JSON.stringify(body)] as const) as Promise<T>;
 
-/** Eine Szene, die es bisher nur über die Test-Route gibt; der Alert ist nur in ihr eingeschaltet. */
+/** Legt eine Szene an. Der Alert ist danach nur in ihr eingeschaltet, nicht in der ersten. */
 async function addScene(page: Page, name: string, onlyAlertId?: number): Promise<{ key: string; url: string }> {
-  const response = await page.context().request.post("/__test/overlay", { data: { name, w: 1280, h: 720,
-    ...(onlyAlertId === undefined ? {} : { alert_id: onlyAlertId, only_here: true }) } });
-  expect(response.status(), await response.text()).toBe(201);
-  return await response.json() as { key: string; url: string };
+  const scene = await api<{ key: string; url: string }>(page, "POST", "/overlays", { name, w: 1280, h: 720 });
+  if (onlyAlertId === undefined) return scene;
+  for (const [overlay, on] of [[scene.key, true], ["main", false]] as const) {
+    const { id, revision, record_id } = await api<{ id: number; revision: number; record_id: string }>(page, "GET", `/alerts/${onlyAlertId}`);
+    const { alerts } = await api<{ alerts: unknown[] }>(page, "PUT", "/alerts/places", { overlay,
+      alerts: [{ id, expected_revision: revision, expected_record_id: record_id, on }] });
+    expect(alerts).toHaveLength(1);
+  }
+  return scene;
 }
 
 /** Öffnet eine Seite, wie OBS es tut, und wartet auf ihr `hello`. */
@@ -126,4 +132,36 @@ test("der OBS-Szenenwechsel geht an die Seite, deren Adresse #obs= trägt, auch 
   await expect.poll(() => frames.sent[0]!.filter((text) => text.includes('"t":"fx_result"')).length, { timeout: 15_000 }).toBe(1);
   const asked = frames.received.map((received) => received.filter((text) => text.startsWith('{"t":"obs"')).length);
   expect(asked).toEqual([1, 0, 0]);
+});
+
+test("beim Verlegen von Topfi wandert das iframe von allen Seiten der alten Szene in die neue", async ({ page, context }) => {
+  // Das Widget kommt aus dem Test, nichts geht an einen echten Dienst.
+  await context.route(/^https:\/\/topfi\.example\//u, (route) => route.fulfill({ contentType: "text/html", body: "<p>Widget</p>" }));
+  await openSettings(page);
+  const { links } = await api<{ links: { overlay: string } }>(page, "GET", "/links");
+  const scene = await addScene(page, "Topfi-Ecke");
+  await api(page, "PUT", "/topfi/secrets", { overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
+    api_url: "https://topfi.example", api_key: "fixture-api-key" });
+  try {
+    await api(page, "PUT", "/topfi", { enabled: true });
+    const first = await openOverlay(context, links.overlay);
+    const second = await openOverlay(context, links.overlay);
+    const further = await openOverlay(context, scene.url);
+    const widgets = () => Promise.all([first, second, further].map(({ overlay }) => overlay.locator("iframe#topfi").count()));
+    await expect.poll(widgets).toEqual([1, 1, 0]);
+    expect(further.policy).toContain("frame-src 'none'");
+
+    // Die neue Seite lädt einmal neu, weil ihre CSP die Herkunft des Widgets noch nicht kennt.
+    await api(page, "PUT", "/topfi/overlay", { overlay: scene.key });
+    await expect.poll(widgets, { timeout: 15_000 }).toEqual([0, 0, 1]);
+    await expect(further.overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();
+
+    // Zurück in die erste Szene bekommt wie bisher nur ihre aktuelle Seite das Widget.
+    await api(page, "PUT", "/topfi/overlay", { overlay: "main" });
+    await expect.poll(widgets, { timeout: 15_000 }).toEqual([0, 1, 0]);
+    await expect(second.overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();
+  } finally {
+    await api(page, "PUT", "/topfi/overlay", { overlay: "main" });
+    await api(page, "DELETE", "/topfi/secrets");
+  }
 });

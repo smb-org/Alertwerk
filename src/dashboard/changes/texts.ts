@@ -162,6 +162,7 @@ export function issueText(issue: RestoreIssue, element: Pick<RestoreElement, "ne
     case "corrupt": return "Der gespeicherte Stand ist beschädigt.";
     case "chat_slot_full": return "Kein Chat-Platz frei: Die Chat-Regel kommt ausgeschaltet zurück.";
     case "topfi_not_configured": return "Topfi ist nicht eingerichtet: Die Platzierung kommt zurück, der Schalter bleibt aus.";
+    case "overlay_missing": return `${named("Die Szene")} gibt es nicht mehr. Topfi bleibt in seiner heutigen Szene.`;
     case "not_restorable": return "Der Verlauf hält nur fest, dass es geschah; dafür gibt es keinen Rückweg.";
     default: return "Kommt nicht so zurück, wie es war.";
   }

@@ -41,6 +41,7 @@ const messages: Record<string, string> = {
   invalid_suspended_state: "Die Anfrage zum Sperren war ungültig.",
   channel_exists: "Der Kanal ist schon angelegt.",
   channel_busy: "Gerade laufen oder warten Alerts. Nichts wurde geändert. Versuche es, sobald die Warteschlange leer ist.",
+  overlay_limit: "Ein Kanal kann höchstens 20 Szenen haben. Nichts wurde geändert.",
   invalid_export: "Die Datei ist kein Alertwerk-Export.",
   unsupported_format: "Die Datei ist kein Alertwerk-Export.",
   unsupported_version: "Die Datei stammt aus einer Version, die dieser Server nicht lesen kann."

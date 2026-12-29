@@ -1,7 +1,6 @@
 import { RULE_EVENT_TYPES, type Rule, type RuleConditions, type RuleEventType } from "../shared/types";
 import {
-  validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, WIDGET_OVERLAY_MAX, WIDGET_PLACE_LIMIT, widgetKindInfo,
-  type WidgetKindInfo, type WidgetPlace
+  WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetKindInfo, type WidgetPlace
 } from "../shared/widgets";
 import { DEFAULT_GOOGLE_TTS_VOICE, isGoogleTtsVoice } from "../shared/voice";
 import { stripInertMedia } from "../shared/compose";
@@ -24,13 +23,19 @@ import {
   docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult,
   remapPersonalMedia, remapWidgetMedia
 } from "./config-transfer";
+import { writeAlertPlaces } from "./overlays/alert-places";
+import { overlayExists, type OverlayContext } from "./overlays/read";
+import {
+  applyOverlayImport, exportOverlays, NO_OVERLAYS, readAlertPlaceSection, readOverlaySection, readWidgetPlaces, type OverlayImport,
+  type Report, type SkippedPlace
+} from "./overlays/transfer";
 import { clearWidgetLive } from "./widgets/live";
 import { decodeWidgetSettings, encodeWidgetSettings, fieldsWithoutImage, widgetKindUsable } from "./widgets/store";
 
 type CounterState = { name: string; label: string; value: number; goal: number | null };
 
 /** What export and import need of a channel. */
-export interface ConfigTransferContext extends ChangeContext, RuleNeedsContext {
+export interface ConfigTransferContext extends ChangeContext, OverlayContext, RuleNeedsContext {
   readRules(): Rule[];
   readWebhookTargets(): Array<{ id: string; name: string }>;
   blockTerms(): string[];
@@ -48,7 +53,9 @@ export interface ConfigTransferContext extends ChangeContext, RuleNeedsContext {
   shownWidgets(): string | null;
   /** Every overlay gets the widgets that are shown now. */
   notifyWidgets(): void;
-  wake(): void;
+  /** The scene Topfi is in has another size: the first within the transaction, the second once it is saved. */
+  bumpTopfiOverlayVersion(): void;
+  notifyTopfiOverlay(): void;
 }
 
 const RULE_EXPORT_KEYS = ["id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s",
@@ -63,6 +70,9 @@ interface ImportedWidget {
   settings: Record<string, unknown>;
   places: Array<WidgetPlace & { overlay: string }>;
 }
+
+/** What of an export is left out without a question, for the answer. `overlay` is the key in the export. */
+interface Skipped { widgets: Array<{ name: string; kind: string }>; places: SkippedPlace[] }
 
 /** Aborts the import transaction; the fields tell what was wrong. */
 class ImportAbort extends Error {
@@ -94,8 +104,12 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
   const widgets = sql.exec<{ id: number; kind: string; name: string; settings: string }>(
     "SELECT id, kind, name, settings FROM widget ORDER BY id").toArray().map((widget) => ({
     kind: widget.kind, name: widget.name, settings: decodeWidgetSettings(widget.settings)?.settings ?? {},
-    places: sql.exec("SELECT overlay, x, y, sw FROM widget_place WHERE widget_id = ? ORDER BY overlay", widget.id).toArray()
+    places: sql.exec<{ overlay: string; x: number; y: number; sw: number }>(
+      "SELECT overlay, x, y, sw FROM widget_place WHERE widget_id = ? ORDER BY overlay", widget.id).toArray().filter(({ overlay }) => overlayExists(ctx, overlay))
   }));
+  const alerts = sql.exec<{ id: number; record_id: string; name: string; doc: string }>(
+    "SELECT id, record_id, name, doc FROM alert ORDER BY id").toArray();
+  const scenes = exportOverlays(ctx, alerts.map((alert) => alert.record_id), widgets.map((widget) => widget.places));
   return { status: 200, body: {
     format: EXPORT_FORMAT, version: EXPORT_VERSION,
     rules: ctx.readRules().map((rule) => ({
@@ -105,8 +119,9 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
       is_legacy_fallback: rule.is_legacy_fallback, include_gifts: rule.include_gifts,
       always_actions: rule.always_actions, choices: rule.choices, tts_user_text: rule.tts_user_text
     })),
-    alerts: sql.exec<{ id: number; name: string; doc: string }>("SELECT id, name, doc FROM alert ORDER BY id")
-      .toArray().map((alert) => ({ id: alert.id, name: alert.name, doc: stripInertMedia(parseJson(alert.doc)) })),
+    ...(scenes ? { overlays: scenes.overlays } : {}),
+    alerts: alerts.map((alert) => ({ id: alert.id, name: alert.name, doc: stripInertMedia(parseJson(alert.doc)),
+      ...(scenes ? { places: scenes.alertPlaces.get(alert.record_id) ?? [] } : {}) })),
     lists,
     counters: sql.exec("SELECT name, label, value, goal FROM counter ORDER BY name").toArray(),
     webhook_targets: ctx.readWebhookTargets().map((target) => ({ id: target.id, name: target.name })),
@@ -123,6 +138,10 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
  * this channel (media by name, kind and size; targets by name). References without a match reject the import
  * with a list, unless `allowMissing` is set: then the sound of an alert is cleared, layers with such a media and
  * webhook actions are dropped, and an item of a widget keeps only its text.
+ *
+ * Scenes are not replaced: those of the export are changed or created, any other stays, without the new alerts. A widget of
+ * an unknown kind and a place in a scene the export does not know are left out and named in `skipped`. Afterwards the caller
+ * renews the tokens of the scenes (`refreshOverlayTokens`) and then plans the next wake.
  */
 /**
  * `true` allows whatever is missing. A caller that names what it confirmed (comma separated export ids) is asked again
@@ -163,7 +182,13 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   const webhooksInput = section("webhook_targets");
   // An export without widgets does not have the key. It replaces everything all the same.
   const widgetsInput = body.widgets === undefined ? [] : section("widgets");
+  // One without scenes says nothing about them, not even about the first one.
+  const overlaysInput = body.overlays === undefined ? null : section("overlays");
   if (errors.length > 0) return fail("validation_failed", 400, { fields: errors });
+
+  const report: Report = (field, code) => { errors.push({ field, code }); };
+  const skipped: Skipped = { widgets: [], places: [] };
+  const overlays = overlaysInput ? readOverlaySection(ctx, overlaysInput, report) : NO_OVERLAYS;
 
   // References: export id to id in this channel.
   const exportedMedia = new Map<number, { name: string; kind: string; bytes: number }>();
@@ -217,7 +242,11 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     const doc = deriveVideoAnchors(remapDocMedia(item.doc, mediaMap));
     const validation = validateAlertDocument(ctx.references, doc);
     if (!validation.valid) for (const issue of validation.errors) errors.push({ field: `${path}.doc.${issue.path}`, code: issue.code });
-    return [{ id: item.id as number, name: String(item.name).trim(), doc }];
+    const name = String(item.name).trim();
+    // Without scenes in the export its alerts are on in the first scene and nowhere else.
+    const places = readAlertPlaceSection(item.places, `${path}.places`, overlaysInput ? overlays.keys : new Map(), report,
+      (overlay) => { skipped.places.push({ kind: "alert", name, overlay }); });
+    return [{ id: item.id as number, name, doc, places }];
   });
 
   // Lists and counters.
@@ -265,7 +294,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   });
 
   const widgetImages: number[] = [];
-  const widgets = readWidgetSection(widgetsInput, ctx.testMode, (field, code) => { errors.push({ field, code }); }).map((widget) => {
+  const widgets = readWidgetSection(widgetsInput, ctx.testMode, overlays.keys, skipped, report).map((widget) => {
     const { path, info: { kind }, settings } = widget;
     widgetImages.push(...widgetMedia(kind, settings));
     // A missing one is asked about below. One that is there and no image is a mistake in the file.
@@ -329,6 +358,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
       bytes: exportedMedia.get(id)?.bytes ?? null }));
   const missing = { missing_media: missingMedia, missing_webhook_targets: [...missingWebhooks.values()] };
   if (errors.length > 0) return fail("validation_failed", 400, { fields: errors.slice(0, 100), ...missing });
+  if (overlays.isOverLimit) return fail("overlay_limit", 409);
   const unconfirmed = (list: string | null, ids: Array<number | string>): boolean =>
     list !== null && ids.some((id) => !list.split(",").includes(String(id)));
   if (allowMissing === false ? missingMedia.length > 0 || missingWebhooks.size > 0
@@ -343,6 +373,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     .map((row) => row.name).filter((name) => !counterNames.has(name));
   const shownBefore = ctx.shownWidgets();
   let announceSettings = (): void => undefined;
+  let isTopfiSceneResized = false;
   const replace = (): void => {
     const abort = (fields: Array<{ field: string; code: string }>): never => { throw new ImportAbort(fields); };
     const alertMap = new Map<number, number>();
@@ -352,11 +383,16 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
       .one().revision);
     // A new record can get the id of an old one. No editor may take it for that one, whatever revision it knows.
     const revision = nextRestoredRevision(ctx);
+    isTopfiSceneResized = applyOverlayImport(ctx, overlays, now);
+    if (isTopfiSceneResized) ctx.bumpTopfiOverlayVersion();
+    // The places of the old alerts stay: they belong to their `record_id` and count again if the import is taken back.
     sql.exec("DELETE FROM alert");
     for (const alert of alerts) {
+      const recordId = crypto.randomUUID();
       sql.exec("INSERT INTO alert (name, doc, updated_at, record_id, revision) VALUES (?, ?, ?, ?, ?)",
-        alert.name, JSON.stringify(alert.doc), now, crypto.randomUUID(), revision);
+        alert.name, JSON.stringify(alert.doc), now, recordId, revision);
       alertMap.set(alert.id, sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id);
+      writeAlertPlaces(ctx, recordId, alert.places);
     }
     const listMap = new Map<number, number>();
     // Who stays on a system list keeps the time of joining: the history names only those who changed.
@@ -463,27 +499,34 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     throw error;
   }
   announceSettings();
+  if (isTopfiSceneResized) ctx.notifyTopfiOverlay();
   ctx.invalidateRuleCache();
   followRuleNeeds(ctx, needsBefore);
   for (const name of removedCounters) ctx.broadcastCounterRemoved(name);
   for (const counter of counters) ctx.broadcastCounter(counter);
-  // For another size of the scene `announceSettings` sent nothing: no widget is shown any more.
+  // Also after another size of a scene, which goes with its widgets: no widget is shown any more.
   if (ctx.shownWidgets() !== shownBefore) ctx.notifyWidgets();
-  ctx.wake();
   return { status: 200, body: { ok: true, imported: { rules: rules.length, alerts: alerts.length, lists: lists.length,
-    counters: counters.length, widgets: widgets.length }, ...missing } };
+    counters: counters.length, widgets: widgets.length, overlays: overlaysInput?.length ?? 0 }, ...missing, skipped } };
 }
 
-/** The widgets of an export, checked like those of the widget routes. The result only counts if nothing was reported. */
-function readWidgetSection(input: readonly unknown[], testMode: boolean,
-  report: (field: string, code: string) => void): ImportedWidget[] {
-  if (input.length > WIDGET_LIMIT) report("widgets", "widget_limit");
+/**
+ * The widgets of an export, checked like those of the widget routes, but for a kind only a later version knows: such a widget
+ * is left out unchecked. The result only counts if nothing was reported.
+ */
+function readWidgetSection(input: readonly unknown[], testMode: boolean, overlays: OverlayImport["keys"], skipped: Skipped,
+  report: Report): ImportedWidget[] {
   const names = new Set<string>();
   const kinds = new Map<string, number>();
-  return input.flatMap((item, index) => {
+  const widgets = input.flatMap((item, index) => {
     const path = `widgets[${String(index)}]`;
     if (!isRecord(item)) {
       report(path, "shape");
+      return [];
+    }
+    const info = typeof item.kind === "string" ? widgetKindInfo(item.kind) : null;
+    if (!info && typeof item.kind === "string" && item.kind !== "") {
+      skipped.widgets.push({ name: typeof item.name === "string" ? item.name.trim() : "", kind: item.kind });
       return [];
     }
     const unknownKey = Object.keys(item).find((key) => !WIDGET_EXPORT_KEYS.includes(key));
@@ -494,8 +537,8 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
     else if (names.has(name)) report(`${path}.name`, "duplicate");
     names.add(name);
 
-    const places = readPlaceSection(item.places, `${path}.places`, report);
-    const info = typeof item.kind === "string" ? widgetKindInfo(item.kind) : null;
+    const places = readWidgetPlaces(item.places, `${path}.places`, overlays, report,
+      (overlay) => { skipped.places.push({ kind: "widget", name, overlay }); });
     if (!info) {
       report(`${path}.kind`, "widget_kind_unknown");
       return [];
@@ -515,31 +558,6 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
     }
     return [{ path, info, name, settings: checked.settings, places }];
   });
-}
-
-/** One place for each overlay, not more than `WIDGET_PLACE_LIMIT`, and always one for `main`. */
-function readPlaceSection(input: unknown, path: string, report: (field: string, code: string) => void): ImportedWidget["places"] {
-  if (!Array.isArray(input)) {
-    report(path, "array_required");
-    return [];
-  }
-  if (input.length > WIDGET_PLACE_LIMIT) {
-    report(path, "place_limit");
-    return [];
-  }
-  const overlays = new Set<string>();
-  const places = input.flatMap((item: unknown, index): ImportedWidget["places"] => {
-    const { overlay, ...rest } = isRecord(item) ? item : {};
-    if (typeof overlay !== "string" || overlay.length === 0 || overlay.length > WIDGET_OVERLAY_MAX) {
-      report(`${path}[${String(index)}].overlay`, "text");
-      return [];
-    }
-    if (overlays.has(overlay)) report(`${path}[${String(index)}].overlay`, "duplicate");
-    overlays.add(overlay);
-    const place = validateWidgetPlace(rest);
-    if (!place) report(`${path}[${String(index)}]`, "range");
-    return place ? [{ overlay, ...place }] : [];
-  });
-  if (!overlays.has("main")) report(path, "main_required");
-  return places;
+  if (input.length - skipped.widgets.length > WIDGET_LIMIT) report("widgets", "widget_limit");
+  return widgets;
 }

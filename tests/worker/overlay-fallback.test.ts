@@ -166,10 +166,12 @@ describe("Szenenangaben im Verlauf", () => {
     const before = await rows(channel);
     expect((await importInto(channel, await exportOf(channel))).status).toBe(200);
     const seq = await lastSeq(channel);
-    // The rows belong to the old alerts; the new ones are on in the first scene and nowhere else.
-    expect(await rows(channel)).toEqual(before);
+    // The rows of the old alert stay, and the new one has the same of its own.
+    const all = await rows(channel);
+    expect(all).toHaveLength(2 * before.length);
+    expect(all).toEqual(expect.arrayContaining(before));
     await restore(channel, [seq], { remove_imported: [{ seq }] });
-    expect(await rows(channel)).toEqual(before);
+    expect((await rows(channel)).filter((row) => row.alert_record_id === alert.record_id)).toEqual(before);
     expect(await alertRow(channel, alert)).toMatchObject({ name: "Tanz" });
   });
 
@@ -203,16 +205,19 @@ describe("Topfi beim Zurückholen", () => {
       scene_place: topfiScenePlacement(EMBED, MAIN_SIZE) });
   });
 
-  it.each(["eine andere Szene", "keine Szene"])("bleibt in seiner Szene, wenn der Stand %s nennt", async (named) => {
-    const { channel, irl, gaming, seq } = await withTopfi();
+  it.each(["eine unbekannte Szene", "keine Szene"])("bleibt in seiner Szene, wenn der Stand %s nennt", async (named) => {
+    const { channel, irl, seq } = await withTopfi();
     if (named === "keine Szene") await forget(channel, seq, "overlay");
-    else await sql(channel, "UPDATE change_element SET before = json_set(before, '$.overlay', ?) WHERE seq = ?", gaming.key, seq);
+    else await sql(channel, "UPDATE change_element SET before = json_set(before, '$.overlay', 'weg') WHERE seq = ?", seq);
     await putTopfi(channel, irl.key);
     await restore(channel, [seq]);
     expect(await topfi(channel)).toMatchObject({ embed: EMBED, overlay: irl.key,
       scene_place: topfiScenePlacement(EMBED, { w: irl.w, h: irl.h }) });
-    // Only the scene is different now, and that is not brought back.
-    expect(await check(channel, [seq])).toMatchObject({ applicable: false });
+    // At most the scene is different now, and that cannot be brought back.
+    const plan = await check(channel, [seq]);
+    expect(plan).toMatchObject({ applicable: false });
+    expect(plan.elements[0]).not.toHaveProperty("overwrites");
+    expect(codes(plan.elements[0] as Json)).toEqual(named === "keine Szene" ? [] : ["overlay_missing"]);
   });
 
   it("bleibt in seiner Szene, auch wenn seine Einstellungen nie gespeichert waren", async () => {
@@ -239,7 +244,9 @@ describe("Fingerabdrücke", () => {
     "media 3": "bb9f0-a7f91", "settings scene": "2914b-0762a", "settings background": "94f77-e6ea1",
     "settings timezone": "67f61-e5a31", "settings follow_wave": "5f8ce-8e208", "settings gift_filter": "09f9b-dc6a9",
     "settings limits": "1e6b4-ab791", "settings block_terms": "4340c-c8512", "settings voice": "a9dbf-1028e",
-    "settings topfi": "c38ba-3e4da"
+    "settings topfi": "c38ba-3e4da",
+    // Scenes themselves, since they are in the history.
+    "overlay szene-hochkant": "fd6e4-b30bc", "overlay main": "a5361-9ea15"
   };
 
   it("aller Beispielstände sind die von vor den Szenen", () => {
@@ -290,18 +297,27 @@ describe("Fingerabdrücke", () => {
 });
 
 describe("Weitere Szenen", () => {
-  it("ein Widget kommt mit bis zu 20 Plätzen zurück", async () => {
+  it("ein Widget kommt mit bis zu 20 Plätzen in Szenen zurück, die es gibt", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
-    for (let index = 1; index < 20; index += 1) await addPlace(channel, widget, `szene-${String(index)}`);
+    for (let index = 1; index < 20; index += 1) {
+      await addPlace(channel, widget, (await addOverlay(channel.id, { name: `Szene ${String(index)}` })).key);
+    }
+    const last = await addOverlay(channel.id, { name: "Eine zu viel" });
     await changeWidget(channel, widget, { name: "Neu" });
     const seq = await lastSeq(channel);
     expect(await check(channel, [seq])).toMatchObject({ applicable: true, counts: { full: 1 } });
-    await sql(channel, "UPDATE change_element SET before = json_insert(before, '$.places[#]', json('[\"zuviel\",1,2,3]')) WHERE seq = ?", seq);
+    await sql(channel, "UPDATE change_element SET before = json_insert(before, '$.places[#]', json_array(?, 1, 2, 3)) WHERE seq = ?", last.key, seq);
+    expect(codes(element(await check(channel, [seq]), widget.record_id as string))).toEqual(["old_format"]);
+    await removeOverlay(channel.id, last.key);
+    expect(await check(channel, [seq])).toMatchObject({ applicable: true, counts: { full: 1 } });
+    // Nobody ever had that many.
+    const places = JSON.stringify(Array.from({ length: 1_001 }, (_, index) => [`weg-${String(index)}`, 1, 2, 3]));
+    await sql(channel, "UPDATE change_element SET before = json_set(before, '$.places', json(?)) WHERE seq = ?", places, seq);
     expect(codes(element(await check(channel, [seq]), widget.record_id as string))).toEqual(["old_format"]);
   });
 
-  it("ein Eintrag zu einer Szene lässt sich filtern und lesen, aber nicht zurückholen", async () => {
+  it("ein Eintrag zu einer Szene lässt sich filtern und lesen, ein unvollständiger Stand aber nicht zurückholen", async () => {
     const channel = await addChannel();
     await newAlert(channel, "Tanz");
     const seqs: number[] = [];
@@ -313,11 +329,11 @@ describe("Weitere Szenen", () => {
     }
     const { entries } = await call(channel, "GET", "/changes?kind=overlay");
     expect((entries as Json[]).map((entry) => [entry.seq, entry.elements[0].kind, entry.restorable]))
-      .toEqual([[seqs[1], "overlay", false], [seqs[0], "overlay", false]]);
+      .toEqual([[seqs[1], "overlay", true], [seqs[0], "overlay", true]]);
     const { elements } = await call(channel, "GET", `/changes/${String(seqs[1])}`);
     expect(elements).toMatchObject([{ kind: "overlay", before: { name: "Quer", w: 1_080, h: 1_920 }, after: null }]);
     const plan = await check(channel, seqs);
     expect(plan).toMatchObject({ applicable: false, counts: { impossible: 1 } });
-    expect(codes(element(plan, "szene"))).toEqual(["not_restorable"]);
+    expect(codes(element(plan, "szene"))).toEqual(["corrupt"]);
   });
 });

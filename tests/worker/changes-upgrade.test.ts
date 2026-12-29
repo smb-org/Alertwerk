@@ -55,7 +55,7 @@ describe("Beispielstände", () => {
     for (const { version, states } of fixtures) {
       expect(new Set(states.map(({ kind }) => kind))).toEqual(
         new Set(["alert", "rule", "rule_order", "list", "list_members", "counter", "media", "settings",
-          ...(version >= 18 ? ["widget"] : [])]));
+          ...(version >= 18 ? ["widget"] : []), ...(version >= 19 ? ["overlay"] : [])]));
       expect(states.filter(({ kind }) => kind === "settings").map(({ key }) => key).sort())
         .toEqual([...Object.keys(CONFIG_GROUPS), "block_terms", "topfi", "voice"].sort());
     }
@@ -92,11 +92,12 @@ describe("Beispielstände", () => {
       sql.exec("INSERT INTO media (r2_key, kind, mime, bytes, name, created_at) VALUES ('clip', 'video', 'video/webm', 1, 'Clip', 1)");
       sql.exec("INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (1, 'widget', 'hot_words', 'Wörter', ?, 1)", STORED_SETTINGS);
       sql.exec("INSERT INTO widget_place (widget_id, x, y, sw) VALUES (1, 3, 5.5, 29)");
+      sql.exec("INSERT INTO overlay (record_id, name, w, h, link_id, updated_at) VALUES ('szene', 'Hochkant', 1080, 1920, 'kennung', 1)");
       const readKv = (key: string): string | null =>
         sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;
       for (const [kind, query] of [["alert", "SELECT record_id AS key FROM alert"], ["rule", "SELECT record_id AS key FROM rule"],
         ["list", "SELECT record_id AS key FROM user_list"], ["counter", "SELECT name AS key FROM counter"],
-        ["widget", "SELECT record_id AS key FROM widget"],
+        ["widget", "SELECT record_id AS key FROM widget"], ["overlay", "SELECT record_id AS key FROM overlay"],
         ["media", "SELECT id AS key FROM media"], ["rule_order", "SELECT event_type AS key FROM rule"]] as const) {
         const key = String(sql.exec(`${query} LIMIT 1`).one().key);
         const row = readElementState({ sql, readKv }, kind, key)!.row;
@@ -159,7 +160,7 @@ describe("upgradeState", () => {
     for (const places of [undefined, "main", ["main"], [["main", 3, 5]], [[1, 3, 5, 29]], [["main", 3, 5, "29"]]]) {
       expect(upgrade("widget", { ...example("widget"), places }), JSON.stringify(places)).toEqual(CORRUPT);
     }
-    for (const kind of ["alert", "rule", "list", "list_members", "rule_order", "counter", "media", "widget"] as const) {
+    for (const kind of ["alert", "rule", "list", "list_members", "rule_order", "counter", "media", "widget", "overlay"] as const) {
       expect(upgrade(kind, {}), kind).toEqual(CORRUPT);
     }
   });

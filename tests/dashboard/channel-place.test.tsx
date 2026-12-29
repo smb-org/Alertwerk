@@ -97,6 +97,47 @@ describe("channel list", () => {
   });
 });
 
+describe("scenes in an import", () => {
+  const overlays = [{ key: "main", name: "Stream" }, { key: "k", name: "IRL", w: 800, h: 600 }];
+  async function run(answer: Response): Promise<ReturnType<typeof within>> {
+    stub((path) => path === "/api/channels" ? list([channel({})]) : path.endsWith("/import") ? answer : undefined);
+    renderDashboard(<ChannelsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Verwaltung für A Channel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Konfiguration importieren" }));
+    const dialog = within(document.querySelector("dialog")!);
+    expect(dialog.getByText("Bleibt:").closest("p")).toHaveTextContent("Szenen, die nicht in der Datei stehen");
+    const file = new File([JSON.stringify({ overlays })], "export.json", { type: "application/json" });
+    fireEvent.change(document.querySelector("[data-import-file]")!, { target: { files: [file] } });
+    expect(await dialog.findByText(/In der Datei: .*, 0 Widgets, 2 Szenen\./u)).toBeInTheDocument();
+    fireEvent.click(document.querySelector("[data-import-run]")!);
+    return dialog;
+  }
+
+  it("names what was left out, each only once and without codes", async () => {
+    await run(Response.json({ ok: true, imported: {}, missing_media: [], skipped: { widgets: [{ name: "Umfrage", kind: "poll" }],
+      places: [{ kind: "alert", name: "Tanz", overlay: "weg" }, { kind: "alert", name: "Tanz", overlay: "fort" },
+        { kind: "widget", name: "Wörter", overlay: "weg" }] } }));
+    expect(await screen.findByText(/importiert\./u)).toHaveTextContent("Weggelassen: Widgets unbekannter Art: Umfrage · " +
+      "Plätze in unbekannten Szenen: Alert „Tanz“, Widget „Wörter“.");
+  });
+
+  it.each<[string, Array<{ field: string; code: string }>, string]>([
+    ["a name twice", [{ field: "overlays[1].name", code: "duplicate" }],
+      "ungültige Einträge (Szene „IRL“). Zwei Szenen können nicht gleich heißen. Nichts wurde geändert."],
+    ["several mistakes", [{ field: "overlays[1].w", code: "range" }, { field: "overlays[1].h", code: "range" },
+      { field: "overlays", code: "main_required" }, { field: "alerts[0].places[1].overlay", code: "text" }],
+    "ungültige Einträge (Szene „IRL“, Szenen, alerts[0].places[1]). Nichts wurde geändert."]
+  ])("says which scene is wrong: %s", async (_what, fields, text) => {
+    const dialog = await run(fail("validation_failed", 400, { fields }));
+    await waitFor(() => expect(dialog.getByRole("status")).toHaveTextContent(text));
+  });
+
+  it("explains too many scenes", async () => {
+    const dialog = await run(fail("overlay_limit"));
+    await waitFor(() => expect(dialog.getByRole("status")).toHaveTextContent("höchstens 20 Szenen haben. Nichts wurde geändert."));
+  });
+});
+
 describe("team", () => {
   it("explains a rejected invitation and keeps the typed login", async () => {
     stub((path, method) => method === "POST" && path.endsWith("/members") ? fail("member_exists")

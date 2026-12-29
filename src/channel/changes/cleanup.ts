@@ -1,6 +1,6 @@
 import { MEDIA_TRASH_RETENTION_MS } from "../../shared/changes";
 import { deleteMediaObject } from "../../media";
-import { CLEANUP_INTERVAL_MS, R2_CLEANUP_DURATION_MS } from "../constants";
+import { CLEANUP_INTERVAL_MS, MAIN_OVERLAY, R2_CLEANUP_DURATION_MS } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { systemActor } from "./actor";
 import { SCHEMA_VERSION } from "../schema";
@@ -37,7 +37,7 @@ export function purgeOperationId(id: number): string {
 /**
  * Removes expired entries with their elements, the oldest first, and returns how many entries are gone. If an entry has
  * too many elements for one run, it loses only some of them and goes itself with the last. Nobody misses them: expired
- * entries are neither shown nor extended any more.
+ * entries are neither shown nor extended any more. What only these entries could bring back of the scenes goes with them.
  */
 export function trimChanges(ctx: ChangeContext, now: number, limit = 500): number {
   let removed = 0;
@@ -47,6 +47,7 @@ export function trimChanges(ctx: ChangeContext, now: number, limit = 500): numbe
     let stateBytes = 0;
     let guardedBytes = 0;
     const isFull = (): boolean => elements >= TRIM_ELEMENT_LIMIT || deletedBytes >= TRIM_BYTE_LIMIT;
+    let hasDeleted = false;
     const expired = ctx.sql.exec<{ seq: number }>(
       "SELECT seq FROM change_entry WHERE expires_at <= ? ORDER BY expires_at, seq LIMIT ?", now, limit).toArray();
     for (const { seq } of expired) {
@@ -62,14 +63,35 @@ export function trimChanges(ctx: ChangeContext, now: number, limit = 500): numbe
         stateBytes += element.state_bytes;
         if (element.guarded === 1) guardedBytes += element.state_bytes;
       }
-      if (last !== null) ctx.sql.exec("DELETE FROM change_element WHERE seq = ? AND id <= ?", seq, last);
+      if (last !== null) {
+        ctx.sql.exec("DELETE FROM change_element WHERE seq = ? AND id <= ?", seq, last);
+        hasDeleted = true;
+      }
       if (!isComplete) break;
       ctx.sql.exec("DELETE FROM change_entry WHERE seq = ?", seq);
       removed += 1;
     }
     releaseStates(ctx, stateBytes, guardedBytes);
+    if (hasDeleted) removeDormantPlaces(ctx);
   });
   return removed;
+}
+
+/**
+ * Places in deleted scenes and of deleted alerts count for nobody, until they are brought back. So a place goes once the
+ * history knows neither the missing scene nor the alert or widget any more. Any earlier, its missing place would look like a
+ * change somebody made. Only asks the index of the elements, never a state.
+ */
+function removeDormantPlaces({ sql }: ChangeContext): void {
+  const isGone = (place: string): string => `${place}.overlay <> '${MAIN_OVERLAY}' AND
+    NOT EXISTS (SELECT 1 FROM overlay AS scene WHERE scene.record_id = ${place}.overlay)`;
+  const isForgotten = (kind: string, key: string): string =>
+    `NOT EXISTS (SELECT 1 FROM change_element WHERE element_kind = '${kind}' AND element_key = ${key})`;
+  sql.exec(`DELETE FROM overlay_alert AS place WHERE ${isForgotten("alert", "place.alert_record_id")} AND
+    CASE WHEN ${isGone("place")} THEN ${isForgotten("overlay", "place.overlay")}
+      ELSE NOT EXISTS (SELECT 1 FROM alert WHERE record_id = place.alert_record_id) END`);
+  sql.exec(`DELETE FROM widget_place AS place WHERE ${isGone("place")} AND ${isForgotten("overlay", "place.overlay")} AND
+    ${isForgotten("widget", "(SELECT record_id FROM widget WHERE id = place.widget_id)")}`);
 }
 
 /** `trimChanges` for the alarm: an error is logged and tried again after an hour, so it can neither stop nor repeat the tick. */
