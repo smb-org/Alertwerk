@@ -52,6 +52,8 @@ export interface EditorSnapshot {
     media: { layerId: string; mediaId: number } | null;
     /** Nur Vorschau: sehr lange Namen und große Zahlen. */
     extreme?: boolean;
+    /** Eigene Testwerte je Ereignisart für Vorschau, Stimme und Test in OBS; Pfade wie in `test-values.ts`. */
+    testValues?: Record<string, Record<string, string>>;
     /** `waiting`, weil die Stimme noch geholt wird. */
     loadingVoice?: boolean };
   /** Beim Abspielen geholte Stimmen; sie bleiben, bis die Seite verlassen wird. */
@@ -292,6 +294,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     commitHistoryTransaction,
     setDocument(doc, name, alert = {}, saved = true) {
       flushTextHistory();
+      const another = alert.id == null || alert.id !== state.alert.id;
       geometryDragStart = null;
       transactionStart = null;
       const clonedDoc = doc ? clone(doc) : null;
@@ -299,8 +302,9 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
         panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
         reveal: null,
-        openCount: alert.id == null || alert.id !== state.alert.id ? state.openCount + 1 : state.openCount,
-        hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
+        openCount: another ? state.openCount + 1 : state.openCount,
+        hiddenLayers: new Set(), lockedLayers: new Set(),
+        preview: { ...state.preview, media: null, ...(another ? { testValues: {} } : {}) },
         savedSnapshot: saved ? editorSnapshotOf(clonedDoc, name) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
       history = new BoundedHistory(historyEntry(state));

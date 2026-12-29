@@ -1568,12 +1568,14 @@ test("every floating window closes on a click beside it and nothing jumps", asyn
   // Das Zeilenmenü gibt es nur bei eigenen Regeln.
   await page.locator("[data-new-rule]").click();
   await page.locator("#name").fill("Fenster");
+  // Prüfen lässt sich nur eine Regel mit Bedingungen.
+  await page.locator("#add-condition").click();
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("Regel gespeichert.");
   const values = page.locator(".test-pop");
   await check("test values", () => page.locator(".test-values>summary").click(), values);
   await check("test result", () => page.locator("[data-rule-check]").click(), values);
-  // „Nur prüfen“ und das Fenster selbst lassen es offen, der Schließen-Knopf gibt den Fokus zurück.
+  // „Bedingungen prüfen“ und das Fenster selbst lassen es offen, der Schließen-Knopf gibt den Fokus zurück.
   await page.locator("[data-rule-check]").click();
   await expect(page.locator("[data-rule-verdict]")).toBeFocused();
   await page.locator("[data-rule-check]").click();

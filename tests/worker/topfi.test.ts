@@ -1019,6 +1019,7 @@ describe("Topfi alarm delivery", () => {
     const testRow = await instance.eventByMessageIdForTest(test.eventId!);
     const ordinaryRow = await instance.eventByMessageIdForTest(ordinaryMessageId);
     expect(testRow?.seq).toEqual(expect.any(Number));
+    expect(testRow).toMatchObject({ user_login: "mara", user_name: "Mara" });
     expect(ordinaryRow?.seq).toEqual(expect.any(Number));
     expect(ordinaryRow?.seq).toBeGreaterThan(testRow?.seq as number);
   });

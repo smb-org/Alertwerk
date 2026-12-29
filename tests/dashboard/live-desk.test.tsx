@@ -2,7 +2,7 @@ import { summaryExtra } from "../../src/dashboard/event-log/codes";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveDesk } from "../../src/dashboard/live/LiveDesk";
-import { testBodyFields } from "../../src/dashboard/live/test-values";
+import { testBodyFields, testFields } from "../../src/dashboard/live/test-values";
 import { renderDashboard } from "./test-utils";
 
 type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
@@ -65,12 +65,52 @@ describe("Pult", () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     renderDashboard(desk());
-    fireEvent.click(screen.getByRole("checkbox", { name: "Aktionen ausführen" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }));
+    expect(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }))
+      .toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler, Topfi. Der Alert spielt immer.");
     fireEvent.change(screen.getByLabelText("Ereignistyp für den Test"), { target: { value: "channel.cheer" } });
     fireEvent.click(screen.getByRole("button", { name: "Test senden" }));
     await waitFor(() => expect(tests(calls)).toHaveLength(1));
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Die Zusatzaktionen wirken echt, etwa im Chat oder in Discord. Test senden?");
     expect(tests(calls)[0]!.body).toEqual({ type: "channel.cheer", run_fx: true });
+  });
+
+  describe("Testwerte eines Felds", () => {
+    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+    const open = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Testwerte: Raid" }));
+      return within(screen.getByRole("dialog"));
+    };
+
+    it("sends own values and the box of the window", async () => {
+      const calls = api();
+      vi.stubGlobal("confirm", vi.fn(() => true));
+      renderDashboard(desk());
+      const dialog = open();
+      fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Kim" } });
+      fireEvent.change(dialog.getByRole("slider", { name: /Zuschauer/u }), { target: { value: "64" } });
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }));
+      fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() => expect(tests(calls)).toHaveLength(1));
+      expect(tests(calls)[0]!.body).toEqual({ type: "channel.raid", run_fx: true,
+        fields: { from_broadcaster_user_name: "Kim", viewers: 64 } });
+      // Der Haken ist derselbe wie im Pult.
+      expect(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" })).toBeChecked();
+    });
+
+    it("sends nothing on Abbrechen and leaves a plain test plain", async () => {
+      const calls = api();
+      renderDashboard(desk());
+      const dialog = open();
+      fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Kim" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Abbrechen" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(tests(calls)).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "Raid" }));
+      await waitFor(() => expect(tests(calls)).toHaveLength(1));
+      expect(tests(calls)[0]!.body).toEqual({ type: "channel.raid", run_fx: false });
+    });
   });
 
   it("sends only changed values", () => {
@@ -78,6 +118,16 @@ describe("Pult", () => {
     expect(testBodyFields("channel.raid", { viewers: "64", from_broadcaster_user_name: " " })).toEqual({ viewers: 64 });
     expect(testBodyFields("channel.chat.message", { "message.text": "Hallo" }))
       .toEqual({ "message.text": "Hallo", "message.fragments": [{ type: "text", text: "Hallo" }] });
+  });
+
+  it("takes hints and numbers from the sample event", () => {
+    expect(testFields["channel.raid"]).toMatchObject([{ hint: "Raider42" }, { value: 5 }]);
+    expect(testFields["channel.channel_points_custom_reward_redemption.add"])
+      .toMatchObject([{ hint: "Mara" }, { hint: "Hydrate" }, { value: 100 }, { hint: "Hallo zusammen!" }]);
+    for (const [type, fields] of Object.entries(testFields)) for (const field of fields) {
+      if (field.kind === "text") expect(field.hint, `${type} ${field.path}`).not.toMatch(/^(undefined)?$/u);
+      if (field.kind === "number") expect(field.value, `${type} ${field.path}`).toBeGreaterThanOrEqual(field.min);
+    }
   });
 
   it("opens an event from the stream and filters without tests", async () => {

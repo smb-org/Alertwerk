@@ -18,7 +18,7 @@ import {
   evaluate, matchesCondition, ruleNeedsRemote, validateRule,
   type DecisionTrace, type EvalEnv
 } from "../rules";
-import { fixtureFor, mergeFixtureFields } from "../fixtures";
+import { testFixture } from "../fixtures";
 import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
 import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
@@ -784,9 +784,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       delete previewFields["ctx.sub_months"];
       delete previewFields["ctx.sub_streak_months"];
     }
-    let rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(incomingType, {
-      broadcasterId: channelId, actorId: "preview-user", message: "Preview"
-    }), previewFields);
+    let rawEvent = isRecord(value.event) ? value.event : testFixture(incomingType, previewFields,
+      { broadcasterId: channelId, actorId: "preview-user" });
     if (previewAs === "gift") rawEvent = normalizeGiftPayload(rawEvent);
     if (incomingType === "channel.subscribe") {
       rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(

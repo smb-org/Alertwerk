@@ -16,7 +16,7 @@ import { authErrorPage } from "./auth-error-page";
 import type { AllowMissing } from "./channel/config-import";
 import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
-import { fixtureFor, mergeFixtureFields } from "./fixtures";
+import { testFixture } from "./fixtures";
 import { serveMedia } from "./media";
 import { channelRequest } from "./channel-request";
 import { handleChangesApi } from "./changes-api";
@@ -861,7 +861,7 @@ function channelIdForCondition(type: string, condition: Record<string, unknown>)
 
 function makeTestFixture(type: EventType, channelId: string, overrides?: Record<string, unknown>): Record<string, unknown> {
   const userId = `test-${randomState()}`;
-  const event = mergeFixtureFields(fixtureFor(type, { broadcasterId: channelId, actorId: userId }), overrides ?? {});
+  const event = testFixture(type, overrides, { broadcasterId: channelId, actorId: userId });
   if ("broadcaster_user_id" in event) event.broadcaster_user_id = channelId;
   if (type === "channel.raid") {
     event.to_broadcaster_user_id = channelId;
@@ -870,12 +870,7 @@ function makeTestFixture(type: EventType, channelId: string, overrides?: Record<
   else if (type === "channel.shoutout.receive") event.from_broadcaster_user_id = userId;
   else if (type === "channel.chat.message") event.chatter_user_id = userId;
   else if (type !== "stream.online" && type !== "stream.offline" && type !== "alertwerk.test" &&
-      type !== "alertwerk.follow_wave") event.user_id = event.is_anonymous === true ? null : userId;
-  if (event.is_anonymous === true) {
-    event.user_id = null;
-    event.user_login = null;
-    event.user_name = null;
-  }
+      type !== "alertwerk.follow_wave" && event.is_anonymous !== true) event.user_id = userId;
   return event;
 }
 

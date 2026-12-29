@@ -5,11 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeActor } from "../../src/shared/changes";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { createSessionCookie } from "../../src/crypto";
-import { fixtureFor, mergeFixtureFields } from "../../src/fixtures";
+import { fixtureFor, mergeFixtureFields, testFixture } from "../../src/fixtures";
 import { eventPlaceholders } from "../../src/events";
 import { concreteSubType } from "../../src/shared/subscription";
 import { fieldsForRuleEvent } from "../../src/shared/catalog";
-import { ruleTestFields, subTestPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
+import { ruleTestFields, testPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
+import { ruleTestValues } from "../../src/dashboard/rules/rule-test-values";
 import type { RuleCondition } from "../../src/shared/types";
 import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
@@ -124,6 +125,24 @@ describe("Regelentwurf prüfen", () => {
     expect((await fields({ draft: draft({ name: "x".repeat(70 * 1024) }) })).status).toBe(413);
   });
 
+  it("nimmt Name und Nachricht aus dem Beispielereignis, anonym ohne Namen", async () => {
+    const { stub } = await channel();
+    const alerts = await (await call(stub, "GET", "/alerts")).json() as { alerts: Array<{ id: number }> };
+    const rule = draft({ event_type: "channel.cheer", text_override: "{name}|{amount}|{message}", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }] });
+    const text = async (fields: Record<string, unknown>): Promise<unknown> =>
+      (await (await call(stub, "POST", "/rules/preview", { draft: rule, fields })).json() as { text: unknown }).text;
+    expect(await text({})).toBe("Mara|100|Hallo zusammen!");
+    expect(await text({ user_name: "Tom", bits: 7 })).toBe("Tom|7|Hallo zusammen!");
+    const named = draft({ event_type: "channel.cheer", conditions: { v: 1, all: [{ field: "twitch.user_name", op: "eq", value: "Tom" }] } });
+    for (const anonymous of [false, true]) {
+      const checked = await call(stub, "POST", "/rules/preview", { draft: named, fields: { user_name: "Tom", is_anonymous: anonymous } });
+      expect(await checked.json(), String(anonymous)).toMatchObject({ matched: !anonymous });
+    }
+    expect(testFixture("channel.cheer", { user_name: "Tom", "twitch.is_anonymous": true }))
+      .toMatchObject({ user_id: null, user_login: null, user_name: null, bits: 100 });
+  });
+
   it("füllt Monate eines Sub-Entwurfs wie Alert-Test und Vorschau", async () => {
     const { stub } = await channel();
     const alerts = await (await call(stub, "GET", "/alerts")).json() as { alerts: Array<{ id: number }> };
@@ -145,7 +164,7 @@ describe("Regelentwurf prüfen", () => {
       const type = concreteSubType({ conditions });
       const checked = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields })).json();
       expect(checked, name).toMatchObject({ matched: true, text: expected });
-      expect(text(subTestPlaceholders(type, conditions, "Hallo")), name).toBe(expected);
+      expect(text(testPlaceholders(type, conditions)), name).toBe(expected);
 
       const messageId = `months-${name}`;
       expect(await stub.ingest(type, "1", messageId, Date.now(), mergeFixtureFields(fixtureFor(type, own(stub)), fields),
@@ -157,6 +176,48 @@ describe("Regelentwurf prüfen", () => {
       if (name !== "Erstsub") continue;
       const gift = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields, as: "gift" })).json();
       expect(gift).toMatchObject({ matched: true, text: "|" });
+    }
+  });
+
+  it("nimmt die Wahl Neu oder Resub in Prüfung, Test und Vorschau gleich, auch gegen die Bedingungen", async () => {
+    const { stub } = await channel();
+    const alerts = await (await call(stub, "GET", "/alerts")).json() as { alerts: Array<{ id: number }> };
+    const renewal: RuleCondition[] = [{ field: "ctx.sub_kind", op: "eq", value: "renewal" },
+      { field: "ctx.sub_months", op: "gte", value: 5 }, { field: "ctx.sub_streak_months", op: "gte", value: 3 },
+      { field: "twitch.message.text", op: "contains", value: "Hallo" }];
+    const fresh: RuleCondition[] = [{ field: "ctx.sub_kind", op: "eq", value: "new" }];
+    const typed = { user_name: "Kim", cumulative_months: "12", "message.text": "Ein Jahr!" };
+    const cases: Array<[RuleCondition[], "new" | "renewal", string, boolean[]]> = [
+      [[], "renewal", "Kim|12|Ein Jahr!", []], [[], "new", "Kim|1|", []],
+      [fresh, "renewal", "Kim|12|Ein Jahr!", [false]], [renewal, "new", "Kim|1|", [false, false, false, false]],
+      [renewal, "renewal", "Kim|12|Ein Jahr!", [true, true, true, false]],
+      [[{ field: "twitch.is_gift", op: "eq", value: true }], "renewal", "Kim|12|Ein Jahr!", [false]],
+      [[{ field: "ctx.upgrade", op: "eq", value: true }], "renewal", "Kim|12|Ein Jahr!", [false]]
+    ];
+    for (const [index, [all, kind, text, matched]] of cases.entries()) {
+      const name = `${String(index)} ${kind}`;
+      const conditions = { v: 1 as const, all };
+      const test = ruleTestValues({ event_type: "alertwerk.sub", conditions }, fieldsForRuleEvent("alertwerk.sub"),
+        { values: typed, kind }, { gift: false, person: null });
+      // Ohne Bedingungen steht der Text in der Antwort; mit unpassenden sagt sie nur, was nicht passt.
+      const rule = draft({ event_type: "alertwerk.sub", conditions, text_override: "{name}|{months}|{message}", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }] });
+      const checked = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields: test.fields })).json() as
+        { matched: boolean; text?: string; conditions: Array<{ matched: boolean }> };
+      expect(checked.conditions.map((item) => item.matched), name).toEqual(matched);
+      if (all.length === 0) expect(checked, name).toMatchObject({ matched: true, text });
+
+      const messageId = `kind-${String(index)}`;
+      expect(concreteSubType({ payload: test.fields }), name).toBe(test.type);
+      expect(await stub.ingest(test.type, "1", messageId, Date.now(), testFixture(test.type, test.fields, own(stub)),
+        { isTest: true, fields: test.fields })).toBe("accepted");
+      const payload = await runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) =>
+        state.storage.sql.exec<{ payload: string }>("SELECT payload FROM event WHERE message_id = ?", messageId).one().payload);
+      const filled = eventPlaceholders(test.type, JSON.parse(payload as string) as Record<string, unknown>);
+      const shown = testPlaceholders(test.sample.type, test.sample.conditions, test.sample.values);
+      for (const values of [filled, shown]) {
+        expect(`${String(values.name)}|${String(values.months)}|${String(values.message)}`, name).toBe(text);
+      }
     }
   });
 
@@ -271,7 +332,7 @@ describe("Regelentwurf prüfen", () => {
     const all = [{ field: "twitch.user_id", op: "personal_media", value: { people: [
       { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [video] }] } },
       { field: "ctx.account_age_days", op: "gte", value: 1 }, { field: "ctx.category_id", op: "eq", value: "fixture-category" },
-      { field: "ctx.category_name", op: "contains", value: "Fixture" }, { field: "ctx.role", op: "in", value: ["vip", "mod", "follower"] }];
+      { field: "ctx.category_name", op: "contains", value: "Just" }, { field: "ctx.role", op: "in", value: ["vip", "mod", "follower"] }];
     const rule = draft({ event_type: "alertwerk.sub", include_gifts: true, conditions: { v: 1, all } });
     const created = await call(stub, "POST", "/rules", rule);
     expect(created.status, await created.clone().text()).toBe(201);

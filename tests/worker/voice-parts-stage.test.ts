@@ -63,7 +63,7 @@ afterEach(async () => cleanupWorkerTestEnvironment(channelStubs, new Set(), test
 const audio = (patch: FetchFixture = {}): FetchFixture =>
   ({ body: { audioContent: btoa("x".repeat(SPEECH_MS * 4)) }, ...patch });
 
-const ANNOUNCEMENT = "Danke", MESSAGE = "Fixture message";
+const ANNOUNCEMENT = "Danke", MESSAGE = "Hallo zusammen!";
 const ANNOUNCEMENT_MS = 3_000, MESSAGE_MS = 5_000;
 
 /** Antwort nur für genau diesen Text. Zwei Anfragen starten gleichzeitig, ihre Reihenfolge ist nicht zugesichert. */
@@ -372,8 +372,8 @@ describe("speech after the video on the stage", () => {
   it("speaks announcement and message in one audio after the video", async () => {
     const test = await setup();
     expectStartCase(await test.play("message"));
-    expect(await test.spoken()).toEqual(["Danke Fixture message"]);
-    expect(await test.render("message")).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: false,
+    expect(await test.spoken()).toEqual(["Danke Hallo zusammen!"]);
+    expect(await test.render("message")).toMatchObject({ tts_text: "Danke Hallo zusammen!", cache_hit: false,
       deadline_ms: 60_000 });
     expect(ttsIssues((await test.detail("message")).actions)).toEqual([]);
 
@@ -412,9 +412,9 @@ describe("speech after the video on the stage", () => {
       audio()
     ]);
     expectStartCase(await test.play("greeting"));
-    expect(await test.spoken()).toEqual(["Willkommen im Stream Fixture message"]);
+    expect(await test.spoken()).toEqual(["Willkommen im Stream Hallo zusammen!"]);
     expect(await test.render("greeting")).toMatchObject({ ai_origin: "claude",
-      tts_text: "Willkommen im Stream Fixture message" });
+      tts_text: "Willkommen im Stream Hallo zusammen!" });
   });
 
   it("has no block for a neutral alert and with the voice off", async () => {
@@ -434,7 +434,7 @@ describe("speech after the video on the stage", () => {
     expect(Date.now() - startedAt).toBeLessThan(4_500);
     expectSilent(alert);
     expect(ttsIssues((await test.detail("late")).actions)).toEqual(["unavailable"]);
-    expect(await test.render("late")).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: null });
+    expect(await test.render("late")).toMatchObject({ tts_text: "Danke Hallo zusammen!", cache_hit: null });
   });
 
   it("asks for nothing and reports nothing when there is nothing to say", async () => {
@@ -455,7 +455,7 @@ describe("speech after the video on the stage", () => {
 
   it("reports a blocked message that was all there was to say", async () => {
     const test = await setup({ tts: { text: "{message}" } });
-    await test.instance.setBlockTermsForTest(["message"]);
+    await test.instance.setBlockTermsForTest(["zusammen"]);
     expectSilent(await test.play("policy"));
     expect(await test.spoken()).toEqual([]);
     expect(ttsIssues((await test.detail("policy")).actions)).toEqual(["policy"]);
@@ -475,7 +475,7 @@ describe("speech after the video on the stage", () => {
     const test = await setup();
     await test.setDoc(voiceDocument(test.mediaId, { order: order as VoiceOrder }));
     const ordered = await test.play("invalid");
-    expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+    expect(await test.spoken()).toEqual(["Danke Hallo zusammen!"]);
     expect(ordered.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
     expect(ordered.scene).not.toHaveProperty("voice_order");
     await test.setDoc(voiceDocument(test.mediaId, { order: undefined }));
@@ -490,7 +490,7 @@ describe("speech after the video on the stage", () => {
       await test.setAction({ type: "topfi", fallback_alert_id: test.alertId, after_busy: "fallback" });
       await test.enqueue("fallback");
       expectStartCase(await test.played("fallback", () => test.instance.processTopfiForTest()), trimmed ? 6_000 : 12_000);
-      expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+      expect(await test.spoken()).toEqual(["Danke Hallo zusammen!"]);
     });
 });
 
@@ -506,7 +506,7 @@ describe("overlay page without voice_parts", () => {
     expect(ordered.scene).not.toHaveProperty("voice_order");
     expect(ordered.deadline_ms).toBe(plain.deadline_ms);
     const plainRender = await test.render("plain");
-    expect(orderedRender.tts_text).toBe("Danke Fixture message");
+    expect(orderedRender.tts_text).toBe("Danke Hallo zusammen!");
     for (const key of ["scene", "deadline_ms", "tts_text"]) expect(orderedRender[key]).toEqual(plainRender[key]);
   });
 
@@ -560,9 +560,9 @@ describe("overlay page that changes voice_parts during the synthesis", () => {
     expect(test.alerts).toHaveLength(1);
     expect(alert.scene).not.toHaveProperty("voice_order");
     expect(alert.scene.tts).toMatchObject({ start_ms: 0, ms: SPEECH_MS });
-    expect(await test.spoken()).toEqual(["Danke Fixture message"]);
+    expect(await test.spoken()).toEqual(["Danke Hallo zusammen!"]);
     const render = await test.render(id);
-    expect(render).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: true });
+    expect(render).toMatchObject({ tts_text: "Danke Hallo zusammen!", cache_hit: true });
     expect(render.scene).not.toHaveProperty("voice_order");
     expect(ttsIssues((await test.detail(id)).actions)).toEqual([]);
   }
@@ -669,7 +669,7 @@ describe("audio storage that hangs with one audio at the start", () => {
       const alert = await test.played("hanging", () => within(3_000, pending));
       expectSilent(alert);
       expect(ttsIssues((await test.detail("hanging")).actions)).toEqual(["unavailable"]);
-      expect(await test.render("hanging")).toMatchObject({ tts_text: "Danke Fixture message", cache_hit: null });
+      expect(await test.render("hanging")).toMatchObject({ tts_text: "Danke Hallo zusammen!", cache_hit: null });
     } finally {
       await release();
       await pending;

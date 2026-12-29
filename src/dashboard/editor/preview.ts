@@ -3,16 +3,18 @@ import {
   applyMediaChoice, defaultMediaChoice, exactVisual, findMediaListLayer,
   type MediaChoice, type MediaKind
 } from "../../shared/media-list";
-import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
+import { SAMPLE } from "../../fixtures";
+import { ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
 import { alertSpeech, speechTemplate, type AlertSpeechInput } from "../../shared/speech";
 import { alertSpeechParts, alertSpeechTexts, type SpeechText } from "../../shared/speech-parts";
 import { concreteSubType } from "../../shared/subscription";
-import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
+import type { AlertDocument, CanvasSize, EventType, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
 import { normalizePolicyText } from "../../text-policy";
 import { playableVoiceOrder } from "../../shared/voice-parts";
 import { samplePieceSpans, sceneVoiceTimes, type SceneSampleVoice, type VoiceSpan } from "../../shared/voice-parts-plan";
-import { subTestPlaceholders } from "../rules/rule-test-fields";
+import { testBodyFields } from "../live/test-values";
+import { shownPlaceholders, testPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
 export interface EditorMedia {
@@ -53,12 +55,13 @@ export const eventLabels: Record<string, string> = {
   "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
 };
 
+/** Nur für Platzhalter, die das Ereignis nicht füllt (#39), und für `{ai}`; alles andere kommt aus dem Beispielereignis. */
 const examples: Record<string, string> = {
-  name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
+  name: SAMPLE.viewer.name, channel: SAMPLE.channel.name, viewers: "24", category: SAMPLE.category,
   tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "1",
-  amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
-  type: "power_up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
-  progress: "75", command: "!hallo", args: "an alle", count: "12",
+  amount: "100", total_gifted: "250", months: "6", streak: "3", message: SAMPLE.message,
+  type: "power_up", reward: SAMPLE.reward, cost: "500", level: "3", total: "1200", goal: "1600",
+  progress: "75", command: SAMPLE.command, args: SAMPLE.args, count: "12",
   ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
 };
 
@@ -71,6 +74,13 @@ const extremeExamples: Record<string, string> = {
   args: "mit einem sehr langen Zusatz hinter dem Befehl",
   ai: "Ihr kommt direkt aus einer sehr langen Runde Elden Ring? Dann sind die Bosse hier wirklich nur noch ein Klacks."
 };
+
+const CHAT = "channel.chat.message";
+
+/** Der lange Zusatz steht im Chat nur hinter einem Befehl. */
+function withExtremes(type: string, placeholders: Record<string, string>): Record<string, string> {
+  return { ...placeholders, ...extremeExamples, ...(type === CHAT && !placeholders.command ? { args: "" } : {}) };
+}
 
 export interface PreviewRuleAction {
   type?: string;
@@ -85,7 +95,7 @@ export interface EditorPreviewRule {
   choices?: Array<{ actions?: PreviewRuleAction[] }>;
 }
 
-/** Always filled, whatever the event: the phrase, the channel name and the Claude text. */
+/** Offered for every event besides its own ones; the phrase is computed, the Claude text is an example. */
 const alwaysPlaceholders = ["channel"] as const;
 const allPlaceholderNames = new Set<string>([...Object.values(PLACEHOLDERS_BY_EVENT).flat(), ...alwaysPlaceholders, "ai"]);
 
@@ -95,25 +105,37 @@ export function placeholderNames(type: string): string[] {
 }
 
 /**
- * Example values for the placeholders. `onlyLive` is the rule preview: it fills only what the event fills live
- * (`PLACEHOLDERS_BY_EVENT`), the others stay empty. Editor, tiles and scene fill all of them (#39).
- * With the `conditions` of a sub rule the event values are those of its test.
+ * Example values for the placeholders. What the event fills live comes from its test event, so preview and test show
+ * the same. `onlyLive` is the rule preview: whatever the event leaves empty stays empty. Editor, tiles and scene fill
+ * those with an example (#39), but never the name of an anonymous event nor the command of a chat message without one.
+ * With the `conditions` of a rule the event values are those of its test; `values` are own test values on
+ * top, with the paths of `test-values.ts`. `event` is the phrase of the test event, without an example command.
  */
 export function examplePlaceholdersForType(type: string, onlyLive = false,
-  conditions?: RuleConditions): Record<string, string> {
-  const live = new Set<string>([...(PLACEHOLDERS_BY_EVENT[type as keyof typeof PLACEHOLDERS_BY_EVENT] ?? []),
-    ...alwaysPlaceholders, "ai"]);
-  const placeholders = Object.fromEntries([...allPlaceholderNames]
-    .map((key) => [key, onlyLive && !live.has(key) ? "" : examples[key] ?? ""]));
-  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; placeholders.amount = "24"; }
-  // Like a test of a new sub (`fixtureFor`): the first month.
-  if (type === "channel.subscribe") placeholders.months = "1";
-  if (conditions && (type === "channel.subscribe" || type === "channel.subscription.message")) {
-    for (const [key, value] of Object.entries(subTestPlaceholders(type, conditions, examples.message!))) {
-      if (live.has(key) && key !== "name" && key !== "channel") placeholders[key] = String(value ?? "");
-    }
-  }
-  return placeholders;
+  conditions?: RuleConditions, values: Record<string, unknown> = {}): Record<string, string> {
+  return withExamples(type, knownEvent(type) ? shownPlaceholders(type, conditions, values) : {}, onlyLive);
+}
+
+const knownEvent = (type: string): type is EventType => Object.hasOwn(PLACEHOLDERS_BY_EVENT, type);
+
+function withExamples(type: string, filled: ReturnType<typeof testPlaceholders>, onlyLive: boolean): Record<string, string> {
+  const live = new Set<string>([...(knownEvent(type) ? PLACEHOLDERS_BY_EVENT[type] : []), ...alwaysPlaceholders]);
+  const staysEmpty = type === CHAT ? ["name", "command", "args"] : ["name"];
+  const placeholder = (key: string): string => {
+    const example = examples[key] ?? "";
+    if (key === "ai") return example;
+    if (!live.has(key)) return onlyLive ? "" : example;
+    if (ALERT_ONLY_PLACEHOLDERS.includes(key)) return example;
+    const value = String(filled[key] ?? "");
+    return value || onlyLive || staysEmpty.includes(key) ? value : example;
+  };
+  return { ...Object.fromEntries([...allPlaceholderNames].map((key) => [key, placeholder(key)])),
+    event: String(filled.event ?? "") };
+}
+
+/** Die eigenen Testwerte einer Ereignisart als `fields` für `/test`, dieselben für die Vorschau; ohne eigene `undefined`. */
+export function previewTestFields(type: string, testValues: EditorSnapshot["preview"]["testValues"]): Record<string, unknown> | undefined {
+  return testBodyFields(type, testValues?.[type] ?? {});
 }
 
 /**
@@ -122,15 +144,19 @@ export function examplePlaceholdersForType(type: string, onlyLive = false,
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
  * `ruleConditions` are the conditions of that rule; a sub rule shows a first sub or the upgrade it asks for.
+ * `testValues` are own test values on top, see `examplePlaceholdersForType`.
  * `sampleVoice` gives a document that speaks an example voice: a length in ms (0 for none) or parts after `tts.order`.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false, sampleVoice: number | SceneSampleVoice = 0, extreme = false, ruleConditions?: RuleConditions): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoice: number | SceneSampleVoice = 0, extreme = false, ruleConditions?: RuleConditions,
+  testValues?: Record<string, unknown>): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
-  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions);
-  const placeholders = extreme ? { ...examplesForType, ...extremeExamples } : examplesForType;
+  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions, testValues);
+  const placeholders = extreme ? withExtremes(type, examplesForType) : examplesForType;
+  // The phrase follows the extreme values; that of a chat message has none and keeps the real command.
+  if (extreme && type !== CHAT) placeholders.event = eventPhrase(type, placeholders);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
     .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
@@ -198,6 +224,7 @@ export interface EditorVoiceInput {
   audios?: VoiceAudios;
   /** Der Schalter „Extremwerte“: Gesprochen wird, was zu sehen ist. */
   extreme?: boolean;
+  testValues?: EditorSnapshot["preview"]["testValues"];
   /** Einstellung der Regel zum Vorlesen der Nachricht; ohne sie gilt die des Alerts. */
   readUserText?: boolean | null;
 }
@@ -206,9 +233,13 @@ export interface EditorVoiceInput {
 export interface EditorVoicePiece { kind: SpeechText["kind"]; at: VoicePosition; ms: number }
 
 /** What the stream would speak for a preview event: the same input as on the server, with the values the event really delivers. */
-function previewSpeechInput(doc: AlertDocument, { type, state, blockTerms, readUserText = null, extreme }: EditorVoiceInput): AlertSpeechInput {
-  const placeholders = examplePlaceholdersForType(type, true);
-  if (extreme) for (const [key, value] of Object.entries(extremeExamples)) if (placeholders[key]) placeholders[key] = value;
+function previewSpeechInput(doc: AlertDocument,
+  { type, state, blockTerms, readUserText = null, extreme, testValues }: EditorVoiceInput): AlertSpeechInput {
+  // Not `shownPlaceholders`: the stream never speaks the example command of the chat.
+  const live = knownEvent(type) ? testPlaceholders(type, undefined, previewTestFields(type, testValues)) : {};
+  const placeholders = withExamples(type, live, true);
+  const names = placeholderNames(type);
+  if (extreme) for (const [key, value] of Object.entries(withExtremes(type, placeholders))) if (names.includes(key)) placeholders[key] = value;
   // Wie im Stream: Die Stimme nennt in `{event}` nie den Befehl.
   const phrase = eventPhrase(type, { ...placeholders, command: "" });
   placeholders.event = phrase;
@@ -313,11 +344,13 @@ export function sampleVoiceRows(scene: ResolvedScene, doc: AlertDocument, input:
 
 /** The scene with its times, the same for timeline, canvas and playback. Tiles and other previews have no voice. */
 export function resolveTimedScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
-  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media" | "extreme">, blockTerms: readonly string[], audios?: VoiceAudios): ResolvedScene {
-  const input: EditorVoiceInput = { type: preview.type, state: preview.state, extreme: preview.extreme, blockTerms, audios };
+  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media" | "extreme" | "testValues">,
+  blockTerms: readonly string[], audios?: VoiceAudios): ResolvedScene {
+  const { type, state, media: previewMedia, extreme, testValues } = preview;
+  const input: EditorVoiceInput = { type, state, extreme, testValues, blockTerms, audios };
   const ordered = editorVoicePieces(doc, input);
-  return resolveEditorScene(doc, media, sceneSize, preview.type, preview.state, undefined, preview.media, null, false,
-    ordered ? sampleVoiceOf(ordered) : editorSampleVoiceMs(doc, input), preview.extreme);
+  return resolveEditorScene(doc, media, sceneSize, type, state, undefined, previewMedia, null, false,
+    ordered ? sampleVoiceOf(ordered) : editorSampleVoiceMs(doc, input), extreme, undefined, previewTestFields(type, testValues));
 }
 
 function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,
@@ -350,8 +383,6 @@ export function tilePreviewType(alert: { name: string; doc: AlertDocument }): st
     ? "alertwerk.follow_wave" : "channel.raid";
 }
 
-export function sampleTextForTemplate(value: string, type: string): string {
-  const placeholders = examplePlaceholdersForType(type);
-  placeholders.event = eventPhrase(type, placeholders);
-  return renderTemplate(value, placeholders);
+export function sampleTextForTemplate(value: string, type: string, testValues?: Record<string, unknown>): string {
+  return renderTemplate(value, examplePlaceholdersForType(type, false, undefined, testValues));
 }

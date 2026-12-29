@@ -1,0 +1,20 @@
+/* Regler-Knopf und Testwerte-Fenster; Pult, Regel und Alert-Editor teilen sie. */
+.lv-tune{display:grid;flex:none;place-items:center;width:36px;height:36px;min-height:36px;padding:0;border:0;background:none;color:var(--color-muted)}
+/* Zwei Klassen, damit der Alert-Editor das Symbol nicht verkleinert. */
+.lv-tune .icon{width:18px;height:18px}
+.lv-check{display:flex;align-items:center;gap:8px;min-height:36px;margin:0;font-size:13px}
+.run-actions>small{display:block;color:var(--color-muted);font-size:12px;line-height:16px}
+
+.lv-values{width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink)}
+.lv-values::backdrop{background:var(--color-scrim)}
+.lv-values form{display:grid;gap:12px}
+.lv-values h2{margin:0;font-size:18px;font-weight:700;line-height:1.25}
+.lv-values form>label:not(.lv-check){display:grid;gap:6px;margin:0}
+.lv-range{display:flex;align-items:center;gap:12px}
+.lv-range input{flex:1}
+.lv-range output{min-width:5ch;text-align:right;font-variant-numeric:tabular-nums}
+.lv-values footer{display:flex;justify-content:flex-end;gap:8px}
+
+@media(max-width:899px){
+  .lv-tune{width:40px;height:44px;min-height:44px}
+}

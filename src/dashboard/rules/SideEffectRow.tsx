@@ -1,6 +1,7 @@
 import type { EventType, Rule, RuleAction, RuleEventType } from "../../shared/types";
 import { ControlSelect } from "./ControlSelect";
 import { TextTemplateEditor } from "./TextTemplateEditor";
+import type { TestSample } from "./rule-test-values";
 import type { ActionDraft, CounterItem, WebhookTarget } from "./rule-types";
 
 const COUNTER_AMOUNT_TYPES: EventType[] = ["channel.cheer", "channel.bits.use", "channel.subscription.gift", "channel.raid"];
@@ -26,10 +27,10 @@ function serverOnly(action: ActionDraft): string {
     (action.return_after_ms === undefined ? "" : ` nach ${String(action.return_after_ms)} ms`);
 }
 
-export function SideEffectRow({ action, eventType, conditions, counters, targets, sceneNames, variant = false,
+export function SideEffectRow({ action, eventType, conditions, sample, counters, targets, sceneNames, variant = false,
   customCounterDelta = false, customScene = false, allowCounterCreation = false, onChange, onTypeChange,
   onCounterChange, onCounterDeltaModeChange, onSceneModeChange, onRemove }: {
-  action: RuleAction; eventType: RuleEventType; conditions: Rule["conditions"];
+  action: RuleAction; eventType: RuleEventType; conditions: Rule["conditions"]; sample?: TestSample | undefined;
   counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[]; variant?: boolean;
   customCounterDelta?: boolean; customScene?: boolean; allowCounterCreation?: boolean;
   onChange: (action: ActionDraft) => void; onTypeChange: (type: string) => void;
@@ -80,7 +81,8 @@ export function SideEffectRow({ action, eventType, conditions, counters, targets
           }} />}
       </div>
     </>}
-    {action.type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={conditions} ariaLabel="Chat-Antwort"
+    {action.type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={conditions} sample={sample} ariaLabel="Chat-Antwort"
+      hint="Wird von deinem Kanal-Account gesendet."
       value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
       dataAttribute={variant ? "data-variant-chat-reply" : undefined}
       onChange={(value) => onChange({ ...action, [action.mode === "claude" ? "prompt" : "text"]: value })} />}
@@ -107,7 +109,7 @@ export function SideEffectRow({ action, eventType, conditions, counters, targets
           <option value={String(action.target_id)}>{String(action.target_id)}</option>}
         {targets.map((target) => <option value={target.target_id} key={target.target_id}>{target.name}</option>)}
       </ControlSelect>
-      <TextTemplateEditor eventType={eventType} conditions={conditions} ariaLabel="Discord-Nachricht"
+      <TextTemplateEditor eventType={eventType} conditions={conditions} sample={sample} ariaLabel="Discord-Nachricht"
         value={String(action.template ?? "")} dataActionText
         dataAttribute={variant ? "data-variant-webhook-template" : undefined}
         onChange={(value) => onChange({ ...action, template: value })} />

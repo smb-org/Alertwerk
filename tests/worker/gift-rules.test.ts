@@ -256,7 +256,7 @@ describe("personal alerts", () => {
     for (const condition of [
       { field: "twitch.user_id", op: "eq", value: "7001" },
       { field: "twitch.user_id", op: "in", value: ["7001", "7002"] },
-      { field: "twitch.user_login", op: "eq", value: "fixture_viewer" }]) {
+      { field: "twitch.user_login", op: "eq", value: "mara" }]) {
       await addRule(instance, "alertwerk.sub", `Persönlich ${condition.op}`, { include_gifts: true,
         conditions: { v: 1, all: [condition] } });
     }
@@ -550,7 +550,7 @@ describe("rule preview as a gift", () => {
   it("treats an anonymous gift preview as a gift without a person, on both paths", async () => {
     const { instance, channelId } = await setup("preview-gift-anon");
     const rule = await addRule(instance, "alertwerk.sub", "Persoenlich", { include_gifts: true,
-      conditions: { v: 1, all: [{ field: "twitch.user_login", op: "eq", value: "fixture_viewer" }] } });
+      conditions: { v: 1, all: [{ field: "twitch.user_login", op: "eq", value: "mara" }] } });
     const viaFields = await (await preview(instance, rule.id, { as: "gift", fields: { is_anonymous: true } })).json() as
       { matched: boolean };
     expect(viaFields.matched).toBe(false);

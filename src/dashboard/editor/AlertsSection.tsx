@@ -22,7 +22,7 @@ import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
 import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
-import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
+import { initialPreviewTypeForAlert, previewTestFields, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
 import { withDerivedAnchors } from "./voice-setting";
 import { confirmLive } from "../shell/live-ask";
@@ -283,13 +283,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     },
     onError: () => undefined
   });
-  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number }, unknown>({
+  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number;
+    fields?: Record<string, unknown> }, unknown>({
     ask: "test",
     channelId,
     resource: "alert-test",
-    fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId }) => request<unknown>(`${api}/test`, {
+    fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId, fields }) => request<unknown>(`${api}/test`, {
       method: "POST",
-      body: { type, force_alert_id: forceAlertId, force_alert_record_id: forceAlertRecordId, ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}) }
+      body: { type, force_alert_id: forceAlertId, force_alert_record_id: forceAlertRecordId,
+        ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}), ...(fields ? { fields } : {}) }
     }),
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error")
   });
@@ -719,7 +721,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     const currentRules = queryClient.getQueryData<RulesResponse>(keys.rules(channelId));
     openedPreview.current = { alert, rulesData: currentRules, manuallyChanged: false };
     store.actions.setDocument(alert.doc, alert.name, { id: alert.id, recordId: alert.record_id, revision: alert.revision }, true);
-    store.actions.setPreview({ playing: false, type: initialPreviewTypeForAlert(alert, currentRules?.rules ?? noRules) });
+    // Eigene Testwerte gelten, solange der Alert offen oder als Entwurf in Arbeit ist, auch über „Medien“ hinweg.
+    store.actions.setPreview({ playing: false, testValues: {}, type: initialPreviewTypeForAlert(alert, currentRules?.rules ?? noRules) });
     store.actions.setPreviewTime(0);
     store.actions.setEditorOpen(true);
     return true;
@@ -990,8 +993,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     const forceAlertId = current.alert.id;
     if (forceAlertId === null) return;
     const forceMediaId = savedListMediaId(current.savedSnapshot, current.preview.media);
+    const fields = previewTestFields(type, current.preview.testValues);
     try {
-      const sent = await alertTestWrite.run({ type, forceAlertId, forceAlertRecordId: current.alert.recordId, ...(forceMediaId !== undefined ? { forceMediaId } : {}) });
+      const sent = await alertTestWrite.run({ type, forceAlertId, forceAlertRecordId: current.alert.recordId,
+        ...(forceMediaId !== undefined ? { forceMediaId } : {}), ...(fields ? { fields } : {}) });
       if (sent !== undefined) toast("Test gesendet.");
     } catch { /* useWrite reports request errors in the shared toast. */ }
   }

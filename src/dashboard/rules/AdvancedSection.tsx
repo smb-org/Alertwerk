@@ -1,9 +1,10 @@
 import type { Rule, RuleEventType } from "../../shared/types";
 import { ControlSelect } from "./ControlSelect";
+import type { TestSample } from "./rule-test-values";
 import { TextTemplateEditor } from "./TextTemplateEditor";
 
-export function AdvancedSection({ draft, eventType, open, updateField }: {
-  draft: Rule; eventType: RuleEventType; open: boolean;
+export function AdvancedSection({ draft, eventType, sample, open, updateField }: {
+  draft: Rule; eventType: RuleEventType; sample: TestSample; open: boolean;
   updateField: (field: keyof Rule, value: Rule[keyof Rule]) => void;
 }) {
   const usesTopfi = [...draft.always_actions, ...draft.choices.flatMap((choice) => choice.actions)]
@@ -28,7 +29,7 @@ export function AdvancedSection({ draft, eventType, open, updateField }: {
         </ControlSelect>
         {usesTopfi && <p className="satz-template-hint" id="tts-user-text-hint">Gilt nicht, wenn Topfi spricht.</p>}
       </div>
-      <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions}
+      <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions} sample={sample}
         label="Eigener Text für diese Regel" hint="Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang."
         value={draft.text_override ?? ""} onChange={(value) => updateField("text_override", value || null)} /></div>
       <p className="satz-tts-note">Ob der Alert spricht, stellst du im Alert-Editor im Reiter „Alert“ ein.</p>

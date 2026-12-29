@@ -837,6 +837,22 @@ describe("Testen mit einer Person", () => {
     }
   });
 
+  it("zeigt mit einer Person kein Feld „Name“; ihr Name gilt überall, die ID nur als `force_person_id`", async () => {
+    await open([makeRule(1, "Persönlich", [table(personA, personB)])]);
+    choose("1002");
+    fireEvent.click(screen.getByRole("button", { name: "Testwerte einstellen" }));
+    const dialog = within(document.querySelector<HTMLElement>("dialog.lv-values")!);
+    expect(dialog.queryByRole("textbox", { name: "Name" })).toBeNull();
+    fireEvent.change(dialog.getByRole("combobox", { name: /Stufe/u }), { target: { value: "2000" } });
+    fireEvent.submit(document.querySelector("dialog.lv-values form")!);
+    await check();
+    await vi.waitFor(() => expect(previews()).toHaveLength(1));
+    const body = await send();
+    expect(body.fields).toMatchObject({ tier: "2000", user_login: "person_b", user_name: "Person_B" });
+    expect(previews()[0]!.body.fields).toEqual({ ...body.fields as object, user_id: "1002" });
+    expect(body.force_person_id).toBe("1002");
+  });
+
   it("lässt beide Anfragen ohne Tabelle, wie sie waren", async () => {
     await open([makeRule(1, "Ohne", [{ field: "twitch.user_id", op: "eq", value: "1001" }])]);
     await check();

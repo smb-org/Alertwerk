@@ -87,7 +87,7 @@ it("fills name placeholders in the Follow-Welle sidebar preview", async () => {
   const view = renderDashboard(preview(alert, "alertwerk.follow_wave"));
   const text = await waitFor(() => {
     const element = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas] [data-layer-id=main] span");
-    expect(element?.textContent).toBe("12 neue Follower von Mara");
+    expect(element?.textContent).toBe("11 neue Follower von Mara");
     return element;
   }, { timeout: 1000 });
 

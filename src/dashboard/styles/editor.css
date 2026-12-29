@@ -123,6 +123,17 @@
 /* Knöpfe ohne Kasten: Fläche nur bei Berührung, der Fokusrahmen bleibt. */
 .editor-workspace :is(.back-button,.editor-toolbar .icon-button,.layer-insert button,.layer-add-menu summary,.timeline-head .icon-toggle,.box-settings-editor>summary,.frame-settings>summary,.media-checklist-preview,.media-checklist-trim){border-color:transparent;background:transparent}
 .editor-workspace :is(.back-button,.editor-toolbar .icon-button,.layer-insert button,.layer-add-menu summary,.timeline-head .icon-toggle,.box-settings-editor>summary,.frame-settings>summary,.media-checklist-preview,.media-checklist-trim):hover:not(:disabled){background:var(--color-hover)}
+/* Zwischen Handy und breitem Fenster: Name und Auswahl geben nach, kein Knopf wird schmaler als sein Text. */
+.editor-toolbar :is([data-editor-test-send],.segmented,.segmented button){flex:none}
+@media(min-width:900px) and (max-width:1199px){
+.editor-toolbar{padding-block:2px;gap:4px}
+.preview-type{display:grid;grid-template-columns:minmax(0,1fr);gap:0;font-size:12px;line-height:16px}
+.preview-type{min-width:92px}
+.preview-type select{width:100%;min-width:0}
+.preview-type>span{padding-left:12px}
+.editor-toolbar .segmented button{padding-inline:8px}
+.editor-toolbar [data-editor-test-send]{padding-inline:10px}
+}
 .segmented{display:flex;gap:2px}
 .segmented button{min-height:32px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--color-muted)}
 .segmented button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
@@ -299,7 +310,7 @@
 
 .editor-status{grid-row:3;box-sizing:border-box;height:68px;min-width:0;overflow:auto;padding:6px 12px;border-top:1px solid var(--color-line);color:var(--color-muted);font-size:12px;line-height:18px}
 .editor-status>*,.editor-notes>*{display:block}
-/* Ein Knoten: breit steht er unten in den Eigenschaften, schmal neben „Testen“. */
+/* Ein Knoten: breit steht er unten in den Eigenschaften, schmal neben „In OBS abspielen“. */
 .editor-workspace{--properties-width:328px;position:relative}
 .editor-notes{position:absolute;right:10px;bottom:10px;z-index:2;box-sizing:border-box;width:var(--properties-width);padding:0 12px 6px;font-size:12px;line-height:18px}
 .editor-notes{color:var(--color-muted)}
@@ -380,7 +391,7 @@
 .editor-toolbar .segmented button{padding-inline:8px}
 .editor-switch{min-height:44px}
 .editor-toolbar .editor-switch input{height:18px;min-height:0}
-.editor-notes{position:static;flex:1 1 180px;width:auto;min-width:0;padding:0}
+.editor-notes{position:static;flex:1 1 140px;width:auto;min-width:0;padding:0}
 .editor-toolbar .spacer{display:none}
 .editor-toolbar .alert-name-field{flex:1 1 96px}
 /* Über der Auswahl statt davor: so bleibt die Zeile einzeilig. */
@@ -421,9 +432,11 @@
 }
 @media(max-width:899px){.media-checklist-list{max-height:none;overflow:visible}}
 @media(max-width:899px){.layer-toolbar>*{flex:none}}
+/* Kleinstes Handy: „Wiederholen“ bleibt in der Zeile, darunter ist neben dem Test Platz für den Hinweis. */
+@media(max-width:370px){.editor-toolbar .segmented button{padding-inline:5px}}
 
 /* Gelb oder ruhig: gleich groß, sonst springt der Editor beim Speichern. */
-button[data-editor-test-send]{height:36px;min-height:36px;padding:0 16px}
+button[data-editor-test-send]{height:36px;min-height:36px;padding:0 16px;font-weight:700}
 @media(max-width:899px){button[data-editor-test-send]{height:44px;min-height:44px}}
 @media(max-width:899px){.canvas-hint{white-space:normal;line-height:14px;max-height:28px}}
 

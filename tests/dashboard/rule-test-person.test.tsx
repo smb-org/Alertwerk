@@ -88,7 +88,7 @@ describe("rule test panel", () => {
   function panel(extra: Partial<Parameters<typeof RuleTestPanel>[0]> = {}) {
     return render(<RuleTestPanel target="Regel" pane="edit" summary="Beispielwerte" preview={null} lists={[]}
       forceValue="" forceChoices={[]} onForceChoice={() => {}} includesGifts={false} giftTest={false}
-      onTestAs={() => {}} runActions={false} onRunActions={() => {}} dirty={false} confirmed checkable loaded
+      onTestAs={() => {}} sideEffects={false} runActions={false} onRunActions={() => {}} dirty={false} confirmed checkable loaded
       busy={false} testReady testing={false} onCheck={async () => {}} onSend={async () => {}} {...extra} />);
   }
 

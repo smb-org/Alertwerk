@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { rangeMedia, recordWebm } from "./recorded-video";
 import { settingsPath, type E2ESession } from "./session";
+import { openOverlay } from "./zuschnitt-helpers";
 
 interface CompositionApiAlert {
   id: number;
@@ -702,7 +703,7 @@ test("editor preview and live overlay render the saved composition with matching
   await overlay.close();
 });
 
-test("Testen spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
+test("In OBS abspielen spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   const marker = uniqueName("Test-Marker");
   await createAlert(page);
@@ -726,6 +727,29 @@ test("Testen spielt im Overlay den geöffneten Alert ohne passende Regel", async
   await page.locator("[data-editor-test-send]").click();
   await expect(page.locator("[data-toast]")).toContainText("Test gesendet.");
   await expect(overlay.locator("#canvas")).toContainText(marker);
+  await overlay.close();
+});
+
+test("eigene Testwerte stehen auf der Bühne und im Overlay", async ({ page }) => {
+  const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
+  await createAlert(page);
+  await page.locator("[data-alert-name]").fill(uniqueName("Eigene Testwerte"));
+  await addLayer(page, "text");
+  await property("text").fill("Gast: {name}");
+  await page.locator("[data-preview-type]").selectOption("channel.follow");
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+
+  await page.getByRole("button", { name: "Testwerte einstellen" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Testgast");
+  await dialog.getByRole("button", { name: "Fertig" }).click();
+  await expect(page.locator("[data-canvas]")).toContainText("Gast: Testgast");
+
+  const overlay = await openOverlay(page);
+  await expect(page.locator("[data-editor-test-send]")).toBeEnabled();
+  await page.locator("[data-editor-test-send]").click();
+  await expect(overlay.locator("#canvas")).toContainText("Gast: Testgast", { timeout: 15_000 });
   await overlay.close();
 });
 
@@ -1329,7 +1353,7 @@ for (const width of [360, 1280]) {
     await expect(hint).toBeVisible();
     await expect(hint).toHaveText("Gespielt wird die gespeicherte Fassung");
     const box = (await hint.boundingBox())!;
-    // Der Hinweis hat einen festen Platz: breit unten in den Eigenschaften, schmal neben „Testen“.
+    // Der Hinweis hat einen festen Platz: breit unten in den Eigenschaften, schmal neben „In OBS abspielen“.
     const parent = (await page.locator("[data-editor-notes]").boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(parent.x);
     expect(box.x + box.width).toBeLessThanOrEqual(parent.x + parent.width);

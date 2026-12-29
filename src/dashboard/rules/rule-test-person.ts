@@ -17,14 +17,14 @@ export function effectiveTestPerson(people: readonly PersonalMediaPerson[],
   return people.find((person) => person.user_id === chosenId) ?? people[0] ?? null;
 }
 
-/** Testwerte für „Nur prüfen“: Die Prüfung stellt nichts zu, deshalb geht die ID mit, damit die Tabelle trifft. */
+/** Testwerte für „Bedingungen prüfen“: Die Prüfung stellt nichts zu, deshalb geht die ID mit, damit die Tabelle trifft. */
 export function personCheckFields(fields: Record<string, unknown>,
   person: PersonalMediaPerson | null): Record<string, unknown> {
   return person ? { ...fields, user_id: person.user_id, ...nameFields(person) } : fields;
 }
 
 /**
- * Testwerte und Zusatz im Rumpf für „Testen“. Die echte ID steht nie in den Testwerten: Der Server nimmt sie nur als
+ * Testwerte und Zusatz im Rumpf für „In OBS abspielen“. Die echte ID steht nie in den Testwerten: Der Server nimmt sie nur als
  * `force_person_id` und gibt dem Ereignis eine künstliche.
  */
 export function personSendTest(fields: Record<string, unknown>, person: PersonalMediaPerson | null):

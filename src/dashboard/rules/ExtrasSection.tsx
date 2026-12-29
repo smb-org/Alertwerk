@@ -3,12 +3,13 @@ import type { Rule, RuleAction, RuleEventType } from "../../shared/types";
 import { ControlSelect } from "./ControlSelect";
 import { SideEffectAddLink, SideEffectRow } from "./SideEffectRow";
 import { isPlaybackAction } from "./rule-preview";
+import type { TestSample } from "./rule-test-values";
 import type { ActionDraft, CounterItem, WebhookTarget } from "./rule-types";
 
-export function ExtrasSection({ draft, eventType, ruleId, counters, targets, sceneNames, scenesFailed, customCounterDeltaActions,
+export function ExtrasSection({ draft, eventType, sample, ruleId, counters, targets, sceneNames, scenesFailed, customCounterDeltaActions,
   setCounterDeltaMode, customSceneModes, setCustomSceneModes, creatingCounterAt, newCounterLabel, setNewCounterLabel,
   counterCreateStatus, counterPending, updateAction, onTypeChange, onCounterSelect, onCreateCounter, onAdd, onRemove }: {
-  draft: Rule; eventType: RuleEventType; ruleId: number | undefined;
+  draft: Rule; eventType: RuleEventType; sample: TestSample; ruleId: number | undefined;
   counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[]; scenesFailed: boolean;
   customCounterDeltaActions: ReadonlySet<RuleAction>;
   setCounterDeltaMode: (action: RuleAction, custom: boolean) => void;
@@ -36,7 +37,7 @@ export function ExtrasSection({ draft, eventType, ruleId, counters, targets, sce
         const showExtraMeta = (type === "obs_scene" && (scenesFailed || sceneNames.length === 0)) ||
           (type === "webhook" && targets.length === 0) || (type === "counter" && Boolean(counterCreateStatus));
         return <div className="satz-extra" data-action-editor-item key={(ruleId ?? "new") + ":extra:" + index}>
-          <SideEffectRow action={action} eventType={eventType} conditions={draft.conditions}
+          <SideEffectRow action={action} eventType={eventType} conditions={draft.conditions} sample={sample}
             counters={counters} targets={targets} sceneNames={sceneNames}
             customCounterDelta={customDelta} customScene={customScene} onChange={(next) =>
               updateAction("always_actions", index, next)} onTypeChange={(value) => onTypeChange(index, value)}

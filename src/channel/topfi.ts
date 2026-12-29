@@ -9,7 +9,7 @@ import {
 } from "../topfi";
 import type { EventSqlRow, TopfiSecret, SocketAttachment, ActionFetcher } from "./types";
 import {
-  isRecord, parseJson, parseAllowedHttpsOrigin, numberInRange, readGeneration, readAttachment,
+  getEventActor, isRecord, parseJson, parseAllowedHttpsOrigin, numberInRange, readGeneration, readAttachment,
   parseTokenEncryptionKeys, readLimitedResponseText, send, topfiApiEndpoint
 } from "./helpers";
 import { QUEUE_TTL_MS } from "./constants";
@@ -292,6 +292,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     if (!latestChannelId || latestChannelId !== channelId) return { ok: false, error: "channel_not_active" };
     if (this.isSuspended()) return { ok: false, error: "channel_suspended" };
     const event = fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId });
+    const actor = getEventActor(event, "channel.subscribe");
     const action = { type: "topfi", fallback_alert_id: latestAlert.id, after_busy: "fallback", source: "always",
       state: "pending", i: 0 };
     const plan = { rule_id: null, choice_index: null, ctx: {}, actions: [action], text_override: null,
@@ -304,9 +305,9 @@ export abstract class ChannelTopfi extends ChannelBase {
         `INSERT INTO event (seq, message_id, event_type, event_version, topfi_id, user_id, user_login, user_name,
           received_at, occurred_at, status, phase, rule_id, choice_index, blocked, is_test, opts, priority,
           fx_pending, payload, plan, render, trace, history)
-         VALUES (?, ?, 'channel.subscribe', '1', ?, ?, 'fixture_viewer', 'Fixture Viewer', ?, ?, 'queued', NULL,
+         VALUES (?, ?, 'channel.subscribe', '1', ?, ?, ?, ?, ?, ?, 'queued', NULL,
           NULL, NULL, 0, 1, ?, 0, 0, ?, ?, NULL, ?, ?)` ,
-        seq, messageId, eventId, actorId, now, now, JSON.stringify({ isTest: true, runFx }), JSON.stringify(event),
+        seq, messageId, eventId, actor.id, actor.login, actor.name, now, now, JSON.stringify({ isTest: true, runFx }), JSON.stringify(event),
         JSON.stringify(plan), JSON.stringify(trace), JSON.stringify([{ status: "queued", phase: null, at: now }])
       );
       this.enforceQueueLimit(seq, 0, now);

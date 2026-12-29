@@ -45,7 +45,8 @@ afterEach(() => {
 });
 
 function EditorRegressionShell({ active, initialSection = "alerts" }: { active: boolean; initialSection?: "alerts" | "scene" | "rules" }) {
-  const [activeSection, setActiveSection] = useState<"alerts" | "scene" | "rules">(initialSection);
+  const [activeSection, setActiveSection] = useState<"alerts" | "scene" | "rules" | "media">(initialSection);
+  const [mediaDetour, setMediaDetour] = useState(false);
   return <>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
@@ -56,8 +57,10 @@ function EditorRegressionShell({ active, initialSection = "alerts" }: { active: 
         onClick={() => setActiveSection("rules")}>Regeln</button>
     </nav>
     <AlertsSection channelId="1234" active={active} editorActive={active && activeSection === "alerts"}
-      activeSection={activeSection === "rules" ? "inactive" : activeSection}
-      onOpenScene={() => setActiveSection("scene")} onOpenAlerts={() => setActiveSection("alerts")} />
+      activeSection={activeSection === "rules" || activeSection === "media" ? "inactive" : activeSection}
+      onOpenScene={() => setActiveSection("scene")} onOpenAlerts={() => setActiveSection("alerts")}
+      onOpenMedia={() => { setMediaDetour(true); setActiveSection("media"); }}
+      resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} />
     <SaveBar activeSection={activeSection} />
   </>;
 }
@@ -490,7 +493,7 @@ describe("composition editor regression behavior", () => {
     const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
 
     expect(query<HTMLElement>(window.document, "[data-alert-text-preview] > span:first-child")?.textContent)
-      .toBe("Beispiel: Raider42 raidet mit 24 Zuschauern");
+      .toBe("Beispiel: Raider42 raidet mit 5 Zuschauern");
     await window.happyDOM.abort();
   });
 
@@ -2181,6 +2184,115 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
       await vi.waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_alert_record_id: "fixture-record", force_media_id: 3 });
+      await window.happyDOM.abort();
+    });
+
+    it("shows, speaks and sends the same own test values, without extreme ones, until the alert is closed", async () => {
+      const alert = followWaveAlert();
+      const title = alert.doc.layers.at(-1) as { text: string };
+      title.text = "{name} ist da!";
+      alert.doc.tts.enabled = true;
+      const bodies: Array<Record<string, unknown>> = [];
+      const spoken: unknown[] = [];
+      const { window } = await initializeEditor((path, method, body) => {
+        if (path === "/api/c/1234/test" && method === "POST") bodies.push(JSON.parse(body ?? "{}") as Record<string, unknown>);
+        if (path === "/api/c/1234/voices/preview") {
+          spoken.push((JSON.parse(body ?? "{}") as { text: string }).text);
+          return Response.json({ url: "/tts/a", ms: 1_000 });
+        }
+        return Response.json({});
+      }, undefined, [alert]);
+      const stage = () => query<HTMLElement>(window.document, "[data-canvas]")!.textContent;
+      const tune = '.editor-toolbar [aria-label="Testwerte einstellen"]';
+      const send = () => { query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click(); };
+      changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
+      query<HTMLButtonElement>(window.document, tune)!.click();
+      // Das Fenster hängt am Dokument der Testumgebung, nicht an dem des Editors.
+      fireEvent.change(document.querySelector(".lv-values input[type=text]")!, { target: { value: "Kim" } });
+      fireEvent.submit(document.querySelector(".lv-values form")!);
+      // Ohne Warten: Der Test gleich nach „Fertig“ hat die neuen Werte.
+      send();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      const own = { type: "channel.follow", force_alert_id: 1, force_alert_record_id: "fixture-record", fields: { user_name: "Kim" } };
+      expect(bodies[0]).toEqual(own);
+      expect(stage()).toContain("Kim ist da!");
+      if (query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.getAttribute("aria-pressed") !== "true") {
+        query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.click();
+      }
+      query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+      await vi.waitFor(() => expect(spoken).toEqual(["Kim ist da!"]));
+      query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+
+      query<HTMLInputElement>(window.document, "[data-preview-extreme]")!.click();
+      expect(stage()).toContain("Superlanger_Anzeigename_X");
+      await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.disabled).toBe(false));
+      send();
+      await vi.waitFor(() => expect(bodies).toHaveLength(2));
+      expect(bodies[1]).toEqual(own);
+
+      query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+      query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
+      changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
+      query<HTMLInputElement>(window.document, "[data-preview-extreme]")!.click();
+      expect(stage()).toContain("Mara ist da!");
+      await window.happyDOM.abort();
+    });
+
+    const setOwnName = (window: Window, value: string) => {
+      query<HTMLButtonElement>(window.document, '.editor-toolbar [aria-label="Testwerte einstellen"]')!.click();
+      fireEvent.change(document.querySelector(".lv-values input[type=text]")!, { target: { value } });
+      fireEvent.submit(document.querySelector(".lv-values form")!);
+    };
+
+    it("keeps the event type its test values were entered for when the rules arrive later", async () => {
+      let releaseRules: (response: Response) => void = () => undefined;
+      const rules = new Promise<Response>((resolve) => { releaseRules = resolve; });
+      const { window, client } = await initializeEditor((path) => path.endsWith("/rules") ? rules : Response.json({}),
+        undefined, [followWaveAlert()]);
+      const type = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+      expect(type.value).toBe("alertwerk.follow_wave");
+      query<HTMLButtonElement>(window.document, '.editor-toolbar [aria-label="Testwerte einstellen"]')!.click();
+      releaseRules(Response.json({ rules: [{ event_type: "channel.raid", name: "Raid", always_actions: [{ type: "alert", alert_id: 1 }] }] }));
+      await vi.waitFor(() => expect(client.getQueryData(keys.rules("1234"))).toBeDefined());
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.submit(document.querySelector(".lv-values form")!);
+      expect(type.value).toBe("alertwerk.follow_wave");
+      await window.happyDOM.abort();
+    });
+
+    it("keeps own test values on the first save of a new alert", async () => {
+      const { bodies, respond } = testBodies();
+      const { window } = await initializeEditor((path, method, body) => path.endsWith("/alerts") && method === "POST"
+        ? Response.json({ id: 9, record_id: "new", revision: 1, ...(JSON.parse(body ?? "{}") as object) }) : respond(path, method, body));
+      query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+      query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+      changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
+      setOwnName(window, "Kim");
+      changeValue<HTMLInputElement>(window, "[data-alert-name]", "Frisch");
+      save(window);
+      const send = () => query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!;
+      await vi.waitFor(() => expect(send().disabled).toBe(false));
+      send().click();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ type: "channel.follow", force_alert_id: 9, fields: { user_name: "Kim" } });
+      await window.happyDOM.abort();
+    });
+
+    it("keeps own test values across the detour to the media library", async () => {
+      const { bodies, respond } = testBodies();
+      const { window } = await initializeEditor(respond, undefined, [listAlert()], twoVideos);
+      changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
+      setOwnName(window, "Kim");
+      await vi.waitFor(() => expect(window.document.querySelector("[data-media-open]")).not.toBeNull());
+      const workspace = query<HTMLElement>(window.document, "[data-editor-workspace]")!;
+      query<HTMLElement>(window.document, "[data-media-open]")!.click();
+      await vi.waitFor(() => expect(workspace.hidden).toBe(true));
+      query<HTMLButtonElement>(window.document, '[data-section="alerts"]')!.click();
+      await vi.waitFor(() => expect(workspace.hidden).toBe(false));
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ type: "channel.follow", fields: { user_name: "Kim" } });
       await window.happyDOM.abort();
     });
 

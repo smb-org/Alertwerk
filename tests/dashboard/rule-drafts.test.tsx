@@ -165,6 +165,7 @@ describe("Entwürfe je Regel", () => {
 
     fireEvent.click(find("[data-new-rule]"));
     type("Ganz neu");
+    fireEvent.click(find("#add-condition"));
     const fresh = await check();
     expect(fresh.path).toBe("/api/c/1234/rules/preview");
     expect(fresh.body.draft).toMatchObject({ name: "Ganz neu", expected_revision: 0 });
@@ -201,6 +202,7 @@ describe("Entwürfe je Regel", () => {
   it("verlangt für den Entwurf einer neuen Regel einen Namen", async () => {
     await mount();
     fireEvent.click(find("[data-new-rule]"));
+    fireEvent.click(find("#add-condition"));
     await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
     fireEvent.click(find("[data-rule-check]"));
     expect(find("[data-toast]").textContent).toContain("Namen");

@@ -18,7 +18,7 @@ export function RuleLineHead({ channelId, active, eventType, visibleEventTypes, 
       <button type="button" className="rules-back" data-show-plan onClick={onShowPlan}>Linienplan</button>
       <EventTabs eventType={eventType} visibleEventTypes={visibleEventTypes} counts={counts} onSwitch={onSwitch} />
     </div></div>
-    {/* Eigene Zeile neben dem Kopf, damit „Testen“ beim Rollen stehen bleibt. */}
+    {/* Eigene Zeile neben dem Kopf, damit „In OBS abspielen“ beim Rollen stehen bleibt. */}
     <div className="line-title">
       <h1 className="panel-title" data-panel-heading="rules">Linie {familyOf(eventType).label}</h1>
       <KindSwitch eventType={eventType} visibleEventTypes={visibleEventTypes} onSwitch={onSwitch} />

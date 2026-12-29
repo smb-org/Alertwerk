@@ -1,17 +1,19 @@
 import { useId, useRef } from "react";
 import type { EventType, Rule, RuleEventType } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
-import { EXPECTED_VERSIONS, eventPlaceholderNames, parseEvent } from "../../events";
-import { fixtureFor } from "../../fixtures";
+import { eventPlaceholderNames } from "../../events";
 import { renderActionTemplate } from "../../actions/template";
-import { subTestPlaceholders } from "./rule-test-fields";
+import { shownPlaceholders } from "./rule-test-fields";
+import type { TestSample } from "./rule-test-values";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
-  dataAttribute }: {
+  dataAttribute, sample }: {
   eventType: RuleEventType; conditions: Rule["conditions"]; value: string; onChange: (value: string) => void;
   /** Ohne sichtbare Beschriftung dient `ariaLabel` als Name und Platzhalter des Felds. */
   ariaLabel?: string; label?: string; hint?: string;
   dataActionText?: boolean; disabled?: boolean; dataAttribute?: "data-variant-chat-reply" | "data-variant-webhook-template";
+  /** Testwerte der Regel für die Vorschau; ohne sie gelten die Bedingungen allein. */
+  sample?: TestSample | undefined;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -35,7 +37,8 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
   const previewEventType: EventType = eventType === "alertwerk.sub"
     ? concreteSubType({ conditions }) : eventType;
   const placeholders = eventPlaceholderNames(previewEventType);
-  const previewValues = samplePlaceholders(previewEventType, conditions);
+  const previewValues = sample ? shownPlaceholders(sample.type, sample.conditions, sample.values)
+    : shownPlaceholders(previewEventType, conditions);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
     {label && <label htmlFor={id}>{label}</label>}
@@ -52,29 +55,4 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
       <span data-text-preview>{preview || "—"}</span>
     </div>
   </div>;
-}
-
-/**
- * Beispielwerte für die Textvorschau, aus einem geparsten Beispielereignis: So füllt sich genau, was live
- * gefüllt wird. Nur der Chat trägt eine Befehlsnachricht, bei den anderen bleiben `{command}` und `{args}` leer
- * wie bei einer Nachricht ohne `!`. Die Raid-Kategorie fehlt, denn sie füllen nur Alerts.
- */
-function samplePlaceholders(type: EventType, conditions: Rule["conditions"]): Record<string, string | number | null> {
-  const event: Record<string, unknown> = { ...fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Danke" }) };
-  switch (type) {
-    case "channel.raid": event.viewers = 42; break;
-    case "channel.subscribe": case "channel.subscription.message":
-      return { ...subTestPlaceholders(type, conditions, "Danke"), name: "Mara" };
-    case "channel.subscription.gift": event.total = 12; event.cumulative_total = 24; break;
-    case "channel.channel_points_custom_reward_redemption.add":
-      event.reward = { id: "reward", title: "Belohnung", prompt: "", cost: 50 }; break;
-    case "channel.hype_train.begin": case "channel.hype_train.progress": case "channel.hype_train.end":
-      event.level = 1; event.goal = 10; event.progress = 5; break;
-    default: break;
-  }
-  const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
-  if (!parsed.ok) return {};
-  const values = { ...parsed.event.placeholders };
-  if (values.name) values.name = "Mara";
-  return values;
 }
