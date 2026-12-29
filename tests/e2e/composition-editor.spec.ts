@@ -702,7 +702,7 @@ test("editor preview and live overlay render the saved composition with matching
   await overlay.close();
 });
 
-test("Testen spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
+test("In OBS abspielen spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   const marker = uniqueName("Test-Marker");
   await createAlert(page);
@@ -1329,7 +1329,7 @@ for (const width of [360, 1280]) {
     await expect(hint).toBeVisible();
     await expect(hint).toHaveText("Gespielt wird die gespeicherte Fassung");
     const box = (await hint.boundingBox())!;
-    // Der Hinweis hat einen festen Platz: breit unten in den Eigenschaften, schmal neben „Testen“.
+    // Der Hinweis hat einen festen Platz: breit unten in den Eigenschaften, schmal neben „In OBS abspielen“.
     const parent = (await page.locator("[data-editor-notes]").boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(parent.x);
     expect(box.x + box.width).toBeLessThanOrEqual(parent.x + parent.width);

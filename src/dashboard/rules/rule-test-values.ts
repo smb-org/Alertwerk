@@ -42,6 +42,12 @@ export interface RuleTestValues {
   sample: TestSample;
 }
 
+/** Ob `run_fx` an der Regel etwas ändert. „Ignorieren“ zählt mit, wenn es einen Zähler erhöht: Der Server hält auch das zurück. */
+export function hasSideEffects(rule: Pick<Rule, "always_actions" | "choices">): boolean {
+  return [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)]
+    .some((action) => action.type === "ignore" ? Boolean(action.count_as) : action.type !== "alert");
+}
+
 export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, catalogFields: FieldDescriptor[], input: RuleTestInput,
   { gift, person }: { gift: boolean; person: PersonalMediaPerson | null }): RuleTestValues {
   const preset: SubKind | null = rule.event_type !== "alertwerk.sub" || gift ? null

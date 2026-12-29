@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { eventLabels } from "../labels";
+import { RunActionsCheck } from "./RunActionsCheck";
 import { testFields, type TestField } from "./test-values";
 import "../styles/test-values.css";
 
@@ -43,8 +44,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
         <Control field={field} own={values[field.path]} preset={defaults?.[field.path]}
           onChange={(value) => set(field.path, value)} />
       </label>)}
-      {send && <label className="lv-check"><input type="checkbox" checked={send.runActions}
-        onChange={(event) => send.onRunActions(event.currentTarget.checked)} />Aktionen ausführen</label>}
+      {send && <RunActionsCheck className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
       <footer>
         {send ? <>
           <button type="button" onClick={onClose}>Abbrechen</button>

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ruleTestFields, testPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
 import { personCheckFields, personSendTest } from "../../src/dashboard/rules/rule-test-person";
-import { NO_TEST_INPUT, ruleTestValues, type RuleTestInput } from "../../src/dashboard/rules/rule-test-values";
+import { hasSideEffects, NO_TEST_INPUT, ruleTestValues, type RuleTestInput } from "../../src/dashboard/rules/rule-test-values";
 import { fieldsForRuleEvent } from "../../src/shared/catalog";
 import type { PersonalMediaPerson } from "../../src/shared/personal-media";
 import { concreteSubType } from "../../src/shared/subscription";
-import type { RuleCondition, RuleEventType } from "../../src/shared/types";
+import type { RuleAction, RuleCondition, RuleEventType } from "../../src/shared/types";
 
 const person: PersonalMediaPerson = { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [1] };
 
@@ -145,4 +145,24 @@ it("keeps the body of a test below its limit with the longest texts", () => {
   const { type, fields } = sub([], { kind: "renewal", values: { user_name: long, "message.text": long, cumulative_months: "60" } });
   const body = JSON.stringify({ type, fields, run_fx: false, force_rule_id: 1, force_choice: 1 });
   expect(new TextEncoder().encode(body).length).toBeLessThan(4_096);
+});
+
+describe("extra actions of a rule", () => {
+  const alert: RuleAction = { type: "alert", alert_id: 1 };
+  const silent: RuleAction = { type: "ignore", count_as: null };
+
+  it.each<RuleAction>([
+    { type: "chat_reply", mode: "fixed", text: "Hallo" }, { type: "webhook", target_id: "a", template: "Hallo" },
+    { type: "obs_scene", scene: "Raid" }, { type: "counter", counter: "raids", delta: 1 }, { type: "topfi", fallback_alert_id: 1 },
+    { type: "ignore", count_as: "raids" }
+  ])("count $type, always and in a single variant", (action) => {
+    expect(hasSideEffects({ always_actions: [action], choices: [] })).toBe(true);
+    expect(hasSideEffects({ always_actions: [], choices: [{ weight_pct: 100, actions: [alert] },
+      { weight_pct: 0, actions: [silent, action] }] })).toBe(true);
+  });
+
+  it("do not count alerts and plain ignoring", () => {
+    expect(hasSideEffects({ always_actions: [silent], choices: [{ weight_pct: 100, actions: [alert] }] })).toBe(false);
+    expect(hasSideEffects({ always_actions: [alert], choices: [] })).toBe(false);
+  });
 });

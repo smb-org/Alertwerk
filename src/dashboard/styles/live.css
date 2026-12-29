@@ -111,6 +111,8 @@
   .lv-desk{flex:none}
   .lv-stream{flex:none;height:440px}
 }
+/* Kleines Handy: „Test senden“ bleibt einzeilig, der Haken steht darunter. */
+@media(max-width:389px){.lv-send .run-actions{flex-basis:100%}}
 @media(max-width:899px){
   .lv-root .lv-note{position:static;justify-content:flex-end;height:auto;margin-bottom:12px}
   /* Unten nur so viel Platz, wie die Navigationsleiste braucht. */

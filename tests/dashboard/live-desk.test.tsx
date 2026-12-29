@@ -65,11 +65,13 @@ describe("Pult", () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     renderDashboard(desk());
-    fireEvent.click(screen.getByRole("checkbox", { name: "Aktionen ausführen" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }));
+    expect(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }))
+      .toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler, Topfi. Der Alert spielt immer.");
     fireEvent.change(screen.getByLabelText("Ereignistyp für den Test"), { target: { value: "channel.cheer" } });
     fireEvent.click(screen.getByRole("button", { name: "Test senden" }));
     await waitFor(() => expect(tests(calls)).toHaveLength(1));
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Die Zusatzaktionen wirken echt, etwa im Chat oder in Discord. Test senden?");
     expect(tests(calls)[0]!.body).toEqual({ type: "channel.cheer", run_fx: true });
   });
 
@@ -87,14 +89,14 @@ describe("Pult", () => {
       const dialog = open();
       fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Kim" } });
       fireEvent.change(dialog.getByRole("slider", { name: /Zuschauer/u }), { target: { value: "64" } });
-      fireEvent.click(dialog.getByRole("checkbox", { name: "Aktionen ausführen" }));
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }));
       fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       await waitFor(() => expect(tests(calls)).toHaveLength(1));
       expect(tests(calls)[0]!.body).toEqual({ type: "channel.raid", run_fx: true,
         fields: { from_broadcaster_user_name: "Kim", viewers: 64 } });
       // Der Haken ist derselbe wie im Pult.
-      expect(screen.getByRole("checkbox", { name: "Aktionen ausführen" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" })).toBeChecked();
     });
 
     it("sends nothing on Abbrechen and leaves a plain test plain", async () => {

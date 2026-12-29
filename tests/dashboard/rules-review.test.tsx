@@ -141,8 +141,8 @@ describe("Review-Funde Regeln", () => {
     expect(client.getQueryData<{ generation?: number }>(keys.counters("1234"))?.generation).toBe(3);
   });
 
-  it("9: Fehler beim Prüfen und Testen erscheinen als Meldung, auch ohne sichtbaren Editor", async () => {
-    mount([rule({ id: 1 })], (url, init) => init.method === "POST"
+  it("9: Fehler beim Prüfen und Abspielen erscheinen als Meldung, auch ohne sichtbaren Editor", async () => {
+    mount([rule({ id: 1, conditions: [{ field: "twitch.viewers", op: "gte", value: 5 }] })], (url, init) => init.method === "POST"
       ? Response.json({ error: "boom" }, { status: 500 }) : undefined);
     openRaid();
     await rowsShown();

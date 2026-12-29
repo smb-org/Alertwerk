@@ -214,8 +214,8 @@ async function seedPreviewRules(page: import("@playwright/test").Page) {
       const response = await fetch("/api/c/4567/rules", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.cheer", name: `Preview ${key} ${suffix}`, enabled: true, priority: 0,
-          conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-          always_actions: [], choices, expected_revision: 0 })
+          conditions: { v: 1, all: [{ field: "twitch.bits", op: "gte", value: 100 }] }, text_override: null, cooldown_s: 0,
+          cooldown_scope: "rule", always_actions: [], choices, expected_revision: 0 })
       });
       const rule = await response.json() as { id?: number; error?: string };
       if (response.status !== 201 || rule.id === undefined) throw new Error(rule.error ?? `Could not create rule: ${response.status}`);
@@ -573,6 +573,12 @@ test("the phone list offers no test buttons for the rule it does not show", asyn
   await page.locator("[data-new-rule]").click();
   await expect(page.locator(".test-values>summary")).toContainText("Neue Regel");
   await expect(page.locator("[data-rule-test-send]")).toBeVisible();
+  await page.locator("#add-condition").click();
+  await expect(page.locator("[data-rule-check]")).toBeVisible();
+  // Mit Bedingung gibt es den Prüfknopf, in der Liste bleibt auch er verborgen.
+  await page.locator("[data-pane-back]").click();
+  await expect(page.locator("[data-rule-check]")).toBeAttached();
+  await expect(page.locator("[data-rule-check]")).toBeHidden();
 });
 
 test("an open draft survives switching rules and can be checked without saving", async ({ page }) => {

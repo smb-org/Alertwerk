@@ -1265,7 +1265,7 @@ describe("rules page editor", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
-      return Response.json({ rules: [roundTripRule] });
+      return Response.json({ rules: [{ ...roundTripRule, always_actions: [{ type: "counter", counter: "deaths", delta: 1 }] }] });
     });
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
@@ -1293,7 +1293,7 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     const rangeSend = window.document.querySelector("[data-rule-test-send]") as unknown as HTMLButtonElement;
-    (window.document.querySelector("[data-run-actions]") as unknown as HTMLInputElement).checked = false;
+    expect(window.document.querySelector("[data-run-actions]")).toBeNull();
     Object.defineProperty(window, "confirm", { value: vi.fn(() => true), configurable: true });
     expect(rangeSend.disabled).toBe(false);
     fireEvent.click(rangeSend);
@@ -1320,7 +1320,7 @@ describe("rules page editor", () => {
     }));
     await vi.waitFor(() => expect(zeroWindow.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     const zeroSend = zeroWindow.document.querySelector("[data-rule-test-send]") as unknown as HTMLButtonElement;
-    (zeroWindow.document.querySelector("[data-run-actions]") as unknown as HTMLInputElement).checked = false;
+    expect(zeroWindow.document.querySelector("[data-run-actions]")).toBeNull();
     expect(zeroSend.disabled).toBe(false);
     fireEvent.click(zeroSend);
     await vi.waitFor(() => expect(zeroRequests).toHaveLength(1));
@@ -1627,7 +1627,7 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old rule result");
   });
 
-  // Seit #205 prüft „Nur prüfen“ den Entwurf, statt erst Speichern zu verlangen.
+  // Seit #205 prüft „Bedingungen prüfen“ den Entwurf, statt erst Speichern zu verlangen.
   it("checks the draft and names it while the draft is dirty", async () => {
     let previews = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -3621,6 +3621,8 @@ describe("rule preview in the side column", () => {
     choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 4 }] }] as unknown[] };
   const ONE = { ...FALLBACK, id: 77, record_id: "rule-record-77", name: "Eins", is_fallback: false, position: 0, enabled: true,
     choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] as unknown[] };
+  /** Prüfen lässt sich nur eine Regel mit Bedingungen. */
+  const CHECKABLE = { ...ONE, conditions: { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 5 }] } };
   const alertNamed = (id: number, name: string, text: string) => {
     const alert = sceneAlert({ id, name });
     const main = alert.doc.layers[0]!;
@@ -3861,7 +3863,7 @@ describe("rule preview in the side column", () => {
     };
 
     it("checks the variant the preview shows", async () => {
-      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: "VIER Mara" });
+      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: "VIER Mara" });
       await vi.waitFor(() => expect(variant()).toBe("Variante 2 von 2 · 50 %"));
       await runCheck();
       expect(sentBody().force_choice).toBe(1);
@@ -3869,7 +3871,7 @@ describe("rule preview in the side column", () => {
     });
 
     it("checks the forced variant", async () => {
-      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
+      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
       await vi.waitFor(() => expect(variant()).toBe("Variante 2 von 2 · 50 %"));
       force("0");
       await runCheck();
@@ -3877,24 +3879,24 @@ describe("rule preview in the side column", () => {
     });
 
     it("sends no variant for a rule without variants, and a test stays random", async () => {
-      mountCheck({ ...ONE, choices: [], always_actions: [{ type: "alert", alert_id: 3 }] }, { matched: true, conditions: [], text: "DREI" });
+      mountCheck({ ...CHECKABLE, choices: [], always_actions: [{ type: "alert", alert_id: 3 }] }, { matched: true, conditions: [], text: "DREI" });
       await runCheck();
       expect(sentBody()).not.toHaveProperty("force_choice");
     });
 
     it("says why nothing is shown", async () => {
-      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: false, conditions: [{ field: "twitch.viewers", matched: false }], text: null });
+      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: false, conditions: [{ field: "twitch.viewers", matched: false }], text: null });
       await runCheck();
       expect(caption()).toBe("Die Bedingungen treffen nicht zu.");
       cleanup();
-      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
+      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
       force("0");
       await runCheck();
       expect(caption()).toBe("Diese Variante zeigt keinen Alert.");
     });
 
     it("says the same for the same state before and after the check", async () => {
-      mountCheck({ ...ONE, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] }, { matched: true, conditions: [], text: null });
+      mountCheck({ ...CHECKABLE, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] }, { matched: true, conditions: [], text: null });
       await vi.waitFor(() => expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert."));
       await runCheck();
       expect(caption()).toBe("Diese Regel zeigt keinen Alert.");
@@ -3925,7 +3927,7 @@ describe("rule preview in the side column", () => {
     it("explains that the AI text wins over the own text", async () => {
       mountPreview([{ ...ONE, text_override: null }], { alerts: [aiAlert()] });
       await vi.waitFor(() => expect(drawn()).toContain("Ihr kommt direkt"));
-      // Die Zeile ist reserviert, aber leer, solange es nichts zu sagen gibt: Die Karte „Testen“ springt nicht.
+      // Die Zeile ist reserviert, aber leer, solange es nichts zu sagen gibt: Die Testzeile springt nicht.
       expect(note()?.getAttribute("aria-hidden")).toBe("true");
       fireEvent.change(find(".satz-own-text input, .satz-own-text textarea")!, { target: { value: "Eigen {name}" } });
       expect(note()?.hasAttribute("aria-hidden")).toBe(false);
@@ -4001,7 +4003,7 @@ describe("rule preview in the side column", () => {
   it("drops the checked text when the shown alert changes", async () => {
     let revision = 3;
     const shown = () => [{ ...ALERTS[0]!, revision }, ALERTS[1]!];
-    mountPreview([ONE], { alerts: shown,
+    mountPreview([CHECKABLE], { alerts: shown,
       answer: (url) => url.pathname.endsWith("/preview")
         ? Response.json({ matched: true, conditions: [], text: "GEPRÜFT" }) : undefined });
     await vi.waitFor(() => expect(checkButton()).toBeEnabled());
@@ -4025,7 +4027,7 @@ describe("rule preview in the side column", () => {
 
     it("drops the checked text after a change", async () => {
       vi.stubGlobal("confirm", () => true);
-      mountPreview([{ ...ONE, choices: CHOICES }, { ...ONE, id: 78, name: "Zwei" }, FALLBACK],
+      mountPreview([{ ...CHECKABLE, choices: CHOICES }, { ...CHECKABLE, id: 78, name: "Zwei" }, FALLBACK],
         { answer: (url) => url.pathname.endsWith("/preview") ? Response.json(checked) : undefined });
       const check = async () => {
         await vi.waitFor(() => expect(checkButton()).toBeEnabled());
@@ -4059,7 +4061,7 @@ describe("rule preview in the side column", () => {
       let release!: () => void;
       const gate = new Promise<void>((resolve) => { release = resolve; });
       let calls = 0;
-      mountPreview([{ ...ONE, choices: CHOICES }], { answer: async (url) => {
+      mountPreview([{ ...CHECKABLE, choices: CHOICES }], { answer: async (url) => {
         if (!url.pathname.endsWith("/preview")) return undefined as unknown as Response;
         calls += 1;
         if (calls > 1) return Response.json({ ...checked, text: "NEU GEPRÜFT" });
@@ -4115,10 +4117,15 @@ describe("own test values of a rule", () => {
   const SUB = { ...RAID, id: 79, record_id: "rule-record-79", event_type: "alertwerk.sub", include_gifts: true,
     conditions: { v: 1, all: [] }, always_actions: [{ type: "chat_reply", mode: "fixed", text: "{name}|{months}|{message}|{total}" }] };
 
+  const TIER_SUB = { ...SUB, id: 81, record_id: "rule-record-81", name: "Stufe 1", position: 1,
+    conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "1000" }] } };
+  const PLAIN = { ...RAID, id: 82, record_id: "rule-record-82", name: "Schlicht", position: 2,
+    conditions: { v: 1, all: [] }, always_actions: [] };
+
   let rules: Array<Record<string, unknown>> = [];
 
-  function mount(check?: () => Promise<Response>) {
-    rules = [RAID, SECOND, SUB];
+  function mount(check?: () => Promise<Response>, initial: typeof rules = [RAID, SECOND, SUB, TIER_SUB]) {
+    rules = initial;
     const sent: Array<{ path: string; body: Body }> = [];
     mountRules(async (input, init = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -4295,9 +4302,23 @@ describe("own test values of a rule", () => {
     expect(sent[0]!.body).toMatchObject({ draft: { name: "Neu" }, fields: { viewers: 64 } });
   });
 
-  it("plays a sub rule without conditions as a resub, a new sub or a gift", async () => {
+  it.each([["without", 79], ["with", 81]])("plays a sub rule %s conditions as a resub, a new sub or a gift", async (_label, id) => {
     const sent = mount();
-    await open(79, "alertwerk.sub");
+    await open(id, "alertwerk.sub");
+    expect(Boolean(find("[data-rule-check]"))).toBe(id === 81);
+    // Ohne Bedingungen gibt es nichts zu prüfen, dann wird nur abgespielt.
+    const play = async () => {
+      if (id === 81) {
+        const both = await checkAndSend(sent);
+        expect(both.checked.fields).toEqual(both.played.fields);
+        return both;
+      }
+      const before = sent.length;
+      fireEvent.click(find("[data-rule-test-send]"));
+      await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+      await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+      return { checked: undefined, played: last(sent, "test")! };
+    };
     fireEvent.click(button("Testwerte einstellen"));
     const kind = (name: string) => within(dialog()).getByRole("radio", { name });
     expect(kind("Neuer Sub")).toBeChecked();
@@ -4307,18 +4328,16 @@ describe("own test values of a rule", () => {
     type("textbox", /Nachricht/u, "Ein Jahr!");
     expect(facts()).toBe(": eigene Werte: Resub, Monate 12 …");
     expect(chatPreview()).toBe("Mara|12|Ein Jahr!|");
-    const resub = await checkAndSend(sent);
+    const resub = await play();
     expect(resub.played).toMatchObject({ type: "channel.subscription.message",
       fields: { "ctx.sub_kind": "renewal", cumulative_months: 12, "ctx.sub_months": 12, "message.text": "Ein Jahr!" } });
-    expect(resub.checked.fields).toEqual(resub.played.fields);
 
     fireEvent.click(kind("Neuer Sub"));
     expect(within(dialog()).queryByRole("textbox", { name: /Nachricht/u })).toBeNull();
     expect(chatPreview()).toBe("Mara|1||");
-    const fresh = await checkAndSend(sent);
+    const fresh = await play();
     expect(fresh.played).toMatchObject({ type: "channel.subscribe", fields: { "ctx.sub_kind": "new", "ctx.sub_months": 1 } });
     expect(Object.keys(fresh.played.fields).filter((key) => /^message|cumulative|streak/u.test(key))).toEqual([]);
-    expect(fresh.checked.fields).toEqual(fresh.played.fields);
 
     fireEvent.click(kind("Resub"));
     fireEvent.click(within(dialog()).getByRole("button", { name: "Zurücksetzen" }));
@@ -4331,8 +4350,80 @@ describe("own test values of a rule", () => {
     type("slider", /Anzahl Subs/u, "20");
     done();
     expect(chatPreview()).toBe("Mara|||20");
-    const gift = await checkAndSend(sent);
-    expect(gift.checked).toMatchObject({ as: "gift", fields: { total: 20 } });
+    const gift = await play();
+    if (gift.checked) expect(gift.checked).toMatchObject({ as: "gift", fields: { total: 20 } });
     expect(gift.played).toMatchObject({ type: "channel.subscription.gift", fields: { total: 20 } });
+  });
+
+  describe("extra actions and the check button", () => {
+    const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`));
+    const extras = () => within(document.body).queryByRole("checkbox", { name: "Zusatzaktionen ausführen", hidden: true });
+    const removeCondition = () => fireEvent.click(find("#conditions [aria-label='Bedingung entfernen']"));
+
+    it("offers the box only for a rule with extra actions and never runs them from a hidden one", async () => {
+      const confirm = vi.fn(() => true);
+      vi.stubGlobal("confirm", confirm);
+      const sent = mount(undefined, [RAID, PLAIN]);
+      await open(77);
+      expect(extras()).toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler, Topfi. Der Alert spielt immer.");
+      fireEvent.click(extras()!);
+      fireEvent.click(find("[data-rule-test-send]"));
+      await vi.waitFor(() => expect(last(sent, "test")).toMatchObject({ run_fx: true }));
+      expect(confirm).toHaveBeenCalledExactlyOnceWith("Die Zusatzaktionen wirken echt, etwa im Chat oder in Discord. Test senden?");
+      await open(82);
+      expect(extras()).toBeNull();
+      fireEvent.click(find("[data-rule-test-send]"));
+      await vi.waitFor(() => expect(last(sent, "test")).toMatchObject({ run_fx: false, force_rule_id: 82 }));
+      expect(confirm).toHaveBeenCalledOnce();
+      // Zurück an der ersten Regel steht der Haken noch.
+      select(77);
+      expect(extras()).toBeChecked();
+    });
+
+    it("offers no check for a rule without conditions and for „Sonst“", async () => {
+      mount(undefined, [RAID, PLAIN,
+        { ...PLAIN, id: 83, record_id: "rule-record-83", name: "Sonst", is_fallback: true, position: 3 }]);
+      await open(77);
+      expect(button("Bedingungen prüfen")).toHaveAccessibleDescription("Spielt nichts ab.");
+      for (const id of [82, 83]) {
+        await open(id);
+        expect(find("[data-rule-check]")).toBeNull();
+        expect(find("[data-rule-check-hint]")).toBeEmptyDOMElement();
+      }
+      select(82);
+      fireEvent.change(find("#name"), { target: { value: "Neu" } });
+      expect(find("[data-rule-check-hint]")).toBeEmptyDOMElement();
+      fireEvent.click(find("#add-condition"));
+      expect(find("[data-rule-check]")).toBeEnabled();
+      expect(find("[data-rule-check-hint]")).toHaveTextContent("Prüft den ungespeicherten Entwurf.");
+    });
+
+    it.each(["result", "button"])("keeps the focus when the last condition goes while the %s has it", async (holder) => {
+      mount();
+      await open(77);
+      fireEvent.click(find("[data-rule-check]"));
+      await vi.waitFor(() => expect(find("[data-rule-verdict]")).toHaveFocus());
+      if (holder === "button") act(() => find("[data-rule-check]").focus());
+      removeCondition();
+      expect(find("[data-rule-verdict]")).toBeNull();
+      expect(find("[data-rule-check]")).toBeNull();
+      const summary = find(".test-values>summary");
+      expect(summary).toHaveFocus();
+      expect(summary).toHaveClass("float-trigger");
+      fireEvent(window, new Event("resize"));
+      act(() => find("[data-force-choice]").focus());
+      fireEvent.keyDown(find("[data-force-choice]"), { key: "Escape" });
+      expect(find<HTMLDetailsElement>("details.test-values").open).toBe(false);
+      expect(summary).toHaveFocus();
+    });
+
+    it("says at a chat reply who sends it, also in a variant", async () => {
+      const reply = { type: "chat_reply", mode: "fixed", text: "Danke!" };
+      mount(undefined, [{ ...RAID, choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }, reply] }] }]);
+      await open(77);
+      const fields = within(document.body).getAllByRole("textbox", { name: "Chat-Antwort", hidden: true });
+      expect(fields).toHaveLength(2);
+      for (const field of fields) expect(field).toHaveAccessibleDescription("Wird von deinem Kanal-Account gesendet.");
+    });
   });
 });

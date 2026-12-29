@@ -240,7 +240,7 @@ describe("testing a sub rule as a gift", () => {
     { field: "twitch.tier", op: "eq", value: "2000" }, { field: "ctx.sub_months", op: "gte", value: 4 },
     { field: "ctx.duration_months", op: "gte", value: 2 }] });
 
-  // Geprüft wird jetzt auch der Entwurf (#205), deshalb folgt die Wahl dem Haken im Editor; „Testen“ bleibt gesperrt.
+  // Geprüft wird jetzt auch der Entwurf (#205), deshalb folgt die Wahl dem Haken im Editor; „In OBS abspielen“ bleibt gesperrt.
   it("shows the choice for the flag the editor shows", async () => {
     mountSub([makeRule({ id: 7 }), makeRule({ id: 8, include_gifts: true, name: "Mit Haken" })]);
     await openSubRule(7);
@@ -344,7 +344,7 @@ describe("testing a sub rule as a gift", () => {
   });
 
   it("does not send a gift test while the flag is only changed in the draft", async () => {
-    const requests = mountSub([makeRule({ id: 7, include_gifts: true })], (url) => {
+    const requests = mountSub([makeRule({ id: 7, include_gifts: true, conditions: [{ field: "twitch.tier", op: "eq", value: "1000" }] })], (url) => {
       if (url.pathname.endsWith("/preview")) return Response.json({ matched: true, conditions: [], text: "x" });
       return undefined;
     });
@@ -477,7 +477,8 @@ describe("rule preview with the gift flag", () => {
   });
 
   it("keeps the test selection next to the new preview", async () => {
-    const requests = mountSub([makeRule({ id: 7, include_gifts: true, choices: [alertChoice(3, 60), alertChoice(4, 40)] })],
+    const requests = mountSub([makeRule({ id: 7, include_gifts: true, conditions: [{ field: "twitch.tier", op: "eq", value: "1000" }],
+      choices: [alertChoice(3, 60), alertChoice(4, 40)] })],
       (url, init) => url.pathname.endsWith("/test") && init.method === "POST" ? Response.json({ ok: true })
         : url.pathname.endsWith("/rules/7/preview") ? Response.json({ matched: true, conditions: [], text: "x" }) : previewData(url));
     await openSubRule(7);

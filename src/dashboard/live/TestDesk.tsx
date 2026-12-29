@@ -9,6 +9,7 @@ import { genericTestTypes } from "../sections/ConnectionSection";
 import { channelError } from "../sections/channel-errors";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
+import { RUN_ACTIONS_ASK, RunActionsCheck } from "./RunActionsCheck";
 import { reportTest, type TestAccepted } from "./test-result";
 import { testBodyFields } from "./test-values";
 import { TestValuesButton } from "./TestValuesButton";
@@ -53,7 +54,7 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
     if (locked.current.has(eventType)) return;
     locked.current.add(eventType);
     try {
-      const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
+      const ok = confirmLive("test", runActions ? RUN_ACTIONS_ASK : undefined);
       if (ok !== true && !(await ok)) return;
       const fields = testBodyFields(eventType, own);
       await testWrite.run({ type: eventType, run_fx: runActions, ...(fields ? { fields } : {}) }, true);
@@ -96,8 +97,7 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
       </select>
       <button type="button" className="btn-primary" data-desk-send onClick={() => { void send(type); }}>Test senden</button>
       <TestValuesButton label="Testwerte zur Auswahl" onClick={() => setEditing(type)} />
-      <label><input type="checkbox" data-desk-actions checked={runActions}
-        onChange={(event) => setRunActions(event.currentTarget.checked)} />Aktionen ausführen</label>
+      <RunActionsCheck compact data-desk-actions checked={runActions} onChange={setRunActions} />
     </div>
     {editing && <TestValuesDialog type={editing} values={values[editing] ?? {}}
       onChange={(next) => setValues((current) => ({ ...current, [editing]: next }))}

@@ -184,7 +184,7 @@ test("vom Anlegen bis zum Overlay spielt das Video der Person, für alle anderen
   await expect(first).toContainText(name);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // „Nur prüfen“ wertet die Bedingungen wirklich aus, mit der ID der gewählten Person.
+  // „Bedingungen prüfen“ wertet die Bedingungen wirklich aus, mit der ID der gewählten Person.
   const bar = page.locator("[data-rule-test-bar]");
   await bar.locator("summary").click();
   await bar.locator("[data-test-person]").selectOption({ label: "Person_A" });

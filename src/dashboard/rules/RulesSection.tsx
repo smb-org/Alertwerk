@@ -24,6 +24,7 @@ import { RuleLineHead } from "./RuleLineHead";
 import { RuleTestPanel, testSummary, type RuleCheckResult } from "./RuleTestPanel";
 import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { revealRuleEditor } from "./reveal-editor";
+import { RUN_ACTIONS_ASK } from "../live/RunActionsCheck";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { conditionObject, defaultConditionValue, isListCondition } from "./rule-conditions";
@@ -33,7 +34,7 @@ import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, lostTable
   refreshPersonNames } from "./personal-media-draft";
 import { usePersonalMediaLibrary, usePersonNames } from "./personal-media-library";
 import { effectiveTestPerson, personCheckFields, personSendTest, testPeople } from "./rule-test-person";
-import { NO_TEST_INPUT, ruleTestValues } from "./rule-test-values";
+import { hasSideEffects, NO_TEST_INPUT, ruleTestValues } from "./rule-test-values";
 import { applyWriteResult, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
 import { draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
 import { toastDeleted } from "../changes/restore";
@@ -380,7 +381,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     clearPreview();
   }
   useLayoutEffect(() => { ruleCheckGeneration.current += 1; }, [checkedRuleKey]);
-  // Zusammenfassung, Vorschau, Prüfen und Testen nehmen dieselben Werte.
+  // Zusammenfassung, Vorschau, Prüfen und Abspielen nehmen dieselben Werte.
   const test = useMemo(() => ruleTestValues(checkDraft ? { event_type: checkSource.event_type,
     conditions: rulePayload(checkSource).conditions as Rule["conditions"] } : checkSource, catalog[checkSource.event_type], testInput,
   { gift: giftTest, person: testPerson }), [checkDraft, checkSource, giftTest, testInput, testPerson]);
@@ -787,11 +788,13 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (!testReady || !selectedSaved) return;
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
-    const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
+    // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
+    const runFx = runActions && hasSideEffects(selectedSaved);
+    const ok = confirmLive("test", runFx ? RUN_ACTIONS_ASK : undefined);
     if (ok !== true && !(await ok)) return;
     const { fields, body: personBody } = personSendTest(test.fields, testPerson);
     const body: Record<string, unknown> = {
-      type: test.type, fields, run_fx: runActions, force_rule_id: selectedSaved.id, ...personBody
+      type: test.type, fields, run_fx: runFx, force_rule_id: selectedSaved.id, ...personBody
     };
     if (forceChoiceIsValid) body.force_choice = forcedChoiceIndex;
     testInFlight.current.add(ruleId);
@@ -902,8 +905,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
     includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
     people={people} personId={testPersonId} onPerson={setTestPersonId}
-    runActions={runActions} onRunActions={setRunActions} dirty={checkDraft} confirmed={confirmed}
-    checkable={Boolean(selectedSaved) || creating}
+    sideEffects={selectedSaved !== null && hasSideEffects(selectedSaved)} runActions={runActions} onRunActions={setRunActions}
+    dirty={checkDraft} confirmed={confirmed} checkable={(Boolean(selectedSaved) || creating) && checkSource.conditions.all.length > 0}
     loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
     testing={selectedSaved ? testingRules.has(selectedSaved.id) : undefined} onCheck={checkRule} onSend={sendRuleTest} />;
 

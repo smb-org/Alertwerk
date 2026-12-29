@@ -331,7 +331,7 @@ describe("Wofür der Alert gilt", () => {
     const select = screen.getByRole("combobox", { name: "Vorschau mit:" });
     expect(select.dataset.previewType).toBeDefined();
     const label = select.closest("label")!;
-    expect(label.title).toBe("Nur für Vorschau und Testen. Wann der Alert kommt, legst du unter Regeln fest.");
+    expect(label.title).toBe("Nur für Vorschau und „In OBS abspielen“. Wann der Alert kommt, legst du unter Regeln fest.");
     expect(within(label).getByText("Vorschau mit:")).not.toHaveClass("sr-only");
     expect(label.nextElementSibling).toBe(screen.getByRole("group", { name: "Zustand" }));
   });

@@ -82,6 +82,7 @@ export function SideEffectRow({ action, eventType, conditions, sample, counters,
       </div>
     </>}
     {action.type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={conditions} sample={sample} ariaLabel="Chat-Antwort"
+      hint="Wird von deinem Kanal-Account gesendet."
       value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
       dataAttribute={variant ? "data-variant-chat-reply" : undefined}
       onChange={(value) => onChange({ ...action, [action.mode === "claude" ? "prompt" : "text"]: value })} />}

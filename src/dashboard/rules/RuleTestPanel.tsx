@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
 import { eventLabels } from "../labels";
+import { RunActionsCheck } from "../live/RunActionsCheck";
 import { testFields } from "../live/test-values";
 import { TestValuesButton } from "../live/TestValuesButton";
 import { TestValuesDialog } from "../live/TestValuesDialog";
@@ -70,11 +71,14 @@ export function testSummary({ fields: values, own }: Pick<RuleTestValues, "field
 
 /** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection, weil jede Entwurfsänderung sie verwirft. */
 export function RuleTestPanel({ target, pane, summary, preview, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
-  runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend,
+  sideEffects, runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend,
   people = [], personId = null, onPerson, test, input = NO_TEST_INPUT, onInput }: {
   target: string; pane: "list" | "edit"; summary: string; preview: RuleCheckResult | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
-  runActions: boolean; onRunActions: (value: boolean) => void; dirty: boolean; confirmed: boolean; checkable: boolean; loaded: boolean;
+  /** Die getestete Regel hat Zusatzaktionen; ohne sie gibt es den Haken nicht. */
+  sideEffects: boolean; runActions: boolean; onRunActions: (value: boolean) => void; dirty: boolean; confirmed: boolean;
+  /** Die gezeigte Regel hat Bedingungen; ohne sie gibt es den Prüfknopf nicht. */
+  checkable: boolean; loaded: boolean;
   busy: boolean; testReady: boolean; testing: boolean | undefined; onCheck: () => Promise<void>; onSend: () => Promise<void>;
   /** Personen der Tabelle „Video je Person“; ohne sie gibt es die Auswahl nicht. */
   people?: readonly PersonalMediaPerson[] | undefined; personId?: string | null | undefined;
@@ -87,8 +91,9 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   const verdict = useRef<HTMLElement>(null);
   // Merkt sich den Klick: Safari gibt dem Knopf keinen Fokus, an dem man ihn erkennen könnte.
   const fromCheck = useRef(false);
-  // Markiert „Nur prüfen“ statt der Testwerte als Auslöser, solange das Ergebnis offen ist.
-  const [byCheck, setByCheck] = useState(false);
+  // Markiert „Bedingungen prüfen“ statt der Testwerte als Auslöser, solange das Ergebnis offen ist.
+  const [openedByCheck, setByCheck] = useState(false);
+  const byCheck = openedByCheck && checkable;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const pop = useRef<HTMLDivElement>(null);
@@ -97,7 +102,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
     if (!open || !pop.current) return;
     const place = () => {
       const box = pop.current!, bar = box.closest(".test-bar")!.getBoundingClientRect();
-      const trigger = (byCheck ? check.current! : values.current!.querySelector("summary")!).getBoundingClientRect();
+      const trigger = (byCheck && check.current ? check.current : values.current!.querySelector("summary")!).getBoundingClientRect();
       const width = box.offsetWidth, edge = document.documentElement.clientWidth - 16;
       const left = trigger.left + width <= edge ? trigger.left : Math.min(trigger.right, edge) - width;
       box.style.left = `${String(Math.max(Math.min(16, trigger.left), left) - bar.left)}px`;
@@ -115,11 +120,22 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
     if (fromCheck.current) verdict.current?.focus();
     setByCheck(fromCheck.current);
   }, [preview]);
+  // Verschwinden Ergebnis oder Prüfknopf unter dem Fokus, etwa mit der letzten Bedingung, geht er auf die Testwerte.
+  const focused = useRef<HTMLElement | null>(null);
+  const keepFocus = {
+    onFocus: (event: FocusEvent<HTMLElement>) => { focused.current = event.currentTarget; },
+    onBlur: () => { focused.current = null; }
+  };
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    focused.current = null;
+    values.current?.querySelector("summary")?.focus({ preventScroll: true });
+  }, [preview, checkable]);
   function close() {
     values.current!.open = false;
-    if (fromCheck.current) check.current?.focus(); else values.current!.querySelector("summary")?.focus();
+    ((fromCheck.current && check.current) || values.current!.querySelector("summary"))?.focus();
   }
-  // Testwerte, „Nur prüfen“ und „Testen“ gehören zusammen: Ein Klick darauf lässt das Fenster offen.
+  // Testwerte, „Bedingungen prüfen“ und „In OBS abspielen“ gehören zusammen: Ein Klick darauf lässt das Fenster offen.
   return <div className="test-bar" data-window-scope data-rule-test-bar data-pane={pane} onKeyDown={(event) => {
     if (event.key === "Escape" && values.current?.open) close();
   }}>
@@ -137,7 +153,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
         {/* Das Ergebnis steht oben in der Klappe, damit es ohne Rollen zu sehen ist. */}
         <div data-rule-results>
           {preview && <p className="check-summary">
-            <b ref={verdict} className="float-title" tabIndex={-1} data-rule-verdict>{verdictText(preview).verdict}</b>
+            <b ref={verdict} className="float-title" tabIndex={-1} data-rule-verdict {...keepFocus}>{verdictText(preview).verdict}</b>
             {verdictText(preview).open && <span>{verdictText(preview).open}</span>}
             <span>{preview.draft ? "Geprüft: ungespeicherter Entwurf" : "Geprüft: gespeicherte Regel"}</span>
             {preview.history && <span data-rule-history title={"Die letzten " + String(preview.history.limit) +
@@ -172,21 +188,21 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
           <label className="property-check"><input type="radio" name="rule-test-as" data-test-as="gift" checked={giftTest}
             onChange={() => onTestAs("gift")} />Als Geschenk</label>
         </fieldset>}
-        <label className="property-check"><input type="checkbox" data-run-actions checked={runActions}
-          onChange={(event) => onRunActions(event.currentTarget.checked)} />Aktionen wirklich ausführen</label>
+        {sideEffects && <RunActionsCheck className="property-check" data-run-actions checked={runActions} onChange={onRunActions} />}
       </div>
     </details>
     <div className="rule-check-hint" data-rule-check-hint role="status" aria-live="polite">
       {!confirmed && loaded ? "Regeln werden gerade aktualisiert."
         : preview?.history ? (preview.draft ? "Entwurf: " : "") + historyText(preview.history)
-          : dirty ? "Prüft den ungespeicherten Entwurf." : ""}
+          : dirty && checkable ? "Prüft den ungespeicherten Entwurf." : ""}
     </div>
-    <button type="button" ref={check} className="link-plain float-trigger" aria-expanded={byCheck} data-rule-check disabled={!checkable || !confirmed || busy}
-      onClick={() => { fromCheck.current = true; void onCheck(); }}>Nur prüfen</button>
+    {checkable && <button type="button" ref={check} className="link-plain float-trigger" aria-expanded={byCheck} data-rule-check
+      title="Spielt nichts ab." disabled={!confirmed || busy} {...keepFocus}
+      onClick={() => { fromCheck.current = true; void onCheck(); }}>Bedingungen prüfen</button>}
     <button type="button" className="btn-primary" data-rule-test-send data-quiet={dirty || undefined}
       disabled={!testReady || busy || Boolean(testing)}
       aria-busy={testing ?? false}
-      onClick={() => { void onSend(); }}>Testen</button>
+      onClick={() => { void onSend(); }}>In OBS abspielen</button>
     {test && testFields[test.type] && <TestValuesButton label="Testwerte einstellen" onClick={() => setEditing(true)} />}
     {test && editing && <TestValuesDialog type={test.type} values={input.values} defaults={test.defaults} hidden={test.hidden}
       onChange={(values) => onInput?.({ ...input, values })} onReset={() => onInput?.(NO_TEST_INPUT)} onClose={() => setEditing(false)}>

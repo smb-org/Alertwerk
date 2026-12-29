@@ -63,7 +63,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const sceneWidth = savedSceneSize.w;
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
-  // Nie zwei gelbe Knöpfe: Solange die Speicherleiste „Speichern“ anbietet, ist „Testen“ nur sekundär.
+  // Nie zwei gelbe Knöpfe: Solange die Speicherleiste „Speichern“ anbietet, ist „In OBS abspielen“ nur sekundär.
   const othersSaved = !hasDirtyDrafts(useDraftRegistry());
   const unsavedChanges = useEditor(store, (snapshot) => snapshot.doc !== null &&
     editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
@@ -123,7 +123,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
         <input data-alert-name maxLength={80} value={name} title={name} onChange={(event) => store.actions.setName(event.currentTarget.value, "debounced")} /></label>
       <span className="spacer" />
-      <label className="preview-type" title="Nur für Vorschau und Testen. Wann der Alert kommt, legst du unter Regeln fest."><span>Vorschau mit:</span><select className="preview-type-select" data-preview-type value={preview.type}
+      <label className="preview-type" title="Nur für Vorschau und „In OBS abspielen“. Wann der Alert kommt, legst du unter Regeln fest."><span>Vorschau mit:</span><select className="preview-type-select" data-preview-type value={preview.type}
         onChange={(event) => { onPreviewTypeChange(); store.actions.setPreview({ type: event.currentTarget.value }); }}>
         {eventTypes.map((type) => <option key={type} value={type}>{eventLabels[type] ?? type}</option>)}
       </select></label>
@@ -148,7 +148,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         </div>
       <button type="button" className={othersSaved ? "btn-primary" : "btn-small"} data-editor-test-send disabled={testSending || alertId === null}
         aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
-        onClick={() => onSendTest(preview.type)}>Testen</button>
+        onClick={() => onSendTest(preview.type)}>In OBS abspielen</button>
       {/* Schließt der Editor oder kommt ein anderer Alert, geht auch das Fenster. */}
       {editorOpen && <EditorTestValues key={openCount} store={store} onPreviewTypeChange={onPreviewTypeChange} />}
     </div>

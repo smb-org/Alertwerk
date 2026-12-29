@@ -3,6 +3,7 @@
 /* Zwei Klassen, damit der Alert-Editor das Symbol nicht verkleinert. */
 .lv-tune .icon{width:18px;height:18px}
 .lv-check{display:flex;align-items:center;gap:8px;min-height:36px;margin:0;font-size:13px}
+.run-actions>small{display:block;color:var(--color-muted);font-size:12px;line-height:16px}
 
 .lv-values{width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink)}
 .lv-values::backdrop{background:var(--color-scrim)}

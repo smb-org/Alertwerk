@@ -72,6 +72,8 @@
 .test-name{flex:0 1 auto;min-width:64px}
 .test-facts{flex:none;max-width:calc(100% - 64px)}
 .test-values>summary{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:fit-content;max-width:min(420px,calc(100vw - 32px));padding:0 10px;border-radius:var(--r-ctl);white-space:nowrap;cursor:pointer;line-height:32px}
+/* Mittlere Breite: Die Zeile bleibt neben dem Kopf, der Regler rutscht nicht allein in die nächste. */
+@media(min-width:900px) and (max-width:1299px){.test-values>summary{max-width:360px}}
 .test-values>summary::-webkit-details-marker{display:none}
 .test-values>summary::before{content:"▸" / "";flex:none;width:1em}
 .test-values[open]>summary::before{content:"▾" / ""}
@@ -291,7 +293,8 @@
   .plan.is-searching .plan-line:not(.has-hit){display:none}
   .plan.is-searching .plan-none{display:block;padding:12px 0;color:var(--color-muted)}
   .rules-back[data-show-plan]{padding:0 8px}
-  .test-bar{flex:1 0 100%;justify-content:flex-start;margin:0 0 14px}
+  .test-bar{flex:1 0 100%;justify-content:flex-start;gap:8px;margin:0 0 14px}
+  .test-bar [data-rule-check]{padding:0 4px}
   /* Die Regel, die getestet würde, ist in der Listenansicht nicht zu sehen. */
   .test-bar[data-pane=list]{display:none}
   .plan.is-searching .plan-stops{display:grid;grid-auto-flow:row;gap:0;padding-left:46px}
