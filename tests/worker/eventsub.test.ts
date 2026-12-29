@@ -56,13 +56,17 @@ describe("EventSub webhook verification", () => {
     }
   });
 
-  it("routes subscription end and chat notification through their broadcaster conditions", async () => {
+  it("routes what is no event for rules through its broadcaster condition", async () => {
     const cases = [
       { type: "channel.subscription.end", version: "1", condition: { broadcaster_user_id: "71" },
         event: { broadcaster_user_id: "71", user_id: "72" } },
       { type: "channel.chat.notification", version: "1", condition: {
         broadcaster_user_id: "71", user_id: "71"
-      }, event: { broadcaster_user_id: "71", chatter_user_id: "72" } }
+      }, event: { broadcaster_user_id: "71", chatter_user_id: "72" } },
+      { type: "channel.chat.message_delete", version: "1", condition: { broadcaster_user_id: "71", user_id: "71" },
+        event: { broadcaster_user_id: "71", target_user_id: "72", message_id: "nachricht" } },
+      { type: "channel.chat.clear_user_messages", version: "1", condition: { broadcaster_user_id: "71", user_id: "71" },
+        event: { broadcaster_user_id: "71", target_user_id: "72" } }
     ];
 
     for (const fixture of cases) {

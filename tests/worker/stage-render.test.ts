@@ -52,7 +52,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("document.createElement(kind)");
     expect(rendered.contentSecurityPolicy).toContain("media-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("font-src 'self'");
-    expect(rendered.contentSecurityPolicy).toContain("https://static-cdn.jtvnw.net");
+    expect(rendered.contentSecurityPolicy).toContain("img-src 'self' data: https://static-cdn.jtvnw.net https://cdn.7tv.app;");
     expect(rendered.contentSecurityPolicy).toContain("frame-src 'none'");
     expect(rendered.body).not.toContain('id="topfi"');
   });

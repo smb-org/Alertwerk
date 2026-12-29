@@ -1,3 +1,4 @@
+import type { HotWordPick } from "../../shared/hot-words";
 import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
 import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { parseJson } from "../helpers";
@@ -42,8 +43,8 @@ export function hideWidget(ctx: WidgetContext, id: number): void {
   if (writeHidden(ctx, id)) announceSwitch(ctx, id);
 }
 
-/** `showWidget` without `announceSwitch`, for a transaction that writes more than this. */
-export function writeShown(ctx: WidgetContext, id: number, now: number): ShowResult {
+/** `showWidget` without `announceSwitch`, for a transaction that writes more than this. With `answers`, only for Hot Words, nothing else counts. */
+export function writeShown(ctx: WidgetContext, id: number, now: number, answers: HotWordPick[] | null = null): ShowResult {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
   const row = ctx.sql.exec<{ kind: string; settings: string }>("SELECT kind, settings FROM widget WHERE id = ?", id).toArray()[0];
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
@@ -52,7 +53,7 @@ export function writeShown(ctx: WidgetContext, id: number, now: number): ShowRes
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
-    id, now, now + info.hideAfterMs(settings), now, encodeData(serverKind(row.kind).start(settings)));
+    id, now, now + info.hideAfterMs(settings), now, encodeData(answers ? startRound(answers) : serverKind(row.kind).start(settings)));
   return { ok: true };
 }
 
@@ -131,6 +132,8 @@ function dropRound(runtime: WidgetRuntime): void {
   runtime.isUnsent = false;
   runtime.lastSent.clear();
   runtime.filter = null;
+  runtime.deletedMessages.clear();
+  runtime.timeouts.clear();
 }
 
 /** What the server has of a shown widget now: the round in memory if it is the one that runs, else what was last saved. */

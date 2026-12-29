@@ -37,8 +37,10 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - `store.ts`: lesen, anlegen, ändern, löschen, je mit Eintrag im Verlauf (`changeElement`); ob eine Art angelegt werden darf.
     - `live.ts`: ein- und ausblenden (`widget_live`, ohne Eintrag im Verlauf), Fälliges ausblenden, die Nachrichten `widgets` und `widget_data` senden; laufende Runde im Speicher mit der Datenbank abgleichen, laden und verwerfen.
     - `kinds.ts`: was eine Art auf dem Server mit ihrem Stand tut.
-    - `hot-words-round.ts`: Runde von Hot Words: zählen, Grenzen, Rangliste, gespeicherten Stand prüfen.
+    - `hot-words-round.ts`: Runde von Hot Words: zählen, Stimmen zurücknehmen, Wörter sperren, feste Antworten, Grenzen, Rangliste, gespeicherten Stand prüfen.
     - `chat-tap.ts`: Chat vor den Regeln mithören: `!hotwords`, Zählen, Zeitgeber für Senden und Zwischenstand; einzige Stelle für Schlüssel mit `w:` in `seen_id`.
+    - `moderation.ts`: gelöschte Nachrichten, Timeouts und Banns aus der Runde nehmen, auch für verspätete Nachrichten.
+    - `seventv.ts`: Emotes von 7TV im Alarm-Tick abrufen, in `kv` halten und nach Namen nachschlagen.
     - `chat-state.ts`: ob ein Widget den Chat hört und warum nicht (`chat`), aus dem gespeicherten Stand des Abgleichs.
     - `routes.ts`: Routen innerhalb des `ChannelObject`.
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).

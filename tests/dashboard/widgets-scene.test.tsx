@@ -366,6 +366,28 @@ describe("Zeichnung", () => {
     expect(layer().querySelectorAll("[data-widget-row]")).toHaveLength(3);
   });
 
+  it("zeigt vorgegebene Antworten alle, auch ohne Stimme, und nimmt sie wieder weg", () => {
+    const stage = document.createElement("div");
+    const rows = (...votes: number[]) => votes.map((n, index) => ({ label: `Antwort ${String(index + 1)}`, emote_id: null, n }));
+    const item = { id: 7, kind: "hot_words", v: 1, name: "Wortliste", place, hide_at: 2, settings: { entries: 3, min_persons: 2 } };
+    const draw = (data: unknown) => { widgetRender.renderWidgetData(stage, 7, data); };
+    const shown = () => [...stage.querySelectorAll("[data-widget-row]")].map((line) => {
+      const bar = line.children[2]!.firstElementChild as HTMLElement;
+      return [line.children[1]!.textContent, line.lastElementChild!.textContent, bar.style.width, bar.style.minWidth];
+    });
+    widgetRender.renderWidgets(stage, { w: 1920, h: 1080 }, [{ ...item, data: { persons: 0, fixed: true, rows: rows(...Array<number>(10).fill(0)) } }], 1);
+    expect(shown()).toEqual(rows(...Array<number>(10).fill(0)).map(({ label }) => [label, "0", "0%", "0"]));
+    draw({ persons: 2, fixed: true, rows: rows(4, 1, 0) });
+    expect(shown()).toEqual([["Antwort 1", "4", "100%", "4px"], ["Antwort 2", "1", "25%", "4px"], ["Antwort 3", "0", "0%", "0"]]);
+    draw({ persons: 0, fixed: true, rows: [] });
+    expect(stage).toHaveTextContent("Schreib ein Wort in den Chat");
+    // Ohne `fixed` gilt weiter, was eingestellt ist.
+    draw({ persons: 2, rows: rows(4, 3, 2, 1) });
+    expect(shown()).toHaveLength(3);
+    draw({ persons: 2, rows: rows(4, 0) });
+    expect(shown()).toHaveLength(1);
+  });
+
   it("skaliert die Schicht auf die Breite des Rahmens und zeichnet beim Ziehen und Speichern nicht neu", async () => {
     await openWithWidget();
     expect(layer()).toHaveStyle({ width: "560px", height: "560px", transform: "scale(0.5)" });

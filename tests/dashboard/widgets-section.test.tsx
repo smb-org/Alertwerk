@@ -429,12 +429,13 @@ describe("the settings", () => {
     expect(puts()[1]!.body).toEqual({ name: "Hot Words", ...expected, expected_revision: 4 });
   });
 
-  it("mentions the block terms, with the way there, and the command", async () => {
+  it("mentions the block terms, with the way there, and the commands", async () => {
     await openForm();
     expect(panel().getByRole("link", { name: "Listen" })).toHaveAttribute("href", "#material/listen");
     expect(panel().getByText(/Gesperrt ist, was unter/u)).toHaveTextContent(
       "Gesperrt ist, was unter „Listen“ als Sperrbegriff steht.");
-    expect(panel().getByText(/Im Chat:/u)).toHaveTextContent("Im Chat: !hotwords schaltet um, !hotwords stop blendet aus.");
+    expect(panel().getByText(/Im Chat:/u)).toHaveTextContent("Im Chat: !hotwords schaltet um, !hotwords stop blendet aus, " +
+      "!hotwords weg Wort entfernt ein Wort bis zum Ende der Runde, !hotwords 1 2 3 startet eine Runde nur mit diesen Antworten.");
   });
 });
 

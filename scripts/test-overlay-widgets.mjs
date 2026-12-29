@@ -160,6 +160,27 @@ await check("an emote is an image, and its name if it does not load", async () =
   await page.close();
 });
 
+await check("an emote of 7TV is a still image, and its name if it does not load", async () => {
+  const page = await open();
+  const row = (label, n, id, animated) => ({ ...word(label, n), seventv: { id, animated } });
+  // Dieselbe ID wie bei Twitch ist ein anderes Bild, und das von Twitch gilt zuerst.
+  page.show([{ data: { persons: 9, rows: [row("catJAM", 5, "25", true), row("D:", 4, "a2", false), word("Kappa", 3, "25"),
+    { ...row("Kappa", 2, "a2", false), emote_id: "26" }] } }]);
+  const before = rowsOf(page);
+  assert.deepEqual(before.map(({ image }) => image?.src), ["https://cdn.7tv.app/emote/25/2x_static.webp",
+    "https://cdn.7tv.app/emote/a2/2x.webp", ...["25", "26"].map((id) => `https://static-cdn.jtvnw.net/emoticons/v2/${id}/static/dark/2.0`)]);
+  before[0].image.dispatchEvent(new page.window.Event("error"));
+  assert.deepEqual(rowsOf(page).slice(0, 2).map(({ label, image }) => [label, image?.alt]), [["catJAM", undefined], ["", "D:"]]);
+  page.send({ t: "widget_data", id: 1, data: { persons: 9, rows: [row("D:", 6, "a2", false)] } });
+  assert.equal(rowsOf(page)[0].image, before[1].image, "the image is not loaded again");
+  for (const seventv of [null, "a2", {}, { id: "../a2", animated: true }, { id: "a2/", animated: false }, { id: 25 }]) {
+    page.show([{ data: { persons: 2, rows: [{ ...word("catJAM", 2), seventv }] } }]);
+    assert.equal(page.layer.querySelector("img"), null, JSON.stringify(seventv));
+    assert.equal(rowsOf(page)[0].label, "catJAM", JSON.stringify(seventv));
+  }
+  await page.close();
+});
+
 await check("an emote id with other characters is drawn as text", async () => {
   const page = await open();
   const ids = ["../../x", "25/", "2 5", "25?a=b", "", "x".repeat(65), "é", "25\n", 25, {}];

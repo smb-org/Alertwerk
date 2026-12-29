@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { DirectoryObject } from "../../src/directory";
 import { addChannel, call, chat, check, directory, identity, lastSeq, manageChannels, newRule, remove, send, sql, type Channel,
@@ -10,6 +10,8 @@ import { exported, exportOf, importInto, LOCAL_CHAT, newWidget, stored, widgets 
 manageChannels();
 
 const CHAT = "channel.chat.message";
+/** That a message was deleted, or all of a person: only a widget has a use for it. */
+const REMOVED = ["channel.chat.message_delete", "channel.chat.clear_user_messages"];
 const NOTHING = { widget: [], widget_place: [], widget_live: [] };
 
 const chatRule = (channel: Channel): Promise<Json> =>
@@ -49,6 +51,8 @@ async function effectOf(channel: Channel, change: () => Promise<unknown>): Promi
 const GAINED = { chat: true, raised: 1, reconciles: true };
 const LOST = { chat: false, raised: 1, reconciles: true };
 const KEPT = { chat: true, raised: 0, reconciles: false };
+/** The chat was and is read, but the subscriptions for removed messages come or go. */
+const RESUBSCRIBED = { chat: true, raised: 0, reconciles: true };
 
 /** So many other channels hold a slot. */
 async function occupy(count: number): Promise<void> {
@@ -129,14 +133,28 @@ describe("need for chat", () => {
   it("stays while a rule or a widget is left", async () => {
     const channel = await addChannel();
     const rule = await chatRule(channel);
-    expect(await effectOf(channel, () => newWidget(channel))).toEqual(KEPT);
+    expect(await effectOf(channel, () => newWidget(channel))).toEqual(RESUBSCRIBED);
     expect(await effectOf(channel, () => remove(channel, "/rules", rule))).toEqual(KEPT);
     expect(await slot(channel)).toMatchObject({ committed: true });
 
     const again = await chatRule(channel);
     const [widget] = await widgets(channel);
-    expect(await effectOf(channel, () => remove(channel, "/widgets", widget!))).toEqual(KEPT);
+    expect(await effectOf(channel, () => remove(channel, "/widgets", widget!))).toEqual(RESUBSCRIBED);
     expect(await effectOf(channel, () => remove(channel, "/rules", again))).toEqual(LOST);
+  });
+
+  it("includes removed messages only for a widget", async () => {
+    const channel = await addChannel();
+    const removed = async (): Promise<string[]> =>
+      (await channel.rpc.eventSubTypes!() as string[]).filter((type) => REMOVED.includes(type));
+    expect(await removed()).toEqual([]);
+    await chatRule(channel);
+    expect(await removed()).toEqual([]);
+    const widget = await newWidget(channel);
+    expect(await removed()).toEqual(REMOVED);
+    await remove(channel, "/widgets", widget);
+    expect(await removed()).toEqual([]);
+    expect(await readsChat(channel)).toBe(true);
   });
 
   it("follows an import and taking it back", async () => {
@@ -178,6 +196,65 @@ describe("need for chat", () => {
     expect(await stored(channel)).toEqual(NOTHING);
     expect([await readsChat(channel), await revision(channel)]).toEqual([false, before]);
   });
+});
+
+describe("a widget from before there were subscriptions for removed messages", () => {
+  const MARK = "eventsub_widget_moderation_planned";
+  const restart = (channel: Channel): Promise<void> => evictDurableObject(env.CHANNEL.getByName(channel.id));
+  /** Its subscriptions were last reconciled by the version before. */
+  async function withOldWidget(): Promise<Channel> {
+    const channel = await addChannel();
+    await newWidget(channel);
+    await channel.rpc.drainBackgroundWorkForTest!();
+    await settled(channel);
+    // A new channel has another reason to reconcile at its next start, from migration 10.
+    await sql(channel, "DELETE FROM kv WHERE key = ? OR key LIKE 'migration10_%'", MARK);
+    return channel;
+  }
+  const outcome = async (channel: Channel): Promise<{ reconciles: boolean; isMarked: boolean }> =>
+    ({ reconciles: await isReconciling(channel), isMarked: await kv(channel, MARK) === "true" });
+
+  it("has them reconciled at the next start, and only once", async () => {
+    const channel = await withOldWidget();
+    await restart(channel);
+    expect(await outcome(channel)).toEqual({ reconciles: true, isMarked: true });
+    await settled(channel);
+    await restart(channel);
+    expect(await outcome(channel)).toEqual({ reconciles: false, isMarked: true });
+  });
+
+  it("leaves an attempt that is planned already as it is", async () => {
+    const channel = await withOldWidget();
+    await channel.rpc.setEventSubRetryForTest!(5, 60_000);
+    const planned = await kv(channel, "eventsub_reconcile_retry");
+    await restart(channel);
+    expect(await kv(channel, "eventsub_reconcile_retry")).toBe(planned);
+    expect(await outcome(channel)).toEqual({ reconciles: true, isMarked: true });
+  });
+
+  it("is none that was created since: that was reconciled with them", async () => {
+    const channel = await addChannel();
+    await newWidget(channel);
+    await channel.rpc.drainBackgroundWorkForTest!();
+    await settled(channel);
+    await sql(channel, "DELETE FROM kv WHERE key LIKE 'migration10_%'");
+    await restart(channel);
+    expect(await outcome(channel)).toEqual({ reconciles: false, isMarked: true });
+  });
+
+  for (const [what, change] of [
+    ["without a widget", async (channel) => { await sql(channel, "DELETE FROM widget_place"); await sql(channel, "DELETE FROM widget"); }],
+    ["that is suspended", (channel) => sql(channel,
+      "INSERT OR REPLACE INTO kv (key, value) VALUES ('admin', '{\"suspended\":true}')")],
+    ["that is not authorized", (channel) => sql(channel, "INSERT OR REPLACE INTO kv (key, value) VALUES ('channel_active', 'false')")]
+  ] as Array<[string, (channel: Channel) => Promise<unknown>]>) {
+    it(`is not looked after in a channel ${what}`, async () => {
+      const channel = await withOldWidget();
+      await change(channel);
+      await restart(channel);
+      expect(await outcome(channel)).toEqual({ reconciles: false, isMarked: false });
+    });
+  }
 });
 
 describe("slot for chat", () => {

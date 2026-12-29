@@ -4,6 +4,7 @@ import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { describe, expect, it, vi } from "vitest";
 import type { WidgetRuntime } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
+import type { HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
@@ -19,7 +20,7 @@ withoutReconciliation();
 
 const CHAT = "channel.chat.message";
 const [VIEWER, MOD] = [uniqueTwitchId(), uniqueTwitchId()];
-const EMPTY_ROUND = { v: 1, next: 0, persons: {}, words: {}, capped: false };
+const EMPTY_ROUND = { v: 2, next: 0, persons: {}, words: {}, removed: [], answers: null, capped: false };
 const MINUTE = 60_000;
 
 /** Sets the clock that the channel reads. */
@@ -34,7 +35,7 @@ function write(channel: Channel, person: string, text: string, id?: string, more
   sequence += 1;
   return channel.rpc.ingest!(CHAT, "1", id ?? `nachricht-${String(sequence)}`, Date.now(), {
     broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
-    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: "fixture",
+    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: `chat-${String(sequence)}`,
     message_type: "text", message: { text, fragments: [{ type: "text", text }] },
     badges: person === MOD ? [{ set_id: "moderator", id: "1", info: "" }] : [], color: null, cheer: null, reply: null,
     channel_points_custom_reward_id: null, source_broadcaster_user_id: null, ...more });
@@ -42,6 +43,12 @@ function write(channel: Channel, person: string, text: string, id?: string, more
 
 const live = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_live");
 const isShown = async (channel: Channel): Promise<boolean> => (await live(channel)).length === 1;
+/** The words of a round and how often each was counted, in the order in which they came into it. */
+const labelsIn = ({ words }: HotWordsRound): Array<[string, number]> =>
+  Object.values(words).sort((a, b) => a.id - b.id).map(({ label, n }) => [label, n]);
+const labelsOf = async (channel: Channel): Promise<Array<[string, number]>> => labelsIn((await runtimeOf(channel)).round!);
+/** The round as it is saved. */
+const savedRound = async (channel: Channel): Promise<HotWordsRound> => JSON.parse((await live(channel))[0]!.data as string) as HotWordsRound;
 const seen = async (channel: Channel): Promise<string[]> =>
   (await sql(channel, "SELECT message_id FROM seen_id ORDER BY message_id")).map(({ message_id }) => message_id as string);
 const chatEvents = (channel: Channel): Promise<Json[]> =>
@@ -218,10 +225,12 @@ describe("switching", () => {
 
   it("any other addition does nothing, and does not count as a word", async () => {
     const { channel, widget } = await withWidget();
-    for (const text of ["!hotwords 1 2 3", "!hotwords weg", "!hotwordsstop", "hotwords", "ja !hotwords"]) await write(channel, MOD, text);
+    const others = ["!hotwords 1", "!hotwords stpo", "!hotwords stop 2 3", "!hotwords weg", "!hotwords weg 2 3",
+      "!hotwords 1 2 3 4 5 6 7 8 9 10 11", "!hotwordsstop", "hotwords", "ja !hotwords"];
+    for (const text of others) await write(channel, MOD, text);
     expect(await isShown(channel)).toBe(false);
     await show(channel, widget);
-    await write(channel, MOD, "!hotwords 1 2 3");
+    for (const text of ["!hotwords 1", "!hotwords stop 2 3", "!hotwords weg 2 3"]) await write(channel, MOD, text);
     await write(channel, VIEWER, "!hotwords");
     expect((await runtimeOf(channel)).round!.words).toEqual({});
     expect(await isShown(channel)).toBe(true);
@@ -258,6 +267,172 @@ describe("switching", () => {
   });
 });
 
+describe("a round with answers", () => {
+  it("shows them at once, counts nothing else, and the next round is free again", async () => {
+    const { channel, widget } = await withWidget({ min_persons: 5, entries: 3 });
+    const { start, at } = clock();
+    const news = await openPage(channel);
+    await write(channel, MOD, "!hotwords und 2 3 4", "fragen");
+    const row = (label: string, n = 0): Json => ({ label, emote_id: null, n });
+    expect(await news()).toMatchObject([{ t: "widgets", items: [{ id: widget.id, v: 1,
+      data: { persons: 0, fixed: true, rows: [row("und"), row("2"), row("3"), row("4")] } }] }]);
+    expect(await live(channel)).toMatchObject([{ shown_at: start }]);
+    expect(await seen(channel)).toEqual(["w:fragen"]);
+    await write(channel, VIEWER, "ich nehme 3 und 2");
+    await write(channel, VIEWER, "nichts davon");
+    expect(await labelsOf(channel)).toEqual([["und", 0], ["2", 0], ["3", 1], ["4", 0]]);
+    at(4_000);
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
+    at(8_000);
+    await write(channel, MOD, "!hotwords");
+    await write(channel, VIEWER, "nichts davon");
+    expect(await labelsOf(channel)).toEqual([["nichts", 1]]);
+  });
+
+  it("goes on with its answers after a restart", async () => {
+    const { channel } = await withWidget();
+    await write(channel, MOD, "!hotwords ja nein");
+    await restart(channel);
+    await withoutWidgetTimer(channel);
+    await write(channel, VIEWER, "toll, ja");
+    expect(await labelsOf(channel)).toEqual([["ja", 1], ["nein", 0]]);
+  });
+
+  it("takes the place of a round that runs, but not within three seconds", async () => {
+    const { channel, widget } = await withWidget();
+    const { start, at } = clock();
+    await show(channel, widget);
+    await write(channel, VIEWER, "ja");
+    at(2_999);
+    await write(channel, MOD, "!hotwords ja nein", "zu-früh");
+    expect(await labelsOf(channel)).toEqual([["ja", 1]]);
+    at(3_000);
+    await write(channel, MOD, "!hotwords ja nein", "eins");
+    expect(await live(channel)).toMatchObject([{ shown_at: start + 3_000 }]);
+    expect(labelsIn(await savedRound(channel))).toEqual([["ja", 0], ["nein", 0]]);
+    at(6_000);
+    await write(channel, MOD, "!hotwords 1 2", "zwei");
+    expect(labelsIn(await savedRound(channel))).toEqual([["1", 0], ["2", 0]]);
+    expect(await seen(channel)).toEqual(["w:eins", "w:zwei"]);
+  });
+
+  it("does not begin for a viewer, nor with a blocked term", async () => {
+    const { channel } = await withWidget();
+    await channel.rpc.setBlockTermsForTest!(["böse"]);
+    await write(channel, VIEWER, "!hotwords 1 2 3");
+    await write(channel, MOD, "!hotwords lieb BÖSE");
+    expect(await isShown(channel)).toBe(false);
+    expect(await seen(channel)).toEqual([]);
+    await write(channel, MOD, "!hotwords lieb nett");
+    expect(await isShown(channel)).toBe(true);
+  });
+});
+
+describe("removing a word", () => {
+  const kappa = [{ type: "emote", text: "Kappa", emote: { id: "25", emote_set_id: "0" } }];
+  const EMOTE = { message: { text: "Kappa", fragments: kappa } };
+
+  it("takes it out of the round until that ends, and saves that at once with what was not saved yet", async () => {
+    const { channel, widget } = await withWidget();
+    await show(channel, widget);
+    await write(channel, VIEWER, "blöd");
+    await write(channel, MOD, "ja");
+    // Right after showing: the lock is not for this one.
+    await write(channel, MOD, "!hotwords weg Blöd!", "weg");
+    const { round, unsavedSince, isUnsent } = await runtimeOf(channel);
+    expect(votesOf(round!)).toEqual({ [MOD]: ["ja"] });
+    expect({ unsavedSince, isUnsent }).toEqual({ unsavedSince: null, isUnsent: true });
+    expect(await savedRound(channel)).toEqual(JSON.parse(JSON.stringify(round)));
+    expect(await seen(channel)).toEqual(["w:weg"]);
+
+    // As if the object had crashed right after it.
+    await restart(channel);
+    await withoutWidgetTimer(channel);
+    await write(channel, VIEWER, "blöd");
+    expect(await labelsOf(channel)).toEqual([["ja", 1]]);
+  });
+
+  it("counts it again in the next round", async () => {
+    const { channel, widget } = await withWidget();
+    await show(channel, widget);
+    await write(channel, MOD, "!hotwords weg blöd");
+    await show(channel, widget);
+    await write(channel, VIEWER, "blöd");
+    expect(await labelsOf(channel)).toEqual([["blöd", 1]]);
+  });
+
+  it("works for a word that nobody has written yet, and does not lock the next command", async () => {
+    const { channel, widget } = await withWidget();
+    const { at } = clock();
+    await show(channel, widget);
+    at(3_000);
+    await write(channel, MOD, "!hotwords weg blöd");
+    await write(channel, VIEWER, "blöd");
+    expect((await runtimeOf(channel)).round).toMatchObject({ words: {}, persons: {}, removed: ["blöd"] });
+    await write(channel, MOD, "!hotwords");
+    expect(await isShown(channel)).toBe(false);
+  });
+
+  for (const [name, more] of [["the emote", { message: { text: "!hotwords weg Kappa",
+    fragments: [{ type: "text", text: "!hotwords weg " }, ...kappa] } }], ["its name", {}]] as const) {
+    it(`takes an emote away with ${name}`, async () => {
+      const { channel, widget } = await withWidget();
+      await show(channel, widget);
+      await write(channel, VIEWER, "Kappa", undefined, EMOTE);
+      expect(await labelsOf(channel)).toEqual([["Kappa", 1]]);
+      await write(channel, MOD, "!hotwords weg kappa", undefined, more);
+      await write(channel, VIEWER, "Kappa", undefined, EMOTE);
+      expect(await labelsOf(channel)).toEqual([]);
+    });
+  }
+
+  it("takes an answer away, and leaves the others", async () => {
+    const { channel } = await withWidget();
+    await write(channel, MOD, "!hotwords 1 2 3");
+    await write(channel, VIEWER, "2");
+    await write(channel, MOD, "!hotwords weg 2");
+    await write(channel, VIEWER, "2");
+    await write(channel, VIEWER, "3");
+    expect(await labelsOf(channel)).toEqual([["1", 0], ["3", 1]]);
+  });
+
+  it("lets the next answer of a message count instead of one that is removed", async () => {
+    const { channel } = await withWidget();
+    await write(channel, MOD, "!hotwords ja nein");
+    await write(channel, MOD, "!hotwords weg ja");
+    await write(channel, VIEWER, "ja, also nein");
+    expect(await labelsOf(channel)).toEqual([["nein", 1]]);
+  });
+
+  it("is only for those who may switch", async () => {
+    const { channel, widget } = await withWidget({ operators: "broadcaster" });
+    await show(channel, widget);
+    await write(channel, VIEWER, "ja");
+    for (const person of [VIEWER, MOD]) await write(channel, person, "!hotwords weg ja");
+    expect(await labelsOf(channel)).toEqual([["ja", 1]]);
+    expect(await seen(channel)).toEqual([]);
+    await write(channel, channel.id, "!hotwords weg ja");
+    expect(await labelsOf(channel)).toEqual([]);
+  });
+
+  it("does nothing without a round, nor if it was written before the round began", async () => {
+    const { channel, widget } = await withWidget();
+    const { at } = clock();
+    await write(channel, MOD, "!hotwords weg ja");
+    expect(await seen(channel)).toEqual([]);
+    at(1_000);
+    await show(channel, widget);
+    await write(channel, VIEWER, "ja");
+    const rows = await live(channel);
+    at(999);
+    await write(channel, MOD, "!hotwords weg ja");
+    expect(await labelsOf(channel)).toEqual([["ja", 1]]);
+    expect(await live(channel)).toEqual(rows);
+    expect(await seen(channel)).toEqual([]);
+  });
+});
+
 describe("beside a rule", () => {
   it("both do their part once", async () => {
     const { channel } = await withWidget();
@@ -272,7 +447,8 @@ describe("beside a rule", () => {
 describe("a message that is delivered again", () => {
   /** What was shown before the command, the command, and whether the widget is shown after it. */
   const COMMANDS: Array<[string, boolean, string, boolean]> = [
-    ["showing", false, "!hotwords", true], ["hiding", true, "!hotwords", false], ["stopping", true, "!hotwords stop", false]
+    ["showing", false, "!hotwords", true], ["hiding", true, "!hotwords", false], ["stopping", true, "!hotwords stop", false],
+    ["asking for answers", true, "!hotwords 1 2 3", true], ["removing", true, "!hotwords weg ja", true]
   ];
   for (const [name, before, text, after] of COMMANDS) {
     for (const withRule of [true, false]) {
@@ -352,7 +528,7 @@ describe("if the switch cannot be saved", () => {
     expect(await isShown(channel)).toBe(true);
   });
 
-  for (const text of ["!hotwords", "!hotwords stop"]) {
+  for (const text of ["!hotwords", "!hotwords stop", "!hotwords 1 2 3", "!hotwords weg ja"]) {
     it(`the round goes on after ${text} with what is not saved yet`, async () => {
       const { channel, widget } = await withWidget();
       const { at } = clock();
@@ -419,11 +595,13 @@ describe("the alarm", () => {
 it("a message that is no command reads nothing more", async () => {
   const { channel } = await withWidget();
   await write(channel, VIEWER, "vorher");
+  // The emotes of 7TV are read once, for the first word that could be one.
+  await write(channel, VIEWER, "!hotwords 1");
   await runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, { storage }: DurableObjectState) => {
     const exec = vi.spyOn(storage.sql, "exec");
     const tap = (text: string): void => (instance as { tapChatForTest(event: unknown, messageId: string): void }).tapChatForTest(
       { chatter_user_id: MOD, message: { text, fragments: [{ type: "text", text }] } }, "nichts");
-    for (const text of ["ja", "toll!", "!hallo", "!hotwords 1 2 3"]) tap(text);
+    for (const text of ["ja", "toll!", "!hallo", "!hotwords 1", "!hotwords weg 2 3"]) tap(text);
     expect(exec).not.toHaveBeenCalled();
     tap("!hotwords");
     expect(exec).toHaveBeenCalled();

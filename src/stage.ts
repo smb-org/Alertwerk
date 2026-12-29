@@ -81,7 +81,7 @@ export function renderOverlayHtml(token: string, workerOrigin: string, topfi: To
   const body = baseBody.replace("</head>", `${topfiStyles}</head>`).replace("<body>", () => `<body>${topfiLayer}`);
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; ${frameDirective}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net https://cdn.7tv.app; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; ${frameDirective}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
 }
 

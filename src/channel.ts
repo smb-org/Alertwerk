@@ -38,6 +38,7 @@ import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } fro
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
 import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
+import { dropUnusedSevenTv, nextSevenTvAt, refreshSevenTv } from "./channel/widgets/seventv";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
 export { runVersionedMigrations } from "./channel/schema";
@@ -97,6 +98,8 @@ export class ChannelObject extends ChannelTestHooks {
   private readonly handledWebSocketCloses = new WeakSet<WebSocket>();
   /** Deletes files from R2, of media and of uploads. Only one runs at a time. */
   private mediaPurgeTask: Promise<void> | null = null;
+  /** Fetches the emotes of 7TV. While it runs no other one is due, not even for a new widget; its end plans the alarm again. */
+  private sevenTvTask: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -114,6 +117,7 @@ export class ChannelObject extends ChannelTestHooks {
       const channelId = this.readKv("channel_id");
       if (channelId) await this.refreshOverlayMediaToken(channelId);
       if (channelId && this.isActivated() && !this.isSuspended()) await this.schedulePendingAuxEventSubReconcile(false);
+      this.scheduleWidgetModerationReconcile();
       // Any request may wake the object, even a status poll, so the start only plans. The overlay owner is synced by
       // the first call that works with it.
       await this.nextWake(Date.now(), false);
@@ -224,7 +228,10 @@ export class ChannelObject extends ChannelTestHooks {
       this.scheduleSubSnapshotRefresh(Date.now(), fetcher, budget);
     } finally {
       // After the alerts of this tick, and also if something above failed: what stays due would wake the channel at once.
-      try { this.cleanUpChanges(Date.now()); } finally { await this.nextWake(Date.now()); }
+      try {
+        this.cleanUpChanges(Date.now());
+        this.refreshSevenTvEmotes(Date.now());
+      } finally { await this.nextWake(Date.now()); }
     }
   }
 
@@ -254,6 +261,22 @@ export class ChannelObject extends ChannelTestHooks {
       await this.nextWake();
     });
     this.mediaPurgeTask = task;
+    this.trackBackgroundWork(task);
+  }
+
+  /** In a task of its own for the same reason as above, and with its own deadline instead of that of the tick. */
+  private refreshSevenTvEmotes(now: number): void {
+    const widgets = this.widgetContext();
+    dropUnusedSevenTv(widgets);
+    const dueAt = nextSevenTvAt(widgets, now);
+    if (this.sevenTvTask || dueAt === null || dueAt > now) return;
+    const task = refreshSevenTv({ ...widgets, fetcher: this.fetcher }, now).catch((error: unknown) => {
+      console.error(`seventv_refresh_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }).then(async () => {
+      this.sevenTvTask = null;
+      await this.nextWake();
+    });
+    this.sevenTvTask = task;
     this.trackBackgroundWork(task);
   }
 
@@ -812,6 +835,7 @@ export class ChannelObject extends ChannelTestHooks {
       topfiRetryAt ?? Number.POSITIVE_INFINITY,
       topfiCheckAt ?? Number.POSITIVE_INFINITY,
       chatSlotAt,
+      (this.sevenTvTask ? null : nextSevenTvAt(this.widgetContext(), now)) ?? Number.POSITIVE_INFINITY,
       liveReportAt(this.liveReportContext(), now) ?? Number.POSITIVE_INFINITY
     ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
     const fxAlarmSuppressed = this.env.TEST_MODE === "1" && this.readKv("test_fx_alarm_suppressed") === "true";

@@ -148,6 +148,14 @@ describe("connection", () => {
     expect(links().slice(0, 2)).toEqual(expected);
   });
 
+  it("names the subscriptions for removed messages if they fail", async () => {
+    stub((path) => path === "/auth/me" ? oauth() : path.endsWith("/subscriptions") ? Response.json({ subscriptions: [],
+      sync: { status: "partial", failedTypes: ["channel.chat.message_delete", "channel.chat.clear_user_messages"] } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="owner" />);
+    await waitFor(() => expect(track())
+      .toHaveTextContent("Nicht eingerichtet: Gelöschte Chatnachrichten, Timeouts und Banns im Chat"));
+  });
+
   it("shows two stations done and two open, in words too", async () => {
     stub((path) => path === "/auth/me" ? oauth()
       : path.endsWith("/subscriptions") ? Response.json({ subscriptions: [], sync: { status: "ok" } })
