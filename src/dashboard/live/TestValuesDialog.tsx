@@ -30,11 +30,12 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
     const trigger = document.activeElement as HTMLElement | null;
     const dialog = ref.current!;
     dialog.showModal();
-    // „Zurück“ blendet die Ansicht nur aus; das Fenster sperrte sonst die nächste.
+    // „Zurück“ blendet die Ansicht nur aus; das Fenster sperrte sonst die nächste. In der Capture-Phase, also
+    // vor `useViewHistory`: Danach kann es schon weg sein, samt der getippten Werte.
     const leave = () => close.current();
-    window.addEventListener("popstate", leave);
+    window.addEventListener("popstate", leave, true);
     return () => {
-      window.removeEventListener("popstate", leave);
+      window.removeEventListener("popstate", leave, true);
       dialog.close();
       if (!trigger?.closest("[hidden]")) trigger?.focus({ preventScroll: true });
     };

@@ -503,8 +503,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
 
   function startNewRule(type: RuleEventType = eventType): void {
     // Eine schon begonnene neue Regel dieser Art geht weiter: Ihr Entwurf kommt mit der Auswahl zurück.
+    // Nach „Verwerfen“ beginnt sie neu, auch mit den Testwerten.
+    const key = "new:" + type;
+    const goesOn = dirty || keptRef.current.has(key);
     stash();
-    nextSelection("new:" + type);
+    nextSelection(goesOn ? key : null);
     setView("line");
     setEventType(type);
     setPane("edit");

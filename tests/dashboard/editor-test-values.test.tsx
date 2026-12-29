@@ -139,6 +139,21 @@ describe("Testwerte-Fenster im Alert-Editor", () => {
     expect(stage()).toContain("Kim ist da!");
   });
 
+  it("übernimmt sie, bevor ein früherer Listener die Ansicht wechselt", () => {
+    const store = setup();
+    // Wie `useViewHistory`: hängt schon vor dem Fenster am Verlauf. Im Browser kann es nach ihm schon weg sein.
+    let taken: unknown;
+    const leave = () => { taken = store.getSnapshot().preview.testValues; store.actions.setEditorOpen(false); };
+    window.addEventListener("popstate", leave);
+    try {
+      openDialog();
+      type("Kim");
+      fireEvent.popState(window);
+    } finally { window.removeEventListener("popstate", leave); }
+    expect(taken).toEqual({ [RESUB]: { user_name: "Kim" } });
+    expect(document.querySelector("dialog")).toBeNull();
+  });
+
   it("übernimmt die Werte beim Schließen für Bühne und Beispieltext", () => {
     const store = setup();
     openDialog();

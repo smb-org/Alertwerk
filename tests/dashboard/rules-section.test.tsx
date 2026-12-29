@@ -4249,6 +4249,18 @@ describe("own test values of a rule", () => {
       await open(77);
       expect(facts()).toBe(": Anzahl Raider 50");
     });
+
+    it("drops those of a discarded new rule with the next new one", async () => {
+      mount();
+      await open(77);
+      fireEvent.click(find("[data-new-rule]"));
+      fireEvent.change(find("#name"), { target: { value: "Frisch" } });
+      setName();
+      discardRules();
+      fireEvent.click(find("[data-new-rule]"));
+      expect(find<HTMLTextAreaElement>("#name").value).not.toBe("Frisch");
+      expect(facts()).toBe(": Beispielwerte");
+    });
   });
 
   it("follows the conditions again after choosing the preset kind", async () => {
