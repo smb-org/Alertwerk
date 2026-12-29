@@ -171,4 +171,11 @@ describe("extra actions of a rule", () => {
     expect(hasSideEffects({ always_actions: [silent], choices: [{ weight_pct: 100, actions: [alert] }] })).toBe(false);
     expect(hasSideEffects({ always_actions: [alert], choices: [] })).toBe(false);
   });
+
+  it("names an own recipient only while it is a single gift", () => {
+    const test = (total: string) => sub([], { values: { total, "alertwerk_gift.recipient.name": "Kim" } }, { gift: true });
+    expect(test("1").own).toContain("Beschenkter Kim");
+    expect(test("3").own).toEqual(["Anzahl Subs 3"]);
+    expect(testPlaceholders(test("1").sample.type, test("1").sample.conditions, test("1").sample.values).recipient).toBe("Kim");
+  });
 });

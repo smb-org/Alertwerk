@@ -2,6 +2,7 @@ import { useId, useRef } from "react";
 import type { EventType, Rule, RuleEventType } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import { eventPlaceholderNames } from "../../events";
+import { PLACEHOLDER_HINTS } from "../../shared/catalog";
 import { renderActionTemplate } from "../../actions/template";
 import { shownPlaceholders } from "./rule-test-fields";
 import type { TestSample } from "./rule-test-values";
@@ -49,7 +50,7 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
     {hint && <p className="satz-template-hint" id={hintId}>{hint}</p>}
     <div className="satz-placeholder-chips" aria-label="Platzhalter">
       {placeholders.map((name) => <button type="button" key={name}
-        data-placeholder={name} disabled={disabled} onClick={() => insertPlaceholder("{" + name + "}")}>{"{" + name + "}"}</button>)}
+        data-placeholder={name} title={PLACEHOLDER_HINTS[name]} disabled={disabled} onClick={() => insertPlaceholder("{" + name + "}")}>{"{" + name + "}"}</button>)}
     </div>
     <div className="satz-text-preview" aria-live="polite"><span className="satz-preview-label">Vorschau:</span>{" "}
       <span data-text-preview>{preview || "—"}</span>

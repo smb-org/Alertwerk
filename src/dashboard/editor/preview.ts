@@ -57,7 +57,7 @@ export const eventLabels: Record<string, string> = {
 
 /** Nur für Platzhalter, die das Ereignis nicht füllt (#39), und für `{ai}`; alles andere kommt aus dem Beispielereignis. */
 const examples: Record<string, string> = {
-  name: SAMPLE.viewer.name, channel: SAMPLE.channel.name, viewers: "24", category: SAMPLE.category,
+  name: SAMPLE.viewer.name, recipient: SAMPLE.guest.name, channel: SAMPLE.channel.name, viewers: "24", category: SAMPLE.category,
   tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "1",
   amount: "100", total_gifted: "250", months: "6", streak: "3", message: SAMPLE.message,
   type: "power_up", reward: SAMPLE.reward, cost: "500", level: "3", total: "1200", goal: "1600",
@@ -67,7 +67,8 @@ const examples: Record<string, string> = {
 
 /** „Extremwerte“: so lang und groß, wie es im Stream werden kann. Nur für die Vorschau, nie gespeichert oder gesendet. */
 const extremeExamples: Record<string, string> = {
-  name: "Superlanger_Anzeigename_X", channel: "Ein_sehr_langer_Kanalname", viewers: "99999", amount: "99999", count: "99999",
+  name: "Superlanger_Anzeigename_X", recipient: "Noch_ein_sehr_langer_Name",
+  channel: "Ein_sehr_langer_Kanalname", viewers: "99999", amount: "99999", count: "99999",
   total_gifted: "99999", cost: "99999", total: "99999", goal: "99999", months: "999", streak: "999", duration_months: "999", level: "999",
   category: "Software and Game Development", reward: "Eine Belohnung mit sehr langem Titel",
   message: "Eine sehr lange Nachricht, die über mehrere Zeilen läuft und zeigt, wo der Text abgeschnitten wird.",
@@ -120,7 +121,8 @@ const knownEvent = (type: string): type is EventType => Object.hasOwn(PLACEHOLDE
 
 function withExamples(type: string, filled: ReturnType<typeof testPlaceholders>, onlyLive: boolean): Record<string, string> {
   const live = new Set<string>([...(knownEvent(type) ? PLACEHOLDERS_BY_EVENT[type] : []), ...alwaysPlaceholders]);
-  const staysEmpty = type === CHAT ? ["name", "command", "args"] : ["name"];
+  // `recipient` bleibt wie live leer, sobald es mehr als ein Sub ist.
+  const staysEmpty = type === CHAT ? ["name", "command", "args"] : ["name", "recipient"];
   const placeholder = (key: string): string => {
     const example = examples[key] ?? "";
     if (key === "ai") return example;

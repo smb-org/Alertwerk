@@ -1,3 +1,4 @@
+import { giftRecipientText } from "./shared/gift-recipient";
 import { EVENT_TYPES, type EventType } from "./shared/types";
 import { ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT, fieldsForEvent } from "./shared/catalog";
 import { eventPhrase } from "./shared/compose";
@@ -349,6 +350,7 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
     months: type === "channel.subscribe" ? newSubMonths(event, sub) : numeric(event.cumulative_months) ?? "",
     streak: numeric(event.streak_months) ?? "",
     total: numeric(event.total) ?? "",
+    recipient: type === "channel.subscription.gift" ? giftRecipientText(event) : "",
     goal: numeric(event.goal) ?? "",
     progress: numeric(event.progress) ?? "",
     count: numeric(event.count) ?? "",

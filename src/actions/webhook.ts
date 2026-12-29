@@ -3,7 +3,7 @@ import { renderActionTemplate } from "./template";
 
 export interface DiscordWebhookPayload { content: string; allowed_mentions: { parse: string[] } }
 
-const VIEWER_PLACEHOLDERS = new Set(["name", "login", "user_name", "message", "args", "command"]);
+const VIEWER_PLACEHOLDERS = new Set(["name", "login", "user_name", "recipient", "message", "args", "command"]);
 
 export function validateDiscordWebhookUrl(value: string): boolean {
   if (typeof value !== "string" || value.length > 2_048) return false;

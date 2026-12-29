@@ -1,3 +1,4 @@
+import { giftTestStamp } from "../fixtures";
 import {
   type CtxSnapshot, type EventStatus, type EventType, type Rule, ruleEventTypeFor
 } from "../shared/types";
@@ -149,6 +150,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     let consumedSubNotice: { userId: string; tierKey: string; receivedAt: number;
       exactTierReceivedAt?: number } | null = null;
     let subscribeNotice: SubscriptionNotice | null = null;
+    if (type === "channel.subscription.gift") {
+      // Den Stempel setzt nur Alertwerk; Geliefertes unter diesem Schlüssel fällt weg.
+      eventForParse = { ...event };
+      delete eventForParse.alertwerk_gift;
+      if (isTest) eventForParse.alertwerk_gift = giftTestStamp(isRecord(inputOptions.fields) ? inputOptions.fields : {});
+    }
     if (type === "channel.subscribe") {
       eventForParse = { ...event };
       delete eventForParse.alertwerk_sub;

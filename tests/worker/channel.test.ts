@@ -6940,7 +6940,8 @@ describe("ChannelObject action execution", () => {
     ] as const;
     for (const item of cases) {
       await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, item.type, item.version,
-        `amount-${item.name}`, fixtureFor(item.type, { broadcasterId: channelId, actorId: "viewer-fixture" }),
+        `amount-${item.name}`, { ...fixtureFor(item.type, { broadcasterId: channelId, actorId: "viewer-fixture" }),
+          ...(item.type === "channel.subscription.gift" ? { total: 5 } : {}) },
         [{ type: "counter", counter: item.name, delta: "{amount}" }]);
       await expect(instance.listCounters()).resolves.toContainEqual({
         name: item.name, label: item.name, value: item.amount, goal: null

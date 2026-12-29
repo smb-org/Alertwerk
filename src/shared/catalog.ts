@@ -291,7 +291,7 @@ export const PLACEHOLDERS_BY_EVENT: Record<EventType, readonly string[]> = {
   "stream.online": ["type"],
   "stream.offline": [],
   "channel.subscribe": ["name", "tier", "months", "previous_tier", "upgrade_kind", "duration_months"],
-  "channel.subscription.gift": ["name", "amount", "total", "total_gifted", "tier"],
+  "channel.subscription.gift": ["name", "recipient", "amount", "total", "total_gifted", "tier"],
   "channel.subscription.message": ["name", "tier", "months", "streak", "duration_months", "message", "command", "args"],
   "channel.cheer": ["name", "amount", "message", "command", "args"],
   "channel.bits.use": ["name", "amount", "type", "message", "command", "args"],
@@ -305,6 +305,9 @@ export const PLACEHOLDERS_BY_EVENT: Record<EventType, readonly string[]> = {
   "alertwerk.test": [],
   "alertwerk.follow_wave": ["count"]
 };
+
+/** Erklärt an den Chips, wann ein Platzhalter leer bleibt. */
+export const PLACEHOLDER_HINTS: Readonly<Record<string, string>> = { recipient: "Nur bei genau einem verschenkten Sub" };
 
 /** Nur in Alerts gefüllt, nicht in Aktionen: Die Bühne holt die Kategorie des Raiders erst beim Anzeigen. */
 export const ALERT_ONLY_PLACEHOLDERS: readonly string[] = ["category"];

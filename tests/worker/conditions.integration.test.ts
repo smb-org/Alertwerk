@@ -99,7 +99,7 @@ describe("ingest-time condition snapshots", () => {
       .toMatchObject({ raid_count: 1, session_amount: 10 });
 
     await instance.ingest("channel.subscription.gift", "1", "condition-gift-amount", now + 7,
-      fixtureFor("channel.subscription.gift", { broadcasterId: "7401", actorId: "gifter-user" }));
+      { ...fixtureFor("channel.subscription.gift", { broadcasterId: "7401", actorId: "gifter-user" }), total: 5 });
     expect(context(await instance.eventByMessageIdForTest("condition-gift-amount"))).toMatchObject({ session_amount: 5 });
 
     const cheer = fixtureFor("channel.cheer", { broadcasterId: "7401", actorId: "bits-user" });

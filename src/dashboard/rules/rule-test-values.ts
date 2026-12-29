@@ -3,6 +3,7 @@
  * Kurzfassung und Vorschau. Reihenfolge: abgeleitet < eigene < Person; deren Namen legt `rule-test-person.ts` darüber. Ohne React.
  */
 import { fieldForCondition, fieldsForEvent, type FieldDescriptor } from "../../shared/catalog";
+import { GIFT_RECIPIENT_PATH } from "../../shared/gift-recipient";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
 import { concreteSubType, isRenewalOnlyField } from "../../shared/subscription";
 import type { EventType, Rule, RuleCondition, RuleConditions } from "../../shared/types";
@@ -64,9 +65,13 @@ export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, ca
   const values = nameless ? { ...input.values, user_name: "" } : input.values;
   const own = testBodyFields(type, values) ?? {};
   if (Object.hasOwn(own, "cumulative_months")) own["ctx.sub_months"] = own.cumulative_months;
+  const fields = { ...defaults, ...own };
+  // Ein eigener Beschenkter zählt nur bei einem Sub, auch in der Kurzfassung.
+  const shown = { ...own };
+  if (Number(fields.total ?? 1) !== 1) delete shown[GIFT_RECIPIENT_PATH];
   return {
-    type, kind, presetKind, defaults, fields: { ...defaults, ...own }, hidden: nameless ? ["user_name"] : [],
-    own: [...(kind !== presetKind ? [eventLabels[type]!] : []), ...ownTexts(type, own)],
+    type, kind, presetKind, defaults, fields, hidden: nameless ? ["user_name"] : [],
+    own: [...(kind !== presetKind ? [eventLabels[type]!] : []), ...ownTexts(type, shown)],
     sample: { type, values: personSendTest(own, person).fields, conditions: gift ? { ...conditions,
       all: conditions.all.filter((condition) => fieldForCondition(GIFT_EVENT, condition.field) !== undefined) } : conditions }
   };

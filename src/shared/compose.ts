@@ -1,3 +1,4 @@
+import { GIFT_RECIPIENT_FALLBACK } from "./gift-recipient";
 import { isSafeMessage, normalizePolicyText } from "../text-policy";
 import type {
   AlertDocument,
@@ -278,6 +279,7 @@ export function resolveScene(
     placeholders.args = "";
     placeholders.command = "";
     placeholders.category = "";
+    if (placeholders.recipient) placeholders.recipient = GIFT_RECIPIENT_FALLBACK;
   } else {
     placeholders.name = placeholders.name ?? "";
   }

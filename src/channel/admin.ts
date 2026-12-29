@@ -18,7 +18,7 @@ import {
   evaluate, matchesCondition, ruleNeedsRemote, validateRule,
   type DecisionTrace, type EvalEnv
 } from "../rules";
-import { testFixture } from "../fixtures";
+import { giftTestStamp, testFixture } from "../fixtures";
 import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
 import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
@@ -787,6 +787,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (incomingType === "channel.subscribe") {
       rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(
         isRecord(value.fields) ? value.fields : {}) };
+    }
+    if (incomingType === "channel.subscription.gift") {
+      rawEvent = { ...rawEvent, alertwerk_gift: giftTestStamp(isRecord(value.fields) ? value.fields : {}) };
     }
     const parsed = parseEvent(incomingType, EVENT_VERSIONS[incomingType], rawEvent);
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
