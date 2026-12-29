@@ -239,6 +239,31 @@
       }
     },
     {
+      "kind": "overlay",
+      "key": "szene-hochkant",
+      "name": "Hochkant",
+      "refs": null,
+      "before": {
+        "id": 51,
+        "record_id": "szene-hochkant",
+        "name": "Hochkant",
+        "w": 1080,
+        "h": 1920,
+        "revision": 3,
+        "updated_at": 7000
+      }
+    },
+    {
+      "kind": "overlay",
+      "key": "main",
+      "name": "Hauptszene",
+      "refs": null,
+      "before": {
+        "record_id": "main",
+        "name": "Hauptszene"
+      }
+    },
+    {
       "kind": "media",
       "key": "3",
       "name": "Clip",

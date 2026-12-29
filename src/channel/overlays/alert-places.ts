@@ -3,7 +3,7 @@ import { placeInScene } from "../../shared/compose";
 import type { ResolvedScene, ScenePlace } from "../../shared/types";
 import { MAIN_OVERLAY } from "../constants";
 import { deliveryStates, type DeliveryOverlay, type OverlayView } from "../delivery";
-import { isRecord } from "../helpers";
+import { isRecord, parseJson } from "../helpers";
 import { alertIdFromPlan } from "../media-choice";
 import { sceneAtPlace } from "../overlay-caps";
 import { overlayExists, readOverlays, type OverlayContext } from "./read";
@@ -97,6 +97,16 @@ function alertOverlays(ctx: OverlayContext, { recordId, frame }: PlacedAlert): E
     if (key === MAIN_OVERLAY) return row?.on === 0 ? [] : [{ key, view: null }];
     return row?.on === 1 ? [{ key, view: { place: placeInScene({ w, h }, readPlace(row) ?? frame ?? WHOLE_WIDTH) } }] : [];
   });
+}
+
+/** The alerts that are switched on in a scene, as `alertOverlays` has it, each with the place it has there. */
+export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace }> {
+  const isMain = overlay === MAIN_OVERLAY;
+  return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; frame: string | null }>(
+    `SELECT alert.record_id, place.x, place.y, place.sw, CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
+     FROM alert LEFT JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id AND place.overlay = ?
+     WHERE COALESCE(place."on", ?) = 1 ORDER BY alert.id`, overlay, isMain ? 1 : 0).toArray()
+    .map((row) => ({ recordId: row.record_id, place: (isMain ? null : readPlace(row)) ?? readPlace(parseJson(row.frame)) ?? WHOLE_WIDTH }));
 }
 
 /** Where a replay plays: like its alert today, or, once that is deleted, where the original ran and nowhere else. */

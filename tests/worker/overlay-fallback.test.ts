@@ -239,7 +239,9 @@ describe("Fingerabdrücke", () => {
     "media 3": "bb9f0-a7f91", "settings scene": "2914b-0762a", "settings background": "94f77-e6ea1",
     "settings timezone": "67f61-e5a31", "settings follow_wave": "5f8ce-8e208", "settings gift_filter": "09f9b-dc6a9",
     "settings limits": "1e6b4-ab791", "settings block_terms": "4340c-c8512", "settings voice": "a9dbf-1028e",
-    "settings topfi": "c38ba-3e4da"
+    "settings topfi": "c38ba-3e4da",
+    // Scenes themselves, since they are in the history.
+    "overlay szene-hochkant": "fd6e4-b30bc", "overlay main": "a5361-9ea15"
   };
 
   it("aller Beispielstände sind die von vor den Szenen", () => {

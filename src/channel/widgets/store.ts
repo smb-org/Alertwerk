@@ -11,24 +11,13 @@ import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revisio
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetOutdated } from "../overlay-caps";
+import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
 import { currentData, writeHidden } from "./live";
 
-interface WidgetFailure {
-  ok: false;
-  error: string;
-  status: number;
-  fields?: Array<{ field: string; code: string }>;
-  /** Of the widget as it is now, for a conflict. */
-  revision?: number;
-  record_id?: string;
-}
-
-export type WidgetResult = { ok: true; widget: WidgetView } | WidgetFailure;
-
-interface ExpectedIdentity { expected_revision: unknown; expected_record_id: unknown }
+export type WidgetResult = { ok: true; widget: WidgetView } | StoreFailure;
 
 type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
@@ -194,7 +183,7 @@ function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, place: WidgetPl
 }
 
 /** Taken names are asked for beforehand, so that no other error can look like one. */
-function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: number | null): WidgetFailure | null {
+function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: number | null): StoreFailure | null {
   if (name.length === 0 || name.length > WIDGET_NAME_MAX) return invalid([{ field: "name", code: "text" }]);
   const others = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
   return others.some((other) => other.id !== ownId) ? invalid([{ field: "name", code: "duplicate" }]) : null;
@@ -213,21 +202,4 @@ export function fieldsWithoutImage(kind: string, settings: Record<string, unknow
   if (kind !== "text_image") return [];
   return (settings as unknown as TextImageSettings).items.flatMap(({ media_id }, index) =>
     media_id === null || mediaKind(media_id) === "image" ? [] : [`items[${String(index)}].media_id`]);
-}
-
-/** The same order and codes as for rules and alerts. */
-function identityConflict(row: Pick<WidgetRow, "revision" | "record_id">, expected: ExpectedIdentity): WidgetFailure | null {
-  const { revision, record_id } = row;
-  const wanted = expected.expected_revision;
-  if (!Number.isSafeInteger(wanted) || (wanted as number) < 0) return failure("invalid_expected_revision", 400);
-  if (wanted !== revision) return { ...failure("revision_conflict", 409), revision };
-  return expected.expected_record_id === record_id ? null : { ...failure("record_identity_conflict", 409), revision, record_id };
-}
-
-function failure(error: string, status: number): WidgetFailure {
-  return { ok: false, error, status };
-}
-
-function invalid(fields: Array<{ field: string; code: string }>): WidgetFailure {
-  return { ...failure("validation_failed", 400), fields };
 }

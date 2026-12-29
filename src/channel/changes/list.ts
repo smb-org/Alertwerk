@@ -16,7 +16,7 @@ type ReadContext = Pick<ChangeContext, "sql" | "readKv">;
 /** Where a record of a kind lives, for the kinds whose records can be missing and have a key that is never read twice. */
 const RECORDS = [["alert", "SELECT record_id FROM alert"], ["rule", "SELECT record_id FROM rule"],
   ["list", "SELECT record_id FROM user_list"], ["counter", "SELECT name FROM counter"],
-  ["widget", "SELECT record_id FROM widget"]] as const;
+  ["widget", "SELECT record_id FROM widget"], ["overlay", "SELECT record_id FROM overlay"]] as const;
 
 /** Kinds of which a stored state can be applied again. Media have their own rule. */
 const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "widget",
@@ -26,7 +26,7 @@ const KINDS: readonly string[] = [...RESTORABLE, "media", "topfi_secret", "webho
   "migration", "member", "overlay"];
 
 /** Kinds of which `readElementState` can tell what there is today. */
-const READABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "counter", "widget", "settings", "media"];
+const READABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "counter", "widget", "overlay", "settings", "media"];
 
 const JSON_COLUMNS: Record<string, readonly string[]> = { alert: ["doc"], rule: ["conditions", "always_actions", "choices"],
   widget: ["settings"] };
@@ -205,8 +205,8 @@ function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
  * of what is missing. For every element only its newest deletion counts. It looks up what is missing instead of looking
  * through the states, except for the members of lists.
  *
- * Its cost, paid by every page of the list for `deleted_count`: the index rows of all alerts, rules, lists, counters and
- * widgets in the history, one row per missing one, the media, every removal of members with its `summary`, also by the restore of
+ * Its cost, paid by every page of the list for `deleted_count`: the index rows of all alerts, rules, lists, counters,
+ * widgets and scenes in the history, one row per missing one, the media, every removal of members with its `summary`, also by the restore of
  * a whole list, its `before` if `summary` does not name the ids, and all members of each list such a removal is from.
  */
 function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>> {
