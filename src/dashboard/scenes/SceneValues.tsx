@@ -215,7 +215,7 @@ function SceneNumber({ label, field, id, value, disabled = false, snapshot, onCo
       return;
     }
     edited.current = false;
-    commitValue(baseline, fieldName, Number(draft));
+    commitValue(baseline, fieldName, draft);
   }
 
   function change(value: string, input: HTMLInputElement): void {
@@ -224,7 +224,7 @@ function SceneNumber({ label, field, id, value, disabled = false, snapshot, onCo
     // Treat that change as a committed value; normal keyboard edits still commit on blur/Enter.
     if (!editing.current && document.activeElement !== input) {
       const fieldName = field === "width" ? "sw" : field;
-      commitValue(structuredClone(snapshot), fieldName, Number(value));
+      commitValue(structuredClone(snapshot), fieldName, value);
       committed.current = true;
       return;
     }
@@ -232,7 +232,13 @@ function SceneNumber({ label, field, id, value, disabled = false, snapshot, onCo
     edited.current = true;
   }
 
-  function commitValue(baseline: PlacementSnapshot, fieldName: "x" | "y" | "sw", entered: number): void {
+  function commitValue(baseline: PlacementSnapshot, fieldName: "x" | "y" | "sw", text: string): void {
+    const entered = Number(text);
+    // Auch was der Browser nicht als Zahl liest, kommt als leerer Text an.
+    if (text.trim() === "" || !Number.isFinite(entered)) {
+      setDraft(numberText(value));
+      return;
+    }
     const next = baseline.kind === "topfi"
       ? clampSceneTopfi({ ...baseline.frame, [fieldName]: entered })
       : baseline.kind === "widget" ? clampWidgetPlace({ ...baseline.frame, [fieldName]: entered })

@@ -1432,6 +1432,25 @@ describe("Szenenansicht", () => {
     expect(app.calls.filter((call) => call.url.endsWith("/topfi") && call.method === "PUT")).toHaveLength(0);
   });
 
+  it.each(["X", "Y", "Breite"])("speichert ein geleertes Feld %s nicht und zeigt wieder den alten Wert", async (field) => {
+    const app = renderSceneSection(sceneAlert({ doc: { ...sceneAlert().doc, frame: { w: 1920, h: 1080, x: 12, y: 14, sw: 60 } } }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const input = await selectedField(41, `Raid ${field} %`);
+    await waitFor(() => expect(input).toBeEnabled());
+    const saved = { X: 12, Y: 14, Breite: 60 }[field];
+    for (const leave of [() => fireEvent.blur(input), () => fireEvent.keyDown(input, { key: "Enter" })]) {
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: "" } });
+      leave();
+      expect(input).toHaveValue(saved);
+    }
+    // Ein Wert ohne Fokus, etwa vom Browser eingesetzt.
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input).toHaveValue(saved);
+    await act(async () => { await Promise.resolve(); });
+    expect(app.calls.filter((call) => call.method === "PUT")).toHaveLength(0);
+  });
+
   it("disables placement controls and Öffnen for the row while its placement save is pending", async () => {
     const app = renderSceneSection(undefined, { deferAlertPlacementWrite: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
