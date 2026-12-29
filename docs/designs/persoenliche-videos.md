@@ -18,7 +18,6 @@ Nicht-Ziele:
 - Eigener Text, eigene Stimme oder eigener Alert je Person. „Eigener Text“ der Regel gilt für alle Personen gemeinsam.
 - Hochladen im Regel-Editor. Der Upload bleibt in der Mediathek.
 - Änderungen an `src/topfi.ts`, `src/channel/topfi.ts` und am Overlay (`src/stage.ts`).
-- Der Umbau der Testwerte aus #274. Diese Spec benennt nur die Berührung.
 
 ## Entscheidungen im Überblick
 
@@ -343,15 +342,14 @@ Regelliste und Linienplan:
 
 ### Test
 
-- Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile. Steht die gewählte Person nicht in der gespeicherten Tabelle, sagt der Test: „Diese Person steht nicht in der gespeicherten Tabelle. Speichere die Regel und teste erneut.“
+- Im Fenster „Testwerte“ der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“ anstelle von „Name“, vorbelegt mit der ersten Zeile. Der Text neben den Testknöpfen nennt die Person immer. Steht die gewählte Person nicht in der gespeicherten Tabelle, sagt der Test: „Diese Person steht nicht in der gespeicherten Tabelle. Speichere die Regel und teste erneut.“
 - **`/test` bekommt `force_person_id`**, nur zusammen mit `force_rule_id`. Der Kanal prüft die ID gegen die Tabelle der **gespeicherten** Regel (sonst `400`, Feld `force_person_id`, Code `not_in_table`) und trägt Videos dieser Zeile als `plan.personal_media` ein. Der Weg: `src/index.ts` → `IngestOptions` → `ingest` prüft gegen die gespeicherte Regel (wie `force_rule_mismatch`) → `evaluateEvent` → `evaluate` mit einer neuen Option. `force_media_id` nimmt einen anderen Weg (`resolveAlertTest`, ohne `evaluate`) und taugt nicht als Vorbild. Die Option steht in `event.opts` und gilt damit auch, wenn die Auswertung auf entfernte Werte wartet.
 - Das ist nötig, weil die echte ID nicht als Testwert durchkommt und nicht durchkommen soll: `makeTestFixture` (`src/index.ts`) ersetzt `user_id` bei jedem Test durch eine künstliche `test-…`-ID. Die hält Helix-Abfragen von echten Personen fern, und Topfi bekommt eine daraus abgeleitete Ziffernfolge (`topfiEnvelopeUserId`, `src/topfi.ts`). Das Ereignis behält diese künstliche Identität; die echte ID der Person wirkt nur auf die lokale Medienwahl und auf „zuletzt gespielt“. Außerdem überspringt ein Test mit `force_rule_id` die Bedingungen (`evaluateConditions` in `evaluate`).
 - Login und Anzeigename der Person gehen wie heute als Testwerte (`fields`) mit, damit die Szene ihren Namen trägt. Spricht im Test Topfi, sieht Topfi diesen Namen; das können Testwerte heute schon.
 - Ohne `force_person_id` läuft der Test der Regel ohne persönliches Video.
 - Ein anonymes Ereignis bekommt auch im Test mit `force_person_id` kein persönliches Video.
-- „Nur prüfen“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
+- „Würde die Regel greifen?“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
 - Mit „Als Geschenk“ ist die gewählte Person die schenkende.
-- **Berührung mit #274:** Dort werden die Testwerte einstellbar und die Knöpfe umbenannt. Die Auswahl „Person“ steht dann bei diesen Testwerten. Wer zuerst landet, bestimmt die Stelle; die zweite Arbeit zieht die Auswahl dorthin um. Diese Spec ändert weder Knopfnamen noch den Dialog der Testwerte.
 
 ### Event-Log
 

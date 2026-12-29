@@ -8,6 +8,7 @@ import { mergeGiftRules } from "../../src/shared/gift-rules";
 import type { Rule, RuleCondition } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 import { sceneAlert } from "./scene-test-utils";
+import { testSetting } from "./test-setting";
 
 function makeRule(patch: Omit<Partial<Rule>, "conditions"> & { conditions?: RuleCondition[] } = {}): Rule {
   const { conditions, ...rest } = patch;
@@ -139,7 +140,7 @@ async function openSubRule(id: number): Promise<void> {
 
 const giftBox = () => document.querySelector("[data-include-gifts]") as HTMLInputElement | null;
 const asChoice = (value: "sub" | "gift") =>
-  document.querySelector(`[data-test-as="${value}"]`) as HTMLInputElement | null;
+  testSetting(`[data-test-as="${value}"]`);
 
 describe("gift flag in the rule editor", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -485,7 +486,7 @@ describe("rule preview with the gift flag", () => {
     await vi.waitFor(() => expect(previewCaption()).toBe("Alert 3 · Vorschau mit Beispielwerten"));
     fireEvent.click(asChoice("gift")!);
     expect(previewCaption()).toBe("Alert 3 · Vorschau mit Beispielwerten");
-    fireEvent.change(document.querySelector("[data-force-choice]")!, { target: { value: "1" } });
+    fireEvent.change(testSetting("[data-force-choice]")!, { target: { value: "1" } });
     expect(asChoice("gift")!.checked).toBe(true);
     expect(previewCaption()).toBe("Alert 4 · Vorschau mit Beispielwerten");
     await vi.waitFor(() => expect(document.querySelector("[data-rule-check]")).toBeEnabled());

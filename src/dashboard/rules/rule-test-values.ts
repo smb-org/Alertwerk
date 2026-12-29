@@ -7,9 +7,10 @@ import { GIFT_RECIPIENT_PATH } from "../../shared/gift-recipient";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
 import { concreteSubType, isRenewalOnlyField } from "../../shared/subscription";
 import type { EventType, Rule, RuleCondition, RuleConditions } from "../../shared/types";
-import { presetNumber, testBodyFields, testFields } from "../live/test-values";
+import { presetNumber, testBodyFields, testFields, usablePreset, type TestField } from "../live/test-values";
 import { eventLabels } from "../labels";
 import { giftTestFields } from "./gift-rules-ui";
+import { personLabel } from "./personal-media-draft";
 import { ruleTestFields } from "./rule-test-fields";
 import { personSendTest } from "./rule-test-person";
 
@@ -40,8 +41,10 @@ export interface RuleTestValues {
   defaults: Record<string, unknown>;
   /** Felder, die das Fenster nicht zeigt. */
   hidden: string[];
-  /** Was selbst eingestellt ist, für die Kurzfassung. */
-  own: string[];
+  /** Wer das Ereignis auslöst, für die Kurzfassung; `null`, wenn es niemanden nennt. */
+  who: string | null;
+  /** Womit sonst getestet wird, in Worten, etwa „Neuer Sub“ und „Stufe 1“. */
+  facts: string[];
   sample: TestSample;
 }
 
@@ -66,12 +69,10 @@ export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, ca
   const own = testBodyFields(type, values) ?? {};
   if (Object.hasOwn(own, "cumulative_months")) own["ctx.sub_months"] = own.cumulative_months;
   const fields = { ...defaults, ...own };
-  // Ein eigener Beschenkter zählt nur bei einem Sub, auch in der Kurzfassung.
-  const shown = { ...own };
-  if (presetNumber(fields.total, 1) !== 1) delete shown[GIFT_RECIPIENT_PATH];
   return {
     type, kind, presetKind, defaults, fields, hidden: nameless ? ["user_name"] : [],
-    own: [...(kind !== presetKind ? [eventLabels[type]!] : []), ...ownTexts(type, shown)],
+    who: person ? personLabel(person) : defaults.is_anonymous === true ? "Anonym" : nameText(type, fields),
+    facts: [...(kind ? [eventLabels[type]!] : []), ...(gift ? ["als Geschenk"] : []), ...factTexts(type, fields)],
     sample: { type, values: personSendTest(own, person).fields, conditions: gift ? { ...conditions,
       all: conditions.all.filter((condition) => fieldForCondition(GIFT_EVENT, condition.field) !== undefined) } : conditions }
   };
@@ -83,9 +84,34 @@ function conditionsOfKind(all: readonly RuleCondition[], kind: SubKind): RuleCon
     (kind === "renewal" ? !newOnlyFields.has(field) : field !== "ctx.sub_months" && !isRenewalOnlyField(field)))];
 }
 
-function ownTexts(type: EventType, own: Record<string, unknown>): string[] {
-  return (testFields[type] ?? []).filter((field) => Object.hasOwn(own, field.path)).map((field) => {
-    const value = String(own[field.path]);
-    return field.kind === "choice" ? field.options.find(([option]) => option === value)?.[1] ?? value : `${field.label} ${value}`;
+const isNameField = (field: TestField): boolean => field.kind === "text" && field.path.endsWith("user_name");
+
+function nameText(type: EventType, fields: Record<string, unknown>): string | null {
+  const field = (testFields[type] ?? []).find(isNameField);
+  return field?.kind === "text" ? String(usablePreset(fields[field.path]) ? fields[field.path] : field.hint) : null;
+}
+
+/** Einheit hinter einer Zahl, wo das Feld im Fenster anders heißt oder die Einzahl abweicht. */
+const UNITS: Record<string, readonly [one: string, many: string]> = {
+  cumulative_months: ["Monat", "Monate"], total: ["Sub", "Subs"], bits: ["Bit", "Bits"], "reward.cost": ["Punkt", "Punkte"]
+};
+
+/** Die Werte des Fensters außer dem Namen. Texte nur, wenn sie eingestellt sind oder aus einer Bedingung kommen. */
+function factTexts(type: EventType, fields: Record<string, unknown>): string[] {
+  return (testFields[type] ?? []).flatMap((field) => {
+    const value = fields[field.path];
+    if (field.kind === "choice") {
+      return [(field.options.find(([option]) => option === String(value)) ?? field.options[0]!)[1]];
+    }
+    if (field.kind === "number") {
+      const number = presetNumber(value, field.value);
+      const shown = number.toLocaleString("de-DE");
+      const [one, many] = UNITS[field.path] ?? [field.label, field.label];
+      return [field.path === "level" ? `${field.label} ${shown}` : `${shown} ${number === 1 ? one : many}`];
+    }
+    if (isNameField(field) || !usablePreset(value)) return [];
+    if (field.path !== GIFT_RECIPIENT_PATH) return [`„${String(value)}“`];
+    // Der Beschenkte zählt nur bei genau einem Sub.
+    return presetNumber(fields.total, 1) === 1 ? [`an ${String(value)}`] : [];
   });
 }

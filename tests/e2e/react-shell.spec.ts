@@ -1572,17 +1572,16 @@ test("every floating window closes on a click beside it and nothing jumps", asyn
   await page.locator("#add-condition").click();
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("Regel gespeichert.");
-  const values = page.locator(".test-pop");
-  await check("test values", () => page.locator(".test-values>summary").click(), values);
-  await check("test result", () => page.locator("[data-rule-check]").click(), values);
-  // „Bedingungen prüfen“ und das Fenster selbst lassen es offen, der Schließen-Knopf gibt den Fokus zurück.
+  const result = page.locator(".test-pop");
+  await check("test result", () => page.locator("[data-rule-check]").click(), result);
+  // „Würde die Regel greifen?“ und das Fenster selbst lassen es offen, der Schließen-Knopf gibt den Fokus zurück.
   await page.locator("[data-rule-check]").click();
   await expect(page.locator("[data-rule-verdict]")).toBeFocused();
   await page.locator("[data-rule-check]").click();
-  await values.locator("[data-rule-results]").click();
+  await result.locator("[data-rule-results]").click();
   await expect(page.locator("[data-rule-verdict]")).toBeVisible();
-  await values.getByRole("button", { name: "Schließen" }).click();
-  await expect(values).toBeHidden();
+  await result.getByRole("button", { name: "Schließen" }).click();
+  await expect(result).toBeHidden();
   await expect(page.locator("[data-rule-check]")).toBeFocused();
 
   await check("rule menu", () => page.locator("#rules .rule-menu>summary").first().click(),

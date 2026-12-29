@@ -21,7 +21,7 @@ import { PauseSection } from "./PauseSection";
 import { RuleListPanel } from "./RuleListPanel";
 import { RulePreview, type PreviewSource } from "./RulePreview";
 import { RuleLineHead } from "./RuleLineHead";
-import { RuleTestPanel, testSummary, type RuleCheckResult } from "./RuleTestPanel";
+import { RuleTestPanel, type RuleCheckResult } from "./RuleTestPanel";
 import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { revealRuleEditor } from "./reveal-editor";
 import { RUN_ACTIONS_ASK } from "../live/RunActionsCheck";
@@ -31,7 +31,7 @@ import { conditionObject, defaultConditionValue, isListCondition } from "./rule-
 import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
   rulePayload, ruleTemplateAllowed, toRuleAction } from "./rule-draft";
 import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, lostTableNote, personalTableSavable,
-  refreshPersonNames } from "./personal-media-draft";
+  refreshPersonNames, visibleConditions } from "./personal-media-draft";
 import { usePersonalMediaLibrary, usePersonNames } from "./personal-media-library";
 import { effectiveTestPerson, personCheckFields, personSendTest, testPeople } from "./rule-test-person";
 import { hasSideEffects, NO_TEST_INPUT, ruleTestValues } from "./rule-test-values";
@@ -388,6 +388,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const test = useMemo(() => ruleTestValues(checkDraft ? { event_type: checkSource.event_type,
     conditions: rulePayload(checkSource).conditions as Rule["conditions"] } : checkSource, catalog[checkSource.event_type], testInput,
   { gift: giftTest, person: testPerson }), [checkDraft, checkSource, giftTest, testInput, testPerson]);
+  // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
+  // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
+  const forcedSaved = forceChoiceIsValid ? selectedSaved?.choices[forcedChoiceIndex] : undefined;
+  const runFx = runActions && selectedSaved !== null && hasSideEffects(forcedSaved
+    ? { always_actions: selectedSaved.always_actions, choices: [forcedSaved] } : selectedSaved);
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draftRef.current, ...patch });
   }
@@ -451,6 +456,17 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
 
   function clearPreview(): void {
     setPreview(null);
+  }
+
+  /** „Zurücksetzen“ im Fenster „Testwerte“. */
+  function resetTest(): void {
+    ruleCheckGeneration.current += 1;
+    setTestInput(NO_TEST_INPUT);
+    setTestPersonId(null);
+    setForceChoice("");
+    setTestAs("sub");
+    setRunActions(false);
+    clearPreview();
   }
 
   /** Neue Auswahl im Editor. `next` ist ihr `draftKey`: Dieselbe Regel und derselbe Entwurf behalten die eigenen Testwerte. */
@@ -794,10 +810,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (!testReady || !selectedSaved) return;
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
-    // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
-    // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
-    const runFx = runActions && hasSideEffects(forceChoiceIsValid
-      ? { always_actions: selectedSaved.always_actions, choices: [selectedSaved.choices[forcedChoiceIndex]!] } : selectedSaved);
     const ok = confirmLive("test", runFx ? RUN_ACTIONS_ASK : undefined);
     if (ok !== true && !(await ok)) return;
     const { fields, body: personBody } = personSendTest(test.fields, testPerson);
@@ -907,14 +919,17 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
   const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
   const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
-  const testPanel = <RuleTestPanel summary={testSummary(test, fields)} pane={pane} ruleKey={testInputKey} test={test} input={testInput} onInput={setTestInput}
+  const facts = [...test.facts, ...(forceChoiceIsValid ? ["Variante " + String(forcedChoiceIndex + 1)] : []),
+    ...(runFx ? ["mit Zusatzaktionen"] : [])];
+  const testPanel = <RuleTestPanel who={test.who} facts={!test.who && facts.length === 0 ? ["Beispielwerte"] : facts}
+    pane={pane} ruleKey={testInputKey} test={test} input={testInput} onInput={setTestInput} onReset={resetTest}
     target={selectedSaved ? "„" + (selectedSaved.is_fallback ? "Sonst" : selectedSaved.name) + "“" : "Neue Regel"}
     preview={preview} lists={lists} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
     includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
     people={people} personId={testPersonId} onPerson={setTestPersonId}
     sideEffects={selectedSaved !== null && hasSideEffects(selectedSaved)} runActions={runActions} onRunActions={setRunActions}
-    dirty={checkDraft} confirmed={confirmed} checkable={(Boolean(selectedSaved) || creating) && checkSource.conditions.all.length > 0}
+    dirty={checkDraft} confirmed={confirmed} checkable={(Boolean(selectedSaved) || creating) && visibleConditions(checkSource).length > 0}
     loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
     testing={selectedSaved ? testingRules.has(selectedSaved.id) : undefined} onCheck={checkRule} onSend={sendRuleTest} />;
 

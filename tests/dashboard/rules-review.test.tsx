@@ -50,11 +50,10 @@ describe("Review-Funde Regeln", () => {
     mount([rule({ id: 1, name: "Erste" }), rule({ id: 2, name: "Zweite" })]);
     openRaid();
     await rowsShown();
-    expect(find(".test-values>summary").textContent).toContain("„Erste“");
     expect(find("[data-rule-test-bar]").getAttribute("data-pane")).toBe("list");
-    expect(find(".test-values>summary").title).toContain("Test „Erste“: ");
+    expect(find("[data-test-summary]")).toHaveAccessibleName("Test „Erste“: Raider42 · 5 Zuschauer");
     fireEvent.click(row(2).querySelector(".rule-info")!);
-    expect(find(".test-values>summary").textContent).toContain("„Zweite“");
+    expect(find("[data-test-summary]")).toHaveAccessibleName(/^Test „Zweite“: /u);
     expect(find("[data-rule-test-bar]").getAttribute("data-pane")).toBe("edit");
   });
 
@@ -158,10 +157,10 @@ describe("Review-Funde Regeln", () => {
     mount([rule({ id: 7, event_type: "alertwerk.sub", include_gifts: true, conditions: [
       { field: "twitch.tier", op: "eq", value: "2000" }, { field: "ctx.sub_months", op: "gte", value: 4 }] })]);
     fireEvent.click(find('[data-open-line="alertwerk.sub"]'));
-    await vi.waitFor(() => expect(find('[data-test-as="gift"]')).not.toBeNull());
-    expect(find(".test-values>summary").textContent).toContain("Monat");
+    await vi.waitFor(() => expect(find("[data-test-summary]").textContent).toBe("Mara · Resub · Stufe 2 · 4 Monate"));
+    fireEvent.click(find("[data-test-summary]"));
     fireEvent.click(find('[data-test-as="gift"]'));
-    expect(find(".test-values>summary").textContent).not.toContain("Monat");
+    expect(find("[data-test-summary]").textContent).toBe("Mara · als Geschenk · Stufe 2 · 1 Sub");
   });
 
   it("12: ein Sprung zur zweiten Regel derselben Linie setzt den Fokus dorthin", async () => {

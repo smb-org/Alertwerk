@@ -51,6 +51,10 @@ const fieldsByType: Partial<Record<EventType, FieldOf[]>> = {
 export const testFields: Record<string, TestField[]> = Object.fromEntries(Object.entries(fieldsByType)
   .map(([type, fields]) => [type, fields.map((field) => field(fixtureFor(type as EventType)))]));
 
+/** Ohne brauchbare Vorgabe, etwa bei einer unfertigen Bedingung, gilt der Wert des Beispielereignisses. */
+export const usablePreset = (preset: unknown): boolean =>
+  preset !== undefined && preset !== null && preset !== "" && !Number.isNaN(preset);
+
 /** Die Zahl zu einer Vorgabe; ohne brauchbare, etwa bei einer unfertigen Bedingung, die des Beispielereignisses. */
 export function presetNumber(preset: unknown, fallback: number): number {
   return preset !== undefined && preset !== null && preset !== "" && Number.isFinite(Number(preset)) ? Number(preset) : fallback;

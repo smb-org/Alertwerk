@@ -9,6 +9,7 @@ import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { PersonalMediaPerson } from "../../src/shared/personal-media";
 import type { Rule, RuleCondition } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
+import { testSetting } from "./test-setting";
 
 const personA: PersonalMediaPerson = { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [12] };
 const personB: PersonalMediaPerson = { user_id: "1002", login: "person_b", display_name: "Person_B", media_ids: [15] };
@@ -121,7 +122,7 @@ const discard = () => fireEvent.click(find("[data-page-discard]"));
 const toastText = () => document.querySelector("[data-toast]")?.textContent ?? "";
 const button = (label: string) => screen.getByRole("button", { name: label });
 const toggle = (rule: string) => screen.getByRole("switch", { name: `Regel ${rule} deaktivieren` });
-const testPerson = () => document.querySelector("[data-test-person]") as unknown as HTMLSelectElement;
+const testPerson = () => testSetting<HTMLSelectElement>("[data-test-person]")!;
 const field = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Twitch-Name" });
 const sent = (method: string, path: string) => calls.filter((call) => call.method === method && call.path === path);
 const conditionsOf = (call: Call | undefined) => (call!.body.conditions as Rule["conditions"]).all;
@@ -794,7 +795,7 @@ describe("Hinweise im Editor", () => {
   it("zeigt ohne Tabelle nichts davon und fragt weder Papierkorb noch Twitch", async () => {
     await open([makeRule(1, "Ohne", [months], { cooldown_s: 60, include_gifts: true, ...choices({ type: "alert", alert_id: 5 }, topfi) })]);
     expect(document.querySelectorAll("[data-personal-note]")).toHaveLength(0);
-    expect(document.querySelector("[data-test-person]")).toBeNull();
+    expect(testSetting("[data-test-person]")).toBeNull();
     for (const text of [pause, gifts, silent]) expect(screen.queryByText(text)).toBeNull();
     // Die Mediathek selbst lädt schon die Vorschau des Alerts.
     expect(calls.filter((call) => call.path === "/media/trash" || call.path.startsWith("/users"))).toEqual([]);
@@ -802,6 +803,8 @@ describe("Hinweise im Editor", () => {
 });
 
 describe("Testen mit einer Person", () => {
+  // Zu prüfen gibt es nur etwas, wenn neben der Tabelle eine Bedingung steht.
+  const tier: RuleCondition = { field: "twitch.tier", op: "eq", value: "1000" };
   const check = async () => {
     await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
     fireEvent.click(find("[data-rule-check]"));
@@ -817,16 +820,17 @@ describe("Testen mit einer Person", () => {
   const previews = () => sent("POST", "/rules/1/preview");
 
   it("prüft mit der ID der gewählten Person und testet nur mit `force_person_id`", async () => {
-    await open([makeRule(1, "Persönlich", [table(personA, personB)], { include_gifts: true })]);
-    const summary = find(".test-facts").textContent;
+    await open([makeRule(1, "Persönlich", [tier, table(personA, personB)], { include_gifts: true })]);
+    const summary = () => find("[data-test-summary]").textContent;
+    expect(summary()).toBe("Person_A · Neuer Sub · Stufe 1");
     choose("1002");
     await check();
     await vi.waitFor(() => expect(previews()).toHaveLength(1));
     expect(previews()[0]!.body.fields).toMatchObject({ user_id: "1002", user_login: "person_b", user_name: "Person_B" });
-    expect(find(".test-facts").textContent).toBe(summary);
+    expect(summary()).toBe("Person_B · Neuer Sub · Stufe 1");
 
     for (const as of ["sub", "gift"]) {
-      fireEvent.click(find(`[data-test-as="${as}"]`));
+      fireEvent.click(testSetting(`[data-test-as="${as}"]`)!);
       const body = await send();
       expect(body.force_person_id).toBe("1002");
       expect(body.type).toBe(as === "gift" ? "channel.subscription.gift" : "channel.subscribe");
@@ -838,7 +842,7 @@ describe("Testen mit einer Person", () => {
   });
 
   it("zeigt mit einer Person kein Feld „Name“; ihr Name gilt überall, die ID nur als `force_person_id`", async () => {
-    await open([makeRule(1, "Persönlich", [table(personA, personB)])]);
+    await open([makeRule(1, "Persönlich", [tier, table(personA, personB)])]);
     choose("1002");
     fireEvent.click(screen.getByRole("button", { name: "Testwerte einstellen" }));
     const dialog = within(document.querySelector<HTMLElement>("dialog.lv-values")!);
@@ -865,7 +869,7 @@ describe("Testen mit einer Person", () => {
   });
 
   it("zeigt kein Ergebnis für eine Person, die nicht mehr gewählt ist", async () => {
-    await open([makeRule(1, "Persönlich", [table(personA, personB)])]);
+    await open([makeRule(1, "Persönlich", [tier, table(personA, personB)])]);
     await check();
     await vi.waitFor(() => expect(find("[data-rule-verdict]")).not.toBeNull());
     choose("1002");

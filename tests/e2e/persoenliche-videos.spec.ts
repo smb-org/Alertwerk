@@ -184,10 +184,19 @@ test("vom Anlegen bis zum Overlay spielt das Video der Person, für alle anderen
   await expect(first).toContainText(name);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // „Bedingungen prüfen“ wertet die Bedingungen wirklich aus, mit der ID der gewählten Person.
+  // Getestet wird die gewählte Person; mit der Tabelle allein gibt es nichts zu prüfen.
   const bar = page.locator("[data-rule-test-bar]");
-  await bar.locator("summary").click();
+  const summary = bar.locator("[data-test-summary]");
+  await expect(summary).toHaveText("Person_B · Neuer Sub · Stufe 1");
+  await summary.click();
   await bar.locator("[data-test-person]").selectOption({ label: "Person_A" });
+  await bar.getByRole("button", { name: "Fertig" }).click();
+  await expect(summary).toHaveText("Person_A · Neuer Sub · Stufe 1");
+  await expect(bar.locator("[data-rule-check]")).toHaveCount(0);
+
+  // Mit einer weiteren Bedingung wertet die Prüfung den Entwurf wirklich aus, mit der ID der gewählten Person.
+  await page.locator("#add-condition").click();
+  await page.locator("#conditions .condition").last().getByLabel("Feld", { exact: true }).selectOption("twitch.tier");
   const check = page.waitForRequest((request) => request.url().endsWith("/preview") && request.method() === "POST" &&
     (request.postData() ?? "").includes('"user_id":"1001"'));
   await bar.locator("[data-rule-check]").click();
@@ -196,6 +205,9 @@ test("vom Anlegen bis zum Overlay spielt das Video der Person, für alle anderen
   await expect(bar.locator(".condition-result").filter({ hasText: "Video je Person (2 Personen)" }))
     .toContainText("passt");
   await expect(bar.locator('.condition-result [data-match="false"]')).toHaveCount(0);
+  await expect(bar.locator("[data-rule-test-send]")).toBeDisabled();
+  await page.locator("[data-page-discard]").click();
+  await expect(summary).toHaveText("Person_A · Neuer Sub · Stufe 1");
 
   const overlay = await openOverlay(page);
   const requested: string[] = [];

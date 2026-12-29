@@ -5,6 +5,7 @@ import { giftTestFields } from "../../src/dashboard/rules/gift-rules-ui";
 import {
   effectiveTestPerson, personCheckFields, personSendTest, personTestError, testPeople
 } from "../../src/dashboard/rules/rule-test-person";
+import { NO_TEST_INPUT, ruleTestValues } from "../../src/dashboard/rules/rule-test-values";
 import { RuleTestPanel } from "../../src/dashboard/rules/RuleTestPanel";
 import type { PersonalMediaPerson } from "../../src/shared/personal-media";
 import type { Rule, RuleCondition } from "../../src/shared/types";
@@ -85,11 +86,16 @@ describe("error of a test with a person", () => {
 describe("rule test panel", () => {
   afterEach(cleanup);
 
+  const test = ruleTestValues(rule([]), [], NO_TEST_INPUT, { gift: false, person: null });
+
   function panel(extra: Partial<Parameters<typeof RuleTestPanel>[0]> = {}) {
-    return render(<RuleTestPanel target="Regel" pane="edit" summary="Beispielwerte" preview={null} lists={[]}
+    const view = render(<RuleTestPanel target="Regel" pane="edit" who="Mara" facts={["Stufe 1"]} preview={null} lists={[]}
       forceValue="" forceChoices={[]} onForceChoice={() => {}} includesGifts={false} giftTest={false}
       onTestAs={() => {}} sideEffects={false} runActions={false} onRunActions={() => {}} dirty={false} confirmed checkable loaded
-      busy={false} testReady testing={false} onCheck={async () => {}} onSend={async () => {}} {...extra} />);
+      busy={false} testReady testing={false} onCheck={async () => {}} onSend={async () => {}} people={[]} personId={null}
+      onPerson={() => {}} ruleKey="1" test={test} input={NO_TEST_INPUT} onInput={() => {}} onReset={() => {}} {...extra} />);
+    fireEvent.click(view.getByRole("button", { name: "Testwerte einstellen" }));
+    return view;
   }
 
   const select = (container: HTMLElement) =>
@@ -97,22 +103,20 @@ describe("rule test panel", () => {
 
   it("shows nothing new without people", () => {
     expect(select(panel().container)).toBeNull();
-    cleanup();
-    expect(select(panel({ people: [], personId: null, onPerson: () => {} }).container)).toBeNull();
   });
 
-  it("offers the people by display name above the forced outcome, preset to the first row", () => {
-    const view = panel({ people: [anna, ben], personId: null, onPerson: () => {} });
+  it("offers the people by display name above the variant, preset to the first row", () => {
+    const view = panel({ people: [anna, ben] });
     const field = view.getByRole("combobox", { name: /^Person/u }) as unknown as HTMLSelectElement;
     expect(field).toBe(select(view.container));
     expect(field.value).toBe("1001");
     expect([...field.options].map((option) => option.textContent)).toEqual(["Person_A", "Person_B"]);
-    const forced = view.container.querySelector("[data-force-choice]")!;
+    const forced = view.getByRole("combobox", { name: "Variante" });
     expect(field.compareDocumentPosition(forced) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("shows the first row when the chosen person left the table", () => {
-    expect(select(panel({ people: [anna, ben], personId: "1009", onPerson: () => {} }).container)!.value).toBe("1001");
+    expect(select(panel({ people: [anna, ben], personId: "1009" }).container)!.value).toBe("1001");
   });
 
   it("reports the chosen person", () => {
@@ -120,5 +124,13 @@ describe("rule test panel", () => {
     const view = panel({ people: [anna, ben], personId: "1001", onPerson });
     fireEvent.change(select(view.container)!, { target: { value: "1002" } });
     expect(onPerson).toHaveBeenCalledExactlyOnceWith("1002");
+  });
+
+  it("opens the same window from the text", () => {
+    const view = panel();
+    fireEvent.submit(view.container.querySelector("dialog form")!);
+    expect(view.queryByRole("dialog")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Test Regel: Mara · Stufe 1" }));
+    expect(view.getByRole("dialog")).toBeInTheDocument();
   });
 });

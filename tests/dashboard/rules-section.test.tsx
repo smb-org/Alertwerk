@@ -12,6 +12,7 @@ import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
 import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 import { sceneAlert } from "./scene-test-utils";
+import { testSetting } from "./test-setting";
 
 const roundTripRule = {
   id: 77, record_id: "rule-record-77", event_type: "channel.raid", position: 0, enabled: false,
@@ -1271,7 +1272,7 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
-    (window.document.querySelector("[data-run-actions]") as unknown as HTMLInputElement).checked = true;
+    testSetting("[data-run-actions]")!.checked = true;
     expect((window.document.querySelector("[data-rule-test-send]") as unknown as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -1293,7 +1294,7 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     const rangeSend = window.document.querySelector("[data-rule-test-send]") as unknown as HTMLButtonElement;
-    expect(window.document.querySelector("[data-run-actions]")).toBeNull();
+    expect(testSetting("[data-run-actions]")).toBeNull();
     Object.defineProperty(window, "confirm", { value: vi.fn(() => true), configurable: true });
     expect(rangeSend.disabled).toBe(false);
     fireEvent.click(rangeSend);
@@ -1320,7 +1321,7 @@ describe("rules page editor", () => {
     }));
     await vi.waitFor(() => expect(zeroWindow.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     const zeroSend = zeroWindow.document.querySelector("[data-rule-test-send]") as unknown as HTMLButtonElement;
-    expect(zeroWindow.document.querySelector("[data-run-actions]")).toBeNull();
+    expect(testSetting("[data-run-actions]")).toBeNull();
     expect(zeroSend.disabled).toBe(false);
     fireEvent.click(zeroSend);
     await vi.waitFor(() => expect(zeroRequests).toHaveLength(1));
@@ -1620,14 +1621,14 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector("[data-rule-check]") as unknown as HTMLButtonElement);
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/77/preview"))).toBe(true));
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='78'] .rule-info") as unknown as HTMLButtonElement);
-    expect(window.document.querySelector("[data-rule-results]")?.children).toHaveLength(0);
+    expect(window.document.querySelector("[data-rule-results]")).toBeNull();
     finishPreview(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Old rule result" }));
     await act(async () => { await Promise.resolve(); });
-    expect(window.document.querySelector("[data-rule-results]")?.textContent).not.toContain("passt");
+    expect(window.document.querySelector("[data-rule-results]")).toBeNull();
     expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old rule result");
   });
 
-  // Seit #205 prüft „Bedingungen prüfen“ den Entwurf, statt erst Speichern zu verlangen.
+  // Seit #205 prüft „Würde die Regel greifen?“ den Entwurf, statt erst Speichern zu verlangen.
   it("checks the draft and names it while the draft is dirty", async () => {
     let previews = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2240,7 +2241,7 @@ describe("rules page editor", () => {
     fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Changed while checking" } });
     finishPreview(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Old check" }));
     await act(async () => { await Promise.resolve(); });
-    expect(window.document.querySelector("[data-rule-results]")?.textContent).not.toContain("passt");
+    expect(window.document.querySelector("[data-rule-results]")).toBeNull();
     expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old check");
   });
 
@@ -3147,7 +3148,7 @@ describe("rules page editor", () => {
     });
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("[data-rule-test-send]")).toBeEnabled());
-    const forceChoice = window.document.querySelector("[data-force-choice]") as unknown as HTMLSelectElement;
+    const forceChoice = testSetting<HTMLSelectElement>("[data-force-choice]")!;
     expect([...forceChoice.options].map((option) => option.value)).toEqual([""]);
     fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
     await vi.waitFor(() => expect(previewBody).toBeDefined());
@@ -3686,7 +3687,7 @@ describe("rule preview in the side column", () => {
   const drawn = () => card().querySelector("[data-sidebar-preview-canvas] [data-layer-id=main] span")?.textContent ?? null;
   const caption = () => card().querySelector("[data-sidebar-caption]")?.textContent ?? null;
   const variant = () => card().querySelector("[data-rule-preview-variant]")?.textContent ?? null;
-  const force = (value: string) => fireEvent.change(find("[data-force-choice]")!, { target: { value } });
+  const force = (value: string) => fireEvent.change(testSetting("[data-force-choice]")!, { target: { value } });
   const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`)!);
   const openType = (type: string) => {
     if (type === "channel.cheer") openCheer(window);
@@ -3982,7 +3983,7 @@ describe("rule preview in the side column", () => {
       fireEvent.click(find("#rules [data-rule-id='77'] [aria-label='Regel löschen']")!);
       await vi.waitFor(() => expect(find("#rules [data-rule-id='77']")).toBeNull());
       await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 60 %"));
-      expect((document.querySelector("[data-force-choice]") as unknown as { value: string }).value).toBe("");
+      expect(testSetting<HTMLSelectElement>("[data-force-choice]")!.value).toBe("");
       // Ohne Stream und ohne Entwurf keine Rückfrage, dafür „Rückgängig“ in der Meldung.
       expect(confirm).not.toHaveBeenCalled();
     });
@@ -3996,7 +3997,7 @@ describe("rule preview in the side column", () => {
       fireEvent.click(find("[data-rule-template]")!);
       fireEvent.click(find('[data-template-kind="Topfi teilweise"]')!);
       await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 30 %"));
-      expect((document.querySelector("[data-force-choice]") as unknown as { value: string }).value).toBe("");
+      expect(testSetting<HTMLSelectElement>("[data-force-choice]")!.value).toBe("");
     });
   });
 
@@ -4016,7 +4017,7 @@ describe("rule preview in the side column", () => {
   });
 
 
-  describe("after „Bedingungen prüfen“", () => {
+  describe("after „Würde die Regel greifen?“", () => {
     const CHOICES = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];
     const checked = { matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "GEPRÜFT" };
     const gone = () => {
@@ -4146,6 +4147,8 @@ describe("own test values of a rule", () => {
         return Response.json({ ok: true });
       }
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [sceneAlert({ id: 3, name: "Alert 3" })] });
+      if (url.pathname.includes("/media")) return Response.json({ media: [] });
+      if (url.pathname.endsWith("/users/lookup")) return Response.json({ users: [], not_found: [] });
       if (url.pathname.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
       const type = url.searchParams.get("event_type");
       return Response.json({ rules: rules.filter((rule) => !type || rule.event_type === type) });
@@ -4153,7 +4156,7 @@ describe("own test values of a rule", () => {
     return sent;
   }
   const find = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
-  const facts = () => find(".test-facts").textContent;
+  const facts = () => find("[data-test-summary]").textContent;
   const chatPreview = () => find("[data-always-actions] [data-text-preview]").textContent;
   const button = (name: string) => within(document.body).getByRole("button", { name });
   const dialog = () => within(document.body).getByRole("dialog");
@@ -4180,13 +4183,13 @@ describe("own test values of a rule", () => {
   it("shows the derived values as preset and sends own ones to check and test", async () => {
     const sent = mount();
     await open(77);
-    expect(facts()).toBe(": Anzahl Raider 50");
+    expect(facts()).toBe("Raider42 · 50 Zuschauer");
     fireEvent.click(button("Testwerte einstellen"));
     expect(within(dialog()).getByRole("slider", { name: /Zuschauer/u })).toHaveValue("50");
     type("textbox", /Name/u, "Kim");
     type("slider", /Zuschauer/u, "64");
     done();
-    expect(facts()).toBe(": eigene Werte: Name Kim, Zuschauer 64");
+    expect(facts()).toBe("Kim · 64 Zuschauer");
     expect(chatPreview()).toBe("Kim bringt 64");
     const { checked, played } = await checkAndSend(sent);
     expect(played.fields).toEqual({ from_broadcaster_user_name: "Kim", viewers: 64 });
@@ -4200,13 +4203,13 @@ describe("own test values of a rule", () => {
     change();
     fireEvent.click(within(dialog()).getByRole("button", { name: "Zurücksetzen" }));
     done();
-    expect(facts()).toBe(": Anzahl Raider 50");
+    expect(facts()).toBe("Raider42 · 50 Zuschauer");
     change();
     done();
     await open(78);
-    expect(facts()).toBe(": Anzahl Raider 50");
+    expect(facts()).toBe("Raider42 · 50 Zuschauer");
     await open(77);
-    expect(facts()).toBe(": Anzahl Raider 50");
+    expect(facts()).toBe("Raider42 · 50 Zuschauer");
   });
 
   describe("when the same rule is opened again", () => {
@@ -4218,15 +4221,15 @@ describe("own test values of a rule", () => {
       setName();
       fireEvent.click(find("[data-pane-back]"));
       await open(77);
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
       fireEvent.click(button("Linienplan"));
       await vi.waitFor(() => expect(find("[data-rule-stop='77']")).not.toBeNull());
       fireEvent.click(find("[data-rule-stop='77']"));
       await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
       await open(78);
       await open(77);
-      expect(facts()).toBe(": Anzahl Raider 50");
+      expect(facts()).toBe("Raider42 · 50 Zuschauer");
     });
 
     it("keeps those of a rule nobody has chosen yet", async () => {
@@ -4234,7 +4237,7 @@ describe("own test values of a rule", () => {
       await vi.waitFor(() => expect(find<HTMLTextAreaElement>("#name").value).toBe("Round trip"));
       setName();
       await open(77);
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
     });
 
     it("keeps those of a new rule until it is another draft", async () => {
@@ -4245,9 +4248,9 @@ describe("own test values of a rule", () => {
       fireEvent.change(find("#name"), { target: { value: "Frisch" } });
       fireEvent.click(find("[data-new-rule]"));
       expect(find<HTMLTextAreaElement>("#name").value).toBe("Frisch");
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
       await open(77);
-      expect(facts()).toBe(": Anzahl Raider 50");
+      expect(facts()).toBe("Raider42 · 50 Zuschauer");
     });
 
     it("drops those of a discarded new rule with the next new one", async () => {
@@ -4259,7 +4262,7 @@ describe("own test values of a rule", () => {
       discardRules();
       fireEvent.click(find("[data-new-rule]"));
       expect(find<HTMLTextAreaElement>("#name").value).not.toBe("Frisch");
-      expect(facts()).toBe(": Beispielwerte");
+      expect(facts()).toBe("Raider42 · 5 Zuschauer");
     });
   });
 
@@ -4274,7 +4277,7 @@ describe("own test values of a rule", () => {
       conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] } } : rule);
     await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.rules("1234") }); });
     await vi.waitFor(() => expect(kind("Resub")).toBeChecked());
-    expect(facts()).not.toContain("eigene Werte");
+    expect(facts()).toBe("Mara · Resub · Stufe 1 · 6 Monate");
   });
 
   describe("when the shown rule changes by itself", () => {
@@ -4289,7 +4292,7 @@ describe("own test values of a rule", () => {
       rules = [SECOND, SUB];
       await reload();
       await vi.waitFor(() => expect(shownRule()).toBe("Zweite"));
-      expect(facts()).toBe(": Anzahl Raider 50");
+      expect(facts()).toBe("Raider42 · 50 Zuschauer");
     });
 
     it("closes the open window with the rule that is gone, not with another one", async () => {
@@ -4311,11 +4314,11 @@ describe("own test values of a rule", () => {
       mount();
       await vi.waitFor(() => expect(shownRule()).toBe("Round trip"));
       setName();
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
       rules = [SECOND, RAID, SUB];
       await reload();
       await vi.waitFor(() => expect(shownRule()).toBe("Zweite"));
-      expect(facts()).toBe(": Anzahl Raider 50");
+      expect(facts()).toBe("Raider42 · 50 Zuschauer");
     });
 
     it("keeps the values of the open rule when another one is deleted, not when it is itself", async () => {
@@ -4330,10 +4333,10 @@ describe("own test values of a rule", () => {
       await reload();
       await remove(78);
       expect(shownRule()).toBe("Round trip");
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
       await remove(77);
       await vi.waitFor(() => expect(shownRule()).toBe("Dritte"));
-      expect(facts()).toBe(": Anzahl Raider 50");
+      expect(facts()).toBe("Raider42 · 50 Zuschauer");
     });
 
     it("keeps the values of a new rule when it is saved", async () => {
@@ -4345,7 +4348,7 @@ describe("own test values of a rule", () => {
       fireEvent.click(button("Testwerte einstellen"));
       saveRules();
       await vi.waitFor(() => expect(find<HTMLInputElement>("#rule-id").value).toBe("90"));
-      expect(facts()).toContain("Name Kim");
+      expect(facts()).toMatch(/^Kim · /u);
       expect(within(dialog()).getByRole("textbox", { name: /Name/u })).toHaveValue("Kim");
     });
   });
@@ -4361,9 +4364,6 @@ describe("own test values of a rule", () => {
     fireEvent.click(button("Testwerte einstellen"));
     type("slider", /Zuschauer/u, "20");
     expect(find("[data-rule-verdict]")).toBeNull();
-    // Escape schließt nur das Fenster, nicht die Klappe darunter.
-    fireEvent.keyDown(within(dialog()).getByRole("slider", { name: /Zuschauer/u }), { key: "Escape" });
-    expect(find<HTMLDetailsElement>("details.test-values").open).toBe(true);
     done();
 
     fireEvent.click(find("[data-rule-check]"));
@@ -4411,7 +4411,7 @@ describe("own test values of a rule", () => {
     fireEvent.click(kind("Resub"));
     type("slider", /Monate/u, "12");
     type("textbox", /Nachricht/u, "Ein Jahr!");
-    expect(facts()).toBe(": eigene Werte: Resub, Monate 12 …");
+    expect(facts()).toBe("Mara · Resub · Stufe 1 · 12 Monate · „Ein Jahr!“");
     expect(chatPreview()).toBe("Mara|12|Ein Jahr!|");
     const resub = await play();
     expect(resub.played).toMatchObject({ type: "channel.subscription.message",
@@ -4429,9 +4429,8 @@ describe("own test values of a rule", () => {
     expect(kind("Neuer Sub")).toBeChecked();
     done();
 
-    fireEvent.click(find('[data-test-as="gift"]'));
-    fireEvent.click(button("Testwerte einstellen"));
-    expect(within(dialog()).queryByRole("radio")).toBeNull();
+    fireEvent.click(testSetting('[data-test-as="gift"]')!);
+    expect(within(dialog()).queryByRole("radio", { name: "Resub" })).toBeNull();
     type("slider", /Anzahl Subs/u, "20");
     done();
     expect(chatPreview()).toBe("Mara|||20");
@@ -4442,7 +4441,7 @@ describe("own test values of a rule", () => {
 
   describe("extra actions and the check button", () => {
     const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`));
-    const extras = () => within(document.body).queryByRole("checkbox", { name: "Zusatzaktionen ausführen", hidden: true });
+    const extras = () => testSetting("[data-run-actions]");
     const removeCondition = () => fireEvent.click(find("#conditions [aria-label='Bedingung entfernen']"));
 
     it("offers the box only for a rule with extra actions and never runs them from a hidden one", async () => {
@@ -4475,7 +4474,7 @@ describe("own test values of a rule", () => {
       fireEvent.click(extras()!);
       for (const [choice, asked] of [["0", 0], ["1", 1], ["", 2]] as const) {
         const before = sent.length;
-        fireEvent.change(find("[data-force-choice]"), { target: { value: choice } });
+        fireEvent.change(testSetting("[data-force-choice]")!, { target: { value: choice } });
         expect(extras()).toBeChecked();
         fireEvent.click(find("[data-rule-test-send]"));
         await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
@@ -4499,7 +4498,7 @@ describe("own test values of a rule", () => {
       const gone = () => {
         expect(find("[data-rule-check]")).toBeNull();
         expect(find("[data-rule-verdict]")).toBeNull();
-        expect(find("[data-rule-check-hint]")).toBeEmptyDOMElement();
+        expect(find("[data-rule-check-hint]")).toBeNull();
         expect(caption()).not.toBe("GEPRÜFT");
       };
 
@@ -4524,18 +4523,94 @@ describe("own test values of a rule", () => {
       mount(undefined, [RAID, PLAIN,
         { ...PLAIN, id: 83, record_id: "rule-record-83", name: "Sonst", is_fallback: true, position: 3 }]);
       await open(77);
-      expect(button("Bedingungen prüfen")).toHaveAccessibleDescription("Spielt nichts ab.");
+      expect(button("Würde die Regel greifen?")).toHaveAccessibleDescription("Spielt nichts ab.");
       for (const id of [82, 83]) {
         await open(id);
         expect(find("[data-rule-check]")).toBeNull();
-        expect(find("[data-rule-check-hint]")).toBeEmptyDOMElement();
+        expect(find("[data-rule-check-hint]")).toBeNull();
+        expect(find("[data-rule-send-hint]")).toBeEmptyDOMElement();
       }
       select(82);
       fireEvent.change(find("#name"), { target: { value: "Neu" } });
-      expect(find("[data-rule-check-hint]")).toBeEmptyDOMElement();
+      expect(find("[data-rule-check-hint]")).toBeNull();
+      expect(find("[data-rule-test-send]")).toHaveAccessibleDescription("Zum Abspielen erst speichern");
       fireEvent.click(find("#add-condition"));
       expect(find("[data-rule-check]")).toBeEnabled();
       expect(find("[data-rule-check-hint]")).toHaveTextContent("Prüft den ungespeicherten Entwurf.");
+      expect(find("[data-rule-send-hint]")).toHaveTextContent("Zum Abspielen erst speichern");
+    });
+
+    it("offers the check only for conditions besides the table of people", async () => {
+      const table = { field: "twitch.user_id", op: "personal_media",
+        value: { people: [{ user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [1] }] } };
+      const people = { ...SUB, conditions: { v: 1, all: [table] } };
+      mount(undefined, [people, { ...TIER_SUB, conditions: { v: 1, all: [table, ...TIER_SUB.conditions.all] } }]);
+      await open(79, "alertwerk.sub");
+      expect(facts()).toBe("Person_A · Neuer Sub · Stufe 1");
+      expect(find("[data-rule-check]")).toBeNull();
+      await open(81);
+      expect(find("[data-rule-check]")).toBeEnabled();
+    });
+
+    it("closes the result with Escape, the button and a click beside it, not with one in the line", async () => {
+      mount();
+      await open(77);
+      const check = async () => {
+        fireEvent.click(find("[data-rule-check]"));
+        await vi.waitFor(() => expect(find("[data-rule-verdict]")).toHaveFocus());
+      };
+      const closed = () => {
+        expect(find("[data-rule-verdict]")).toBeNull();
+        expect(find("[data-rule-check]")).toHaveAttribute("aria-expanded", "false");
+      };
+      await check();
+      expect(find("[data-rule-check]")).toHaveAttribute("aria-expanded", "true");
+      fireEvent.keyDown(find("[data-rule-verdict]"), { key: "Escape" });
+      closed();
+      expect(find("[data-rule-check]")).toHaveFocus();
+      await check();
+      fireEvent.click(within(find(".test-pop")).getByRole("button", { name: "Schließen" }));
+      closed();
+      expect(find("[data-rule-check]")).toHaveFocus();
+      await check();
+      fireEvent.pointerDown(find("[data-rule-test-send]"));
+      // Das Fenster „Testwerte“ und Escape darin lassen das Ergebnis stehen, solange sich nichts ändert.
+      fireEvent.click(button("Testwerte einstellen"));
+      fireEvent.pointerDown(dialog());
+      fireEvent.keyDown(within(dialog()).getByRole("slider", { name: /Zuschauer/u }), { key: "Escape" });
+      done();
+      expect(find("[data-rule-verdict]")).not.toBeNull();
+      fireEvent.pointerDown(find("#name"));
+      closed();
+    });
+
+    it("names what differs in the text and resets everything the window sets", async () => {
+      const alert = { type: "alert", alert_id: 3 };
+      const choices = [{ weight_pct: 50, actions: [alert] }, { weight_pct: 50, actions: [alert] }];
+      vi.stubGlobal("confirm", () => true);
+      const sent = mount(undefined, [{ ...SUB, include_gifts: true, choices,
+        always_actions: [{ type: "counter", counter: "subs", delta: 1 }], conditions: { v: 1, all: [{ field: "twitch.user_id",
+          op: "personal_media", value: { people: ["a", "b"].map((key, index) => ({ user_id: String(1001 + index),
+            login: "person_" + key, display_name: "Person_" + key.toUpperCase(), media_ids: [1] })) } }] } }]);
+      await open(79, "alertwerk.sub");
+      const change = (selector: string, value: string) => fireEvent.change(testSetting(selector)!, { target: { value } });
+      change("[data-test-person]", "1002");
+      change("[data-force-choice]", "1");
+      fireEvent.click(testSetting("[data-run-actions]")!);
+      fireEvent.click(testSetting('[data-test-kind="renewal"]')!);
+      expect(facts()).toBe("Person_B · Resub · Stufe 1 · 6 Monate · Variante 2 · mit Zusatzaktionen");
+      fireEvent.click(testSetting('[data-test-as="gift"]')!);
+      expect(facts()).toBe("Person_B · als Geschenk · Stufe 1 · 1 Sub · Variante 2 · mit Zusatzaktionen");
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Zurücksetzen" }));
+      expect(facts()).toBe("Person_A · Neuer Sub · Stufe 1");
+      expect(testSetting('[data-test-as="sub"]')).toBeChecked();
+      expect(testSetting("[data-run-actions]")).not.toBeChecked();
+      expect(testSetting<HTMLSelectElement>("[data-force-choice]")!.value).toBe("");
+      done();
+      fireEvent.click(find("[data-rule-test-send]"));
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]!.body).toMatchObject({ type: "channel.subscribe", run_fx: false, force_person_id: "1001" });
+      expect(sent[0]!.body).not.toHaveProperty("force_choice");
     });
 
     it.each(["result", "button"])("keeps the focus when the last condition goes while the %s has it", async (holder) => {
@@ -4547,14 +4622,7 @@ describe("own test values of a rule", () => {
       removeCondition();
       expect(find("[data-rule-verdict]")).toBeNull();
       expect(find("[data-rule-check]")).toBeNull();
-      const summary = find(".test-values>summary");
-      expect(summary).toHaveFocus();
-      expect(summary).toHaveClass("float-trigger");
-      fireEvent(window, new Event("resize"));
-      act(() => find("[data-force-choice]").focus());
-      fireEvent.keyDown(find("[data-force-choice]"), { key: "Escape" });
-      expect(find<HTMLDetailsElement>("details.test-values").open).toBe(false);
-      expect(summary).toHaveFocus();
+      expect(find("[data-test-summary]")).toHaveFocus();
     });
 
     it("says at a chat reply who sends it, also in a variant", async () => {
