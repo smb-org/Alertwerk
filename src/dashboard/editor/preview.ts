@@ -13,7 +13,7 @@ import type { AlertDocument, CanvasSize, EventType, RenderState, ResolvedScene, 
 import { normalizePolicyText } from "../../text-policy";
 import { playableVoiceOrder } from "../../shared/voice-parts";
 import { samplePieceSpans, sceneVoiceTimes, type SceneSampleVoice, type VoiceSpan } from "../../shared/voice-parts-plan";
-import { subTestPlaceholders, testPlaceholders } from "../rules/rule-test-fields";
+import { testPlaceholders } from "../rules/rule-test-fields";
 import type { EditorSnapshot } from "./store";
 
 export interface EditorMedia {
@@ -56,11 +56,11 @@ export const eventLabels: Record<string, string> = {
 
 /** Nur für Platzhalter, die das Ereignis nicht füllt (#39), und für `{ai}`; alles andere kommt aus dem Beispielereignis. */
 const examples: Record<string, string> = {
-  name: SAMPLE.viewer.name, channel: SAMPLE.channel.name, viewers: "24", category: "Just Chatting",
+  name: SAMPLE.viewer.name, channel: SAMPLE.channel.name, viewers: "24", category: SAMPLE.category,
   tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "1",
   amount: "100", total_gifted: "250", months: "6", streak: "3", message: SAMPLE.message,
   type: "power_up", reward: SAMPLE.reward, cost: "500", level: "3", total: "1200", goal: "1600",
-  progress: "75", command: "!hallo", args: "an alle", count: "12",
+  progress: "75", command: SAMPLE.command, args: SAMPLE.args, count: "12",
   ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
 };
 
@@ -100,16 +100,14 @@ export function placeholderNames(type: string): string[] {
  * Example values for the placeholders. What the event fills live comes from its test event, so preview and test show
  * the same. `onlyLive` is the rule preview: whatever the event leaves empty stays empty. Editor, tiles and scene fill
  * those with an example (#39), but never the name of an anonymous event.
- * With the `conditions` of a sub rule the event values are those of its test; `values` are own test values on top,
- * with the paths of `test-values.ts`.
+ * With the `conditions` of a sub or chat rule the event values are those of its test; `values` are own test values on
+ * top, with the paths of `test-values.ts`. `event` is the phrase of the test event, without an example command.
  */
 export function examplePlaceholdersForType(type: string, onlyLive = false,
   conditions?: RuleConditions, values: Record<string, unknown> = {}): Record<string, string> {
   const own = PLACEHOLDERS_BY_EVENT[type as EventType] as readonly string[] | undefined;
   const live = new Set<string>([...(own ?? []), ...alwaysPlaceholders]);
-  const filled = !own ? {}
-    : conditions && (type === "channel.subscribe" || type === "channel.subscription.message")
-      ? subTestPlaceholders(type, conditions, values) : testPlaceholders(type as EventType, values);
+  const filled = own ? testPlaceholders(type as EventType, conditions, values) : {};
   const placeholder = (key: string): string => {
     const example = examples[key] ?? "";
     if (key === "ai") return example;
@@ -118,7 +116,8 @@ export function examplePlaceholdersForType(type: string, onlyLive = false,
     const value = String(filled[key] ?? "");
     return value || onlyLive || key === "name" ? value : example;
   };
-  return Object.fromEntries([...allPlaceholderNames].map((key) => [key, placeholder(key)]));
+  return { ...Object.fromEntries([...allPlaceholderNames].map((key) => [key, placeholder(key)])),
+    event: String(filled.event ?? "") };
 }
 
 /**
@@ -136,6 +135,8 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
   const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions);
   const placeholders = extreme ? { ...examplesForType, ...extremeExamples } : examplesForType;
+  // The phrase follows the extreme values; that of a chat message has none and keeps the real command.
+  if (extreme && type !== "channel.chat.message") placeholders.event = eventPhrase(type, placeholders);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
     .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
@@ -357,7 +358,5 @@ export function tilePreviewType(alert: { name: string; doc: AlertDocument }): st
 }
 
 export function sampleTextForTemplate(value: string, type: string): string {
-  const placeholders = examplePlaceholdersForType(type);
-  placeholders.event = eventPhrase(type, placeholders);
-  return renderTemplate(value, placeholders);
+  return renderTemplate(value, examplePlaceholdersForType(type));
 }

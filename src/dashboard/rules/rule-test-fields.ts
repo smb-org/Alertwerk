@@ -3,21 +3,52 @@ import { concreteSubType } from "../../shared/subscription";
 import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
 import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
-import { fixtureFor, testFixture } from "../../fixtures";
+import { fixtureFor, fixtureValue, SAMPLE, testFixture } from "../../fixtures";
+import { normalizePolicyText } from "../../text-policy";
 
-/** Die Platzhalter, die ein Test mit diesen Werten füllt; Pfade wie in `test-values.ts` und aus `ruleTestFields`. */
-export function testPlaceholders(type: EventType, fields: Record<string, unknown> = {}): Record<string, string | number | null> {
+type Placeholders = Record<string, string | number | null>;
+
+function parsedPlaceholders(type: EventType, fields: Record<string, unknown>): Placeholders | null {
   const event = testFixture(type, fields);
   if (type === "channel.subscribe") event.alertwerk_sub = subscriptionUpgradeTestStamp(fields);
   const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
-  return parsed.ok ? parsed.event.placeholders : {};
+  return parsed.ok ? parsed.event.placeholders : null;
 }
 
-/** Die Platzhalter, die ein Test dieser Sub-Regel füllt; ein neuer Sub ist ein Erstsub oder, wenn verlangt, ein Upgrade. */
-export function subTestPlaceholders(type: EventType, conditions: Rule["conditions"],
-  values: Record<string, unknown> = {}): Record<string, string | number | null> {
-  return testPlaceholders(type, { ...ruleTestFields({ event_type: "alertwerk.sub", conditions },
-    fieldsForRuleEvent("alertwerk.sub")), ...values });
+/**
+ * Die Platzhalter, die ein Test füllt, die eine Stelle für alle Vorschauen. `conditions` sind die einer Sub- oder
+ * Chat-Regel, `values` eigene Testwerte darüber; Pfade wie in `test-values.ts`. Ergibt eine unfertige Bedingung kein
+ * gültiges Ereignis, gelten die eigenen Werte allein, notfalls das Beispielereignis.
+ * Ist die Chatnachricht kein Befehl, stehen in `{command}` und `{args}` Beispiele; `{event}` bleibt der echte Satz.
+ */
+export function testPlaceholders(type: EventType, conditions?: Rule["conditions"],
+  values: Record<string, unknown> = {}): Placeholders {
+  const ruleType = type === "channel.subscribe" || type === "channel.subscription.message" ? "alertwerk.sub"
+    : type === "channel.chat.message" ? type : null;
+  const derived = conditions && ruleType
+    ? ruleTestFields({ event_type: ruleType, conditions }, fieldsForRuleEvent(ruleType)) : {};
+  const placeholders = parsedPlaceholders(type, { ...derived, ...values }) ?? parsedPlaceholders(type, values) ??
+    parsedPlaceholders(type, {})!;
+  return type === "channel.chat.message" && !placeholders.command
+    ? { ...placeholders, command: SAMPLE.command, args: SAMPLE.args } : placeholders;
+}
+
+/** Ein Beispielwert, der nicht in `excluded` steht: der des Beispielereignisses, sonst ein anderer passender. */
+function sampleExcept(type: EventType, path: string, isId: boolean, excluded: readonly unknown[]): unknown {
+  // Gröber als der Vergleich der Regeln: Was hier verschieden ist, ist es dort auch.
+  const comparable = (value: unknown): unknown => typeof value === "string" ? normalizePolicyText(value).toLowerCase() : value;
+  const taken = new Set(excluded.map(comparable));
+  const others: string[] = isId ? []
+    : path.endsWith("_login") ? [SAMPLE.viewer.login, SAMPLE.guest.login]
+      : path.endsWith("_name") ? [SAMPLE.viewer.name, SAMPLE.guest.name]
+        : path === "message" || path === "message.text" || path === "user_input" ? [SAMPLE.otherMessage] : ["Beispiel"];
+  const found = [fixtureValue(fixtureFor(type), path), ...others]
+    .find((value) => ["string", "number", "boolean"].includes(typeof value) && !taken.has(comparable(value)));
+  if (found !== undefined) return found;
+  let count = 2;
+  const numbered = (): string => `${others.at(-1) ?? ""}${String(count)}`;
+  while (taken.has(comparable(numbered()))) count += 1;
+  return numbered();
 }
 
 export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fields: FieldDescriptor[]): Record<string, unknown> {
@@ -45,7 +76,9 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
       ["ctx.sub_kind", "ctx.sub_months", "ctx.sub_streak_months"].includes(condition.field);
     if (!isTwitchField && !isUpgradeField && !isSubField) continue;
     const descriptor = fields.find((item) => item.field === condition.field);
-    let value = condition.value;
+    const sample = (excluded: readonly unknown[]): unknown => sampleExcept(fixtureType ?? rule.event_type as EventType,
+      condition.field.replace(/^twitch\./u, ""), descriptor?.type === "id", excluded);
+    let value: unknown = condition.value;
     if (Array.isArray(value)) value = value[0] ?? "";
     const enumAlternative = descriptor?.type === "enum"
       ? descriptor.enumValues?.find((item) => !((condition.op === "neq" ? [condition.value] :
@@ -61,7 +94,7 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
       else value = typeof value === "number" ? value + 1 : value;
     } else if (condition.op === "neq") {
       value = descriptor?.type === "enum" ? enumAlternative ?? value
-        : typeof value === "number" ? value + 1 : String(value) === "Preview" ? "Preview 2" : "Preview";
+        : typeof value === "number" ? value + 1 : sample([condition.value]);
     }
     else if ((condition.op === "gte" || condition.op === "lte") && Number.isFinite(Number(value))) value = Number(value);
     else if (condition.op === "between") {
@@ -72,8 +105,9 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
       value = Math.min(Math.floor(high), Math.max(Math.ceil(low), Math.ceil(low)));
     } else if (condition.op === "in" && Array.isArray(condition.value)) value = condition.value[0] ?? "";
     else if (condition.op === "nin") value = descriptor?.type === "int" ? 999
-      : descriptor?.type === "enum" ? enumAlternative ?? value : "Preview";
-    else if (condition.op === "contains") value = String(value || "Preview");
+      : descriptor?.type === "enum" ? enumAlternative ?? value
+        : sample(Array.isArray(condition.value) ? condition.value : [condition.value]);
+    else if (condition.op === "contains") value = String(value || sample([]));
     const fixtureField = isTwitchField ? condition.field.slice(7) : condition.field;
     values[fixtureField] = value;
     explicitFields.add(fixtureField);

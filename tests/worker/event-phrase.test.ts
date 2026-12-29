@@ -23,7 +23,7 @@ const samples: Record<EventType, { fields: Record<string, unknown>; sentence: st
   "channel.hype_train.begin": { fields: { level: 2 }, sentence: "Hype Train gestartet" },
   "channel.hype_train.progress": { fields: { level: 2 }, sentence: "Hype Train Level 2" },
   "channel.hype_train.end": { fields: { level: 2 }, sentence: "Hype Train beendet bei Level 2" },
-  "channel.chat.message": { fields: { message: { text: "!hallo an alle", fragments: [] } }, sentence: "schreibt !hallo" },
+  "channel.chat.message": { fields: {}, sentence: "schreibt im Chat" },
   "alertwerk.test": { fields: {}, sentence: "testet Alertwerk" },
   "alertwerk.follow_wave": { fields: { count: 11 }, sentence: "11 neue Follower" }
 };
@@ -53,7 +53,8 @@ describe("{event} in Vorschau und Stream", () => {
     ["channel.bits.use", { type: "custom_power_up" }, "nutzt Bits für ein Power-up"],
     ["alertwerk.follow_wave", { count: 1 }, "1 neuer Follower"],
     ["channel.subscription.message", { cumulative_months: 0 }, "hat erneut abonniert"],
-    ["channel.chat.message", { message: { text: "Hallo", fragments: [] } }, "schreibt im Chat"]
+    ["channel.chat.message", { message: { text: "Hallo", fragments: [] } }, "schreibt im Chat"],
+    ["channel.chat.message", { message: { text: "!hallo an alle", fragments: [] } }, "schreibt !hallo"]
   ])("bildet bei %s %o den Satz", (type, fields, sentence) => {
     expect(parsed(type, fields).placeholders.event).toBe(sentence);
   });

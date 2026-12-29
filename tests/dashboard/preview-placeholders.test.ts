@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { examplePlaceholdersForType, placeholderNames, resolveEditorScene } from "../../src/dashboard/editor/preview";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import {
+  examplePlaceholdersForType, placeholderNames, resolveEditorScene, sampleTextForTemplate
+} from "../../src/dashboard/editor/preview";
+import { TextTemplateEditor } from "../../src/dashboard/rules/TextTemplateEditor";
 import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { PLACEHOLDERS_BY_EVENT } from "../../src/shared/catalog";
@@ -56,8 +61,10 @@ describe("example placeholders", () => {
   });
 
   it("never fills a name the catalog does not list for the event", () => {
-    // Die Beispielnachricht ist kein Befehl, der Beispiel-Sub kein Upgrade: Das bleibt leer wie im Test.
-    const empty = (type: string) => ["command", "args", ...(type === "channel.subscribe" ? ["previous_tier", "upgrade_kind"] : [])];
+    // Der Beispiel-Sub ist kein Upgrade, die Beispielnachricht kein Befehl: Das bleibt leer wie im Test, nur der Chat
+    // zeigt einen Beispielbefehl.
+    const empty = (type: string) => type === "channel.chat.message" ? []
+      : ["command", "args", ...(type === "channel.subscribe" ? ["previous_tier", "upgrade_kind"] : [])];
     for (const type of EVENT_TYPES) {
       const filled = Object.entries(examplePlaceholdersForType(type, true))
         .filter(([key, value]) => value !== "" && key !== "ai" && key !== "event" && key !== "channel").map(([key]) => key);
@@ -76,11 +83,13 @@ describe("example placeholders", () => {
       const editor = examplePlaceholdersForType(type);
       for (const name of live) {
         const sent = String(parsed.event.placeholders[name] ?? "");
-        expect(values[name], `${type} ${name}`).toBe(sent);
+        const example = type === "channel.chat.message" ? { command: "!hallo", args: "an alle" }[name] : undefined;
+        expect(values[name], `${type} ${name}`).toBe(example ?? sent);
         // Im Editor steht nur dort ein Beispiel, wo der Test nichts füllt (#39).
         if (sent) expect(editor[name], `${type} ${name}`).toBe(sent);
         else expect(editor[name], `${type} ${name}`).not.toBe("");
       }
+      for (const { event: phrase } of [values, editor]) expect(phrase, type).toBe(parsed.event.placeholders.event);
     }
     expect(examplePlaceholdersForType("channel.raid", true).category).toBe("Just Chatting");
   });
@@ -97,6 +106,41 @@ describe("example placeholders", () => {
     for (const type of ["channel.cheer", "channel.subscription.gift"]) for (const onlyLive of [true, false]) {
       expect(examplePlaceholdersForType(type, onlyLive, undefined, { is_anonymous: true, user_name: "Tom" }).name, type).toBe("");
     }
+  });
+
+  it("keep the sample event when an unfinished condition gives no valid event", () => {
+    const sample = { name: "Mara", months: "6", tier: "Stufe 1", message: "Hallo zusammen!" };
+    for (const [field, op, value] of [["twitch.user_id", "eq", ""], ["twitch.cumulative_months", "gte", Number.NaN],
+      ["twitch.cumulative_months", "in", "3, 6"]] as const) {
+      const all: RuleCondition[] = [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }, { field, op, value }];
+      const values = (own?: Record<string, unknown>) =>
+        examplePlaceholdersForType("channel.subscription.message", true, { v: 1, all }, own);
+      expect(values(), field).toMatchObject(sample);
+      expect(values({ user_name: "Tom" }), field).toMatchObject({ ...sample, name: "Tom" });
+      expect(values({ user_name: "Tom", streak_months: "3, 6" }), field).toMatchObject(sample);
+    }
+  });
+
+  it("show an example command in every chat preview until the message has one", () => {
+    const text = "{command}|{args}|{message}|{event}";
+    const shown = (all: RuleCondition[]) => {
+      const conditions = { v: 1 as const, all };
+      const view = render(createElement(TextTemplateEditor, { eventType: "channel.chat.message", conditions, value: text,
+        onChange: () => undefined }));
+      const field = view.container.querySelector("[data-text-preview]")!.textContent;
+      view.unmount();
+      const { doc } = sceneAlert();
+      const scene = resolveEditorScene(doc, [], { w: 1920, h: 1080 }, "channel.chat.message", "normal", undefined, undefined,
+        text, true, 0, false, conditions);
+      return [field, scene.layers.find((layer) => layer.id === "main")?.text];
+    };
+    const sample = "!hallo|an alle|Hallo zusammen!|schreibt im Chat";
+    expect(shown([])).toEqual([sample, sample]);
+    expect(sampleTextForTemplate(text, "channel.chat.message")).toBe(sample);
+    const command = "!so|Tom|!so Tom|schreibt !so";
+    expect(shown([{ field: "twitch.message.text", op: "eq", value: "!so Tom" }])).toEqual([command, command]);
+    expect(examplePlaceholdersForType("channel.chat.message", false, undefined, { "message.text": "!so Tom" }))
+      .toMatchObject({ command: "!so", args: "Tom", event: "schreibt !so" });
   });
 
   it("offers the editor chips the catalog lists", () => {

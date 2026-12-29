@@ -3,7 +3,7 @@ import type { EventType, Rule, RuleEventType } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import { eventPlaceholderNames } from "../../events";
 import { renderActionTemplate } from "../../actions/template";
-import { subTestPlaceholders, testPlaceholders } from "./rule-test-fields";
+import { testPlaceholders } from "./rule-test-fields";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
   dataAttribute }: {
@@ -34,7 +34,7 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
   const previewEventType: EventType = eventType === "alertwerk.sub"
     ? concreteSubType({ conditions }) : eventType;
   const placeholders = eventPlaceholderNames(previewEventType);
-  const previewValues = samplePlaceholders(previewEventType, conditions);
+  const previewValues = testPlaceholders(previewEventType, conditions);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
     {label && <label htmlFor={id}>{label}</label>}
@@ -51,14 +51,4 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
       <span data-text-preview>{preview || "—"}</span>
     </div>
   </div>;
-}
-
-/**
- * Beispielwerte für die Textvorschau, dieselben wie beim Test: So füllt sich genau, was live gefüllt wird. Nur der
- * Chat trägt eine Befehlsnachricht, bei den anderen bleiben `{command}` und `{args}` leer wie bei einer Nachricht
- * ohne `!`. Die Raid-Kategorie fehlt, denn sie füllen nur Alerts.
- */
-function samplePlaceholders(type: EventType, conditions: Rule["conditions"]): Record<string, string | number | null> {
-  if (type === "channel.subscribe" || type === "channel.subscription.message") return subTestPlaceholders(type, conditions);
-  return testPlaceholders(type, type === "channel.chat.message" ? { "message.text": "!hallo an alle" } : {});
 }

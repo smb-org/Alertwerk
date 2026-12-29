@@ -1,4 +1,4 @@
-import { fixtureFor } from "../../fixtures";
+import { fixtureFor, fixtureValue } from "../../fixtures";
 import type { EventType } from "../../shared/types";
 
 // Werte für das Testpult: je Ereignistyp die Felder, die der Server beim Test überschreibt (Vorgaben aus den Fixtures).
@@ -10,15 +10,11 @@ export type TestField =
 /** Hinweis und Zahl stehen in der Fixture, damit das Fenster zeigt, was der Test ohne eigene Werte sendet. */
 type FieldOf = (sample: Record<string, unknown>) => TestField;
 
-function sampleAt(sample: Record<string, unknown>, path: string): unknown {
-  return path.split(".").reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], sample);
-}
-
 const text = (path: string, label: string): FieldOf => (sample) =>
-  ({ path, label, kind: "text", hint: String(sampleAt(sample, path)) });
+  ({ path, label, kind: "text", hint: String(fixtureValue(sample, path)) });
 const name = (path = "user_name"): FieldOf => text(path, "Name");
 const amount = (path: string, label: string, min: number, max: number, step = 1): FieldOf => (sample) =>
-  ({ path, label, kind: "number", value: Number(sampleAt(sample, path)), min, max, step });
+  ({ path, label, kind: "number", value: Number(fixtureValue(sample, path)), min, max, step });
 const message = (path = "message.text"): FieldOf => text(path, "Nachricht");
 const tier: FieldOf = () => ({ path: "tier", label: "Stufe", kind: "choice",
   options: [["1000", "Stufe 1"], ["2000", "Stufe 2"], ["3000", "Stufe 3"]] });

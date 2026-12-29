@@ -9,7 +9,7 @@ import { fixtureFor, mergeFixtureFields, testFixture } from "../../src/fixtures"
 import { eventPlaceholders } from "../../src/events";
 import { concreteSubType } from "../../src/shared/subscription";
 import { fieldsForRuleEvent } from "../../src/shared/catalog";
-import { ruleTestFields, subTestPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
+import { ruleTestFields, testPlaceholders } from "../../src/dashboard/rules/rule-test-fields";
 import type { RuleCondition } from "../../src/shared/types";
 import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
@@ -163,7 +163,7 @@ describe("Regelentwurf prüfen", () => {
       const type = concreteSubType({ conditions });
       const checked = await (await call(stub, "POST", "/rules/preview", { draft: rule, fields })).json();
       expect(checked, name).toMatchObject({ matched: true, text: expected });
-      expect(text(subTestPlaceholders(type, conditions)), name).toBe(expected);
+      expect(text(testPlaceholders(type, conditions)), name).toBe(expected);
 
       const messageId = `months-${name}`;
       expect(await stub.ingest(type, "1", messageId, Date.now(), mergeFixtureFields(fixtureFor(type, own(stub)), fields),

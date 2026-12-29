@@ -8,7 +8,13 @@ export const SAMPLE = {
   guest: { login: "tom", name: "Tom" },
   channel: { login: "dein_kanal", name: "Dein Kanal" },
   reward: "Hydrate",
-  message: "Hallo zusammen!"
+  category: "Just Chatting",
+  message: "Hallo zusammen!",
+  /** Für Bedingungen, die die Nachricht des Beispielereignisses ausschließen. */
+  otherMessage: "Schönen Abend!",
+  /** Nur für Vorschauen: Als Nachricht der Fixture träfe der Befehl beim Test echte Befehlsregeln. */
+  command: "!hallo",
+  args: "an alle"
 } as const;
 
 export interface FixtureOptions {
@@ -103,6 +109,11 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
     case "alertwerk.follow_wave":
       return { count: 11, started_at: now, ended_at: now };
   }
+}
+
+/** Der Wert eines Beispielereignisses an einem Pfad wie `reward.title`. */
+export function fixtureValue(event: Record<string, unknown>, path: string): unknown {
+  return path.split(".").reduce<unknown>((value, key) => (value as Record<string, unknown> | null | undefined)?.[key], event);
 }
 
 /** Fixture plus Testwerte: ein anonymes Ereignis hat keine Person, auch wenn ein Name in den Werten steht. */

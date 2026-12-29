@@ -2,6 +2,7 @@ import { type CtxSnapshot, type EventType, type Rule, ruleEventTypeFor } from ".
 import { fieldsForEvent, SUB_UPGRADE_CONTEXT_FIELDS } from "../shared/catalog";
 import { getChatBadgeRoles, type ParsedEvent } from "../events";
 import { evaluate, type Decision, matchesLocal, type EvalEnv } from "../rules";
+import { SAMPLE } from "../fixtures";
 import { matchesBlockTerms } from "../text-policy";
 import { getStreams } from "../twitch";
 import type { EventActor, RoleSource } from "./types";
@@ -812,7 +813,7 @@ function remoteFixtureValue(field: string): unknown {
   if (field === "ctx.account_age_days") return 30;
   if (field === "ctx.role") return ["vip", "mod", "sub", "follower"];
   if (field === "ctx.category_id") return "fixture-category";
-  if (field === "ctx.category_name") return "Just Chatting";
+  if (field === "ctx.category_name") return SAMPLE.category;
   if (field === "ctx.same_game") return true;
   return null;
 }
