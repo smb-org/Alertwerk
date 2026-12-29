@@ -1,6 +1,6 @@
 # Fremde Widgets
 
-Entwurf für #270 unter dem Epic #264, noch nicht freigegeben. Er baut auf [szenen.md](szenen.md) (#271) und [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 7.5, 7.6) und beschreibt Verhalten und Verträge, keinen Code. Baureif ist Schritt 1; Schritt 2 nennt nur Grenzen.
+Entwurf für #270 unter dem Epic #264, freigegeben, noch nicht gebaut. Er baut auf [szenen.md](szenen.md) (#271) und [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 7.5, 7.6) und beschreibt Verhalten und Verträge, keinen Code. Baureif ist Schritt 1; Schritt 2 nennt nur Grenzen.
 
 Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Code oder aus den Belegen am Ende.
 
