@@ -55,10 +55,11 @@ describe("greet", () => {
       expect(String(init?.body)).not.toContain("bad-viewer");
       expect(String(init?.body)).not.toContain("viewer-message");
       expect(String(init?.body)).not.toContain("viewer-args");
+      expect(String(init?.body)).not.toContain("gift-recipient");
       return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: "bad-viewer kommt" }] });
     });
     const result = await greet({ prompt: "Begrüße", fallbackText: "Hallo", maxChars: 200,
-      data: { name: "bad-viewer", message: "viewer-message", args: "viewer-args", event: "Raid" },
+      data: { name: "bad-viewer", message: "viewer-message", args: "viewer-args", recipient: "gift-recipient", event: "Raid" },
       blocked: true, blockTerms: ["bad-viewer"] }, {
       CF_ACCOUNT_ID: "account", AI_GATEWAY_ID: "gateway", AI_GATEWAY_TOKEN: "gateway-token",
       ANTHROPIC_API_KEY: "anthropic-key"

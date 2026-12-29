@@ -177,6 +177,14 @@ describe("a name goes to one gift only", () => {
     expect(await statuses(channel, "g1", "g2")).toEqual(["queued:jemanden", "queued:jemanden"]);
   });
 
+  it("an unknown total never decides, not even next to a known one", async () => {
+    const { channel } = await giftChannel();
+    await sendGift(channel, "g1", { total: null });
+    await sendGift(channel, "g2", { total: 5 });
+    await tell(channel, "n1", TOM, { total: 0 });
+    expect([await stampOf(channel, "g1"), await stampOf(channel, "g2")]).toEqual([undefined, undefined]);
+  });
+
   it("a second gift right after a matched one needs the total, too", async () => {
     const { channel } = await giftChannel();
     await sendGift(channel, "g1");

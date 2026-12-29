@@ -1,4 +1,3 @@
-import { giftTestStamp } from "../fixtures";
 import {
   type CtxSnapshot, type EventStatus, type EventType, type Rule, ruleEventTypeFor
 } from "../shared/types";
@@ -31,7 +30,7 @@ import {
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { readPersonalMedia } from "../shared/personal-media";
 import { ruleNeedsRecipient } from "./eventsub";
-import { endGiftWait, singleGift, takeGiftHint } from "./gift-recipient";
+import { endGiftWait, singleGift, takeGiftHint, testGiftStamp } from "./gift-recipient";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
@@ -156,7 +155,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       // Den Stempel setzt nur Alertwerk; Geliefertes unter diesem Schlüssel fällt weg.
       eventForParse = { ...event };
       delete eventForParse.alertwerk_gift;
-      if (isTest) eventForParse.alertwerk_gift = giftTestStamp(isRecord(inputOptions.fields) ? inputOptions.fields : {});
+      if (isTest) eventForParse.alertwerk_gift = testGiftStamp(inputOptions.fields, actor, (who) => this.isBlockedActor(who));
     }
     if (type === "channel.subscribe") {
       eventForParse = { ...event };

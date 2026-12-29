@@ -1,3 +1,4 @@
+import { giftTestStamp } from "../fixtures";
 import type { GiftStamp } from "../shared/gift-recipient";
 import { isRecord, isSubscriptionTier, isTwitchId, parseJson } from "./helpers";
 import type { EventActor, EventSqlRow } from "./types";
@@ -137,6 +138,19 @@ export function dropExpiredGiftHints(sql: SqlStorage, now: number): void {
 
 function stampFor(recipient: Recipient | null, isBlocked: IsBlocked): GiftStamp {
   return recipient === null || isBlocked(recipient) ? { v: 1, state: "blocked" } : { v: 1, state: "matched", recipient };
+}
+
+/** Der Stempel eines Test-Geschenks, mit denselben Sperren wie ein echtes. */
+export function testGiftStamp(fields: unknown, gifter: EventActor, isBlocked: IsBlocked): GiftStamp {
+  const { recipient } = giftTestStamp(isRecord(fields) ? fields : {});
+  return stampFor(isBlocked(gifter) ? null : recipient ?? null, isBlocked);
+}
+
+/** Wer in einem gespeicherten Geschenk als Beschenkter gezeigt wird. */
+export function shownGiftRecipient(payload: unknown): EventActor | null {
+  const stamp = isRecord(payload) && payload.total === 1 && isRecord(payload.alertwerk_gift) ? payload.alertwerk_gift : null;
+  return stamp?.state === "matched" && isRecord(stamp.recipient) ? { id: text(stamp.recipient.id) || null,
+    login: text(stamp.recipient.login) || null, name: text(stamp.recipient.name) || null } : null;
 }
 
 /** Alle echten Geschenke mit einem Sub, die zu einem Hinweis um diese Zeit in Konkurrenz stehen können. */

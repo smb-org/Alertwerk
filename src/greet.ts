@@ -23,7 +23,7 @@ export async function greet(input: GreetInput, env: GreetEnvironment, fetcher: t
     Number.isSafeInteger(input.maxChars) ? input.maxChars! : 200));
   const data = { ...input.data };
   if (input.blocked) {
-    for (const field of ["name", "login", "user_name", "message", "args", "command"]) delete data[field];
+    for (const field of ["name", "login", "user_name", "recipient", "message", "args", "command"]) delete data[field];
   }
   try {
     const url = `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(env.CF_ACCOUNT_ID)}/` +

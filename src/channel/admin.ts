@@ -18,7 +18,7 @@ import {
   evaluate, matchesCondition, ruleNeedsRemote, validateRule,
   type DecisionTrace, type EvalEnv
 } from "../rules";
-import { giftTestStamp, testFixture } from "../fixtures";
+import { testFixture } from "../fixtures";
 import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
 import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
@@ -37,6 +37,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { playedMedia, summaryWithMedia } from "./media-choice";
+import { shownGiftRecipient, testGiftStamp } from "./gift-recipient";
 import { mediaReferences } from "./media-references";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
@@ -485,7 +486,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const sourceRenderValue = parseJson(source.render);
     const savedSpeech = isRecord(sourceRenderValue) && typeof sourceRenderValue.tts_text === "string"
       ? sourceRenderValue.tts_text : null;
+    const giftRecipient = source.event_type === "channel.subscription.gift"
+      ? shownGiftRecipient(parseJson(source.payload)) : null;
     if (this.isBlockedActor({ id: source.user_id, login: source.user_login, name: source.user_name }) ||
+        giftRecipient !== null && this.isBlockedActor(giftRecipient) ||
         savedSpeech !== null && matchesBlockTerms(savedSpeech, this.blockTerms())) {
       return apiError("replay_blocked", 409);
     }
@@ -789,7 +793,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
         isRecord(value.fields) ? value.fields : {}) };
     }
     if (incomingType === "channel.subscription.gift") {
-      rawEvent = { ...rawEvent, alertwerk_gift: giftTestStamp(isRecord(value.fields) ? value.fields : {}) };
+      rawEvent = { ...rawEvent, alertwerk_gift: testGiftStamp(value.fields, getEventActor(rawEvent, incomingType),
+        (who) => this.isBlockedActor(who)) };
     }
     const parsed = parseEvent(incomingType, EVENT_VERSIONS[incomingType], rawEvent);
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
