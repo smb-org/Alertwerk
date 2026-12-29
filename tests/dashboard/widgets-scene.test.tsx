@@ -399,7 +399,7 @@ describe("Zeichnung", () => {
     await openWithWidget();
     expect(layer()).toHaveStyle({ width: "800px", height: "200px" });
     expect(within(layer()).getByText("Erster")).toBeVisible();
-    expect(within(layer()).getByText("Zweiter")).not.toBeVisible();
+    expect(within(layer()).queryByText("Zweiter")).not.toBeInTheDocument();
     expect(layer()).not.toHaveTextContent("Sponsoren");
   });
 
@@ -409,6 +409,14 @@ describe("Zeichnung", () => {
       settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), media_id: 4 }] } })];
     await openWithWidget();
     await waitFor(() => expect(layer().querySelector("img")).toHaveAttribute("src", "/bild/4"));
+  });
+
+  it("lädt nur das Bild des ersten Eintrags", async () => {
+    media = [{ id: 4, kind: "image", name: "Logo", url: "/bild/4" }, { id: 5, kind: "image", name: "Rabatt", url: "/bild/5" }];
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), items: [4, 5].map((media_id) => ({ ...defaultTextImageItem(), media_id })) } })];
+    await openWithWidget();
+    await waitFor(() => expect([...layer().querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["/bild/4"]));
   });
 
   it("zeigt ohne Eintrag den Namen in einem Rahmen, der sich ziehen lässt", async () => {
