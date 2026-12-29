@@ -13,7 +13,7 @@ import "../styles/widgets.css";
 
 const noWidgets: WidgetView[] = [];
 /** Als `Record`, damit eine neue Art hier nicht vergessen wird. */
-const kinds = Object.keys({ hot_words: true } satisfies Record<WidgetKind, true>)
+const kinds = Object.keys({ hot_words: true, text_image: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
 export function WidgetsSection({ channelId, active, role, onPlaceInScene = () => undefined }: {
@@ -89,7 +89,7 @@ export function WidgetsSection({ channelId, active, role, onPlaceInScene = () =>
   </div>;
 }
 
-/** Die Arten, die es gibt. Eine, die nur einmal geht und schon da ist, bleibt mit Grund gesperrt. */
+/** Die Arten, die es gibt. Eine, von der schon so viele da sind, wie gehen, bleibt mit Grund gesperrt. */
 function AddWidget({ widgets, isPending, onAdd }: { widgets: WidgetView[]; isPending: boolean; onAdd: (kind: string) => void }) {
   return <details className="wg-add" onKeyDown={closeDetailsOnEscape} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -97,8 +97,8 @@ function AddWidget({ widgets, isPending, onAdd }: { widgets: WidgetView[]; isPen
     <summary className="float-trigger">Widget hinzufügen</summary>
     {/* Safari fokussiert Knöpfe beim Klick nicht: ohne preventDefault schließt das Menü, bevor der Klick ankommt. */}
     <div className="float float-menu" onMouseDown={(event) => event.preventDefault()}>
-      {kinds.map(({ kind, label, single }) => {
-        const isTaken = single && widgets.some((widget) => widget.kind === kind);
+      {kinds.map(({ kind, label, max }) => {
+        const isTaken = widgets.filter((widget) => widget.kind === kind).length >= max;
         return <button type="button" key={kind} disabled={isTaken || isPending} onClick={(event) => {
           event.currentTarget.closest("details")!.open = false;
           onAdd(kind);

@@ -126,7 +126,7 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
   await expect(shown).toContainText("Schreib ein Wort in den Chat");
 
   // Der Platz in der Szene, die mittig und ganz in das Fenster passt.
-  const { size } = widgetKindInfo("hot_words")!;
+  const size = widgetKindInfo("hot_words")!.size({});
   const expectInPlace = async () => {
     const { scene } = messages.at(-1)!;
     const viewport = overlay.viewportSize()!;

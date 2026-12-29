@@ -288,8 +288,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const widgetsToday = today("widget", "SELECT record_id AS key, name, kind FROM widget");
     limit(widgets, WIDGET_LIMIT - widgetsToday.length);
     for (const kind of new Set(widgets.map((widget) => widget.widgetKind))) {
-      if (widgetKindInfo(kind)?.single) limit(widgets.filter((widget) => widget.widgetKind === kind && isWritten(widget)),
-        1 - widgetsToday.filter((widget) => widget.kind === kind).length);
+      const max = widgetKindInfo(kind)?.max;
+      if (max !== undefined) limit(widgets.filter((widget) => widget.widgetKind === kind && isWritten(widget)),
+        max - widgetsToday.filter((widget) => widget.kind === kind).length);
     }
     name(widgets, widgetsToday, WIDGET_NAME_MAX, (text) => text);
     return [...this.direct, ...lists.filter(isWritten).map(listStep),

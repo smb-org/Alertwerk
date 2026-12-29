@@ -469,7 +469,7 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
   report: (field: string, code: string) => void): ImportedWidget[] {
   if (input.length > WIDGET_LIMIT) report("widgets", "widget_limit");
   const names = new Set<string>();
-  const kinds = new Set<string>();
+  const kinds = new Map<string, number>();
   return input.flatMap((item, index) => {
     const path = `widgets[${String(index)}]`;
     if (!isRecord(item)) {
@@ -491,8 +491,8 @@ function readWidgetSection(input: readonly unknown[], testMode: boolean,
       return [];
     }
     if (!widgetKindUsable(info.kind, testMode)) report(`${path}.kind`, "widget_kind_unavailable");
-    else if (info.single && kinds.has(info.kind)) report(`${path}.kind`, "widget_kind_taken");
-    kinds.add(info.kind);
+    else if ((kinds.get(info.kind) ?? 0) >= info.max) report(`${path}.kind`, info.max > 1 ? "widget_kind_limit" : "widget_kind_taken");
+    kinds.set(info.kind, (kinds.get(info.kind) ?? 0) + 1);
 
     if (!isRecord(item.settings)) {
       report(`${path}.settings`, "object_required");

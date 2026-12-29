@@ -738,8 +738,8 @@ const parseTarget = (id: string): SceneTarget => /^\d+$/u.test(id) ? Number(id) 
 const layerOf = (target: SceneTarget): number => target === "topfi" ? 3 : typeof target === "number" ? 1 : 0;
 const numberOf = (target: SceneTarget): number => typeof target === "number" ? target : Number(target.slice("widget:".length));
 
-function aspectOfWidget({ kind }: WidgetView): number {
-  const size = widgetKindInfo(kind)?.size;
+function aspectOfWidget({ kind, settings }: WidgetView): number {
+  const size = widgetKindInfo(kind)?.size(settings);
   return size ? size.w / size.h : 1;
 }
 

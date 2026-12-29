@@ -22,7 +22,8 @@ runInNewContext(bundle.outputFiles[0].text, pageContext);
 const { renderOverlayHtml, widgetKindInfo } = pageContext.Page;
 
 const HINT = "Schreib ein Wort in den Chat";
-const { size, v, sample: SAMPLE } = widgetKindInfo("hot_words");
+const { size: sizeOf, v, sample: SAMPLE } = widgetKindInfo("hot_words");
+const size = sizeOf({});
 const SCENE = { w: 1920, h: 1080 };
 const PLACE = { x: 3, y: 5, sw: 29 };
 const HOUR = 60 * 60 * 1000;

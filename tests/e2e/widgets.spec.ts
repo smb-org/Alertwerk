@@ -138,7 +138,7 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await shot(page, "t6-1519-pult-eingeblendet");
   await shot(overlay, "t6-overlay");
 
-  const { size } = widgetKindInfo("hot_words")!;
+  const size = widgetKindInfo("hot_words")!.size({});
   const expectInPlace = async (): Promise<void> => {
     const scene = scenes.at(-1)!;
     const fit = overlaySceneFit(overlay.viewportSize()!, scene);

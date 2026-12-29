@@ -73,7 +73,9 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
   if (!settings.ok) return invalid(settings.fields);
   const kinds = ctx.sql.exec<{ kind: string }>("SELECT kind FROM widget").toArray();
   if (kinds.length >= WIDGET_LIMIT) return failure("widget_limit", 409);
-  if (info.single && kinds.some(({ kind }) => kind === info.kind)) return failure("widget_kind_taken", 409);
+  if (kinds.filter(({ kind }) => kind === info.kind).length >= info.max) {
+    return failure(info.max > 1 ? "widget_kind_limit" : "widget_kind_taken", 409);
+  }
 
   const recordId = crypto.randomUUID();
   let id = 0;
