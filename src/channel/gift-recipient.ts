@@ -1,6 +1,6 @@
 import type { GiftStamp } from "../shared/gift-recipient";
 import { isRecord, isSubscriptionTier, isTwitchId, parseJson } from "./helpers";
-import type { EventActor } from "./types";
+import type { EventActor, EventSqlRow } from "./types";
 
 /** Schlüssel in `kv`: Hinweise, zu denen noch kein Geschenk da ist, und angekündigte Community-Geschenke mit einem Sub. */
 const HINTS_KEY = "gift_recipient_hints";
@@ -115,6 +115,18 @@ export function takeGiftHint(sql: SqlStorage, gift: SingleGift, now: number, isB
   if (!match) return null;
   writeState(sql, { ...state, hints: state.hints.filter((hint) => hint !== match) });
   return stampFor(match.recipient, isBlocked);
+}
+
+/** Der Payload eines wartenden Geschenks vor der Auswertung. Ist die Frist um, steht fest, dass kein Name mehr kommt. */
+export function endGiftWait(sql: SqlStorage, row: EventSqlRow, now: number): string {
+  const payload = parseJson(row.payload);
+  const plan = parseJson(row.plan);
+  if (!isRecord(payload) || payload.alertwerk_gift !== undefined || !isRecord(plan) ||
+      !Number.isSafeInteger(plan.hold_until) || (plan.hold_until as number) > now) return row.payload;
+  const stamp: GiftStamp = { v: 1, state: "timeout" };
+  const ended = JSON.stringify({ ...payload, alertwerk_gift: stamp });
+  sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'", ended, row.seq);
+  return ended;
 }
 
 export function dropExpiredGiftHints(sql: SqlStorage, now: number): void {

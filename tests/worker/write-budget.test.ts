@@ -123,6 +123,51 @@ describe("event write budget", () => {
     expect(await instance.totalSqlRowsWrittenForTest()).toBe(filteredWrites);
   });
 
+  it("writes nothing for gift notices without need or of a gift bomb, and little for a single gift", async () => {
+    const channelId = "7629";
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setEventSubState({ ids: ["fixture-chat-sub"] });
+    const options = { eventSub: { subscriptionId: "fixture-chat-sub",
+      condition: { broadcaster_user_id: channelId, user_id: channelId } } };
+    const notify = async (messageId: string, details: Record<string, unknown>): Promise<number> => {
+      const before = await instance.totalSqlRowsWrittenForTest();
+      expect(await instance.ingest("channel.chat.notification", "1", messageId, Date.now(), { broadcaster_user_id: channelId,
+        chatter_user_id: "7631", chatter_user_login: "gifter", chatter_user_name: "Gifter", ...details }, options)).toBe("silent");
+      return await instance.totalSqlRowsWrittenForTest() - before;
+    };
+    const subGift = (community: string | null, recipient = "7632") => ({ notice_type: "sub_gift", sub_gift: { sub_tier: "1000",
+      recipient_user_id: recipient, recipient_user_login: "guest", recipient_user_name: "Guest", community_gift_id: community,
+      cumulative_total: 100 } });
+    const announce = (id: string, total: number) => ({ notice_type: "community_sub_gift",
+      community_sub_gift: { id, total, sub_tier: "1000", cumulative_total: 100 } });
+    expect(await notify("no-need-single", subGift(null))).toBe(0);
+    expect(await notify("no-need-community", announce("one", 1))).toBe(0);
+
+    const response = await instance.fetch(new Request("https://channel.internal/rules", { method: "POST",
+      headers: { ...actorHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.subscription.gift", name: "Gift", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: "an {recipient}", cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], expected_revision: 0 }) }));
+    expect(response.status).toBe(201);
+    let bomb = await notify("bomb", announce("bomb", 100));
+    for (let index = 0; index < 100; index += 1) bomb += await notify(`bomb-${index}`, subGift("bomb", String(8_000 + index)));
+    expect(bomb).toBe(0);
+
+    const single = await notify("single", subGift(null));
+    expect(single).toBeGreaterThanOrEqual(2);
+    expect(single).toBeLessThanOrEqual(5);
+    // Der wartende Alert: Eingang, Hinweis und Auswertung bleiben zusammen im Budget eines Ereignisses.
+    const before = await instance.totalSqlRowsWrittenForTest();
+    const event = fixtureFor("channel.subscription.gift", { broadcasterId: channelId, actorId: "7633" });
+    expect(await instance.ingest("channel.subscription.gift", "1", "waiting-gift", Date.now(), event)).toBe("accepted");
+    expect(await instance.eventByMessageIdForTest("waiting-gift")).toMatchObject({ status: "pending_eval" });
+    expect(await notify("waiting-notice", { ...subGift(null), chatter_user_id: "7633" })).toBeLessThanOrEqual(5);
+    await instance.processPendingEvaluationsForTest();
+    expect(await instance.eventByMessageIdForTest("waiting-gift")).toMatchObject({ status: "queued" });
+    expect(await instance.totalSqlRowsWrittenForTest() - before).toBeLessThanOrEqual(40);
+  });
+
   it("stores malformed known subscription payloads as failed rows without evaluating fallbacks", async () => {
     const instance = channel("7617");
     await instance.activate("7617");

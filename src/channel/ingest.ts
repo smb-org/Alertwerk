@@ -30,7 +30,8 @@ import {
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { readPersonalMedia } from "../shared/personal-media";
-import { singleGift, takeGiftHint } from "./gift-recipient";
+import { ruleNeedsRecipient } from "./eventsub";
+import { endGiftWait, singleGift, takeGiftHint } from "./gift-recipient";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
@@ -288,6 +289,17 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           }
         }
       }
+      // Nur ein Treffer oder eine noch offene Prüfung wartet, und nur wenn der Name dort vorkommen kann.
+      const waitsForRecipient = gift !== null && !giftStamp && (decision?.kind === "match"
+        ? ruleNeedsRecipient(this.ctx.storage, decision.rule) : decision?.kind === "needs" && this.giftsNeedRecipient());
+      if (waitsForRecipient && decision?.kind === "match") {
+        const { rule, plan: { ctx: snapshot } } = decision;
+        const pendingTrace = structuredClone(decision.trace);
+        const selectedTrace = pendingTrace.rules.find((entry) => entry.id === rule.id);
+        if (selectedTrace) selectedTrace.outcome = "pending";
+        pendingTrace.reason = "pending_eval";
+        decision = { kind: "needs", fields: [], snapshot, trace: pendingTrace };
+      }
       if (deferredBySubscribe && decision && decision.kind !== "needs") {
         const snapshot = decision.kind === "match" ? decision.plan.ctx
           : decision.kind === "cooldown" ? decision.snapshot
@@ -424,6 +436,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         trace = decision.trace;
         status = "pending_eval";
         plan = { ctx: decision.snapshot, pending_fields: decision.fields };
+        if (waitsForRecipient) plan.hold_until = now + SUB_NOTICE_HOLD_MS;
         if (subscribeNoticeHoldRequired) plan.notice_hold_required = true;
         if (subscriptionBaselineGeneration !== undefined) {
           plan.sub_baseline_generation = subscriptionBaselineGeneration;
@@ -694,6 +707,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
             row.payload = JSON.stringify(updatedPayload);
           }
         }
+        if (row.event_type === "channel.subscription.gift") row.payload = endGiftWait(this.ctx.storage.sql, row, now);
         const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
         const plan = parseJson(row.plan);
         if (!parsed.ok || !isRecord(plan)) {
