@@ -75,7 +75,7 @@ OBS gibt jedem Rahmen `window.obsstudio` und prüft Aufrufe nur gegen die Stufe 
 - **Ohne Adresse** ist das Auge gesperrt, der Server antwortet `widget_empty`, die Zeile sagt „Adresse fehlt“.
 - **Verlauf (F):** Eine neue Adresse gibt einen Eintrag mit Person und Host, nie mit der Adresse. Zurückholen ändert keine Adresse. Ersetzen, Löschen und Import entfernen die alte sofort; ein gelöschtes und zurückgeholtes Widget kommt mit „Adresse fehlt“ wieder. Jedes Schreiben räumt Adressen ohne Widget weg, die ein Rückfall übrig ließ.
 - **Export und Import (F):** Der Export enthält nur Name, Größe und Plätze. Nach einem Import, auch dem der eigenen Sicherung, sind alle Adressen neu einzutragen.
-- **Voraussetzung für den Rückfall (F):** Heute lässt eine unbekannte Widget-Art die ganze Sicherung scheitern (`widget_kind_unknown`). Das ist Absicht und getestet, stammt aber aus der Zeit ohne Rückfallstand. Künftig überspringt der Import Widgets unbekannter Art, ohne ihren Inhalt zu prüfen, und nennt sie vorher in der vorhandenen Rückfrage zu fehlenden Medien. Eine fehlende Art bleibt ein Formfehler, ebenso eine bekannte, die sich nicht anlegen lässt. Nötig ist das in der Fassung, die direkt vor dieser Art läuft; am einfachsten kommt es schon in PR 1 der Szenen. Über einen Schemawechsel hinweg sperrt der Rückfall den Import heute ohnehin (`delete_locked`).
+- **Voraussetzung für den Rückfall (F):** Heute lässt eine unbekannte Widget-Art die ganze Sicherung scheitern (`widget_kind_unknown`). Das ist Absicht und getestet, stammt aber aus der Zeit ohne Rückfallstand. Künftig überspringt der Import Widgets unbekannter Art, ohne ihren Inhalt zu prüfen, und nennt sie vorher in der vorhandenen Rückfrage zu fehlenden Medien. Eine fehlende Art bleibt ein Formfehler, ebenso eine bekannte, die sich nicht anlegen lässt. Nötig ist das in der Fassung, die direkt vor dieser Art läuft; es kommt mit PR 3 der Szenen, der den Import ohnehin umbaut. Über einen Schemawechsel hinweg sperrt der Rückfall den Import heute ohnehin (`delete_locked`).
 
 **Verborgen heißt nicht geheim:**
 
@@ -183,7 +183,7 @@ Scheitert ein Widget, bleibt es eine eigene Browserquelle. Scheitern die meisten
 
 | Teil | Braucht von den Szenen |
 |---|---|
-| Import überspringt unbekannte Arten | kommt in PR 1, sonst spätestens in PR 4 |
+| Import überspringt unbekannte Arten | PR 3 |
 | Einblendzeit je Szene | Spalte `shown_at` in Migration 19, PR 2 |
 | Handversuch; Art, Adresse, API, Verlauf; Abfrage der OBS-Stufe; `renderWidgets` mit bleibendem Rahmen; Goal-Seite nicht einbettbar | nichts |
 | CSP mit `frame-src https:`, Adresse nur an Szenen, in denen das Widget eingeblendet ist | PR 3 (Seite und Einblenden je Szene) |
