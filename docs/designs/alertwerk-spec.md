@@ -608,7 +608,7 @@ Prüfung im Anwendungscode durch Lesen aller Regeln/Alerts (höchstens 500 Regel
 
 **Rückfall von einer späteren Version.** Bis zu welcher Schemaversion das `ChannelObject` ohne Migration startet, sagt `SCHEMA_TOLERATED_VERSION`. Liegt sie über der eigenen, legt ein Revert migrierte Kanäle nicht lahm; ist sie gleich der eigenen, wird nichts Späteres geduldet. Geduldet wird Schema 19 (Szenen), das die Tabellen `overlay`, `overlay_alert` und `widget_live_overlay` hinzufügt. Sie werden nicht gelesen und bleiben samt Zeilen stehen:
 - Es gibt nur die erste Szene (`main`). Alle Alerts spielen dort, auch solche, die dort in der späteren Version ausgeschaltet waren.
-- Ein Widget ist nur zu sehen, wenn es einen Platz in `main` hat; ein laufendes ohne ihn blendet sich trotzdem zur Frist aus (Abschnitt 9).
+- Ein Widget ist nur zu sehen, wenn es einen Platz in `main` hat; ein laufendes ohne ihn blendet sich trotzdem zur Frist aus (Abschnitt 9). Bis dahin nennt `GET /widgets` es weiter als laufend (`live`), damit man den Lauf beenden kann; `overlay_outdated` ist `false`.
 - Anlegen und Verschieben von Alerts, Regeln und Widgets gehen und bleiben gespeichert.
 - In welcher Szene Topfi liegt (`kv.topfi.overlay`), behält `PUT /topfi`.
 - Der Verlauf zeigt auch Einträge der Art `overlay` und Stände der Version 19; das Prüfen vor dem Zurückholen lehnt diese Stände ab (`old_format`), und das Zurückholen selbst ist gesperrt (`503 delete_locked`).

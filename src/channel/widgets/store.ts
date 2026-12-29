@@ -174,6 +174,11 @@ export function isPlaced({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): boole
   return x !== null && y !== null && sw !== null;
 }
 
+/** `isPlaced` for one widget, without loading it and the round it may have. */
+export function hasPlace(ctx: Pick<ChangeContext, "sql">, id: number): boolean {
+  return ctx.sql.exec("SELECT 1 FROM widget_place WHERE widget_id = ? AND overlay = ?", id, OVERLAY).toArray().length > 0;
+}
+
 /** Of the data only the notice: the rest is not meant for anybody outside. */
 function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner(), dataOf = currentData(ctx)): WidgetView {
   const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
@@ -181,7 +186,7 @@ function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
     place: placeOf(row),
     live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
-    chat: widgetChatState(ctx, kind), overlay_outdated: shown_at !== null && overlayWidgetOutdated(owner, kind)
+    chat: widgetChatState(ctx, kind), overlay_outdated: shown_at !== null && isPlaced(row) && overlayWidgetOutdated(owner, kind)
   };
 }
 

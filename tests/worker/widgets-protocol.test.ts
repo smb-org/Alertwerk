@@ -382,6 +382,15 @@ describe("overlay_outdated", () => {
     hello(old);
     await vi.waitFor(async () => expect(await outdated()).toBe(true));
   });
+
+  it("is false for a running widget without a place in main, which no page shows", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await show(channel, widget);
+    await openOverlay(channel);
+    await unplace(channel, widget);
+    expect((await listed(channel))[0]).toMatchObject({ overlay_outdated: false, live: { notice: null } });
+  });
 });
 
 describe("the owner of the stage", () => {

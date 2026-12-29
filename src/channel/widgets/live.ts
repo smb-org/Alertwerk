@@ -8,7 +8,7 @@ import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
 import { parseRound, startRound, type HotWordsRound } from "./hot-words-round";
 import { serverKind } from "./kinds";
-import { decodeWidgetSettings, isPlaced, placeOf, readWidgets } from "./store";
+import { decodeWidgetSettings, hasPlace, isPlaced, placeOf, readWidgets } from "./store";
 
 /*
  * Which widgets are shown: the rows of `widget_live`. It is operation, not configuration, so nothing here writes an entry
@@ -46,11 +46,11 @@ export function hideWidget(ctx: WidgetContext, id: number): void {
 /** `showWidget` without `announceSwitch`, for a transaction that writes more than this. With `answers`, only for Hot Words, nothing else counts. */
 export function writeShown(ctx: WidgetContext, id: number, now: number, answers: HotWordPick[] | null = null): ShowResult {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
-  const row = readWidgets(ctx, id)[0];
+  const row = ctx.sql.exec<{ kind: string; settings: string }>("SELECT kind, settings FROM widget WHERE id = ?", id).toArray()[0];
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
   const info = widgetKindInfo(row.kind);
   if (!info) return { ok: false, error: "widget_kind_unknown", status: 400 };
-  if (!isPlaced(row)) return { ok: false, error: "widget_not_placed", status: 409 };
+  if (!hasPlace(ctx, id)) return { ok: false, error: "widget_not_placed", status: 409 };
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   if (serverKind(row.kind).isEmpty(settings)) return { ok: false, error: "widget_empty", status: 409 };
