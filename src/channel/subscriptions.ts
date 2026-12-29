@@ -16,6 +16,7 @@ import {
   SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, SUB_SNAPSHOT_RETRY_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEvaluation } from "./evaluation";
+import { ruleUsesPlaceholder } from "./placeholder-usage";
 import { rememberResubHint, withPriorSub } from "./prior-sub";
 
 export const SUB_SWITCH_GRACE_MS = 10 * 60_000;
@@ -1403,22 +1404,8 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
   }
 
   private hasEnabledSubUpgradePlaceholder(): boolean {
-    const containsUpgradePlaceholder = (value: unknown): boolean => {
-      if (typeof value === "string") return /\{(?:previous_tier|upgrade_kind)\}/.test(value);
-      if (Array.isArray(value)) return value.some(containsUpgradePlaceholder);
-      return isRecord(value) && Object.values(value).some(containsUpgradePlaceholder);
-    };
-    return this.readRules("channel.subscribe").some((rule) => {
-      if (!rule.enabled) return false;
-      const actions = [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)];
-      if (containsUpgradePlaceholder(rule.text_override) || actions.some(containsUpgradePlaceholder)) return true;
-      const alertIds = new Set(actions.flatMap((action) => action.type === "alert" ? [action.alert_id]
-        : action.type === "topfi" ? [action.fallback_alert_id] : []));
-      return [...alertIds].some((id) => {
-        const row = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", id).toArray()[0];
-        return row !== undefined && containsUpgradePlaceholder(parseJson(row.doc));
-      });
-    });
+    return this.readRules("channel.subscribe").some((rule) => rule.enabled &&
+      ruleUsesPlaceholder({ sql: this.ctx.storage.sql }, rule, ["previous_tier", "upgrade_kind"]));
   }
 }
 

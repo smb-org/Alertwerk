@@ -12,6 +12,7 @@ import { storedSchemaVersion } from "./changes/context";
 import { changeRefusal, tryChange } from "./changes/record";
 import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
 import type { ChangeActor } from "../shared/changes";
+import { ruleUsesPlaceholder } from "./placeholder-usage";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
 import { clearWidgetLive, WIDGET_SCHEMA_VERSION } from "./widgets/live";
@@ -112,10 +113,18 @@ export abstract class ChannelEventSub extends ChannelStage {
       useful.add("channel.subscription.end");
       useful.add("channel.chat.notification");
     }
+    if (this.giftsNeedRecipient()) useful.add("channel.chat.notification");
     if (this.widgetsWantChat()) useful.add(CHAT_EVENT_TYPE);
     return EVENTSUB_DEFINITIONS.filter((definition) => useful.has(definition.type))
       .sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")))
       .map((definition) => definition.type);
+  }
+
+  /** Who got a gifted sub is only in the chat notice. */
+  protected giftsNeedRecipient(): boolean {
+    return this.evaluationRules("channel.subscription.gift").some((rule) => rule.enabled &&
+      (hasRuleAction(rule.always_actions) || hasRuleChoice(rule.choices)) &&
+      ruleUsesPlaceholder({ sql: this.ctx.storage.sql }, rule, ["recipient"]));
   }
 
   /** The migrations ask before there is a table for widgets, and that answer must not outlive them. */
@@ -125,7 +134,9 @@ export abstract class ChannelEventSub extends ChannelStage {
     return this.widgetChatWanted;
   }
 
+  /** Only for subs: a rule that names the recipient of a gift needs the chat notices, too, but no snapshot. */
   private requiredSubscriptionCoverageTypes(types = this.eventSubTypes()): string[] {
+    if (!types.includes("channel.subscribe") && !types.includes("channel.subscription.message")) return [];
     return types.filter((type) => SUBSCRIPTION_COVERAGE_TYPES.has(type));
   }
 

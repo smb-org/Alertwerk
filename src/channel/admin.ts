@@ -925,6 +925,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const changes = this.changeContext();
     if (runsOnNewerSchema(changes) &&
         losesReferences(alertReferences(parseJson(row.doc)), alertReferences(doc))) return apiError("delete_locked", 503);
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const now = Date.now();
     this.ctx.storage.transactionSync(() => changeElement(changes, { kind: "alert", key: row.record_id, actor, now }, () =>
       this.ctx.storage.sql.exec(
@@ -934,6 +935,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     // A saved edit may change the entry that is already loaded ahead; the scheduler decides whether to load again.
     this.trackBackgroundWork(this.nextWake());
     return apiJson({ ...updated, doc: parseJson(updated.doc) });
