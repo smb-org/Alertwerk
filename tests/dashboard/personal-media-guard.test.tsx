@@ -14,7 +14,7 @@ const people = [
   { user_id: "1002", login: "person_b", display_name: "Person_B", media_ids: [18] }
 ];
 const table: RuleCondition = { field: "twitch.user_id", op: "personal_media", value: { people } };
-const sentence = "Video je Person: 2 Personen";
+const sentence = "Video je Person (2 Personen)";
 
 const subRule = {
   id: 77, record_id: "rule-record-77", event_type: "alertwerk.sub", position: 0, enabled: false,
@@ -23,16 +23,19 @@ const subRule = {
   is_fallback: false, always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }],
   needs_remote: false, tts_user_text: null, updated_at: 100, revision: 4
 };
+const raidRule = { ...subRule, event_type: "channel.raid" };
 
 async function openLine(type: RuleEventType, rules: unknown[] = [], onPut?: (body: Record<string, unknown>) => void) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+    if (/\/media(?:\/trash)?$/u.test(url.pathname)) return Response.json({ media: [] });
+    if (url.pathname.endsWith("/users/lookup")) return Response.json({ users: [], not_found: [] });
     if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
     if (init.method === "PUT") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       onPut?.(body);
-      return Response.json({ ...subRule, ...body, revision: 5 });
+      return Response.json({ ...rules[0] as object, ...body, revision: 5 });
     }
     return Response.json({ rules: url.searchParams.get("event_type") === type ? rules : [] });
   }));
@@ -44,10 +47,10 @@ async function openLine(type: RuleEventType, rules: unknown[] = [], onPut?: (bod
   }
 }
 
-async function openRule(): Promise<void> {
+async function openRule(shown: string): Promise<void> {
   await vi.waitFor(() => expect(document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
   fireEvent.click(document.querySelector<HTMLButtonElement>("#rules [data-rule-id='77'] .rule-info")!);
-  await vi.waitFor(() => expect(document.querySelector("[data-server-condition]")).not.toBeNull());
+  await vi.waitFor(() => expect(document.querySelector(shown)).not.toBeNull());
 }
 
 describe("personal videos in the rule editor", () => {
@@ -71,9 +74,20 @@ describe("personal videos in the rule editor", () => {
     expect(document.querySelector("#conditions [aria-label='Operator']")).toHaveValue("eq");
   });
 
-  it("shows a table read only, without names, IDs, JSON or a way to remove it", async () => {
+  it("shows a sub rule's table in its own section only, not among the conditions", async () => {
     await openLine("alertwerk.sub", [subRule]);
-    await openRule();
+    await openRule("[data-personal-media] [data-person]");
+
+    expect(document.querySelectorAll("[data-personal-media] [data-person]")).toHaveLength(2);
+    expect(document.querySelector("[data-server-condition]")).toBeNull();
+    expect(document.querySelector("#conditions")).toBeEmptyDOMElement();
+  });
+
+  // Regeln einer späteren Version: Für ihre Art gibt es den Abschnitt noch nicht.
+  it("shows a table read only where there is no section, without names, IDs, JSON or a way to remove it", async () => {
+    await openLine("channel.raid", [raidRule]);
+    await openRule("[data-server-condition]");
+    expect(document.querySelector("[data-personal-media]")).toBeNull();
 
     const row = document.querySelector("[data-server-condition]")!;
     expect(row).toHaveTextContent(sentence);
@@ -85,10 +99,12 @@ describe("personal videos in the rule editor", () => {
     expect(document.body.textContent).not.toMatch(/person_a|person_b|1001|1002|people|media_ids/iu);
   });
 
-  it("sends the table back unchanged when the rule is saved", async () => {
+  it.each([
+    ["alertwerk.sub", subRule, "[data-personal-media] [data-person]"], ["channel.raid", raidRule, "[data-server-condition]"]
+  ] as const)("sends the table back unchanged when a rule of %s is saved", async (type, rule, shown) => {
     let submitted: Record<string, unknown> | undefined;
-    await openLine("alertwerk.sub", [subRule], (body) => { submitted = body; });
-    await openRule();
+    await openLine(type, [rule], (body) => { submitted = body; });
+    await openRule(shown);
 
     fireEvent.change(document.getElementById("name")!, { target: { value: "Umbenannt" } });
     fireEvent.click(document.querySelector<HTMLButtonElement>("[data-page-save]")!);
@@ -97,12 +113,24 @@ describe("personal videos in the rule editor", () => {
     expect(submitted!.conditions).toEqual({ v: 1, all: [table] });
   });
 
+  it("neither renames people nor blocks saving where the table is read only", async () => {
+    let submitted: Record<string, unknown> | undefined;
+    const empty = { ...table, value: { people: [{ ...people[0]!, media_ids: [] }] } };
+    await openLine("channel.raid", [{ ...raidRule, conditions: { v: 1, all: [empty] } }], (body) => { submitted = body; });
+    await openRule("[data-server-condition]");
+    fireEvent.change(document.getElementById("name")!, { target: { value: "Umbenannt" } });
+    fireEvent.click(document.querySelector<HTMLButtonElement>("[data-page-save]")!);
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.conditions).toEqual({ v: 1, all: [empty] });
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/users/lookup"))).toBe(false);
+  });
+
   it("says the same in rule line and summary and counts one person", () => {
     expect(conditionText("alertwerk.sub", table, [])).toBe(sentence);
     expect(conditionSummary(table, fieldsForRuleEvent("alertwerk.sub"), [])).toBe(sentence);
     expect(conditionText("alertwerk.sub", { ...table, value: { people: people.slice(0, 1) } }, []))
-      .toBe("Video je Person: 1 Person");
-    expect(conditionText("alertwerk.sub", { ...table, value: { people: [] } }, [])).toBe("Video je Person: 0 Personen");
+      .toBe("Video je Person (1 Person)");
+    expect(conditionText("alertwerk.sub", { ...table, value: { people: [] } }, [])).toBe("Video je Person (0 Personen)");
   });
 
   it("takes no test value from the table", () => {

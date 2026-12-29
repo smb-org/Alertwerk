@@ -24,6 +24,12 @@ type EventPage = { events?: EventRow[]; next_before?: number | null };
 type EventFilters = Record<string, string>;
 type FilterSnapshot = { params: EventFilters; period: string };
 
+/** Warum trotz Treffer kein Video der Person lief (`playback.personal_media_issue`). */
+const personalIssueTexts: Record<string, string> = {
+  no_video: "Kein Video der Person vorhanden, der Alert lief unverändert.",
+  no_layer: "Der Alert hat keine Video-Ebene, er lief unverändert."
+};
+
 const statusOptions = [
   ["queued", statusLabels.queued], ["playing", statusLabels.playing], ["pending_eval", statusLabels.pending_eval],
   ["done", statusLabels.done], ["expired", statusLabels.expired], ["failed", statusLabels.failed], ["ignored", statusLabels.ignored],
@@ -403,6 +409,7 @@ function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: 
   const trace = asRecord(data.trace);
   const playback = asRecord(data.playback);
   const mediaChoice = playback.media_choice ? asRecord(playback.media_choice) : null;
+  const personalIssue = personalIssueTexts[String(playback.personal_media_issue)];
   const rules = asRecords(trace.rules);
   const history = asRecords(data.history);
   const actions = asRecords(data.actions);
@@ -486,11 +493,12 @@ function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: 
     </DetailSection>
     <DetailSection title="Abspielen">
       <Pairs pairs={[["Status", `${eventStatusLabel(event.status)}${event.phase ? ` · ${eventPhaseLabel(event.phase)}` : ""}`],
-        ...(mediaChoice ? [["Medium", `${String(mediaChoice.name)} (${mediaChoice.kind === "video" ? "Video" : "Bild"})`] as [string, unknown]] : []),
+        ...(mediaChoice ? [mediaPair(mediaChoice)] : []),
         ["Abgespielt um", terminalHistory?.at ? eventTime(terminalHistory.at) : null], ["Abspiel-ID", playback.delivery_id],
         ["KI-Ursprung", ({ template: "Vorlage", claude: "Claude", cache: "Zwischenspeicher" } as Record<string, string>)[String(playback.ai_origin)] ?? "Automatisch"],
         ["TTS-Text", playback.tts_text], ["Stimme", playback.tts_voice],
         ["Cache-Treffer", playback.cache_hit === null ? null : playback.cache_hit ? "Ja" : "Nein"]]} />
+      {personalIssue && <p>{personalIssue}</p>}
       <EventJson value={playback.scene} label="Szenen-Daten anzeigen" />
       {history.map((entry, index) => <p key={index}>{eventTime(entry.at)} · {eventHistoryLabel(entry.state ?? entry.status)}
         {entry.reason ? ` · ${reasonText(entry.reason)}` : ""}</p>)}
@@ -504,6 +512,11 @@ function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: 
           ["HTTP", action.http_status], ["Zeit", eventTime(action.at)]]} />)}
     </DetailSection>
   </>;
+}
+
+function mediaPair(choice: JsonRecord): [string, unknown] {
+  return choice.personal === true ? ["Persönliches Video", choice.name]
+    : ["Medium", `${String(choice.name)} (${choice.kind === "video" ? "Video" : "Bild"})`];
 }
 
 function DetailSection({ title, children }: { title: string; children: ReactNode }) {

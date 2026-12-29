@@ -3,6 +3,8 @@ import type { CSSProperties, Dispatch, PointerEvent, SetStateAction } from "reac
 import type { Rule, RuleAction, RuleEventType } from "../../shared/types";
 import { ControlSelect } from "./ControlSelect";
 import { SideEffectAddLink, SideEffectRow } from "./SideEffectRow";
+import { hasPersonalTable } from "./personal-media-draft";
+import { personalAlertNotes, PERSONAL_MEDIA_HINTS, type PersonalMediaLibrary } from "./personal-media-notes";
 import { choicePlayback, distributeShares, makeSideEffect, replaceChoicePlayback } from "./rule-draft";
 import { isPlaybackAction } from "./rule-preview";
 import { Icon } from "../shell/icons";
@@ -10,10 +12,12 @@ import { playbackColor } from "./rule-summary";
 import type { ActionDraft, AlertChoice, CounterItem, WebhookTarget } from "./rule-types";
 import { toast } from "../shell/toast";
 
-export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weightsValid, alerts, counters, targets, sceneNames,
+export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, mediaLibrary, weightsValid, alerts, counters, targets, sceneNames,
   customCounterDeltaActions, setCustomCounterDeltaActions, setCounterDeltaMode, customSceneModes, setCustomSceneModes,
   updateDraft, updateAction }: {
   draft: Rule; eventType: RuleEventType; ruleId: number | undefined; supportsTopfi: boolean; weightsValid: boolean;
+  /** Für die Hinweise zu „Video je Person“; `null`, bis sie da ist. */
+  mediaLibrary: PersonalMediaLibrary | null;
   alerts: AlertChoice[]; counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[];
   customCounterDeltaActions: ReadonlySet<RuleAction>;
   setCustomCounterDeltaActions: Dispatch<SetStateAction<ReadonlySet<RuleAction>>>;
@@ -166,6 +170,9 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
           .filter(({ action, actionIndex }) => actionIndex !== playbackIndex && !isPlaybackAction(action));
         const hasVariantSideEffects = extraActions.some(({ action }) =>
           action.type !== "ignore" || action.count_as !== null);
+        const personalNotes = !hasPersonalTable(draft) || playback.type === "ignore" ? []
+          : [...(isTopfi ? [{ text: PERSONAL_MEDIA_HINTS.topfi, warning: false }] : []),
+            ...personalAlertNotes(alerts.find((alert) => alert.id === alertId), mediaLibrary)];
         const playbackTypes = ["alert", ...(supportsTopfi ? ["topfi"] : []), "ignore"];
         return <div className="satz-choice" data-choice-row key={(ruleId ?? "new") + ":" + eventType + ":choice:" + choiceIndex}>
           <span className="satz-choice-swatch" aria-hidden="true"
@@ -213,13 +220,15 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, weigh
                 </ControlSelect>
               </>}
             </div>
-            {(isTopfi || playback.type === "ignore") && <div className="satz-choice-hint" aria-live="polite">
+            {(isTopfi || playback.type === "ignore" || personalNotes.length > 0) && <div className="satz-choice-hint" aria-live="polite">
               {isTopfi ? "Ist Topfi nicht bereit, spielt der Ersatz-Alert."
-                : hasVariantSideEffects
+                : playback.type !== "ignore" ? null : hasVariantSideEffects
                   ? "In diesem Anteil wird nichts abgespielt. Die Zusatzaktionen dieser Variante" +
                     (draft.always_actions.length > 0 ? " und „Zusätzlich jedes Mal“" : "") + " laufen mit."
                   : draft.always_actions.length > 0 ? "In diesem Anteil läuft nur „Zusätzlich jedes Mal“."
                     : "In diesem Anteil wird nichts abgespielt."}
+              {personalNotes.map((note) => <div key={note.text} className={note.warning ? "personal-warning" : undefined} data-personal-note>
+                {note.warning && <Icon name="warning" size={16} />}<span>{note.text}</span></div>)}
             </div>}
             {extraActions.length > 0 && <details className="satz-variant-actions" data-variant-actions-details>
               <summary>Zusatzaktionen ({String(extraActions.length)})</summary>

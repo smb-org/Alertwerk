@@ -144,13 +144,14 @@ Eine freie Funktion in `src/shared/personal-media.ts` bestimmt aus dem Alert-Dok
 | Alert hat | Ziel-Ebene | Editor sagt an der Regel |
 |---|---|---|
 | eine Medienliste an einer Video-Ebene | diese Ebene | „Das Video der Person läuft statt der Medienliste von ‚Sub-Alerts‘.“ |
-| eine Medienliste nur aus Bildern (Bild-Ebene) | keine | Warnung, siehe unten |
+| eine Medienliste nur aus Bildern (Bild-Ebene) | keine | Warnung: „Die Medienliste von ‚Sub-Alerts‘ liegt auf einer Bild-Ebene. Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.“ **(F)** |
 | keine Liste, eine Video-Ebene | diese Ebene | „Das Video der Person läuft statt ‚jubel.webm‘.“ |
 | keine Liste, mehrere Video-Ebenen | die hörbare (höchstens eine erlaubt, `multiple_audible_videos` in `src/shared/compose.ts`); ist keine hörbar, die mit der größten Fläche, bei Gleichstand die oberste | „… statt des Videos der Ebene ‚Hauptvideo‘.“ |
 | nur Bilder oder gar kein Medium | keine | Warnung: „‚Sub-Alerts‘ hat keine Video-Ebene. Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.“ |
 
 - Hat der Alert eine Medienliste, kommt nur deren Ebene in Frage. So gibt es je Ereignis nie zwei Wahlen.
 - Ohne Liste kommen zuerst nur die Video-Ebenen in Frage, die im Zustand `normal` sichtbar sind, und nur wenn es keine solche gibt, alle. Sonst träfe die Wahl bei einem Alert mit eigenen Ebenen für gesperrte Personen eine Ebene, die in der normalen Szene fehlt.
+- Ist die Ziel-Ebene im Zustand `normal` nicht sichtbar, bleibt sie das Ziel, das Video ist dann aber nur bei gesperrten Personen zu sehen. Der Editor warnt: „Die Ebene ‚Hauptvideo‘ ist im normalen Alert nicht zu sehen. Das Video der Person kann dort nicht laufen, der Alert spielt unverändert.“ **(F)**
 - Eine Bild-Ebene wird nicht zur Video-Ebene gemacht **(F)**: `applyMediaChoice` gäbe ihr weder Ton noch Wiederholung, ein stummes persönliches Video wäre eine Überraschung.
 - Ohne Ziel-Ebene speichert die Regel trotzdem. Der Alert kann sich jederzeit ändern, die Laufzeit muss den Fall ohnehin tragen. Dann spielt der Alert unverändert, mit seiner eigenen Medienwahl, und das Event-Log nennt den Grund.
 - Ton, Wiederholung, Position, Größe, Animation und Zustände kommen von der Ebene. Ist sie stumm, sagt der Editor: „Die Ebene ‚Hauptvideo‘ ist stumm. Das Video der Person läuft ohne Ton.“
@@ -220,10 +221,12 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 
 **Verlauf.** Die Tabelle ist Teil von `conditions` und damit von Stand und Fingerabdruck der Regel. Jede Änderung an ihr ist ein normaler Eintrag „Regel geändert“. `ruleReferences` meldet die Videos als Verweise der Art `media`; damit greift auf Kanaldaten einer späteren Version die Sperre für Änderungen, bei denen ein Verweis wegfiele (`losesReferences`).
 
+In der Ansicht „Änderungen“ hat die Tabelle eine eigene Zeile „Video je Person“ **(F)**. Haben sich auch andere Bedingungen geändert, steht die Zeile „Bedingungen“ zusätzlich davor. Gezeigt werden nur die geänderten Personen, je Person eine eigene Zeile mit Name und Videos, höchstens fünf, danach „und 3 weitere“. Die Namen der Videos kommen aus der heutigen Mediathek; was dort nicht steht, heißt „Video Nr. 12“.
+
 **Zurückholen.** Wie bei Alerts:
 
 - Liegt ein Video der Tabelle im Papierkorb, kommt es mit zurück (der Weg über `need("media:…")` in `src/channel/changes/target.ts`).
-- Ist es endgültig weg, im Zurückholen abgewählt oder kein Video, entfällt die ID aus der Zeile, und der Plan meldet `media_missing`. Die Person bleibt, auch ohne Video. Die Bedingung bleibt immer, auch mit leerer Tabelle: Fiele sie weg, griffe die Regel für alle.
+- Ist es endgültig weg, im Zurückholen abgewählt oder kein Video, entfällt die ID aus der Zeile, und der Plan meldet `media_missing`. Der Satz dazu nennt beide Fälle: „Es ist endgültig gelöscht oder vom Zurückholen ausgenommen.“ Die Person bleibt, auch ohne Video. Die Bedingung bleibt immer, auch mit leerer Tabelle: Fiele sie weg, griffe die Regel für alle.
 - Eine ungültige Tabelle in einem alten Stand wird nicht aufgeräumt. Die Regel lässt sich dann nicht zurückholen, ohne anderen Befund mit `old_format`.
 - **Prüfen und Schreiben lösen gleich auf.** Ein geschützter Regelstand wird beim Schreiben neu aus dem Verlauf gelesen und über die festgehaltenen Antworten verbunden (`storedColumns` und `recordAnswers` in `src/channel/changes/plan-rules.ts`). Deshalb fragt die Regel ihre Medien über `RuleTargets` (`src/channel/changes/repair.ts`) ab, mit einer neuen Frage „gibt es dieses Medium danach?“, und `recordAnswers` hält die Antwort fest. Eine Reparatur nur in der Vorschau setzte beim Schreiben die gestrichene ID wieder ein.
 
@@ -238,12 +241,13 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 
 ## Namen und Twitch
 
-- **Eingabe:** der Twitch-Name (Login). Ein führendes `@` und Leerzeichen fallen weg.
+- **Eingabe:** der Twitch-Name (Login). Ein führendes `@` und Leerzeichen fallen weg, Großbuchstaben werden klein. Passt die Eingabe nicht zu einem Namen, wird Twitch nicht gefragt: „Ein Twitch-Name hat höchstens 25 Zeichen: Buchstaben, Ziffern und Unterstrich.“
+- **Während der Abfrage** steht unter dem Feld „wird gesucht …“. Das Feld ist nur lesbar statt gesperrt, damit der Fokus bleibt; „Hinzufügen“ ist gesperrt. Kommt die Antwort, während der Nutzer schon in einem anderen Feld ist, bleibt der Fokus dort.
 - **Auflösen:** eine neue lesende Route `GET /users/lookup` mit `login` oder bis zu 100 `ids`, Antwort `{ users: [{ user_id, login, display_name }], not_found: [...] }`. Sie nutzt `getUsersByLogins` und `getUsersByIds` (`src/channel/base.ts`), wie die Listen. Das ist Netzwerk in einer Verwaltungsroute, nicht im Webhook-Pfad. Die Route gehört in die Inventur in `tests/worker/changes-coverage.test.ts`.
 - **Speichern:** Das Dashboard schickt ID, Login und Anzeigename; der Server prüft nur die Form, wie `addListMember` (`src/channel/lists.ts`) **(F)**.
 - **Name nicht gefunden:** Die Zeile entsteht nicht. Unter dem Feld steht: „Kein Twitch-Konto mit dem Namen ‚…‘ gefunden.“
 - **Twitch nicht erreichbar** (`502 helix_unavailable`): „Twitch antwortet gerade nicht. Der Name wurde nicht eingetragen.“ Der Name bleibt im Feld.
-- **Person steht schon in der Tabelle:** Keine zweite Zeile. Der Fokus springt auf die vorhandene, dazu: „Person_A steht schon in der Tabelle.“
+- **Person steht schon in der Tabelle:** Keine zweite Zeile. Der Fokus springt auf die vorhandene (außer der Nutzer ist während der Abfrage in ein anderes Feld gewechselt), dazu: „Person_A steht schon in der Tabelle.“ Ohne Abfrage gilt das nur bei einem Namen, den Twitch heute für diese Person bestätigt hat; sonst entscheidet die ID aus der Antwort.
 - **Umbenennung:** Geprüft wird die ID, das Video läuft weiter. Beim Öffnen der Regel fragt der Editor die aktuellen Namen ab und zeigt sie; gespeichert werden sie mit dem nächsten Speichern **(F)**. Antwortet Twitch nicht, stehen die gespeicherten Namen da. Ein gelöschtes Konto bleibt als Zeile mit dem letzten Namen stehen.
 
 ## Grenzen
@@ -256,7 +260,7 @@ Das Vorladen ist ein Vorschlag, keine Bindung **(F)**. `planNextPrefetch` (`src/
 
 ### Regel-Editor
 
-Der Abschnitt „Video je Person“ steht im Satz-Editor zwischen „wenn“ und „dann“ (`RulesSection.tsx`), mit dem Wort „für“. Er erscheint bei Sub-Regeln, außer bei „Sonst“. Die Bedingung dahinter taucht in der Bedingungsliste (`ConditionsSection`, `ConditionEditor`) nicht auf und der Operator nicht in deren Auswahl. Bis dahin (PR 1) steht sie dort als nur lesbare Zeile ohne „Bedingung entfernen“.
+Der Abschnitt „Video je Person“ steht im Satz-Editor zwischen „wenn“ und „dann“ (`RulesSection.tsx`), mit dem Wort „für“. Er erscheint bei Sub-Regeln, außer bei „Sonst“ und bei der Regel aus der Umstellung. Die Bedingung dahinter taucht in der Bedingungsliste (`ConditionsSection`, `ConditionEditor`) nicht auf und der Operator nicht in deren Auswahl. Trägt eine andere Regelart eine Tabelle, steht sie dort als nur lesbare Zeile ohne „Bedingung entfernen“. Für solche Regeln gibt es auch keine Auswahl „Person“ im Test, keine Auffrischung der Namen und keine Speichersperre.
 
 ```
 wenn   Neuer Sub oder Verlängerung                      + Bedingung
@@ -273,20 +277,27 @@ dann   Alert abspielen   [ Sub-Alerts ▾ ]
 
 Ablauf für eine neue Person:
 
-1. Name ins Feld, Enter. Alertwerk fragt Twitch; das Feld zeigt so lange „wird gesucht …“.
+1. Name ins Feld, Enter. Alertwerk fragt Twitch; unter dem Feld steht so lange „wird gesucht …“.
 2. Die Zeile erscheint, und die Videoauswahl öffnet sich sofort.
 3. Videos anhaken, „Übernehmen“ (Enter). Der Fokus geht zurück ins Namensfeld, bereit für die nächste Person.
 4. Speichern über den Speicherstand im Kopf, wie jede Regeländerung.
 
+Jede neu angelegte Regel mit Tabelle kommt an die erste Stelle, ob aus der Vorlage oder von Hand **(F)**. `POST /rules` fügt vor „Sonst“ ein, deshalb sortiert das Dashboard danach mit `POST /rules/reorder` um. Scheitert das, bleibt die Regel gespeichert, die Liste wird einmal neu geladen, es gibt keinen zweiten Versuch, und die Meldung sagt: „Regel gespeichert. Sie steht noch unten: Zieh sie nach oben, damit sie zuerst geprüft wird.“
+
+Beim Speichern einer vorhandenen Regel bleibt eine gleichzeitig begonnene Eingabe im Abschnitt erhalten. Laufende Abfrage, Eingaben und offener Dialog verfallen nur beim Anlegen, beim Wechsel der Regel, bei „Verwerfen“, bei einer Vorlage und bei „Tabelle entfernen“ **(F)**. Ist beim Eintreffen der Antwort eine andere Ansicht des Dashboards offen, wird die Person eingetragen, aber die Videoauswahl öffnet sich nicht.
+
+„Tabelle entfernen“ gibt es nur, wenn keine Person mehr eingetragen ist. So wird eine Regel nie mit einem Klick von „nur diese Personen“ zu „alle“. Hatte die gespeicherte Regel eine Tabelle, steht bis zum Speichern ein Warnsatz im Abschnitt **(F)**: „Ohne Tabelle greift diese Regel nach dem Speichern für alle Subs, nicht mehr nur für die eingetragenen Personen.“ Hat die Regel noch andere Bedingungen: „… für alle, auf die die übrigen Bedingungen passen.“
+
 Einstieg:
 
 - Ohne Tabelle steht an der Stelle nur der Link „+ Video je Person“.
-- „Aus Vorlage“ (`makeTemplateRule`, `src/dashboard/rules/rule-draft.ts`) bekommt „Persönliche Videos“: eine Sub-Regel mit leerer Tabelle. Sie wird nach dem Anlegen an die erste Stelle sortiert **(F)**; `createRule` fügt sonst vor „Sonst“ ein.
+- „Aus Vorlage“ (`makeTemplateRule`, `src/dashboard/rules/rule-draft.ts`) bietet „Persönliche Videos“: eine Sub-Regel mit leerer Tabelle.
 
 Videoauswahl:
 
-- Ein Dialog nach DESIGN.md (natives `<dialog>`, bis 520 px): Suchfeld, Liste aller Videos der Mediathek mit Länge und Vorschau `▷`, Haken, Zähler „2 gewählt“, „Übernehmen“ und „Abbrechen“. Sortierung: gewählte zuerst, dann die neuesten.
-- Die Liste ist der einzige Scrollbereich des Dialogs. Bausteine der Anhakliste aus `MediaChecklist.tsx` werden wiederverwendet, soweit sie nicht am Editor-Store hängen.
+- Ein Dialog nach DESIGN.md (natives `<dialog>`, bis 520 px): Suchfeld, Zähler „2 gewählt“, eine Vorschaufläche, die Liste aller Videos der Mediathek mit Haken, Länge oder Zuschnitt und einem Knopf zum Abspielen, „Übernehmen“ und „Abbrechen“. Sortierung: die beim Öffnen gewählten zuerst, dann die neuesten; Anhaken sortiert nicht um.
+- Ein fehlendes Video, eines im Papierkorb oder eines ohne Datei, das beim Öffnen gewählt war, bleibt nach dem Abwählen bis zum Schließen stehen. Ein nie gewähltes Video ohne Datei lässt sich nicht anhaken.
+- Die Liste ist der einzige Scrollbereich des Dialogs. Der Dialog ist ein eigener Baustein: Die Anhakliste des Alert-Editors (`MediaChecklist.tsx`) hängt ganz an dessen Zustand.
 - Fußzeile: „Neue Dateien in der Mediathek hochladen“ öffnet die Mediathek in einem neuen Tab **(F)**. Behaltene Entwürfe leben nur im Speicher der Seite (`kept-drafts.ts`); so bleibt der Entwurf sicher offen. Zurück im Tab lädt der Dialog die Medien neu.
 - Mehr als zehn angehakt: Der elfte Haken ist gesperrt, mit „Höchstens 10 Videos je Person.“
 
@@ -298,56 +309,61 @@ Zustände und Texte:
 | Zeile ohne Video | „Video wählen“ an der Zeile, Speichern ist gesperrt |
 | Video im Papierkorb | „Video liegt im Papierkorb“ mit „Zurückholen“ |
 | Video endgültig weg | „Video fehlt“ an der Zeile, in der Auswahl als „Medium fehlt“ abwählbar |
+| Datei des Videos fehlt (`file_missing`) **(F)** | „Datei fehlt“ in Zeile und Dialog beim Namen des Videos |
+| Speichern oder Ein/Aus-Schalter abgelehnt, weil ein Video fehlt oder im Papierkorb liegt | „Ein Video in ‚Video je Person‘ fehlt. Öffne die Regel und wähle es ab oder hol es zurück.“ Ausschalten lässt sich die Regel erst danach, wie bei einem fehlenden Alert |
+| Keine Variante spielt einen Alert | unter der Tabelle: „Diese Regel spielt keinen Alert. Die Videos laufen nicht.“ |
 | Regel über 64 KiB | „Die Regel ist zu groß. Verteile die Personen auf zwei Regeln.“ |
 | 100 Personen | Feld gesperrt: „Höchstens 100 Personen je Regel. Lege für weitere eine zweite Regel an.“ |
 | Haken „Gilt auch für verschenkte Subs“ | darunter zusätzlich: „Verschenkt eine dieser Personen Subs, läuft ihr Video.“ |
 | Variante „Topfi spricht“ | an der Variante: „Übernimmt Topfi, läuft kein persönliches Video.“ |
 | Pause eingestellt | an der Pause: „In der Pause läuft für diese Personen nichts, auch nicht die nächste Regel.“ |
-| Alert ohne Ziel-Ebene, stumme Ebene, feste Dauer | die Sätze aus [Abspielen](#abspielen) unter der Alert-Auswahl |
+| Alert ohne Ziel-Ebene, Ziel-Ebene im normalen Alert nicht zu sehen, stumme Ebene, feste Dauer | die Sätze aus [Abspielen](#abspielen) unter der Alert-Auswahl |
 
 Die Sätze unter der Alert-Auswahl brauchen das Alert-Dokument. Die Regelseite hat es schon: `GET /alerts` liefert `doc` mit, und `RulesSection.tsx` lädt genau diese Liste.
 
 Regelliste und Linienplan:
 
-- Die Regel trägt die Markierung „Persönlich“ (`isPersonalRule`, `src/dashboard/rules/gift-rules-ui.ts`, um den Operator ergänzt).
+- In der Regelliste trägt die Regel die Markierung „Persönlich“ (`isPersonalRule`, `src/dashboard/rules/gift-rules-ui.ts`). Hinweise einer persönlichen Regel nutzen dort auch die Breite unter dem Ziel.
 - Der Bedingungssatz (`conditionText`, `src/dashboard/rules/rule-summary.ts`) heißt „Video je Person (3 Personen)“.
-- Fehlt ein Video oder hat der Alert keine Ziel-Ebene, zeigt die Zeile ein Warnzeichen mit dem Satz aus dem Editor.
+- Bei einer eingeschalteten Regel warnt die Zeile der Regelliste mit einem Warnzeichen: „Bei Person_A fehlt ein Video.“ (bei mehreren „Bei 3 Personen fehlt ein Video.“, auch wenn nur die Datei fehlt) und mit den Sätzen zu Alerts, in denen das Video nicht laufen kann.
+- Der Linienplan zeigt nur den Bedingungssatz, weder Markierung noch Warnung **(F)**. Ab etwa vier Regeln ist der Satz dort abgeschnitten, bei 360 px zeigt der Plan je Linie nur die Zahl der Regeln. Die Warnung steht in der Regelliste.
 
 ### Verdeckte Regel
 
 - **Regel ohne Bedingungen darüber:** Die bestehende Warnung „Wird nie erreicht, weil ‚…‘ darüber für alle gilt.“ (`hiddenRuleWarning`) gilt ohne Änderung, weil die persönliche Regel eine Bedingung hat.
-- **Neu, Regel mit Bedingungen darüber:** Ob sie eine bestimmte Person trifft, lässt sich nicht vorhersagen. Steht über der persönlichen Regel eine aktive Regel, die selbst nicht „Persönlich“ ist, zeigt die Zeile den Hinweis: „‚Ab 12 Monaten‘ steht darüber und geht vor, wenn sie passt. Zieh diese Regel nach oben, wenn das Video der Person immer laufen soll.“ Bei mehreren nennt er die erste und „und 2 weitere“. Der Hinweis steht auch im Reiter „Verschenkte Subs“ an der übernommenen Regel.
+- **Neu, Regel mit Bedingungen darüber:** Ob sie eine bestimmte Person trifft, lässt sich nicht vorhersagen. Steht über der persönlichen Regel eine aktive Regel, die selbst nicht „Persönlich“ ist, zeigt die Zeile den Hinweis: „‚Ab 12 Monaten‘ steht darüber und geht vor, wenn sie passt. Zieh diese Regel nach oben, wenn das Video der Person immer laufen soll.“ Bei mehreren nennt er die erste und „und 2 weitere“.
+- **Reiter „Verschenkte Subs“:** Der Hinweis steht auch an der übernommenen Regel, mit eigenen Sätzen je nach Herkunft der Regel darüber, weil dort eigene Geschenk-Regeln immer vor übernommenen Sub-Regeln stehen **(F)**. Zuerst: „‚Großes Geschenk‘ ist eine Geschenk-Regel und geht bei verschenkten Subs vor, wenn sie passt. Übernommene Sub-Regeln stehen immer dahinter.“ Steht eine übernommene Sub-Regel darüber: „… Zieh diese Regel im Reiter ‚Subs‘ nach oben, wenn das Video der Person immer laufen soll.“ Sub-Regeln mit Bedingungen, die es nur bei Subs gibt, treffen nie ein Geschenk und zählen hier nicht.
 
-### Was PR 2 zusätzlich lösen muss
+### Texte zur Tabelle an anderen Stellen
 
-- **Event-Log:** Die Spur trägt keinen Vergleichswert, `expectedText` (`src/dashboard/event-log/condition-text.ts`) sagt deshalb „… Video je Person (ID steht in der Regel)“. Das klingt holprig.
-- **Markierung:** `isPersonalRule` (`src/dashboard/rules/gift-rules-ui.ts`) kennt den Operator nicht.
-- **Änderungsverlauf:** `src/dashboard/changes/texts.ts` zeigt von der Tabelle nur die Zahl der Personen. Ein reiner Tausch der Videos sieht vorher und nachher gleich aus.
-- **„Benutzt von“:** Bei der Art `rule` steht nur der Name, ohne „Regel“, ohne Personen und ohne Sprung.
-- **Zurückholen:** Der Text zu `media_missing` sagt „endgültig gelöscht“, auch wenn das Medium nur abgewählt wurde.
+- **Event-Log:** Die Spur trägt keinen Vergleichswert. `expectedText` (`src/dashboard/event-log/condition-text.ts`) nennt deshalb nur Feld und Prüfung: „Abonnent (Nutzer): Video je Person“.
+- **Änderungsverlauf:** eigene Zeile „Video je Person“, siehe [Verlauf](#verlauf-zurückholen-export-import). So ist auch ein reiner Tausch der Videos zu sehen.
+- **„Benutzt von“:** Regel, Person oder Zahl der Personen und Sprung zur Regel, siehe [Löschen](#löschen-mediathek-alerts).
+- **Zurückholen:** Der Text zu `media_missing` deckt „endgültig gelöscht“ und „abgewählt“.
 
 ### Test
 
-- Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile.
+- Im Testbereich der Regel (`RuleTestPanel.tsx`) steht bei einer Regel mit Tabelle die Auswahl „Person“, vorbelegt mit der ersten Zeile. Steht die gewählte Person nicht in der gespeicherten Tabelle, sagt der Test: „Diese Person steht nicht in der gespeicherten Tabelle. Speichere die Regel und teste erneut.“
 - **`/test` bekommt `force_person_id`**, nur zusammen mit `force_rule_id`. Der Kanal prüft die ID gegen die Tabelle der **gespeicherten** Regel (sonst `400`, Feld `force_person_id`, Code `not_in_table`) und trägt Videos dieser Zeile als `plan.personal_media` ein. Der Weg: `src/index.ts` → `IngestOptions` → `ingest` prüft gegen die gespeicherte Regel (wie `force_rule_mismatch`) → `evaluateEvent` → `evaluate` mit einer neuen Option. `force_media_id` nimmt einen anderen Weg (`resolveAlertTest`, ohne `evaluate`) und taugt nicht als Vorbild. Die Option steht in `event.opts` und gilt damit auch, wenn die Auswertung auf entfernte Werte wartet.
 - Das ist nötig, weil die echte ID nicht als Testwert durchkommt und nicht durchkommen soll: `makeTestFixture` (`src/index.ts`) ersetzt `user_id` bei jedem Test durch eine künstliche `test-…`-ID. Die hält Helix-Abfragen von echten Personen fern, und Topfi bekommt eine daraus abgeleitete Ziffernfolge (`topfiEnvelopeUserId`, `src/topfi.ts`). Das Ereignis behält diese künstliche Identität; die echte ID der Person wirkt nur auf die lokale Medienwahl und auf „zuletzt gespielt“. Außerdem überspringt ein Test mit `force_rule_id` die Bedingungen (`evaluateConditions` in `evaluate`).
 - Login und Anzeigename der Person gehen wie heute als Testwerte (`fields`) mit, damit die Szene ihren Namen trägt. Spricht im Test Topfi, sieht Topfi diesen Namen; das können Testwerte heute schon.
 - Ohne `force_person_id` läuft der Test der Regel ohne persönliches Video.
 - Ein anonymes Ereignis bekommt auch im Test mit `force_person_id` kein persönliches Video.
-- „Bedingungen prüfen“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
+- „Nur prüfen“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
 - Mit „Als Geschenk“ ist die gewählte Person die schenkende.
 - **Berührung mit #274:** Dort werden die Testwerte einstellbar und die Knöpfe umbenannt. Die Auswahl „Person“ steht dann bei diesen Testwerten. Wer zuerst landet, bestimmt die Stelle; die zweite Arbeit zieht die Auswahl dorthin um. Diese Spec ändert weder Knopfnamen noch den Dialog der Testwerte.
 
 ### Event-Log
 
 - Zusammenfassung mit dem Namen des Videos, wie bei der Medienliste.
-- Im Detail: „Persönliches Video: a-1.mp4“. Lief keines: „Kein Video der Person vorhanden, der Alert lief unverändert.“ oder „Der Alert hat keine Video-Ebene, er lief unverändert.“
+- Im Detail steht unter „Abspielen“ die Zeile „Persönliches Video“ mit dem Namen. Lief keines, steht dort der Grund als eigener Satz: „Kein Video der Person vorhanden, der Alert lief unverändert.“ oder „Der Alert hat keine Video-Ebene, er lief unverändert.“
 - Die Spur zeigt die Prüfung als „Abonnent (Nutzer): Video je Person“ mit trifft zu oder trifft nicht zu (`src/dashboard/event-log/condition-text.ts`). Die Tabelle selbst steht nicht in der Spur.
 
 ### Tastatur, Screenreader, Größen
 
 - Die Tabelle ist eine Liste (`<ul>`), jede Zeile mit Name, Videos und zwei Knöpfen: „Videos für Person_A wählen“ und „Person_A entfernen“ als zugängliche Namen.
-- Reihenfolge: Zeilen von oben nach unten, dann Namensfeld, dann „Hinzufügen“. Enter im Feld fügt hinzu. Nach dem Entfernen geht der Fokus auf die nächste Zeile, sonst ins Feld.
+- Reihenfolge: „Person suchen“ (wenn da), Zeilen von oben nach unten, dann Namensfeld, dann „Hinzufügen“. Enter im Feld fügt hinzu. Nach dem Entfernen geht der Fokus auf die nächste Zeile, sonst die vorige, sonst ins Feld.
+- Bei Tastaturfokus auf einem Knopf der Zeile klappen abgeschnittener Name und Videoliste auf. Bei 360 px zeigt die Liste höchstens sechs Zeilen, der Rest steht im Dialog.
 - Hinzufügen, Entfernen, Fehler und der Zähler werden über einen Live-Bereich gemeldet. Fehler stehen in der reservierten Zeile unter dem Feld, damit nichts springt; das Feld trägt `aria-invalid`.
 - Im Dialog hakt die Leertaste an, Escape bricht ab, danach liegt der Fokus wieder auf dem Knopf der Zeile.
 - **1519 × 739:** Die Tabelle scrollt nicht in sich, sie wächst mit der Seite der Regel. Ab acht Personen erscheint darüber ein Feld „Person suchen“, das die Zeilen filtert. Kein Scrollen im Scrollen, nichts Klebendes.

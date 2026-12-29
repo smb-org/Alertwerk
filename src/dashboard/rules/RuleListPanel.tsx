@@ -3,8 +3,12 @@ import type { Rule, RuleEventType } from "../../shared/types";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
 import { draftKey } from "./kept-drafts";
+import { RULE_TEMPLATES, ruleTemplateAllowed } from "./rule-draft";
 import { RuleRow } from "./RuleRow";
-import { hiddenRuleWarning, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
+import {
+  hiddenRuleWarning, isPersonalRule, personalRuleHints, subOnlyConditionLabels, subOnlyWarning, unreachableBecause
+} from "./gift-rules-ui";
+import { personalRuleWarnings, type PersonalMediaLibrary } from "./personal-media-notes";
 import { branches, conditionsText, outcomes } from "./rule-line";
 import { ruleError } from "./rule-write";
 import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
@@ -14,7 +18,7 @@ function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
 export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
   loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onToggle, onDelete,
-  onMove, newDraft, openDrafts }: {
+  onMove, newDraft, openDrafts, mediaLibrary }: {
   query: string; onQuery: (query: string) => void;
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
   alerts: AlertChoice[]; lists: RuleListItem[]; counters: CounterItem[]; selectedId: number | undefined; busy: boolean;
@@ -29,6 +33,8 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
   newDraft?: { name: string; selected: boolean; onOpen: () => void };
   /** Regeln mit ungespeichertem Entwurf (`draftKey`). */
   openDrafts: ReadonlySet<string>;
+  /** Stand der Mediathek für die Warnungen der Tabellen; `null` oder weggelassen: keine Warnung zu Medien. */
+  mediaLibrary?: PersonalMediaLibrary | null;
 }) {
   const onGiftTab = eventType === "channel.subscription.gift";
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
@@ -43,8 +49,8 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
     return above ? "Wird nie erreicht, weil „" + above.name + "“ darüber für alle gilt." : null;
   }
   function inheritedWarnings(rule: Rule, ordered: readonly Rule[]): string[] {
-    return [neverReached(rule, ordered), subOnlyWarning(subOnlyConditionLabels(rule))]
-      .filter((warning): warning is string => warning !== null);
+    return [neverReached(rule, ordered), subOnlyWarning(subOnlyConditionLabels(rule)),
+      ...personalRuleHints(rule, ordered, onGiftTab)].filter((warning): warning is string => warning !== null);
   }
   function rowWarning(rule: Rule, ordered: readonly Rule[]): string | null {
     if (!rule.enabled) return null;
@@ -53,8 +59,10 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
       return hiding ? "Wird nie erreicht, weil das „Sonst“ der Subs darüber auch für verschenkte Subs gilt." : null;
     }
     if (rule.is_fallback || rule.is_legacy_fallback === true) return null;
-    return hiddenRuleWarning(rule, ordered, eventType === "alertwerk.sub" ? giftRules : null);
+    return hiddenRuleWarning(rule, ordered, eventType === "alertwerk.sub" ? giftRules : null) ??
+      (personalRuleHints(rule, ordered, onGiftTab).join(" ") || null);
   }
+  const tableWarnings = (rule: Rule): string[] => rule.enabled ? personalRuleWarnings(rule, alerts, mediaLibrary) : [];
   const movable = rules.filter((rule) => !rule.is_fallback && !rule.is_legacy_fallback);
   // Nur was in dieser Liste angefasst wurde, lässt sich hier ablegen, kein Inhalt von außen.
   const dragged = useRef<number | null>(null);
@@ -81,13 +89,11 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
           <button type="button" className="btn-small float-trigger" data-rule-template aria-expanded={templateOpen}
             onClick={onToggleTemplates}>Aus Vorlage</button>
           <div className="rule-template-menu float float-menu" data-rule-template-menu hidden={!templateOpen}>
-            {["Bot-Schutz", "Stammraider", "Erster Sub", "Upgrade", "Topfi teilweise"].map((kind) => <button
+            {RULE_TEMPLATES.map(({ kind }) => <button
               key={kind}
               type="button"
               data-template-kind={kind}
-              disabled={(kind === "Stammraider" && eventType !== "channel.raid") ||
-                ((kind === "Erster Sub" || kind === "Upgrade" || kind === "Topfi teilweise") &&
-                  eventType !== "alertwerk.sub")}
+              disabled={!ruleTemplateAllowed(kind, eventType)}
               onClick={() => onTemplate(kind)}
             >{kind}</button>)}
           </div>
@@ -125,7 +131,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
         if (!own || own.event_type !== eventType) {
           return <InheritedRuleRow key={"inherited:" + rule.id} rule={rule}
             sentence={conditionsText(rule, lists) + " · " + outcomes(rule, alerts, counters).join(", ")} personal={isPersonalRule(rule)}
-            warnings={rule.enabled ? inheritedWarnings(rule, listedRules) : []}
+            warnings={rule.enabled ? inheritedWarnings(rule, listedRules) : []} tableWarnings={tableWarnings(rule)}
             onOpen={() => onOpenSubRule(rule)} />;
         }
         return <RuleRow
@@ -142,6 +148,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
           personal={tabMarksRules && !own.is_fallback && isPersonalRule(own)}
           includesGifts={eventType === "alertwerk.sub" && own.include_gifts === true}
           warning={rowWarning(own, listedRules)}
+          tableWarnings={tableWarnings(own)}
           onSelect={() => { onSelect(own); }}
           onEdit={() => { onEdit(own); }}
           onToggle={() => { onToggle(own).catch(ignoreRejectedWrite); }}

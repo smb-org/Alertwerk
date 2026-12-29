@@ -1,5 +1,6 @@
 import type { Rule, RuleAction, RuleEventType } from "../../shared/types";
 import { catalog } from "../labels";
+import { addPersonalTable } from "./personal-media-draft";
 import { isPlaybackAction } from "./rule-preview";
 import { parseConditionValue } from "./rule-conditions";
 import type { ActionDraft, AlertChoice, CounterItem, WebhookTarget } from "./rule-types";
@@ -12,6 +13,21 @@ export function makeBlankRule(eventType: RuleEventType, alertId: number): Rule {
     choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
     needs_remote: false, tts_user_text: null, updated_at: 0, revision: 0
   };
+}
+
+/** Die Vorlagen aus „Aus Vorlage“ in der Reihenfolge des Menüs; `eventType` nennt die einzige erlaubte Regelart. */
+export const RULE_TEMPLATES: ReadonlyArray<{ kind: string; eventType?: RuleEventType }> = [
+  { kind: "Bot-Schutz" },
+  { kind: "Stammraider", eventType: "channel.raid" },
+  { kind: "Erster Sub", eventType: "alertwerk.sub" },
+  { kind: "Upgrade", eventType: "alertwerk.sub" },
+  { kind: "Topfi teilweise", eventType: "alertwerk.sub" },
+  { kind: "Persönliche Videos", eventType: "alertwerk.sub" }
+];
+
+export function ruleTemplateAllowed(kind: string, eventType: RuleEventType): boolean {
+  const template = RULE_TEMPLATES.find((item) => item.kind === kind);
+  return template !== undefined && (template.eventType ?? eventType) === eventType;
 }
 
 /** Entwurf zu einer Vorlage aus „Aus Vorlage“. */
@@ -39,7 +55,9 @@ export function makeTemplateRule(kind: string, eventType: RuleEventType, alerts:
       { weight_pct: 30, actions: [{ type: "topfi", fallback_alert_id: alerts[0]?.id ?? 0, after_busy: "fallback" }] },
       { weight_pct: 70, actions: [{ type: "alert", alert_id: alerts[0]?.id ?? 0 }] }
     ];
-  } else {
+  } else if (kind === "Persönliche Videos") {
+    return addPersonalTable(next);
+  } else if (kind === "Stammraider") {
     next.conditions.all = [{ field: "twitch.viewers", op: "gte", value: 10 }];
   }
   return next;

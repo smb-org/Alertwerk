@@ -77,6 +77,7 @@ import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } fro
 import { recordMember, type MemberChange } from "./changes/members";
 import { countRuleHistory, ruleFromDraft } from "./rule-check";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
+import { lookupUsers } from "./user-lookup";
 
 function slugCounterLabel(label: string): string {
   const slug = label.toLocaleLowerCase("de-DE").replace(/ß/gu, "ss").normalize("NFKD")
@@ -267,6 +268,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return await this.deleteMedia(Number(mediaMatch[1]), parsed.value, actor!);
     }
+    if (path === "/users/lookup" && request.method === "GET") return lookupUsers(url.searchParams, this);
     if (path === "/lists" && request.method === "GET") {
       return apiJson({ lists: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
         "SELECT id, record_id, name, system, revision FROM user_list ORDER BY system DESC, name COLLATE NOCASE"

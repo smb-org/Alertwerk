@@ -329,6 +329,8 @@ Auf gewählten Flächen sind `--muted`, `--live-text` und `--line-ctl` gleich `-
 | Weitere Aktionen je Ausgang | 0–2 | 4 | 8 |
 | Regeln je Ereignis | 1–4 | 15 | 100 |
 | Ersatzmedien je Alert (eines wird gezogen) | 1–3 | 20 | 100 |
+| Personen je Regel („Video je Person“) | 3–10 | 30 | 100 |
+| Videos je Person | 1–3 | 10 | 10 |
 | Ebenen je Alert | | 12 | 24 |
 | Alerts je Kanal | 6 | 30 | 100 |
 | Medien je Kanal | 10 | 60 | 100 |
@@ -374,6 +376,7 @@ Stehen mehrere runde Elemente nebeneinander, werden sie zu Text mit Linie oder A
 
 - Meist 32px oder 36px hoch (Touch 44px), 8px, transparent; Hover mit Fläche oder Rahmen. Die Grundregel setzt `raised` und 1px `line`, die Seiten-CSS nimmt beides meist zurück.
 - **Hauptaktion:** `signal`, Schrift `ground`, 700, 36px oder 44px. Höchstens eine.
+- **Hauptaktion bei Hover:** Die Schrift bleibt `ground`, auf Gelb steht nie helle Schrift.
 - **Gefahr:** Schrift `danger`.
 - **Icon-Knopf:** quadratisch, `muted`, immer mit `aria-label`; gedrückt (`aria-pressed`) `picked`.
 - **Deaktiviert:** Schrift `muted`, ohne Fläche, `not-allowed`.
@@ -437,6 +440,8 @@ Station 28px: erledigt gefüllt in `ev-points` mit dunklem Haken, offen Ring in 
 ### Regelsatz
 
 Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unterstrichene Textblöcke, keine Kästen; linke Kante bündig, „und" steht davor. Klick öffnet die Auswahl (gewählte Kachel `picked`). Fehler stehen in einer reservierten Zeile.
+
+Ausnahme zu „Aktionen stehen über wachsenden Listen“: Bei „Video je Person“ stehen Namensfeld und „Hinzufügen“ unter den Zeilen, weil die neue Zeile direkt darüber entsteht, wie bei „+ Bedingung“. „Person suchen“ steht über der Liste.
 
 ### Alerts: Editor und Szene
 

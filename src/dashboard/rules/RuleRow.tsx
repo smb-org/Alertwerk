@@ -1,6 +1,7 @@
 import type { MutableRefObject } from "react";
 import type { Rule } from "../../shared/types";
 import { BranchMark } from "./BranchMark";
+import { Icon } from "../shell/icons";
 import { RuleMenu } from "./RuleMenu";
 import { branchText, type Branch } from "./rule-line";
 
@@ -9,7 +10,13 @@ export function DraftMark() {
   return <span className="draft-mark" title="Ungespeicherter Entwurf">Entwurf</span>;
 }
 
-export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, unsaved, onSelect, onEdit, onToggle, onDelete, onMove }: {
+/** Warnungen der Tabelle „Video je Person“, je eine eigene Zeile mit Warnzeichen. */
+export function TableWarnings({ warnings }: { warnings: readonly string[] }) {
+  return warnings.map((warning) => <span key={warning} className="rule-table-warning" data-table-warning>
+    <Icon name="warning" size={14} />{warning}</span>);
+}
+
+export function RuleRow({ rule, selected, rules, busy, conditions, outs, draggedRef, onDrop, personal, includesGifts, warning, tableWarnings = [], unsaved, onSelect, onEdit, onToggle, onDelete, onMove }: {
   rule: Rule;
   selected: boolean;
   rules: Rule[];
@@ -21,6 +28,7 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
   personal: boolean;
   includesGifts: boolean;
   warning: string | null;
+  tableWarnings?: readonly string[];
   unsaved: boolean;
   onSelect: () => void;
   onEdit: () => void;
@@ -35,8 +43,10 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
   // Eine zurückgeholte Chat-Regel ist aus, bis der Kanal ihren Chat-Platz hat.
   const activation = rule.activation === "pending" ? "Noch nicht aktiv: Chat-Platz wird bestätigt"
     : rule.activation === "failed" ? "Ausgeschaltet: kein Chat-Platz" : null;
+  const hint = [activation, warning].filter(Boolean).join(" · ");
+  const hasHint = hint !== "" || tableWarnings.length > 0;
   const describedBy = [personal ? "rule-personal-" + String(rule.id) : "", includesGifts ? "rule-gifts-" + String(rule.id) : "",
-    activation || warning ? "rule-hint-" + String(rule.id) : ""].filter(Boolean).join(" ");
+    hasHint ? "rule-hint-" + String(rule.id) : ""].filter(Boolean).join(" ");
   const topfi = [...(rule.always_actions ?? []), ...(rule.choices ?? []).flatMap((choice) => choice.actions)]
     .some((action) => action.type === "topfi");
 
@@ -62,8 +72,8 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
       </span>
       {(!selected || outs.length === 1) && <span className="rule-dest"><BranchMark kind={outs[0]!.kind} /><span>{outs[0]!.kind === "none" ? branchText(outs[0]!) : outs[0]!.name}</span>
         {shares.length > 1 && <b>+{shares.length - 1}</b>}</span>}
-      {(activation || warning) && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>
-        {[activation, warning].filter(Boolean).join(" · ")}</span>}
+      {hasHint && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>
+        {hint}<TableWarnings warnings={tableWarnings} /></span>}
     </button>
   );
   const meta = [isLegacyFallback && "Umstellung", rule.priority === 1 && "Vorrang",

@@ -105,6 +105,7 @@ const CHANNEL_ROUTES: Record<string, Coverage> = {
   "GET /alerts": READS, "GET /alerts/*": READS, "GET /alerts/*/usage": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
   "GET /events/*": READS, "GET /events/timeline": READS, "GET /lists": READS, "GET /lists/*": READS, "GET /lists/*/members": READS, "GET /media": READS,
   "GET /media/trash": READS, "GET /changes": READS, "GET /changes/*": READS, "GET /rules": READS, "GET /rules/counts": READS, "GET /topfi": READS, "GET /voices": READS,
+  "GET /users/lookup": CACHE,
   "POST /alerts": logged("Alert anlegen"), "PUT /alerts/*": logged("Alert ändern"),
   "DELETE /alerts/*": logged("Alert löschen", "Alert ersetzen und löschen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
