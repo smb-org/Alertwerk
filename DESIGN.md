@@ -374,11 +374,11 @@ Stehen mehrere runde Elemente nebeneinander, werden sie zu Text mit Linie oder A
 
 ### Logo
 
-„Gestellte Weiche“: Ein Gleis kommt herein und biegt an der gestellten Weiche nach oben ab, der gerade Weg bleibt als kurzer Stumpf stehen.
+„Stellhebel“: Der Hebel im Stellwerk steht in einer Raststellung, rechts begrenzt der Anschlag den Weg; so stellt eine Regel den Weg eines Ereignisses.
 
-- **Raster:** 16×16, ein Pfad, Bandstärke 3. Favicon `assets/favicon.svg`, in der Anwendung `shell/Logo.tsx` (beide mit demselben Pfad).
+- **Raster:** 16×16, ein Pfad, Schiene und Schaft 3, Griff 7 Durchmesser. Favicon `assets/favicon.svg`, in der Anwendung `shell/Logo.tsx` (beide mit demselben Pfad).
 - **Farben:** einfarbig; auf dunklem Grund `signal` (#ffc93c), auf hellem `ground` (#10201f). Das Favicon folgt `prefers-color-scheme`.
-- **Größe und Abstand:** mindestens 16px; Freiraum ringsum mindestens eine Bandstärke (3/16 der Breite).
+- **Größe und Abstand:** mindestens 16px; Freiraum ringsum mindestens eine Schienenstärke (3/16 der Breite).
 - **Nicht:** verzerren, zweite Farbe, Verlauf, Schatten, Rahmen.
 
 ### Buttons
