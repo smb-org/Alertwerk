@@ -437,6 +437,30 @@ describe("Topfi credentials", () => {
   });
 });
 
+describe("Topfi scene of a later version", () => {
+  it("keeps the scene that Topfi is in when saving, and adds none", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const stored = (): Promise<Record<string, unknown>> => runInDurableObject(env.CHANNEL.getByName(channel),
+      (_instance: unknown, state: DurableObjectState) =>
+        JSON.parse(state.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = 'topfi'").one().value) as
+          Record<string, unknown>);
+    const put = (body: Record<string, unknown>): Promise<Response> => instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) }));
+    expect((await put({ scene_place: { x: 5 } })).status).toBe(200);
+    expect(await stored()).not.toHaveProperty("overlay");
+    await runInDurableObject(env.CHANNEL.getByName(channel), (_instance: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec("UPDATE kv SET value = json_set(value, '$.overlay', 'zweite-szene') WHERE key = 'topfi'");
+    });
+    for (const body of [{ scene_place: { x: 10 } }, { enabled: false }]) {
+      const response = await put(body);
+      expect(response.status).toBe(200);
+      expect(await response.json()).not.toHaveProperty("overlay");
+      expect(await stored()).toMatchObject({ overlay: "zweite-szene" });
+    }
+    expect((await put({ overlay: "main" })).status).toBe(400);
+  });
+});
+
 describe("Topfi alarm delivery", () => {
   it("releases and awaits a paused manual Topfi configuration read during cleanup", async () => {
     const { instance } = await configuredTopfi();

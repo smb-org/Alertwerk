@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { CHANGE_RETENTION_MS, MEDIA_TRASH_RETENTION_MS } from "../../src/shared/changes";
+import { leaveSchema19, raiseToSchema19 } from "./schema-19";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -128,10 +129,19 @@ async function suspendActiveChannels(): Promise<void> {
   }
 }
 
+const onSchema19 = new Set<Channel>();
+
+async function goToSchema19(channel: Channel): Promise<void> {
+  onSchema19.add(channel);
+  await raiseToSchema19(env.CHANNEL.getByName(channel.id));
+}
+
 beforeEach(suspendActiveChannels);
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  for (const channel of onSchema19) await leaveSchema19(env.CHANNEL.getByName(channel.id));
+  onSchema19.clear();
   await suspendActiveChannels();
   await cleanupWorkerTestEnvironment(stubs, new Set(), new Set());
 });
@@ -701,5 +711,47 @@ describe("Zugriff und Geheimnisse", () => {
     for (const secret of ["geheim", "topfi.example", "api/webhooks", "r2_key", `c/${channel.id}/`]) {
       expect(all, secret).not.toContain(secret);
     }
+  });
+});
+
+describe("Einträge aus Schema 19, nach einem Rückfall", () => {
+  it("liest auf Schema 19 Einträge einer Szene", async () => {
+    const channel = await addChannel();
+    await goToSchema19(channel);
+    await clearHistory(channel);
+    const state = (name: string): string => JSON.stringify({ name, w: 1_080, h: 1_920 });
+    const seqs: number[] = [];
+    for (const [action, before, print] of [["create", null, "neu"], ["update", state("Hoch"), "anders"],
+      ["delete", state("Quer"), null]] as const) {
+      const seq = await insertEntry(channel, { action });
+      await insertElement(channel, seq, { element_kind: "overlay", element_key: "szene", element_name: "Quer",
+        state_version: 19, before, after_print: print });
+      seqs.push(seq);
+    }
+
+    const all = await list(channel);
+    expect(all.entries.map((entry: Json) => [entry.action, entry.elements[0].kind, entry.elements[0].name, entry.restorable]))
+      .toEqual([["delete", "overlay", "Quer", false], ["update", "overlay", "Quer", false],
+        ["create", "overlay", "Quer", false]]);
+    // What is gone is only looked up for the kinds this state knows.
+    expect(await list(channel, "?deleted=1")).toMatchObject({ entries: [], deleted_count: 0 });
+    const [created, updated, deleted] = await Promise.all(seqs.map(async (seq) => (await detail(channel, seq)).elements[0] as Json));
+    expect(created).toMatchObject({ kind: "overlay", name: "Quer", before: null, after: null, available: false });
+    expect(updated).toMatchObject({ before: { name: "Hoch", w: 1_080, h: 1_920 }, after: null, available: false });
+    expect(deleted).toMatchObject({ before: { name: "Quer", w: 1_080, h: 1_920 }, after: null, available: true });
+  });
+
+  it("liest einen Alert-Stand der Version 19 mit unbekanntem Feld", async () => {
+    const channel = await addChannel();
+    const alert = await newAlert(channel, "Eins");
+    await call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: "Zwei", doc: alert.doc, ...identity(alert) });
+    const { seq } = await latest(channel);
+    await goToSchema19(channel);
+    await sql(channel, `UPDATE change_element SET state_version = 19, before = json_set(before, '$.spaeter', 'x')
+      WHERE seq = ?`, seq);
+
+    const [element] = (await detail(channel, seq as number)).elements as Json[];
+    expect(element).toMatchObject({ kind: "alert", before: { name: "Eins", spaeter: "x" }, after: { name: "Zwei" },
+      available: true });
   });
 });

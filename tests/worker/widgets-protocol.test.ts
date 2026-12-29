@@ -8,7 +8,7 @@ import { readWidgetLive, sendWidgetData, sendWidgets, shownWidgets, writeWidgetL
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { SETTINGS, STORED_SETTINGS, withoutReconciliation } from "./widget-fixtures";
+import { SETTINGS, STORED_SETTINGS, unplace, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
 withoutReconciliation();
@@ -67,20 +67,22 @@ async function news(channel: Channel, ...overlays: Overlay[]): Promise<Json[]> {
   return received[0]!;
 }
 
-const insertOther = (channel: Channel, id: number, name: string): Promise<Json[]> =>
-  sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, ?, 1)",
+const insertOther = async (channel: Channel, id: number, name: string, place = DEFAULT_WIDGET_PLACE): Promise<void> => {
+  await sql(channel, "INSERT INTO widget (id, record_id, kind, name, settings, updated_at) VALUES (?, ?, 'hot_words', ?, ?, 1)",
     id, `record-${String(id)}`, name, STORED_SETTINGS);
+  await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, 'main', ?, ?, ?)", id, place.x, place.y, place.sw);
+};
 
 describe("after hello", () => {
   it("a page with the capability gets one message with everything that is shown, by id", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
     vi.spyOn(serverKind("hot_words"), "view").mockReturnValue(null);
-    await insertOther(channel, 7, "Zweites");
+    await insertOther(channel, 7, "Zweites", PLACE);
     await insertOther(channel, 8, "Verborgen");
     await show(channel, { id: 7 });
     await show(channel, widget);
-    await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (7, 'main', 10, -20.5, 40), (7, 'zweites', 1, 2, 3)");
+    await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (7, 'zweites', 1, 2, 3)");
     const overlay = await openOverlay(channel);
     expect(await widgetMessages(channel, overlay)).toEqual([]);
 
@@ -330,6 +332,21 @@ describe("what leaves the server", () => {
     expect(JSON.stringify([received, await listed(channel)])).not.toContain("geheim");
   });
 
+  it("leaves out a shown widget without a place in main", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await insertOther(channel, 7, "Zweites");
+    await show(channel, widget);
+    await show(channel, { id: 7 });
+    await unplace(channel, { id: 7 });
+    const overlay = await openOverlay(channel);
+    hello(overlay, CAPS);
+    await within(channel, (ctx) => { sendWidgetData(ctx, 7); });
+    const received = await widgetMessages(channel, overlay);
+    expect(received).toHaveLength(1);
+    expect((received[0]!.items as Json[]).map((item) => item.id)).toEqual([widget.id]);
+  });
+
   it("leaves out a kind that this version does not know", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
@@ -364,6 +381,15 @@ describe("overlay_outdated", () => {
     expect(await outdated()).toBe(false);
     hello(old);
     await vi.waitFor(async () => expect(await outdated()).toBe(true));
+  });
+
+  it("is false for a running widget without a place in main, which no page shows", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await show(channel, widget);
+    await openOverlay(channel);
+    await unplace(channel, widget);
+    expect((await listed(channel))[0]).toMatchObject({ overlay_outdated: false, live: { notice: null } });
   });
 });
 

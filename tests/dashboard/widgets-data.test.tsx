@@ -93,6 +93,7 @@ describe("texts", () => {
     ["widget_kind_unknown", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_kind_unavailable", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_not_found", "Das Widget gibt es nicht mehr."],
+    ["widget_not_placed", "Das Widget liegt nicht in der Szene. Speichere erst einen Platz dafür."],
     ["chat_unavailable", "Der Chat ist gerade nicht verbunden."]
   ])("has a text for %s", (code, text) => {
     expect(widgetErrorText(new ApiError(409, code))).toBe(text);

@@ -9621,7 +9621,7 @@ describe("ChannelObject upgrade from schema 16", () => {
     await instance.runMigrationsForTest(false);
     expect((await instance.inspectSchema()).schemaVersion).toBe("18");
 
-    await sql(stub, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
+    await sql(stub, "UPDATE kv SET value = '20' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
     const outcome = await runInDurableObject(stub, async (object: ChannelTestStub) => {
       try {

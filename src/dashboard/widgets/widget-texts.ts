@@ -99,6 +99,7 @@ const errors: Record<string, string> = {
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
   widget_not_found: widgetGoneText,
+  widget_not_placed: "Das Widget liegt nicht in der Szene. Speichere erst einen Platz dafür.",
   chat_unavailable: "Der Chat ist gerade nicht verbunden."
 };
 

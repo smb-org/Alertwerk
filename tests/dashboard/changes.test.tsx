@@ -10,7 +10,7 @@ import { clearToast } from "../../src/dashboard/shell/toast";
 import { Icon } from "../../src/dashboard/shell/icons";
 import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import type { ChangeListEntry, RestoreIssueCode, RestorePlan } from "../../src/shared/changes";
+import type { ChangeElementKind, ChangeListEntry, RestoreIssueCode, RestorePlan } from "../../src/shared/changes";
 import { renderDashboard, testClient } from "./test-utils";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); requestCheck(null); clearToast(); window.location.hash = ""; });
@@ -80,6 +80,26 @@ describe("Gründe", () => {
     expect(new Set(texts).size).toBe(codes.length);
     const unknown = issueText({ code: "later" as RestoreIssueCode }, {});
     expect(texts).not.toContain(unknown);
+  });
+});
+
+describe("Unbekannte Art", () => {
+  it("zeigt einen Eintrag unbekannter Art lesbar", async () => {
+    const scene = entry(1, { restorable: false,
+      elements: [{ kind: "overlay" as ChangeElementKind, key: "szene", name: "Hochformat", summary: {} }] });
+    api((call) => /\/changes\/\d+$/u.test(call.url) ? { ...scene, remaining_elements: 0, next_cursor: null,
+      elements: [{ ...scene.elements[0], id: 1, refs: null, before: { name: "Hochformat", w: 1080, h: 1920 }, after: null,
+        available: true }] } : standard(call, [scene]));
+    open();
+    expect(await screen.findByRole("button", { name: /^Element „Hochformat“ gelöscht/u })).toBeInTheDocument();
+    const side = screen.getByRole("complementary", { name: "Eintrag" });
+    expect(await within(side).findByRole("heading", { name: "Element „Hochformat“ gelöscht" })).toBeInTheDocument();
+    expect(await within(side).findByText("kein Rückweg")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Zurückholen/u })).not.toBeInTheDocument();
+    const kinds = within(screen.getByRole<HTMLOptionElement>("option", { name: "Alle Arten" }).parentElement!).getAllByRole("option");
+    expect(kinds.map((option) => option.getAttribute("value"))).toEqual(["", "alert", "rule", "rule_order", "media",
+      "counter", "list", "list_members", "widget", "settings", "topfi_secret", "webhook_target", "link", "channel", "oauth",
+      "migration", "member"]);
   });
 });
 

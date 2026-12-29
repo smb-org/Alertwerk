@@ -1229,13 +1229,15 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const embed = { x, foot, size, subtitles };
     const config = { enabled, embed, preview_media_id: previewMediaId,
       scene_place: topfiScenePlacement(embed, this.sceneSize()) };
+    // The scene a later version put Topfi in. It stays stored and is no part of the answer.
+    const overlay = isRecord(stored) && typeof stored.overlay === "string" && stored.overlay ? { overlay: stored.overlay } : {};
     const embedChanged = currentEmbed.x !== x || currentEmbed.foot !== foot || currentEmbed.size !== size ||
       currentEmbed.subtitles !== subtitles;
     const enabledChanged = enabled !== this.topfiDelegationEnabled();
     const overlayChanged = embedChanged || enabledChanged;
     const change = { kind: "settings", key: "topfi", actor, now: Date.now() } as const;
     this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), change, () => {
-      this.writeKv("topfi", JSON.stringify(config));
+      this.writeKv("topfi", JSON.stringify({ ...config, ...overlay }));
       if (enabledChanged) recordTopfiSwitch(this.topfiCredentialContext());
       if (overlayChanged) this.bumpTopfiOverlayConfigVersion();
     }));

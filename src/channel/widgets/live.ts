@@ -8,7 +8,7 @@ import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
 import { parseRound, startRound, type HotWordsRound } from "./hot-words-round";
 import { serverKind } from "./kinds";
-import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
+import { decodeWidgetSettings, hasPlace, isPlaced, placeOf, readWidgets } from "./store";
 
 /*
  * Which widgets are shown: the rows of `widget_live`. It is operation, not configuration, so nothing here writes an entry
@@ -50,6 +50,7 @@ export function writeShown(ctx: WidgetContext, id: number, now: number, answers:
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
   const info = widgetKindInfo(row.kind);
   if (!info) return { ok: false, error: "widget_kind_unknown", status: 400 };
+  if (!hasPlace(ctx, id)) return { ok: false, error: "widget_not_placed", status: 409 };
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   if (serverKind(row.kind).isEmpty(settings)) return { ok: false, error: "widget_empty", status: 409 };
@@ -181,13 +182,13 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
 
 /**
  * Sends the state of one widget to every open page: only what the kind makes of it leaves the server. Does nothing for a
- * widget that is not shown, nor with `onlyIfChanged` if every page already shows the same.
+ * widget that is not shown or not in the scene, nor with `onlyIfChanged` if every page already shows the same.
  */
 export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = false): void {
   const sockets = ctx.widgetSockets().filter(supportsWidgets);
   const row = sockets.length === 0 ? undefined : readWidgets(ctx, id)[0];
   const info = row && widgetKindInfo(row.kind);
-  if (!row || !info || row.hide_at === null) return;
+  if (!row || !info || !isPlaced(row) || row.hide_at === null) return;
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   const data = serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms(), ctx.mediaUrl);
   const shown = JSON.stringify(data);
@@ -205,12 +206,12 @@ export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize" | "run
   return items.length === 0 ? null : JSON.stringify({ scene: ctx.sceneSize(), items });
 }
 
-/** By id, without a kind that this version does not know. */
+/** By id, without a kind that this version does not know and without a widget that is not in the scene. */
 function shownItems(ctx: RoundContext & Pick<WidgetContext, "blockTerms" | "mediaUrl">): WidgetItem[] {
   const dataOf = currentData(ctx);
   return readWidgets(ctx, null).flatMap((row): WidgetItem[] => {
     const info = widgetKindInfo(row.kind);
-    if (!info || row.shown_at === null || row.hide_at === null) return [];
+    if (!info || !isPlaced(row) || row.shown_at === null || row.hide_at === null) return [];
     const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
     return [{ id: row.id, kind: row.kind, v: info.v, name: row.name, place: placeOf(row), shown_at: row.shown_at,
       hide_at: row.hide_at, settings: info.display(settings),
