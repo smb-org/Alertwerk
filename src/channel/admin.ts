@@ -1239,7 +1239,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const response = await replaceMediaFile({ env: this.env, changes: this.changeContext(), request, id, actor,
       channelId: this.readKv("channel_id"), directoryChannelId: this.directoryChannelId() ?? "",
       wake: () => this.trackBackgroundWork(this.nextWake()),
-      usedBy: () => mediaReferences(this.changeContext()).get(id) ?? [] });
+      usedBy: () => mediaReferences(this.changeContext()).get(id) ?? [],
+      shownWidgets: () => shownWidgets(this.widgetContext()), notifyWidgets: () => { this.notifyWidgets(); } });
     if (response.ok) await this.nextWake();
     return response;
   }

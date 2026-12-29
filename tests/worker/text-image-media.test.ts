@@ -6,10 +6,12 @@ import { addChannel, call, check, documentWith, element, lastSeq, manageChannels
   testEnv, video, type Channel, type Json } from "./restore-fixtures";
 import { changeWidget, exported, exportOf, importInto, newWidget, openPage, show, stored, widgets, withoutReconciliation } from "./widget-fixtures";
 
-// The images of „Text und Bild“ outside of the widget: in use, export and import, restoring.
+// The images of „Text und Bild“ outside of the widget: in use, export and import, restoring, a replaced file.
 
 manageChannels();
 withoutReconciliation();
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 
 const settingsWith = (...items: Json[]): Json =>
   ({ ...defaultTextImageSettings(), items: items.map((item) => ({ ...defaultTextImageItem(), ...item })) });
@@ -307,4 +309,48 @@ it("a change that is taken back brings the image to the pages that show the widg
   const messages = await news();
   expect(messages).toMatchObject([{ t: "widgets", items: [{ id: widget.id, settings: { items: [{ media_id: logo }] } }] }]);
   expect(messages[0]!.items[0].data.media[logo]).toContain(encodeURIComponent("c/fixture/media/logo"));
+});
+
+describe("a replaced file", () => {
+  const replace = async (channel: Channel, id: number): Promise<Json> => {
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/media/${String(id)}/file`, { method: "POST",
+      body: PNG.slice(), headers: { cookie: channel.cookie, origin: "https://alertwerk.test", "content-type": "image/png",
+        "content-length": String(PNG.byteLength), "x-aw-name": "neu" } }), testEnv);
+    expect(response.status, await response.clone().text()).toBe(200);
+    return response.json();
+  };
+
+  it("reaches every page that shows it with an address that delivers it, at once and once", async () => {
+    const channel = await addChannel();
+    const [logo, other] = [await image(channel, "logo"), await image(channel, "zweites")];
+    const widget = await newBanner(channel, settingsWith({ media_id: logo }, { media_id: other }));
+    const pages = [await openPage(channel), await openPage(channel)];
+    await show(channel, widget);
+    const [before] = await pages[0]!();
+    await pages[1]!();
+    const { url, used_by } = await replace(channel, logo);
+    expect(used_by).toEqual([{ kind: "widget", id: widget.id, name: "Banner" }]);
+    for (const news of pages) {
+      const messages = await news();
+      expect(messages).toHaveLength(1);
+      const { [logo]: address, ...others } = messages[0]!.items[0].data.media as Json;
+      expect(address).toMatch(new RegExp(`^${String(url).replaceAll(".", "\\.")}\\?t=`, "u"));
+      expect({ ...messages[0]!.items[0], data: null }).toEqual({ ...before!.items[0], data: null });
+      expect(others).toEqual({ [other]: before!.items[0].data.media[other] });
+      const file = await handleRequest(new Request(`https://alertwerk.test${String(address)}`), testEnv);
+      expect([file.status, new Uint8Array(await file.arrayBuffer())]).toEqual([200, PNG]);
+    }
+  });
+
+  it("says nothing to the pages if no shown widget has it, nor does another name", async () => {
+    const channel = await addChannel();
+    const [logo, other, unused] = [await image(channel, "logo"), await image(channel, "zweites"), await image(channel, "frei")];
+    await newBanner(channel, settingsWith({ media_id: other }), "Verborgen");
+    await show(channel, await newBanner(channel, settingsWith({ media_id: logo })));
+    const news = await openPage(channel);
+    await replace(channel, other);
+    await replace(channel, unused);
+    await call(channel, "PATCH", `/media/${String(logo)}`, { name: "Umbenannt" });
+    expect(await news()).toEqual([]);
+  });
 });

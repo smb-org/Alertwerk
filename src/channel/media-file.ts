@@ -73,6 +73,9 @@ interface FileReplacement {
   /** See `UploadInput`. */
   wake: () => void;
   usedBy: () => unknown[];
+  /** See `RestoreEntryContext`. */
+  shownWidgets: () => string | null;
+  notifyWidgets: () => void;
 }
 
 /**
@@ -116,6 +119,7 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
     const trimmed = current.trim_start_ms !== null || current.trim_end_ms !== null;
     if (trimmed && !dropTrim && (media.durationMs === null || validateMediaTrim(current, { kind: current.kind,
       duration_ms: media.durationMs }).length > 0)) return apiError("trim_exceeds_file", 409);
+    const shownBefore = input.shownWidgets();
     const refused = save(() => changeElement(changes,
       { kind: "media", key: String(id), actor: confirmed, now: Date.now(),
         reason: trimmed && dropTrim ? MEDIA_FILE_UNTRIMMED_REASON : MEDIA_FILE_REASON }, () => {
@@ -126,6 +130,8 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
         moveStoredScenes(changes.sql, row.r2_key, media.key, trimmed && dropTrim);
       }));
     if (refused) return refused;
+    // A widget that shows this image has the address in its data.
+    if (input.shownWidgets() !== shownBefore) input.notifyWidgets();
     // The file is missing; should it turn up again, nothing refers to it any more.
     try { await env.MEDIA.delete(row.r2_key); }
     catch { /* The medium is replaced; an unused key is all that stays. */ }
