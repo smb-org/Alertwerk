@@ -16,6 +16,7 @@ import {
 import { MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelAdmin } from "./admin";
 import type { WidgetTiming } from "./widgets/chat-tap";
+import { parseSevenTvEmotes, SEVENTV_CHANNEL_KEY, SEVENTV_TEST_KEY, storeSevenTv } from "./widgets/seventv";
 
 interface FixtureEventOptions {
   count: number;
@@ -755,6 +756,18 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       key in HOT_WORDS_TIMING && typeof ms === "number" && ms >= 0)) throw new TypeError("invalid_widget_timing_fixture");
     const { runtime } = this.widgetContext();
     runtime.timing = { ...runtime.timing, ...timing };
+  }
+
+  /** Lets the alarm fetch the emotes of 7TV. Without fixtures for both lists that reaches the network. */
+  fetchSevenTvForTest(): void {
+    this.requireTestMode();
+    this.writeKv(SEVENTV_TEST_KEY, "true");
+  }
+
+  /** The emotes of the channel, in the form of 7TV, as if they had been fetched. */
+  setSevenTvForTest(emotes: unknown): void {
+    this.requireTestMode();
+    storeSevenTv(this.widgetContext(), SEVENTV_CHANNEL_KEY, parseSevenTvEmotes(emotes));
   }
 
   /** `bodyIncludes`: Die Antwort gilt nur für eine Anfrage, deren Inhalt diesen Text enthält. */

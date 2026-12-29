@@ -144,6 +144,17 @@ describe("a deleted widget", () => {
     expect((await check(channel, [second])).applicable).toBe(true);
   });
 
+  it("cannot be the eleventh of text_image", async () => {
+    const channel = await addChannel();
+    const create = (name: string): Promise<Json> => call(channel, "POST", "/widgets", { kind: "text_image", name });
+    const seq = await remove(channel, "/widgets", await create("Banner"));
+    for (let index = 1; index <= 9; index += 1) await create(`Banner ${String(index)}`);
+    expect((await check(channel, [seq])).applicable).toBe(true);
+    await create("Banner 10");
+    expect((await check(channel, [seq])).elements[0]).toMatchObject({ status: "impossible",
+      issues: [{ code: "limit_reached", free: 0 }] });
+  });
+
   it("cannot be number 21, and names the limit once", async () => {
     const channel = await addChannel();
     const seq = await remove(channel, "/widgets", await newWidget(channel));

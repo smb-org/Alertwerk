@@ -14,10 +14,19 @@ export interface HotWordsSettings {
   ignored_logins: string[];
 }
 
+/** Ein Emote von 7TV. Nur von einem animierten gibt es ein eigenes Standbild. */
+export interface SevenTvEmote { id: string; animated: boolean }
+
+/** Das Emote von 7TV mit genau diesem Namen. */
+export type SevenTvLookup = (name: string) => SevenTvEmote | undefined;
+
 /** Was das Overlay von einer Runde bekommt. */
 export interface HotWordsData {
   persons: number;
-  rows: Array<{ label: string; emote_id: string | null; n: number }>;
+  /** `seventv` gibt es nur bei einem Emote von 7TV, `emote_id` nur bei einem von Twitch. */
+  rows: Array<{ label: string; emote_id: string | null; seventv?: SevenTvEmote; n: number }>;
+  /** Die Zeilen sind vorgegebene Antworten: Es erscheinen alle, auch die mit 0. */
+  fixed?: boolean;
 }
 
 export const HOT_WORDS_SAMPLE: HotWordsData = {
@@ -36,8 +45,13 @@ const RAW_ENTRY_MAX = 200;
 /** So viele Einträge je erlaubtem dürfen ankommen, bevor leere und doppelte wegfallen. */
 const RAW_ENTRIES_FACTOR = 10;
 
-/** Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, und `candidates` je Nachricht. */
-export const HOT_WORDS_LIMITS = { persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 };
+/**
+ * Grenzen einer Runde, `wordLength` in Zeichen, für das Wort wie für seinen Schlüssel, `candidates` je Nachricht, `removed` für
+ * die Schlüssel, die `!hotwords weg` sperrt, und `answers` für vorgegebene Antworten.
+ */
+export const HOT_WORDS_LIMITS = {
+  persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50, answers: 10
+};
 
 export const HOT_WORDS_TIMING = { sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 };
 
@@ -56,15 +70,27 @@ export const HOT_WORDS_FILLERS: readonly string[] = [
 ];
 
 export interface HotWordPick {
-  /** Das Wort in Kleinbuchstaben, bei einem Emote `EMOTE_KEY` und seine ID. */
+  /** Das Wort in Kleinbuchstaben, bei einem Emote `EMOTE_KEY` oder `SEVENTV_KEY` und seine ID. */
   key: string;
   /** Wie die Person es geschrieben hat, bei einem Emote sein Name. */
   label: string;
   emote_id: string | null;
+  seventv?: SevenTvEmote;
 }
 
-/** Steht nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
+/** Text und Fragmente einer Nachricht, wie Twitch sie liefert. */
+interface ChatText { text: string; fragments: unknown[] }
+
+export type HotWordsCommand =
+  | { type: "toggle" | "stop" }
+  /** `typed` in Kleinbuchstaben, wenn es mehr ist als das Wort, etwa mit Satzzeichen: So könnte noch ein Emote heißen. */
+  | { type: "remove"; word: HotWordPick; typed?: string }
+  /** Zwei bis `HOT_WORDS_LIMITS.answers` verschiedene, wie getippt. */
+  | { type: "answers"; answers: HotWordPick[] };
+
+/** Stehen nur hier vor einer ID. Ein Wort enthält nie Leerraum, also kann kein Text und kein Füllwort einem Emote gleichen. */
 const EMOTE_KEY = "emote ";
+const SEVENTV_KEY = "7tv ";
 const EMOTE_ID = /^[A-Za-z0-9_]{1,64}$/;
 /** Was niemand sieht: Steuerzeichen, Zeichen ohne Breite, halbe Surrogate, leere Blindenschrift. */
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\u2800]/gu;
@@ -149,10 +175,10 @@ function readLogin(entry: string): string | null {
  * Sperrbegriffe prüft der Aufrufer am Ergebnis mit `matchesHotWordBlockTerms`: Hinter einem gesperrten Wort darf kein
  * späteres nachrücken.
  */
-export function pickHotWord(message: { text: string; fragments: unknown[] }, fillers: ReadonlySet<string>): HotWordPick | null {
+export function pickHotWord(message: ChatText, fillers: ReadonlySet<string>, seventv?: SevenTvLookup): HotWordPick | null {
   if (startsWithChatCommand(withoutInvisible(message.text))) return null;
   let seen = 0;
-  for (const candidate of candidates(message.fragments)) {
+  for (const candidate of candidates(message.fragments, seventv)) {
     if (candidate && !fillers.has(candidate.key)) return candidate;
     seen += 1;
     if (seen >= HOT_WORDS_LIMITS.candidates) return null;
@@ -171,26 +197,93 @@ export function matchesHotWordBlockTerms(label: string, terms: readonly string[]
   return matchesBlockTerms(unify(label), terms.map(unify));
 }
 
-/** Nur `!hotwords` und `!hotwords stop`. Jeder andere Zusatz bleibt frei für später. */
-export function parseHotWordsCommand(text: string): "toggle" | "stop" | null {
-  const [command, addition, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
-  if (command !== "!hotwords" || rest.length > 0) return null;
-  if (addition === undefined) return "toggle";
-  return addition === "stop" ? "stop" : null;
+/**
+ * Die erste vorgegebene Antwort der Nachricht, die noch erlaubt ist, wo immer sie steht. Füllwörter gibt es hier nicht. Als
+ * Emote von 7TV gilt nur, was unter den Antworten eines ist: „D:“ bleibt sonst Text, auch wenn die Liste es inzwischen kennt.
+ */
+export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[],
+  isAllowed: (answer: HotWordPick) => boolean = () => true): HotWordPick | null {
+  if (startsWithChatCommand(withoutInvisible(message.text))) return null;
+  for (const candidate of candidates(message.fragments, withKnownEmotes(answers))) {
+    const answer = candidate && answers.find((other) => isAllowed(other) && isSameAnswer(other, candidate));
+    if (answer) return answer;
+  }
+  return null;
 }
 
-/** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers und GIFs zählen nicht mit. */
-function* candidates(fragments: unknown[]): Generator<HotWordPick | null> {
+/** Als Antwort sind ein Emote und das Wort, das so heißt wie es, dasselbe. */
+function isSameAnswer(left: HotWordPick, right: HotWordPick): boolean {
+  return left.key === right.key || left.label.toLowerCase() === right.label.toLowerCase();
+}
+
+/**
+ * Sucht zuerst unter Wörtern, die es schon gibt, nach einem Emote von 7TV mit diesem Namen, ohne Groß- und Kleinschreibung.
+ * Das getippte „d:“ meint dann „D:“ und nicht das Wort „d“, auch wenn der Satz das Emote nicht mehr hat.
+ */
+function withKnownEmotes(known: ReadonlyArray<Pick<HotWordPick, "label" | "seventv">>, seventv?: SevenTvLookup): SevenTvLookup {
+  return (name) => {
+    const label = withoutInvisible(name).toLowerCase();
+    return known.find((word) => word.seventv && word.label.toLowerCase() === label)?.seventv ?? seventv?.(name);
+  };
+}
+
+/**
+ * `!hotwords`, `!hotwords stop`, `!hotwords weg <Wort>` und `!hotwords <Antwort> <Antwort> …`. Jeder andere Zusatz ist kein
+ * Command, auch eine einzelne Antwort: Ein Tippfehler startet nie eine Runde. `counted` liefert die Wörter der laufenden Runde
+ * und wird nur für `weg` gefragt.
+ */
+export function parseHotWordsCommand({ text, fragments }: ChatText, seventv?: SevenTvLookup,
+  counted: () => Parameters<typeof withKnownEmotes>[0] = () => []): HotWordsCommand | null {
+  const [command, first, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
+  if (command !== "!hotwords") return null;
+  if (first === undefined) return { type: "toggle" };
+  if (first === "stop") return rest.length === 0 ? { type: "stop" } : null;
+  if (!fragments.every((fragment) => isRecord(fragment) && (fragment.type === "text" || fragment.type === "emote"))) return null;
+  const answers: HotWordPick[] = [];
+  const words = candidates(fragments, withKnownEmotes(first === "weg" ? counted() : answers, seventv));
+  // Der Command selbst.
+  words.next();
+  if (first === "weg") {
+    words.next();
+    const word = words.next().value;
+    if (!word || !words.next().done) return null;
+    const [typed] = rest;
+    // Länger als ein Wort ist kein Name, der zählt.
+    if (typed === undefined || typed === word.label.toLowerCase() || isTooLong(typed)) return { type: "remove", word };
+    return { type: "remove", word, typed };
+  }
+  for (const word of words) {
+    if (!word) return null;
+    if (answers.some((answer) => isSameAnswer(answer, word))) continue;
+    // Jede Person kann das schreiben, also hier abbrechen und nicht erst am Ende der Nachricht.
+    if (answers.length >= HOT_WORDS_LIMITS.answers) return null;
+    answers.push(word);
+  }
+  // Auch mit Satzzeichen, etwa „weg:“, ist das keine Antwort.
+  if (answers[0]?.key === "stop" || answers[0]?.key === "weg") return null;
+  return answers.length >= 2 ? { type: "answers", answers } : null;
+}
+
+/** Jedes Emote und jedes Stück Text, `null` für eines, das kein Wort ist. Erwähnungen, Cheers, GIFs und Unsichtbares fehlen. */
+function* candidates(fragments: unknown[], seventv?: SevenTvLookup): Generator<HotWordPick | null, undefined> {
   for (const fragment of fragments) {
     if (!isRecord(fragment) || typeof fragment.text !== "string") continue;
     const emoteId = fragment.type === "emote" && isRecord(fragment.emote) ? fragment.emote.id : null;
     if (isEmoteId(emoteId)) {
-      const name = capCharacters(withoutInvisible(fragment.text).trim(), HOT_WORDS_LIMITS.wordLength);
-      yield { key: EMOTE_KEY + emoteId, label: name || emoteId, emote_id: emoteId };
+      yield { key: EMOTE_KEY + emoteId, label: emoteLabel(fragment.text) || emoteId, emote_id: emoteId };
     } else if (fragment.type === "text" || fragment.type === "emote") {
-      for (const token of splitWords(fragment.text)) yield readWord(token);
+      // Der Name bei 7TV gilt so, wie er getippt ist, auch mit Satzzeichen wie in „D:“.
+      for (const typed of fragment.text.split(/\s+/u)) {
+        const emote = seventv?.(typed);
+        if (emote) yield { key: SEVENTV_KEY + emote.id, label: emoteLabel(typed) || emote.id, emote_id: null, seventv: emote };
+        else for (const token of splitWords(typed)) if (withoutInvisible(token)) yield readWord(token);
+      }
     }
   }
+}
+
+function emoteLabel(name: string): string {
+  return capCharacters(withoutInvisible(name).trim(), HOT_WORDS_LIMITS.wordLength);
 }
 
 /** Ob das Overlay daraus die Adresse des Bilds bauen darf. */

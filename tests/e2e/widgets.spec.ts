@@ -4,7 +4,7 @@ import { overlaySceneFit } from "../../src/stage";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { openView } from "./navigation";
-import { call, registerZuschnittHooks } from "./zuschnitt-helpers";
+import { call, registerZuschnittHooks, uploadMedia } from "./zuschnitt-helpers";
 
 /* Widgets im Dashboard: anlegen, in der Szene platzieren, im Pult ein- und ausblenden. */
 
@@ -15,6 +15,8 @@ test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 const dot = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const twitchImages = "https://static-cdn.jtvnw.net";
 
+// Vor den Hooks von unten: Ein Bild, das ein Widget noch zeigt, ließe sich nicht löschen.
+test.afterEach(async ({ page }) => { await removeWidgets(page); });
 registerZuschnittHooks();
 test.beforeEach(async ({ page }) => {
   // Kein Bild kommt von Twitch.
@@ -22,7 +24,6 @@ test.beforeEach(async ({ page }) => {
   // Der Kanal gehört allen Specs, und von Hot Words gibt es höchstens eines.
   await removeWidgets(page);
 });
-test.afterEach(async ({ page }) => { await removeWidgets(page); });
 
 async function widgetsOf(page: Page): Promise<WidgetView[]> {
   const { status, body } = await call<{ widgets: WidgetView[] }>(page, "GET", "/widgets");
@@ -138,7 +139,7 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await shot(page, "t6-1519-pult-eingeblendet");
   await shot(overlay, "t6-overlay");
 
-  const { size } = widgetKindInfo("hot_words")!;
+  const size = widgetKindInfo("hot_words")!.size({});
   const expectInPlace = async (): Promise<void> => {
     const scene = scenes.at(-1)!;
     const fit = overlaySceneFit(overlay.viewportSize()!, scene);
@@ -163,6 +164,60 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await load(() => overlay.reload());
   expect(shownItems()).toEqual([]);
   await expect(shown).toHaveCount(0);
+});
+
+test("text and image: created with a picture, placed, shown from the desk and hidden", async ({ page, context }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const image = await uploadMedia(page, "Testbild", "image/gif", dot);
+  await page.reload();
+  await openView(page, "widgets");
+  const panel = page.locator('[data-panel="widgets"]');
+  await panel.locator("summary", { hasText: "Widget hinzufügen" }).click();
+  await panel.getByRole("button", { name: "Text und Bild" }).click();
+  await panel.getByRole("button", { name: "Eintrag hinzufügen" }).click();
+  await panel.getByLabel("Bild", { exact: true }).selectOption({ label: "Testbild" });
+  await panel.getByLabel("Text", { exact: true }).fill("Folgt uns");
+  await panel.getByRole("button", { name: "Eintrag hinzufügen" }).click();
+  await panel.getByLabel("Text", { exact: true }).fill("Bis bald");
+  await panel.getByLabel("Wechsel in Sekunden").fill("3");
+  await page.locator("[data-page-save]").click();
+  await expect.poll(async () => (await widgetsOf(page))[0]!.settings).toMatchObject({ rotate_s: 3,
+    items: [{ media_id: image.id, text: "Folgt uns" }, { media_id: null, text: "Bis bald" }] });
+  const [created] = await widgetsOf(page);
+
+  await panel.getByRole("button", { name: "In der Szene platzieren" }).click();
+  await expect(frameOf(page, created!)).toContainText("Folgt uns");
+  const width = page.getByLabel("Text und Bild Breite %");
+  await expect(width).toBeEnabled();
+  await width.fill("40");
+  await width.press("Tab");
+  await expect.poll(async () => (await widgetsOf(page))[0]!.place.sw).toBe(40);
+
+  const { overlay, scenes, load, shownItems } = await openOverlay(page, context);
+  const shown = overlay.locator(`#widgets [data-widget-id="${String(created!.id)}"]`);
+  const [first, second] = [shown.locator("[data-widget-entry]").nth(0), shown.locator("[data-widget-entry]").nth(1)];
+  await openView(page, "desk");
+  const row = page.getByRole("region", { name: "Widgets" });
+  await row.getByRole("button", { name: "Einblenden: Text und Bild" }).click();
+  await expect(row).toContainText("Eingeblendet seit");
+  await expect(first).toBeVisible();
+  await expect.poll(() => first.locator("img").evaluate((picture: HTMLImageElement) => picture.complete && picture.naturalWidth)).toBe(1);
+  await expect.poll(async () => {
+    const box = await shown.boundingBox();
+    const fit = overlaySceneFit(overlay.viewportSize()!, scenes.at(-1)!);
+    return box && Math.abs(box.width - 0.4 * scenes.at(-1)!.w * fit.scale) < 1;
+  }).toBe(true);
+  await shot(overlay, "t6-overlay-text-bild");
+  // Beide Einträge kommen dran, reihum.
+  await expect(second).toBeVisible();
+  await expect(second).toContainText("Bis bald");
+  await expect(first).toBeHidden();
+  await expect(first).toBeVisible();
+
+  await row.getByRole("button", { name: "Ausblenden: Text und Bild" }).click();
+  await expect(shown).toHaveCount(0);
+  await load(() => overlay.reload());
+  expect(shownItems()).toEqual([]);
 });
 
 for (const loads of [true, false]) {

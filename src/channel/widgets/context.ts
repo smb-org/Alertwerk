@@ -14,6 +14,8 @@ export interface WidgetContext extends ChangeContext, ChatStateContext {
   overlayOwner(): WebSocket | null;
   /** The scene of the channel, as alerts are placed in it. */
   sceneSize(): { w: number; h: number };
+  /** The address of an image for the overlay, null for one that is missing. It holds a token: only for the pages. */
+  mediaUrl(id: number): string | null;
   send(socket: WebSocket, message: unknown): void;
   /** Lifts `available`, so that a kind can be tested before it is released. */
   testMode: boolean;

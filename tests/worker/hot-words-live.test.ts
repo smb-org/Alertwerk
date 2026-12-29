@@ -100,7 +100,7 @@ function write(channel: Channel, person: string, text: string, more: Json = {}):
   sequence += 1;
   return channel.rpc.ingest!(CHAT, "1", `nachricht-${String(sequence)}`, Date.now(), {
     broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
-    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: "fixture",
+    chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: `chat-${String(sequence)}`,
     message_type: "text", message: { text, fragments: [{ type: "text", text }] }, badges: [], color: null, cheer: null,
     reply: null, channel_points_custom_reward_id: null, source_broadcaster_user_id: null, ...more });
 }
@@ -262,6 +262,26 @@ describe("sending", () => {
     await time.pass(channel, saveMs);
     expect(await news()).toEqual([]);
     expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"], [BEN]: ["ja", "nie"] });
+  });
+
+  it("brings the list without a removed word within a second, and there is nothing left to save", async () => {
+    const { channel, widget } = await running();
+    const time = holdTime();
+    const news = await openPage(channel);
+    await write(channel, ANNA, "ja");
+    await write(channel, BEN, "böse");
+    await time.pass(channel, 0);
+    await news();
+    await write(channel, channel.id, "!hotwords weg böse");
+    expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"] });
+    expect(time.timers()).toEqual([sendMs]);
+    await time.pass(channel, sendMs);
+    expect(await news()).toEqual([{ t: "widget_data", id: widget.id, data: { persons: 1, rows: [row("ja", 1)] } }]);
+    expect(time.timers()).toEqual([]);
+    // Counting goes on as before.
+    await write(channel, CARO, "ja");
+    await time.pass(channel, saveMs);
+    expect(await savedPersons(channel)).toEqual({ [ANNA]: ["ja"], [CARO]: ["ja"] });
   });
 
   it("does not repeat what a page already got with everything else", async () => {

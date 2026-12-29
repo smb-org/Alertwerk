@@ -9,9 +9,12 @@ const hotWords = () => widgetKindInfo("hot_words")!;
 describe("widget kinds", () => {
   it("describes hot_words", () => {
     expect(hotWords()).toMatchObject({
-      kind: "hot_words", label: "Hot Words", single: true, v: 1, needsChat: true, available: true,
-      size: { w: 560, h: 560 }, safetyMs: 6 * 60 * 60 * 1000, sample: HOT_WORDS_SAMPLE
+      kind: "hot_words", label: "Hot Words", max: 1, v: 1, needsChat: true, available: true,
+      safetyMs: 6 * 60 * 60 * 1000, sample: HOT_WORDS_SAMPLE
     });
+    for (const settings of [{}, hotWords().defaults(), { format: "strip" }]) {
+      expect(hotWords().size(settings)).toEqual({ w: 560, h: 560 });
+    }
     expect([WIDGET_LIMIT, WIDGET_NAME_MAX]).toEqual([20, 40]);
   });
 

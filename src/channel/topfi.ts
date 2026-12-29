@@ -10,7 +10,7 @@ import {
 import type { EventSqlRow, TopfiSecret, SocketAttachment, ActionFetcher } from "./types";
 import {
   getEventActor, isRecord, parseJson, parseAllowedHttpsOrigin, numberInRange, readGeneration, readAttachment,
-  parseTokenEncryptionKeys, send, topfiApiEndpoint
+  parseTokenEncryptionKeys, readLimitedResponseText, send, topfiApiEndpoint
 } from "./helpers";
 import { QUEUE_TTL_MS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
@@ -1353,42 +1353,6 @@ export abstract class ChannelTopfi extends ChannelBase {
   protected isOwner(socket: WebSocket, role: SocketAttachment["role"], syncOverlayOwner = true): boolean {
     return this.getOwner(role, syncOverlayOwner) === socket;
   }
-}
-
-async function readLimitedResponseText(response: Response, maxBytes: number): Promise<string | null> {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return null;
-  const announced = response.headers.get("content-length");
-  if (announced && /^\d+$/u.test(announced) && Number(announced) > maxBytes) {
-    await response.body?.cancel();
-    return null;
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return null;
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; }
 }
 
 function parseAllowedHttpsUrl(candidate: unknown, allowedOrigins: string | undefined): { href: string; origin: string } | null {

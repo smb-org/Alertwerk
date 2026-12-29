@@ -1,3 +1,4 @@
+import type { HotWordPick } from "../../shared/hot-words";
 import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
 import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { parseJson } from "../helpers";
@@ -42,8 +43,8 @@ export function hideWidget(ctx: WidgetContext, id: number): void {
   if (writeHidden(ctx, id)) announceSwitch(ctx, id);
 }
 
-/** `showWidget` without `announceSwitch`, for a transaction that writes more than this. */
-export function writeShown(ctx: WidgetContext, id: number, now: number): ShowResult {
+/** `showWidget` without `announceSwitch`, for a transaction that writes more than this. With `answers`, only for Hot Words, nothing else counts. */
+export function writeShown(ctx: WidgetContext, id: number, now: number, answers: HotWordPick[] | null = null): ShowResult {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
   const row = ctx.sql.exec<{ kind: string; settings: string }>("SELECT kind, settings FROM widget WHERE id = ?", id).toArray()[0];
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
@@ -51,8 +52,9 @@ export function writeShown(ctx: WidgetContext, id: number, now: number): ShowRes
   if (!info) return { ok: false, error: "widget_kind_unknown", status: 400 };
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
+  if (serverKind(row.kind).isEmpty(settings)) return { ok: false, error: "widget_empty", status: 409 };
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
-    id, now, now + info.hideAfterMs(settings), now, encodeData(serverKind(row.kind).start(settings)));
+    id, now, now + info.hideAfterMs(settings), now, encodeData(answers ? startRound(answers) : serverKind(row.kind).start(settings)));
   return { ok: true };
 }
 
@@ -131,6 +133,8 @@ function dropRound(runtime: WidgetRuntime): void {
   runtime.isUnsent = false;
   runtime.lastSent.clear();
   runtime.filter = null;
+  runtime.deletedMessages.clear();
+  runtime.timeouts.clear();
 }
 
 /** What the server has of a shown widget now: the round in memory if it is the one that runs, else what was last saved. */
@@ -165,7 +169,8 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
   const sockets = socket ? [socket].filter(supportsWidgets) : pages;
   if (sockets.length === 0) return;
   const items = shownItems(ctx);
-  const message = { t: "widgets", scene: ctx.sceneSize(), items };
+  // `now` is for the clock of the page. `shownWidgets` leaves it out, or every look would find a difference.
+  const message = { t: "widgets", now: Date.now(), scene: ctx.sceneSize(), items };
   for (const receiver of sockets) ctx.send(receiver, message);
   const { runtime } = ctx;
   const shown = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
@@ -184,7 +189,7 @@ export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = f
   const info = row && widgetKindInfo(row.kind);
   if (!row || !info || row.hide_at === null) return;
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  const data = serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms());
+  const data = serverKind(row.kind).view(currentData(ctx)(row), settings, ctx.blockTerms(), ctx.mediaUrl);
   const shown = JSON.stringify(data);
   if (onlyIfChanged && ctx.runtime.lastSent.get(id) === shown) return;
   for (const receiver of sockets) ctx.send(receiver, { t: "widget_data", id, data });
@@ -195,20 +200,21 @@ export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = f
  * What the pages show, as a text to compare: only if it differs do they need a message. Null if no widget is shown, whatever
  * the size of the scene.
  */
-export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize" | "runtime" | "blockTerms">): string | null {
+export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "sceneSize" | "runtime" | "blockTerms" | "mediaUrl">): string | null {
   const items = shownItems(ctx);
   return items.length === 0 ? null : JSON.stringify({ scene: ctx.sceneSize(), items });
 }
 
 /** By id, without a kind that this version does not know. */
-function shownItems(ctx: RoundContext & Pick<WidgetContext, "blockTerms">): WidgetItem[] {
+function shownItems(ctx: RoundContext & Pick<WidgetContext, "blockTerms" | "mediaUrl">): WidgetItem[] {
   const dataOf = currentData(ctx);
   return readWidgets(ctx, null).flatMap((row): WidgetItem[] => {
     const info = widgetKindInfo(row.kind);
-    if (!info || row.hide_at === null) return [];
+    if (!info || row.shown_at === null || row.hide_at === null) return [];
     const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-    return [{ id: row.id, kind: row.kind, v: info.v, name: row.name, place: placeOf(row), hide_at: row.hide_at,
-      settings: info.display(settings), data: serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms()) }];
+    return [{ id: row.id, kind: row.kind, v: info.v, name: row.name, place: placeOf(row), shown_at: row.shown_at,
+      hide_at: row.hide_at, settings: info.display(settings),
+      data: serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms(), ctx.mediaUrl) }];
   });
 }
 

@@ -22,6 +22,19 @@ export interface SceneMedia {
   rows: Map<number, SceneMediaRow>;
 }
 
+/** The address of a file for the overlay. It carries the token of the overlay link, so it is only for what the pages get. */
+function overlayMediaUrl(key: string, linkToken: string): string {
+  return `/media/${encodeURIComponent(key)}?t=${encodeURIComponent(linkToken)}`;
+}
+
+/** The address of an image for the overlay, or null if there is none, it is in the trash, or the channel has no link yet. */
+export function readImageUrl(sql: SqlStorage, id: number, linkToken: string | null): string | null {
+  if (!linkToken) return null;
+  const row = sql.exec<{ r2_key: string }>("SELECT r2_key FROM media WHERE id = ? AND kind = 'image' AND pending_deletion = 0", id)
+    .toArray()[0];
+  return row ? overlayMediaUrl(row.r2_key, linkToken) : null;
+}
+
 /**
  * Reads URL, length and trim of every medium the document shows. Synchronous: the caller reads them in the same
  * section in which it builds, stores and sends the scene, so a trim saved before that section counts.
@@ -39,7 +52,7 @@ export function readSceneMedia(sql: SqlStorage, doc: AlertDocument, linkToken: s
       "SELECT r2_key, kind, duration_ms, trim_start_ms, trim_end_ms FROM media WHERE id = ?", id).toArray()[0];
     if (!row) continue;
     media.rows.set(id, row);
-    const url = `/media/${encodeURIComponent(row.r2_key)}?t=${encodeURIComponent(linkToken)}`;
+    const url = overlayMediaUrl(row.r2_key, linkToken);
     if (row.kind === "audio" && id === doc.sound_media_id) media.soundUrl = url;
     if (row.kind === "image" || row.kind === "video") {
       media.available.add(id);

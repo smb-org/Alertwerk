@@ -10,6 +10,7 @@ export const eventLabels: Record<string, string> = {
   "channel.shoutout.create": "Shoutout gestartet", "channel.shoutout.receive": "Shoutout erhalten",
   "channel.hype_train.begin": "Hype Train gestartet", "channel.hype_train.progress": "Hype Train läuft",
   "channel.hype_train.end": "Hype Train beendet", "channel.chat.message": "Chatnachricht",
+  "channel.chat.message_delete": "Gelöschte Chatnachrichten", "channel.chat.clear_user_messages": "Timeouts und Banns im Chat",
   "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
 };
 

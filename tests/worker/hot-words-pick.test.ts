@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  HOT_WORDS_FILLERS, HOT_WORDS_LIMITS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord
+  HOT_WORDS_FILLERS, HOT_WORDS_LIMITS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord, pickHotWordAnswer
 } from "../../src/shared/hot-words";
 
 const FILLERS = new Set(HOT_WORDS_FILLERS);
@@ -12,6 +12,8 @@ const emote = (id: unknown, name = "Kappa") => ({ type: "emote", text: name, emo
 
 const pickOf = (...fragments: unknown[]) =>
   pickHotWord({ text: fragments.map((fragment) => (fragment as { text: string }).text).join(""), fragments }, FILLERS);
+const commandOf = (...fragments: unknown[]) =>
+  parseHotWordsCommand({ text: fragments.map((fragment) => (fragment as { text: string }).text).join(""), fragments });
 const word = (key: string, label: string) => ({ key, label, emote_id: null });
 
 describe("the word of a message", () => {
@@ -224,11 +226,112 @@ describe("the default fillers", () => {
 describe("the command", () => {
   it.each([
     ["!hotwords", "toggle"], ["!HotWords", "toggle"], ["  !hotwords  ", "toggle"], ["!hotwords \u{e0000}", "toggle"],
-    ["!hotwords stop", "stop"], ["!HOTWORDS   Stop ", "stop"],
-    ["!hotwords 1 2 3", null], ["!hotwords weg x", null], ["!hotwords stop jetzt", null], ["!hotwordsx", null], ["hotwords", null],
-    ["! hotwords", null], ["ja !hotwords", null], ["", null]
+    ["!hotwords stop", "stop"], ["!HOTWORDS   Stop ", "stop"], ["!hotwords stop \u{e0000}", "stop"],
+    ["!hotwords 1 2 3", "answers"], ["!hotwords weg x", "remove"], ["!hotwords stop jetzt", null], ["!hotwordsx", null],
+    ["hotwords", null], ["! hotwords", null], ["ja !hotwords", null], ["", null]
   ])("%j is %s", (message, command) => {
-    expect(parseHotWordsCommand(message)).toBe(command);
+    expect(commandOf(text(message))?.type ?? null).toBe(command);
+  });
+
+  it("is known without fragments if it needs none", () => {
+    expect(parseHotWordsCommand({ text: "!hotwords", fragments: [] })).toEqual({ type: "toggle" });
+    expect(parseHotWordsCommand({ text: "!hotwords stop", fragments: [] })).toEqual({ type: "stop" });
+    for (const addition of ["weg ja", "ja nein"]) expect(parseHotWordsCommand({ text: `!hotwords ${addition}`, fragments: [] })).toBeNull();
+  });
+});
+
+describe("the command that removes a word", () => {
+  const KAPPA = { key: "emote 25", label: "Kappa", emote_id: "25" };
+
+  it("names one word as it would be counted, also a filler", () => {
+    for (const message of ["!HotWords  WEG  Blöd \u{e0000}", "\u3164 \uff01hotwords weg Blöd", `!hotwords weg Blöd${"!".repeat(22)}`]) {
+      expect(commandOf(text(message)), message).toEqual({ type: "remove", word: word("blöd", "Blöd") });
+    }
+    // An emote could have that name.
+    expect(commandOf(text("!hotwords weg Blöd!"))).toEqual({ type: "remove", word: word("blöd", "Blöd"), typed: "blöd!" });
+    expect(commandOf(text("!hotwords weg und"))).toEqual({ type: "remove", word: word("und", "und") });
+    for (const name of ["weg", "stop", "2"]) expect(commandOf(text(`!hotwords weg ${name}`))).toEqual({ type: "remove", word: word(name, name) });
+  });
+
+  it("names an emote", () => {
+    expect(commandOf(text("!hotwords weg "), emote("25"))).toEqual({ type: "remove", word: KAPPA });
+    expect(commandOf(text("!hotwords weg "), emote("25"), text(" \u{e0000}"))).toEqual({ type: "remove", word: KAPPA });
+  });
+
+  it("is none without a word, with more than one, or with something that is no word", () => {
+    for (const message of ["!hotwords weg", "!hotwords weg \u{e0000}", "!hotwords weg ja nein", "!hotwords weg ja ja", "!hotwords weg ...",
+      "!hotwords weg :D", "!hotwords weg: ja", `!hotwords weg ${"x".repeat(26)}`, "!hotwords weg alertwerk.test"]) {
+      expect(commandOf(text(message)), message).toBeNull();
+    }
+    expect(commandOf(text("!hotwords weg "), emote("25"), text(" ja"))).toBeNull();
+    for (const other of [mention, cheermote, gif]) {
+      expect(commandOf(text("!hotwords weg "), other)).toBeNull();
+      expect(commandOf(text("!hotwords weg ja "), other)).toBeNull();
+    }
+  });
+});
+
+describe("the command with answers", () => {
+  const answersOf = (...fragments: unknown[]): string[] | null => {
+    const command = commandOf(...fragments);
+    return command?.type === "answers" ? command.answers.map(({ label }) => label) : null;
+  };
+  const numbers = (count: number) => Array.from({ length: count }, (_, index) => String(index + 1));
+
+  it.each([
+    ["1 2 3", ["1", "2", "3"]], ["1, 2, 3", ["1", "2", "3"]], ["Ja NEIN", ["Ja", "NEIN"]], ["1 1 2", ["1", "2"]], ["Ja ja nein", ["Ja", "nein"]],
+    ["ja nein \u{e0000}", ["ja", "nein"]], ["ich du", ["ich", "du"]], ["weiter stop", ["weiter", "stop"]], ["ja weg", ["ja", "weg"]],
+    ["👍 👎", ["👍", "👎"]], [numbers(10).join(" "), numbers(10)], [`${numbers(10).join(" ")} 1`, numbers(10)]
+  ])("takes %j", (addition, answers) => {
+    expect(answersOf(text(`!hotwords ${addition}`))).toEqual(answers);
+  });
+
+  it.each(["1", "stpo", "an", "1 1", "1,2,3", numbers(11).join(" "), "stop 2", "stop! 2", "STOP ja nein", "weg 1 2", "weg, 2", "ja \u{e0000}",
+    "ja https://alertwerk.test", "ja alertwerk.test nein", `ja nein ${"x".repeat(26)}`, "ja nein :D", "ja - nein"])(
+    "does not take %j", (addition) => {
+      expect(commandOf(text(`!hotwords ${addition}`))).toBeNull();
+    });
+
+  it("reads no further than the first answer that is too many", () => {
+    const unread = { type: "text", get text(): string { throw new Error("read"); } };
+    const command = (addition: string) =>
+      parseHotWordsCommand({ text: `!hotwords ${addition}`, fragments: [text(`!hotwords ${addition}`), unread] });
+    expect(command(Array.from({ length: 50_000 }, (_, index) => `w${String(index)}`).join(" "))).toBeNull();
+    expect(() => command(numbers(10).join(" "))).toThrow("read");
+    // The same few answers again and again are not too many.
+    expect(answersOf(text(`!hotwords ${"ja nein ".repeat(25_000)}`))).toEqual(["ja", "nein"]);
+  });
+
+  it("takes emotes, but nothing else that is no text", () => {
+    expect(commandOf(text("!hotwords "), emote("25"), text(" nein"))).toEqual({ type: "answers",
+      answers: [{ key: "emote 25", label: "Kappa", emote_id: "25" }, word("nein", "nein")] });
+    expect(answersOf(text("!hotwords "), emote("25"), text(" "), emote("26", "Keepo"))).toEqual(["Kappa", "Keepo"]);
+    // The same answer, whichever is first.
+    expect(answersOf(text("!hotwords "), emote("25"), text(" kappa"))).toBeNull();
+    expect(answersOf(text("!hotwords kappa "), emote("25"), text(" ja"))).toEqual(["kappa", "ja"]);
+    for (const other of [mention, cheermote, gif, { type: "neu", text: "vielleicht" }]) {
+      expect(commandOf(text("!hotwords ja nein "), other)).toBeNull();
+    }
+  });
+});
+
+describe("the answer of a message", () => {
+  const ANSWERS = [word("2", "2"), word("ich", "ich"), { key: "emote 25", label: "Kappa", emote_id: "25" }, word("keepo", "Keepo")];
+  const answerOf = (...fragments: unknown[]) =>
+    pickHotWordAnswer({ text: fragments.map((fragment) => (fragment as { text: string }).text).join(""), fragments }, ANSWERS)?.key ?? null;
+
+  it("is the first word that is one, wherever it is", () => {
+    for (const message of ["2", "nehme 2!", "die 2, nicht ich", `${"und ".repeat(30)}2`]) expect(answerOf(text(message)), message).toBe("2");
+    expect(answerOf(text("ICH nehme 2"))).toBe("ich");
+    expect(answerOf(mention, text(" 2"))).toBe("2");
+    for (const message of ["", "3", "22", "nein danke", ":2", "!2", "/me 2"]) expect(answerOf(text(message)), message).toBeNull();
+  });
+
+  it("is the same as an emote and as the word of its name", () => {
+    expect(answerOf(emote("25"))).toBe("emote 25");
+    expect(answerOf(text("na kappa"))).toBe("emote 25");
+    expect(answerOf(text("na "), emote("26", "Keepo"))).toBe("keepo");
+    expect(answerOf(emote("27", "PogChamp"))).toBeNull();
   });
 });
 
@@ -239,12 +342,111 @@ describe("a hidden prefix of a command", () => {
 
   it.each(["!hotwords", "\u034f!hotwords", "\u3164 !hotwords", "\uff01hotwords stop", "\u200b!hot\u034fwords\ufe0f stop"])(
     "what is the command never counts as a word: %j", (message) => {
-      expect(parseHotWordsCommand(message)).not.toBeNull();
+      expect(commandOf(text(message))).not.toBeNull();
       expect(pickOf(text(message))).toBeNull();
     });
 });
 
+describe("an emote of 7TV", () => {
+  const EMOTES = new Map([["catJAM", { id: "a1", animated: true }], ["D:", { id: "a2", animated: false }], [":tf:", { id: "a3", animated: false }],
+    ["(7TV)", { id: "a4", animated: true }], ["Kappa", { id: "a5", animated: false }], ["und", { id: "a6", animated: false }],
+    ["!join", { id: "a7", animated: false }], ["\u034f", { id: "a8", animated: false }], ["x".repeat(30), { id: "a9", animated: false }],
+    ["25", { id: "25", animated: false }], ["stop", { id: "b1", animated: false }], ["weg", { id: "b2", animated: false }]]);
+  const lookup = (name: string) => EMOTES.get(name);
+  const messageOf = (...fragments: unknown[]) =>
+    ({ text: fragments.map((fragment) => (fragment as { text: string }).text).join(""), fragments });
+  const pickWith = (...fragments: unknown[]) => pickHotWord(messageOf(...fragments), FILLERS, lookup);
+  const seventv = (name: string, label = name) =>
+    ({ key: `7tv ${EMOTES.get(name)!.id}`, label, emote_id: null, seventv: EMOTES.get(name)! });
+
+  it.each([["catJAM", "catJAM"], ["D:", "D:"], ["der :tf: ja", ":tf:"], ["\u3000(7TV)\u2003ja", "(7TV)"], ["und", "und"]])(
+    "is found in %j as it was typed", (message, name) => {
+      expect(pickWith(text(message))).toEqual(seventv(name));
+    });
+
+  it.each([["catjam", "catjam", "catjam"], ["catJAM!", "catjam", "catJAM"], ["d:", "d", "d"], ["(D:)", "d", "D"], ["Und nein", "nein", "nein"],
+    ["cat\u200bJAM", "catjam", "catJAM"]])("is not what %j means", (message, key, label) => {
+    expect(pickWith(text(message))).toEqual(word(key, label));
+  });
+
+  it("gives way to an emote of Twitch with the same name", () => {
+    expect(pickWith(emote("25"), text(" catJAM"))).toEqual({ key: "emote 25", label: "Kappa", emote_id: "25" });
+    expect(pickWith(text("Kappa"))).toEqual(seventv("Kappa"));
+  });
+
+  it("never has the key of a word or of an emote of Twitch, not even with the same id", () => {
+    const keys = [pickWith(text("25"))!.key, pickOf(text("25"))!.key, pickOf(emote("25"))!.key, pickOf(text("7tv\u00a025"))!.key];
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("has a label that can be shown", () => {
+    expect(pickWith(text("x".repeat(30)))!.label).toBe("x".repeat(HOT_WORDS_LIMITS.wordLength));
+    expect(pickWith(text("\u034f"))!.label).toBe("a8");
+  });
+
+  it("does not count in a command", () => {
+    for (const message of ["!join", "!drop catJAM", "/me catJAM"]) expect(pickWith(text(message)), message).toBeNull();
+  });
+
+  it("splits a text into the same words as before", () => {
+    for (const message of ["geht\u00b4s", "\u00a8 ja", "a\u00a8b", "\u2003ja\u3000nein", "\ufeffja", "\u00a0\uff11\u2028"]) {
+      expect(pickWith(text(message)), JSON.stringify(message)).toEqual(pickOf(text(message)));
+    }
+  });
+
+  it("is what `weg` names, and can be an answer", () => {
+    const command = (...fragments: unknown[]) => parseHotWordsCommand(messageOf(...fragments), lookup);
+    expect(command(text("!hotwords weg D:"))).toEqual({ type: "remove", word: seventv("D:") });
+    expect(command(text("!hotwords weg weg"))).toEqual({ type: "remove", word: seventv("weg") });
+    expect(command(text("!hotwords weg D: ja"))).toBeNull();
+    expect(command(text("!hotwords catJAM D: 2"))).toEqual({ type: "answers", answers: [seventv("catJAM"), seventv("D:"), word("2", "2")] });
+    // The first word stays reserved, whatever it is called there.
+    expect(command(text("!hotwords stop"))).toEqual({ type: "stop" });
+    for (const message of ["!hotwords stop 2", "!hotwords weg 1 2"]) expect(command(text(message)), message).toBeNull();
+  });
+
+  it("is the same answer as the word of its name", () => {
+    const answerOf = (answers: ReturnType<typeof word>[], message: string) => pickHotWordAnswer(messageOf(text(message)), answers)?.key;
+    expect(answerOf([seventv("catJAM"), word("2", "2")], "na catjam")).toBe("7tv a1");
+    expect(answerOf([word("catjam", "catjam"), word("2", "2")], "na catJAM")).toBe("catjam");
+    expect(answerOf([seventv("D:"), word("2", "2")], "oh D: 2")).toBe("7tv a2");
+  });
+
+  it("is an answer in capital or small letters, before the word that is left without its punctuation", () => {
+    const answerOf = (answers: ReturnType<typeof word>[], message: string) =>
+      pickHotWordAnswer(messageOf(text(message)), answers)?.key;
+    // Whatever the set says by now.
+    for (const message of ["d:", "oh D: 2", "d\u200b:"]) expect(answerOf([word("d", "d"), seventv("D:"), word("2", "2")], message)).toBe("7tv a2");
+    expect(answerOf([seventv("D:"), word("d", "d")], "d")).toBe("d");
+    expect(answerOf([seventv(":tf:"), word("2", "2")], ":TF:")).toBe("7tv a3");
+    expect(answerOf([seventv("D:"), word("2", "2")], "d")).toBeUndefined();
+    expect(answerOf([word("d", "d"), word("2", "2")], "D:")).toBe("d");
+    const command = (message: string) => parseHotWordsCommand(messageOf(text(message)), lookup);
+    expect(command("!hotwords D: d:")).toBeNull();
+    expect(command("!hotwords D: d: d")).toEqual({ type: "answers", answers: [seventv("D:"), word("d", "d")] });
+  });
+
+  it("is what `weg` names in capital or small letters if it was counted, also if the set has lost it since", () => {
+    const smiley = { key: "7tv c1", label: ":D", emote_id: null, seventv: { id: "c1", animated: false } };
+    const counted = [word("d", "d"), seventv("D:"), seventv(":tf:"), smiley];
+    const removed = (name: string, using?: typeof lookup) =>
+      parseHotWordsCommand(messageOf(text(`!hotwords weg ${name}`)), using, () => counted);
+    for (const using of [lookup, undefined]) {
+      for (const name of ["D:", "d:"]) expect(removed(name, using)).toEqual({ type: "remove", word: seventv("D:", name) });
+      expect(removed(":TF:", using)).toEqual({ type: "remove", word: seventv(":tf:", ":TF:") });
+      // Without the emote this is no word at all.
+      expect(removed(":d", using)).toEqual({ type: "remove", word: { ...smiley, label: ":d" } });
+      expect(removed("d", using)).toEqual({ type: "remove", word: word("d", "d") });
+      expect(removed("d: ja", using)).toBeNull();
+    }
+    // The answers of a new round have nothing to do with the round before.
+    expect(parseHotWordsCommand(messageOf(text("!hotwords d: 2")), lookup, () => counted))
+      .toEqual({ type: "answers", answers: [word("d", "d"), word("2", "2")] });
+  });
+});
+
 it("limits and times are those of the spec", () => {
-  expect(HOT_WORDS_LIMITS).toEqual({ persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10 });
+  expect(HOT_WORDS_LIMITS).toEqual({ persons: 3000, wordsPerPerson: 10, words: 500, wordLength: 25, candidates: 10, removed: 50,
+    answers: 10 });
   expect(HOT_WORDS_TIMING).toEqual({ sendMs: 1000, saveMs: 5000, toggleLockMs: 3000 });
 });

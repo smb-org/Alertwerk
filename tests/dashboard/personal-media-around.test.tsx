@@ -107,6 +107,17 @@ describe("„Benutzt von“: Regeln mit Personen", () => {
     expect(entries()).toEqual(["Sub Alerts", "Regel „Persönliche Videos“ · 3 Personen"]);
   });
 
+  it("names a widget and jumps to it", async () => {
+    const used = [{ kind: "widget", id: 3, name: "Sponsoren" }];
+    vi.stubGlobal("confirm", () => true);
+    const onJump = await openCard(used, () => Response.json({ error: "in_use", used_by: used }, { status: 409 }));
+    expect(entries()).toEqual(["Widget „Sponsoren“"]);
+    fireEvent.click(screen.getByRole("button", { name: "Widget Sponsoren öffnen" }));
+    expect(onJump).toHaveBeenCalledWith({ kind: "widget", widgetId: 3 });
+    fireEvent.click(screen.getByRole("button", { name: "Medium a-1.mp4 löschen" }));
+    expect(await screen.findByText("Medium wird noch verwendet: Widget „Sponsoren“")).toBeInTheDocument();
+  });
+
   it("names the rule when deleting is refused", async () => {
     const used = [{ kind: "alert", id: 3, name: "Sub Alerts" },
       { kind: "rule", id: 9, name: "Persönliche Videos", people: ["Person_A"] }];

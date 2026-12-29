@@ -232,6 +232,17 @@ describe("refused input", () => {
     });
   });
 
+  it("writes nothing for an eleventh widget of text_image, and hot_words is still possible", async () => {
+    await inChannel((ctx) => {
+      const create = (name: string) => createWidget(ctx, { kind: "text_image", name }, testActor, NOW);
+      for (let index = 1; index <= 10; index += 1) expect(create(`Banner ${String(index)}`).ok).toBe(true);
+      const before = snapshot(ctx);
+      expect(create("Banner 11")).toEqual({ ok: false, error: "widget_kind_limit", status: 409 });
+      expect(snapshot(ctx)).toEqual(before);
+      expect(createWidget(ctx, { kind: "hot_words", name: "Neu" }, testActor, NOW).ok).toBe(true);
+    });
+  });
+
   it("writes nothing for widget 21, but creates number 20", async () => {
     await inChannel((ctx) => {
       for (let index = 1; index <= 20; index += 1) insertOther(ctx, `Widget ${String(index)}`);

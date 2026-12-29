@@ -29,16 +29,18 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
     - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge und Medien endgültig entfernen).
     - Chat-Platz: `chat-activation.ts` (zurückgeholte Chat-Regeln vormerken, nach bestätigtem Platz einschalten, sonst aufgeben; Bedarf eines Kanals an EventSub-Typen und Chat-Platz).
-    - Verweise und Revision: `references.ts` (Verweise von Regeln und Alerts), `revision.ts` (Höchststand der Revision).
+    - Verweise und Revision: `references.ts` (Verweise von Regeln, Alerts und Widgets), `revision.ts` (Höchststand der Revision).
     - Abrufen: `list.ts` (Liste und Detail).
     - Zurückholen, prüfen: `plan.ts` (Einstieg, rein lesend), `history.ts` (Verlauf lesen), `target.ts` (Zielzustand ohne Regeln), `plan-rules.ts` und `plan-variants.ts` (Regeln, Varianten, Reihenfolge), `repair.ts` (Verweise neu verbinden), `lookup.ts` (Verweisprüfung, auch beim Speichern und Importieren), `upgrade.ts` (alte Stände umwandeln), `merge.ts` (Varianten einfügen, Gewichte, neue Namen), `removal.ts` (Importiertes entfernen), `usage.ts` (wartende Ereignisse), `steps.ts` (Vertrag der Schritte).
     - Zurückholen, anwenden: `apply.ts` (Plan neu rechnen und in einer Transaktion schreiben).
   - `widgets/`: Widgets, die im Overlay eingeblendet werden, freie Funktionen mit schmalem Kontext (`context.ts`).
     - `store.ts`: lesen, anlegen, ändern, löschen, je mit Eintrag im Verlauf (`changeElement`); ob eine Art angelegt werden darf.
     - `live.ts`: ein- und ausblenden (`widget_live`, ohne Eintrag im Verlauf), Fälliges ausblenden, die Nachrichten `widgets` und `widget_data` senden; laufende Runde im Speicher mit der Datenbank abgleichen, laden und verwerfen.
-    - `kinds.ts`: was eine Art auf dem Server mit ihrem Stand tut.
-    - `hot-words-round.ts`: Runde von Hot Words: zählen, Grenzen, Rangliste, gespeicherten Stand prüfen.
+    - `kinds.ts`: was eine Art auf dem Server tut: ob es etwas zu zeigen gibt, ihr Stand und was das Overlay bekommt (auch Bildadressen).
+    - `hot-words-round.ts`: Runde von Hot Words: zählen, Stimmen zurücknehmen, Wörter sperren, feste Antworten, Grenzen, Rangliste, gespeicherten Stand prüfen.
     - `chat-tap.ts`: Chat vor den Regeln mithören: `!hotwords`, Zählen, Zeitgeber für Senden und Zwischenstand; einzige Stelle für Schlüssel mit `w:` in `seen_id`.
+    - `moderation.ts`: gelöschte Nachrichten, Timeouts und Banns aus der Runde nehmen, auch für verspätete Nachrichten.
+    - `seventv.ts`: Emotes von 7TV im Alarm-Tick abrufen, in `kv` halten und nach Namen nachschlagen.
     - `chat-state.ts`: ob ein Widget den Chat hört und warum nicht (`chat`), aus dem gespeicherten Stand des Abgleichs.
     - `routes.ts`: Routen innerhalb des `ChannelObject`.
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
@@ -56,9 +58,10 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `overlay-caps.ts`: Fähigkeiten der Overlay-Seite aus `hello.caps`.
   - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
   - `voice-preview.ts`: freie Funktion für `POST /voices/preview`: Textlänge wie im Stream, Grenze für neu erzeugte Hörproben.
-  - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht.
+  - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht, und die Adresse eines Bilds für das Overlay.
+  - `media-file.ts`: freie Funktionen dazu, die Datei eines Mediums zu ersetzen.
   - `personal-media.ts`: freie Funktionen für das Video der Person beim Abspielen: vorhandene Videos lesen, wählen, fürs Vorladen vorschlagen, als zuletzt gespielt merken (`kv`).
-  - `media-references.ts`: freie Funktion dazu, wo ein Medium benutzt wird (Alerts, Regeln, Szene, Topfi), für „Benutzt von“ und den Löschschutz.
+  - `media-references.ts`: freie Funktion dazu, wo ein Medium benutzt wird (Alerts, Regeln, Widgets, Szene, Topfi), für „Benutzt von“ und den Löschschutz.
   - `user-lookup.ts`: freie Funktion für `GET /users/lookup`: Twitch-Konten zu einem Namen oder zu IDs, für die Videos je Person. Liest nur.
 - Regeln für `src/channel*`:
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.
@@ -73,14 +76,14 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 - `src/auth-error-page.ts`: Fehlerseite der Anmelde-Routen, die der Browser direkt öffnet.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
 - `src/fixtures.ts`: einzige Quelle der Beispielwerte und Beispielereignisse für Test, Regelvorschau und Dashboard.
-- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `changes.ts` (Typen, Kürzel und Fristen des Verlaufs), `voice-order.ts` (Ablauf nach der Stimme: Längen, Übergang, Fenster je Ebene; teils ins Overlay-Skript kopiert, deshalb in sich geschlossen), `voice-parts.ts` (Zeitpunkte von Ansage und Nachricht: `tts.order` prüfen, Anker am Video ableiten), `voice-parts-run.ts` (Schrittregeln für Plan und Overlay, ins Overlay-Skript kopiert, deshalb in sich geschlossen), `voice-parts-plan.ts` (Zeitplan der Szene), `speech-parts.ts` (Sprechtext in Ansage und Nachricht trennen), `speech.ts` (Wahl und Prüfung des Sprechtexts für Server und Beispielstimme), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs), `widgets.ts` (Vokabular der Widget-Arten, Typen, Grenzen, Platz), `hot-words.ts` (Einstellungen von Hot Words, Wortwahl, Füllwörter, Command, Grenzen), `widget-render.ts` (Widgets zeichnen; wird ins Overlay-Skript kopiert, deshalb in sich geschlossen), `inserted-text.ts` (Platzhalter in Anzeigetexte einsetzen und die Stellen der Werte merken), `personal-media.ts` (Videos je Person: Tabelle der Regel lesen und prüfen, Ziel-Ebene im Alert bestimmen und ihr Video ersetzen).
+- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `changes.ts` (Typen, Kürzel und Fristen des Verlaufs), `voice-order.ts` (Ablauf nach der Stimme: Längen, Übergang, Fenster je Ebene; teils ins Overlay-Skript kopiert, deshalb in sich geschlossen), `voice-parts.ts` (Zeitpunkte von Ansage und Nachricht: `tts.order` prüfen, Anker am Video ableiten), `voice-parts-run.ts` (Schrittregeln für Plan und Overlay, ins Overlay-Skript kopiert, deshalb in sich geschlossen), `voice-parts-plan.ts` (Zeitplan der Szene), `speech-parts.ts` (Sprechtext in Ansage und Nachricht trennen), `speech.ts` (Wahl und Prüfung des Sprechtexts für Server und Beispielstimme), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs), `widgets.ts` (Vokabular der Widget-Arten, Typen, Grenzen, Platz), `hot-words.ts` (Einstellungen von Hot Words, Wortwahl, Füllwörter, Command, Grenzen), `text-image.ts` (Text und Bild: Einstellungen und Prüfung, Fläche je Format, Wechsel und Zeitplan aus `shown_at`; Zeit- und Flächenfunktion werden ins Overlay-Skript kopiert, deshalb in sich geschlossen), `widget-render.ts` (Widgets zeichnen; wird ins Overlay-Skript kopiert, deshalb in sich geschlossen), `inserted-text.ts` (Platzhalter in Anzeigetexte einsetzen und die Stellen der Werte merken), `personal-media.ts` (Videos je Person: Tabelle der Regel lesen und prüfen, Ziel-Ebene im Alert bestimmen und ihr Video ersetzen).
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/voice-parts.ts`: mehrere Audios unter einer Frist. `src/ordinals.ts`: deutsche Ordnungszahlen für die Stimme ausschreiben. `src/media.ts`: Medien und Kontingente.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
   - `shell/`: Rahmen mit Leiste, Kopf, Ansichten (`views.ts`), Speicherstand, Meldungen und Live-Rückfrage.
   - `live/`: Pult (Bühne, Testpult, Zähler, Ereignisstrom, Widgets); Fenster „Testwerte“ und Regler-Knopf, auch für Regel und Alert-Editor. `event-log/`: Ansicht „Ereignisse“.
   - `rules/`: Linienplan und Regel-Editor. `editor/`: Galerie, Alert-Editor, Szene.
-  - `widgets/`: Ansicht „Widgets“ (`WidgetsSection.tsx`), Formular von Hot Words, Schalter zum Ein- und Ausblenden (auch im Pult), Abfrage und Schreibwege (`widget-data.ts`, auch für die Szene), Texte zu Zuständen und Fehlern (`widget-texts.ts`).
+  - `widgets/`: Ansicht „Widgets“ (`WidgetsSection.tsx`), Liste plus Formular je Art (`HotWordsForm.tsx`, `TextImageForm.tsx`, gemeinsamer Entwurf in `widget-draft.ts`, Feld mit Fehlerzeile in `WidgetField.tsx`), Schalter zum Ein- und Ausblenden (auch im Pult), Abfrage und Schreibwege (`widget-data.ts`, auch für die Szene), Texte zu Zuständen und Fehlern (`widget-texts.ts`).
   - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
   - `color/`: Farbfeld mit Farbwähler, für jede Farbe der Oberfläche; `editor/layer-colors.ts` bindet es an die Farben einer Ebene.
   - `channels/`: Kanalübersicht `/channels`. `search/`: Schnellsuche.

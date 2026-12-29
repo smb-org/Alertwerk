@@ -104,6 +104,14 @@
 .lv-widgets li{display:flex;flex-wrap:wrap;align-items:flex-start;gap:0 12px;padding-top:8px}
 .lv-widget-name{max-width:100%;overflow:hidden;font-size:14px;font-weight:700;line-height:36px;white-space:nowrap;text-overflow:ellipsis}
 .lv-widgets .wg-switch{flex:1 1 300px}
+/* Ab drei Widgets über die ganze Breite unter Bühne und Strom: Dann rollt die Seite, und der Strom behält seine Höhe. */
+.lv-root>.lv-widgets{margin-top:20px}
+.lv-root>.lv-widgets ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,560px),1fr));gap:0 24px}
+@media(min-width:600px){
+  .lv-root>.lv-widgets li{flex-wrap:nowrap}
+  .lv-root>.lv-widgets .lv-widget-name{flex:0 0 160px}
+  .lv-root>.lv-widgets .wg-switch{flex:1 1 0}
+}
 .lv-widgets-failed{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:44px;padding-top:8px;color:var(--color-muted)}
 
 @media(max-width:1099px){
@@ -123,6 +131,7 @@
   .lv-send select{flex-basis:100%}
   .lv-counters ul,.lv-root .lv-counters-empty{grid-template-columns:minmax(0,1fr);height:auto;min-height:72px}
   .lv-counters li{min-height:72px}
+  .lv-widget-name{line-height:44px}
   .lv-stream header select{order:1;flex-basis:100%;max-width:none}
   .lv-send select,.lv-send .btn-primary{height:44px;min-height:44px}
   .lv-last{position:static;align-self:stretch;height:54px;max-width:none;border-width:0;border-radius:0;background:none}

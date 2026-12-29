@@ -46,12 +46,15 @@ async function occupy(): Promise<Channel[]> {
   return others;
 }
 
-/** Twitch confirms every subscription at once and knows the owner of the channel. */
-function stubTwitch(channel: Channel): void {
+/**
+ * Twitch confirms every subscription at once, except for the types in `refused`, and knows the owner of the channel. Returns
+ * the subscriptions it has.
+ */
+function stubTwitch(channel: Channel, refused: readonly string[] = []): Json[] {
   const guard = globalThis.fetch;
   const subscriptions: Json[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const { pathname } = new URL(String(input));
+    const { pathname, searchParams } = new URL(String(input));
     if (pathname === "/oauth2/token") {
       return Response.json({ access_token: "fixture-token", refresh_token: "fixture-refresh-token", expires_in: 3_600 });
     }
@@ -60,11 +63,17 @@ function stubTwitch(channel: Channel): void {
         scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3_600 });
     }
     if (pathname !== "/helix/eventsub/subscriptions") return guard(input, init);
+    if (init?.method === "DELETE") {
+      subscriptions.splice(subscriptions.findIndex(({ id }) => id === searchParams.get("id")), 1);
+      return new Response(null, { status: 204 });
+    }
     if (init?.method !== "POST") return Response.json({ data: subscriptions });
     const body = JSON.parse(String(init.body)) as Json;
+    if (refused.includes(String(body.type))) return Response.json({ message: "refused" }, { status: 403 });
     subscriptions.push({ id: `sub-${String(body.type)}`, status: "enabled", ...body });
     return Response.json({ data: subscriptions.slice(-1) }, { status: 202 });
   });
+  return subscriptions;
 }
 
 /** Runs the planned attempt when it is due. */
@@ -283,4 +292,66 @@ describe("a missing slot is noted", () => {
     expect(await status(channel)).not.toHaveProperty("chatSlotMissing");
     expect(await chatOf(channel)).toBe("error");
   });
+});
+
+describe("removed messages", () => {
+  const REMOVED = ["channel.chat.message_delete", "channel.chat.clear_user_messages"];
+  const chatTypes = (subscriptions: Json[]): string[] =>
+    subscriptions.map(({ type }) => String(type)).filter((type) => type === CHAT || REMOVED.includes(type));
+
+  for (const [what, run] of [["the alarm", attempt], ["the reconciliation by hand", reconcile]] as const) {
+    it(`are subscribed to by ${what} with the chat, and given up with its slot`, async () => {
+      const channel = await addChannel();
+      const subscriptions = stubTwitch(channel);
+      await importWidget(channel);
+      await run(channel);
+      expect(chatTypes(subscriptions)).toEqual([CHAT, ...REMOVED]);
+      expect(subscriptions.filter(({ type }) => REMOVED.includes(String(type))).map(({ version, condition }) => [version, condition]))
+        .toEqual(REMOVED.map(() => ["1", { broadcaster_user_id: channel.id, user_id: channel.id }]));
+
+      expect(await directory().releaseChatSlot(channel.id)).toBe(true);
+      await occupy();
+      await channel.rpc.setEventSubRetryForTest!(0, 0);
+      await run(channel);
+      expect(chatTypes(subscriptions)).toEqual([]);
+      expect(await status(channel)).toMatchObject({ chatSlotMissing: true });
+      expect(new Set((await status(channel)).failedTypes as string[])).toEqual(new Set([CHAT]));
+    });
+  }
+
+  for (const refused of REMOVED) {
+    it(`leave the chat alone if only ${refused} fails, and are given up in the end`, async () => {
+      const channel = await addChannel();
+      const subscriptions = stubTwitch(channel, [refused]);
+      await importWidget(channel);
+      const expectChat = async (): Promise<void> => {
+        expect(await chatOf(channel)).toBe("ok");
+        expect(await press(channel, "show")).toEqual(SHOWN);
+        expect(await directory().chatSlotCommitted(channel.id)).toBe(true);
+        expect((await directory().allChannels()).find(({ channelId }) => channelId === channel.id)!.status).toBe("active");
+      };
+      for (let done = 0; done < EVENTSUB_RECONCILE_DELAYS.length; done += 1) {
+        await attempt(channel);
+        await expectChat();
+      }
+      expect(chatTypes(subscriptions)).toEqual([CHAT, ...REMOVED.filter((type) => type !== refused)]);
+      expect(await retry(channel)).toBeNull();
+      expect(await status(channel)).toMatchObject({ status: "failed", failedTypes: [refused] });
+      expect(await status(channel)).not.toHaveProperty("chatSlotMissing");
+      expect(await reconcile(channel)).toMatchObject({ ok: true, failedTypes: [refused] });
+      await expectChat();
+    });
+
+    it(`are subscribed to again if Twitch ends ${refused}, and the chat goes on`, async () => {
+      const channel = await addChannel();
+      stubTwitch(channel);
+      await importWidget(channel);
+      await attempt(channel);
+      expect(await retry(channel)).toBeNull();
+      const condition = { broadcaster_user_id: channel.id, user_id: channel.id };
+      expect(await channel.rpc.onRevocation!(refused, "1", condition, "notification_failures_exceeded", `sub-${refused}`)).toBe("handled");
+      expect(await retry(channel)).toMatchObject({ reason: "notification_failures_exceeded" });
+      expect(await chatOf(channel)).toBe("ok");
+    });
+  }
 });
