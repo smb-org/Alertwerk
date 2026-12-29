@@ -17,7 +17,7 @@ import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
 function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
 export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
-  loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onDuplicate, onToggle, onDelete,
+  loadingAnnounced, alertsLoading, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onDuplicate, onToggle, onDelete,
   onMove, newDraft, openDrafts, mediaLibrary }: {
   query: string; onQuery: (query: string) => void;
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
@@ -25,6 +25,8 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
   loading: { data: unknown; isPending: boolean; isFetching: boolean; isError: boolean; error: unknown };
   subLoading: { data: unknown; isPending: boolean; isError: boolean };
   loadingAnnounced: boolean; templateOpen: boolean;
+  /** Die Alerts laden zum ersten Mal: Eine neue Regel bekäme noch keinen vorbelegt. */
+  alertsLoading: boolean;
   onToggleTemplates: () => void; onTemplate: (kind: string) => void; onNewRule: () => void;
   onOpenSubRule: (rule: Rule) => void; onSelect: (rule: Rule) => void; onEdit: (rule: Rule) => void;
   onDuplicate: (rule: Rule) => void;
@@ -88,7 +90,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
       <div className="action-row">
         <div className="rule-template-control">
           <button type="button" className="btn-small float-trigger" data-rule-template aria-expanded={templateOpen}
-            onClick={onToggleTemplates}>Aus Vorlage</button>
+            disabled={alertsLoading} onClick={onToggleTemplates}>Aus Vorlage</button>
           <div className="rule-template-menu float float-menu" data-rule-template-menu hidden={!templateOpen}>
             {RULE_TEMPLATES.map(({ kind }) => <button
               key={kind}
@@ -99,7 +101,7 @@ export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, su
             >{kind}</button>)}
           </div>
         </div>
-        <button type="button" className="btn-small" data-new-rule onClick={onNewRule}>+ Regel hinzufügen</button>
+        <button type="button" className="btn-small" data-new-rule disabled={alertsLoading} onClick={onNewRule}>+ Regel hinzufügen</button>
       </div>
     </div>
     <div id="rules" className="rules rules-reserved" aria-live="polite"
