@@ -1745,6 +1745,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
   async importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }> {
     if (!isChangeActor(actor)) return { status: 500, json: JSON.stringify({ error: ACTOR_MISSING.error }) };
     const result = applyImport(this.configTransferContext(), body, allowMissing, actor);
+    if (result.status === 200) {
+      // In this order, as after a restore.
+      await this.refreshOverlayTokens();
+      await this.nextWake();
+    }
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
@@ -1854,7 +1859,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       testMode: this.widgetContext().testMode,
       shownWidgets: () => shownWidgets(this.widgetContext()),
       notifyWidgets: () => { this.notifyWidgets(); },
-      wake: () => this.trackBackgroundWork(this.nextWake())
+      sceneSize: () => this.sceneSize(),
+      bumpTopfiOverlayVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
+      notifyTopfiOverlay: () => this.notifyTopfiOverlayConfigChanged()
     };
   }
 }

@@ -166,10 +166,12 @@ describe("Szenenangaben im Verlauf", () => {
     const before = await rows(channel);
     expect((await importInto(channel, await exportOf(channel))).status).toBe(200);
     const seq = await lastSeq(channel);
-    // The rows belong to the old alerts; the new ones are on in the first scene and nowhere else.
-    expect(await rows(channel)).toEqual(before);
+    // The rows of the old alert stay, and the new one has the same of its own.
+    const all = await rows(channel);
+    expect(all).toHaveLength(2 * before.length);
+    expect(all).toEqual(expect.arrayContaining(before));
     await restore(channel, [seq], { remove_imported: [{ seq }] });
-    expect(await rows(channel)).toEqual(before);
+    expect((await rows(channel)).filter((row) => row.alert_record_id === alert.record_id)).toEqual(before);
     expect(await alertRow(channel, alert)).toMatchObject({ name: "Tanz" });
   });
 

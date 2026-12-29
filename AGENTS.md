@@ -36,6 +36,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - `tokens.ts`: Medien-Token der weiteren Szenen, nur im Speicher und passend zur gespeicherten Link-Kennung.
     - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` lesen und als Ganzes schreiben (Zurückholen, Duplikat); welche Alerts in einer Szene eingeschaltet sind; was die API je Alert darüber sagt (`places`).
     - `place-alerts.ts`: Alerts in einer Szene ein- und ausschalten und verschieben, alle oder keiner mit einem Eintrag im Verlauf; in `main` schreibt der Platz `doc.frame`; Zeilen für ein Duplikat (`copy_of`).
+    - `transfer.ts`: Szenen und Plätze in Export und Import: ausgeben, prüfen, den Szenen des Kanals zuordnen, schreiben.
     - `status.ts`: was `GET /status`, Ereignisliste und Ereignisdetail über Szenen sagen.
     - `topfi.ts`: in welcher Szene Topfi liegt und wie groß sie ist, ob Topfi ein Ereignis noch übernehmen kann, welche Ereignisse Topfi nutzen.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).

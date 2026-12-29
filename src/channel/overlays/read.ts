@@ -4,7 +4,7 @@ import type { ChangeContext } from "../changes/context";
 import { MAIN_OVERLAY } from "../constants";
 
 /** What the first scene is called until somebody names it. */
-const MAIN_NAME = "Hauptszene";
+export const MAIN_NAME = "Hauptszene";
 export const MAIN_NAME_KEY = "overlay_main_name";
 
 export interface OverlayContext extends Pick<ChangeContext, "sql" | "readKv"> {

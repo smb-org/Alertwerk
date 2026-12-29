@@ -55,8 +55,7 @@ export function createOverlay(ctx: OverlayStoreContext, input: { name: unknown; 
   const elements = [{ kind: "overlay" as const, key }, ...alerts.map(({ recordId }) => ({ kind: "alert" as const, key: recordId })),
     ...widgets.map((widget) => ({ kind: "widget" as const, key: widget.record_id }))];
   ctx.transaction(() => changeElements(ctx, { elements, action: "create", actor, now }, () => {
-    ctx.sql.exec("INSERT INTO overlay (record_id, name, w, h, link_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-      key, name, w as number, h as number, createLinkId(), now);
+    insertOverlay(ctx, { key, name, w: w as number, h: h as number }, now);
     for (const { recordId, place } of alerts) {
       ctx.sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, 1)`,
         key, recordId, place.x, place.y, place.sw);
@@ -65,6 +64,13 @@ export function createOverlay(ctx: OverlayStoreContext, input: { name: unknown; 
       SELECT widget_id, ?, x, y, sw FROM widget_place WHERE overlay = ? AND widget_id IN (SELECT id FROM widget)`, key, source);
   }));
   return { ok: true, overlay: readStored(ctx, key)! };
+}
+
+/** Only the row of an empty scene with a new address, for the transaction of the caller. Everything is checked before. */
+export function insertOverlay({ sql }: Pick<ChangeContext, "sql">, { key, name, w, h }: Pick<Overlay, "key" | "name" | "w" | "h">,
+  now: number): void {
+  sql.exec("INSERT INTO overlay (record_id, name, w, h, link_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+    key, name, w, h, createLinkId(), now);
 }
 
 /**
@@ -159,7 +165,7 @@ function nameProblems(ctx: OverlayStoreContext, name: string, ownKey: string | n
   return isTaken ? [{ field: "name", code: "duplicate" }] : [];
 }
 
-function sizeProblems(size: { w: unknown; h: unknown }): Array<{ field: string; code: string }> {
+export function sizeProblems(size: { w: unknown; h: unknown }): Array<{ field: string; code: string }> {
   return (["w", "h"] as const).filter((field) => {
     const value = size[field];
     return !Number.isInteger(value) || (value as number) < OVERLAY_SIZE_MIN || (value as number) > OVERLAY_SIZE_MAX;
