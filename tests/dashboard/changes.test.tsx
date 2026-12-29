@@ -128,6 +128,81 @@ describe("Szenen", () => {
   });
 });
 
+describe("Szenen beim Namen", () => {
+  const item = (kind: ChangeElementKind, key: string, name: string) => ({ kind, key, name, summary: {} });
+  const copy = (total: number) => entry(1, { action: "create", restorable: false, element_count: total,
+    elements: [item("overlay", "neu", "IRL"), ...Array.from({ length: Math.min(total, 5) - 1 },
+      (_, index) => item("alert", `a${String(index)}`, `Alert ${String(index)}`))] });
+  const rotated = (key: string, name: string) => entry(1, { action: "rotate", restorable: false,
+    elements: [item("link", key, name)] });
+
+  it.each([2, 12])("nennt eine kopierte Szene mit %i Elementen", async (total) => {
+    api((call) => standard(call, [copy(total)]));
+    open();
+    expect(await screen.findByRole("button", { name: /^Szene „IRL“ als Kopie angelegt/u })).toBeInTheDocument();
+    const side = screen.getByRole("complementary", { name: "Eintrag" });
+    expect(await within(side).findByRole("heading", { name: "Szene „IRL“ als Kopie angelegt" })).toBeInTheDocument();
+    expect(within(side).getByText("Protokoll")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Zurück(holen|setzen)/u })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["overlay", "overlay", "Adresse der ersten Szene neu erzeugt"],
+    ["goal", "goal", "Goal-Link neu erzeugt"],
+    ["schluessel", "IRL", "Adresse der Szene „IRL“ neu erzeugt"],
+    ["schluessel", "overlay", "Adresse der Szene „overlay“ neu erzeugt"],
+    ["schluessel", "goal", "Adresse der Szene „goal“ neu erzeugt"]
+  ])("nennt die neue Adresse von %s (%s)", async (key, name, title) => {
+    api((call) => standard(call, [rotated(key, name)]));
+    open();
+    expect(await screen.findByRole("button", { name: new RegExp(`^${title}`, "u") })).toBeInTheDocument();
+  });
+
+  const places = entry(1, { action: "update", restorable: false,
+    elements: [{ kind: "alert", key: "a", name: "Tanz", summary: { fields: ["places"] } }] });
+  const widget = entry(2, { action: "update", restorable: false,
+    elements: [{ kind: "widget", key: "w", name: "Wörter", summary: { fields: ["places"] } }] });
+  const topfi = entry(3, { action: "update", restorable: false,
+    elements: [{ kind: "settings", key: "topfi", name: "topfi", summary: { fields: ["overlay"] } }] });
+  const states = new Map<number, [ChangeState, ChangeState]>([
+    [1, [{ name: "Tanz", doc: {}, places: [] }, { name: "Tanz", doc: {}, places: [["irl", 5, 10, 30, 1], ["weg", null, null, null, 0]] }]],
+    [2, [{ name: "Wörter", places: [["main", 1, 2, 30]] }, { name: "Wörter", places: [["irl", 3, 4, 40]] }]],
+    [3, [{ overlay: "main" }, { overlay: "weg" }]]
+  ] as unknown as Array<[number, [ChangeState, ChangeState]]>);
+  const scenes = { overlays: [{ key: "main", name: "Gaming" }, { key: "irl", name: "IRL" }] };
+
+  function show(found: ChangeListEntry, overlays: () => unknown) {
+    api((call) => {
+      if (call.url.endsWith("/overlays")) return overlays();
+      if (!/\/changes\/\d+$/u.test(call.url)) return standard(call, [found]);
+      const [before, after] = states.get(found.seq)!;
+      return { ...found, remaining_elements: 0, next_cursor: null,
+        elements: [{ ...found.elements[0], id: 1, refs: null, before, after, available: true }] };
+    });
+    open();
+    return screen.getByRole("complementary", { name: "Eintrag" });
+  }
+
+  it.each([
+    [places, ["Gaming an", "Gaming an; IRL an (X 5 %, Y 10 %, Breite 30 %); gelöschte Szene aus"]],
+    [widget, ["X 1 %, Y 2 %, Breite 30 %", "IRL: X 3 %, Y 4 %, Breite 40 %"]],
+    [topfi, ["Gaming", "gelöschte Szene"]]
+  ])("nennt die Szenen von heute (%#)", async (found, texts) => {
+    const side = show(found, () => scenes);
+    for (const text of texts) expect(await within(side).findByText(text)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["solange die Szenen laden", () => new Promise(() => undefined)],
+    ["wenn die Szenen nicht laden", () => Response.json({ error: "request_failed" }, { status: 500 })]
+  ])("bleibt lesbar, %s", async (_, overlays) => {
+    const side = show(places, overlays);
+    expect(await within(side).findByText("erste Szene an")).toBeInTheDocument();
+    expect(within(side).getByText("erste Szene an; weitere Szene an (X 5 %, Y 10 %, Breite 30 %); weitere Szene aus"))
+      .toBeInTheDocument();
+  });
+});
+
 describe("Zurückholen", () => {
   it("applies a complete plan at once", async () => {
     const calls = api((call) => standard(call));
