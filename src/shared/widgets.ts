@@ -48,6 +48,7 @@ export interface WidgetItem {
   v: number;
   name: string;
   place: WidgetPlace;
+  shown_at: number;
   hide_at: number;
   settings: Record<string, unknown>;
   data: unknown;

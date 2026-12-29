@@ -14,8 +14,8 @@ export const WidgetScenePreview = memo(function WidgetScenePreview({ id, kind, n
     const layer = layerRef.current;
     const info = widgetKindInfo(kind);
     if (!layer || !info) return;
-    renderWidgets(layer, info.size(settings), [{ id, kind, v: info.v, name, place: { x: 0, y: 0, sw: 100 }, hide_at: 1,
-      settings: info.display(settings), data: info.sample }], 0);
+    renderWidgets(layer, info.size(settings), [{ id, kind, v: info.v, name, place: { x: 0, y: 0, sw: 100 },
+      shown_at: 0, hide_at: 1, settings: info.display(settings), data: info.sample }], 0);
   }, [id, kind, name, settings]);
 
   const { w, h } = widgetKindInfo(kind)?.size(settings) ?? { w: 0, h: 0 };

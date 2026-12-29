@@ -87,8 +87,8 @@ describe("after hello", () => {
     hello(overlay, CAPS);
     const live = await sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
     await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [
-      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null },
-      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null }
+      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, shown_at: live[0]!.shown_at, hide_at: live[0]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null },
+      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, shown_at: live[1]!.shown_at, hide_at: live[1]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null }
     ] }]));
   });
 
@@ -292,7 +292,7 @@ describe("what leaves the server", () => {
     // The version of the settings is nothing a kind gets to see.
     expect(display).toHaveBeenLastCalledWith({ entries: 5, intern: "geheim" });
     expect(view).toHaveBeenCalledTimes(3);
-    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, []);
+    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, [], expect.any(Function));
     expect(JSON.stringify(received)).not.toContain("geheim");
   });
 

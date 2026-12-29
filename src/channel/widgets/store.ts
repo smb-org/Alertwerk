@@ -1,13 +1,15 @@
 import type { ChangeActor } from "../../shared/changes";
+import type { TextImageSettings } from "../../shared/text-image";
 import {
   DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo,
   type WidgetKindInfo, type WidgetPlace, type WidgetView
 } from "../../shared/widgets";
 import type { ChangeContext } from "../changes/context";
 import { changeElement } from "../changes/element";
+import { tableLookup } from "../changes/lookup";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { isRecord, parseJson } from "../helpers";
-import { overlayWidgetsOutdated } from "../overlay-caps";
+import { overlayWidgetOutdated } from "../overlay-caps";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
@@ -56,9 +58,9 @@ export function decodeWidgetSettings(text: string): { v: number; settings: Recor
 }
 
 export function listWidgets(ctx: WidgetContext): WidgetView[] {
-  const isOutdated = isOverlayOutdated(ctx);
+  const owner = ctx.overlayOwner();
   const dataOf = currentData(ctx);
-  return readWidgets(ctx, null).map((row) => widgetView(ctx, row, isOutdated, dataOf));
+  return readWidgets(ctx, null).map((row) => widgetView(ctx, row, owner, dataOf));
 }
 
 export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
@@ -71,6 +73,8 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
   if (nameIssue) return nameIssue;
   const settings = input.settings === undefined ? { ok: true as const, settings: info.defaults() } : info.validate(input.settings);
   if (!settings.ok) return invalid(settings.fields);
+  const missing = missingImages(ctx, info.kind, settings.settings);
+  if (missing.length > 0) return invalid(missing);
   const kinds = ctx.sql.exec<{ kind: string }>("SELECT kind FROM widget").toArray();
   if (kinds.length >= WIDGET_LIMIT) return failure("widget_limit", 409);
   if (kinds.filter(({ kind }) => kind === info.kind).length >= info.max) {
@@ -86,7 +90,7 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
       recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), nextRestoredRevision(ctx), now).one().id;
     writePlace(ctx, id, DEFAULT_WIDGET_PLACE);
   }));
-  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!, isOverlayOutdated(ctx)) };
+  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!) };
 }
 
 /** Changes only what `patch` names. Settings are replaced as a whole. */
@@ -105,6 +109,8 @@ export function updateWidget(ctx: WidgetContext, id: number,
     if (!info) return failure("widget_kind_unknown", 400);
     const checked = info.validate(patch.settings);
     if (!checked.ok) return invalid(checked.fields);
+    const missing = missingImages(ctx, info.kind, checked.settings);
+    if (missing.length > 0) return invalid(missing);
     settings = encodeWidgetSettings(info, checked.settings);
   }
   const place = patch.place === undefined ? null : validateWidgetPlace(patch.place);
@@ -115,7 +121,7 @@ export function updateWidget(ctx: WidgetContext, id: number,
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
     if (place) writePlace(ctx, id, place);
   }));
-  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!, isOverlayOutdated(ctx)) };
+  return { ok: true, widget: widgetView(ctx, readWidgets(ctx, id)[0]!) };
 }
 
 /** Returns the widget as it was. */
@@ -128,7 +134,7 @@ export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedI
   ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
     removeWidgetRows(ctx, id, row.revision);
   }));
-  return { ok: true, widget: widgetView(ctx, row, isOverlayOutdated(ctx)) };
+  return { ok: true, widget: widgetView(ctx, row) };
 }
 
 /**
@@ -163,18 +169,14 @@ export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): Widget
   return x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw };
 }
 
-function isOverlayOutdated(ctx: WidgetContext): boolean {
-  return overlayWidgetsOutdated(ctx.sql, ctx.overlayOwner());
-}
-
 /** Of the data only the notice: the rest is not meant for anybody outside. */
-function widgetView(ctx: WidgetContext, row: WidgetRow, isOutdated: boolean, dataOf = currentData(ctx)): WidgetView {
+function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner(), dataOf = currentData(ctx)): WidgetView {
   const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
   return {
     id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
     place: placeOf(row),
     live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
-    chat: widgetChatState(ctx, kind), overlay_outdated: isOutdated
+    chat: widgetChatState(ctx, kind), overlay_outdated: shown_at !== null && overlayWidgetOutdated(owner, kind)
   };
 }
 
@@ -189,6 +191,16 @@ function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: numbe
   if (name.length === 0 || name.length > WIDGET_NAME_MAX) return invalid([{ field: "name", code: "text" }]);
   const others = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
   return others.some((other) => other.id !== ownId) ? invalid([{ field: "name", code: "duplicate" }]) : null;
+}
+
+/** Every item whose medium is missing, in the trash or no image. The channel has a row for each it may use, own or not. */
+function missingImages(ctx: Pick<ChangeContext, "sql" | "readKv">, kind: string,
+  settings: Record<string, unknown>): Array<{ field: string; code: string }> {
+  if (kind !== "text_image") return [];
+  const lookup = tableLookup(ctx, () => []);
+  return (settings as unknown as TextImageSettings).items.flatMap(({ media_id }, index) =>
+    media_id === null || lookup.mediaKind(media_id) === "image" ? []
+      : [{ field: `items[${String(index)}].media_id`, code: "media_missing" }]);
 }
 
 /** The same order and codes as for rules and alerts. */

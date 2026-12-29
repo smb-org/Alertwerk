@@ -369,7 +369,7 @@ describe("Zeichnung", () => {
   it("zeigt vorgegebene Antworten alle, auch ohne Stimme, und nimmt sie wieder weg", () => {
     const stage = document.createElement("div");
     const rows = (...votes: number[]) => votes.map((n, index) => ({ label: `Antwort ${String(index + 1)}`, emote_id: null, n }));
-    const item = { id: 7, kind: "hot_words", v: 1, name: "Wortliste", place, hide_at: 2, settings: { entries: 3, min_persons: 2 } };
+    const item = { id: 7, kind: "hot_words", v: 1, name: "Wortliste", place, shown_at: 0, hide_at: 2, settings: { entries: 3, min_persons: 2 } };
     const draw = (data: unknown) => { widgetRender.renderWidgetData(stage, 7, data); };
     const shown = () => [...stage.querySelectorAll("[data-widget-row]")].map((line) => {
       const bar = line.children[2]!.firstElementChild as HTMLElement;
