@@ -32,6 +32,7 @@ let isListFailing: boolean;
 let configGate: Promise<void> | null;
 let isConfigFailing: boolean;
 let liveSince: number | null;
+let media: unknown[];
 let sent: Sent[];
 let topfi: { scene_place: { x: number; y: number; sw: number } };
 let alert: ReturnType<typeof sceneAlert>;
@@ -64,6 +65,7 @@ beforeEach(() => {
   configGate = null;
   isConfigFailing = false;
   liveSince = null;
+  media = [];
   sent = [];
   topfi = { scene_place: { x: 60, y: 30, sw: 20 } };
   alert = sceneAlert();
@@ -85,7 +87,7 @@ beforeEach(() => {
       case "/topfi": return Response.json(topfi);
       case "/status": return Response.json({ configured: {}, unconfigured: [], live_since: liveSince });
       case "/rules": return Response.json({ rules: [] });
-      case "/media": return Response.json({ media: [] });
+      case "/media": return Response.json({ media });
       default: return Response.json({});
     }
   }));
@@ -399,6 +401,23 @@ describe("Zeichnung", () => {
     expect(within(layer()).getByText("Erster")).toBeVisible();
     expect(within(layer()).getByText("Zweiter")).not.toBeVisible();
     expect(layer()).not.toHaveTextContent("Sponsoren");
+  });
+
+  it("zeigt dabei das echte Bild, sobald die Medien geladen sind", async () => {
+    media = [{ id: 4, kind: "image", name: "Logo", url: "/bild/4" }];
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), media_id: 4 }] } })];
+    await openWithWidget();
+    await waitFor(() => expect(layer().querySelector("img")).toHaveAttribute("src", "/bild/4"));
+  });
+
+  it("zeigt ohne Eintrag den Namen in einem Rahmen, der sich ziehen lässt", async () => {
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed", settings: { ...defaultTextImageSettings() } })];
+    await openWithWidget();
+    expect(frame()).toHaveTextContent("Sponsoren");
+    expect(frame().style.aspectRatio).toBe("4 / 1");
+    drag(frame(), [50, 0]);
+    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
   });
 
   it("skaliert die Schicht auf die Breite des Rahmens und zeichnet beim Ziehen und Speichern nicht neu", async () => {

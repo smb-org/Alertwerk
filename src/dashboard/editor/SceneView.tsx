@@ -14,6 +14,7 @@ import { confirmLive, mayBeLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { eventLine, Glyph } from "../event-log/icons";
 import { clampWidgetPlace } from "../widgets/widget-data";
+import { isWidgetEmpty } from "../widgets/widget-texts";
 
 export interface SceneViewProps {
   alerts: readonly EditorAlert[];
@@ -510,7 +511,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
             {selectedId === "topfi" && active && <TopfiWidgetPreview previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles} />}
             {selectedId === "topfi" && <CornerHandles name="Topfi" disabled={!topfiPlacementReady || topfiDisabled} />}
           </div>}
-          {/* Unter den Alerts wie im Overlay. Ein Namensschild braucht es nicht, das Widget zeigt seinen Namen selbst. */}
+          {/* Unter den Alerts wie im Overlay. Seinen Namen trägt nur eines, das noch nichts zeigt: Sonst wäre es nicht zu finden. */}
           {widgets.map((widget) => {
             const target = widgetTarget(widget);
             if (hiddenTargets.has(target)) return null;
@@ -527,7 +528,8 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                 else if (event.altKey) { event.stopPropagation(); cycleFocusAtPoint(event.clientX, event.clientY); }
                 else onSelect(target);
               }} onKeyDown={(event) => selectOnKey(event, () => onSelect(target))}>
-              {active && <WidgetScenePreview id={widget.id} kind={widget.kind} name={widget.name} settings={widget.settings} />}
+              {isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>
+                : active && <WidgetScenePreview id={widget.id} kind={widget.kind} name={widget.name} settings={widget.settings} media={media} />}
               {selected && <CornerHandles name={widget.name} disabled={disabled} />}
             </div>;
           })}
