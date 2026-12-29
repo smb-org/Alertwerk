@@ -90,6 +90,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const pendingListConditions = useRef(new WeakSet<RuleCondition>());
   const resetAfterDiscard = useCallback(() => {
     nextEdit();
+    // Das Ergebnis galt dem Entwurf, auch das einer noch laufenden Prüfung.
+    ruleCheckGeneration.current += 1;
+    setPreview(null);
     setCreatingCounterAt(null);
     setNewCounterLabel("");
     setCounterCreateStatus("");
@@ -789,7 +792,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
     // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
-    const runFx = runActions && hasSideEffects(selectedSaved);
+    // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
+    const runFx = runActions && hasSideEffects(forceChoiceIsValid
+      ? { always_actions: selectedSaved.always_actions, choices: [selectedSaved.choices[forcedChoiceIndex]!] } : selectedSaved);
     const ok = confirmLive("test", runFx ? RUN_ACTIONS_ASK : undefined);
     if (ok !== true && !(await ok)) return;
     const { fields, body: personBody } = personSendTest(test.fields, testPerson);

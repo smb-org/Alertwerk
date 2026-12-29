@@ -4016,7 +4016,7 @@ describe("rule preview in the side column", () => {
   });
 
 
-  describe("after „Regel prüfen“", () => {
+  describe("after „Bedingungen prüfen“", () => {
     const CHOICES = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];
     const checked = { matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "GEPRÜFT" };
     const gone = () => {
@@ -4378,6 +4378,61 @@ describe("own test values of a rule", () => {
       // Zurück an der ersten Regel steht der Haken noch.
       select(77);
       expect(extras()).toBeChecked();
+    });
+
+    it("runs and asks about extra actions only when the forced variant has some", async () => {
+      const confirm = vi.fn(() => true);
+      vi.stubGlobal("confirm", confirm);
+      const alert = { type: "alert", alert_id: 3 };
+      const sent = mount(undefined, [{ ...RAID, always_actions: [], choices: [{ weight_pct: 50, actions: [alert] },
+        { weight_pct: 50, actions: [alert, { type: "counter", counter: "raids", delta: 1 }] }] }]);
+      await open(77);
+      fireEvent.click(extras()!);
+      for (const [choice, asked] of [["0", 0], ["1", 1], ["", 2]] as const) {
+        const before = sent.length;
+        fireEvent.change(find("[data-force-choice]"), { target: { value: choice } });
+        expect(extras()).toBeChecked();
+        fireEvent.click(find("[data-rule-test-send]"));
+        await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+        expect(last(sent, "test")!.run_fx).toBe(choice !== "0");
+        expect(confirm).toHaveBeenCalledTimes(asked);
+        await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+      }
+    });
+
+    describe("discarding a draft whose condition was checked", () => {
+      const history = { limit: 200, checked: 40, matched: 12, unknown: 0 };
+      const answer = () => Response.json({ matched: true, conditions: [], text: "GEPRÜFT", history });
+      const caption = () => find("[data-sidebar-caption]")?.textContent;
+      async function checkDraft(check: () => Promise<Response>) {
+        const sent = mount(check, [PLAIN]);
+        await open(82);
+        fireEvent.click(find("#add-condition"));
+        fireEvent.click(find("[data-rule-check]"));
+        await vi.waitFor(() => expect(sent).toHaveLength(1));
+      }
+      const gone = () => {
+        expect(find("[data-rule-check]")).toBeNull();
+        expect(find("[data-rule-verdict]")).toBeNull();
+        expect(find("[data-rule-check-hint]")).toBeEmptyDOMElement();
+        expect(caption()).not.toBe("GEPRÜFT");
+      };
+
+      it("drops the result", async () => {
+        await checkDraft(() => Promise.resolve(answer()));
+        await vi.waitFor(() => expect(find("[data-rule-check-hint]")).toHaveTextContent("Entwurf: 12 von 40 hätten gepasst"));
+        expect(caption()).toBe("GEPRÜFT");
+        discardRules();
+        gone();
+      });
+
+      it("ignores a check that is still running", async () => {
+        let release!: (response: Response) => void;
+        await checkDraft(() => new Promise((resolve) => { release = resolve; }));
+        discardRules();
+        await act(async () => { release(answer()); await new Promise((resolve) => setTimeout(resolve, 20)); });
+        gone();
+      });
     });
 
     it("offers no check for a rule without conditions and for „Sonst“", async () => {

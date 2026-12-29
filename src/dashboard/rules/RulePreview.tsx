@@ -12,7 +12,7 @@ const sourceMessages = { loading: "Vorschau wird geladen …", failed: "Die Vors
 
 /**
  * Vorschau der gewählten Regel mit ihren ungespeicherten Änderungen. `checkedText` ist der Text aus
- * „Regel prüfen“ und steht anstelle der Bildunterschrift. `sample` sind die Testwerte der Regel.
+ * „Bedingungen prüfen“ und steht anstelle der Bildunterschrift. `sample` sind die Testwerte der Regel.
  */
 export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, alertSource, checkedText, sample }: {
   channelId: string; rule: Rule; ruleSource: PreviewSource; forcedIndex: number | null;
