@@ -27,6 +27,15 @@ let stored: WidgetView[];
 let media: unknown[];
 let refuse: (() => Response) | null;
 let sent: Sent[];
+/** Hält Antworten auf Schreibaufrufe zurück, bis der Test sie freigibt. */
+let held: Promise<void> | null;
+let isListFailing: boolean;
+
+function hold(): () => void {
+  let release!: () => void;
+  held = new Promise<void>((resolve) => { release = resolve; });
+  return release;
+}
 
 function answerWrite({ method, path, body }: Sent): Response {
   if (refuse) return refuse();
@@ -35,6 +44,7 @@ function answerWrite({ method, path, body }: Sent): Response {
     stored = [...stored, made];
     return Response.json(made, { status: 201 });
   }
+  if (path.endsWith("/show")) return new Response(null, { status: 204 });
   const found = stored.find(({ id }) => path === `/widgets/${String(id)}`);
   if (!found) return Response.json({ error: "widget_not_found" }, { status: 404 });
   if (method === "DELETE") {
@@ -54,6 +64,8 @@ beforeEach(() => {
   media = [image(5, "Logo B"), image(4, "Logo A"), { ...image(6, "Film"), kind: "video" }];
   refuse = null;
   sent = [];
+  held = null;
+  isListFailing = false;
   confirmed = vi.fn(() => true);
   vi.stubGlobal("confirm", confirmed);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -62,12 +74,14 @@ beforeEach(() => {
     if (method !== "GET") {
       const call = { method, path, body: init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {} };
       sent.push(call);
-      return answerWrite(call);
+      const response = answerWrite(call);
+      await held;
+      return response;
     }
     switch (path) {
       case "/api/channels": return Response.json({ user_id: "1234", channels: [
         { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }] });
-      case "/widgets": return Response.json({ widgets: stored });
+      case "/widgets": return isListFailing ? Response.json({ error: "internal" }, { status: 403 }) : Response.json({ widgets: stored });
       case "/media": return Response.json({ media });
       case "/status": return Response.json({ configured: {}, unconfigured: [], live_since: null });
       case "/rules": return Response.json({ rules: [] });
@@ -201,6 +215,108 @@ describe("several widgets", () => {
     await waitFor(() => expect(heading()).toBe("Partner"));
     expect(window.location.hash).toBe("#widgets");
     expect(confirmed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("leaving a widget while something is going on", () => {
+  const layout = () => document.querySelector(".wg-layout");
+
+  beforeEach(() => { stored = [hotWords(), ...stored, banner(3, "Partner", { items: [entry({ text: "A" })] })]; });
+
+  it.each([
+    ["choosing", () => choose(/^Partner/u), "Partner"],
+    ["creating", () => add(/^Text und Bild/u), "Text und Bild"]
+  ])("closes the conflict of the widget before on %s", async (_how, leave, name) => {
+    await open();
+    choose(/^Sponsoren/u);
+    type("Name", "Neu");
+    refuse = () => Response.json({ error: "revision_conflict" }, { status: 409 });
+    save();
+    expect(await screen.findByRole("button", { name: "Neu laden" })).toBeInTheDocument();
+    refuse = null;
+    leave();
+    await waitFor(() => expect(field("Name")).toHaveValue(name));
+    // „Neu laden“ verwürfe sonst die Eingabe am neuen Widget.
+    expect(screen.queryByRole("button", { name: "Neu laden" })).not.toBeInTheDocument();
+  });
+
+  it("takes no input while one is deleted or created", async () => {
+    await open();
+    choose(/^Sponsoren/u);
+    let release = hold();
+    click("Widget löschen");
+    await waitFor(() => expect(layout()).toHaveAttribute("inert"));
+    release();
+    await waitFor(() => expect(layout()).not.toHaveAttribute("inert"));
+    expect(heading()).toBe("Hot Words");
+
+    release = hold();
+    add(/^Text und Bild/u);
+    await waitFor(() => expect(layout()).toHaveAttribute("inert"));
+    release();
+    await waitFor(() => expect(layout()).not.toHaveAttribute("inert"));
+    expect(field("Name")).toHaveValue("Text und Bild");
+  });
+
+  it("shows the next one although the one before is still on its way", async () => {
+    await open();
+    choose(/^Sponsoren/u);
+    const release = hold();
+    click("Einblenden: Sponsoren");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    choose(/^Partner/u);
+    click("Einblenden: Partner");
+    release();
+    await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["/widgets/2/show", "/widgets/3/show"]));
+  });
+
+  it("chooses the created one even if the reading afterwards fails", async () => {
+    await open();
+    refuse = () => {
+      refuse = null;
+      isListFailing = true;
+      return answerWrite(sent.at(-1)!);
+    };
+    add(/^Text und Bild/u);
+    expect(await screen.findByText("Widget angelegt.")).toBeInTheDocument();
+    expect(heading()).toBe("Text und Bild");
+    expect(chosen()).toEqual(["Text und Bild"]);
+  });
+
+  it("asks before a word is lost that is typed but not added", async () => {
+    const { client } = await open();
+    type("Eigene Füllwörter", "naja");
+    confirmed.mockReturnValue(false);
+    choose(/^Sponsoren/u);
+    expect(confirmed).toHaveBeenLastCalledWith("„Hot Words“ hat ungespeicherte Änderungen. Trotzdem das Widget wechseln?");
+    expect(field("Eigene Füllwörter")).toHaveValue("naja");
+    // Ist das Widget gelöscht, hält das Wort allein die Seite nicht fest.
+    stored = stored.slice(1);
+    await act(async () => { await client.refetchQueries({ queryKey: keys.widgets("1234") }); });
+    await waitFor(() => expect(heading()).toBe("Sponsoren"));
+  });
+
+  it("waits for a running save instead of asking about it", async () => {
+    media = [image(4, "Logo A", [{ kind: "widget", id: 3, name: "Partner" }])];
+    await open();
+    choose(/^Sponsoren/u);
+    type("Name", "Neu");
+    const release = hold();
+    save();
+    await waitFor(() => expect(panel().getByRole("list", { name: "Alle Widgets" })).toHaveAttribute("inert"));
+    // Weiterschreiben geht, anlegen nicht.
+    expect(layout()).not.toHaveAttribute("inert");
+    expect(menu().getByRole("button", { name: /^Text und Bild/u })).toBeDisabled();
+
+    openView("Medien");
+    fireEvent.click(await screen.findByRole("button", { name: "Logo A" }));
+    fireEvent.click(screen.getByRole("button", { name: "Widget Partner öffnen" }));
+    await waitFor(() => expect(window.location.hash).toBe("#widgets"));
+    expect(heading()).toBe("Sponsoren");
+    release();
+    await waitFor(() => expect(heading()).toBe("Partner"));
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(stored[1]!.name).toBe("Neu");
   });
 });
 

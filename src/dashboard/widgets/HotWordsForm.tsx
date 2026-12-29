@@ -24,7 +24,9 @@ const fields: WidgetFields<HotWordsFields> = {
 };
 
 export function HotWordsForm(props: WidgetFormProps) {
-  const { draft, edit, problems } = useWidgetDraft(props, fields);
+  /** Getippt, aber noch nicht hinzugefügt. */
+  const [typed, setTyped] = useState<Record<ListField, string>>({ extra_fillers: "", ignored_logins: "" });
+  const { draft, edit, problems } = useWidgetDraft(props, fields, Object.values(typed).some((text) => text.trim() !== ""));
   if (!draft) return null;
   const errorOf = (field: string): string => problems[field] === undefined ? "" : widgetFieldText(field, problems[field]);
 
@@ -33,6 +35,8 @@ export function HotWordsForm(props: WidgetFormProps) {
       {(aria) => <input {...aria} className="wg-number" inputMode="numeric" autoComplete="off" value={draft[field]}
         onChange={(event) => edit({ [field]: event.currentTarget.value })} />}
     </Field>;
+
+  const typedIn = (field: ListField) => ({ text: typed[field], onText: (text: string) => setTyped((current) => ({ ...current, [field]: text })) });
 
   return <div className="wg-form">
     <div className="wg-column">
@@ -57,18 +61,17 @@ export function HotWordsForm(props: WidgetFormProps) {
     </div>
     <div className="wg-column">
       <EntryList field="extra_fillers" label={hotWordsLabels.extra_fillers} entryLabel="Füllwort" error={errorOf("extra_fillers")}
-        entries={draft.extra_fillers} onChange={(extra_fillers) => edit({ extra_fillers })} />
+        {...typedIn("extra_fillers")} entries={draft.extra_fillers} onChange={(extra_fillers) => edit({ extra_fillers })} />
       <EntryList field="ignored_logins" label={hotWordsLabels.ignored_logins} entryLabel="Bot" error={errorOf("ignored_logins")}
-        entries={draft.ignored_logins} onChange={(ignored_logins) => edit({ ignored_logins })} />
+        {...typedIn("ignored_logins")} entries={draft.ignored_logins} onChange={(ignored_logins) => edit({ ignored_logins })} />
       <p className="mt-help">Gesperrt ist, was unter „<a href="#material/listen">Listen</a>“ als Sperrbegriff steht.</p>
     </div>
   </div>;
 }
 
 /** Einträge als Chips. Was ein Eintrag sein darf und wie er geschrieben wird, sagt die Prüfung der Art wie auf dem Server. */
-function EntryList({ field, label, entryLabel, entries, error, onChange }: { field: ListField; label: string; entryLabel: string;
-  entries: string[]; error: string; onChange: (entries: string[]) => void }) {
-  const [text, setText] = useState("");
+function EntryList({ field, label, entryLabel, text, onText, entries, error, onChange }: { field: ListField; label: string;
+  entryLabel: string; text: string; onText: (text: string) => void; entries: string[]; error: string; onChange: (entries: string[]) => void }) {
   const [problem, setProblem] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
@@ -83,7 +86,7 @@ function EntryList({ field, label, entryLabel, entries, error, onChange }: { fie
     const checked = hotWords.validate({ ...hotWords.defaults(), [field]: [...entries, ...values] });
     setProblem(checked.ok ? "" : widgetFieldText(field, checked.fields[0]?.code ?? ""));
     if (!checked.ok) return;
-    setText("");
+    onText("");
     const next = checked.settings[field] as string[];
     if (next.length > entries.length) onChange(next);
   }
@@ -100,7 +103,7 @@ function EntryList({ field, label, entryLabel, entries, error, onChange }: { fie
     <Field id={`wg-${field}`} label={label} error={problem || error}>
       {(aria) => <>
         <input {...aria} ref={input} autoComplete="off" value={text}
-          onChange={(event) => { setText(event.currentTarget.value); setProblem(""); }}
+          onChange={(event) => { onText(event.currentTarget.value); setProblem(""); }}
           onPaste={(event) => {
             // Ein einzeiliges Feld würde Zeilen zu einem Wort zusammenkleben: Jede Zeile ist ein Eintrag.
             const lines = event.clipboardData.getData("text").split(/[\r\n]+/u).filter((line) => line.trim());

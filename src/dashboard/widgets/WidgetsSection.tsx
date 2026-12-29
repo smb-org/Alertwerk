@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
 import { toastDeleted } from "../changes/restore";
+import { clearConflictToast } from "../data/writes";
 import { revealStacked } from "../sections/stacked";
 import { closeDetailsOnEscape } from "../shell/close-details";
 import { discardDraft } from "../shell/drafts";
@@ -10,7 +11,7 @@ import { toast } from "../shell/toast";
 import { HotWordsForm } from "./HotWordsForm";
 import { TextImageForm } from "./TextImageForm";
 import { useWidgets, useWidgetWrites } from "./widget-data";
-import type { WidgetFormProps } from "./widget-draft";
+import { noInput, type WidgetFormProps } from "./widget-draft";
 import { kindFullText, widgetErrorText, widgetGoneText } from "./widget-texts";
 import { WidgetSwitch } from "./WidgetSwitch";
 import "../styles/widgets.css";
@@ -34,13 +35,19 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
   const widgets = useMemo(() => (query.data ?? noWidgets).filter(({ kind }) => widgetKindInfo(kind) !== null), [query.data]);
   /** Das gewählte Widget, wie zuletzt geladen. */
   const [selected, setSelected] = useState<WidgetView | null>(null);
-  const [isDirty, setIsDirty] = useState(false);
+  const [{ isDirty, isSaving }, setInput] = useState(noInput);
   const editorRef = useRef<HTMLElement>(null);
   const widget = widgets.find(({ id, kind }) => id === selected?.id && kind === selected.kind);
   // Verschwindet das gewählte, folgt das erste. Eine Eingabe hält es fest, bis sie verworfen ist.
   const current = widget ?? (isDirty ? selected : widgets[0] ?? null);
   if (current !== selected) setSelected(current);
   if (current && addError) setAddError("");
+  const currentKey = current && `${current.kind}:${String(current.id)}`;
+  useEffect(() => () => clearConflictToast("widgets"), [currentKey]);
+  // Beim Anlegen und Löschen wird der Entwurf am Ende verworfen: Solange nimmt die Seite keine Eingabe an.
+  const isReplacing = createWidget.isPending || deleteWidget.isPending;
+  // Beim Speichern geht nur das Wechseln nicht: Lehnt der Server ab, wäre die Eingabe weg.
+  const isBusy = isReplacing || isSaving;
   // Jede weitere Abfrage steht ohne Daten wieder auf „lädt“, die Meldung soll dabei stehen bleiben.
   const hasFailed = !query.data && (query.isError || query.errorUpdateCount > 0);
 
@@ -56,6 +63,7 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
 
   useJump(jump, active, (target) => {
     if (target.kind !== "widget") return true;
+    if (isBusy) return false;
     const wanted = widgets.find(({ id }) => id === target.widgetId);
     if (!wanted) return query.isError || (query.data !== undefined && !query.isFetching);
     select(wanted);
@@ -87,20 +95,20 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
     } catch { /* The write hook reports the conflict or error. */ }
   }
 
-  const addMenu = <AddWidget widgets={widgets} isPending={createWidget.isPending} onAdd={(kind) => { void add(kind); }} />;
+  const addMenu = <AddWidget widgets={widgets} isPending={isBusy} onAdd={(kind) => { void add(kind); }} />;
 
   return <div className="mt-page">
     <div className="wg-head">
       <h1 className="panel-title" data-panel-heading="widgets">Widgets</h1>
       {current && addMenu}
     </div>
-    {current ? <div className="wg-layout" data-list={widgets.length > 1 || undefined}>
+    {current ? <div className="wg-layout" data-list={widgets.length > 1 || undefined} inert={isReplacing}>
       {/* Ein Widget allein braucht keine Liste. */}
-      {widgets.length > 1 && <ul className="mt-names wg-names" aria-label="Alle Widgets">
+      {widgets.length > 1 && <ul className="mt-names wg-names" aria-label="Alle Widgets" inert={isBusy}>
         {widgets.map((item) => <li key={item.id}><button type="button" aria-pressed={item === widget} onClick={() => select(item)}>
           <span title={item.name}>{item.name}</span><small>{item.live ? "Eingeblendet" : "Ausgeblendet"}</small></button></li>)}
       </ul>}
-      <article ref={editorRef} className="wg-widget">
+      <article key={currentKey} ref={editorRef} className="wg-widget">
         <div className="mt-title">
           <h2>{current.name}</h2>
           {widget && <>
@@ -112,7 +120,7 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
         {widget
           ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} />
           : <p className="wg-switch" role="status">{widgetGoneText}</p>}
-        <WidgetForm key={`${current.kind}:${String(current.id)}`} kind={current.kind} channelId={channelId} widget={widget} onDirty={setIsDirty} />
+        <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />
       </article>
     </div> : hasFailed ? <section className="mt-state" role="alert">
       <h2>Widgets konnten nicht geladen werden.</h2>

@@ -76,6 +76,9 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   const createWidget = useWrite<{ kind: string }, WidgetView>({
     ...shared,
     ask: false,
+    // Scheitert das Nachladen, fehlte das neue Widget sonst auf der Seite.
+    onSaved: (created) => queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>
+      current?.some(({ id }) => id === created.id) === false ? [...current, created] : current),
     fn: async ({ kind }) => {
       const names = new Set((await readWidgets(channelId)).map(({ name }) => name));
       return send("", "POST", { kind, name: freeName(widgetKindInfo(kind)?.label ?? kind, names) });

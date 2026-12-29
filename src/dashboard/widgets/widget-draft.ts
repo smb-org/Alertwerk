@@ -19,25 +19,31 @@ export interface WidgetFields<Fields> {
   check(fields: Fields): ReturnType<WidgetKindInfo["validate"]>;
 }
 
+/** Ob etwas verloren ginge, wenn das Formular jetzt verschwindet, und ob es gerade gespeichert wird. */
+export interface WidgetInput { isDirty: boolean; isSaving: boolean }
+export const noInput: WidgetInput = { isDirty: false, isSaving: false };
+
 /** Was das Formular jeder Art bekommt. Ohne `widget` hat es jemand gelöscht. */
 export interface WidgetFormProps {
   channelId: string;
   widget: WidgetView | undefined;
-  onDirty: (isDirty: boolean) => void;
+  onInput: (input: WidgetInput) => void;
 }
 
 /**
  * Der Entwurf „widgets“ für ein Widget; für ein anderes braucht es ein neues Formular (`key`). Ohne Widget ist er `null`,
- * außer jemand löscht es während der Eingabe: Dann bleibt sie.
+ * außer jemand löscht es während der Eingabe: Dann bleibt sie. `hasRest`: Es steht noch Text da, der nicht zum Entwurf
+ * gehört; er hält ein gelöschtes Widget nicht fest.
  */
-export function useWidgetDraft<Fields extends object>({ channelId, widget, onDirty }: WidgetFormProps, fields: WidgetFields<Fields>) {
+export function useWidgetDraft<Fields extends object>({ channelId, widget, onInput }: WidgetFormProps, fields: WidgetFields<Fields>,
+  hasRest = false) {
   const { saveWidget } = useWidgetWrites(channelId);
   const [refused, setRefused] = useState<Problems>({});
   /** Jeder gesehene Stand: Was geändert ist, misst sich an dem, mit dem die Eingabe begann, nicht am neuesten. */
   const seen = useRef(new Map<string, WidgetDraft<Fields>>());
   const server = useMemo(() => widget ? draftOf(widget, fields) : null, [widget, fields]);
 
-  const { draft, setDraft, dirty } = useDraft<WidgetDraft<Fields> | null>("widgets", server, {
+  const { draft, setDraft, dirty, isSaving } = useDraft<WidgetDraft<Fields> | null>("widgets", server, {
     validate: (current) => current !== null && !saveWidget.isPending && Object.keys(problemsOf(current, fields)).length === 0,
     onDiscard: () => setRefused({}),
     save: async (current, confirmed) => {
@@ -71,10 +77,11 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onDir
     }
   }, [server, draft, setDraft]);
 
+  const isDirty = dirty || (hasRest && widget !== undefined);
   useEffect(() => {
-    onDirty(dirty);
-    return () => onDirty(false);
-  }, [dirty, onDirty]);
+    onInput({ isDirty, isSaving });
+    return () => onInput(noInput);
+  }, [isDirty, isSaving, onInput]);
 
   const edit = (patch: Partial<WidgetDraft<Fields>>) => {
     if (!draft) return;

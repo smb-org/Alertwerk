@@ -6,7 +6,8 @@ import { keys, resourceKey } from "./keys";
 import { discardDraft } from "../shell/drafts";
 import { confirmLive } from "../shell/live-ask";
 import type { LiveKind } from "../shell/live-ask";
-import { toast } from "../shell/toast";
+import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
+import type { ToastSnapshot } from "../shell/toast";
 
 const dependents: Record<string, readonly string[]> = {
   alerts: ["rules", "media"],
@@ -27,6 +28,14 @@ const draftSections: Record<string, string | null> = {
   topfi: "topfi",
   widgets: "widgets"
 };
+
+/** Die letzte Konfliktmeldung und der Entwurf, den ihr „Neu laden“ verwirft. */
+let conflict: { section: string | null | undefined; toast: ToastSnapshot | null } | null = null;
+
+/** Wechselt der Bereich zu einem anderen Eintrag, träfe „Neu laden“ dessen Entwurf. */
+export function clearConflictToast(section: string): void {
+  if (conflict?.section === section) clearToastIf(conflict.toast);
+}
 
 export interface UseWriteOptions<TVariables, TData> {
   channelId: string;
@@ -94,6 +103,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
             });
           }}>Neu laden</button>
         </span>);
+        conflict = { section, toast: getToastSnapshot() };
         return;
       }
       toast(errorText?.(error, variables) ?? displayError(error), "error");
