@@ -364,6 +364,17 @@ describe("the entries", () => {
     await waitFor(() => expect(puts()[0]!.settings).toEqual(defaultTextImageSettings()));
   });
 
+  it("are back with fields and preview when deleting the last one is discarded", async () => {
+    stored = [banner(2, "Sponsoren", { items: [entry({ text: "Erster" })] })];
+    await open();
+    click("Eintrag löschen");
+    expect(panel().queryByRole("img", { name: "Vorschau des Eintrags" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+    expect(entries()[0]).toHaveAttribute("aria-pressed", "true");
+    expect(field("Text")).toHaveValue("Erster");
+    expect(preview()).toHaveTextContent("Erster");
+  });
+
   it("end at ten", async () => {
     stored = [banner(2, "Sponsoren", { items: Array.from({ length: 10 }, (_, index) => entry({ text: `Nr ${String(index)}` })) })];
     await open();

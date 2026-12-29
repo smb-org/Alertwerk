@@ -64,7 +64,8 @@ export function TextImageForm(props: WidgetFormProps) {
   if (!draft) return null;
 
   const { items, format } = draft;
-  const index = Math.min(picked.index, items.length - 1);
+  // Nach dem Löschen des letzten Eintrags kann „Verwerfen“ ihn zurückbringen: Dann ist er gewählt.
+  const index = Math.max(0, Math.min(picked.index, items.length - 1));
   const item = items[index];
   const errorOf = (field: string): string => problems[field] === undefined ? "" : widgetFieldText(field, problems[field]);
   const pick = (next: number) => setPicked(({ turn }) => ({ index: next, turn: turn + 1 }));
