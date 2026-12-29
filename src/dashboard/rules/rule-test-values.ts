@@ -2,7 +2,7 @@
  * Die Testwerte einer Regel samt den eigenen aus dem Fenster „Testwerte“, die eine Quelle für Prüfen, Abspielen,
  * Kurzfassung und Vorschau. Reihenfolge: abgeleitet < eigene < Person; deren Namen legt `rule-test-person.ts` darüber. Ohne React.
  */
-import { fieldForCondition, type FieldDescriptor } from "../../shared/catalog";
+import { fieldForCondition, fieldsForEvent, type FieldDescriptor } from "../../shared/catalog";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
 import { concreteSubType, isRenewalOnlyField } from "../../shared/subscription";
 import type { EventType, Rule, RuleCondition, RuleConditions } from "../../shared/types";
@@ -15,6 +15,10 @@ import { personSendTest } from "./rule-test-person";
 export type SubKind = "new" | "renewal";
 export const SUB_KIND_TYPES = { new: "channel.subscribe", renewal: "channel.subscription.message" } as const;
 const GIFT_EVENT = "channel.subscription.gift";
+const fieldNames = (type: EventType) => new Set(fieldsForEvent(type).map(({ field }) => field));
+const renewalFields = fieldNames(SUB_KIND_TYPES.renewal);
+/** Felder, die es nur beim neuen Sub gibt, etwa `twitch.is_gift` und die eines Upgrades. */
+const newOnlyFields = new Set([...fieldNames(SUB_KIND_TYPES.new)].filter((field) => !renewalFields.has(field)));
 
 /** Was im Fenster eingestellt ist: Werte als Text wie im Pult und die Wahl Neu/Resub; `null` folgt den Bedingungen. */
 export interface RuleTestInput { values: Record<string, string>; kind: SubKind | null }
@@ -60,10 +64,10 @@ export function ruleTestValues(rule: Pick<Rule, "event_type" | "conditions">, ca
   };
 }
 
-/** Die Bedingungen, als verlangten sie diese Art; für einen neuen Sub ohne alles, was nur ein Resub hat. */
+/** Die Bedingungen, als verlangten sie diese Art, ohne die Felder, die nur die andere hat. */
 function conditionsOfKind(all: readonly RuleCondition[], kind: SubKind): RuleCondition[] {
   return [{ field: "ctx.sub_kind", op: "eq", value: kind }, ...all.filter(({ field }) => field !== "ctx.sub_kind" &&
-    (kind === "renewal" || (field !== "ctx.sub_months" && !isRenewalOnlyField(field))))];
+    (kind === "renewal" ? !newOnlyFields.has(field) : field !== "ctx.sub_months" && !isRenewalOnlyField(field)))];
 }
 
 function ownTexts(type: EventType, own: Record<string, unknown>): string[] {

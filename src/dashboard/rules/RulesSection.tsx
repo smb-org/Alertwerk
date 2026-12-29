@@ -353,6 +353,13 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setTestAs("sub");
     clearPreview();
   }
+  // Eigene Testwerte gelten je Regel, auch wenn die Auswahl von selbst wechselt. Eine neue Regel behält sie beim Speichern.
+  const testInputKey = selectedSaved ? draftKey(selectedSaved) : null;
+  const [seenTestInputKey, setSeenTestInputKey] = useState(testInputKey);
+  if (seenTestInputKey !== testInputKey) {
+    setSeenTestInputKey(testInputKey);
+    if (seenTestInputKey !== null) setTestInput(NO_TEST_INPUT);
+  }
   const forceChoices = checkSource.choices;
   const forcedChoiceIndex = Number(forceChoice);
   const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
@@ -714,7 +721,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (current) discard();
     setForceChoice("");
     setTestPersonId(null);
-    setTestInput(NO_TEST_INPUT);
     try {
       if (await runWrite({ kind: "delete", eventType, event_type: eventType, rule }, true)) dropDraft(key);
       else if (current) setDraft(current);

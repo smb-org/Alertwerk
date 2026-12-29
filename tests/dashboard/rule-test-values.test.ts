@@ -91,6 +91,16 @@ describe("new sub or resub", () => {
     expect(sub(all, { kind: "renewal", values: own }).fields).toMatchObject({ cumulative_months: 24, "ctx.sub_months": 24, streak_months: 3 });
   });
 
+  it("drops what only a new sub has for a resub", () => {
+    const all: RuleCondition[] = [{ field: "twitch.is_gift", op: "eq", value: true }, { field: "ctx.upgrade", op: "eq", value: true },
+      { field: "ctx.duration_months", op: "gte", value: 3 }, { field: "twitch.tier", op: "eq", value: "2000" }];
+    expect(sub(all).fields).toMatchObject({ is_gift: true, "ctx.upgrade": true, "ctx.duration_months": 3 });
+    const resub = sub(all, { kind: "renewal" });
+    expect(resub.fields).not.toHaveProperty("is_gift");
+    expect(resub.fields).toMatchObject({ tier: "2000", "ctx.upgrade": false, "ctx.upgrade_kind": "none", "ctx.duration_months": 1 });
+    expect(resub.sample.conditions.all.map((item) => item.field)).toEqual(["ctx.sub_kind", "twitch.tier"]);
+  });
+
   it("means the same kind for the test route, whatever the conditions say", () => {
     const conditions: RuleCondition[][] = [[], [{ field: "ctx.sub_kind", op: "eq", value: "new" }],
       [{ field: "ctx.sub_kind", op: "nin", value: ["new"] }], [{ field: "ctx.sub_months", op: "gte", value: 12 }],

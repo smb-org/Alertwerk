@@ -190,7 +190,9 @@ describe("Regelentwurf prüfen", () => {
     const cases: Array<[RuleCondition[], "new" | "renewal", string, boolean[]]> = [
       [[], "renewal", "Kim|12|Ein Jahr!", []], [[], "new", "Kim|1|", []],
       [fresh, "renewal", "Kim|12|Ein Jahr!", [false]], [renewal, "new", "Kim|1|", [false, false, false, false]],
-      [renewal, "renewal", "Kim|12|Ein Jahr!", [true, true, true, false]]
+      [renewal, "renewal", "Kim|12|Ein Jahr!", [true, true, true, false]],
+      [[{ field: "twitch.is_gift", op: "eq", value: true }], "renewal", "Kim|12|Ein Jahr!", [false]],
+      [[{ field: "ctx.upgrade", op: "eq", value: true }], "renewal", "Kim|12|Ein Jahr!", [false]]
     ];
     for (const [index, [all, kind, text, matched]] of cases.entries()) {
       const name = `${String(index)} ${kind}`;

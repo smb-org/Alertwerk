@@ -75,14 +75,16 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
       ["ctx.sub_kind", "ctx.sub_months", "ctx.sub_streak_months"].includes(condition.field);
     if (!isTwitchField && !isUpgradeField && !isSubField) continue;
     const descriptor = fields.find((item) => item.field === condition.field);
-    const sample = (excluded: readonly unknown[]): unknown => sampleExcept(fixtureType ?? rule.event_type as EventType,
+    // Alles, was „ist nicht“ und „ist keines von“ an diesem Feld ausschließen, auch in anderen Bedingungen.
+    const excluded: unknown[] = conditions.filter(({ field, op }) => field === condition.field && (op === "neq" || op === "nin"))
+      .flatMap((item) => item.value as unknown);
+    const sample = (): unknown => sampleExcept(fixtureType ?? rule.event_type as EventType,
       condition.field.replace(/^twitch\./u, ""), descriptor?.type === "id", excluded);
     let value: unknown = condition.value;
     if (Array.isArray(value)) value = value[0] ?? "";
     const enumAlternative = descriptor?.type === "enum"
-      ? descriptor.enumValues?.find((item) => !((condition.op === "neq" ? [condition.value] :
-        Array.isArray(condition.value) ? condition.value : [condition.value]).includes(item)))
-      : undefined;
+      ? descriptor.enumValues?.find((item) => !excluded.includes(item)) : undefined;
+    const freeNumber = (start: number): number => excluded.reduce<number>((free) => excluded.includes(free) ? free + 1 : free, start);
     if (condition.field === "ctx.sub_kind") {
       explicitFields.add(condition.field);
       continue;
@@ -90,10 +92,10 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
     if (condition.op === "neq" && isUpgradeField) {
       if (condition.field === "ctx.upgrade") value = condition.value !== true;
       else if (descriptor?.type === "enum") value = enumAlternative ?? value;
-      else value = typeof value === "number" ? value + 1 : value;
+      else value = typeof value === "number" ? freeNumber(value + 1) : value;
     } else if (condition.op === "neq") {
       value = descriptor?.type === "enum" ? enumAlternative ?? value
-        : typeof value === "number" ? value + 1 : sample([condition.value]);
+        : typeof value === "number" ? freeNumber(value + 1) : sample();
     }
     else if ((condition.op === "gte" || condition.op === "lte") && Number.isFinite(Number(value))) value = Number(value);
     else if (condition.op === "between") {
@@ -103,10 +105,10 @@ export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fi
       const high = condition.value[1] as number;
       value = Math.min(Math.floor(high), Math.max(Math.ceil(low), Math.ceil(low)));
     } else if (condition.op === "in" && Array.isArray(condition.value)) value = condition.value[0] ?? "";
-    else if (condition.op === "nin") value = descriptor?.type === "int" ? 999
+    else if (condition.op === "nin") value = descriptor?.type === "int" ? freeNumber(999)
       : descriptor?.type === "enum" ? enumAlternative ?? value
-        : sample(Array.isArray(condition.value) ? condition.value : [condition.value]);
-    else if (condition.op === "contains") value = String(value || sample([]));
+        : sample();
+    else if (condition.op === "contains") value = String(value || sample());
     const fixtureField = isTwitchField ? condition.field.slice(7) : condition.field;
     values[fixtureField] = value;
     explicitFields.add(fixtureField);

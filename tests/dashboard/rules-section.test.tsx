@@ -4115,10 +4115,22 @@ describe("own test values of a rule", () => {
   const SUB = { ...RAID, id: 79, record_id: "rule-record-79", event_type: "alertwerk.sub", include_gifts: true,
     conditions: { v: 1, all: [] }, always_actions: [{ type: "chat_reply", mode: "fixed", text: "{name}|{months}|{message}|{total}" }] };
 
+  let rules: Array<Record<string, unknown>> = [];
+
   function mount(check?: () => Promise<Response>) {
+    rules = [RAID, SECOND, SUB];
     const sent: Array<{ path: string; body: Body }> = [];
     mountRules(async (input, init = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
+      if (init.method === "DELETE") {
+        rules = rules.filter((rule) => !url.pathname.endsWith(`/rules/${String(rule.id)}`));
+        return Response.json({ ok: true });
+      }
+      if (init.method === "POST" && url.pathname.endsWith("/rules")) {
+        const created = { ...RAID, ...JSON.parse(String(init.body)) as object, id: 90, record_id: "rule-record-90", position: 2, revision: 1 };
+        rules = [...rules, created];
+        return Response.json(created, { status: 201 });
+      }
       if (init.method === "POST") {
         sent.push({ path: url.pathname.split("/").at(-1)!, body: JSON.parse(String(init.body)) as Body });
         if (url.pathname.endsWith("/preview")) {
@@ -4129,7 +4141,7 @@ describe("own test values of a rule", () => {
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [sceneAlert({ id: 3, name: "Alert 3" })] });
       if (url.pathname.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
       const type = url.searchParams.get("event_type");
-      return Response.json({ rules: [RAID, SECOND, SUB].filter((rule) => !type || rule.event_type === type) });
+      return Response.json({ rules: rules.filter((rule) => !type || rule.event_type === type) });
     });
     return sent;
   }
@@ -4188,6 +4200,62 @@ describe("own test values of a rule", () => {
     expect(facts()).toBe(": Anzahl Raider 50");
     await open(77);
     expect(facts()).toBe(": Anzahl Raider 50");
+  });
+
+  describe("when the shown rule changes by itself", () => {
+    const setName = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); done(); };
+    const shownRule = () => find<HTMLTextAreaElement>("#name").value;
+    const reload = () => act(async () => { await queryClient.invalidateQueries({ queryKey: keys.rules("1234") }); });
+
+    it("goes back to the preset after the rule was deleted elsewhere", async () => {
+      mount();
+      await open(77);
+      setName();
+      rules = [SECOND, SUB];
+      await reload();
+      await vi.waitFor(() => expect(shownRule()).toBe("Zweite"));
+      expect(facts()).toBe(": Anzahl Raider 50");
+    });
+
+    it("goes back to the preset when another rule moves up and none was chosen", async () => {
+      mount();
+      await vi.waitFor(() => expect(shownRule()).toBe("Round trip"));
+      setName();
+      expect(facts()).toContain("Name Kim");
+      rules = [SECOND, RAID, SUB];
+      await reload();
+      await vi.waitFor(() => expect(shownRule()).toBe("Zweite"));
+      expect(facts()).toBe(": Anzahl Raider 50");
+    });
+
+    it("keeps the values of the open rule when another one is deleted, not when it is itself", async () => {
+      mount();
+      await open(77);
+      setName();
+      const remove = async (id: number) => {
+        fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] [aria-label='Regel löschen']`));
+        await vi.waitFor(() => expect(find(`#rules [data-rule-id='${String(id)}']`)).toBeNull());
+      };
+      rules = [...rules, { ...SECOND, id: 80, record_id: "rule-record-80", name: "Dritte", position: 2 }];
+      await reload();
+      await remove(78);
+      expect(shownRule()).toBe("Round trip");
+      expect(facts()).toContain("Name Kim");
+      await remove(77);
+      await vi.waitFor(() => expect(shownRule()).toBe("Dritte"));
+      expect(facts()).toBe(": Anzahl Raider 50");
+    });
+
+    it("keeps the values of a new rule when it is saved", async () => {
+      mount();
+      await open(77);
+      fireEvent.click(find("[data-new-rule]"));
+      fireEvent.change(find("#name"), { target: { value: "Frisch" } });
+      setName();
+      saveRules();
+      await vi.waitFor(() => expect(find<HTMLInputElement>("#rule-id").value).toBe("90"));
+      expect(facts()).toContain("Name Kim");
+    });
   });
 
   it("drops a shown result and a running check when a value changes", async () => {

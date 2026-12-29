@@ -37,6 +37,27 @@ describe("test values of a condition that excludes something", () => {
     expect(value("channel.cheer", "message", "neq", "Hallo zusammen!")).toBe("Schönen Abend!");
     expect(value("channel.channel_points_custom_reward_redemption.add", "reward.title", "neq", "Hydrate")).toBe("Beispiel");
   });
+
+  it("meet every exclusion of the same field, in any order", () => {
+    const cases: Array<[Exclude<RuleEventType, "alertwerk.sub">, string, Array<[ConditionOperator, unknown]>, string?]> = [
+      ["channel.channel_points_custom_reward_redemption.add", "reward.title", [["neq", "Hydrate"], ["neq", "Wasser"]], "Beispiel"],
+      ["channel.follow", "user_name", [["neq", "Mara"], ["nin", ["Tom", "Kim"]]], "Tom2"],
+      ["channel.raid", "viewers", [["neq", 5], ["neq", 6]]],
+      ["channel.raid", "viewers", [["nin", [999, 1000]], ["neq", 1001]]],
+      ["channel.subscription.gift", "tier", [["neq", "1000"], ["neq", "2000"]], "3000"]
+    ];
+    for (const [type, path, excluded, expected] of cases) for (const order of [excluded, [...excluded].reverse()]) {
+      const all = order.map(([op, item]) => ({ field: `twitch.${path}`, op, value: item }) as RuleCondition);
+      const fields = ruleTestFields({ event_type: type, conditions: { v: 1, all } }, fieldsForRuleEvent(type));
+      const parsed = parseEvent(type, EXPECTED_VERSIONS[type], testFixture(type, fields));
+      if (!parsed.ok) throw new Error(`parse_failed: ${parsed.field}`);
+      const label = JSON.stringify(all);
+      for (const item of all) expect(matchesCondition(item, parsed.event, { blocked: false }, {} as EvalEnv), label).toBe(true);
+      if (expected) expect(fields[path], label).toBe(expected);
+    }
+    expect(testFields([{ field: "ctx.upgrade_kind", op: "neq", value: "tier" }, { field: "ctx.upgrade_kind", op: "neq", value: "prime" }]))
+      .toMatchObject({ "ctx.upgrade_kind": "gift" });
+  });
 });
 
 describe("test values of a sub rule", () => {
