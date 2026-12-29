@@ -216,6 +216,7 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 | Dasselbe Widget in zwei sichtbaren Szenen | steht zweimal im Bild, mit demselben Stand |
 | Seite aus der Zeit vor der Änderung noch offen | spielt weiter als erste Szene |
 | Alert wird in einer Szene ein- oder ausgeschaltet, während er wartet | zählt der Stand beim Senden |
+| Seite verarbeitet einen Alert erst nach der Frist, etwa nach einem langen Netzhänger | er spielt dort noch in voller Länge. Ist nur eine Seite offen, beendet ihn der nächste Alert; hat eine andere Seite derselben Szene übernommen, können sich beide überschneiden |
 | „Erneut abspielen“ | nimmt die gespeicherte Szene und setzt je Seite den heutigen Platz ein |
 | Kanal gesperrt | alle Seiten schließen wie heute, die Adressen gelten danach weiter |
 
