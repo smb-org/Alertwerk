@@ -8,7 +8,7 @@ import { keys } from "../../src/dashboard/data/keys";
 import type { Jump } from "../../src/dashboard/shell/jump";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import type { SceneRequest, SceneTarget } from "../../src/dashboard/editor/SceneView";
+import type { SceneRequest, SceneTarget } from "../../src/dashboard/scenes/scene-geometry";
 import type { AlertDocument } from "../../src/shared/types";
 
 const pendingResponseReleases = new Set<() => void>();

@@ -35,7 +35,7 @@ import { useSessionChannels, useSubscriptions } from "../sections/connection-dat
 import { setOpenChanges } from "../changes/restore";
 import { ChangesSection } from "../changes/ChangesSection";
 import { trashHeadingId } from "../sections/MediaTrash";
-import type { SceneRequest, SceneTarget } from "../editor/SceneView";
+import type { SceneRequest, SceneTarget } from "../scenes/scene-geometry";
 
 const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
   ok: { text: "Twitch wurde autorisiert und EventSub ist eingerichtet." },
