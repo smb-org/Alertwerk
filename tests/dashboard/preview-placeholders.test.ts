@@ -244,3 +244,18 @@ describe("scene of a rule preview", () => {
     expect(mainText("channel.cheer", false)).toBe("24 Zuschauer, 100 Bits");
   });
 });
+
+describe("the recipient of a gifted sub", () => {
+  const GIFT = "channel.subscription.gift";
+  const own = (total: string) => ({ "alertwerk_gift.recipient.name": "Kim", total });
+
+  it("shows the sample or own name for one sub and nothing for several, never an example instead", () => {
+    for (const onlyLive of [true, false]) {
+      expect(examplePlaceholdersForType(GIFT, onlyLive).recipient).toBe("Tom");
+      const values = (total: string) => examplePlaceholdersForType(GIFT, onlyLive, undefined,
+        testBodyFields(GIFT, own(total))).recipient;
+      expect(values("1")).toBe("Kim");
+      expect(values("5")).toBe("");
+    }
+  });
+});

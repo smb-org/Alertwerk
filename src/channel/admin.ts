@@ -38,6 +38,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { playedMedia, summaryWithMedia } from "./media-choice";
+import { shownGiftRecipient, testGiftStamp } from "./gift-recipient";
 import { mediaReferences } from "./media-references";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
@@ -488,7 +489,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const sourceRenderValue = parseJson(source.render);
     const savedSpeech = isRecord(sourceRenderValue) && typeof sourceRenderValue.tts_text === "string"
       ? sourceRenderValue.tts_text : null;
+    const giftRecipient = source.event_type === "channel.subscription.gift"
+      ? shownGiftRecipient(parseJson(source.payload)) : null;
     if (this.isBlockedActor({ id: source.user_id, login: source.user_login, name: source.user_name }) ||
+        giftRecipient !== null && this.isBlockedActor(giftRecipient) ||
         savedSpeech !== null && matchesBlockTerms(savedSpeech, this.blockTerms())) {
       return apiError("replay_blocked", 409);
     }
@@ -791,6 +795,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
       rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(
         isRecord(value.fields) ? value.fields : {}) };
     }
+    if (incomingType === "channel.subscription.gift") {
+      rawEvent = { ...rawEvent, alertwerk_gift: testGiftStamp(value.fields, getEventActor(rawEvent, incomingType),
+        (who) => this.isBlockedActor(who)) };
+    }
     const parsed = parseEvent(incomingType, EVENT_VERSIONS[incomingType], rawEvent);
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
     const forceChoice = value.force_choice;
@@ -925,6 +933,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const changes = this.changeContext();
     if (runsOnNewerSchema(changes) &&
         losesReferences(alertReferences(parseJson(row.doc)), alertReferences(doc))) return apiError("delete_locked", 503);
+    const needsBefore = ruleNeeds(this.chatActivationContext());
     const now = Date.now();
     this.ctx.storage.transactionSync(() => changeElement(changes, { kind: "alert", key: row.record_id, actor, now }, () =>
       this.ctx.storage.sql.exec(
@@ -934,6 +943,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
+    followRuleNeeds(this.chatActivationContext(), needsBefore);
     // A saved edit may change the entry that is already loaded ahead; the scheduler decides whether to load again.
     this.trackBackgroundWork(this.nextWake());
     return apiJson({ ...updated, doc: parseJson(updated.doc) });

@@ -1,9 +1,10 @@
+import { GIFT_RECIPIENT_FALLBACK } from "../shared/gift-recipient";
 import { capCharacters, hasUrlOrDomain, matchesBlockTerms, normalizePolicyText } from "../text-policy";
 import { renderActionTemplate } from "./template";
 
 export interface DiscordWebhookPayload { content: string; allowed_mentions: { parse: string[] } }
 
-const VIEWER_PLACEHOLDERS = new Set(["name", "login", "user_name", "message", "args", "command"]);
+const VIEWER_PLACEHOLDERS = new Set(["name", "login", "user_name", "recipient", "message", "args", "command"]);
 
 export function validateDiscordWebhookUrl(value: string): boolean {
   if (typeof value !== "string" || value.length > 2_048) return false;
@@ -24,11 +25,13 @@ export function renderDiscordWebhookTemplate(template: string, placeholders: Rec
   let rejectedViewerText = false;
   const content = renderActionTemplate(template, placeholders, (key, value) => {
     if (!VIEWER_PLACEHOLDERS.has(key)) return value;
-    if (blocked || !value.trim()) return "";
+    // Der Beschenkte hinterlässt keine Lücke: Statt eines gesperrten Werts steht der Ausweichtext.
+    const fallback = key === "recipient" && value.trim() ? GIFT_RECIPIENT_FALLBACK : "";
+    if (blocked || !value.trim()) return fallback;
     const safe = capCharacters(normalizePolicyText(value), 1_900);
     if (hasUrlOrDomain(safe) || matchesBlockTerms(safe, blockTerms)) {
-      rejectedViewerText = true;
-      return "";
+      if (!fallback) rejectedViewerText = true;
+      return fallback;
     }
     return safe;
   });

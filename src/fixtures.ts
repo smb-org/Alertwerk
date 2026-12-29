@@ -1,3 +1,4 @@
+import { GIFT_RECIPIENT_NAME_MAX, GIFT_RECIPIENT_PATH, type GiftStamp } from "./shared/gift-recipient";
 import { EVENT_TYPES, type EventType } from "./shared/types";
 
 /** Die Namen und Texte aller Beispielereignisse, die einzige Quelle für Test, Regelvorschau und Dashboard. */
@@ -16,6 +17,15 @@ export const SAMPLE = {
   command: "!hallo",
   args: "an alle"
 } as const;
+
+/** Der Stempel eines Test-Geschenks. Aus den Testwerten zählt nur der Name, geprüft und gekürzt. */
+export function giftTestStamp(fields: Record<string, unknown> = {}): GiftStamp {
+  const given = fields[GIFT_RECIPIENT_PATH];
+  const own = typeof given === "string"
+    ? Array.from(given.replace(/\s+/gu, " ").trim()).slice(0, GIFT_RECIPIENT_NAME_MAX).join("").trim() : "";
+  return { v: 1, state: "matched",
+    recipient: { id: "3", login: SAMPLE.guest.login, name: own || SAMPLE.guest.name } };
+}
 
 export interface FixtureOptions {
   broadcasterId?: string;
@@ -67,7 +77,8 @@ export function fixtureFor(type: EventType, options: FixtureOptions = {}): Recor
     case "channel.subscribe":
       return { ...broadcaster, ...actor, tier: "1000", is_gift: false };
     case "channel.subscription.gift":
-      return { ...broadcaster, ...actor, tier: "1000", total: 5, cumulative_total: 10, is_anonymous: false };
+      return { ...broadcaster, ...actor, tier: "1000", total: 1, cumulative_total: 10, is_anonymous: false,
+        alertwerk_gift: giftTestStamp() };
     case "channel.subscription.message":
       return { ...broadcaster, ...actor, tier: "1000", cumulative_months: 6, streak_months: 3,
         duration_months: 1, message: { ...emptyMessage, emotes: [{ id: "emote-fixture", begin: 0, end: 4 }] } };

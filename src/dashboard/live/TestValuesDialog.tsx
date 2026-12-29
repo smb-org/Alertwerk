@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { eventLabels } from "../labels";
 import { RunActionsCheck } from "./RunActionsCheck";
-import { testFields, type TestField } from "./test-values";
+import { presetNumber, testFields, type TestField } from "./test-values";
 import "../styles/test-values.css";
 
 type Values = Record<string, string>;
@@ -41,6 +41,11 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
     };
   }, []);
   const set = (path: string, value: string) => onChange({ ...values, [path]: value });
+  /** Die Zahl, mit der der Test läuft: eigene, sonst Vorgabe, sonst die des Beispielereignisses. */
+  const effective = (path: string): number => {
+    const field = testFields[type]?.find((item) => item.path === path);
+    return values[path] ? Number(values[path]) : presetNumber(defaults?.[path], field?.kind === "number" ? field.value : Number.NaN);
+  };
 
   return <dialog ref={ref} className="lv-values" aria-labelledby="lv-values-title"
     // Was hier getippt wird, erreicht die Seite dahinter nicht.
@@ -49,11 +54,16 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
     <form onSubmit={(event) => { event.preventDefault(); if (send) send.onSend(values); else onClose(); }}>
       <h2 id="lv-values-title">Testwerte: {eventLabels[type] ?? "Ereignis"}</h2>
       {children}
-      {(testFields[type] ?? []).filter((field) => !hidden?.includes(field.path)).map((field) => <label key={field.path}>
-        <span>{field.label}</span>
-        <Control field={field} own={values[field.path]} preset={defaults?.[field.path]}
-          onChange={(value) => set(field.path, value)} />
-      </label>)}
+      {(testFields[type] ?? []).filter((field) => !hidden?.includes(field.path)).map((field) => {
+        const only = field.kind === "text" ? field.only : undefined;
+        const off = only !== undefined && effective(only.path) !== only.value;
+        return <label key={field.path}>
+          <span>{field.label}</span>
+          <Control field={field} own={values[field.path]} preset={defaults?.[field.path]} disabled={off}
+            onChange={(value) => set(field.path, value)} />
+          {only && <small>{only.note}</small>}
+        </label>;
+      })}
       {send && <RunActionsCheck className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
       <footer>
         {send ? <>
@@ -71,8 +81,8 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
 /** Ohne brauchbare Vorgabe, etwa bei einer unfertigen Bedingung, gilt der Wert des Beispielereignisses. */
 const usable = (preset: unknown): boolean => preset !== undefined && preset !== null && preset !== "" && !Number.isNaN(preset);
 
-function Control({ field, own, preset, onChange }: {
-  field: TestField; own: string | undefined; preset: unknown; onChange: (value: string) => void;
+function Control({ field, own, preset, disabled, onChange }: {
+  field: TestField; own: string | undefined; preset: unknown; disabled: boolean; onChange: (value: string) => void;
 }) {
   if (field.kind === "choice") {
     const fallback = field.options.find(([value]) => value === String(preset)) ?? field.options[0]!;
@@ -82,14 +92,14 @@ function Control({ field, own, preset, onChange }: {
     </select>;
   }
   if (field.kind === "number") return <NumberControl field={field} own={own} preset={preset} onChange={onChange} />;
-  return <input type="text" maxLength={200} autoComplete="off" placeholder={String(usable(preset) ? preset : field.hint)} value={own ?? ""}
+  return <input type="text" maxLength={field.maxLength ?? 200} disabled={disabled} autoComplete="off" placeholder={String(usable(preset) ? preset : field.hint)} value={own ?? ""}
     onChange={(event) => onChange(event.currentTarget.value)} />;
 }
 
 function NumberControl({ field, own, preset, onChange }: {
   field: Extract<TestField, { kind: "number" }>; own: string | undefined; preset: unknown; onChange: (value: string) => void;
 }) {
-  const base = usable(preset) && Number.isFinite(Number(preset)) ? Number(preset) : field.value;
+  const base = presetNumber(preset, field.value);
   const value = own ? Number(own) : base;
   // Eine Vorgabe aus einer Bedingung darf außerhalb liegen: Grenzen und Schritt geben nach, statt sie zu kappen.
   // Solange das Fenster offen ist, geben sie nur weiter nach; sonst spränge die Skala beim Ziehen.

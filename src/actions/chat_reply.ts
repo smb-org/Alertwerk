@@ -1,3 +1,4 @@
+import { GIFT_RECIPIENT_FALLBACK } from "../shared/gift-recipient";
 import { capCharacters, hasUrlOrDomain, matchesBlockTerms, normalizePolicyText, startsWithChatCommand } from "../text-policy";
 import { renderActionTemplate } from "./template";
 
@@ -22,6 +23,10 @@ export function renderSafeChatReply(template: string, placeholders: Record<strin
   } else {
     values.message = capCharacters(normalizePolicyText(String(values.message ?? "")), 200);
     values.args = capCharacters(normalizePolicyText(String(values.args ?? "")), 200);
+  }
+  const recipient = normalizePolicyText(String(values.recipient ?? ""));
+  if (recipient && (blocked || hasUrlOrDomain(recipient) || matchesBlockTerms(recipient, blockTerms))) {
+    values.recipient = GIFT_RECIPIENT_FALLBACK;
   }
   const limit = Math.min(1_900, Math.max(1, Number.isSafeInteger(maxChars) ? maxChars : 200));
   const render = (source: Record<string, string | number | null>): string | null => {

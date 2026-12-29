@@ -12,6 +12,7 @@ import {
   SEEN_ID_TTL_MS, ROLE_CACHE_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEventSub } from "./eventsub";
+import { waitingGiftFor, type CooldownClaim, type CooldownPredecessor } from "./gift-recipient";
 import type { AlertTestError } from "./alert-test";
 
 const PENDING_CHAT_WORK_WINDOW_MS = 60_000;
@@ -443,8 +444,8 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
     return row ?? null;
   }
 
-  protected pendingDecisionCooldownScopes(decision: Decision, event: ParsedEvent, actor: EventActor,
-    now: number): string[] {
+  protected pendingDecisionCooldowns(decision: Decision, event: ParsedEvent, actor: EventActor,
+    now: number): CooldownClaim[] {
     if (decision.kind !== "needs") return [];
     const pendingRuleId = decision.trace.rules.find((entry) => entry.outcome === "pending")?.id;
     if (!pendingRuleId) return [];
@@ -469,7 +470,13 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
     };
     return rules.slice(pendingIndex).filter((rule) => rule.cooldown_s > 0 &&
       matchesLocal(rule.conditions.all, event, snapshot, env)).map((rule) =>
-      rule.cooldown_scope === "user" ? actor.id ?? "anon" : "rule");
+      ({ ruleId: rule.id, scopeKey: rule.cooldown_scope === "user" ? actor.id ?? "anon" : "rule" }));
+  }
+
+  /** Ein Sub überholt kein früheres Geschenk, das noch auf seinen Namen wartet und denselben Cooldown nehmen kann. */
+  protected waitingGiftBefore(eventType: EventType, claims: readonly CooldownClaim[], seq?: number): CooldownPredecessor | null {
+    return ruleEventTypeFor(eventType) === "alertwerk.sub"
+      ? waitingGiftFor(this.ctx.storage.sql, claims, () => this.evaluationRules("channel.subscription.gift"), seq) : null;
   }
 
   protected earlierPendingCooldownEventBefore(eventType: EventType, scopeKey: string, seq: number):

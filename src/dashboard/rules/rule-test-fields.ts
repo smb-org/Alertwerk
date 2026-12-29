@@ -3,7 +3,7 @@ import { concreteSubType } from "../../shared/subscription";
 import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
 import { isPersonalMediaCondition } from "../../shared/personal-media";
 import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
-import { fixtureFor, fixtureValue, SAMPLE, testFixture } from "../../fixtures";
+import { fixtureFor, fixtureValue, giftTestStamp, SAMPLE, testFixture } from "../../fixtures";
 import { normalizePolicyText } from "../../text-policy";
 
 type Placeholders = Record<string, string | number | null>;
@@ -11,6 +11,7 @@ type Placeholders = Record<string, string | number | null>;
 function parsedPlaceholders(type: EventType, fields: Record<string, unknown>): Placeholders | null {
   const event = testFixture(type, fields);
   if (type === "channel.subscribe") event.alertwerk_sub = subscriptionUpgradeTestStamp(fields);
+  if (type === "channel.subscription.gift") event.alertwerk_gift = giftTestStamp(fields);
   const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
   return parsed.ok ? parsed.event.placeholders : null;
 }

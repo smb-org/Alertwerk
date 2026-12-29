@@ -495,6 +495,40 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   await overlay.close();
 });
 
+test("shows the recipient of a single gifted sub in the alert overlay", async ({ page }) => {
+  await startSession(page);
+  // The test server has no Twitch subscription, so the chat notice cannot arrive here; the test event carries the name.
+  const setup = await page.evaluate(async () => {
+    const { alerts } = await (await fetch("/api/c/4567/alerts")).json() as { alerts: Array<{ id: number }> };
+    const ruleResponse = await fetch("/api/c/4567/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.subscription.gift", name: `Beschenkter ${crypto.randomUUID().slice(0, 6)}`,
+        enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: "{name} verschenkt einen Sub an {recipient}",
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts[0]!.id }] }], expected_revision: 0 })
+    });
+    const rule = await ruleResponse.json() as { id?: number; error?: string };
+    const { links } = await (await fetch("/api/c/4567/links")).json() as { links: { overlay: string } };
+    return { status: ruleResponse.status, error: rule.error ?? "", ruleId: rule.id ?? 0, overlay: links.overlay };
+  });
+  expect(setup.status, setup.error).toBe(201);
+
+  const overlay = await page.context().newPage();
+  await overlay.goto(setup.overlay);
+  const sent = await page.evaluate(async (ruleId) => {
+    const response = await fetch("/api/c/4567/test", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "channel.subscription.gift", force_rule_id: ruleId, run_fx: false,
+        fields: { user_name: "Mara", total: 1, "alertwerk_gift.recipient.name": "Tom" } })
+    });
+    return { status: response.status, body: await response.json() as { error?: string } };
+  }, setup.ruleId);
+  expect(sent.status, sent.body.error).toBe(202);
+  // Alerts still queued by earlier tests play first.
+  await expect(overlay.locator("#canvas")).toContainText("Mara verschenkt einen Sub an Tom", { timeout: 30_000 });
+  await overlay.close();
+});
+
 test("focuses stacked full-frame alerts, hides and crops one, then persists a selected drag", async ({ page }) => {
   await startSession(page);
   await openView(page, "alerts");

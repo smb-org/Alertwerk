@@ -12,7 +12,7 @@ const samples: Record<EventType, { fields: Record<string, unknown>; sentence: st
   "stream.online": { fields: {}, sentence: "" },
   "stream.offline": { fields: {}, sentence: "" },
   "channel.subscribe": { fields: { tier: "1000", is_gift: false }, sentence: "hat abonniert (Stufe 1)" },
-  "channel.subscription.gift": { fields: { total: 5 }, sentence: "verschenkt 5 Subs" },
+  "channel.subscription.gift": { fields: { total: 1 }, sentence: "verschenkt einen Sub" },
   "channel.subscription.message": { fields: { cumulative_months: 6 }, sentence: "ist seit 6 Monaten dabei" },
   "channel.cheer": { fields: { bits: 100 }, sentence: "schenkt 100 Bits" },
   "channel.bits.use": { fields: { bits: 100, type: "power_up" }, sentence: "nutzt Bits für ein Power-up" },
@@ -46,6 +46,7 @@ describe("{event} in Vorschau und Stream", () => {
   it.each<[EventType, Record<string, unknown>, string]>([
     ["channel.raid", { viewers: 1 }, "raidet mit 1 Zuschauer"],
     ["channel.subscription.gift", { total: 1 }, "verschenkt einen Sub"],
+    ["channel.subscription.gift", { total: 5 }, "verschenkt 5 Subs"],
     ["channel.subscription.message", { cumulative_months: 1 }, "ist seit einem Monat dabei"],
     ["channel.cheer", { bits: 1 }, "schenkt 1 Bit"],
     ["channel.bits.use", { bits: 1, type: "cheer" }, "nutzt 1 Bit"],

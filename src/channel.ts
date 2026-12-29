@@ -26,6 +26,7 @@ import {
   MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_TOLERATED_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
+import { dropExpiredGiftHints } from "./channel/gift-recipient";
 import { dropExpiredResubHints } from "./channel/prior-sub";
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
 import { nextChatSlotAt, retryChatRules } from "./channel/changes/chat-activation";
@@ -913,6 +914,7 @@ export class ChannelObject extends ChannelTestHooks {
         now, this.subSnapshotGeneration());
       this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE received_at < ?", now - SUB_NOTICE_TTL_MS);
       dropExpiredResubHints(this.ctx.storage.sql, now);
+      dropExpiredGiftHints(this.ctx.storage.sql, now);
       this.ctx.storage.sql.exec("DELETE FROM recent WHERE at_ms < ?", now - RECENT_TTL_MS);
       this.ctx.storage.sql.exec(
         "DELETE FROM recent WHERE rowid IN (SELECT rowid FROM recent ORDER BY at_ms DESC LIMIT -1 OFFSET 5000)"

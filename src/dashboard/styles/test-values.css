@@ -10,6 +10,8 @@
 .lv-values form{display:grid;gap:12px}
 .lv-values h2{margin:0;font-size:18px;font-weight:700;line-height:1.25}
 .lv-values form>label:not(.lv-check){display:grid;gap:6px;margin:0}
+.lv-values label>small{color:var(--color-muted);font-size:12px;line-height:16px}
+.lv-values input[type=text]:disabled{background:none;color:var(--color-muted);cursor:not-allowed}
 .lv-range{display:flex;align-items:center;gap:12px}
 .lv-range input{flex:1}
 .lv-range output{min-width:5ch;text-align:right;font-variant-numeric:tabular-nums}

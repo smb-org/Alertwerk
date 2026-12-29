@@ -10,6 +10,7 @@ import { isCounterName, resolveCounterDelta } from "../actions/counter";
 import { obsSceneMessage } from "../actions/obs_scene";
 import { renderDiscordWebhookTemplate, sendDiscordWebhook, validateDiscordWebhookUrl } from "../actions/webhook";
 import { greet } from "../greet";
+import { withoutUnmatchedRecipient } from "../shared/gift-recipient";
 import { signLink } from "../crypto";
 import { getUsers, getChannelInfo, sendChatMessage } from "../twitch";
 import type { EventSqlRow, AlarmWork, TickFetchBudget, ActionFetcher, WebhookTargetInput } from "./types";
@@ -329,7 +330,8 @@ export abstract class ChannelStage extends ChannelTopfi {
           prompt: action.prompt,
           fallbackText: typeof action.fallback_text === "string" ? action.fallback_text : "",
           maxChars: Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200,
-          data: { ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {}) },
+          data: withoutUnmatchedRecipient(
+            { ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {}) }, parsed.event.raw),
           blockTerms: terms,
           blocked,
           timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
@@ -742,7 +744,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     let aiText: string | null = null;
     if (doc.ai.enabled && mainTemplate && !neutral && Date.now() < deadlineAt) {
       // Die Ansage wird gesprochen: Der Satz kommt ohne den Befehl zur KI, wie zur Stimme.
-      const aiPlaceholders: Record<string, string | number | null> = { ...spokenPlaceholders };
+      const aiPlaceholders: Record<string, string | number | null> =
+        { ...withoutUnmatchedRecipient(spokenPlaceholders, event) };
       if (!(planUserText ?? doc.tts.read_user_text)) {
         delete aiPlaceholders.message;
         delete aiPlaceholders.args;

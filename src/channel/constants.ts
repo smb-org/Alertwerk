@@ -25,31 +25,23 @@ export const SUB_NOTICE_TTL_MS = 60_000;
 export const SUB_SNAPSHOT_RETRY_MS = 15 * 60_000;
 export const PENDING_EVAL_WAKE_SQL = `MAX(
   COALESCE(json_extract(event.plan, '$.notice_received_at'), json_extract(event.plan, '$.hold_until'), 0),
-  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
-    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
-      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
-    FROM event AS predecessor
-    WHERE predecessor.seq = json_extract(event.plan, '$.cooldown_blocked_seq')), 0),
-  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
-    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
-      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
-    FROM event AS predecessor
-    WHERE predecessor.seq = json_extract(event.plan, '$.merge_blocked_seq')), 0),
-  COALESCE((WITH RECURSIVE deferred_predecessors(seq, wake_at) AS (
+  COALESCE((WITH RECURSIVE predecessors(seq, wake_at) AS (
     SELECT predecessor.seq,
       COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
         json_extract(predecessor.plan, '$.hold_until'), 0)
     FROM event AS predecessor
-    WHERE predecessor.seq = json_extract(event.plan, '$.defer_until_seq')
+    WHERE predecessor.seq IN (json_extract(event.plan, '$.cooldown_blocked_seq'),
+        json_extract(event.plan, '$.merge_blocked_seq'), json_extract(event.plan, '$.defer_until_seq'))
       AND predecessor.seq < event.seq AND predecessor.status = 'pending_eval'
-    UNION ALL
+    UNION
     SELECT parent.seq,
       COALESCE(json_extract(parent.plan, '$.notice_received_at'), json_extract(parent.plan, '$.hold_until'), 0)
-    FROM deferred_predecessors
-    JOIN event AS child ON child.seq = deferred_predecessors.seq
-    JOIN event AS parent ON parent.seq = json_extract(child.plan, '$.defer_until_seq')
+    FROM predecessors
+    JOIN event AS child ON child.seq = predecessors.seq
+    JOIN event AS parent ON parent.seq IN (json_extract(child.plan, '$.cooldown_blocked_seq'),
+      json_extract(child.plan, '$.merge_blocked_seq'), json_extract(child.plan, '$.defer_until_seq'))
     WHERE parent.seq < child.seq AND parent.status = 'pending_eval'
-  ) SELECT MAX(wake_at) FROM deferred_predecessors), 0),
+  ) SELECT MAX(wake_at) FROM predecessors), 0),
   COALESCE((SELECT MAX(blocking.next_at) FROM sub_end_reconcile AS target
     JOIN sub_end_reconcile AS blocking ON blocking.user_id = target.user_id AND blocking.seq <= target.seq
     WHERE target.seq = json_extract(event.plan, '$.defer_until_end_seq')

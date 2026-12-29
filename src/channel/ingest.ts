@@ -29,6 +29,8 @@ import {
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { readPersonalMedia } from "../shared/personal-media";
+import { ruleNeedsRecipient } from "./eventsub";
+import { endGiftWait, pendingRule, singleGift, takeGiftHint, testGiftStamp } from "./gift-recipient";
 import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
@@ -157,6 +159,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     let consumedSubNotice: { userId: string; tierKey: string; receivedAt: number;
       exactTierReceivedAt?: number } | null = null;
     let subscribeNotice: SubscriptionNotice | null = null;
+    if (type === "channel.subscription.gift") {
+      // Den Stempel setzt nur Alertwerk; Geliefertes unter diesem Schlüssel fällt weg.
+      eventForParse = { ...event };
+      delete eventForParse.alertwerk_gift;
+      if (isTest) eventForParse.alertwerk_gift = testGiftStamp(inputOptions.fields, actor, (who) => this.isBlockedActor(who));
+    }
     if (type === "channel.subscribe") {
       eventForParse = { ...event };
       delete eventForParse.alertwerk_sub;
@@ -240,6 +248,10 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         return;
       }
       if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
+      const gift = !isTest && !blocked && type === "channel.subscription.gift"
+        ? singleGift(eventForParse, firstDeliveryTs as number) : null;
+      const giftStamp = gift && takeGiftHint(this.ctx.storage.sql, gift, now, (who) => this.isBlockedActor(who));
+      if (giftStamp) eventForParse = { ...eventForParse, alertwerk_gift: giftStamp };
       if (!isTest && type === "channel.subscription.message" && actor.id && (event.cumulative_months as number) > 1) {
         rememberResubHint(this.ctx.storage.sql, actor.id, now);
       }
@@ -284,6 +296,17 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           }
         }
       }
+      // Nur ein Treffer oder eine noch offene Prüfung wartet, und nur wenn der Name dort vorkommen kann.
+      const waitsForRecipient = gift !== null && !giftStamp && (decision?.kind === "match"
+        ? ruleNeedsRecipient(this.ctx.storage, decision.rule) : decision?.kind === "needs" && this.giftsNeedRecipient());
+      if (waitsForRecipient && decision?.kind === "match") {
+        const { rule, plan: { ctx: snapshot } } = decision;
+        const pendingTrace = structuredClone(decision.trace);
+        const selectedTrace = pendingTrace.rules.find((entry) => entry.id === rule.id);
+        if (selectedTrace) selectedTrace.outcome = "pending";
+        pendingTrace.reason = "pending_eval";
+        decision = { kind: "needs", fields: [], snapshot, trace: pendingTrace };
+      }
       if (deferredBySubscribe && decision && decision.kind !== "needs") {
         const snapshot = decision.kind === "match" ? decision.plan.ctx
           : decision.kind === "cooldown" ? decision.snapshot
@@ -302,10 +325,11 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (systemReason) trace.reason = systemReason;
       let cooldownPredecessor: { seq: number; received_at: number; plan: string | null } | null = null;
       let heldCooldownPredecessor: { seq: number; received_at: number; plan: string | null } | null = null;
-      const cooldownScopes = decision?.kind === "match" ? decision.cooldownWrite?.key ? [decision.cooldownWrite.key] : []
-        : decision?.kind === "cooldown" ? [decision.scopeKey]
-          : decision?.kind === "needs" ? this.pendingDecisionCooldownScopes(decision, parsedEvent, actor, now) : [];
-      for (const cooldownScope of cooldownScopes) {
+      const cooldowns = decision?.kind === "match"
+        ? decision.cooldownWrite?.key ? [{ ruleId: decision.rule.id, scopeKey: decision.cooldownWrite.key }] : []
+        : decision?.kind === "cooldown" ? [{ ruleId: decision.rule.id, scopeKey: decision.scopeKey }]
+          : decision?.kind === "needs" ? this.pendingDecisionCooldowns(decision, parsedEvent, actor, now) : [];
+      for (const { scopeKey: cooldownScope } of cooldowns) {
         const predecessor = this.earlierPendingCooldownEvent(type, cooldownScope);
         if (predecessor && (!cooldownPredecessor || predecessor.seq < cooldownPredecessor.seq)) {
           cooldownPredecessor = predecessor;
@@ -315,6 +339,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           heldCooldownPredecessor = heldPredecessor;
         }
       }
+      const waitingGift = isTest ? null : this.waitingGiftBefore(type, cooldowns);
+      if (waitingGift && (!cooldownPredecessor || waitingGift.seq < cooldownPredecessor.seq)) cooldownPredecessor = waitingGift;
       if (decision && (decision.kind === "match" || decision.kind === "cooldown") && cooldownPredecessor) {
         const selectedRule = decision.rule;
         const pendingTrace = structuredClone(decision.trace);
@@ -420,6 +446,10 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         trace = decision.trace;
         status = "pending_eval";
         plan = { ctx: decision.snapshot, pending_fields: decision.fields };
+        if (waitsForRecipient) {
+          plan.hold_until = now + SUB_NOTICE_HOLD_MS;
+          plan.hold_rules = pendingRule(this.evaluationRules(type), trace)?.state;
+        }
         if (subscribeNoticeHoldRequired) plan.notice_hold_required = true;
         if (subscriptionBaselineGeneration !== undefined) {
           plan.sub_baseline_generation = subscriptionBaselineGeneration;
@@ -690,6 +720,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
             row.payload = JSON.stringify(updatedPayload);
           }
         }
+        if (row.event_type === "channel.subscription.gift") row.payload = endGiftWait(this.ctx.storage.sql, row, now);
         const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
         const plan = parseJson(row.plan);
         if (!parsed.ok || !isRecord(plan)) {
@@ -1288,8 +1319,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       }
       const cooldownScope = decision.kind === "match" ? decision.cooldownWrite?.key
         : decision.kind === "cooldown" ? decision.scopeKey : undefined;
-      const cooldownPredecessor = cooldownScope
-        ? this.earlierPendingCooldownEventBefore(current.event_type as EventType, cooldownScope, current.seq)
+      const cooldownPredecessor = cooldownScope && (decision.kind === "match" || decision.kind === "cooldown")
+        ? this.earlierPendingCooldownEventBefore(current.event_type as EventType, cooldownScope, current.seq) ??
+          this.waitingGiftBefore(current.event_type as EventType, [{ ruleId: decision.rule.id, scopeKey: cooldownScope }], current.seq)
         : null;
       if (cooldownPredecessor) {
         const storedPlan = parseJson(current.plan);

@@ -202,3 +202,33 @@ describe("Vorgaben von außen", () => {
     expect(options()[0]).toBe("Stufe 3 (Vorgabe)");
   });
 });
+
+describe("Beschenkter bei verschenkten Subs", () => {
+  const field = () => screen.getByRole("textbox", { name: /Beschenkter/u });
+
+  it("works for one sub only, says why, and keeps the typed name", () => {
+    show({ type: "channel.subscription.gift" });
+    expect(field()).toBeEnabled();
+    // Der Hinweis steht immer da: Erschiene er erst beim Ziehen, verschöbe er den Regler unter dem Zeiger.
+    expect(screen.getByText("Nur bei genau einem verschenkten Sub")).toBeInTheDocument();
+    expect(field()).toHaveAttribute("maxlength", "25");
+    fireEvent.change(field(), { target: { value: "Kim" } });
+    fireEvent.change(range(/Anzahl Subs/u), { target: { value: "3" } });
+    expect(field()).toBeDisabled();
+    expect(field()).toHaveValue("Kim");
+    expect(screen.getByText("Nur bei genau einem verschenkten Sub")).toBeInTheDocument();
+    fireEvent.change(range(/Anzahl Subs/u), { target: { value: "1" } });
+    expect(field()).toBeEnabled();
+  });
+
+  it("stays usable while the derived amount is unfinished", () => {
+    show({ type: "channel.subscription.gift", defaults: { total: Number.NaN } });
+    expect(range(/Anzahl Subs/u)).toHaveValue("1");
+    expect(field()).toBeEnabled();
+  });
+
+  it("follows a derived amount", () => {
+    show({ type: "channel.subscription.gift", defaults: { total: 5 } });
+    expect(field()).toBeDisabled();
+  });
+});
