@@ -8,10 +8,12 @@ import type { EditorStore } from "./store";
  * Regler neben dem Testknopf: Testwerte zur Ereignisart unter „Vorschau mit“. Der Editor übernimmt sie erst beim
  * Schließen, sonst holte eine laufende Schleife für jeden halben Namen eine neue Stimme.
  */
-export function EditorTestValues({ store }: { store: EditorStore }) {
+export function EditorTestValues({ store, onPreviewTypeChange }: { store: EditorStore; onPreviewTypeChange: () => void }) {
   const [editing, setEditing] = useState<{ type: string; values: Record<string, string> } | null>(null);
 
   function open(): void {
+    // Wer hier Werte einträgt, hat sich für die gezeigte Art entschieden: Spät geladene Regeln stellen sie nicht mehr um.
+    onPreviewTypeChange();
     const { type, testValues } = store.getSnapshot().preview;
     setEditing({ type, values: testValues?.[type] ?? {} });
   }

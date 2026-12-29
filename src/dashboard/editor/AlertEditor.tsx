@@ -150,7 +150,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
         onClick={() => onSendTest(preview.type)}>Testen</button>
       {/* Schließt der Editor oder kommt ein anderer Alert, geht auch das Fenster. */}
-      {editorOpen && <EditorTestValues key={openCount} store={store} />}
+      {editorOpen && <EditorTestValues key={openCount} store={store} onPreviewTypeChange={onPreviewTypeChange} />}
     </div>
     </div>
     <div className="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden={!conflict}>
