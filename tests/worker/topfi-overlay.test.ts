@@ -292,6 +292,33 @@ describe("Topfi in einer weiteren Szene", () => {
   });
 });
 
+describe("Platz von Topfi mit der gemeinten Szene", () => {
+  it("wird abgelehnt, wenn Topfi inzwischen in einer anderen Szene liegt, auch bei gleichen Koordinaten", async () => {
+    const test = await channel("main");
+    const { x, y, sw } = topfiScenePlacement(EMBED, MAIN_SIZE);
+    const gesture = (expected_overlay: string): Record<string, unknown> =>
+      ({ scene_place: { x: 50 }, expected_scene_place: { x, y, sw }, expected_overlay });
+    await test.move(test.irl.key);
+    // The other scene has the same format, so the coordinates alone do not tell.
+    expect(topfiScenePlacement(EMBED, IRL_SIZE)).toMatchObject({ x, y, sw });
+    const before = await test.stored();
+    expect(await test.request("/topfi", "PUT", gesture("main"), 409)).toEqual({ error: "revision_conflict" });
+    expect(await test.stored()).toEqual(before);
+    expect(await test.request("/topfi", "PUT", gesture(test.irl.key), 200)).toMatchObject({ scene_place: { x: 50, y, sw } });
+  });
+
+  it("nimmt die Szene nur als Text und nur zusammen mit einem Platz", async () => {
+    const test = await channel("main");
+    const before = await test.stored();
+    for (const body of [{ expected_overlay: "main" }, { enabled: true, expected_overlay: "main" },
+      ...[null, 5, ""].map((expected_overlay) => ({ scene_place: { x: 50 }, expected_overlay }))]) {
+      expect(await test.request("/topfi", "PUT", body, 400))
+        .toEqual({ error: "validation_failed", fields: [{ field: "topfi", code: "shape" }] });
+    }
+    expect(await test.stored()).toEqual(before);
+  });
+});
+
 describe("Ersatz-Alert, während Topfi in einer weiteren Szene liegt", () => {
   it.each([["ist nicht bereit", [{ path: "/api/v1/status", status: 503, body: {} }]], ["lehnt ab", [READY, REFUSED]]] as const)(
     "spielt in den Szenen des Alerts, wenn Topfi %s", async (_name, answers) => {

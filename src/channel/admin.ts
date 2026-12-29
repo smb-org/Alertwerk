@@ -1194,10 +1194,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
       (!Object.hasOwn(place, "x") || numberInRange(place.x, 0, 100)) &&
       (!Object.hasOwn(place, "y") || numberInRange(place.y, (0 - 1920) / 1080 * 100, (1080 - 100) / 1080 * 100)) &&
       (!Object.hasOwn(place, "sw") || numberInRange(place.sw, 100 / 1920 * 100, 100));
-    if (Object.keys(value).some((key) => !["enabled", "embed", "scene_place", "expected_scene_place", "preview_media_id"].includes(key)) ||
+    if (Object.keys(value).some((key) => !["enabled", "embed", "scene_place", "expected_scene_place", "expected_overlay", "preview_media_id"].includes(key)) ||
         (Object.hasOwn(value, "enabled") && typeof value.enabled !== "boolean") ||
         (Object.hasOwn(value, "expected_scene_place") &&
           (!Object.hasOwn(value, "scene_place") || !validPlace(value.expected_scene_place))) ||
+        (Object.hasOwn(value, "expected_overlay") && (!Object.hasOwn(value, "scene_place") ||
+          typeof value.expected_overlay !== "string" || value.expected_overlay === "")) ||
         (Object.hasOwn(value, "preview_media_id") && value.preview_media_id !== null &&
           (!Number.isSafeInteger(value.preview_media_id) || (value.preview_media_id as number) < 1)) ||
         (Object.hasOwn(value, "embed") && (!isRecord(value.embed) || Object.keys(value.embed).some((key) =>
@@ -1242,6 +1244,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const expectedPlace = value.expected_scene_place as Record<string, number> | undefined;
       if (expectedPlace && (expectedPlace.x !== currentPlace.x || expectedPlace.y !== currentPlace.y ||
           expectedPlace.sw !== currentPlace.sw)) return apiError("revision_conflict", 409);
+      // Scenes of one format share the coordinates, so those do not tell whether Topfi was moved.
+      if (Object.hasOwn(value, "expected_overlay") && value.expected_overlay !== this.topfiOverlay()) {
+        return apiError("revision_conflict", 409);
+      }
       const place = { x: patch.x ?? currentPlace.x, y: patch.y ?? currentPlace.y, sw: patch.sw ?? currentPlace.sw };
       if (!validPlace(place)) return apiValidation([{ field: "topfi", code: "shape" }]);
       x = Math.round(place.x / 100 * 1920);

@@ -673,6 +673,22 @@ describe("über die API", () => {
     expect((await listed(channel)).live).toBeNull();
   });
 
+  it("schaltet mit der passenden Kennung und lehnt eine Kennung in falscher Form ab", async () => {
+    const { channel, irl, widget } = await setup();
+    const meant = { expected_record_id: widget.record_id };
+    expect(await answer(channel, "POST", path(widget, "/show"), { overlay: irl.key, ...meant })).toEqual([204, null]);
+    expect((await listed(channel)).shown_in).toEqual([irl.key]);
+    for (const expected_record_id of [null, 5, "", "x".repeat(65)]) {
+      for (const to of ["/show", "/hide"]) {
+        expect(await answer(channel, "POST", path(widget, to), { expected_record_id }))
+          .toEqual([400, { error: "validation_failed", fields: [{ field: "expected_record_id", code: "shape" }] }]);
+      }
+    }
+    expect((await listed(channel)).shown_in).toEqual([irl.key]);
+    expect(await answer(channel, "POST", path(widget, "/hide"), meant)).toEqual([204, null]);
+    expect((await listed(channel)).live).toBeNull();
+  });
+
   it("blendet beim Herausnehmen dort aus; mit der letzten Szene endet der Lauf", async () => {
     const { channel, irl, widget } = await setup();
     await show(channel, widget);

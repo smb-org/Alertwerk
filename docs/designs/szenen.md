@@ -160,7 +160,8 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 | `PUT /alerts/places` | wie Alerts | eine Szene und eine Liste von Alerts mit `on` und optional Platz, alle oder keiner; für `main` schreibt der Platz `frame`; Fehler `overlay_not_found`, sonst wie beim Ändern eines Alerts, mit der `id` |
 | `POST /alerts` | wie heute | optional `copy_of` (`record_id` des Originals) übernimmt Zustand und Plätze |
 | `PUT /widgets/:id` | wie heute | nennt zusätzlich die Szene, ohne Angabe `main`; `place: null` nimmt das Widget heraus und verlangt die Szene; Fehler `overlay_not_found`, `widget_place_limit` |
-| `POST /widgets/:id/show`, `…/hide` | wie heute | optional `overlay`; ohne Angabe alle Szenen, in denen das Widget liegt. `show` für eine Szene, in der es schon zu sehen ist, ändert nichts; Fehler wie heute, dazu `overlay_not_found`; `show` und `hide` für eine Szene ohne Platz: `widget_not_placed` |
+| `POST /widgets/:id/show`, `…/hide` | wie heute | optional `overlay`; ohne Angabe alle Szenen, in denen das Widget liegt. Optional `expected_record_id`; ist es unter der Nummer inzwischen ein anderes Widget, `record_identity_conflict`. `show` für eine Szene, in der es schon zu sehen ist, ändert nichts; Fehler wie heute, dazu `overlay_not_found`; `show` und `hide` für eine Szene ohne Platz: `widget_not_placed` |
+| `PUT /topfi` | wie heute | mit `scene_place` optional `expected_overlay`; liegt Topfi inzwischen in einer anderen Szene, `revision_conflict` |
 | `PUT /topfi/overlay` | wie Topfi-Einstellungen | verlegt Topfi; liegt er schon dort, geschieht nichts; Fehler `topfi_busy`, `overlay_not_found` |
 | `GET /alerts`, `GET /widgets` | wie heute | je Alert: Platz und Zustand je Szene; je Widget: Platz je Szene und `shown_in` |
 | `GET /status` | wie heute | `overlay_socket.connected` heißt: mindestens eine Szene ist verbunden; neu `scenes` je Szene |
