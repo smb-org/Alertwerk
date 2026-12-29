@@ -2,7 +2,7 @@ import type { ResolvedScene } from "../shared/types";
 import { readAttachment } from "./helpers";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
-export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets"] as const;
+export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
 const MAX_CAPS = 8;
@@ -52,10 +52,10 @@ export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): b
   ).toArray().length > 0;
 }
 
-/** A connected owner without `widgets` while at least one widget is shown. */
-export function overlayWidgetsOutdated(sql: SqlStorage, owner: WebSocket | null): boolean {
-  if (owner === null || supportsWidgets(owner)) return false;
-  return sql.exec("SELECT 1 FROM widget_live LIMIT 1").toArray().length > 0;
+/** A connected owner that cannot show a widget of this kind: without `widgets` none, and `text_image` came later. */
+export function overlayWidgetOutdated(owner: WebSocket | null, kind: string): boolean {
+  if (owner === null) return false;
+  return !supportsWidgets(owner) || kind === "text_image" && !supports(owner, "text_image");
 }
 
 /**

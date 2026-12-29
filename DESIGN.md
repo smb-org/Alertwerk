@@ -460,11 +460,12 @@ Ausnahme zu „Aktionen stehen über wachsenden Listen“: Bei „Video je Perso
 
 ### Widgets
 
-- **Seite:** „Widget hinzufügen“ steht im Kopf, ohne Widget unter „Noch kein Widget.“. Eine Art, die nur einmal geht, bleibt danach mit Grund gesperrt im Menü. Neben dem Namen stehen „In der Szene platzieren“ und „Widget löschen“ als Text.
+- **Seite:** „Widget hinzufügen“ steht im Kopf, ohne Widget unter „Noch kein Widget.“. Eine Art, von der so viele da sind, wie gehen, bleibt mit Grund gesperrt im Menü. Ab zwei Widgets steht links die Liste aller (240px, Name und „Eingeblendet“ oder „Ausgeblendet“; bis 899px darüber in zwei Spalten), rechts das gewählte; nur die Seite rollt, nichts klebt. Wer mit ungespeicherter Eingabe wechselt oder anlegt, wird gefragt. Neben dem Namen stehen „In der Szene platzieren“ und „Widget löschen“ als Text.
+- **Text und Bild:** Name, Format, Zeitplan als Satz und ab zwei Einträgen der Wechsel, darunter die Vorschau des gewählten Eintrags, gezeichnet wie im Overlay auf Karomuster. Die Einträge sind eine Reihe von Segmenten (Nummer und Text oder Bildname, ein unvollständiger mit Warnzeichen); darunter die Felder des gewählten. Umgeordnet wird mit „Nach vorn“ und „Nach hinten“, nicht durch Ziehen.
 - **Schalter** (Seite und Pult): „Einblenden“ oder „Ausblenden“, immer gleich breit, daneben der Zustand in Worten („Ausgeblendet · Chat verbunden“). Ist das Einblenden gesperrt, steht dort der Grund. Ausblenden geht immer und fragt nie nach.
-- **Einstellungen:** zwei Spalten, bis 899px eine. Listen von Wörtern sind Chips unter ihrem Eingabefeld. Gespeichert wird über den Speicherstand im Kopf.
-- **Szene:** Das Widget steht unter den Alerts, gezeichnet wie im Overlay mit Beispieldaten. Ein Namensschild hat es nicht, es zeigt seinen Namen selbst.
-- **Pult:** Die Zeile steht als Letztes unter dem Ereignisstrom, der dafür nur ab 1100px Breite Höhe abgibt; darüber rückt nichts. Ohne Widget fehlt sie.
+- **Einstellungen:** zwei Spalten, bis 899px eine, neben der Liste schon bis 1199px. Listen von Wörtern sind Chips unter ihrem Eingabefeld. Gespeichert wird über den Speicherstand im Kopf.
+- **Szene:** Das Widget steht unter den Alerts, gezeichnet wie im Overlay. Ein Namensschild hat es nicht: Hot Words zeigt seinen Namen und Beispieldaten selbst, Text und Bild den ersten Eintrag. Ohne Eintrag steht dort ein Rahmen mit dem Namen.
+- **Pult:** eine Zeile je Widget mit Schalter und Zustand, mit Zeitplan auch diesem. Bis zu zwei Widgets stehen als Letztes unter dem Ereignisstrom, der dafür nur ab 1100px Breite Höhe abgibt. Ab drei stehen sie über die ganze Breite unter Bühne und Strom, in Spalten ab 560px: Dann rollt die Seite, und der Strom behält seine Höhe. Darüber rückt nichts. Ohne Widget fehlt der Block.
 
 ### Dialoge, Rückfragen, Meldungen
 

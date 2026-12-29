@@ -8,6 +8,7 @@ manageChannels();
 withoutReconciliation();
 
 const HOT_WORDS = widgetKindInfo("hot_words")!;
+const TEXT_IMAGE = widgetKindInfo("text_image")!.defaults();
 
 /** Imports what the channel exports, with these widgets. */
 async function importWidgets(channel: Channel, list: unknown, more: Json = {}): Promise<{ status: number; body: Json }> {
@@ -89,7 +90,7 @@ describe("an import", () => {
     const news = await openPage(channel);
     expect((await accepted(importInto(channel, body))).imported).toMatchObject({ widgets: 0 });
     expect(await stored(channel)).toEqual({ widget: [], widget_place: [], widget_live: [] });
-    expect(await news()).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]);
+    expect(await news()).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [] }]);
   });
 
   it("does not show the widget that takes the id of a shown one", async () => {
@@ -110,7 +111,7 @@ describe("an import", () => {
     const news = await openPage(channel);
     const { settings } = await exportOf(channel);
     await accepted(importWidgets(channel, [exported()], { settings: { ...settings, alert_box: { preset: "custom", w: 800, h: 600 } } }));
-    expect(await news()).toEqual([{ t: "widgets", scene: { w: 800, h: 600 }, items: [] }]);
+    expect(await news()).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 800, h: 600 }, items: [] }]);
   });
 
   it("sends nothing while no widget is shown, or if it is refused", async () => {
@@ -211,6 +212,8 @@ describe("an import with a mistake in the widgets changes nothing", () => {
     ["a place out of range", [exported({ places: [{ ...place, sw: 0 }] })], "widgets[0].places[0]", "range"],
     ["a place with something else", [exported({ places: [{ ...place, h: 5 }] })], "widgets[0].places[0]", "range"],
     ["two of a single kind", [exported(), exported({ name: "Zweites" })], "widgets[1].kind", "widget_kind_taken"],
+    ["eleven of a kind that may be there ten times", Array.from({ length: 11 }, (_, index) =>
+      exported({ kind: "text_image", name: `Banner ${String(index)}`, settings: TEXT_IMAGE })), "widgets[10].kind", "widget_kind_limit"],
     ["more than 20", Array.from({ length: 21 }, (_, index) => exported({ name: `Widget ${String(index)}` })), "widgets", "widget_limit"]
   ];
   for (const [what, list, field, code] of cases) {

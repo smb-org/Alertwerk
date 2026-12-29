@@ -75,6 +75,7 @@ describe("channel list", () => {
     expect(await dialog.findByText(/In der Datei: 1 Regeln/u)).toBeInTheDocument();
     fireEvent.click(document.querySelector("[data-import-run]")!);
     expect(await dialog.findByText(/In diesem Kanal fehlt: Medien: horn\.mp3/u)).toBeInTheDocument();
+    expect(dialog.getByText(/diese Bilder in Widgets .* Ein Widget-Eintrag ohne Text entfällt ganz\./u)).toBeInTheDocument();
     fireEvent.click(dialog.getByRole("button", { name: "Trotzdem importieren" }));
     expect(await screen.findByText(/Konfiguration in A Channel importiert/u)).toBeInTheDocument();
     expect(calls.some((call) => call.path === "/admin/c/1/import?allow_missing=1&missing_media=3&missing_webhooks=")).toBe(true);
@@ -146,6 +147,14 @@ describe("connection", () => {
     expect(track().querySelectorAll("li[data-station]")).toHaveLength(4);
     expect(stations()[1]).toBe(station);
     expect(links().slice(0, 2)).toEqual(expected);
+  });
+
+  it("names the subscriptions for removed messages if they fail", async () => {
+    stub((path) => path === "/auth/me" ? oauth() : path.endsWith("/subscriptions") ? Response.json({ subscriptions: [],
+      sync: { status: "partial", failedTypes: ["channel.chat.message_delete", "channel.chat.clear_user_messages"] } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="owner" />);
+    await waitFor(() => expect(track())
+      .toHaveTextContent("Nicht eingerichtet: Gelöschte Chatnachrichten, Timeouts und Banns im Chat"));
   });
 
   it("shows two stations done and two open, in words too", async () => {

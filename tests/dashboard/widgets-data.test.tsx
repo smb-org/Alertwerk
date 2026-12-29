@@ -87,6 +87,8 @@ describe("texts", () => {
   it.each([
     ["chat_capacity", "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat."],
     ["widget_kind_taken", "Hot Words gibt es in diesem Kanal schon."],
+    ["widget_kind_limit", "Mehr als 10 Widgets „Text und Bild“ gehen nicht."],
+    ["widget_empty", "Das Widget hat noch keinen Eintrag."],
     ["widget_limit", "Mehr als 20 Widgets gehen nicht."],
     ["widget_kind_unknown", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_kind_unavailable", "Diese Art lässt sich hier nicht anlegen."],
@@ -105,6 +107,8 @@ describe("texts", () => {
   it("names the field the server refused", () => {
     expect(widgetErrorText(new ApiError(400, "validation_failed",
       { fields: [{ field: "name", code: "duplicate" }] }))).toBe("Ein anderes Widget heißt schon so.");
+    expect(widgetErrorText(new ApiError(400, "validation_failed",
+      { fields: [{ field: "items[9].text", code: "required" }] }))).toBe("Eintrag 10: Gib einen Text ein oder wähle ein Bild.");
     const bare = new ApiError(400, "validation_failed");
     expect(widgetErrorText(bare)).toBe(displayError(bare));
   });
@@ -122,6 +126,13 @@ describe("texts", () => {
     ["extra_fillers", "limit_reached", "Höchstens 100 Füllwörter."],
     ["ignored_logins", "text", "Kein gültiger Login: nur Buchstaben, Ziffern und _, höchstens 25 Zeichen."],
     ["ignored_logins", "limit_reached", "Höchstens 50 Logins."],
+    ["rotate_s", "range", "Eine ganze Zahl von 3 bis 600."],
+    ["schedule.every_min", "range", "Der Abstand ist eine ganze Zahl von 1 bis 240 Minuten."],
+    ["schedule.for_s", "range", "Die Dauer ist eine ganze Zahl von 5 bis 3600 Sekunden und kürzer als der Abstand."],
+    ["items", "limit_reached", "Höchstens 10 Einträge."],
+    ["items[2].text", "text_length", "Höchstens 120 Zeichen."],
+    ["items[2].media_id", "media_missing", "Das Bild gibt es nicht mehr. Wähle ein anderes."],
+    ["items[2].text", "something_new", rejected],
     ["place", "range", "Der Platz liegt außerhalb des erlaubten Bereichs."],
     ["operators", "enum", rejected],
     ["extra_fillers", "array_required", rejected],

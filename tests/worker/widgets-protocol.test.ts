@@ -4,7 +4,7 @@ import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { describe, expect, it, vi } from "vitest";
 import type { WidgetContext } from "../../src/channel/widgets/context";
 import { serverKind } from "../../src/channel/widgets/kinds";
-import { readWidgetLive, sendWidgetData, sendWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
+import { readWidgetLive, sendWidgetData, sendWidgets, shownWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
@@ -15,7 +15,7 @@ withoutReconciliation();
 
 const HOT_WORDS = widgetKindInfo("hot_words")!;
 const PLACE = { x: 10, y: -20.5, sw: 40 };
-const CAPS = ["trim", "after_voice", "voice_parts", "widgets"];
+const CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image"];
 
 type Overlay = Awaited<ReturnType<typeof openOverlay>>;
 
@@ -86,9 +86,9 @@ describe("after hello", () => {
 
     hello(overlay, CAPS);
     const live = await sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
-    await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [
-      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, hide_at: live[0]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null },
-      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, hide_at: live[1]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null }
+    await vi.waitFor(async () => expect(await widgetMessages(channel, overlay)).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [
+      { id: widget.id, kind: "hot_words", v: 1, name: "Wörter", place: DEFAULT_WIDGET_PLACE, shown_at: live[0]!.shown_at, hide_at: live[0]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null },
+      { id: 7, kind: "hot_words", v: 1, name: "Zweites", place: PLACE, shown_at: live[1]!.shown_at, hide_at: live[1]!.hide_at, settings: { entries: 5, min_persons: 2 }, data: null }
     ] }]));
   });
 
@@ -100,7 +100,7 @@ describe("after hello", () => {
     const overlay = await openOverlay(channel);
     hello(overlay, CAPS);
     await vi.waitFor(async () => expect(await widgetMessages(channel, overlay))
-      .toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]));
+      .toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [] }]));
     await show(channel, widget);
     await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await widgetMessages(channel, overlay)).toHaveLength(3);
@@ -115,6 +115,24 @@ describe("after hello", () => {
     hello(second, CAPS);
     await vi.waitFor(async () => expect(await widgetMessages(channel, second)).toHaveLength(1));
     expect(await widgetMessages(channel, first)).toEqual([]);
+  });
+
+  it("it names the time of the server, which is not part of what is compared", async () => {
+    const channel = await addChannel();
+    await show(channel, await newWidget(channel));
+    const overlay = await openCapable(channel);
+    const later = Date.now() + 60_000;
+    const [before, after] = await within(channel, (ctx) => {
+      const text = shownWidgets(ctx);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+      sendWidgets(ctx);
+      const texts = [text, shownWidgets(ctx)];
+      clock.mockRestore();
+      return texts;
+    });
+    expect(await widgetMessages(channel, overlay)).toMatchObject([{ t: "widgets", now: later }]);
+    expect(before).not.toBeNull();
+    expect(after).toBe(before);
   });
 
   it("the scene is that of the channel", async () => {
@@ -143,7 +161,7 @@ describe("every open page hears of", () => {
       expect(await news(channel, ...pages)).toMatchObject([{ t: "widgets", items: [{ id: widget.id, hide_at: row!.hide_at }] }]);
     }
     await hide(channel, widget);
-    expect(await news(channel, ...pages)).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]);
+    expect(await news(channel, ...pages)).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [] }]);
   });
 
   it("nothing of a show that was refused", async () => {
@@ -292,7 +310,7 @@ describe("what leaves the server", () => {
     // The version of the settings is nothing a kind gets to see.
     expect(display).toHaveBeenLastCalledWith({ entries: 5, intern: "geheim" });
     expect(view).toHaveBeenCalledTimes(3);
-    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, []);
+    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, [], expect.any(Function));
     expect(JSON.stringify(received)).not.toContain("geheim");
   });
 

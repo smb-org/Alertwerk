@@ -26,7 +26,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("element.style.visibility='hidden'");
     expect(rendered.body).toContain("scene.visible_ms");
     expect(rendered.body).toContain("active===playing");
-    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets']})");
+    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image']})");
     expect(rendered.body).toContain("t:'started'");
     expect(rendered.body).toContain("t:'done'");
     expect(rendered.body).toContain("Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400)");
@@ -52,7 +52,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("document.createElement(kind)");
     expect(rendered.contentSecurityPolicy).toContain("media-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("font-src 'self'");
-    expect(rendered.contentSecurityPolicy).toContain("https://static-cdn.jtvnw.net");
+    expect(rendered.contentSecurityPolicy).toContain("img-src 'self' data: https://static-cdn.jtvnw.net https://cdn.7tv.app;");
     expect(rendered.contentSecurityPolicy).toContain("frame-src 'none'");
     expect(rendered.body).not.toContain('id="topfi"');
   });

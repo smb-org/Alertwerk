@@ -27,6 +27,7 @@ import { isConfiguredSuperAdmin } from "./shared/auth";
 import { isChatOutput, ruleCanHaveChatOutput } from "./shared/chat-output";
 import {
   channelIdForEvent,
+  CHAT_SLOT_TYPES,
   EVENTSUB_DEFINITIONS,
   eventSubConditionMatches,
   exchangeAuthorizationCode,
@@ -669,7 +670,7 @@ async function reconcileChannelSubscriptions(input: {
         chatSlotReserved = true;
       }
     }
-    if (!chatSlotAvailable) desiredTypes.delete("channel.chat.message");
+    if (!chatSlotAvailable) for (const type of CHAT_SLOT_TYPES) desiredTypes.delete(type);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const appToken = await input.channel.getAppAccessToken();
       try {
@@ -1559,16 +1560,17 @@ function isLocalTestMode(env: WorkerEnvironment): boolean {
 
 /**
  * Hands chat messages to the widgets of the E2E channel, in this order: without a public address Twitch delivers none. They
- * do not pass the rules.
+ * do not pass the rules. With `seventv`, a list as 7TV gives it, the channel has these emotes before: it fetches none itself.
  */
 async function tapTestChat(request: Request, env: WorkerEnvironment): Promise<Response> {
   const parsed = await readJson(request, 1024 * 1024);
   if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-  const messages = isRecord(parsed.value) ? parsed.value.messages : null;
+  const { messages, seventv } = isRecord(parsed.value) ? parsed.value : {};
   if (!Array.isArray(messages) || !messages.every((message) => isRecord(message) && typeof message.message_id === "string")) {
     return errorResponse("invalid_chat_fixture", 400);
   }
   const channel = env.CHANNEL.getByName(E2E_CHANNEL_ID);
+  if (seventv !== undefined) await channel.setSevenTvForTest(seventv);
   for (const message of messages as Array<{ message_id: string }>) await channel.tapChatForTest(message, message.message_id);
   return new Response(null, { status: 204, headers: noStoreHeaders() });
 }

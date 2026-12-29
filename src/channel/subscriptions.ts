@@ -4,7 +4,7 @@ import {
   applySubNotice, detectSubUpgrade, parsePersistedEvent, type ParsedEvent, type SubUpgradeInfo
 } from "../events";
 import { matchesLocal, type EvalEnv } from "../rules";
-import { eventSubConditionMatches, getSubscriptions, getSubscriptionsPage } from "../twitch";
+import { getSubscriptions, getSubscriptionsPage } from "../twitch";
 import type {
   EventSqlRow, SubscriptionTier, SubscriptionNotice, TickFetchBudget, CachedSubscriptionNoticeEvidence
 } from "./types";
@@ -39,22 +39,15 @@ interface SubSnapshotState {
 export abstract class ChannelSubscriptions extends ChannelEvaluation {
   protected subSnapshotTask: Promise<void> | null = null;
 
-  protected async ingestSubSignal(type: "channel.subscription.end" | "channel.chat.notification", version: unknown,
-    messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts: unknown):
+  protected async ingestSubSignal(type: "channel.subscription.end" | "channel.chat.notification", ...input: [version: unknown,
+    messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts: unknown]):
     Promise<"invalid_input" | "suspended" | "duplicate" | "silent" | "unsubscribed"> {
-    if (version !== "1" || typeof messageId !== "string" || messageId.length === 0 || messageId.length > 256 ||
-        !Number.isSafeInteger(firstDeliveryTs) || (firstDeliveryTs as number) <= 0 || !isRecord(event) ||
-        !isRecord(opts) || Object.keys(opts).some((key) => key !== "eventSub") || !isRecord(opts.eventSub) ||
-        typeof opts.eventSub.subscriptionId !== "string" || !isRecord(opts.eventSub.condition)) return "invalid_input";
-    if (this.isSuspended()) return "suspended";
-    const channelId = this.readKv("channel_id");
-    const metadata = opts.eventSub as { subscriptionId: string; condition: Record<string, unknown> };
-    if (!this.isActivated() || !channelId || event.broadcaster_user_id !== channelId ||
-        !eventSubConditionMatches(type, channelId, metadata.condition) ||
-        !this.hasEventSub(metadata.subscriptionId, type, version, metadata.condition)) return "unsubscribed";
+    const signal = this.readSignal(type, ...input);
+    if (typeof signal === "string") return signal;
+    const { messageId, firstDeliveryTs, event } = signal;
     if (type === "channel.chat.notification" &&
         (event.notice_type === "sub_gift" || event.notice_type === "community_sub_gift")) {
-      return this.ingestGiftNotice(event, messageId, firstDeliveryTs as number);
+      return this.ingestGiftNotice(event, messageId, firstDeliveryTs);
     }
 
     let userId: string;
@@ -102,7 +95,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
         const heldBarrier = this.pendingSubscriptionMerge(userId, now, arrivalSeq);
         if (heldBarrier) {
           this.queueSubscriptionEndReconciliation(userId, String(event.tier) as SubscriptionTier,
-            event.is_gift === true, now, firstDeliveryTs as number, messageId, arrivalSeq, heldBarrier.seq);
+            event.is_gift === true, now, firstDeliveryTs, messageId, arrivalSeq, heldBarrier.seq);
         } else {
           const current = this.ctx.storage.sql.exec<{ tier: string; source: string; ended_at: number | null;
             updated_at: number; source_event_at: number; baseline_generation: number }>(
@@ -111,26 +104,26 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
           ).toArray()[0];
           const baselineGeneration = this.subSnapshotGeneration();
           const matchesEnd = current && current.baseline_generation === baselineGeneration &&
-            current.source_event_at <= (firstDeliveryTs as number) &&
+            current.source_event_at <= firstDeliveryTs &&
             current.ended_at === null && current.tier === event.tier &&
             (current.source === "gift") === event.is_gift;
           const recentPurchase = matchesEnd ? this.ctx.storage.sql.exec<{ found: number }>(
             `SELECT 1 AS found FROM event WHERE event_type = 'channel.subscribe' AND is_test = 0 AND user_id = ?
              AND occurred_at > ? AND occurred_at <= ? LIMIT 1`, userId,
-            firstDeliveryTs as number, (firstDeliveryTs as number) + SUB_SWITCH_GRACE_MS
+            firstDeliveryTs, firstDeliveryTs + SUB_SWITCH_GRACE_MS
           ).toArray().length > 0 : false;
           const snapshot = this.readSubSnapshot();
           const recentSnapshot = matchesEnd && Number.isSafeInteger(snapshot.done_at) &&
-            snapshot.done_at! > (firstDeliveryTs as number) - SUB_SWITCH_GRACE_MS &&
-            snapshot.done_at! <= (firstDeliveryTs as number) + SUB_SWITCH_GRACE_MS &&
+            snapshot.done_at! > firstDeliveryTs - SUB_SWITCH_GRACE_MS &&
+            snapshot.done_at! <= firstDeliveryTs + SUB_SWITCH_GRACE_MS &&
             snapshot.done_at! > current.source_event_at;
           if (matchesEnd && current) this.recordSubTransition(userId, current.tier, current.source,
-            firstDeliveryTs as number,
+            firstDeliveryTs,
             current.baseline_generation);
           if (!current || current.baseline_generation !== baselineGeneration ||
               matchesEnd && (current.updated_at <= now - SUB_SWITCH_GRACE_MS || recentPurchase || recentSnapshot)) {
             this.queueSubscriptionEndReconciliation(userId, String(event.tier) as SubscriptionTier,
-              event.is_gift === true, now, firstDeliveryTs as number, messageId, arrivalSeq);
+              event.is_gift === true, now, firstDeliveryTs, messageId, arrivalSeq);
           } else if (matchesEnd) {
             this.ctx.storage.sql.exec(
               `UPDATE sub_state SET ended_at = ?, ended_event_at = ?, updated_at = ?, source_event_at = ?
@@ -175,9 +168,9 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
                  AND held.is_test = 0 AND held.user_id = ?
                  AND held.event_type IN ('channel.subscribe','channel.subscription.message')
                  AND json_extract(held.plan, '$.sub_family_barrier') = 1)`,
-            now, firstDeliveryTs as number, userId, this.subSnapshotGeneration(), userId,
-            this.subSnapshotGeneration(), firstDeliveryTs as number,
-            firstDeliveryTs as number, userId, now - SUB_NOTICE_HOLD_MS, now, userId
+            now, firstDeliveryTs, userId, this.subSnapshotGeneration(), userId,
+            this.subSnapshotGeneration(), firstDeliveryTs,
+            firstDeliveryTs, userId, now - SUB_NOTICE_HOLD_MS, now, userId
           );
           this.ctx.storage.sql.exec(
             `UPDATE sub_message_reconcile SET is_prime = 1

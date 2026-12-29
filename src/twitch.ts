@@ -73,9 +73,22 @@ export const EVENTSUB_DEFINITIONS: readonly SubscriptionDefinition[] = [
   { type: "channel.hype_train.progress", version: "2", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "channel.hype_train.end", version: "2", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "channel.chat.message", version: "1", condition: (id) => ({ broadcaster_user_id: id, user_id: id }) },
+  { type: "channel.chat.message_delete", version: "1", condition: (id) => ({ broadcaster_user_id: id, user_id: id }) },
+  { type: "channel.chat.clear_user_messages", version: "1", condition: (id) => ({ broadcaster_user_id: id, user_id: id }) },
   { type: "stream.online", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "stream.offline", version: "1", condition: (id) => ({ broadcaster_user_id: id }) }
 ];
+
+/** That messages were removed from the chat. Only widgets ask for these: they are no events for rules, so `EventType` lacks them. */
+export const CHAT_MODERATION_TYPES = ["channel.chat.message_delete", "channel.chat.clear_user_messages"] as const;
+export type ChatModerationType = typeof CHAT_MODERATION_TYPES[number];
+
+export function isChatModerationType(type: unknown): type is ChatModerationType {
+  return CHAT_MODERATION_TYPES.some((known) => known === type);
+}
+
+/** What a channel without a slot for the chat does not subscribe to. The slot itself depends on the first one only. */
+export const CHAT_SLOT_TYPES: ReadonlySet<string> = new Set(["channel.chat.message", ...CHAT_MODERATION_TYPES]);
 
 export function eventSubConditionMatches(type: string, channelId: string,
   condition: Record<string, unknown>): boolean {

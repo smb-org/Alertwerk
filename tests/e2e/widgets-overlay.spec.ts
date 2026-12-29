@@ -1,6 +1,7 @@
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { widgetKindInfo, type WidgetItem, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
@@ -70,12 +71,15 @@ async function openOverlay(page: Page, context: BrowserContext, widget: WidgetVi
   return { overlay, messages, load, shown: overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`) };
 }
 
-/** Chat, wie Twitch ihn zustellt, aber ohne Twitch: der Reihe nach je eine Person und ihr Text. */
-async function write(page: Page, lines: Array<[person: string, text: string]>): Promise<void> {
+/**
+ * Chat, wie Twitch ihn zustellt, aber ohne Twitch: der Reihe nach je eine Person und ihr Text. `seventv` sind die Emotes, die
+ * der Kanal ab dann bei 7TV hat.
+ */
+async function write(page: Page, lines: Array<[person: string, text: string]>, seventv?: unknown[]): Promise<void> {
   const messages = lines.map(([person, text]) => ({ message_id: crypto.randomUUID(), broadcaster_user_id: STREAMER,
     chatter_user_id: person, chatter_user_login: `person_${person}`, chatter_user_name: `Person ${person}`, badges: [],
     message: { text, fragments: [{ type: "text", text }] } }));
-  const response = await page.context().request.post("/__test/chat", { data: { messages } });
+  const response = await page.context().request.post("/__test/chat", { data: { messages, seventv } });
   expect(response.status(), await response.text()).toBe(204);
 }
 
@@ -85,6 +89,30 @@ const ranking = (shown: Locator): Promise<Array<[rank: string, word: string, cou
     rows.map((row): [string, string, string] =>
       [row.firstElementChild!.textContent!, row.children[1]!.textContent!, row.lastElementChild!.textContent!])
       .sort(([a], [b]) => Number(a) - Number(b)));
+
+/** Ob alles in der Fläche liegt und zu lesen ist. */
+const measure = (shown: Locator) => shown.evaluate(async (element) => {
+  await document.fonts.ready;
+  const area = element.firstElementChild!;
+  const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 &&
+    inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+  const textOf = (node: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect();
+  };
+  const rows = [...area.querySelectorAll("[data-widget-row]")];
+  return {
+    area: inside(area.getBoundingClientRect(), element.getBoundingClientRect()),
+    clipped: area.scrollHeight - area.clientHeight,
+    persons: inside(textOf(area.firstElementChild!.lastElementChild!), area.getBoundingClientRect()),
+    rows: rows.filter((row) => inside(row.getBoundingClientRect(), area.getBoundingClientRect())).length,
+    // Rang und Anzahl stehen ganz in ihrer Spalte, und die Anzahl in der Zeile.
+    ranks: rows.filter((row) => inside(textOf(row.firstElementChild!), row.firstElementChild!.getBoundingClientRect())).length,
+    counts: rows.filter((row) => inside(textOf(row.lastElementChild!), row.lastElementChild!.getBoundingClientRect()) &&
+      inside(row.lastElementChild!.getBoundingClientRect(), row.getBoundingClientRect())).length
+  };
+});
 
 test.afterEach(async ({ page }) => { await removeWidgets(page); });
 
@@ -99,7 +127,7 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
   await expect(shown).toContainText("Schreib ein Wort in den Chat");
 
   // Der Platz in der Szene, die mittig und ganz in das Fenster passt.
-  const { size } = widgetKindInfo("hot_words")!;
+  const size = widgetKindInfo("hot_words")!.size({});
   const expectInPlace = async () => {
     const { scene } = messages.at(-1)!;
     const viewport = overlay.viewportSize()!;
@@ -128,6 +156,61 @@ test("an overlay page shows a widget until it is hidden", async ({ page, context
   await api(page, "POST", `/widgets/${String(widget.id)}/hide`);
   await expect(shown).toHaveCount(0);
   await load(() => overlay.reload());
+  await expect(shown).toHaveCount(0);
+});
+
+/** „Text und Bild“ mit zwei Einträgen nur aus Text. */
+async function newTextImage(page: Page, settings: { rotate_s: number; schedule: { every_min: number; for_s: number } | null }) {
+  await signIn(page);
+  await removeWidgets(page);
+  const items = ["Erster", "Zweiter"].map((text) => ({ ...defaultTextImageItem(), text }));
+  return await api(page, "POST", "/widgets", { kind: "text_image", name: "Wechsel im Test",
+    settings: { ...defaultTextImageSettings(), ...settings, items } }) as WidgetView;
+}
+
+const entriesOf = (shown: Locator): [Locator, Locator] =>
+  [shown.locator("[data-widget-entry]").nth(0), shown.locator("[data-widget-entry]").nth(1)];
+
+test("text and image: a page that loads later is in the same phase", async ({ page, context }) => {
+  // So lang, dass das Neuladen auch auf langsamen Rechnern in denselben Eintrag fällt.
+  const widget = await newTextImage(page, { rotate_s: 10, schedule: null });
+  const { overlay, messages, load, shown } = await openOverlay(page, context, widget);
+  const [first, second] = entriesOf(shown);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  await expect(first).toBeVisible();
+  const { shown_at } = messages.at(-1)!.items[0]!;
+  await expect(second).toBeVisible({ timeout: 20_000 });
+  await load(() => overlay.reload());
+  // Begänne die Seite von vorn, stünde hier zehn Sekunden lang der erste.
+  await expect(second).toBeVisible();
+  await expect(first).toBeHidden();
+  expect(messages.at(-1)!.items[0]!.shown_at).toBe(shown_at);
+});
+
+test("text and image: a schedule shows and pauses, and the entries go on where they were", async ({ page, context }) => {
+  const widget = await newTextImage(page, { rotate_s: 20, schedule: { every_min: 1, for_s: 30 } });
+  const { links } = await api(page, "GET", "/links") as { links: { overlay: string } };
+  const overlay = await context.newPage();
+  // Die Uhr der Seite läuft mit und lässt sich vorstellen, statt eine Minute zu warten.
+  await overlay.clock.install();
+  await overlay.goto(links.overlay);
+  const shown = overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
+  const [first, second] = entriesOf(shown);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  await expect(first).toBeVisible();
+  await overlay.clock.fastForward(22_000);
+  await expect(second).toBeVisible();
+  await expect(first).toBeHidden();
+  await overlay.clock.fastForward(14_000);
+  await expect(second).toBeHidden();
+  await expect(first).toBeHidden();
+  await expect(shown).toHaveCount(1);
+  // Der zweite Auftritt: Vom zweiten Eintrag waren erst zehn Sekunden zu sehen.
+  await overlay.clock.fastForward(25_000);
+  await expect(second).toBeVisible();
+  await expect(first).toBeHidden();
+
+  await api(page, "POST", `/widgets/${String(widget.id)}/hide`);
   await expect(shown).toHaveCount(0);
 });
 
@@ -166,29 +249,60 @@ test("the longest ranking of Hot Words fits into its area", async ({ page, conte
   }
   await expect.poll(() => ranking(shown)).toEqual(words.map((word, index) => [String(index + 1), word, String(1009 - index)]));
 
-  const measure = () => shown.evaluate(async (element) => {
-    await document.fonts.ready;
-    const area = element.firstElementChild!;
-    const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 &&
-      inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
-    const textOf = (node: Element) => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      return range.getBoundingClientRect();
-    };
-    const rows = [...area.querySelectorAll("[data-widget-row]")];
-    return {
-      area: inside(area.getBoundingClientRect(), element.getBoundingClientRect()),
-      clipped: area.scrollHeight - area.clientHeight,
-      persons: inside(textOf(area.firstElementChild!.lastElementChild!), area.getBoundingClientRect()),
-      rows: rows.filter((row) => inside(row.getBoundingClientRect(), area.getBoundingClientRect())).length,
-      // Rang und Anzahl stehen ganz in ihrer Spalte, und die Anzahl in der Zeile.
-      ranks: rows.filter((row) => inside(textOf(row.firstElementChild!), row.firstElementChild!.getBoundingClientRect())).length,
-      counts: rows.filter((row) => inside(textOf(row.lastElementChild!), row.lastElementChild!.getBoundingClientRect()) &&
-        inside(row.lastElementChild!.getBoundingClientRect(), row.getBoundingClientRect())).length
-    };
-  });
   // Die Zeilen brauchen 300 ms bis an ihren Platz.
-  await expect.poll(measure).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
+  await expect.poll(() => measure(shown)).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
   expect(await overlay.evaluate(() => document.fonts.check('600 28px "Schibsted Grotesk"'))).toBe(true);
+});
+
+test("Hot Words shows given answers from the beginning and counts nothing else", async ({ page, context }) => {
+  // Die kleinste Liste und eine Grenze, die niemand erreicht: Beides gilt für Antworten nicht.
+  const widget = await newWidget(page, "Abstimmung", { entries: 3, min_persons: 10 });
+  const { load, overlay, shown } = await openOverlay(page, context, widget);
+  await write(page, [[STREAMER, "!hotwords 1 2 3 4 5 6 7 8 9 und"]]);
+  const answers = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "und"];
+  await expect.poll(() => ranking(shown)).toEqual(answers.map((answer, index) => [String(index + 1), answer, "0"]));
+  await expect.poll(() => measure(shown)).toEqual({ area: true, clipped: 0, persons: true, rows: 10, ranks: 10, counts: 10 });
+  const bars = () => shown.locator("[data-widget-row]").evaluateAll((rows) =>
+    rows.map((row) => Math.round(row.children[2]!.firstElementChild!.getBoundingClientRect().width)));
+  expect(await bars()).toEqual(answers.map(() => 0));
+
+  await write(page, [["5001", "ich nehme 3"], ["5002", "3!"], ["5003", "und 7"], ["5004", "keine davon"]]);
+  await expect.poll(async () => (await ranking(shown)).slice(0, 4)).toEqual([["1", "3", "2"], ["2", "und", "1"], ["3", "1", "0"], ["4", "2", "0"]]);
+  await expect(shown).toContainText("3 dabei");
+
+  await write(page, [["5001", "!hotwords weg 3"], [STREAMER, "!hotwords weg und"]]);
+  const left = answers.slice(0, -1).filter((answer) => answer !== "3");
+  await expect.poll(async () => (await ranking(shown)).map(([, answer]) => answer)).toEqual(["3", ...left]);
+  await load(() => overlay.reload());
+  await expect.poll(async () => (await ranking(shown)).slice(0, 2)).toEqual([["1", "3", "2"], ["2", "1", "0"]]);
+});
+
+test("Hot Words shows emotes of 7TV as still images, and by their name if one does not load", async ({ page, context }) => {
+  const image = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  const requests: string[] = [];
+  await context.route("https://cdn.7tv.app/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    requests.push(pathname);
+    await route.fulfill(pathname.includes("fehlt") ? { status: 404, body: "" } : { contentType: "image/gif", body: image });
+  });
+  await context.addInitScript(() => {
+    const blocked: string[] = [];
+    Object.assign(window, { blockedByPolicy: blocked });
+    document.addEventListener("securitypolicyviolation", ({ violatedDirective, blockedURI }) => {
+      blocked.push(`${violatedDirective} ${blockedURI}`);
+    });
+  });
+  const widget = await newWidget(page, "Hot Words", { min_persons: 1 });
+  const { overlay, shown } = await openOverlay(page, context, widget);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`);
+  const emote = (name: string, id: string, animated: boolean) => ({ id, name, data: { id, name, animated } });
+  await write(page, [["5001", "catJAM"], ["5002", "catJAM"], ["5003", "catJAM"], ["5004", "oh"], ["5005", "D:"], ["5006", "Weg"], ["5004", "ja"]],
+    [emote("catJAM", "bewegt", true), emote("D:", "still", false), emote("oh", "kurz", false), emote("Weg", "fehlt", true)]);
+
+  await expect.poll(() => ranking(shown)).toEqual([["1", "", "3"], ["2", "", "1"], ["3", "", "1"], ["4", "Weg", "1"], ["5", "ja", "1"]]);
+  const images = shown.locator("img");
+  await expect.poll(() => images.evaluateAll((found) =>
+    (found as HTMLImageElement[]).map(({ alt, complete, naturalWidth }) => [alt, complete && naturalWidth]))).toEqual([["catJAM", 1], ["oh", 1], ["D:", 1]]);
+  expect(requests.sort()).toEqual(["/emote/bewegt/2x_static.webp", "/emote/fehlt/2x_static.webp", "/emote/kurz/2x.webp", "/emote/still/2x.webp"]);
+  expect(await overlay.evaluate(() => (window as unknown as { blockedByPolicy: string[] }).blockedByPolicy)).toEqual([]);
 });

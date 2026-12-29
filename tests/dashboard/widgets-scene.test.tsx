@@ -5,6 +5,7 @@ import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { toast } from "../../src/dashboard/shell/toast";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
+import { defaultTextImageItem, defaultTextImageSettings, textImageAt, textImageSize } from "../../src/shared/text-image";
 import * as widgetRender from "../../src/shared/widget-render";
 import type { WidgetView } from "../../src/shared/widgets";
 import { openView } from "./navigation";
@@ -31,6 +32,7 @@ let isListFailing: boolean;
 let configGate: Promise<void> | null;
 let isConfigFailing: boolean;
 let liveSince: number | null;
+let media: unknown[];
 let sent: Sent[];
 let topfi: { scene_place: { x: number; y: number; sw: number } };
 let alert: ReturnType<typeof sceneAlert>;
@@ -63,6 +65,7 @@ beforeEach(() => {
   configGate = null;
   isConfigFailing = false;
   liveSince = null;
+  media = [];
   sent = [];
   topfi = { scene_place: { x: 60, y: 30, sw: 20 } };
   alert = sceneAlert();
@@ -84,7 +87,7 @@ beforeEach(() => {
       case "/topfi": return Response.json(topfi);
       case "/status": return Response.json({ configured: {}, unconfigured: [], live_since: liveSince });
       case "/rules": return Response.json({ rules: [] });
-      case "/media": return Response.json({ media: [] });
+      case "/media": return Response.json({ media });
       default: return Response.json({});
     }
   }));
@@ -364,6 +367,65 @@ describe("Zeichnung", () => {
     stored = [widget({ settings: { ...defaultHotWordsSettings(), entries: 3 } })];
     await openWithWidget();
     expect(layer().querySelectorAll("[data-widget-row]")).toHaveLength(3);
+  });
+
+  it("zeigt vorgegebene Antworten alle, auch ohne Stimme, und nimmt sie wieder weg", () => {
+    const stage = document.createElement("div");
+    const rows = (...votes: number[]) => votes.map((n, index) => ({ label: `Antwort ${String(index + 1)}`, emote_id: null, n }));
+    const item = { id: 7, kind: "hot_words", v: 1, name: "Wortliste", place, shown_at: 0, hide_at: 2, settings: { entries: 3, min_persons: 2 } };
+    const draw = (data: unknown) => { widgetRender.renderWidgetData(stage, 7, data); };
+    const shown = () => [...stage.querySelectorAll("[data-widget-row]")].map((line) => {
+      const bar = line.children[2]!.firstElementChild as HTMLElement;
+      return [line.children[1]!.textContent, line.lastElementChild!.textContent, bar.style.width, bar.style.minWidth];
+    });
+    widgetRender.renderWidgets(stage, { w: 1920, h: 1080 }, [{ ...item, data: { persons: 0, fixed: true, rows: rows(...Array<number>(10).fill(0)) } }], 1,
+      { at: textImageAt, size: textImageSize });
+    expect(shown()).toEqual(rows(...Array<number>(10).fill(0)).map(({ label }) => [label, "0", "0%", "0"]));
+    draw({ persons: 2, fixed: true, rows: rows(4, 1, 0) });
+    expect(shown()).toEqual([["Antwort 1", "4", "100%", "4px"], ["Antwort 2", "1", "25%", "4px"], ["Antwort 3", "0", "0%", "0"]]);
+    draw({ persons: 0, fixed: true, rows: [] });
+    expect(stage).toHaveTextContent("Schreib ein Wort in den Chat");
+    // Ohne `fixed` gilt weiter, was eingestellt ist.
+    draw({ persons: 2, rows: rows(4, 3, 2, 1) });
+    expect(shown()).toHaveLength(3);
+    draw({ persons: 2, rows: rows(4, 0) });
+    expect(shown()).toHaveLength(1);
+  });
+
+  it("zeigt von „Text und Bild“ den ersten Eintrag und wechselt nicht", async () => {
+    const items = ["Erster", "Zweiter"].map((text) => ({ ...defaultTextImageItem(), text }));
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), items, rotate_s: 3, schedule: { every_min: 1, for_s: 5 } } })];
+    await openWithWidget();
+    expect(layer()).toHaveStyle({ width: "800px", height: "200px" });
+    expect(within(layer()).getByText("Erster")).toBeVisible();
+    expect(within(layer()).queryByText("Zweiter")).not.toBeInTheDocument();
+    expect(layer()).not.toHaveTextContent("Sponsoren");
+  });
+
+  it("zeigt dabei das echte Bild, sobald die Medien geladen sind", async () => {
+    media = [{ id: 4, kind: "image", name: "Logo", url: "/bild/4" }];
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), media_id: 4 }] } })];
+    await openWithWidget();
+    await waitFor(() => expect(layer().querySelector("img")).toHaveAttribute("src", "/bild/4"));
+  });
+
+  it("lädt nur das Bild des ersten Eintrags", async () => {
+    media = [{ id: 4, kind: "image", name: "Logo", url: "/bild/4" }, { id: 5, kind: "image", name: "Rabatt", url: "/bild/5" }];
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), items: [4, 5].map((media_id) => ({ ...defaultTextImageItem(), media_id })) } })];
+    await openWithWidget();
+    await waitFor(() => expect([...layer().querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["/bild/4"]));
+  });
+
+  it("zeigt ohne Eintrag den Namen in einem Rahmen, der sich ziehen lässt", async () => {
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed", settings: { ...defaultTextImageSettings() } })];
+    await openWithWidget();
+    expect(frame()).toHaveTextContent("Sponsoren");
+    expect(frame().style.aspectRatio).toBe("4 / 1");
+    drag(frame(), [50, 0]);
+    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
   });
 
   it("skaliert die Schicht auf die Breite des Rahmens und zeichnet beim Ziehen und Speichern nicht neu", async () => {

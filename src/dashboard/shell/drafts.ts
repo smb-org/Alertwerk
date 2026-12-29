@@ -64,6 +64,8 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   const baselineRef = useRef(baseline);
   /** Während eines Speicherns: was gesendet ist und der Stand davor. */
   const saving = useRef<{ submitted: T; baseline: T } | null>(null);
+  /** Endet zusammen mit `dirty`: Dazwischen stünde sonst kurz ein geänderter Entwurf, der schon gespeichert ist. */
+  const [isSaving, setIsSaving] = useState(false);
   const updateDraft = useCallback((next: T) => {
     draftRef.current = next;
     setDraftState(next);
@@ -98,9 +100,15 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
     if (!valid || !dirty) return;
     const submitted = clone(draftRef.current);
     const own = saving.current = { submitted, baseline: baselineRef.current };
+    setIsSaving(true);
     let response: T | void;
     try { response = await options.save(submitted, confirmed); }
+    catch (error) {
+      setIsSaving(false);
+      throw error;
+    }
     finally { if (saving.current === own) saving.current = null; }
+    setIsSaving(false);
     const saved = clone(response === undefined ? submitted : response);
     baselineRef.current = saved;
     setBaseline(saved);
@@ -117,7 +125,7 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   useEffect(() => registerDraft(sectionId, { dirty, valid, save, discard, ...(subject ? { subject } : {}) }),
     [sectionId, dirty, valid, save, discard, subject]);
 
-  return { draft, setDraft: updateDraft, dirty, valid, save, discard };
+  return { draft, setDraft: updateDraft, dirty, isSaving, valid, save, discard };
 }
 
 export function hasDirtyDrafts(drafts: ReadonlyMap<string, DraftEntry>): boolean {

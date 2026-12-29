@@ -95,14 +95,14 @@ export async function withoutWidgetTimer(channel: Channel): Promise<void> {
 /** The words that each person has been counted for; null for one that is no longer in the round. */
 export function votesOf({ persons, words }: HotWordsRound): Record<string, Array<string | null>> {
   const keys = new Map(Object.entries(words).map(([key, { id }]) => [id, key]));
-  return Object.fromEntries(Object.entries(persons).map(([person, ids]) => [person, ids.map((id) => keys.get(id) ?? null)]));
+  return Object.fromEntries(Object.entries(persons).map(([person, ids]) => [person, ids.map(([id]) => keys.get(id) ?? null)]));
 }
 
 /** Takes the room that is left for words. Each one has two persons, so that none of them gives way to another. */
 export function fillWords(round: HotWordsRound): void {
   for (let index = Object.keys(round.words).length; index < HOT_WORDS_LIMITS.words; index += 1) {
     const word = { key: `wort${String(index)}`, label: "wort", emote_id: null };
-    for (const side of ["a", "b"]) expect(countWord(round, `${side}${String(index % 100)}`, word)).toBe(true);
+    for (const side of ["a", "b"]) expect(countWord(round, `${side}${String(index % 100)}`, word, word.key)).toBe(true);
   }
 }
 

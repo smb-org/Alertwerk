@@ -1,11 +1,11 @@
 /** Wo ein Medium benutzt wird: die Liste hinter „Benutzt von“ und dem Löschschutz. */
 import { readPersonalMedia } from "../shared/personal-media";
-import { layerMedia } from "./changes/references";
+import { layerMedia, widgetMedia } from "./changes/references";
 import type { ChangeContext } from "./changes/context";
 import { isRecord, parseJson } from "./helpers";
 
 export interface MediaReference {
-  kind: "alert" | "topfi" | "scene" | "rule";
+  kind: "alert" | "topfi" | "scene" | "rule" | "widget";
   id: number;
   name: string;
   layer?: string;
@@ -47,6 +47,12 @@ export function mediaReferences(ctx: Pick<ChangeContext, "sql" | "readKv">): Map
       for (const id of row.media_ids) people.set(id, [...people.get(id) ?? [], row.display_name]);
     }
     for (const [id, names] of people) add(id, { kind: "rule", id: rule.id, name: rule.name, people: names });
+  }
+  for (const widget of ctx.sql.exec<{ id: number; name: string; kind: string; settings: string }>(
+    "SELECT id, name, kind, settings FROM widget ORDER BY id").toArray()) {
+    for (const id of widgetMedia(widget.kind, parseJson(widget.settings))) {
+      add(id, { kind: "widget", id: widget.id, name: widget.name });
+    }
   }
   const config = parseJson(ctx.readKv("config"));
   if (isRecord(config) && isRecord(config.scene_bg) && config.scene_bg.kind === "image") {

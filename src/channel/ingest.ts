@@ -12,7 +12,7 @@ import { topfiEventId } from "../topfi";
 import { rulesForEvaluation } from "../shared/gift-rules";
 import {
   eventSubConditionMatches, getUsers, getChannels, getModerators, getVips, getSubscriptions,
-  getChannelFollowers
+  getChannelFollowers, isChatModerationType, type ChatModerationType
 } from "../twitch";
 import type {
   EventSqlRow, SubscriptionTier, SubscriptionNotice, TickFetchBudget, CachedSubscriptionNoticeEvidence,
@@ -63,6 +63,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
   protected abstract counterReferencesFromRules(rules: Rule[], forceRuleId?: number): string[];
   /** For the widgets. Never throws, and leaves the event and everything the rules remember as it is. */
   protected abstract tapChat(event: Record<string, unknown>, messageId: string, sentAt: number | null, now: number): void;
+  /** For the widgets. Never throws, and stores nothing. */
+  protected abstract moderateChat(type: ChatModerationType, event: Record<string, unknown>, sentAt: number, now: number): void;
 
   async ingest(
     type: unknown,
@@ -74,6 +76,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
   ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_person_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
     if (type === "channel.subscription.end" || type === "channel.chat.notification") {
       return this.ingestSubSignal(type, version, messageId, firstDeliveryTs, event, opts);
+    }
+    if (isChatModerationType(type)) {
+      const signal = this.readSignal(type, version, messageId, firstDeliveryTs, event, opts);
+      if (typeof signal === "string") return signal;
+      this.moderateChat(type, signal.event, signal.firstDeliveryTs, Date.now());
+      return "silent";
     }
     if (!isEventType(type) || version !== EVENT_VERSIONS[type] || typeof messageId !== "string" ||
         messageId.length === 0 || messageId.length > 256 || !Number.isSafeInteger(firstDeliveryTs) ||

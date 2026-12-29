@@ -110,8 +110,8 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
     <label>Export-Datei<input type="file" accept="application/json,.json" onChange={(event) => { void choose(event); }}
       disabled={busy} data-import-file /></label>
     <p className="ch-dialog-status" role="status" aria-live="polite" data-kind={problem || missing ? "error" : "ok"}>
-      {problem || (missing ? `In diesem Kanal fehlt: ${missingText(missing)}. Beim Import trotzdem werden Ton und ` +
-        "Ebenen mit diesen Medien sowie diese Webhook-Aktionen weggelassen." : file ? `In der Datei: ${file.counts}.` : "")}</p>
+      {problem || (missing ? `In diesem Kanal fehlt: ${missingText(missing)}. Beim Import trotzdem entfallen Ton und ` +
+        "Ebenen mit diesen Medien, diese Bilder in Widgets und diese Webhook-Aktionen. Ein Widget-Eintrag ohne Text entfällt ganz." : file ? `In der Datei: ${file.counts}.` : "")}</p>
     <div className="ch-dialog-actions">
       <button type="button" className="ch-link" disabled={busy}
         onClick={() => { void exportConfig(channelId, login).catch((error: unknown) => setProblem(channelError(error))); }}>

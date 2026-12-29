@@ -59,7 +59,7 @@ describe("taking back an import", () => {
     await takeBack(channel, seq);
     expect(await widgets(channel)).toMatchObject([{ id: a.id, name: "A", place: PLACE, live: null }]);
     expect((await stored(channel)).widget_live).toEqual([]);
-    expect(await news()).toEqual([{ t: "widgets", scene: { w: 1920, h: 1080 }, items: [] }]);
+    expect(await news()).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [] }]);
   });
 
   it("leaves no place and nothing shown for the next widget with the same id", async () => {
