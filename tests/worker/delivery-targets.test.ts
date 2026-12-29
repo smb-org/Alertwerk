@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AlertTarget, DeliveryOverlay } from "../../src/channel/delivery";
 import { sceneForTarget } from "../../src/channel/overlay-caps";
@@ -28,21 +28,32 @@ interface StageChannel {
   ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>,
     options?: Record<string, unknown>): Promise<string>;
   processQueuedAlertForTest(now?: number): Promise<void>;
+  advanceDueTransitionsForTest(now: number): Promise<void>;
+  setAlarmSuppressionForTest(suppress: boolean): Promise<void>;
+  getAlarmForTest(): Promise<number | null>;
   processTopfiForTest(now?: number): Promise<void>;
   eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
   insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number>;
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
+  runFxForTest(now?: number): Promise<void>;
   setFetchFixturesForTest(responses: FetchFixture[]): Promise<void>;
   setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string }, actor: ChangeActor): Promise<{ ok: boolean }>;
 }
 
 interface Page {
   socket: WebSocket;
+  /** Finds the socket of the page in the object. */
+  helloAt: number;
   messages: Array<Record<string, unknown>>;
   /** The alerts as they arrived, as text. */
   packets: string[];
   alerts(): AlertMessage[];
+}
+
+interface SocketHandlers {
+  webSocketMessage(socket: WebSocket, message: string): void;
+  webSocketError(socket: WebSocket): void;
 }
 
 interface Attachment { helloAt: number; ownerGen: number; overlay?: string; prefetchKey?: string }
@@ -84,7 +95,7 @@ async function setup(options: { ordered?: boolean; overlays?: DeliveryOverlay[] 
 
   const attachments = (): Promise<Attachment[]> => runInDurableObject(stub, (_instance, state) =>
     state.getWebSockets("overlay").map((socket) => socket.deserializeAttachment() as Attachment));
-  const sayHello = async (page: Pick<Page, "socket">, caps: string[] = CAPS): Promise<number> => {
+  const sayHello = async (page: Pick<Page, "socket" | "helloAt">, caps: string[] = CAPS): Promise<number> => {
     const before = Math.max(0, ...(await attachments()).map(({ helloAt }) => helloAt));
     page.socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, caps }));
     let helloAt = 0;
@@ -92,6 +103,7 @@ async function setup(options: { ordered?: boolean; overlays?: DeliveryOverlay[] 
       helloAt = Math.max(0, ...(await attachments()).map((attachment) => attachment.helloAt));
       expect(helloAt).toBeGreaterThan(before);
     });
+    page.helloAt = helloAt;
     return helloAt;
   };
   /** Opens a page of a scene; it becomes the page of its scene. */
@@ -112,10 +124,11 @@ async function setup(options: { ordered?: boolean; overlays?: DeliveryOverlay[] 
       messages.push(value);
       if (value.t === "alert") packets.push(text);
     });
-    const helloAt = await sayHello({ socket }, caps);
-    if (overlay !== "main") await instance.setSocketOverlayForTest(helloAt, overlay);
-    return { socket, messages, packets,
+    const page: Page = { socket, helloAt: 0, messages, packets,
       alerts: () => messages.filter((message) => message.t === "alert") as unknown as AlertMessage[] };
+    await sayHello(page, caps);
+    if (overlay !== "main") await instance.setSocketOverlayForTest(page.helloAt, overlay);
+    return page;
   };
   /** Everything sent so far has arrived: the pong travels behind it on the same socket. */
   const settle = async (...pages: Page[]): Promise<void> => {
@@ -182,8 +195,59 @@ async function setup(options: { ordered?: boolean; overlays?: DeliveryOverlay[] 
     page.socket.close(1000, "gone");
     await vi.waitFor(async () => expect(await attachments()).toHaveLength(open - 1));
   };
+  /** Calls a handler of the object with the socket of the page, so its effect is there when this returns. */
+  const inObject = async (page: Page, run: (object: SocketHandlers, socket: WebSocket) => void): Promise<void> => {
+    await runInDurableObject(stub, (object, state) => {
+      const socket = state.getWebSockets("overlay").find((candidate) =>
+        (candidate.deserializeAttachment() as Attachment).helloAt === page.helloAt);
+      if (!socket) throw new Error("page_socket_missing");
+      run(object as unknown as SocketHandlers, socket);
+    });
+    await instance.drainBackgroundWorkForTest();
+  };
+  /** A page reports on an alert, not necessarily one it got itself. */
+  const report = (page: Page, t: "started" | "done", { id, delivery_id }: AlertMessage, reason = "ok"): Promise<void> =>
+    inObject(page, (object, socket) => object.webSocketMessage(socket,
+      JSON.stringify({ t, id, delivery_id, ...(t === "done" ? { reason } : {}) })));
+  /** The connection of a page breaks. */
+  const breakOff = (page: Page, how: "close" | "error"): Promise<void> => how === "close" ? close(page)
+    : inObject(page, (object, socket) => object.webSocketError(socket));
+  /** Two pages, one alert on both of them and one that waits. */
+  const playing = async (isTest = true) => {
+    const main = await connect();
+    const irl = await connect("irl");
+    await enqueue("current", isTest);
+    await enqueue("next", isTest);
+    await deliver(main, irl);
+    expect([main.packets.length, irl.packets.length]).toEqual([1, 1]);
+    return { main, irl, alert: main.alerts()[0]! };
+  };
+  /** The stage is taken: nothing is sent, and the row still holds its deadline. */
+  const expectTaken = async (...pages: Page[]): Promise<void> => {
+    const before = pages.map((page) => page.packets.length);
+    await deliver(...pages);
+    expect(pages.map((page) => page.packets.length)).toEqual(before);
+    expect((await row("current")).deadline_at).toEqual(expect.any(Number));
+    expect(await row("next")).toMatchObject({ status: "queued" });
+  };
+  /** The stage is free: the row has let go of it, and the waiting alert goes to exactly these pages. */
+  const expectFree = async (...pages: Page[]): Promise<void> => {
+    expect((await row("current")).deadline_at).toBeNull();
+    await deliver(...pages);
+    const seq = String((await row("next")).seq);
+    const alerts = pages.map((page) => page.alerts().at(-1));
+    expect(alerts.map((alert) => alert?.id)).toEqual(pages.map(() => seq));
+    expect(new Set(alerts.map((alert) => alert?.delivery_id)).size).toBe(1);
+  };
+  /** Ends the current alert at its deadline, and not before. */
+  const passDeadline = async (): Promise<void> => {
+    const deadlineAt = Number((await row("current")).deadline_at);
+    await instance.advanceDueTransitionsForTest(deadlineAt - 1);
+    expect((await row("current")).deadline_at).toBe(deadlineAt);
+    await instance.advanceDueTransitionsForTest(deadlineAt);
+  };
   return { stub, instance, alertId, attachments, sayHello, connect, settle, request, setAction, row, render, enqueue,
-    deliver, prepare, close, mainToken: token };
+    deliver, prepare, close, report, breakOff, playing, expectTaken, expectFree, passDeadline, ruleId, mainToken: token };
 }
 
 describe("sceneForTarget", () => {
@@ -371,6 +435,243 @@ describe("Wechsel eines Ziels in der Vorbereitung", () => {
     await test.deliver(main, old, fresh);
     expect([main, old, fresh].map((page) => page.packets.length)).toEqual([1, 0, 1]);
     for (const alert of [main.alerts()[0]!, fresh.alerts()[0]!]) expect(alert.scene).not.toHaveProperty("voice_order");
+  });
+});
+
+describe("Ende einer Zustellung an mehrere Szenen", () => {
+  it("wartet auf das zweite Ziel", async () => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.instance.setAlarmSuppressionForTest(false);
+    await test.report(main, "started", alert);
+    await test.report(irl, "started", alert);
+    await test.report(main, "done", alert);
+    const deadlineAt = Number((await test.row("current")).deadline_at);
+    expect(await test.row("current")).toMatchObject({ status: "done", phase: null, started_seen: 1 });
+    expect(await test.render("current")).toMatchObject({ reason: "ok", overlays: { main: "done", irl: "started" } });
+    expect(await test.instance.getAlarmForTest()).toBe(deadlineAt);
+    await test.expectTaken(main, irl);
+
+    await test.report(irl, "done", alert);
+    // The next alert is due at once, not only at the deadline.
+    expect(await test.instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now());
+    expect(await test.render("current")).toMatchObject({ reason: "ok", overlays: { main: "done", irl: "done" } });
+    await test.expectFree(main, irl);
+    // The end is noted once in the history.
+    const history = JSON.parse(String((await test.row("current")).history)) as Array<{ status: string }>;
+    expect(history.filter(({ status }) => status === "done")).toHaveLength(1);
+  });
+
+  it("endet an der Frist, wenn ein Ziel nie meldet", async () => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.report(irl, "started", alert);
+    await test.report(irl, "done", alert);
+    await test.expectTaken(main, irl);
+    const before = await test.render("current");
+    await test.passDeadline();
+    expect(await test.row("current")).toMatchObject({ status: "done", phase: null, deadline_at: null });
+    expect(await test.render("current")).toEqual(before);
+    await test.expectFree(main, irl);
+  });
+
+  describe.each(["close", "error"] as const)("ein getrenntes Ziel hält die Bühne bis zur Frist, über %s", (how) => {
+    it.each(["vor", "nach"])("%s dem done des anderen", async (when) => {
+      const test = await setup();
+      const { main, irl, alert } = await test.playing();
+      if (when === "vor") await test.breakOff(irl, how);
+      await test.report(main, "done", alert);
+      if (when === "nach") await test.breakOff(irl, how);
+      expect((await test.render("current")).overlays).toEqual({ main: "done", irl: "sent" });
+      await test.expectTaken(main);
+      await test.passDeadline();
+      expect(await test.row("current")).toMatchObject({ status: "done", deadline_at: null });
+      await test.expectFree(main);
+    });
+
+    it("oder bis es mit neuer Verbindung fertig meldet", async () => {
+      const test = await setup();
+      const { main, irl, alert } = await test.playing();
+      await test.breakOff(irl, how);
+      await test.report(main, "done", alert);
+      const back = await test.connect("irl");
+      await test.expectTaken(main, back);
+      await test.report(back, "done", alert);
+      await test.expectFree(main, back);
+      expect(back.packets).toHaveLength(1);
+    });
+  });
+
+  describe("sendet nach verlorener Quittung nie ein zweites Mal", () => {
+    it.each([
+      ["das einzige Ziel reißt vor started ab", [MAIN], "expired"],
+      ["eines von zweien reißt ab", [MAIN, IRL], "done"],
+      ["started kommt erst nach dem Abriss des anderen", [MAIN, IRL], "failed"]
+    ] as const)("%s", async (_name, overlays, status) => {
+      const test = await setup({ overlays: [...overlays] });
+      const main = await test.connect();
+      const irl = await test.connect("irl");
+      await test.enqueue("current");
+      await test.enqueue("next");
+      await test.deliver(main, irl);
+      const alert = main.alerts()[0]!;
+      const gone = overlays.length === 1 ? main : irl;
+      await test.close(gone);
+      if (status === "failed") await test.report(main, "started", alert);
+      if (status === "done") await test.report(main, "done", alert);
+      const back = await test.connect(gone === main ? "main" : "irl");
+      const open = [gone === main ? irl : main, back];
+      await test.expectTaken(...open);
+      await test.passDeadline();
+      expect(await test.row("current")).toMatchObject({ status, deadline_at: null });
+      await test.deliver(...open);
+
+      const received = [main, irl, back].flatMap((page) => page.alerts());
+      expect(received.filter(({ id }) => id === alert.id)).toHaveLength(overlays.length);
+      expect(received.filter(({ id }) => id !== alert.id)).toHaveLength(overlays.length);
+    });
+  });
+
+  it.each([["error", "ok"], ["ok", "error"]])("Fehler auf einer Seite, gespielt auf der anderen: %s, dann %s", async (first, second) => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.report(main, "started", alert);
+    await test.report(main, "done", alert, first);
+    expect(await test.row("current")).toMatchObject(first === "ok" ? { status: "done", phase: null }
+      : { status: "playing", phase: "sent" });
+    expect(await test.render("current")).toMatchObject({ reason: first === "ok" ? "ok" : "stage_error" });
+    await test.expectTaken(main, irl);
+    await test.report(irl, "done", alert, second);
+    expect(await test.row("current")).toMatchObject({ status: "done", phase: null, deadline_at: null });
+    expect(await test.render("current")).toMatchObject({ reason: "ok" });
+    await test.expectFree(main, irl);
+  });
+
+  it.each(["meldet auch einen Fehler", "schweigt"])("Fehler auf einer Seite, die andere %s", async (other) => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.report(main, "done", alert, "error");
+    await test.expectTaken(main, irl);
+    if (other === "schweigt") await test.passDeadline();
+    else await test.report(irl, "done", alert, "error");
+    expect(await test.row("current")).toMatchObject({ status: "failed", phase: null, deadline_at: null });
+    expect(await test.render("current")).toMatchObject({ reason: "stage_error" });
+    // The event log takes the reason from the history.
+    expect((JSON.parse(String((await test.row("current")).history)) as unknown[]).at(-1))
+      .toMatchObject({ status: "failed", reason: "stage_error" });
+    await test.expectFree(main, irl);
+  });
+
+  it.each([
+    ["started und done", ["started", "done"]], ["nur done", ["done"]]
+  ] as const)("dieselbe Seite nach einer neuen Verbindung: %s", async (_name, reports) => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.report(main, "done", alert);
+    const again = await test.connect("irl");
+    for (const t of reports) {
+      await test.expectTaken(main, irl, again);
+      await test.report(again, t, alert);
+    }
+    await test.expectFree(main, again);
+    // The old connection is still open, but no longer the page of its scene.
+    expect(irl.packets).toHaveLength(1);
+  });
+
+  it("ein verspätetes started öffnet kein fertiges Ziel", async () => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    const again = await test.connect();
+    await test.report(again, "done", alert);
+    const before = await test.row("current");
+    await test.report(main, "started", alert);
+    await test.report(main, "done", alert, "error");
+    expect(await test.row("current")).toEqual(before);
+    expect((await test.render("current")).overlays).toEqual({ main: "done", irl: "sent" });
+    // Still open: it answers.
+    await test.settle(main);
+    await test.report(irl, "done", alert);
+    await test.expectFree(again, irl);
+  });
+
+  it("vergisst über einen Neustart nicht, wer fertig ist", async () => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.report(main, "done", alert);
+    await evictDurableObject(test.stub);
+    await test.instance.setDeliveryOverlaysForTest([MAIN, IRL]);
+    await test.instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [] } }]);
+    expect((await test.render("current")).overlays).toEqual({ main: "done", irl: "sent" });
+    await test.expectTaken(main, irl);
+    await test.report(irl, "done", alert);
+    await test.expectFree(main, irl);
+  });
+
+  it("ein spätes done ändert den nächsten Alert nicht", async () => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    await test.report(main, "done", alert);
+    await test.passDeadline();
+    await test.expectFree(main, irl);
+    const [ended, running] = [await test.row("current"), await test.row("next")];
+    await test.report(irl, "started", alert);
+    await test.report(irl, "done", alert);
+    // Not even under the number of the running one.
+    await test.report(irl, "done", { ...alert, id: String(running.seq) });
+    expect(await test.row("current")).toEqual(ended);
+    expect(await test.row("next")).toEqual(running);
+    expect((await test.render("next")).overlays).toEqual({ main: "sent", irl: "sent" });
+    await test.settle(irl);
+  });
+
+  it("eine Seite kommt mittendrin dazu", async () => {
+    const test = await setup();
+    const main = await test.connect();
+    await test.enqueue("current");
+    await test.enqueue("next");
+    await test.deliver(main);
+    const alert = main.alerts()[0]!;
+    const irl = await test.connect("irl");
+    await test.expectTaken(main, irl);
+    // Its scene is no target, so its report does not count.
+    await test.report(irl, "done", alert);
+    expect((await test.render("current")).overlays).toEqual({ main: "sent" });
+    await test.expectTaken(main, irl);
+    await test.report(main, "done", alert);
+    await test.expectFree(main, irl);
+    expect(irl.packets).toHaveLength(1);
+  });
+
+  it("die Seite einer weiteren Szene wird nicht als fremd geschlossen", async () => {
+    const test = await setup();
+    const { main, irl, alert } = await test.playing();
+    const again = await test.connect("irl");
+    const wrong = { ...alert, delivery_id: "unknown" };
+    await test.report(again, "done", wrong);
+    await test.report(main, "done", wrong);
+    await test.settle(main, again);
+    // The one that is not the page of its scene any more is closed.
+    await test.report(irl, "done", wrong);
+    await vi.waitFor(() => expect(irl.socket.readyState).toBe(WebSocket.CLOSED));
+    expect((await test.render("current")).overlays).toEqual({ main: "sent", irl: "sent" });
+  });
+
+  it("führt Zusatzaktionen nur einmal aus", async () => {
+    const test = await setup();
+    await test.instance.setLegacyRuleActionsForTest(test.ruleId, [{ type: "counter", counter: "spenden", delta: 1 }],
+      [{ weight_pct: 100, actions: [{ type: "alert", alert_id: test.alertId }] }]);
+    const { main, irl, alert } = await test.playing(false);
+    const count = () => runInDurableObject(test.stub, (_instance, state) => state.storage.sql.exec<{ value: number }>(
+      "SELECT value FROM counter WHERE name = 'spenden'").toArray()[0]?.value ?? 0);
+    await test.instance.runFxForTest();
+    const counted = await count();
+    expect(counted).toBe(2);
+    await test.report(main, "done", alert);
+    await test.instance.runFxForTest();
+    await test.report(irl, "done", alert);
+    await test.instance.runFxForTest();
+    expect(await count()).toBe(counted);
+    expect(await test.row("current")).toMatchObject({ status: "done", fx_pending: 0 });
   });
 });
 

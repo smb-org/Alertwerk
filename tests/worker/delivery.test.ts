@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  advanceDelivery, allTargetsSupport, deliveryStates, hasOpenTargets, isReserved, selectTargets, socketOverlay,
-  type AlertTarget, type DeliveryOverlay, type DeliveryState
+  advanceDelivery, allTargetsSupport, deliveryStates, hasOpenTargets, isReserved, selectTargets, settleDelivery,
+  socketOverlay, type AlertTarget, type DeliveryOverlay, type DeliveryState
 } from "../../src/channel/delivery";
 import { readAttachment } from "../../src/channel/helpers";
 import { WIDGET_OVERLAY_MAX } from "../../src/shared/widgets";
@@ -133,5 +133,43 @@ describe("hasOpenTargets", () => {
 
   it("is closed once every scene is done", () => {
     expect(hasOpenTargets({ main: "done", irl: "done" })).toBe(false);
+  });
+});
+
+describe("settleDelivery", () => {
+  const sent = { status: "playing", reason: null, startedSeen: false } as const;
+  const started = { ...sent, startedSeen: true } as const;
+  const faulty = { ...started, reason: "stage_error" } as const;
+  const played = { status: "done", reason: "ok", startedSeen: true } as const;
+
+  it.each([
+    ["done with ok, others open", started, "ok", true, { status: "done", reason: "ok", held: true }],
+    ["done with ok, the last one", started, "ok", false, { status: "done", reason: "ok", held: false }],
+    ["done with ok without started", sent, "ok", false, { status: "done", reason: "ok", held: false }],
+    ["done with ok after an error, others open", faulty, "ok", true, { status: "done", reason: "ok", held: true }],
+    ["done with ok after an error, the last one", faulty, "ok", false, { status: "done", reason: "ok", held: false }],
+    ["an error, others open", started, "error", true, { status: "playing", reason: "stage_error", held: true }],
+    ["an error, the last one", started, "error", false, { status: "failed", reason: "stage_error", held: false }],
+    ["a second error, others open", faulty, "error", true, { status: "playing", reason: "stage_error", held: true }],
+    ["a second error, the last one", faulty, "error", false, { status: "failed", reason: "stage_error", held: false }],
+    ["an error after ok, others open", played, "error", true, { status: "done", reason: "ok", held: true }],
+    ["an error after ok, the last one", played, "error", false, { status: "done", reason: "ok", held: false }],
+    ["a second ok, others open", played, "ok", true, { status: "done", reason: "ok", held: true }],
+    ["a second ok, the last one", played, "ok", false, { status: "done", reason: "ok", held: false }]
+  ] as const)("%s", (_name, state, input, open, result) => {
+    expect(settleDelivery(state, open, input)).toEqual(result);
+  });
+
+  describe.each([true, false])("at the deadline, open: %s", (open) => {
+    it.each([
+      ["keeps done", played, { status: "done", reason: "ok", held: false }],
+      ["fails after an error", faulty, { status: "failed", reason: "stage_error", held: false }],
+      ["fails after an error without started", { ...faulty, startedSeen: false },
+        { status: "failed", reason: "stage_error", held: false }],
+      ["fails after started", started, { status: "failed", reason: "playback_deadline", held: false }],
+      ["expires without any report", sent, { status: "expired", reason: "stage_ack_timeout", held: false }]
+    ] as const)("%s", (_name, state, result) => {
+      expect(settleDelivery(state, open, "deadline")).toEqual(result);
+    });
   });
 });

@@ -1,5 +1,5 @@
 /** The targets of an alert delivery and their state per scene: free functions, without database. */
-import type { ScenePlace } from "../shared/types";
+import type { EventStatus, ScenePlace } from "../shared/types";
 import { MAIN_OVERLAY } from "./constants";
 import { isRecord, readAttachment } from "./helpers";
 
@@ -9,6 +9,10 @@ export interface OverlayView { place: ScenePlace | null; mediaToken: string | nu
 export interface DeliveryOverlay { key: string; view: OverlayView | null }
 export type DeliveryState = "sent" | "started" | "done";
 export type DeliveryStates = Record<string, DeliveryState>;
+/** What the row of a delivery says about its result so far. */
+export interface DeliveryRow { status: EventStatus; reason: string | null; startedSeen: boolean }
+/** `held`: the row keeps its deadline and with it the stage. */
+export interface DeliveryResult { status: EventStatus; reason: string | null; held: boolean }
 export interface AlertTarget { overlay: DeliveryOverlay; socket: WebSocket; ownerGen: number }
 
 const STATE_ORDER: readonly DeliveryState[] = ["sent", "started", "done"];
@@ -58,4 +62,20 @@ export function advanceDelivery(states: DeliveryStates, overlay: string, to: Del
 /** Whether a scene has not reported `done`, connected or not. */
 export function hasOpenTargets(states: DeliveryStates): boolean {
   return Object.values(states).some((state) => state !== "done");
+}
+
+/**
+ * The row after a scene reported its end (`ok` or `error`) or after the deadline. `open`: whether scenes are left that
+ * have not reported `done`. One `ok` is enough for `done`; the stage stays taken until the last scene or the deadline.
+ */
+export function settleDelivery(row: DeliveryRow, open: boolean, input: "ok" | "error" | "deadline"): DeliveryResult {
+  const held = open && input !== "deadline";
+  if (input === "ok") return { status: "done", reason: "ok", held };
+  // Played on another scene: neither an error nor the deadline takes that back.
+  if (row.status !== "playing") return { status: row.status, reason: row.reason, held };
+  if (input === "error" || row.reason === "stage_error") {
+    return { status: held ? "playing" : "failed", reason: "stage_error", held };
+  }
+  return row.startedSeen ? { status: "failed", reason: "playback_deadline", held }
+    : { status: "expired", reason: "stage_ack_timeout", held };
 }

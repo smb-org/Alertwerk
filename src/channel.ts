@@ -309,7 +309,7 @@ export class ChannelObject extends ChannelTestHooks {
           this.trackBackgroundWork(this.nextWake());
           return;
         }
-        if (!this.isOwner(socket, attachment.role)) {
+        if (!this.isPageOfItsScene(socket)) {
           closeSocket(socket, "not_owner");
           return;
         }

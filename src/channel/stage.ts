@@ -24,7 +24,8 @@ import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-c
 import { markPersonalMediaPlayed } from "./personal-media";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
 import {
-  allTargetsSupport, isReserved, selectTargets, type AlertTarget, type DeliveryStates
+  advanceDelivery, allTargetsSupport, deliveryStates, hasOpenTargets, isReserved, selectTargets, settleDelivery,
+  socketOverlay, type AlertTarget, type DeliveryStates
 } from "./delivery";
 import { sceneForTarget, supportsTrim, supportsVoiceParts } from "./overlay-caps";
 import {
@@ -80,10 +81,18 @@ export abstract class ChannelStage extends ChannelTopfi {
     ).toArray()[0] ?? null;
   }
 
-  /** The pages an event would go to now. For the first scene through `getOwner`, which keeps Topfi in sync. */
+  /** The page a scene plays on now. For the first scene through `getOwner`, which keeps Topfi in sync. */
+  private pageOf(overlay: string, syncOwner = true): WebSocket | null {
+    return overlay === MAIN_OVERLAY && syncOwner ? this.getOwner("overlay") : this.findOwner("overlay", overlay);
+  }
+
+  protected isPageOfItsScene(socket: WebSocket): boolean {
+    return this.pageOf(socketOverlay(socket)) === socket;
+  }
+
+  /** The pages an event would go to now. */
   protected alertTargets(row: EventSqlRow, syncOwner = true): AlertTarget[] {
-    return selectTargets(this.deliveryOverlays(alertIdFromPlan(parseJson(row.plan))), (key) =>
-      key === MAIN_OVERLAY && syncOwner ? this.getOwner("overlay") : this.findOwner("overlay", key));
+    return selectTargets(this.deliveryOverlays(alertIdFromPlan(parseJson(row.plan))), (key) => this.pageOf(key, syncOwner));
   }
 
   protected async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
@@ -132,21 +141,30 @@ export abstract class ChannelStage extends ChannelTopfi {
           clearStage = true;
           continue;
         }
-        const status = row.status === "playing" && row.started_seen === 1 ? "failed" :
-          row.status === "playing" ? "expired" : row.status;
-        const reason = row.status !== "playing" ? null : row.started_seen === 1 ? "playback_deadline" : "stage_ack_timeout";
-        const storedRender = parseJson(row.render);
-        const render = isRecord(storedRender) ? storedRender : {};
-        if (reason) { render.reason = reason; render.at = now; }
-        this.ctx.storage.sql.exec(
-          `UPDATE event SET status = ?, phase = NULL, deadline_at = NULL, next_try_at = NULL, render = ?
-           WHERE seq = ? AND deadline_at IS NOT NULL AND deadline_at <= ?`,
-          status, JSON.stringify(render), row.seq, now
-        );
+        this.settleRow(row, "deadline", now);
       }
     });
     if (clearStage) this.sendTopfiClear();
     for (const row of waitJobExpired) await this.finishTopfiWait(row, now, fetcher);
+  }
+
+  /** Writes what the end of a scene or the deadline makes of a delivery. `states`: with the end already counted. */
+  private settleRow(row: EventSqlRow, input: "ok" | "error" | "deadline", now: number, states?: DeliveryStates): void {
+    const storedRender = parseJson(row.render);
+    const render = isRecord(storedRender) ? storedRender : {};
+    const before = typeof render.reason === "string" ? render.reason : null;
+    const result = settleDelivery({ status: row.status, reason: before, startedSeen: row.started_seen === 1 },
+      hasOpenTargets(states ?? deliveryStates(render)), input);
+    if (states) render.overlays = states;
+    if (result.status !== row.status || result.reason !== before) { render.reason = result.reason; render.at = now; }
+    // The history notes a reason only when it changes with the status; this one is stored since an earlier error.
+    if (result.status !== row.status && result.reason === before) {
+      this.ctx.storage.sql.exec("UPDATE event SET render = json_remove(render, '$.reason') WHERE seq = ?", row.seq);
+    }
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET status = ?, phase = ?, deadline_at = ?, next_try_at = NULL, render = ? WHERE seq = ?",
+      result.status, result.held && result.status === "playing" ? row.phase : null,
+      result.held ? row.deadline_at : null, JSON.stringify(render), row.seq);
   }
 
   private recordGreetResult(result: Awaited<ReturnType<typeof greet>>): void {
@@ -176,31 +194,32 @@ export abstract class ChannelStage extends ChannelTopfi {
       return false;
     }
     if (value.t !== "started" && value.t !== "done") return false;
-    const attachment = readAttachment(socket);
+    const now = Date.now();
     const holder = this.readStageHolder();
-    if (!holder || holder.status !== "playing" || holder.seq.toString() !== value.id ||
-        typeof value.delivery_id !== "string" || holder.deadline_at <= Date.now()) return false;
+    if (!holder || holder.seq.toString() !== value.id || typeof value.delivery_id !== "string" ||
+        holder.deadline_at <= now) return false;
     const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
     const currentOwner = this.isOwner(socket, "overlay");
-    // `stopping` is left over from the version before and counts as `sent`.
-    if (!row || !["sent", "stopping"].includes(row.phase ?? "") || row.delivery_id !== value.delivery_id) return false;
+    // `stopping` is left over from the version before and counts as `sent`. `done` with a deadline waits for other scenes.
+    const acceptsReports = row?.status === "done" ||
+      row?.status === "playing" && ["sent", "stopping"].includes(row.phase ?? "");
+    if (!row || !acceptsReports || row.delivery_id !== value.delivery_id) return false;
+    const storedRender = parseJson(row.render);
+    const states = deliveryStates(storedRender);
+    const overlay = socketOverlay(socket);
+    if (!Object.hasOwn(states, overlay)) return false;
+    // The first `done` of a scene counts, whatever else arrives over an older or a newer connection of it.
+    if (states[overlay] === "done") return true;
     if (value.t === "started") {
+      const render = { ...(isRecord(storedRender) ? storedRender : {}), overlays: advanceDelivery(states, overlay, "started") };
       this.ctx.storage.sql.exec(
-        "UPDATE event SET started_seen = 1, owner_gen = ?, phase = 'sent' WHERE seq = ? AND status = 'playing'",
-        currentOwner ? attachment.ownerGen : row.owner_gen, row.seq
+        `UPDATE event SET started_seen = 1, owner_gen = ?, phase = CASE status WHEN 'playing' THEN 'sent' ELSE phase END,
+           render = ? WHERE seq = ?`,
+        currentOwner ? readAttachment(socket).ownerGen : row.owner_gen, JSON.stringify(render), row.seq
       );
       return true;
     }
-    const status = value.reason === "ok" ? "done" : "failed";
-    const reason = value.reason === "ok" ? "ok" : "stage_error";
-    const storedRender = parseJson(row.render);
-    const render = isRecord(storedRender) ? storedRender : {};
-    render.reason = reason;
-    render.at = Date.now();
-    this.ctx.storage.sql.exec(
-      "UPDATE event SET status = ?, phase = NULL, deadline_at = NULL, render = ? WHERE seq = ? AND delivery_id = ?",
-      status, JSON.stringify(render), row.seq, value.delivery_id
-    );
+    this.settleRow(row, value.reason === "ok" ? "ok" : "error", now, advanceDelivery(states, overlay, "done"));
     return true;
   }
 
