@@ -13,7 +13,7 @@ import {
 } from "./live";
 import { wasRemoved } from "./moderation";
 import { sevenTvEmote } from "./seventv";
-import { decodeWidgetSettings } from "./store";
+import { decodeWidgetSettings, isPlaced, readWidgets } from "./store";
 
 /**
  * Before the id of a message in `seen_id`, for a command that was obeyed. Only this file reads and writes these rows: the
@@ -105,11 +105,9 @@ function readCommand(ctx: ChatTapContext, { message }: Record<string, unknown>, 
  */
 function obeySwitch(ctx: ChatTapContext, command: Exclude<HotWordsCommand, { type: "remove" }>, event: Record<string, unknown>,
   messageId: string, now: number): void {
-  const widget = ctx.sql.exec<{ id: number; settings: string; shown_at: number | null; hide_at: number | null }>(
-    `SELECT widget.id, widget.settings, live.shown_at, live.hide_at
-     FROM widget LEFT JOIN widget_live AS live ON live.widget_id = widget.id
-     WHERE widget.kind = 'hot_words' ORDER BY widget.id LIMIT 1`).toArray()[0];
-  if (!widget || !mayOperate(ctx, event, settingsOf(widget.settings).operators)) return;
+  const widget = readWidgets(ctx, null).find(({ kind }) => kind === "hot_words");
+  // Without a place nothing is switched: `writeShown` would refuse, but a running one would still be hidden.
+  if (!widget || !isPlaced(widget) || !mayOperate(ctx, event, settingsOf(widget.settings).operators)) return;
   const { lastToggleAt, timing } = ctx.runtime;
   // Showing in any way locks through `shown_at`, also after a restart. That a command hid the widget is only in memory.
   if (command.type !== "stop" && now - Math.max(widget.shown_at ?? 0, lastToggleAt) < timing.toggleLockMs) return;

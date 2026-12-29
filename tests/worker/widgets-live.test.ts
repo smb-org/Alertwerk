@@ -9,14 +9,14 @@ import {
 } from "../../src/channel/widgets/live";
 import { ChannelObject } from "../../src/channel";
 import { deleteWidget, listWidgets } from "../../src/channel/widgets/store";
-import { widgetKindInfo } from "../../src/shared/widgets";
+import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import {
   addChannel, addManager, call, identity, manageChannels, newAlert, newRule, openOverlay, person, play, send, sql,
   type Channel, type Json
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
-import { LOCAL_CHAT, withoutReconciliation } from "./widget-fixtures";
+import { LOCAL_CHAT, unplace, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
 withoutReconciliation();
@@ -94,6 +94,18 @@ describe("showing and hiding", () => {
       hideWidget(ctx, id as number);
       expect(listWidgets(ctx)).toMatchObject([{ id, live: null }]);
     });
+  });
+
+  it("does not show a widget without a place in main", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await unplace(channel, widget);
+    const refused = await send(channel, "POST", `/widgets/${String(widget.id)}/show`);
+    expect([refused.status, await refused.json()]).toEqual([409, { error: "widget_not_placed" }]);
+    expect(await live(channel)).toEqual([]);
+    await call(channel, "PUT", `/widgets/${String(widget.id)}`, { place: DEFAULT_WIDGET_PLACE, ...identity(widget) });
+    await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
+    expect(await live(channel)).toHaveLength(1);
   });
 
   it("refuses a widget that is missing or of an unknown kind", async () => {
@@ -253,6 +265,17 @@ describe("hiding by itself", () => {
     expect(await alarmAt(channel)).toBeLessThanOrEqual(later);
     expect(await alarmAt(channel)).toBeGreaterThan(Date.now());
     expect(await history(channel)).toEqual(before);
+  });
+
+  it("the alarm also hides a shown widget without a place in main", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
+    await unplace(channel, widget);
+    await hideAt(channel, Date.now() - 1);
+    await planAlarms(channel);
+    await alarm(channel);
+    expect(await live(channel)).toEqual([]);
   });
 
   it("a start hides what is overdue without waiting for the alarm, and plans the rest", async () => {

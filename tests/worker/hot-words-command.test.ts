@@ -9,7 +9,7 @@ import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
-  alarmAt, changeWidget, newWidget, openPage, planAlarms, SETTINGS, show, votesOf, widgets, withoutReconciliation,
+  alarmAt, changeWidget, newWidget, openPage, PLACE, planAlarms, SETTINGS, show, unplace, votesOf, widgets, withoutReconciliation,
   withoutWidgetTimer
 } from "./widget-fixtures";
 
@@ -265,6 +265,31 @@ describe("switching", () => {
     await write(channel, MOD, "!hotwords");
     expect(await isShown(channel)).toBe(false);
   });
+});
+
+describe("without a place in main", () => {
+  const COMMANDS: Array<[string, string]> = [["toggle", "!hotwords"], ["stop", "!hotwords stop"], ["answers", "!hotwords ja nein"]];
+  it.each(COMMANDS.flatMap(([name, text]) => [false, true].map((isRunning) => [name, text, isRunning] as const)))(
+    "%s (%s) switches nothing, running: %s", async (name, text, isRunning) => {
+      const { channel, widget } = await withWidget();
+      const { at } = clock();
+      if (isRunning) {
+        await show(channel, widget);
+        await write(channel, VIEWER, "vielleicht");
+      }
+      await unplace(channel, widget);
+      at(4_000);
+      const before = await live(channel);
+      await write(channel, MOD, text, "befehl");
+      expect(await live(channel)).toEqual(before);
+      expect(await seen(channel)).toEqual([]);
+      if (isRunning) expect(await labelsOf(channel)).toEqual([["vielleicht", 1]]);
+
+      await changeWidget(channel, (await widgets(channel))[0]!, { place: PLACE });
+      await write(channel, MOD, text, "befehl");
+      expect(await seen(channel)).toEqual(["w:befehl"]);
+      expect(await isShown(channel)).toBe(name === "answers" || name === "toggle" && !isRunning);
+    });
 });
 
 describe("a round with answers", () => {

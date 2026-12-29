@@ -169,6 +169,11 @@ export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): Widget
   return x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw };
 }
 
+/** Whether the widget is in the scene. A later version can leave one with places in other scenes only. */
+export function isPlaced({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): boolean {
+  return x !== null && y !== null && sw !== null;
+}
+
 /** Of the data only the notice: the rest is not meant for anybody outside. */
 function widgetView(ctx: WidgetContext, row: WidgetRow, owner = ctx.overlayOwner(), dataOf = currentData(ctx)): WidgetView {
   const { id, record_id, revision, kind, name, shown_at, hide_at } = row;

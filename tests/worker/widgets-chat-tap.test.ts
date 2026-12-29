@@ -546,6 +546,7 @@ describe("the round in memory", () => {
     await write(channel, ANNA, "ja");
     await sql(channel, `INSERT INTO widget (id, record_id, kind, name, settings, updated_at)
       SELECT 7, 'zweites', kind, 'Zweites', settings, 1 FROM widget`);
+    await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (7, 'main', 1, 2, 3)");
     await show(channel, { id: 7 });
     await call(channel, "POST", "/widgets/7/hide");
     await write(channel, BEN, "ja");

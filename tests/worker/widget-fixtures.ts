@@ -24,6 +24,10 @@ export const widgets = async (channel: Channel): Promise<Json[]> => (await call(
 export const addPlace = (channel: Channel, widget: Json, overlay = "zweites"): Promise<Json[]> =>
   sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, 1, 2, 3)", widget.id as number, overlay);
 
+/** Leaves the widget with a place in another scene only, as a later version can. */
+export const unplace = (channel: Channel, widget: Json): Promise<Json[]> =>
+  sql(channel, "UPDATE widget_place SET overlay = 'zweites' WHERE widget_id = ?", widget.id as number);
+
 /** Everything that is stored of widgets. */
 export async function stored(channel: Channel): Promise<Record<"widget" | "widget_place" | "widget_live", Json[]>> {
   return { widget: await sql(channel, "SELECT * FROM widget ORDER BY id"),
