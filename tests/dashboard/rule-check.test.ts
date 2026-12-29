@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { hasRulesAbove, verdictOfCheck, verdictWithoutCheck, type RuleCheckResult } from "../../src/dashboard/rules/rule-check";
+import { dependsOnLive, hasRulesAbove, textAlertId, verdictOfCheck, verdictWithoutCheck, type RuleCheckResult } from "../../src/dashboard/rules/rule-check";
 import type { RuleDraft } from "../../src/dashboard/rules/rule-types";
-import type { Rule, RuleCondition } from "../../src/shared/types";
+import type { Rule, RuleAction, RuleCondition } from "../../src/shared/types";
 
 const GIFT = "channel.subscription.gift";
 const TIER: RuleCondition = { field: "twitch.tier", op: "eq", value: "1000" };
@@ -13,8 +13,8 @@ function rule(id: number, { conditions = [], ...patch }: Omit<Partial<RuleDraft>
     conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", priority: 0, is_fallback: false,
     include_gifts: false, always_actions: [], choices: [], needs_remote: false, tts_user_text: null, updated_at: 0, revision: 1, ...patch };
 }
-const above = (tested: Rule, own: Rule[], { gifts = [], subs = [], gift = false }: { gifts?: Rule[]; subs?: Rule[]; gift?: boolean } = {}) =>
-  hasRulesAbove(tested, { own, gifts, subs, gift });
+const above = (tested: Rule, own: Rule[], others: { gifts?: Rule[]; subs?: Rule[]; gift?: boolean } = {}) =>
+  hasRulesAbove(tested, { own, gifts: [], subs: [], gift: false, ...others });
 
 describe("rules above the tested one", () => {
   it("counts enabled rules above in the own line, not below and not switched off", () => {
@@ -22,7 +22,7 @@ describe("rules above the tested one", () => {
     expect(above(first, [first, second])).toBe(false);
     expect(above(second, [first, second])).toBe(true);
     expect(above(second, [rule(1, { enabled: false }), second])).toBe(false);
-    // Noch nicht geladen: nichts behaupten.
+    // Geladen und leer: Darüber steht nichts.
     expect(above(second, [])).toBe(false);
   });
 
@@ -52,6 +52,41 @@ describe("rules above the tested one", () => {
   });
 });
 
+describe("rules that are not loaded", () => {
+  const giftElse = rule(2, { event_type: GIFT, is_fallback: true });
+  const none = { own: [], gifts: [], subs: [], gift: false };
+
+  it("leaves open what is above when a list of the order is missing", () => {
+    expect(hasRulesAbove(rule(1), { ...none, own: undefined })).toBe(true);
+    expect(hasRulesAbove(rule(1), { ...none, own: [rule(1)], gifts: undefined, gift: true })).toBe(true);
+    expect(hasRulesAbove(giftElse, { ...none, own: [giftElse], subs: undefined })).toBe(true);
+  });
+
+  it("does not mind a list that has no say, nor an empty one", () => {
+    const giftRule = rule(1, { event_type: GIFT });
+    expect(hasRulesAbove(rule(1), { ...none, own: [rule(1)], gifts: undefined, subs: undefined })).toBe(false);
+    expect(hasRulesAbove(giftRule, { ...none, own: [giftRule, giftElse], subs: undefined })).toBe(false);
+    expect(hasRulesAbove(rule(1), { ...none, own: [rule(1)], gift: true })).toBe(false);
+    expect(hasRulesAbove(giftElse, { ...none, own: [giftElse] })).toBe(false);
+  });
+});
+
+describe("what a check depends on", () => {
+  it("knows the conditions that change with the stream", () => {
+    const having = (field: string) => dependsOnLive(rule(1, { conditions: [TIER, { field, op: "eq", value: 1 }] }));
+    expect(["ctx.is_live", "ctx.session_count", "ctx.session_amount"].map(having)).toEqual([true, true, true]);
+    expect(["ctx.local_time", "ctx.sub_months"].map(having)).toEqual([false, false]);
+  });
+
+  it("names the alert whose text the server writes, also the one that stands in for Topfi", () => {
+    const playing = (...actions: RuleAction[]) => rule(1, { choices: actions.map((action) => ({ weight_pct: 50, actions: [action] })) });
+    const topfi: RuleAction = { type: "topfi", fallback_alert_id: 9, after_busy: "fallback" };
+    expect(textAlertId(playing({ type: "alert", alert_id: 3 }, topfi), null)).toBe(3);
+    expect(textAlertId(playing({ type: "alert", alert_id: 3 }, topfi), 1)).toBe(9);
+    expect(textAlertId(playing(), null)).toBeNull();
+  });
+});
+
 describe("short answers", () => {
   const off = { enabled: false };
   it.each([
@@ -61,7 +96,12 @@ describe("short answers", () => {
     [rule(1, { conditions: [table("1")] }), false, "greift bei den Personen der Liste"],
     [rule(1, { ...off, conditions: [table("1")] }), false, "ist aus, würde sonst bei den Personen der Liste greifen"],
     [rule(1, { conditions: [table()] }), true, "greift bei niemandem"],
-    [rule(1, { ...off, conditions: [table()] }), true, "ist aus, greift auch sonst bei niemandem"]
+    [rule(1, { ...off, conditions: [table()] }), true, "ist aus, greift auch sonst bei niemandem"],
+    [rule(1, { cooldown_s: 30 }), false, "greift, außer im Cooldown"],
+    [rule(1, { cooldown_s: 30 }), true, "greift, wenn keine Regel darüber passt, außer im Cooldown"],
+    [rule(1, { ...off, cooldown_s: 30 }), false, "ist aus, würde sonst greifen, außer im Cooldown"],
+    [rule(1, { cooldown_s: 30, conditions: [table("1")] }), false, "greift bei den Personen der Liste, außer im Cooldown"],
+    [rule(1, { cooldown_s: 30, conditions: [table()] }), false, "greift bei niemandem"]
   ])("needs no check without conditions (%#)", (tested, hasAbove, text) => {
     expect(verdictWithoutCheck(tested, hasAbove)?.text).toBe(text);
   });
@@ -79,6 +119,7 @@ describe("short answers", () => {
   it.each([
     [result([true, true, true]), false, "yes", "würde greifen"],
     [result([true, true, true]), true, "yes", "würde greifen, wenn keine Regel darüber passt"],
+    [result([true, true, true], { cooldown_s: 30 }), false, "yes", "würde greifen"],
     [result([true, true, true], off), false, "note", "ist aus, würde sonst greifen"],
     [result([true, false, true]), true, "no", "greift nicht: ab 6 Monaten dabei"],
     [result([true, false, false]), false, "no", "greift nicht: ab 6 Monaten dabei und 1 weitere"],

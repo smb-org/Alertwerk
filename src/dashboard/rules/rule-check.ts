@@ -7,7 +7,7 @@ import { fieldForCondition } from "../../shared/catalog";
 import { hasPersonalTable, personalPeople, visibleConditions } from "./personal-media-draft";
 import { isListCondition } from "./rule-conditions";
 import { rulePayload } from "./rule-draft";
-import { isPlaybackAction, shownChoiceIndex } from "./rule-preview";
+import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { conditionText, conditionValueText } from "./rule-summary";
 import type { RuleDraft, RuleListItem } from "./rule-types";
 
@@ -60,15 +60,33 @@ export function readRuleCheck({ rule, draft }: RuleCheck, reply: RuleCheckReply)
   };
 }
 
+/** Was der Server aus dem laufenden Stream liest: ob er läuft und die Zähler der Session, die mit ihm neu beginnt. */
+const LIVE_FIELDS = new Set(["ctx.is_live", "ctx.session_count", "ctx.session_amount"]);
+
+/** Ob das Ergebnis ein anderes sein kann, sobald der Stream beginnt oder endet. */
+export function dependsOnLive(rule: Rule): boolean {
+  return rule.conditions.all.some((condition) => LIVE_FIELDS.has(condition.field));
+}
+
+/** Der Alert, dessen Text der Server erzeugt: der gespielte oder der Ersatz-Alert von Topfi; `null` ohne beide. */
+export function textAlertId(rule: Rule, forcedChoice: number | null): number | null {
+  const shown = previewOfRule(rule, forcedChoice);
+  return shown.kind === "alert" ? shown.alert_id : shown.kind === "topfi" ? shown.fallback_alert_id : null;
+}
+
 /**
  * Ob über der Regel eingeschaltete Regeln stehen, die vor ihr passen könnten. `own` sind die Regeln ihrer Art, `gifts` und `subs` die
- * der verschenkten Subs und der Subs, soweit geladen. Ein verschenktes Sub durchläuft beide (`gift`: Test als Geschenk).
+ * der verschenkten Subs und der Subs. Ein verschenktes Sub durchläuft beide (`gift`: Test als Geschenk). `undefined` heißt nicht
+ * geladen: Entscheidet diese Liste mit, könnte dort eine Regel stehen, also `true`.
  */
 export function hasRulesAbove(rule: RuleDraft, { own, gifts, subs, gift }: {
-  own: readonly Rule[]; gifts: readonly Rule[]; subs: readonly Rule[]; gift: boolean;
+  own: readonly Rule[] | undefined; gifts: readonly Rule[] | undefined; subs: readonly Rule[] | undefined; gift: boolean;
 }): boolean {
+  // Mitlaufende Sub-Regeln stehen nur über dem „Sonst“ der Geschenke.
+  const subsAbove = rule.event_type === "channel.subscription.gift" && rule.is_fallback;
+  if (!own || (gift && !gifts) || (subsAbove && !subs)) return true;
   const line = rule.id > 0 ? own.map((item) => item.id === rule.id ? rule : item) : withNewRule(rule, own);
-  const order = gift ? mergeGiftRules(gifts, line) : rule.event_type === "channel.subscription.gift" ? mergeGiftRules(line, subs) : line;
+  const order = gift ? mergeGiftRules(gifts!, line) : subsAbove ? mergeGiftRules(line, subs!) : line;
   return order.slice(0, Math.max(0, order.findIndex((item) => item.id === rule.id))).some((item) => item.enabled);
 }
 
@@ -87,9 +105,12 @@ export interface ShortVerdict { text: string; tone: "yes" | "no" | "note" }
 /** Die Antwort, für die es keine Prüfung braucht: ohne Bedingungen und mit der Tabelle „Video je Person“ allein, sonst `null`. */
 export function verdictWithoutCheck(rule: Rule, above: boolean): ShortVerdict | null {
   if (visibleConditions(rule).length > 0) return null;
-  if (!hasPersonalTable(rule)) return matches(rule, above, "greift immer", "immer greifen");
-  return personalPeople(rule).length === 0 ? misses(rule, "bei niemandem")
-    : matches(rule, above, "greift bei den Personen der Liste", "bei den Personen der Liste greifen");
+  if (hasPersonalTable(rule) && personalPeople(rule).length === 0) return misses(rule, "bei niemandem");
+  // Ob der Cooldown gerade läuft, prüft hier niemand, also steht er dabei, und „immer“ gilt nicht.
+  const cooldown = rule.cooldown_s > 0;
+  const verdict = hasPersonalTable(rule) ? matches(rule, above, "greift bei den Personen der Liste", "bei den Personen der Liste greifen")
+    : cooldown ? matches(rule, above, "greift", "greifen") : matches(rule, above, "greift immer", "immer greifen");
+  return cooldown ? { ...verdict, text: verdict.text + ", außer im Cooldown" } : verdict;
 }
 
 export function verdictOfCheck({ rule, matched, conditions }: RuleCheckResult, above: boolean, lists: RuleListItem[]): ShortVerdict {

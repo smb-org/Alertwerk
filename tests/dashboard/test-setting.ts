@@ -16,9 +16,10 @@ export async function ruleAnswered(): Promise<string> {
   return ruleAnswer()!;
 }
 
-/** Wartet auf das Ergebnis und klappt es auf. */
+/** Wartet auf das Ergebnis und klappt es auf, bis auch der Vergleich mit echten Ereignissen da ist. */
 export async function openRuleCheck(): Promise<void> {
   await ruleAnswered();
   if (!document.querySelector("[data-rule-verdict]")) fireEvent.click(document.querySelector("[data-rule-check]")!);
   expect(document.querySelector("[data-rule-verdict]")).not.toBeNull();
+  await vi.waitFor(() => expect(document.querySelector("[data-rule-history]")?.textContent ?? "").not.toContain("wird geprüft"), { timeout: 3_000 });
 }

@@ -22,12 +22,12 @@ import { RuleListPanel } from "./RuleListPanel";
 import { RulePreview, type PreviewSource } from "./RulePreview";
 import { RuleLineHead } from "./RuleLineHead";
 import { RuleTestPanel, type RuleAnswer } from "./RuleTestPanel";
-import { previewOfRule } from "./rule-preview";
-import { hasRulesAbove, ruleCheck, verdictWithoutCheck } from "./rule-check";
+import { dependsOnLive, hasRulesAbove, ruleCheck, textAlertId, verdictWithoutCheck } from "./rule-check";
 import { useRuleCheck } from "./use-rule-check";
 import { revealRuleEditor } from "./reveal-editor";
 import { RUN_ACTIONS_ASK } from "../live/RunActionsCheck";
 import { confirmLive } from "../shell/live-ask";
+import { useLiveSince } from "../shell/LiveBlock";
 import { toast } from "../shell/toast";
 import { conditionObject, defaultConditionValue, isListCondition } from "./rule-conditions";
 import { makeBlankRule, makeRuleCopy, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
@@ -379,28 +379,31 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     conditions: rulePayload(checkSource).conditions as Rule["conditions"] } : checkSource, catalog[checkSource.event_type], testInput,
   { gift: giftTest, person: testPerson }), [checkDraft, checkSource, giftTest, testInput, testPerson]);
 
-  // Ob die Regel damit greift, steht immer daneben. Von den Regeln darüber zählt, was geladen ist.
+  // Ob die Regel damit greift, steht immer daneben. Sind Regeln nicht geladen, bleibt offen, was darüber steht.
   const loadedRules = (type: RuleEventType, listed: Rule[] | undefined) =>
-    listed ?? allRulesQuery.data?.rules.filter((rule) => rule.event_type === type) ?? noRules;
+    listed ?? allRulesQuery.data?.rules.filter((rule) => rule.event_type === type);
   const opened = active && view === "line" && (creating || selectedSaved !== null);
   const above = opened && hasRulesAbove(checkSource, { own: loadedRules(eventType, rulesQuery.data?.rules), gift: giftTest,
     gifts: loadedRules("channel.subscription.gift", undefined), subs: loadedRules("alertwerk.sub", subRulesQuery.data?.rules) });
   const certain = opened ? verdictWithoutCheck(checkSource, above) : null;
   const nameless = checkDraft && draft.name.trim() === "";
-  // Der erzeugte Text stammt aus dem Alert, den die Vorschau zeigt: Ändert er sich, wird neu geprüft.
-  const shownAlert = previewOfRule(checkSource, forceChoiceIsValid ? forcedChoiceIndex : null);
+  // Der erzeugte Text stammt aus diesem Alert: Ändert er sich, wird neu geprüft.
+  const textAlert = textAlertId(checkSource, forceChoiceIsValid ? forcedChoiceIndex : null);
+  // Liest nur mit: abgefragt wird der Status vom Kopf. Scheitert das, gilt der letzte bekannte.
+  const isLive = Boolean(useLiveSince(channelId, false).status.data?.live_since);
   const checked = useRuleCheck({
     api, subject: selectedKey ?? "", ready: confirmed && !alertsQuery.isPending && !write.isPending,
     check: !opened || certain || nameless ? null : ruleCheck({ rule: checkSource, saved: selectedSaved, draft: checkDraft, gift: giftTest,
       forcedChoice: forceChoiceIsValid ? forcedChoiceIndex : null, fields: personCheckFields(test.fields, testPerson) }),
-    stamp: [selectedSaved?.revision, shownAlert.kind === "alert" && alerts.find((item) => item.id === shownAlert.alert_id)?.revision]
+    stamp: [selectedSaved?.revision, textAlert, alerts.find((item) => item.id === textAlert)?.revision, dependsOnLive(checkSource) && isLive]
   });
   // Kommen die Regeln nicht, käme auch die Prüfung nie dran; der Klick lädt sie dann neu.
   const stuck = checked.pending && rulesQuery.isError && !rulesQuery.isFetching;
+  if (stuck && checked.open) checked.show(false);
   const answer: RuleAnswer | null = !opened ? null
     : certain ? { verdict: certain }
     : nameless ? { verdict: { text: "Zum Prüfen fehlt ein Name", tone: "note" } }
-    : stuck ? { outcome: { kind: "failed", reason: "Die Regeln konnten nicht geladen werden." }, pending: false, above,
+    : stuck ? { ...checked, outcome: { kind: "failed", reason: "Die Regeln konnten nicht geladen werden." }, pending: false, above,
       retry: () => { void rulesQuery.refetch(); } }
     : { ...checked, above };
 

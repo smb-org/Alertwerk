@@ -471,6 +471,17 @@ describe("testing a sub rule as a gift", () => {
     fireEvent.click(document.querySelector("#rules [data-rule-id='1'] .rule-info") as HTMLButtonElement);
     await vi.waitFor(() => expect(ruleAnswer()).toBe("greift immer"));
   });
+
+  it.each([["fail", "greift immer, wenn keine Regel darüber passt"], ["are empty", "greift immer"]])(
+    "answers a gift test when the gift rules %s", async (state, text) => {
+      mountSub([makeRule({ id: 7, include_gifts: true })], (url) => state === "fail" && url.pathname.endsWith("/rules") &&
+        url.searchParams.get("event_type") !== "alertwerk.sub" ? Response.json({ error: "boom" }, { status: 500 }) : undefined);
+      await openSubRule(7);
+      // Als Sub zählen die Geschenk-Regeln nicht.
+      await vi.waitFor(() => expect(ruleAnswer()).toBe("greift immer"));
+      fireEvent.click(asChoice("gift")!);
+      await vi.waitFor(() => expect(ruleAnswer()).toBe(text));
+    });
 });
 
 describe("rule preview with the gift flag", () => {

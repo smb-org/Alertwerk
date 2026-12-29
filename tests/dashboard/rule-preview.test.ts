@@ -16,12 +16,12 @@ describe("previewOfRule", () => {
     expect(previewOfRule(rule([[0, alert(1)], [40, nothing], [35, counter, alert(3)], [25, alert(4)]]), null))
       .toEqual({ kind: "alert", alert_id: 3, variant: { index: 2, count: 4, weight: 35 } });
     expect(previewOfRule(rule([[0, alert(1)], [100, topfi]]), null))
-      .toEqual({ kind: "topfi", variant: { index: 1, count: 2, weight: 100 } });
+      .toEqual({ kind: "topfi", fallback_alert_id: 9, variant: { index: 1, count: 2, weight: 100 } });
   });
 
   it("names no variant when there is only one", () => {
     expect(previewOfRule(rule([[100, alert(1)]]), null)).toEqual({ kind: "alert", alert_id: 1 });
-    expect(previewOfRule(rule([[100, topfi]]), null)).toEqual({ kind: "topfi" });
+    expect(previewOfRule(rule([[100, topfi]]), null)).toEqual({ kind: "topfi", fallback_alert_id: 9 });
     expect(previewOfRule(rule([]), null)).toEqual({ kind: "none" });
   });
 

@@ -710,9 +710,18 @@ test("an open draft survives switching rules and can be checked without saving",
   // Die Prüfung nimmt den Entwurf, speichert ihn aber nicht; die Seite bleibt dabei stehen.
   const form = await page.locator("#rule-form").boundingBox();
   await expect(page.locator("[data-rule-answer]")).toHaveAttribute("aria-busy", "false");
+  // Der Vergleich mit echten Ereignissen kommt erst mit dem Aufklappen; dabei ändert das Fenster seine Größe nicht.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/preview", async (route) => { await held; await route.continue(); });
   await page.locator("[data-rule-check]").click();
   await expect(page.locator("[data-rule-results]")).toContainText("Geprüft: ungespeicherter Entwurf");
+  await expect(page.locator("[data-rule-history]")).toHaveText("Echte Ereignisse: wird geprüft …");
+  const details = await page.locator(".test-pop").boundingBox();
+  release();
   await expect(page.locator("[data-rule-history]")).toHaveText(/hätten gepasst|Noch keine/);
+  expect(await page.locator(".test-pop").boundingBox()).toEqual(details);
+  await page.unroute("**/preview");
   expect(await page.locator("#rule-form").boundingBox()).toEqual(form);
   expect(dialogs).toEqual([]);
 

@@ -13,12 +13,11 @@ import { effectiveTestPerson } from "./rule-test-person";
 import { SUB_KIND_TYPES, type RuleTestInput, type RuleTestValues, type SubKind } from "./rule-test-values";
 import { conditionText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
-import type { RuleCheckOutcome } from "./use-rule-check";
+import type { RuleCheckState } from "./use-rule-check";
 
 /** Ob die Regel mit den Testwerten greift: ohne Prüfung klar, oder das letzte Ergebnis und ob schon ein neues unterwegs ist. */
-export type RuleAnswer = { verdict: ShortVerdict } | {
-  outcome: RuleCheckOutcome | null; pending: boolean; retry: () => void;
-  /** Über ihr stehen eingeschaltete Regeln; die prüft der Server hier nicht mit. */
+export type RuleAnswer = { verdict: ShortVerdict } | RuleCheckState & {
+  /** Über ihr stehen eingeschaltete Regeln, oder das ist nicht bekannt; der Server prüft sie hier nicht mit. */
   above: boolean;
 };
 
@@ -74,19 +73,19 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
   const checked = answer && "outcome" in answer ? answer : null;
   const pending = checked?.pending ?? false;
   const result = checked?.outcome?.kind === "result" ? checked.outcome.result : null;
-  // Auf- und zugeklappt wird nur von Hand. Mit dem Ergebnis geht auch sein Fenster und kommt nicht von selbst wieder.
-  const [open, setOpen] = useState(false);
-  if (open && !result) setOpen(false);
+  // Auf- und zugeklappt wird nur von Hand.
+  const open = checked?.open ?? false;
+  const show = checked?.show;
   useEffect(() => { if (open) heading.current?.focus({ preventScroll: true }); }, [open]);
   useEffect(() => {
     if (!open) return;
     // Wie bei jedem Fenster schließt ein Klick daneben. Die Testzeile gehört dazu, Dialoge zählen nicht als daneben.
     const closeOutside = (event: Event) => {
-      if (event.target instanceof Element && !event.target.closest("dialog") && !bar.current?.contains(event.target)) setOpen(false);
+      if (event.target instanceof Element && !event.target.closest("dialog") && !bar.current?.contains(event.target)) show?.(false);
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () => document.removeEventListener("pointerdown", closeOutside, true);
-  }, [open]);
+  }, [open, show]);
   /** Das Ergebnis; ist es kein Knopf, der Text mit den Testwerten. */
   function focusTrigger() {
     (details.current ?? values.current)?.focus({ preventScroll: true });
@@ -101,7 +100,7 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
   }, [clickable, open]);
   function close() {
     focusTrigger();
-    setOpen(false);
+    show?.(false);
   }
   const title = "Testwerte einstellen für " + target + ": " + [who, ...facts].filter(Boolean).join(" · ");
   const content = short && <>
@@ -128,12 +127,12 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
         {clickable ? <button type="button" ref={details} className="link-plain float-trigger" data-rule-check title={hint}
           {...(result ? { "aria-expanded": open } : {})}
           onClick={() => {
-            if (result) setOpen(!open);
+            if (result) checked!.show(!open);
             else if (!pending) checked!.retry();
           }}>{content}</button>
           : <span className="test-answer-plain" title={hint}>{content}</span>}
       </div>
-      {open && result && <CheckDetails result={result} above={checked!.above} pending={pending} lists={lists} heading={heading} onClose={close} />}
+      {open && result && <CheckDetails result={result} above={checked!.above} pending={pending} counting={checked!.counting} lists={lists} heading={heading} onClose={close} />}
     </div>}
     <div className="test-act">
       <button type="button" className="btn-primary" data-rule-test-send data-quiet={dirty || undefined}
@@ -179,8 +178,8 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
 }
 
 /** Das Ergebnis im Einzelnen: je Bedingung, der Vergleich mit echten Ereignissen und was die Prüfung offen lässt. */
-function CheckDetails({ result, above, pending, lists, heading, onClose }: {
-  result: RuleCheckResult; above: boolean; pending: boolean; lists: RuleListItem[]; heading: Ref<HTMLElement>; onClose: () => void;
+function CheckDetails({ result, above, pending, counting, lists, heading, onClose }: {
+  result: RuleCheckResult; above: boolean; pending: boolean; counting: boolean; lists: RuleListItem[]; heading: Ref<HTMLElement>; onClose: () => void;
 }) {
   const { verdict, open } = verdictText(result, above);
   const { rule, history, text } = result;
@@ -191,7 +190,8 @@ function CheckDetails({ result, above, pending, lists, heading, onClose }: {
         <b ref={heading} className="float-title" tabIndex={-1} data-rule-verdict>{verdict}</b>
         {open && <span>{open}</span>}
         <span>{result.draft ? "Geprüft: ungespeicherter Entwurf" : "Geprüft: gespeicherte Regel"}</span>
-        {history && <span data-rule-history title={"Die letzten " + String(history.limit) +
+        {/* Die Zeile steht vom Aufklappen an da, so rückt nichts nach. */}
+        {counting ? <span data-rule-history>Echte Ereignisse: wird geprüft …</span> : history && <span data-rule-history title={"Die letzten " + String(history.limit) +
           " echten Ereignisse, ohne Tests. Reihenfolge, Cooldown und Zufall zählen nicht."}>{historyText(history)}</span>}
         {text && <span data-rule-text>{(result.delegated ? "Text im Ersatz-Alert: „" : "Text im Alert: „") + text + "“"}</span>}
       </p>
