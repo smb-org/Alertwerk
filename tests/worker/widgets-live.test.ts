@@ -194,7 +194,7 @@ describe("hiding by itself", () => {
         ctx.writeKv("schema_version", version);
         expect(nextWidgetDueAt(ctx), version).toBe(at);
       }
-      ctx.writeKv("schema_version", "18");
+      ctx.writeKv("schema_version", "19");
     });
   });
 
@@ -212,10 +212,10 @@ describe("hiding by itself", () => {
       return real.apply(this as typeof prototype, args);
     });
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "18" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "19" }]);
     await channel.rpc.drainBackgroundWorkForTest!();
     expect(versions).toContain("12");
-    expect(versions).toContain("18");
+    expect(versions).toContain("19");
     expect(new Set(nextWake.mock.settledResults.map((result) => result.type))).toEqual(new Set(["fulfilled"]));
   });
 

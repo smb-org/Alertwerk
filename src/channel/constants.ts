@@ -12,6 +12,8 @@ export const PENDING_EVAL_LIMIT = 10;
 export const PENDING_CHAT_EVAL_LIMIT = 10;
 export const REMOTE_FETCH_CONCURRENCY = 6;
 export const ALERT_LIMIT = 100;
+/** The first scene, the one without a row in `overlay`. */
+export const MAIN_OVERLAY = "main";
 export const USER_LIST_LIMIT = 100;
 export const LIST_MEMBER_LIMIT = 5_000;
 export const CLEANUP_INTERVAL_MS = 60 * 60_000;

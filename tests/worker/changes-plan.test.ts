@@ -46,7 +46,7 @@ describe("Anfrage", () => {
     expect((await send(channel, "POST", "/changes/restore/plan", { seqs: [seq] }, stranger)).status).toBeGreaterThanOrEqual(400);
   });
 
-  it("lehnt beim Prüfen Stände der Version 19 ab, statt zu scheitern", async () => {
+  it("lehnt beim Prüfen Stände der Version 20 ab, statt zu scheitern", async () => {
     const channel = await addChannel();
     const old = await newAlert(channel, "Alt");
     const later = await newAlert(channel, "Neu");
@@ -54,9 +54,9 @@ describe("Anfrage", () => {
     const laterSeq = await remove(channel, "/alerts", later);
     onSchema19.add(channel);
     await raiseToSchema19(env.CHANNEL.getByName(channel.id));
-    await sql(channel, "UPDATE change_element SET state_version = 19 WHERE seq = ?", laterSeq);
+    await sql(channel, "UPDATE change_element SET state_version = 20 WHERE seq = ?", laterSeq);
     const sceneSeq = await insertEntry(channel);
-    await insertElement(channel, sceneSeq, { kind: "overlay", key: "szene", name: "Hoch", state_version: 19,
+    await insertElement(channel, sceneSeq, { kind: "overlay", key: "szene", name: "Hoch", state_version: 20,
       before: { name: "Hoch", w: 1_080, h: 1_920 } });
 
     const alone = await check(channel, [oldSeq]);

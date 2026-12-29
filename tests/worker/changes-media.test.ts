@@ -671,7 +671,7 @@ describe("Papierkorb", () => {
     await sql(channel, "UPDATE kv SET value = '99' WHERE key = 'schema_version'");
     expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, { trashed_at: media.trashed_at }, 503)).toEqual({ error: "delete_locked" });
     expect(await mediaRow(channel, media.id as number)).toMatchObject([{ trashed_at: expect.any(Number) }]);
-    await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
   });
 
   it("Zurückholen und Leeren gleichzeitig: genau eines gewinnt", async () => {

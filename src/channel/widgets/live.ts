@@ -1,6 +1,7 @@
 import type { HotWordPick } from "../../shared/hot-words";
 import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
 import { storedSchemaVersion, type ChangeContext } from "../changes/context";
+import { MAIN_OVERLAY } from "../constants";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
@@ -12,7 +13,9 @@ import { decodeWidgetSettings, hasPlace, isPlaced, placeOf, readWidgets } from "
 
 /*
  * Which widgets are shown: the rows of `widget_live`. It is operation, not configuration, so nothing here writes an entry
- * in the history. Nothing here plans an alarm either: whoever shows or hides calls `nextWake()` afterwards, which asks
+ * in the history. `widget_live_overlay` says in which scenes a run is shown (`shown_at`: since when there; `run_at`: the
+ * `shown_at` of the run): whoever writes or removes a row of `widget_live` does that with its rows there. Nothing reads
+ * them yet. Nothing here plans an alarm either: whoever shows or hides calls `nextWake()` afterwards, which asks
  * `nextWidgetDueAt`.
  *
  * Every open overlay page that can show widgets hears of them, not only the one that gets the alerts. Showing and hiding
@@ -56,11 +59,15 @@ export function writeShown(ctx: WidgetContext, id: number, now: number, answers:
   if (serverKind(row.kind).isEmpty(settings)) return { ok: false, error: "widget_empty", status: 409 };
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
     id, now, now + info.hideAfterMs(settings), now, encodeData(answers ? startRound(answers) : serverKind(row.kind).start(settings)));
+  ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ?", id);
+  ctx.sql.exec("INSERT INTO widget_live_overlay (widget_id, overlay, shown_at, run_at) VALUES (?, ?, ?, ?)",
+    id, MAIN_OVERLAY, now, now);
   return { ok: true };
 }
 
 /** `hideWidget` without `announceSwitch`. Returns whether the widget was shown. */
 export function writeHidden(ctx: Sql, id: number): boolean {
+  ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ?", id);
   return ctx.sql.exec("DELETE FROM widget_live WHERE widget_id = ? RETURNING widget_id", id).toArray().length > 0;
 }
 
@@ -147,6 +154,8 @@ export function currentData(ctx: RoundContext): (row: { id: number; kind: string
 
 /** Hides what is due by `now` and returns how many widgets that were. The caller sends the message. */
 export function hideDueWidgets(ctx: Sql, now: number): number {
+  // First, while `widget_live` still says which ones are due.
+  ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id IN (SELECT widget_id FROM widget_live WHERE hide_at <= ?)", now);
   return ctx.sql.exec("DELETE FROM widget_live WHERE hide_at <= ? RETURNING widget_id", now).toArray().length;
 }
 
@@ -161,6 +170,7 @@ export function nextWidgetDueAt(ctx: ChangeContext): number | null {
 
 /** Hides every widget, without a message: this is for a suspension, which closes the pages, and they clear themselves then. */
 export function clearWidgetLive(ctx: Sql): void {
+  ctx.sql.exec("DELETE FROM widget_live_overlay");
   ctx.sql.exec("DELETE FROM widget_live");
 }
 

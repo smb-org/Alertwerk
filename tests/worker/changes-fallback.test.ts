@@ -200,7 +200,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    expect(await schemaVersion(channel)).toBe("18");
+    expect(await schemaVersion(channel)).toBe("19");
 
     const alert = await createAlert(channel, "Rückfall-Alert");
     const saved = await apiJson(channel, `/alerts/${alert.id}`, "PUT",
@@ -212,7 +212,7 @@ describe("schema 17 and the fallback from a later schema", () => {
       { isTest: true })).toBe("accepted");
     expect(await sql(channel, "SELECT status, rule_id FROM event WHERE message_id = 'fallback-event'"))
       .toEqual([{ status: "queued", rule_id: rule.id }]);
-    expect(await schemaVersion(channel)).toBe("18");
+    expect(await schemaVersion(channel)).toBe("19");
   });
 
   it("startet auf Schema 19 neu, ohne zu migrieren", async () => {
@@ -306,7 +306,7 @@ describe("schema 17 and the fallback from a later schema", () => {
       }
     });
     expect(outcome).toBe("invalid_schema_version");
-    await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '19' WHERE key = 'schema_version'");
   });
 
   it("loses nothing while the history of a later version is out of reach", async () => {
