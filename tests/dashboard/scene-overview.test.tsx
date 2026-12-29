@@ -1919,3 +1919,53 @@ describe("Topfi-Platzierung ohne Alert-Liste", () => {
     expect(app.topfiStatusAborted).toBe(false);
   });
 });
+
+describe("„Duplizieren“ in der Alert-Übersicht", () => {
+  /** Die Testhülle kennt kein `POST /alerts`; hier antwortet der Server darauf. */
+  function answerPost(respond: (body: Record<string, unknown>) => Response): Array<Record<string, unknown>> {
+    const posts: Array<Record<string, unknown>> = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (init.method !== "POST" || !String(input).endsWith("/alerts")) return inner(input, init);
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      posts.push(body);
+      return respond(body);
+    });
+    return posts;
+  }
+
+  const created = (body: Record<string, unknown>): Response =>
+    Response.json({ id: 42, record_id: "copy-record", name: body.name, revision: 0, doc: body.doc }, { status: 201 });
+
+  it("nennt das Original, damit die Kopie dessen Plätze in allen Szenen bekommt", async () => {
+    const alert = sceneAlert();
+    renderSceneSection(alert);
+    const posts = answerPost(created);
+    fireEvent.click(await screen.findByRole("button", { name: "Raid duplizieren" }));
+
+    await screen.findByText("Alert dupliziert.");
+    expect(posts).toEqual([{ name: "Raid Kopie", doc: alert.doc, expected_revision: 0, copy_of: "scene-alert-record" }]);
+  });
+
+  it("schickt bei einem neuen Alert kein `copy_of`", async () => {
+    renderSceneSection();
+    const posts = answerPost(created);
+    await screen.findByRole("button", { name: "Raid öffnen" });
+    fireEvent.click(screen.getByRole("button", { name: "Neuer Alert" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Alert-Name" }), { target: { value: "Frisch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).not.toHaveProperty("copy_of");
+  });
+
+  it("sagt, dass das Original gelöscht wurde, und legt nichts an", async () => {
+    renderSceneSection();
+    answerPost(() => Response.json({ error: "validation_failed", fields: [{ field: "copy_of", code: "not_found" }] },
+      { status: 400 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Raid duplizieren" }));
+
+    await screen.findByText("Dieser Alert wurde gelöscht. Lade die Seite neu.");
+    expect(screen.queryByRole("button", { name: "Raid Kopie öffnen" })).toBeNull();
+  });
+});

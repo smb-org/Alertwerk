@@ -298,7 +298,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const duplicateWrite = useWrite<{ alert: EditorAlert; name: string }, EditorAlert>({
     channelId, resource: "alerts",
     fn: ({ alert, name }) => request<EditorAlert>(`${api}/alerts`, {
-      method: "POST", body: { name, doc: alert.doc, expected_revision: 0 }
+      method: "POST", body: { name, doc: alert.doc, expected_revision: 0, copy_of: alert.record_id }
     })
   });
   const deleteWrite = useWrite<{ alert: EditorAlert; body: AlertDeleteBody }, true>({
@@ -755,6 +755,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       toast("Alert dupliziert.");
     } catch (error) {
       toast(error instanceof ApiError && error.code === "alert_name_exists" ? "Ein Alert mit diesem Namen existiert bereits." :
+        isOriginalGone(error) ? "Dieser Alert wurde gelöscht. Lade die Seite neu." :
         historyError(error) ?? "Alert konnte nicht dupliziert werden.", "error");
     } finally { setPending(alert.id, false); }
   }
@@ -1126,6 +1127,12 @@ function clampTopfiPlacement(frame: { x: number; y: number; sw: number }): { x: 
   const sw = Math.max(100 / 1920 * 100, Math.min(100, frame.sw));
   const heightPct = sw * 1920 / 1080;
   return { x: Math.max(0, Math.min(100, frame.x)), y: Math.max(-heightPct, Math.min(100 - heightPct, frame.y)), sw };
+}
+
+/** Der Server findet das Original nicht mehr, dessen Plätze die Kopie bekommen sollte. */
+function isOriginalGone(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "validation_failed" &&
+    (error.data?.fields?.some(({ field }) => field === "copy_of") ?? false);
 }
 
 function isPlacementConflict(error: unknown): error is ApiError {
