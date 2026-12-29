@@ -88,7 +88,7 @@ export function Check({ channelId, entries, foreign, onClose, onDone }: {
       setNotice(next === null ? "Ein Eintrag ist inzwischen abgelaufen." : "Inzwischen geändert, bitte noch einmal prüfen.");
     } else if (result.error instanceof ApiError && result.error.code === "in_use") {
       const events = Array.isArray(data?.used_by) ? data.used_by.length : 1;
-      setNotice(`Noch nicht möglich: ${String(events)} wartende oder laufende ${events === 1 ? "Ausgabe braucht" : "Ausgaben brauchen"} das Importierte noch. Danach erneut versuchen.`);
+      setNotice(`Noch nicht möglich: ${String(events)} wartende oder laufende ${events === 1 ? "Ausgabe braucht" : "Ausgaben brauchen"} noch, was sich ändern würde. Danach erneut versuchen.`);
     } else setNotice(displayError(result.error));
   }
 

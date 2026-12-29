@@ -5,12 +5,13 @@ import type { StoredListMember, StoredWidgetPlace } from "./state";
  * What applying a plan has to write, in this order. `source_seq` is the entry whose state comes back, for
  * `change_element.source_seq`. Everything is final: ids, names, references and weights are used as they are.
  *
- * Not in here, because it depends on the moment of writing: `revision`, `updated_at` and the activation of a chat rule.
+ * Not in here, because it depends on the moment of writing: `revision`, `updated_at`, the activation of a chat rule and the
+ * new address of a scene, which is a secret besides.
  *
  * `doc`, `columns`, `upsert` and `remove` can be large, and together larger than the memory of the object. So they may be
  * read from the history each time they are asked for: take each one once, right before it is written.
  */
-export type RestoreStep = RemoveStep | MediaStep | CounterStep | WidgetStep | ListStep | ListMembersStep | AlertStep | RuleStep | RuleOrderStep |
+export type RestoreStep = RemoveStep | MediaStep | CounterStep | OverlayStep | WidgetStep | ListStep | ListMembersStep | AlertStep | RuleStep | RuleOrderStep |
   SettingsStep;
 
 interface Step { key: string; source_seq: number }
@@ -71,6 +72,15 @@ export interface AlertStep extends Step {
   places: StoredAlertPlace[] | null;
 }
 
+/** Of the first scene (`main`) there is only the name, so `id` and `size` are null and it is always an `update`. */
+export interface OverlayStep extends Step {
+  kind: "overlay";
+  op: "insert" | "update";
+  id: number | null;
+  name: string;
+  size: { w: number; h: number } | null;
+}
+
 /** `settings` is the text for the column, `places` are all places of the widget. */
 export interface WidgetStep extends Step {
   kind: "widget";
@@ -114,13 +124,14 @@ export interface RuleStep extends Step { kind: "rule"; op: "insert" | "update"; 
 export interface RuleOrderStep { kind: "rule_order"; key: string; source_seq: number | null; record_ids: string[] }
 
 /**
- * The whole content of a group, as `readSettings` gives it, for Topfi with the scene it is in today. A setting that is
+ * The whole content of a group, as `readSettings` gives it, for Topfi with the scene it is in afterwards. A setting that is
  * missing in `values` was never saved.
  */
 export interface SettingsStep extends Step { kind: "settings"; values: Record<string, unknown> }
 
+/** Scenes come before whatever is in them. */
 const ORDER: ReadonlyArray<RestoreStep["kind"]> =
-  ["remove", "media", "list", "list_members", "counter", "widget", "alert", "rule", "rule_order", "settings"];
+  ["remove", "media", "list", "list_members", "counter", "overlay", "widget", "alert", "rule", "rule_order", "settings"];
 
 const REMOVAL_ORDER: readonly ImportedKind[] = ["rule", "alert", "list", "counter", "widget"];
 

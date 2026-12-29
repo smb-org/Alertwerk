@@ -1745,7 +1745,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
       shownWidgets: () => shownWidgets(this.widgetContext()),
       notifyWidgets: () => { this.notifyWidgets(); }
     }, input);
-    if (answer.status === 200) await this.nextWake();
+    if (answer.status === 200) {
+      // Before the wake: an alert only waits for scenes that have their token.
+      await this.refreshOverlayTokens();
+      await this.nextWake();
+    }
     return { status: answer.status, json: JSON.stringify(answer.body) };
   }
 

@@ -73,7 +73,7 @@ const click = (element: Element) => act(async () => { fireEvent.click(element); 
 describe("Gründe", () => {
   const codes: RestoreIssueCode[] = ["name_taken", "alert_missing", "list_missing", "webhook_missing", "media_missing",
     "counter_missing", "limit_reached", "fallback_exists", "state_lost", "old_format", "corrupt", "chat_slot_full",
-    "topfi_not_configured", "not_restorable"];
+    "topfi_not_configured", "overlay_missing", "not_restorable"];
 
   it("has its own sentence for every code", () => {
     const texts = codes.map((code) => issueText({ code, name: "X", free: 2 }, { new_name: "Neu" }));

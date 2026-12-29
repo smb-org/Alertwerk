@@ -731,7 +731,7 @@ describe("Einträge aus Schema 19, nach einem Rückfall", () => {
 
     const all = await list(channel);
     expect(all.entries.map((entry: Json) => [entry.action, entry.elements[0].kind, entry.elements[0].name, entry.restorable]))
-      .toEqual([["delete", "overlay", "Quer", false], ["update", "overlay", "Quer", false],
+      .toEqual([["delete", "overlay", "Quer", true], ["update", "overlay", "Quer", true],
         ["create", "overlay", "Quer", false]]);
     expect(await list(channel, "?deleted=1")).toMatchObject({ entries: [{ seq: seqs[2] }], deleted_count: 1 });
     const [created, updated, deleted] = await Promise.all(seqs.map(async (seq) => (await detail(channel, seq)).elements[0] as Json));

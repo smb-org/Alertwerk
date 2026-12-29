@@ -39,7 +39,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).
     - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Widgets, Szenen, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `members.ts` (Eintrag zu einer Rollenänderung), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).
     - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
-    - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge und Medien endgültig entfernen).
+    - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge, ruhende Plätze gelöschter Szenen und Medien endgültig entfernen).
     - Chat-Platz: `chat-activation.ts` (zurückgeholte Chat-Regeln vormerken, nach bestätigtem Platz einschalten, sonst aufgeben; Bedarf eines Kanals an EventSub-Typen und Chat-Platz).
     - Verweise und Revision: `references.ts` (Verweise von Regeln, Alerts und Widgets), `revision.ts` (Höchststand der Revision).
     - Abrufen: `list.ts` (Liste und Detail).

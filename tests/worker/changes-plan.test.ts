@@ -63,7 +63,7 @@ describe("Anfrage", () => {
     const mixed = await check(channel, [laterSeq, sceneSeq, oldSeq]);
     expect(mixed).toMatchObject({ applicable: true, counts: { full: 1, limited: 0, impossible: 2 } });
     expect(codes(element(mixed, later.record_id as string))).toEqual(["old_format"]);
-    expect(codes(element(mixed, "szene"))).toEqual(["not_restorable"]);
+    expect(codes(element(mixed, "szene"))).toEqual(["old_format"]);
     expect(element(mixed, old.record_id as string)).toEqual(element(alone, old.record_id as string));
     const steps = async (seqs: number[]): Promise<unknown[]> => (await planned(channel, { seqs })).steps;
     expect(await steps([laterSeq, sceneSeq, oldSeq])).toEqual(await steps([oldSeq]));

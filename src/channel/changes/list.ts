@@ -19,11 +19,11 @@ const RECORDS = [["alert", "SELECT record_id FROM alert"], ["rule", "SELECT reco
   ["widget", "SELECT record_id FROM widget"], ["overlay", "SELECT record_id FROM overlay"]] as const;
 
 /** Kinds of which a stored state can be applied again. Media have their own rule. */
-const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "widget",
-  "settings"];
+const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "overlay",
+  "widget", "settings"];
 
 const KINDS: readonly string[] = [...RESTORABLE, "media", "topfi_secret", "webhook_target", "link", "channel", "oauth",
-  "migration", "member", "overlay"];
+  "migration", "member"];
 
 /** Kinds of which `readElementState` can tell what there is today. */
 const READABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "counter", "widget", "overlay", "settings", "media"];
@@ -185,6 +185,8 @@ function trashedByEntry(ctx: ReadContext, entry: EntryRow): number | null {
 
 /** See `ChangeListEntry.restorable`. */
 function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
+  // Only a copied scene is created with states of others. It stays, and so does what is in it.
+  if (entry.action === "create") return false;
   // A replaced file: the old one was gone, so there is no way back.
   if (entry.origin === "rollback" || entry.reason?.startsWith("media_file")) return false;
   const trashedSince = now - MEDIA_TRASH_RETENTION_MS;
