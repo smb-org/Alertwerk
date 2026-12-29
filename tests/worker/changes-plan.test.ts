@@ -1,13 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:test";
+import { afterEach, describe, expect, it } from "vitest";
 import { handleRequest } from "../../src/index";
 import { MEDIA_TRASH_RETENTION_MS, type ChatSlotState } from "../../src/shared/changes";
 import schema17 from "../fixtures/changes/schema-17.json";
 import { addChannel, addManager, call, chat, check, codes, directory, element, identity, IGNORE, insertElement,
   insertEntry, lastSeq, manageChannels, merge, newAlert, newRule, person, planned, play, remove, save, send, snapshot,
   sql, step, testEnv, video, type Channel, type Json, type Person } from "./restore-fixtures";
+import { leaveSchema19, raiseToSchema19 } from "./schema-19";
 import { uniqueTwitchId } from "./test-ids";
 
 manageChannels();
+
+const onSchema19 = new Set<Channel>();
+afterEach(async () => {
+  for (const channel of onSchema19) await leaveSchema19(env.CHANNEL.getByName(channel.id));
+  onSchema19.clear();
+});
 
 describe("Anfrage", () => {
   it("lehnt Ungültiges ab und kennt fehlende und abgelaufene Einträge nicht", async () => {
@@ -36,6 +44,29 @@ describe("Anfrage", () => {
     expect((await send(channel, "POST", "/changes/restore/plan", { seqs: [seq] }, manager)).status).toBe(200);
     const stranger = await person(uniqueTwitchId(), "fremd");
     expect((await send(channel, "POST", "/changes/restore/plan", { seqs: [seq] }, stranger)).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("lehnt beim Prüfen Stände der Version 19 ab, statt zu scheitern", async () => {
+    const channel = await addChannel();
+    const old = await newAlert(channel, "Alt");
+    const later = await newAlert(channel, "Neu");
+    const oldSeq = await remove(channel, "/alerts", old);
+    const laterSeq = await remove(channel, "/alerts", later);
+    onSchema19.add(channel);
+    await raiseToSchema19(env.CHANNEL.getByName(channel.id));
+    await sql(channel, "UPDATE change_element SET state_version = 19 WHERE seq = ?", laterSeq);
+    const sceneSeq = await insertEntry(channel);
+    await insertElement(channel, sceneSeq, { kind: "overlay", key: "szene", name: "Hoch", state_version: 19,
+      before: { name: "Hoch", w: 1_080, h: 1_920 } });
+
+    const alone = await check(channel, [oldSeq]);
+    const mixed = await check(channel, [laterSeq, sceneSeq, oldSeq]);
+    expect(mixed).toMatchObject({ applicable: true, counts: { full: 1, limited: 0, impossible: 2 } });
+    expect(codes(element(mixed, later.record_id as string))).toEqual(["old_format"]);
+    expect(codes(element(mixed, "szene"))).toEqual(["not_restorable"]);
+    expect(element(mixed, old.record_id as string)).toEqual(element(alone, old.record_id as string));
+    const steps = async (seqs: number[]): Promise<unknown[]> => (await planned(channel, { seqs })).steps;
+    expect(await steps([laterSeq, sceneSeq, oldSeq])).toEqual(await steps([oldSeq]));
   });
 
   it("Unbekanntes und nicht Zurückholbares ist nicht möglich und stört nichts", async () => {
