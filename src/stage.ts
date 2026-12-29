@@ -1598,8 +1598,11 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     addEventListener('resize',()=>{sizeCanvas(canvasSize,canvasPlace);resizeTopfi();});sizeCanvas(canvasSize,null);
     // hide_at is server time, and the clock of this computer may be wrong. The page therefore counts on from the time the
     // server rendered it; that lags by the loading time, so a widget never disappears too early.
+    // It also lags after the computer has slept. A shown_at is never later than the server time, so the newest one sets the
+    // clock forward, never back.
     const pageRenderedAt=${renderedAt},pageStartedAt=performance.now();
-    const serverNow=()=>pageRenderedAt+performance.now()-pageStartedAt;
+    let clockAhead=0;
+    const serverNow=()=>pageRenderedAt+performance.now()-pageStartedAt+clockAhead;
     const widgetLayer=document.getElementById('widgets');
     let widgetScene=canvasSize,widgetTimer=null;
     const sizeWidgets=()=>{
@@ -1623,7 +1626,9 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const dropWidgets=()=>{clearWidgets(widgetLayer);hideDueWidgets();};
     const showWidgets=(scene,items)=>{
       if(!scene||!(scene.w>0)||!(scene.h>0)||!Array.isArray(items))return;
-      widgetScene={w:scene.w,h:scene.h};sizeWidgets();renderWidgets(widgetLayer,widgetScene,items,serverNow(),{at:textImageAt,size:textImageSize});hideDueWidgets();
+      widgetScene={w:scene.w,h:scene.h};sizeWidgets();
+      for(const item of items)if(item&&Number.isFinite(item.shown_at))clockAhead+=Math.max(0,item.shown_at-serverNow());
+      renderWidgets(widgetLayer,widgetScene,items,serverNow(),{at:textImageAt,size:textImageSize});hideDueWidgets();
     };
     const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
     const dropEntrance=(playing,state)=>{

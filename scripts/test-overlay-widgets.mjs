@@ -628,6 +628,20 @@ await check("a widget that is hidden after more than an hour disappears on time"
   await page.close();
 });
 
+// Nach dem Ruhezustand: `performance.now` stand, die Serverzeit lief weiter.
+await check("a shown_at ahead of the clock of the page sets it forward, never back", async () => {
+  const page = await open();
+  const schedule = { every_min: 20, for_s: 30 };
+  page.show([textImage([{ text: "A" }], { shown: 5 * HOUR, settings: { schedule } })]);
+  assert.deepEqual(visibleOf(page), [0]);
+  await page.advanceTo(30_000);
+  assert.deepEqual(visibleOf(page), [], "the schedule runs");
+  // Ein älteres `shown_at` stellt die Uhr nicht zurück: Was vor der Zeit des neueren fällig war, bleibt fällig.
+  page.show([{ id: 2, hide: 4 * HOUR }, { id: 3, hide: 6 * HOUR }]);
+  assert.deepEqual(page.shown(), [3]);
+  await page.close();
+});
+
 await check("a playing alert does not notice", async () => {
   const play = async (messages) => {
     const page = await open();
