@@ -577,6 +577,8 @@ describe("Topfi in Szenen zurückholen", () => {
     gone.socket.close(1000, "gone");
     await vi.waitFor(async () => expect(await runInDurableObject(env.CHANNEL.getByName(channel.id),
       (_instance: unknown, state: DurableObjectState) => state.getWebSockets("overlay").length)).toBe(3));
+    // The next page of the scene takes over from the one that is gone and gets the settings once more.
+    await vi.waitFor(() => expect(old.some((page) => topfiMessages(page).length > 1)).toBe(true));
     for (const page of [...old, main]) page.messages.length = 0;
 
     await restore(channel, [seq]);
