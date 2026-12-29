@@ -106,7 +106,7 @@ const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS,
 const OVERLAYS_ROUTES: Record<string, Coverage> = {
   "GET /overlays": READS, "POST /overlays": logged("Szene anlegen"), "PUT /overlays/*": logged("Szene ändern"),
   "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen"),
-  "PUT /alerts/places": logged("Alert platzieren", "Alert ausschalten")
+  "PUT /alerts/places": logged("Alert platzieren", "Alert ausschalten"), "PUT /topfi/overlay": logged("Topfi verlegen")
 };
 const CHANNEL_OVERLAY_ROUTES: Record<string, Coverage> = { ...OVERLAYS_ROUTES, "POST /overlays/*/rotate": logged("Szenen-Link") };
 
@@ -476,6 +476,8 @@ const CALLS: Record<string, Call> = {
   } },
   "Topfi-Einstellungen": { action: "update", kinds: ["settings"], write: async () =>
     ({ method: "PUT", path: "/topfi", body: { embed: { x: 1 } } }) },
+  "Topfi verlegen": { action: "update", kinds: ["settings"], write: async (channel) =>
+    ({ method: "PUT", path: "/topfi/overlay", body: { overlay: (await newOverlay(channel)).key } }) },
   "Topfi-Zugang setzen": { action: "update", kinds: ["topfi_secret"], write: async () =>
     ({ method: "PUT", path: "/topfi/secrets", body: TOPFI }) },
   "Topfi-Zugang entfernen": { action: "delete", kinds: ["settings", "topfi_secret"], write: async (channel) => {

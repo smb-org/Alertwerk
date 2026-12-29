@@ -1,12 +1,11 @@
 import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElement, RestoreInUse, RestorePlanChanged,
   RestoreResponse } from "../../shared/changes";
-import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { createLinkId } from "../../crypto";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { writeAlertPlaces } from "../overlays/alert-places";
 import { MAIN_NAME_KEY, overlayExists, readOverlay } from "../overlays/read";
-import { eventsUsingTopfi, topfiOverlay, topfiSceneSize } from "../overlays/topfi";
+import { eventsUsingTopfi, storedTopfi, topfiOverlay, topfiSceneSize } from "../overlays/topfi";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
 import { hideUnplacedWidgets } from "../widgets/scenes";
 import { removeWidgetRows } from "../widgets/store";
@@ -504,12 +503,7 @@ function writeSettings(ctx: ApplyContext, step: SettingsStep): boolean {
   const { overlay = MAIN_OVERLAY, ...content } = values;
   // The scenes and the size of the first one come before, so this is the size afterwards.
   const { w, h } = readOverlay(ctx, String(overlay)) ?? ctx.sceneSize();
-  const next = {
-    ...(Object.keys(content).length === 0 ? {}
-      : { ...content, scene_place: topfiScenePlacement(content.embed as TopfiEmbed, { w, h }) }),
-    ...(overlay === MAIN_OVERLAY ? {} : { overlay })
-  };
-  ctx.writeKv(kvKey, Object.keys(next).length === 0 ? "null" : JSON.stringify(next));
+  ctx.writeKv(kvKey, storedTopfi(content, overlay, { w, h }));
   const isSwitched = wasEnabled !== topfiDelegationEnabled(ctx.readKv(kvKey));
   if (isSwitched) recordTopfiSwitch(ctx);
   return isSwitched || canonicalJson(isRecord(stored) ? stored.embed ?? null : null) !== canonicalJson(values.embed ?? null);

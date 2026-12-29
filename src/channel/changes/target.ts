@@ -679,7 +679,7 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (!goal.same) {
       if (key === "topfi" && Object.keys(content).length > 0) {
         const { preview_media_id: preview = null, embed } = values;
-        if (!isTopfiEmbed(embed) || (preview !== null && !Number.isSafeInteger(preview))) {
+        if (embed !== undefined && !isTopfiEmbed(embed) || (preview !== null && !Number.isSafeInteger(preview))) {
           this.refuse(changes, "old_format");
           return;
         }

@@ -1,5 +1,6 @@
 /** In which scene Topfi is, always exactly one, and what keeps it there: free functions that only read. */
 import type { EventUse } from "../../shared/changes";
+import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { overlayExists, readOverlay, type OverlayContext } from "./read";
@@ -14,6 +15,19 @@ export function topfiOverlay(ctx: Pick<OverlayContext, "sql" | "readKv">): strin
 export function topfiSceneSize(ctx: OverlayContext): { w: number; h: number } {
   const { w, h } = readOverlay(ctx, topfiOverlay(ctx)) ?? ctx.sceneSize();
   return { w, h };
+}
+
+/**
+ * How the settings of Topfi are stored: its placement in the pixels of the scene it is in, and that scene only if it is not
+ * the first one. Without a saved embed there is no placement to work out. `content` is all but `overlay`.
+ */
+export function storedTopfi(content: Record<string, unknown>, overlay: unknown, { w, h }: { w: number; h: number }): string {
+  const next = {
+    ...content,
+    ...(content.embed === undefined ? {} : { scene_place: topfiScenePlacement(content.embed as TopfiEmbed, { w, h }) }),
+    ...(overlay === MAIN_OVERLAY ? {} : { overlay })
+  };
+  return Object.keys(next).length === 0 ? "null" : JSON.stringify(next);
 }
 
 /** Whether Topfi may still take the event; afterwards its alert is only a fallback. */

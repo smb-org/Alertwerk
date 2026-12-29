@@ -2,6 +2,7 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { eventsUsingTopfi, isForTopfi, topfiOverlay, topfiSceneSize } from "../../src/channel/overlays/topfi";
 import type { OverlayContext } from "../../src/channel/overlays/read";
+import { deleteOverlay, type OverlayStoreContext } from "../../src/channel/overlays/store";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
 import { topfiFrameSource, topfiScenePlacement } from "../../src/stage";
 import { testActor } from "./actor";
@@ -28,8 +29,6 @@ const REFUSED = { path: "/api/v1/events", status: 422, headers: { "content-type"
   body: { reason: "unsupported_type", fallback: "allowed" } };
 
 interface TopfiObject {
-  bumpTopfiOverlayConfigVersion(): number;
-  notifyTopfiOverlayConfigChanged(): void;
   getWebSockets(role: string): WebSocket[];
 }
 type Sent = Record<string, unknown> & { t: string };
@@ -53,12 +52,13 @@ async function channel(overlay: "main" | "irl" | "none" = "irl") {
   const setOverlay = (key: string): Promise<void> => inObject((_object, { storage }) => {
     storage.sql.exec("UPDATE kv SET value = json_set(value, '$.overlay', ?) WHERE key = 'topfi'", key);
   });
-  /** What a move does: store the scene, raise the version, bring the pages in line. */
   const move = async (key: string): Promise<void> => {
-    await setOverlay(key);
-    await inObject((object) => { object.bumpTopfiOverlayConfigVersion(); object.notifyTopfiOverlayConfigChanged(); });
+    await test.request("/topfi/overlay", "PUT", { overlay: key }, 200);
     await test.instance.drainBackgroundWorkForTest();
   };
+  /** What a move must leave alone when it is refused. */
+  const stored = async (): Promise<unknown> => [await readKv("topfi"), await readKv("topfi_overlay_config_version"),
+    await inObject((_object, { storage }) => storage.sql.exec("SELECT COUNT(*) AS entries FROM change_entry").one().entries)];
   const settle = async (...pages: OverlayPage[]): Promise<void> => {
     await test.instance.drainBackgroundWorkForTest();
     for (const page of pages) await page.settle();
@@ -106,7 +106,7 @@ async function channel(overlay: "main" | "irl" | "none" = "irl") {
     return { eventId, deadlineAt: Number(row.deadline_at) };
   };
   if (overlay !== "none") await setOverlay(overlay === "irl" ? irl.key : "main");
-  return { ...test, irl, gaming, inObject, readKv, setOverlay, move, settle, hello, open, close, helloAts, html, relay, delegate };
+  return { ...test, irl, gaming, inObject, readKv, setOverlay, move, stored, settle, hello, open, close, helloAts, html, relay, delegate };
 }
 
 /** The messages about Topfi since the last call, in their order. */
@@ -392,6 +392,102 @@ describe("Umzug", () => {
       expect(topfiOf(page)).toEqual([expect.objectContaining({ t: "stage_expect", event_id: eventId }), config(IRL_SIZE, null)]);
     }
     expect(topfiOf(main)).toEqual(removal(IRL_SIZE));
+  });
+});
+
+describe("Verlegen über PUT /topfi/overlay", () => {
+  const entries = (test: Awaited<ReturnType<typeof channel>>): Promise<Array<{ kind: string; key: string }>> =>
+    test.inObject((_object, { storage }) => storage.sql.exec<{ kind: string; key: string }>(
+      `SELECT element_kind AS kind, element_key AS key FROM change_element
+       WHERE seq = (SELECT MAX(seq) FROM change_entry)`).toArray());
+
+  it("schreibt Szene, Platz und Fassung mit einem Eintrag, zurück in der ersten Szene ohne Angabe", async () => {
+    const test = await channel("main");
+    const version = Number(await test.readKv("topfi_overlay_config_version"));
+    await test.move(test.gaming.key);
+    expect(JSON.parse((await test.readKv("topfi"))!)).toMatchObject({ enabled: true, overlay: test.gaming.key,
+      scene_place: topfiScenePlacement(EMBED, { w: 1000, h: 2000 }) });
+    expect(Number(await test.readKv("topfi_overlay_config_version"))).toBe(version + 1);
+    expect(await entries(test)).toEqual([{ kind: "settings", key: "topfi" }]);
+
+    await test.move("main");
+    const back = JSON.parse((await test.readKv("topfi"))!) as Record<string, unknown>;
+    expect(back).not.toHaveProperty("overlay");
+    expect(back).toMatchObject({ enabled: true, scene_place: topfiScenePlacement(EMBED, MAIN_SIZE) });
+    expect(Number(await test.readKv("topfi_overlay_config_version"))).toBe(version + 2);
+  });
+
+  it.each(["main", "irl"] as const)("ändert nichts, wenn Topfi schon dort liegt (%s), auch während er spricht", async (where) => {
+    const test = await channel(where);
+    const key = where === "irl" ? test.irl.key : "main";
+    await test.delegate("job");
+    const page = await test.open(where === "irl" ? test.irl.token : test.mainToken);
+    topfiOf(page);
+    const before = await test.stored();
+    await test.move(key);
+    await test.settle(page);
+    expect(await test.stored()).toEqual(before);
+    expect(topfiOf(page)).toEqual([]);
+  });
+
+  it("lehnt ab, solange ein Auftrag läuft, und lässt alles, wie es ist", async () => {
+    const test = await channel();
+    const [irl, main] = [await test.open(test.irl.token), await test.open(test.mainToken)];
+    const { eventId } = await test.delegate("job");
+    await test.settle(irl, main);
+    topfiOf(irl); topfiOf(main);
+    const before = await test.stored();
+    expect(await test.request("/topfi/overlay", "PUT", { overlay: "main" }, 409)).toEqual({ error: "topfi_busy" });
+    await test.settle(irl, main);
+    expect(await test.stored()).toEqual(before);
+    expect([topfiOf(irl), topfiOf(main)]).toEqual([[], []]);
+
+    test.relay(irl, { type: "done", event_id: eventId, job_id: JOB });
+    await vi.waitFor(async () => expect(await test.row("job")).toMatchObject({ deadline_at: null }));
+    await test.move("main");
+  });
+
+  it("lehnt ab, solange ein Auftrag wartet", async () => {
+    const test = await channel();
+    await test.setAction({ type: "topfi", fallback_alert_id: test.alertId, after_busy: "fallback" });
+    await test.enqueue("waiting", false);
+    expect(await test.row("waiting")).toMatchObject({ status: "queued" });
+    const before = await test.stored();
+    expect(await test.request("/topfi/overlay", "PUT", { overlay: "main" }, 409)).toEqual({ error: "topfi_busy" });
+    expect(await test.stored()).toEqual(before);
+  });
+
+  it("gibt iframe, CSP und topfi_msg danach nur der neuen Szene und hält diese fest", async () => {
+    const test = await channel("main");
+    await test.move(test.irl.key);
+    expect((await test.html(`/s/${test.irl.token}`)).policy).toContain("frame-src https://topfi.example;");
+    expect((await test.html(`/o/${test.mainToken}`)).policy).toContain("frame-src 'none'");
+
+    const [irl, main] = [await test.open(test.irl.token), await test.open(test.mainToken)];
+    const { eventId } = await test.delegate("job");
+    test.relay(main, { type: "done", event_id: eventId, job_id: JOB });
+    await test.settle(main);
+    expect((await test.row("job")).deadline_at).toEqual(expect.any(Number));
+    test.relay(irl, { type: "done", event_id: eventId, job_id: JOB });
+    await vi.waitFor(async () => expect(await test.row("job")).toMatchObject({ deadline_at: null }));
+
+    // Only the page of an owner may delete a scene; what it calls refuses the one of Topfi.
+    expect(await test.inObject((object) => {
+      const ctx = (object as unknown as { widgetContext(): OverlayStoreContext }).widgetContext();
+      const { revision } = ctx.sql.exec<{ revision: number }>("SELECT revision FROM overlay WHERE record_id = ?", test.irl.key).one();
+      return deleteOverlay(ctx, test.irl.key, { expected_revision: revision, expected_record_id: test.irl.key }, testActor, Date.now());
+    })).toMatchObject({ ok: false, error: "topfi_inside", status: 409 });
+  });
+
+  it("lehnt unbekannte Szenen und Angaben ab", async () => {
+    const test = await channel();
+    const before = await test.stored();
+    for (const body of [{ overlay: "weg" }, { overlay: 7 }, {}]) {
+      expect(await test.request("/topfi/overlay", "PUT", body, 404)).toEqual({ error: "overlay_not_found" });
+    }
+    expect(await test.request("/topfi/overlay", "PUT", { overlay: "main", enabled: false }, 400))
+      .toMatchObject({ error: "validation_failed", fields: [{ field: "enabled", code: "unknown_key" }] });
+    expect(await test.stored()).toEqual(before);
   });
 });
 

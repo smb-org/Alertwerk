@@ -9,6 +9,7 @@ import type { WidgetContext } from "../widgets/context";
 import { sendWidgets } from "../widgets/live";
 import { widgetCountIn } from "../widgets/scenes";
 import { alertCountIn } from "./alert-places";
+import { moveTopfi } from "./move-topfi";
 import { placeAlerts } from "./place-alerts";
 import { countPages } from "./status";
 import { createOverlay, deleteOverlay, listOverlays, rotateOverlayLink, updateOverlay, type StoredOverlay } from "./store";
@@ -22,16 +23,19 @@ export interface OverlayRouteContext extends WidgetContext {
   /** Asks the directory a second time who acts, for what managers may not do; throws an `AuthorizationError`. */
   confirmOwner(actor: ChangeActor): Promise<ChangeActor>;
   refreshOverlayTokens(): Promise<void>;
-  /** Raises the version of the Topfi settings and brings the open pages in line with them. */
-  announceTopfiChange(): void;
+  /** Raises the version of the Topfi settings; in the transaction that changes what the pages get. */
+  bumpTopfiVersion(): void;
+  /** Brings the open pages in line with the settings of Topfi. */
+  notifyTopfi(): void;
 }
 
 /** A scene as the object answers it. The Worker adds the address, which never leaves the object, nor does the link id. */
 export type StoredOverlayInfo = Omit<OverlayInfo, "url">;
 
 /**
- * The routes for scenes and for the alerts in them, or null for any other path. The caller plans the alarm after a write;
- * the tokens of the scenes are renewed by then. The first scene is not rotated here but by `rotateLink`.
+ * The routes for scenes, for the alerts in them and for the scene of Topfi, or null for any other path. The caller plans
+ * the alarm after a write; the tokens of the scenes are renewed by then. The first scene is not rotated here but by
+ * `rotateLink`.
  */
 export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Request, path: string,
   actor: ChangeActor): Promise<Response | null> {
@@ -53,6 +57,14 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     const placed = placeAlerts(ctx, { overlay: body.overlay, alerts: body.alerts }, actor, Date.now());
     return placed.ok ? apiJson({ alerts: placed.alerts }) : refuse(placed);
   }
+  if (path === "/topfi/overlay" && request.method === "PUT") {
+    const body = await readBody(request, ["overlay"]);
+    if (body instanceof Response) return body;
+    const moved = moveTopfi(ctx, body.overlay, actor, Date.now());
+    if (!moved.ok) return refuse(moved);
+    if (moved.moved) ctx.notifyTopfi();
+    return apiJson({ overlay: moved.overlay });
+  }
   const overlay = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})$/u);
   if (overlay && request.method === "PUT") {
     const body = await readBody(request, ["name", "w", "h", "expected_revision", "expected_record_id"]);
@@ -63,7 +75,10 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     if (!changed.ok) return refuse(changed);
     if (changed.resized) {
       sendWidgets(ctx);
-      if (topfiOverlay(ctx) === key) ctx.announceTopfiChange();
+      if (topfiOverlay(ctx) === key) {
+        ctx.bumpTopfiVersion();
+        ctx.notifyTopfi();
+      }
     }
     return apiJson(describer(ctx)(changed.overlay));
   }

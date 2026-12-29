@@ -9,7 +9,7 @@ import {
 } from "../../src/channel/overlays/store";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { signLink, signSceneLink } from "../../src/crypto";
-import { topfiScenePlacement, type TopfiEmbed } from "../../src/stage";
+import { topfiScenePlacement } from "../../src/stage";
 import { testActor } from "./actor";
 import { openPage, placeAlert, type OverlayPage } from "./overlays-fixtures";
 import {
@@ -443,7 +443,7 @@ describe("Topfi in Szenen zurückholen", () => {
   const TOPFI = { overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret" };
   const MAIN_SIZE = { w: 1_920, h: 1_080 };
 
-  /** Topfi, switched on, and then moved from the first scene to „IRL“ with an entry, as its route will do it. */
+  /** Topfi, switched on, and then moved from the first scene to „IRL“. */
   async function moved(): Promise<{ channel: Channel; irl: StoredOverlay; seq: number }> {
     const channel = await addChannel();
     await call(channel, "PUT", "/topfi/secrets", TOPFI);
@@ -452,18 +452,11 @@ describe("Topfi in Szenen zurückholen", () => {
     return { channel, irl, seq: await moveTo(channel, irl.key) };
   }
   async function moveTo(channel: Channel, overlay: string): Promise<number> {
-    await call(channel, "PUT", "/topfi", { embed: { x: 900 } });
-    const seq = await lastSeq(channel);
-    await call(channel, "PUT", "/topfi", { embed: { x: 100 } });
-    await sql(channel, "DELETE FROM change_entry WHERE seq > ?", seq);
-    await sql(channel, "DELETE FROM change_element WHERE seq > ?", seq);
-    const print = await store(channel, (ctx) => {
-      ctx.writeKv("topfi", JSON.stringify({ ...JSON.parse(ctx.readKv("topfi")!), overlay }));
-      return readElementState(ctx, "settings", "topfi")!.print;
-    });
-    await sql(channel, "UPDATE change_element SET after_print = ? WHERE seq = ?", print, seq);
-    return seq;
+    await call(channel, "PUT", "/topfi/overlay", { overlay });
+    return lastSeq(channel);
   }
+  /** As in a channel whose Topfi settings were never saved. */
+  const unsaved = (channel: Channel): Promise<unknown> => sql(channel, "DELETE FROM kv WHERE key = 'topfi'");
   const topfiMessages = (page: OverlayPage): Json[] => page.messages.filter(({ t }) => t === "topfi_config") as Json[];
 
   it("verlegt ihn zurück in die erste Szene und wieder in die andere", async () => {
@@ -510,15 +503,30 @@ describe("Topfi in Szenen zurückholen", () => {
     expect(await kvOf(channel, "topfi")).toMatchObject({ overlay: irl.key, scene_place: topfiScenePlacement(EMBED, SIZE) });
   });
 
-  it("auch der erste Umzug eines neuen Kanals lässt sich zurückholen", async () => {
+  it("holt auch den ersten Umzug zurück, wenn Topfi nie gespeichert war", async () => {
     const channel = await addChannel();
     const irl = await add(channel, "IRL");
-    const before = await store(channel, (ctx) => readElementState(ctx, "settings", "topfi")!.row);
-    const seq = await insertEntry(channel, { action: "update" });
-    await insertElement(channel, seq, { kind: "settings", key: "topfi", state_version: SCHEMA_VERSION, before });
-    await sql(channel, "INSERT OR REPLACE INTO kv (key, value) VALUES ('topfi', ?)", JSON.stringify({ overlay: irl.key }));
+    await unsaved(channel);
+    const seq = await moveTo(channel, irl.key);
+    expect(await kvOf(channel, "topfi")).toEqual({ overlay: irl.key });
+    expect(await check(channel, [seq])).toMatchObject({ applicable: true, counts: { full: 1 } });
+    const { seq: undone } = await restore(channel, [seq]);
+    expect(await kvOf(channel, "topfi")).toBeNull();
+    await restore(channel, [undone as number]);
+    expect(await kvOf(channel, "topfi")).toEqual({ overlay: irl.key });
+  });
+
+  it("holt einen Umzug auch zurück, wenn nur der Schalter und keine Platzierung gespeichert ist", async () => {
+    const channel = await addChannel();
+    await call(channel, "PUT", "/topfi/secrets", TOPFI);
+    const irl = await add(channel, "IRL");
+    await unsaved(channel);
+    await moveTo(channel, irl.key);
+    // Removing the credentials adds the switch to settings that have nothing but the scene.
+    await call(channel, "DELETE", "/topfi/secrets");
+    const seq = await moveTo(channel, "main");
     await restore(channel, [seq]);
-    expect(await kvOf(channel, "topfi")).toEqual({ ...before, overlay: undefined, scene_place: topfiScenePlacement(before.embed as TopfiEmbed, MAIN_SIZE) });
+    expect(await kvOf(channel, "topfi")).toEqual({ enabled: false, overlay: irl.key });
   });
 
   it("solange Topfi beschäftigt ist, wird er nicht verlegt, alles andere geht", async () => {

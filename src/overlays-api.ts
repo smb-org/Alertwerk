@@ -23,10 +23,10 @@ export interface OverlaysCaller extends ChangesCaller {
 }
 
 /**
- * The routes of a channel for its scenes and for the alerts in them, or null for any other path. Call it behind the checks
- * of origin and content type that every write passes. The answers of the `ChannelObject` have no address. Only here, where
- * the key for the signature is at hand, does each scene get its `url`; its link id comes by a call of its own, so that it
- * cannot get into an answer.
+ * The routes of a channel for its scenes, for the alerts in them and for the scene of Topfi, or null for any other path.
+ * Call it behind the checks of origin and content type that every write passes. The answers of the `ChannelObject` have no
+ * address. Only here, where the key for the signature is at hand, does each scene get its `url`; its link id comes by a call
+ * of its own, so that it cannot get into an answer.
  */
 export async function handleOverlaysApi(request: Request, channel: OverlaysChannel, channelId: string, path: string,
   caller: OverlaysCaller): Promise<Response | null> {
@@ -36,7 +36,7 @@ export async function handleOverlaysApi(request: Request, channel: OverlaysChann
   const rotate = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})\/rotate$/u);
   const forward = (): Promise<Response> => channel.fetch(channelRequest(path, request, { actor, sessionEpoch: epoch }));
 
-  if (path === "/alerts/places" && request.method === "PUT") return forward();
+  if ((path === "/alerts/places" || path === "/topfi/overlay") && request.method === "PUT") return forward();
   if (overlay && request.method === "DELETE") return isOwner ? forward() : apiError("forbidden", 403);
 
   if (rotate && request.method === "POST") {

@@ -381,7 +381,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const response = await handleOverlayRoute({ ...this.widgetContext(),
       confirmOwner: (person) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), ["owner", "admin"]),
       refreshOverlayTokens: () => this.refreshOverlayTokens(),
-      announceTopfiChange: () => { this.bumpTopfiOverlayConfigVersion(); this.notifyTopfiOverlayConfigChanged(); }
+      bumpTopfiVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
+      notifyTopfi: () => { this.notifyTopfiOverlayConfigChanged(); }
     }, request, path, actor);
     // Also if no page was open: an alert that waits may have lost its scene, or found one.
     if (response?.ok && request.method !== "GET") await this.nextWake();
