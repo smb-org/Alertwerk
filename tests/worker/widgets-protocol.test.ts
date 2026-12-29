@@ -15,7 +15,7 @@ withoutReconciliation();
 
 const HOT_WORDS = widgetKindInfo("hot_words")!;
 const PLACE = { x: 10, y: -20.5, sw: 40 };
-const CAPS = ["trim", "after_voice", "voice_parts", "widgets"];
+const CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image"];
 
 type Overlay = Awaited<ReturnType<typeof openOverlay>>;
 

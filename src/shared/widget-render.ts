@@ -2,37 +2,46 @@
  * Zeichnet Widgets in eine Schicht, die so groß ist wie die Szene: im Overlay und in der Szene des Dashboards.
  *
  * Die drei Funktionen sind mit Absicht in sich geschlossen, damit sie per `toString()` ins Overlay-Skript passen: keine
- * Modulkonstanten, keine Aufrufe anderer Modulfunktionen. Texte kommen von Nutzern, also nur `textContent`; Stile nur
- * über `style`, weil die CSP der Overlay-Seite ein `style`-Attribut im HTML verbietet.
+ * Modulkonstanten, keine Aufrufe anderer Modulfunktionen; was sie davon brauchen, kommt als Parameter. Texte kommen von
+ * Nutzern, also nur `textContent`; Stile nur über `style`, weil die CSP der Overlay-Seite ein `style`-Attribut im HTML
+ * verbietet.
  */
+import type { textImageAt, TextImageItem, TextImageSettings, textImageSize } from "./text-image";
 import type { WidgetItem } from "./widgets";
 
-/** Element eines Widgets. `renderWidgets` legt daran ab, wie es einen neuen Stand zeichnet. */
+/** Was `text_image` rechnet, übergibt die Seite: Im Overlay-Skript heißen Modulfunktionen vielleicht anders. */
+export interface TextImageFunctions { at: typeof textImageAt; size: typeof textImageSize }
+
+/** Element eines Widgets. `renderWidgets` legt daran ab, wie es einen neuen Stand zeichnet und seinen Inhalt wechselt. */
 interface WidgetElement extends HTMLElement {
   drawWidgetData?: (data: unknown) => void;
+  /** Zeigt, was zu dieser Zeit dran ist, und nennt die Zeit des nächsten Wechsels. */
+  showWidgetAt?: (now: number) => number | null;
 }
 
 /**
  * Ersetzt den ganzen Inhalt der Schicht. Der Platz ist der, den ein Alert mit denselben Werten bekäme (`overlayPlacement`).
  * Es fehlt, was bei `now` abgelaufen ist und was diese Fassung nicht zeichnen kann. `data-hide-at` nennt je Element, wann
- * es verschwinden muss; darum kümmert sich die Seite.
+ * es verschwinden muss, `showWidgetAt` wechselt den Inhalt; um beides kümmert sich die Seite.
  */
-export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number }, items: WidgetItem[], now: number): void {
+export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number }, items: WidgetItem[], now: number,
+  textImage: TextImageFunctions): void {
   const doc = layer.ownerDocument;
+  let still = false;
+  try { still = doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true; }
+  catch { still = false; }
+  const add = (parent: HTMLElement, style: Partial<CSSStyleDeclaration>): HTMLElement => {
+    const child = doc.createElement("div");
+    Object.assign(child.style, style);
+    return parent.appendChild(child);
+  };
+
   const drawHotWords = (element: WidgetElement, item: WidgetItem): { w: number; h: number } => {
     // Zehn Zeilen, so viele wie `entries` höchstens erlaubt, passen unter dem Kopf gerade noch in die Fläche.
     const [rowHeight, maxRows] = [45, 10];
     const entries = typeof item.settings.entries === "number" ? Math.min(item.settings.entries, maxRows) : maxRows;
-    let still = false;
-    try { still = doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true; }
-    catch { still = false; }
     const move = (...properties: string[]): string =>
       still ? "none" : properties.map((property) => `${property} 300ms ease-out`).join(", ");
-    const add = (parent: HTMLElement, style: Partial<CSSStyleDeclaration>): HTMLElement => {
-      const child = doc.createElement("div");
-      Object.assign(child.style, style);
-      return parent.appendChild(child);
-    };
     const oneLine = { overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" };
 
     const area = add(element, { boxSizing: "border-box", width: "100%", maxHeight: "100%", padding: "24px 28px 28px",
@@ -126,11 +135,86 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
     };
     return { w: 560, h: 560 };
   };
+
+  // Die Schicht wird bei jeder Nachricht neu gebaut. Schon geladene Bilder ziehen um, sonst blitzte ein Widget dabei auf.
+  const loaded = [...layer.querySelectorAll<HTMLImageElement>("img[data-widget-image]")];
+  const imageFrom = (url: string): HTMLImageElement => {
+    const index = loaded.findIndex((image) => image.getAttribute("src") === url);
+    const known = loaded.splice(index, index < 0 ? 0 : 1)[0];
+    if (known) return known;
+    const image = doc.createElement("img");
+    image.dataset.widgetImage = "";
+    image.alt = "";
+    image.src = url;
+    return image;
+  };
+  const drawTextImage = (element: WidgetElement, item: WidgetItem): { w: number; h: number } => {
+    const settings = item.settings as unknown as TextImageSettings;
+    const media = ((item.data ?? {}) as { media?: Record<string, unknown> }).media ?? {};
+    const { w, h } = textImage.size(settings.format);
+    const padding = Math.min(32, h * 0.08);
+    const gap = Math.max(16, padding);
+    const drawEntry = (entry: TextImageItem): HTMLElement => {
+      // Alle Einträge liegen übereinander, so sind ihre Bilder vor dem Wechsel geladen. `plus-lighter` hält die Fläche beim
+      // Überblenden deckend, wo beide Einträge es sind.
+      const root = add(element, { position: "absolute", left: "0", top: "0", width: "100%", height: "100%",
+        boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", gap: `${String(gap)}px`,
+        overflow: "hidden", mixBlendMode: "plus-lighter", transition: still ? "none" : "opacity 400ms ease, visibility 400ms" });
+      root.dataset.widgetEntry = "";
+      const words = entry.text.trim();
+      const url = entry.media_id === null ? undefined : media[String(entry.media_id)];
+      const image = typeof url === "string" ? imageFrom(url) : null;
+      if (words === "" && !image) return root;
+      const fill = entry.background;
+      if (fill !== null) Object.assign(root.style, { background: fill, borderRadius: "12px" });
+      if (image) {
+        // Neben Text höchstens 40 % der Breite, sonst bliebe in den hohen Formaten zu wenig für den Text.
+        const side = `${String(Math.min(h - 2 * padding, w * 0.4))}px`;
+        Object.assign(image.style, { display: "block", flex: "none", objectFit: "contain",
+          width: words === "" ? "100%" : side, height: words === "" ? "100%" : side });
+        root.appendChild(image);
+      }
+      if (words === "") {
+        if (image) image.onerror = () => { root.replaceChildren(); root.style.background = ""; };
+        return root;
+      }
+      // Wächst mit der Höhe, aber langsamer: In den hohen Formaten begrenzt die Breite, wie viel in eine Zeile passt.
+      const fontSize = Math.floor((entry.size === "s" ? 2.25 : entry.size === "l" ? 4.6 : 3.15) * Math.sqrt(image ? Math.min(h, 450) : h));
+      const lines = Math.max(1, Math.floor((h - 2 * padding) / (fontSize * 1.25)));
+      // Ohne Fläche dahinter hebt ein Schatten in der Gegenrichtung den Text vom Spielbild ab. Als Filter, denn einen
+      // `textShadow` schnitte der Rand des Texts ab.
+      const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((at) => Number.parseInt(entry.color.slice(at, at + 2), 16));
+      const shade = red * 0.3 + green * 0.6 + blue * 0.1 > 110 ? "rgba(0, 0, 0, 0.8)" : "rgba(255, 255, 255, 0.8)";
+      root.style.padding = `${String(padding)}px ${String(gap)}px`;
+      // Die Auslassungspunkte zentrierter Zeilen ragen über die Breite hinaus, dafür ist der Innenabstand.
+      const text = add(root, { flex: image ? "1" : "0 1 auto", minWidth: "0", maxWidth: "100%", boxSizing: "content-box",
+        padding: "0 0.5em", margin: "0 -0.5em", overflow: "hidden", display: "-webkit-box", webkitBoxOrient: "vertical",
+        webkitLineClamp: String(lines), whiteSpace: "pre-line", overflowWrap: "anywhere", textAlign: image ? "left" : "center",
+        color: entry.color, fontSize: `${String(fontSize)}px`, fontFamily: `"${entry.font}", "Schibsted Grotesk", Arial, sans-serif`,
+        fontWeight: "700", lineHeight: "1.25",
+        filter: fill === null ? `drop-shadow(0 0 0.05em ${shade}) drop-shadow(0 0 0.15em ${shade})` : "none" });
+      text.textContent = words;
+      if (image) image.onerror = () => { image.remove(); Object.assign(text.style, { flex: "0 1 auto", textAlign: "center" }); };
+      return root;
+    };
+    const entries = settings.items.map(drawEntry);
+    element.showWidgetAt = (time) => {
+      const { visible, index, nextAt } = textImage.at(settings, item.shown_at, time);
+      for (const [place, { style }] of entries.entries()) {
+        const isShown = visible && place === index;
+        Object.assign(style, { opacity: isShown ? "1" : "0", visibility: isShown ? "visible" : "hidden" });
+      }
+      return nextAt;
+    };
+    return { w, h };
+  };
+
   const elements: HTMLElement[] = [];
   for (const item of items) {
-    if (item.hide_at <= now || item.kind !== "hot_words" || item.v > 1) continue;
+    const draw = item.kind === "hot_words" ? drawHotWords : item.kind === "text_image" ? drawTextImage : null;
+    if (item.hide_at <= now || !draw || item.v > 1) continue;
     const element: WidgetElement = doc.createElement("div");
-    const size = drawHotWords(element, item);
+    const size = draw(element, item);
     element.dataset.widgetId = String(item.id);
     element.dataset.hideAt = String(item.hide_at);
     const left = item.place.x / 100 * scene.w;
@@ -140,12 +224,13 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
       height: `${String(size.h)}px`, transformOrigin: "0 0",
       transform: `translate(${String(left)}px,${String(top)}px) scale(${String(scale)})` });
     element.drawWidgetData?.(item.data);
+    element.showWidgetAt?.(now);
     elements.push(element);
   }
   layer.replaceChildren(...elements);
 }
 
-/** Ersetzt den Stand eines Widgets; ohne Wirkung, wenn es nicht in der Schicht steht. */
+/** Ersetzt den Stand eines Widgets; ohne Wirkung, wenn es nicht in der Schicht steht oder seine Art keinen hat. */
 export function renderWidgetData(layer: HTMLElement, id: number, data: unknown): void {
   for (const element of layer.children as Iterable<WidgetElement>) {
     if (element.dataset.widgetId === String(id)) element.drawWidgetData?.(data);

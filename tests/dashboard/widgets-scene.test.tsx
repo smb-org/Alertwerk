@@ -5,6 +5,7 @@ import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { toast } from "../../src/dashboard/shell/toast";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
+import { defaultTextImageItem, defaultTextImageSettings, textImageAt, textImageSize } from "../../src/shared/text-image";
 import * as widgetRender from "../../src/shared/widget-render";
 import type { WidgetView } from "../../src/shared/widgets";
 import { openView } from "./navigation";
@@ -375,7 +376,8 @@ describe("Zeichnung", () => {
       const bar = line.children[2]!.firstElementChild as HTMLElement;
       return [line.children[1]!.textContent, line.lastElementChild!.textContent, bar.style.width, bar.style.minWidth];
     });
-    widgetRender.renderWidgets(stage, { w: 1920, h: 1080 }, [{ ...item, data: { persons: 0, fixed: true, rows: rows(...Array<number>(10).fill(0)) } }], 1);
+    widgetRender.renderWidgets(stage, { w: 1920, h: 1080 }, [{ ...item, data: { persons: 0, fixed: true, rows: rows(...Array<number>(10).fill(0)) } }], 1,
+      { at: textImageAt, size: textImageSize });
     expect(shown()).toEqual(rows(...Array<number>(10).fill(0)).map(({ label }) => [label, "0", "0%", "0"]));
     draw({ persons: 2, fixed: true, rows: rows(4, 1, 0) });
     expect(shown()).toEqual([["Antwort 1", "4", "100%", "4px"], ["Antwort 2", "1", "25%", "4px"], ["Antwort 3", "0", "0%", "0"]]);
@@ -386,6 +388,17 @@ describe("Zeichnung", () => {
     expect(shown()).toHaveLength(3);
     draw({ persons: 2, rows: rows(4, 0) });
     expect(shown()).toHaveLength(1);
+  });
+
+  it("zeigt von „Text und Bild“ den ersten Eintrag und wechselt nicht", async () => {
+    const items = ["Erster", "Zweiter"].map((text) => ({ ...defaultTextImageItem(), text }));
+    stored = [widget({ kind: "text_image", name: "Sponsoren", chat: "not_needed",
+      settings: { ...defaultTextImageSettings(), items, rotate_s: 3, schedule: { every_min: 1, for_s: 5 } } })];
+    await openWithWidget();
+    expect(layer()).toHaveStyle({ width: "800px", height: "200px" });
+    expect(within(layer()).getByText("Erster")).toBeVisible();
+    expect(within(layer()).getByText("Zweiter")).not.toBeVisible();
+    expect(layer()).not.toHaveTextContent("Sponsoren");
   });
 
   it("skaliert die Schicht auf die Breite des Rahmens und zeichnet beim Ziehen und Speichern nicht neu", async () => {
