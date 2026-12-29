@@ -317,10 +317,11 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (systemReason) trace.reason = systemReason;
       let cooldownPredecessor: { seq: number; received_at: number; plan: string | null } | null = null;
       let heldCooldownPredecessor: { seq: number; received_at: number; plan: string | null } | null = null;
-      const cooldownScopes = decision?.kind === "match" ? decision.cooldownWrite?.key ? [decision.cooldownWrite.key] : []
-        : decision?.kind === "cooldown" ? [decision.scopeKey]
-          : decision?.kind === "needs" ? this.pendingDecisionCooldownScopes(decision, parsedEvent, actor, now) : [];
-      for (const cooldownScope of cooldownScopes) {
+      const cooldowns = decision?.kind === "match"
+        ? decision.cooldownWrite?.key ? [{ ruleId: decision.rule.id, scopeKey: decision.cooldownWrite.key }] : []
+        : decision?.kind === "cooldown" ? [{ ruleId: decision.rule.id, scopeKey: decision.scopeKey }]
+          : decision?.kind === "needs" ? this.pendingDecisionCooldowns(decision, parsedEvent, actor, now) : [];
+      for (const { scopeKey: cooldownScope } of cooldowns) {
         const predecessor = this.earlierPendingCooldownEvent(type, cooldownScope);
         if (predecessor && (!cooldownPredecessor || predecessor.seq < cooldownPredecessor.seq)) {
           cooldownPredecessor = predecessor;
@@ -330,6 +331,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           heldCooldownPredecessor = heldPredecessor;
         }
       }
+      const waitingGift = isTest ? null : this.waitingGiftBefore(type, cooldowns);
+      if (waitingGift && (!cooldownPredecessor || waitingGift.seq < cooldownPredecessor.seq)) cooldownPredecessor = waitingGift;
       if (decision && (decision.kind === "match" || decision.kind === "cooldown") && cooldownPredecessor) {
         const selectedRule = decision.rule;
         const pendingTrace = structuredClone(decision.trace);
@@ -1305,8 +1308,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       }
       const cooldownScope = decision.kind === "match" ? decision.cooldownWrite?.key
         : decision.kind === "cooldown" ? decision.scopeKey : undefined;
-      const cooldownPredecessor = cooldownScope
-        ? this.earlierPendingCooldownEventBefore(current.event_type as EventType, cooldownScope, current.seq)
+      const cooldownPredecessor = cooldownScope && (decision.kind === "match" || decision.kind === "cooldown")
+        ? this.earlierPendingCooldownEventBefore(current.event_type as EventType, cooldownScope, current.seq) ??
+          this.waitingGiftBefore(current.event_type as EventType, [{ ruleId: decision.rule.id, scopeKey: cooldownScope }], current.seq)
         : null;
       if (cooldownPredecessor) {
         const storedPlan = parseJson(current.plan);

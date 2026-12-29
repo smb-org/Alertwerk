@@ -2,6 +2,8 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { announce, alertWith, eventOf, GIFT, giftChannel, hints, HOLD_MS, KIM, later, saveAlert, sendGift, settle, shown, stampOf, SUB, tell,
   TEXT, TOM } from "./gift-fixtures";
+import { testActor } from "./actor";
+import { PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS } from "../../src/channel/constants";
 import { addChannel, call, chat, IGNORE, manageChannels, newRule, play, save, sql, type Channel, type Json } from "./restore-fixtures";
 
 // A gift that comes before its notice waits for it, but never longer than the hold.
@@ -54,10 +56,29 @@ describe("waiting for the notice", () => {
     expect(await stampOf(channel, "g1")).toEqual({ v: 1, state: "timeout" });
   });
 
+  it("plans the end of the hold again after a restart", async () => {
+    const { channel } = await giftChannel();
+    const now = Date.now();
+    await sql(channel, "UPDATE kv SET value = 'null' WHERE key = 'eventsub_reconcile_retry'");
+    await sendGift(channel, "g1");
+    await channel.rpc.suppressAlarmsForTest!(false);
+    await channel.rpc.deleteAlarmForTest!();
+    later(1_000);
+    await runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: object, state: DurableObjectState) => {
+      const again = new (instance.constructor as new (...args: unknown[]) => { nextWakeForTest(at: number): Promise<void> })(state, env);
+      await again.nextWakeForTest(Date.now());
+      expect(await state.storage.getAlarm()).toBe(now + HOLD_MS);
+    });
+    await channel.rpc.suppressAlarmsForTest!(true);
+    later(HOLD_MS - 1_000);
+    await settle(channel);
+    expect(await shown(channel, "g1")).toBe("queued:jemanden");
+  });
+
   it("survives a restart", async () => {
     const { channel } = await giftChannel();
     await sendGift(channel, "g1");
-    // A new instance has nothing but the storage: the constructor plans the wake from there.
+    // A new instance has nothing but the storage.
     await runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: object, state: DurableObjectState) => {
       const again = new (instance.constructor as new (...args: unknown[]) => { processPendingEvaluationsForTest(now: number): Promise<void>;
         ingest(...args: unknown[]): Promise<unknown> })(state, env);
@@ -69,6 +90,42 @@ describe("waiting for the notice", () => {
       await again.processPendingEvaluationsForTest(Date.now());
     });
     expect(await shown(channel, "g1")).toBe("queued:Tom");
+  });
+
+  it("rests while the channel is suspended and goes on after the release", async () => {
+    const { channel } = await giftChannel();
+    await sendGift(channel, "g1");
+    // Without subscriptions of its own there is nothing to delete at Twitch.
+    await channel.rpc.setEventSubState!({ ids: [] });
+    await channel.rpc.setSuspended!(true, channel.id, testActor);
+    later(HOLD_MS + 1_000);
+    await channel.rpc.suppressAlarmsForTest!(false);
+    await channel.rpc.runAlarmForTest!();
+    expect(await shown(channel, "g1")).toBe("pending_eval:jemanden");
+    await channel.rpc.setSuspended!(false, channel.id, testActor);
+    expect(await channel.rpc.getAlarmForTest!()).toBeLessThanOrEqual(Date.now() + 1);
+    await channel.rpc.suppressAlarmsForTest!(true);
+    await settle(channel);
+    expect(await shown(channel, "g1")).toBe("queued:jemanden");
+  });
+
+  it("brings more gifts than one tick takes to their end, each once", async () => {
+    const { channel, rule, alert } = await giftChannel();
+    const { name } = await call(channel, "POST", "/counters", { label: "Geschenke" });
+    await save(channel, rule, [play(alert)], { name: "Geschenk", always_actions: [{ type: "counter", counter: name, delta: "{amount}" }] });
+    const ids = Array.from({ length: 2 * PENDING_EVAL_LIMIT + 3 }, (_, index) => `g${index}`);
+    const { revision } = await call(channel, "GET", "/config");
+    await call(channel, "PUT", "/config", { queue_max: 50, expected_revision: revision });
+    for (const [index, id] of ids.entries()) {
+      await sendGift(channel, id, { from: { id: String(100 + index), login: `giver_${index}`, name: `Giver ${index}` } });
+    }
+    expect(new Set(await statuses(channel, ...ids))).toEqual(new Set(["pending_eval:jemanden"]));
+    later(HOLD_MS);
+    for (let tick = 0; tick < 3; tick += 1) await settle(channel);
+    for (let run = 0; run <= ids.length; run += 1) await channel.rpc.runFxForTest!(Date.now());
+    const [counter] = await sql(channel, "SELECT value FROM counter WHERE name = ?", name as string);
+    expect(counter).toEqual({ value: ids.length });
+    expect(new Set(await statuses(channel, ...ids))).toEqual(new Set(["queued:jemanden"]));
   });
 });
 
@@ -327,21 +384,144 @@ describe("order and cooldown", () => {
     expect(await statuses(channel, "g1", "g2")).toEqual(["queued:jemanden", "cooldown:Kim"]);
   });
 
-  it("a sub rule that takes gifts waits as well and plays once for a gift and a sub", async () => {
-    const { channel } = await giftChannel(null);
-    const alert = await alertWith(channel, "Geteilt", TEXT);
-    await sql(channel, "DELETE FROM rule WHERE event_type = ?", GIFT);
-    await newRule(channel, [play(alert)], { event_type: SUB, name: "Geteilt", include_gifts: true, cooldown_s: 60 });
-    await sendGift(channel, "g1");
-    expect((await eventOf(channel, "g1")).status).toBe("pending_eval");
-    // As before, a gift and a sub do not wait for each other. The cooldown still allows only one alert.
-    await channel.rpc.ingest!("channel.subscribe", "1", "s1", Date.now(), { broadcaster_user_id: channel.id,
-      broadcaster_user_login: "x", broadcaster_user_name: "X", user_id: ANNE.id, user_login: ANNE.login, user_name: ANNE.name,
-      tier: "1000", is_gift: false });
-    expect((await eventOf(channel, "s1")).status).toBe("queued");
-    await tell(channel, "n1", TOM);
-    await settle(channel);
-    expect(await shown(channel, "g1")).toBe("cooldown:Tom");
+  describe("with a sub rule that takes gifts", () => {
+    /** The shared rule has a cooldown and names the recipient. Rules in `before` are checked first. */
+    async function sharedChannel(before: Json[] = [], values: Json = {}): Promise<Channel> {
+      const { channel } = await giftChannel(null);
+      await sql(channel, "DELETE FROM rule WHERE event_type = ?", GIFT);
+      const plain = await alertWith(channel, "Schlicht", "{event}");
+      for (const rule of before) await newRule(channel, [play(plain)], { event_type: SUB, name: "Davor", ...rule });
+      await newRule(channel, [play(await alertWith(channel, "Geteilt", TEXT))],
+        { event_type: SUB, name: "Geteilt", include_gifts: true, cooldown_s: 60, ...values });
+      return channel;
+    }
+    const subscribe = (channel: Channel, id: string, who = ANNE, tier = "1000"): Promise<unknown> =>
+      channel.rpc.ingest!("channel.subscribe", "1", id, Date.now(), { broadcaster_user_id: channel.id, broadcaster_user_login: "x",
+        broadcaster_user_name: "X", user_id: who.id, user_login: who.login, user_name: who.name, tier, is_gift: false });
+    const status = async (channel: Channel, ...ids: string[]): Promise<unknown[]> =>
+      Promise.all(ids.map(async (id) => (await eventOf(channel, id)).status));
+    const tier3 = { conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "3000" }] }, cooldown_s: 60 };
+
+    it("a later sub does not take the cooldown from a waiting gift", async () => {
+      const channel = await sharedChannel();
+      await sendGift(channel, "g1");
+      later(1_000);
+      await subscribe(channel, "s1");
+      await settle(channel);
+      expect(await status(channel, "g1", "s1")).toEqual(["pending_eval", "pending_eval"]);
+      await tell(channel, "n1", TOM);
+      await settle(channel);
+      await settle(channel);
+      expect(await shown(channel, "g1")).toBe("queued:Tom");
+      expect(await status(channel, "s1")).toEqual(["cooldown"]);
+    });
+
+    it("the sub sleeps until the gift is due, also behind another sub, and wakes with the notice", async () => {
+      const channel = await sharedChannel([tier3]);
+      const now = Date.now();
+      await sql(channel, "UPDATE kv SET value = 'null' WHERE key = 'eventsub_reconcile_retry'");
+      await channel.rpc.suppressAlarmsForTest!(false);
+      await sendGift(channel, "g1");
+      await subscribe(channel, "s1");
+      await subscribe(channel, "s2", KIM, "3000");
+      await channel.rpc.nextWakeForTest!(Date.now());
+      expect(await channel.rpc.getAlarmForTest!()).toBe(now + HOLD_MS);
+      later(500);
+      await tell(channel, "n1", TOM);
+      expect(await channel.rpc.getAlarmForTest!()).toBeLessThanOrEqual(now + 501);
+      await channel.rpc.suppressAlarmsForTest!(true);
+      for (let tick = 0; tick < 3; tick += 1) await settle(channel);
+      expect(await status(channel, "g1", "s1", "s2")).toEqual(["queued", "cooldown", "queued"]);
+    });
+
+    it("both go on when the hold ends without a notice", async () => {
+      const channel = await sharedChannel();
+      await sendGift(channel, "g1");
+      await subscribe(channel, "s1");
+      later(HOLD_MS);
+      await settle(channel);
+      await settle(channel);
+      expect(await shown(channel, "g1")).toBe("queued:jemanden");
+      expect(await status(channel, "s1")).toEqual(["cooldown"]);
+    });
+
+    it("the sub plays when the gift before it has expired", async () => {
+      const channel = await sharedChannel();
+      await sendGift(channel, "g1");
+      later(1_000);
+      await subscribe(channel, "s1");
+      later(PENDING_EVAL_TTL_MS - 1_000);
+      await settle(channel);
+      await settle(channel);
+      expect(await status(channel, "g1", "s1")).toEqual(["expired", "queued"]);
+    });
+
+    it("the sub plays when the rule no longer takes the gift", async () => {
+      const channel = await sharedChannel();
+      await sendGift(channel, "g1");
+      await subscribe(channel, "s1");
+      const { rules } = await call(channel, "GET", `/rules?event_type=${SUB}`);
+      const rule = (rules as Json[]).find((entry) => entry.name === "Geteilt")!;
+      await save(channel, rule, rule.choices as Json[], { name: rule.name, include_gifts: false, cooldown_s: 60 });
+      later(HOLD_MS);
+      for (let tick = 0; tick < 3; tick += 1) await settle(channel);
+      expect(await status(channel, "g1", "s1")).toEqual(["ignored", "queued"]);
+    });
+
+    it("a waiting sub that reaches the shared rule only after a change lets the gift go first", async () => {
+      const age = { conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "1000" },
+        { field: "ctx.account_age_days", op: "gte", value: 1 }] } };
+      const channel = await sharedChannel([age], { conditions: tier3.conditions });
+      await sendGift(channel, "g1", { tier: "3000" });
+      await subscribe(channel, "s1");
+      expect((await eventOf(channel, "s1")).plan).not.toHaveProperty("cooldown_blocked_seq");
+      const { rules } = await call(channel, "GET", `/rules?event_type=${SUB}`);
+      const named = (name: string): Json => (rules as Json[]).find((entry) => entry.name === name)!;
+      await save(channel, named("Davor"), named("Davor").choices as Json[], { ...age, name: "Davor", enabled: false });
+      await save(channel, named("Geteilt"), named("Geteilt").choices as Json[], { name: "Geteilt", include_gifts: true, cooldown_s: 60 });
+      await settle(channel);
+      expect(await status(channel, "g1", "s1")).toEqual(["pending_eval", "pending_eval"]);
+      later(HOLD_MS);
+      for (let tick = 0; tick < 3; tick += 1) await settle(channel);
+      expect(await status(channel, "g1", "s1")).toEqual(["queued", "cooldown"]);
+    });
+
+    it("a sub with a cooldown of another rule plays at once", async () => {
+      const channel = await sharedChannel([tier3, { ...tier3, include_gifts: true,
+        conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "2000" }] } }]);
+      await sendGift(channel, "g1");
+      await subscribe(channel, "s1", ANNE, "3000");
+      await subscribe(channel, "s2", KIM, "2000");
+      expect(await status(channel, "g1", "s1", "s2")).toEqual(["pending_eval", "queued", "queued"]);
+    });
+
+    it("a sub of a shared rule without a cooldown plays at once", async () => {
+      const channel = await sharedChannel([], { cooldown_s: 0 });
+      await sendGift(channel, "g1");
+      await subscribe(channel, "s1");
+      expect(await status(channel, "g1", "s1")).toEqual(["pending_eval", "queued"]);
+    });
+
+    it("with a cooldown for each person only a sub of the giver waits", async () => {
+      const channel = await sharedChannel([], { cooldown_scope: "user" });
+      await sendGift(channel, "g1");
+      await subscribe(channel, "s1");
+      await subscribe(channel, "s2", { id: "21", login: "mara_tv", name: "Mara" });
+      expect(await status(channel, "g1", "s1", "s2")).toEqual(["pending_eval", "queued", "pending_eval"]);
+      later(HOLD_MS);
+      for (let tick = 0; tick < 2; tick += 1) await settle(channel);
+      expect(await status(channel, "g1", "s2")).toEqual(["queued", "cooldown"]);
+    });
+
+    it("a gift with an open check holds every rule that it can still reach", async () => {
+      const channel = await sharedChannel([{ cooldown_s: 60, include_gifts: true,
+        conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "1000" },
+          { field: "ctx.account_age_days", op: "gte", value: 1 }] } }]);
+      await sendGift(channel, "g1");
+      expect((await eventOf(channel, "g1")).plan).toMatchObject({ pending_fields: ["ctx.account_age_days"] });
+      await subscribe(channel, "s1", ANNE, "2000");
+      expect(await status(channel, "s1")).toEqual(["pending_eval"]);
+    });
   });
 
   it("a waiting gift does not hold back or change a sub of the same person", async () => {

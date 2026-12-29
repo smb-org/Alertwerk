@@ -28,6 +28,9 @@ interface HintState {
   hints: Array<GiftHint & { received_at: number }>;
   communities: Array<{ id: string; received_at: number }>;
 }
+/** Ein Cooldown, den ein Ereignis nehmen kann: die Regel und ihr Bereich, `rule` oder die ID der Person. */
+export interface CooldownClaim { ruleId: number; scopeKey: string }
+export type CooldownPredecessor = { seq: number; received_at: number; plan: string | null };
 /** `hint` fehlt bei der Ankündigung eines Community-Geschenks. */
 export interface GiftNotice { gifter: EventActor; communityId: string | null; hint: GiftHint | null }
 
@@ -128,6 +131,32 @@ export function endGiftWait(sql: SqlStorage, row: EventSqlRow, now: number): str
   const ended = JSON.stringify({ ...payload, alertwerk_gift: stamp });
   sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'", ended, row.seq);
   return ended;
+}
+
+/**
+ * Das früheste Geschenk, das auf seinen Namen wartet und einen dieser Cooldowns nehmen kann. Steht seine Regel fest, zählt
+ * nur sie. Fehlen noch andere Angaben, zählt auch jede Regel danach.
+ */
+export function waitingGiftFor(sql: SqlStorage, claims: readonly CooldownClaim[],
+  giftRules: () => ReadonlyArray<{ id: number; enabled: boolean }>, beforeSeq = Number.MAX_SAFE_INTEGER): CooldownPredecessor | null {
+  if (claims.length === 0) return null;
+  const gifts = sql.exec<CooldownPredecessor & { user_id: string | null; trace: string | null }>(
+    `SELECT seq, received_at, user_id, plan, trace FROM event WHERE status = 'pending_eval'
+     AND event_type = 'channel.subscription.gift' AND json_extract(plan, '$.hold_until') IS NOT NULL AND seq < ? ORDER BY seq`,
+    beforeSeq).toArray();
+  if (gifts.length === 0) return null;
+  const rules = giftRules().filter((rule) => rule.enabled);
+  return gifts.find((gift) => {
+    const plan = parseJson(gift.plan);
+    const trace = parseJson(gift.trace);
+    const pending = isRecord(trace) && Array.isArray(trace.rules)
+      ? trace.rules.find((entry) => isRecord(entry) && entry.outcome === "pending") as { id: number } | undefined : undefined;
+    const first = rules.findIndex((rule) => rule.id === pending?.id);
+    const isChosen = first >= 0 && isRecord(plan) && Array.isArray(plan.pending_fields) && plan.pending_fields.length === 0;
+    const reachable = isChosen ? [rules[first]!] : rules.slice(Math.max(first, 0));
+    return claims.some((claim) => (claim.scopeKey === "rule" || claim.scopeKey === gift.user_id) &&
+      reachable.some((rule) => rule.id === claim.ruleId));
+  }) ?? null;
 }
 
 export function dropExpiredGiftHints(sql: SqlStorage, now: number): void {
