@@ -74,7 +74,8 @@ type TopfiTestChannel = {
   deferTopfiPostResponseForTest(): Promise<void>;
   topfiPostResponseWaitingForTest(): Promise<boolean>;
   resumeTopfiPostResponseForTest(): Promise<void>;
-  ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>): Promise<string>;
+  ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>,
+    options?: Record<string, unknown>): Promise<string>;
   processTopfiForTest(now?: number): Promise<void>;
   processTopfiStepForTest(now?: number): Promise<void>;
   requestTopfiCheckForTest(): Promise<void>;
@@ -3326,5 +3327,149 @@ describe("Topfi withdrawal", () => {
     await instance.deleteAlarmForTest();
     await instance.removeTopfiSecret(testActor);
     expect(await instance.getAlarmForTest()).not.toBeNull();
+  });
+});
+
+describe("Topfi in a rule test", () => {
+  const topfi = { type: "topfi", fallback_alert_id: 1, after_busy: "fallback" };
+  const alert = { type: "alert", alert_id: 1 };
+  const extras = [{ type: "chat_reply", mode: "fixed", text: "Hallo" }, { type: "webhook", target_id: "a", template: "Hallo" },
+    { type: "obs_scene", scene: "Raid" }, { type: "counter", counter: "topfi_rule_test", delta: 1 }];
+  const only = (actions: unknown[]) => [{ weight_pct: 100, actions }];
+  const mixed = [{ weight_pct: 50, actions: [alert] }, { weight_pct: 50, actions: [topfi, ...extras] }];
+  const plan = async (instance: TopfiTestChannel, eventId: string) =>
+    JSON.parse((await instance.eventByMessageIdForTest(eventId))?.plan as string) as {
+      topfi: Record<string, unknown>; actions: Array<Record<string, unknown>> };
+
+  /**
+   * Sends the test; `send` is what the caller of `ingest` sets on top. `force`: the rule is named, `bind`: with the state
+   * the dashboard shows.
+   */
+  async function ruleTest(choices: unknown[], send: Record<string, unknown>,
+    options: { always?: unknown[]; force?: boolean; bind?: boolean; result?: string } = {}) {
+    const { channel, instance } = await configuredTopfi();
+    const rule = (await instance.rulesForTest("alertwerk.sub")).find((item) => item.name === "Topfi regression")!;
+    await instance.setLegacyRuleActionsForTest(rule.id as number, options.always ?? [], choices);
+    await instance.setFetchFixturesForTest([readyStatus]);
+    const eventId = `topfi-rule-test-${crypto.randomUUID()}`;
+    expect(await instance.ingest("channel.subscribe", "1", eventId, Date.now(),
+      { ...fixtureFor("channel.subscribe", { actorId: uniqueTwitchId() }), broadcaster_user_id: channel },
+      { isTest: true, ...(options.force === false ? {} : { forceRuleId: rule.id as number,
+        ...(options.bind === false ? {} : { forceRuleRecordId: rule.record_id, forceRuleRevision: rule.revision }) }),
+      ...send })).toBe(options.result ?? "accepted");
+    return { channel, instance, eventId, rule };
+  }
+
+  async function expectDelegated(instance: TopfiTestChannel, eventId: string) {
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegating", phase: "posting", is_test: 1 });
+    await instance.setFetchFixturesForTest([jobResponse(eventId)]);
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegated" });
+    expect(await postCount(instance)).toBe(1);
+  }
+
+  async function expectLocal(instance: TopfiTestChannel, eventId: string, reason: string) {
+    await instance.processTopfiForTest();
+    expect((await plan(instance, eventId)).topfi).toMatchObject({ local: reason });
+    expect(await postCount(instance)).toBe(0);
+  }
+
+  it("sends the chosen Topfi variant and holds every extra action back", async () => {
+    const { instance, eventId } = await ruleTest(mixed, { forceChoice: 1, runFx: false }, { always: [extras[3]] });
+    expect((await plan(instance, eventId)).actions.map(({ type, state }) => [type, state])).toEqual([
+      ["counter", "skipped"], ["topfi", "pending"], ["chat_reply", "skipped"], ["webhook", "skipped"],
+      ["obs_scene", "skipped"], ["counter", "skipped"]]);
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ fx_pending: 0 });
+    await expectDelegated(instance, eventId);
+    await instance.runFxForTest();
+    expect((await instance.listCounters()).find((item) => item.name === "topfi_rule_test")?.value ?? 0).toBe(0);
+    expect((await instance.fetchCallsForTest()).filter((call) => !call.url.startsWith("https://topfi.example/"))).toEqual([]);
+  });
+
+  it.each([
+    ["the only variant", only([topfi]), []],
+    ["the only variant with a share", [{ weight_pct: 0, actions: [alert] }, ...only([topfi])], []],
+    ["one of several, all with Topfi", [{ weight_pct: 50, actions: [topfi] }, { weight_pct: 50, actions: [topfi, extras[3]] }], []],
+    ["an action that always runs", [], [topfi]]
+  ])("sends Topfi without the box as %s", async (_name, choices, always) => {
+    const { instance, eventId } = await ruleTest(choices, {}, { always });
+    await expectDelegated(instance, eventId);
+  });
+
+  it("decides from the stored event, even when the rule changed and the object restarted", async () => {
+    const { channel, instance, eventId } = await ruleTest(mixed, { forceChoice: 1 });
+    const rule = (await instance.rulesForTest("alertwerk.sub")).find((item) => item.name === "Topfi regression")!;
+    await instance.setLegacyRuleActionsForTest(rule.id as number, [], mixed);
+    await abortAllDurableObjects();
+    topfiTestChannels.delete(instance);
+    const restarted = topfiChannel(channel);
+    await restarted.suppressAlarmsForTest(true);
+    // The fixture keeps its encryption key in memory only.
+    await restarted.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(crypto.getRandomValues(new Uint8Array(32)))}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await restarted.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
+      api_url: "https://topfi.example", api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
+    await restarted.setFetchFixturesForTest([readyStatus]);
+    await expectDelegated(restarted, eventId);
+  });
+
+  it.each([[false, "simulated"], [true, null]] as const)("follows the box when chance picks Topfi (run_fx %s)", async (runFx, reason) => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.99);
+    const { instance, eventId } = await ruleTest(mixed, { runFx }).finally(() => { random.mockRestore(); });
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ choice_index: 1, fx_pending: runFx ? 1 : 0 });
+    if (reason) await expectLocal(instance, eventId, reason);
+    else await expectDelegated(instance, eventId);
+  });
+
+  it("plays the fallback when Topfi is not ready or switched off", async () => {
+    const sleeping = await ruleTest(mixed, { forceChoice: 1 });
+    await sleeping.instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: false, reason: "no_widget", busy: false, current_job: null, budget: { available: true } } }]);
+    await expectLocal(sleeping.instance, sleeping.eventId, "no_widget");
+
+    const off = await ruleTest(mixed, { forceChoice: 1 });
+    expect((await off.instance.fetch(new Request("https://channel.internal/topfi", { method: "PUT",
+      headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: false }) }))).status).toBe(200);
+    await expectLocal(off.instance, off.eventId, "disabled");
+  });
+
+  it("leaves the test of a single alert alone", async () => {
+    const { instance, eventId } = await ruleTest(only([topfi]), { forceAlertId: 1 }, { force: false });
+    const stored = await plan(instance, eventId);
+    expect(stored.actions.map(({ type }) => type)).toEqual(["alert"]);
+    expect(stored).not.toHaveProperty("topfi");
+  });
+
+  it("only simulates a chosen Topfi variant when the test does not say which state of the rule it means", async () => {
+    const { instance, eventId } = await ruleTest(mixed, { forceChoice: 1 }, { bind: false });
+    await expectLocal(instance, eventId, "simulated");
+  });
+
+  it.each([["revision", { forceRuleRevision: 99 }], ["record", { forceRuleRecordId: "replaced-record" }],
+    ["rule, now deleted", { forceRuleId: 4_242 }]])(
+    "rejects the test of another %s and stores nothing", async (_name, send) => {
+      const { instance, eventId } = await ruleTest(mixed, { forceChoice: 1, ...send }, { result: "force_rule_changed" });
+      expect(await instance.eventByMessageIdForTest(eventId)).toBeNull();
+    });
+
+  it("rejects a rule that changes between the first check and the step that stores the event", async () => {
+    const { channel, instance, rule } = await ruleTest(mixed, { forceChoice: 1 });
+    const eventId = "topfi-rule-test-race";
+    const result = await runInDurableObject(env.CHANNEL.getByName(channel), async (object: unknown, state: DurableObjectState) => {
+      const pending = (object as TopfiTestChannel).ingest("channel.subscribe", "1", eventId, Date.now(),
+        { ...fixtureFor("channel.subscribe", { actorId: uniqueTwitchId() }), broadcaster_user_id: channel },
+        { isTest: true, forceRuleId: rule.id, forceRuleRecordId: rule.record_id, forceRuleRevision: rule.revision, forceChoice: 1 });
+      // `ingest` has passed its first check and waits for the event id.
+      state.storage.sql.exec("UPDATE rule SET revision = revision + 1 WHERE id = ?", rule.id as number);
+      return pending;
+    });
+    expect(result).toBe("force_rule_changed");
+    expect(await instance.eventByMessageIdForTest(eventId)).toBeNull();
+  });
+
+  it("only simulates Topfi for a test without a rule, like the one of the desk", async () => {
+    const { instance, eventId } = await ruleTest(only([topfi]), {}, { force: false });
+    await expectLocal(instance, eventId, "simulated");
   });
 });

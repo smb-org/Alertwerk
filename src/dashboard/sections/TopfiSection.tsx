@@ -219,7 +219,6 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
   const connection = useConnectionStatus(channelId, { enabled: active });
   const socket = connection.data?.overlay_socket;
   const test = useTopfiTest(channelId);
-  const [runFx, setRunFx] = useState(false);
   const lastDelegation = status?.last_delegation;
   const outcome = lastDelegation && Object.hasOwn(outcomes, lastDelegation.outcome)
     ? outcomes[lastDelegation.outcome]! : { label: "unbekannt", state: "muted" };
@@ -301,9 +300,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
           <button type="button" className="ch-link" data-topfi-check disabled={!status?.configured || check.running}
             onClick={() => { test.clear(); void check.start(); }}>Verbindung prüfen</button>
           <button type="button" className="ch-link" data-topfi-test disabled={!status?.configured || test.busy}
-            onClick={() => { void test.start(runFx); }}>Topfi testen</button>
-          <label className="ch-check"><input type="checkbox" checked={runFx}
-            onChange={(event) => setRunFx(event.currentTarget.checked)} />an Topfi senden</label>
+            onClick={() => { void test.start(); }}>Topfi testen</button>
         </div>
         {/* Prüfung und Test teilen sich eine Zeile, damit kein leerer Platz stehen bleibt. */}
         <div className="ch-results" data-testing={test.message !== "" || undefined}>
@@ -400,14 +397,14 @@ function useTopfiTest(channelId: string) {
     }
   });
 
-  async function start(runFx: boolean): Promise<void> {
+  async function start(): Promise<void> {
     const ok = confirmLive("test");
     if (ok !== true && !(await ok)) return;
     setSending(true);
     setError("");
     setJob(null);
     try {
-      const accepted = await request<{ event_id: string }>(`${api}/test`, { method: "POST", body: { run_fx: runFx } });
+      const accepted = await request<{ event_id: string }>(`${api}/test`, { method: "POST", body: { run_fx: true } });
       setJob({ id: accepted.event_id, until: Date.now() + 30_000 });
     } catch (caught) {
       setError(`Test nicht gesendet: ${channelError(caught)}`);

@@ -7,7 +7,7 @@ import { renderDashboard } from "./test-utils";
 
 type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
 
-function api(events: unknown[] = []) {
+function api(events: unknown[] = [], rules?: unknown[]) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
@@ -15,6 +15,7 @@ function api(events: unknown[] = []) {
       ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
     if (url.pathname.endsWith("/events")) return Response.json({ events });
     if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+    if (rules && url.pathname.endsWith("/rules")) return Response.json({ rules });
     return Response.json({});
   }));
   return calls;
@@ -67,12 +68,37 @@ describe("Pult", () => {
     renderDashboard(desk());
     fireEvent.click(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }));
     expect(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }))
-      .toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler, Topfi. Der Alert spielt immer.");
+      .toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler. Der Alert spielt immer.");
     fireEvent.change(screen.getByLabelText("Ereignistyp für den Test"), { target: { value: "channel.cheer" } });
     fireEvent.click(screen.getByRole("button", { name: "Test senden" }));
     await waitFor(() => expect(tests(calls)).toHaveLength(1));
     expect(confirm).toHaveBeenCalledExactlyOnceWith("Die Zusatzaktionen wirken echt, etwa im Chat oder in Discord. Test senden?");
     expect(tests(calls)[0]!.body).toEqual({ type: "channel.cheer", run_fx: true });
+  });
+
+  it("says in the open what happens to Topfi only while a rule could play it", async () => {
+    const rule = (enabled: boolean, weight: number) => ({ id: 1, enabled, always_actions: [], choices: [
+      { weight_pct: 100 - weight, actions: [{ type: "alert", alert_id: 1 }] },
+      { weight_pct: weight, actions: [{ type: "topfi", fallback_alert_id: 1 }] }] });
+    const note = () => document.querySelector("[data-desk-topfi]");
+    for (const [rules, shown] of [[[rule(false, 50), rule(true, 0)], false], [[rule(true, 50)], true]] as const) {
+      const calls = api([], [...rules]);
+      const view = renderDashboard(desk());
+      await waitFor(() => expect(calls.some((call) => call.path.endsWith("/rules"))).toBe(true));
+      if (shown) await waitFor(() => expect(note()).toHaveTextContent(/^Ohne Haken spielt statt Topfi der Ersatz-Alert\.$/u));
+      else {
+        await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+        expect(note()).toBeNull();
+      }
+      const hint = shown ? "Chat, Discord, OBS-Szene, Zähler, Topfi. Ohne Haken spielt statt Topfi der Ersatz-Alert."
+        : "Chat, Discord, OBS-Szene, Zähler. Der Alert spielt immer.";
+      const box = () => screen.getAllByRole("checkbox", { name: "Zusatzaktionen ausführen" }).at(-1);
+      expect(box()).toHaveAccessibleDescription(hint);
+      fireEvent.click(screen.getByRole("button", { name: "Testwerte: Neuer Sub" }));
+      expect(within(screen.getByRole("dialog")).getByRole("checkbox", { name: "Zusatzaktionen ausführen" }))
+        .toHaveAccessibleDescription(hint);
+      view.unmount();
+    }
   });
 
   describe("Testwerte eines Felds", () => {

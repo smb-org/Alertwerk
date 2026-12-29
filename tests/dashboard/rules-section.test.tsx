@@ -4083,9 +4083,11 @@ describe("own test values of a rule", () => {
     conditions: { v: 1, all: [] }, always_actions: [] };
 
   let rules: Array<Record<string, unknown>> = [];
+  let testReply: (() => Response) | undefined;
 
   function mount(check?: () => Promise<Response>, initial: typeof rules = [RAID, SECOND, SUB, TIER_SUB]) {
     rules = initial;
+    testReply = undefined;
     const sent: Array<{ path: string; body: Body }> = [];
     mountRules(async (input, init = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -4103,7 +4105,7 @@ describe("own test values of a rule", () => {
         if (url.pathname.endsWith("/preview")) {
           return check?.() ?? Response.json({ matched: true, conditions: [], text: "GEPRÜFT" });
         }
-        return Response.json({ ok: true });
+        return testReply?.() ?? Response.json({ ok: true });
       }
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [sceneAlert({ id: 3, name: "Alert 3" })] });
       if (url.pathname.includes("/media")) return Response.json({ media: [] });
@@ -4531,7 +4533,7 @@ describe("own test values of a rule", () => {
       vi.stubGlobal("confirm", confirm);
       const sent = mount(undefined, [RAID, PLAIN]);
       await open(77);
-      expect(extras()).toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler, Topfi. Der Alert spielt immer.");
+      expect(extras()).toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler. Der Alert spielt immer.");
       fireEvent.click(extras()!);
       fireEvent.click(find("[data-rule-test-send]"));
       await vi.waitFor(() => expect(last(sent, "test")).toMatchObject({ run_fx: true }));
@@ -4557,13 +4559,91 @@ describe("own test values of a rule", () => {
       for (const [choice, asked] of [["0", 0], ["1", 1], ["", 2]] as const) {
         const before = sent.length;
         fireEvent.change(testSetting("[data-force-choice]")!, { target: { value: choice } });
-        expect(extras()).toBeChecked();
+        if (choice === "0") expect(extras()).toBeNull();
+        else expect(extras()).toBeChecked();
         fireEvent.click(find("[data-rule-test-send]"));
         await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
         expect(last(sent, "test")!.run_fx).toBe(choice !== "0");
         expect(confirm).toHaveBeenCalledTimes(asked);
         await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
       }
+    });
+
+    describe("with Topfi", () => {
+      const alert = { type: "alert", alert_id: 3 };
+      const topfi = { type: "topfi", fallback_alert_id: 3, after_busy: "fallback" };
+      const counter = { type: "counter", counter: "subs", delta: 1 };
+      const byChance = "Fällt die Wahl auf Topfi, spielt der Ersatz-Alert.";
+      const note = () => find("[data-rule-send-hint]").textContent;
+      const variant = (value: string) => fireEvent.change(testSetting("[data-force-choice]")!, { target: { value } });
+      async function play(sent: ReturnType<typeof mount>) {
+        const before = sent.length;
+        fireEvent.click(find("[data-rule-test-send]"));
+        await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+        await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+        return last(sent, "test")!;
+      }
+      const openSub = async (choices: unknown[]) => {
+        const confirm = vi.fn(() => true);
+        vi.stubGlobal("confirm", confirm);
+        const sent = mount(undefined, [{ ...SUB, always_actions: [], choices }]);
+        await open(79, "alertwerk.sub");
+        return { confirm, sent };
+      };
+
+      it("needs no box for a chosen Topfi variant and forgets a hidden one", async () => {
+        const { confirm, sent } = await openSub([{ weight_pct: 50, actions: [alert] }, { weight_pct: 50, actions: [topfi] }]);
+        expect(note()).toBe(byChance);
+        expect(extras()).toHaveAccessibleDescription(
+          "Chat, Discord, OBS-Szene, Zähler, Topfi. Ohne Haken spielt statt Topfi der Ersatz-Alert.");
+        expect(await play(sent)).toMatchObject({ run_fx: false });
+        expect(confirm).not.toHaveBeenCalled();
+
+        fireEvent.click(extras()!);
+        expect(note()).toBe("");
+        expect(facts()).toContain("mit Zusatzaktionen");
+        expect(await play(sent)).toMatchObject({ run_fx: true });
+        expect(confirm).toHaveBeenCalledExactlyOnceWith("Fällt die Wahl auf Topfi, spricht Topfi wirklich. Test senden?");
+
+        variant("1");
+        expect(extras()).toBeNull();
+        expect(note()).toBe("");
+        expect(facts()).toMatch(/Variante 2$/u);
+        expect(await play(sent)).toMatchObject({ run_fx: false, force_choice: 1 });
+        expect(confirm).toHaveBeenCalledOnce();
+      });
+
+      it("offers the box for the other actions of a Topfi variant without naming Topfi", async () => {
+        const { confirm, sent } = await openSub([{ weight_pct: 100, actions: [topfi, counter] }]);
+        expect(note()).toBe("");
+        expect(extras()).toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler. Der Alert spielt immer.");
+        fireEvent.click(extras()!);
+        expect(await play(sent)).toMatchObject({ run_fx: true });
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(
+          "Die Zusatzaktionen wirken echt, etwa im Chat oder in Discord. Test senden?");
+      });
+    });
+
+    it("names the shown state of the rule and loads the line again when it is outdated", async () => {
+      const alert = { type: "alert", alert_id: 3 };
+      const sent = mount(undefined, [RAID]);
+      await open(77);
+      testReply = () => Response.json({ error: "revision_conflict" }, { status: 409 });
+      rules = [{ ...RAID, revision: RAID.revision + 1, name: "Neuer Stand", choices: [{ weight_pct: 100, actions: [alert] }] }];
+      const send = async () => {
+        const before = sent.length;
+        fireEvent.click(find("[data-rule-test-send]"));
+        await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+        return last(sent, "test")!;
+      };
+      const shown = { force_rule_id: 77, force_rule_record_id: RAID.record_id, force_rule_revision: RAID.revision };
+      expect(await send()).toMatchObject(shown);
+      await vi.waitFor(() => expect(document.querySelector("[data-toast]"))
+        .toHaveTextContent("Die Regel wurde inzwischen geändert und wird neu geladen. Prüfe sie und teste noch einmal."));
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='77']")).toHaveTextContent("Neuer Stand"));
+      await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+      testReply = undefined;
+      expect(await send()).toMatchObject({ ...shown, force_rule_revision: RAID.revision + 1 });
     });
 
     describe("discarding a draft whose condition was checked", () => {

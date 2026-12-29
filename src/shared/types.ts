@@ -159,6 +159,8 @@ export interface IngestOptions {
   isTest?: boolean;
   forceChoice?: number;
   forceRuleId?: number;
+  forceRuleRecordId?: string;
+  forceRuleRevision?: number;
   forcePersonId?: string;
   forceAlertId?: number;
   forceAlertRecordId?: string;

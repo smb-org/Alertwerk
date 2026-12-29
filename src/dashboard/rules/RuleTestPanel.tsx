@@ -35,7 +35,7 @@ function shortAnswer(answer: RuleAnswer, lists: RuleListItem[]): ShortVerdict & 
 
 /** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection und `use-rule-check.ts`. */
 export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
-  sideEffects, runActions, onRunActions, dirty, confirmed, loaded, busy, testReady, testing, onSend,
+  sideEffects, topfiByChance = false, runActions, onRunActions, dirty, confirmed, loaded, busy, testReady, testing, onSend,
   people, personId, onPerson, ruleKey, test, input, onInput, onReset }: {
   /** Die getestete Regel, wie sie hinter „für“ steht. */
   target: string; pane: "list" | "edit";
@@ -44,8 +44,10 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
   /** `null`, solange keine Regel offen ist. */
   answer: RuleAnswer | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
-  /** Die getestete Regel hat Zusatzaktionen; ohne sie gibt es den Haken nicht. */
-  sideEffects: boolean; runActions: boolean; onRunActions: (value: boolean) => void;
+  /** Was der Test spielt, hat Zusatzaktionen. Ohne sie und ohne `topfiByChance` gibt es den Haken nicht. */
+  sideEffects: boolean;
+  /** Nur der Zufall entscheidet, ob Topfi an der Reihe ist; dann spricht es nur mit Haken. */
+  topfiByChance?: boolean; runActions: boolean; onRunActions: (value: boolean) => void;
   /** Gezeigt wird ein ungespeicherter Entwurf: Prüfen geht, Abspielen nicht. */
   dirty: boolean; confirmed: boolean; loaded: boolean;
   busy: boolean; testReady: boolean; testing: boolean | undefined; onSend: () => Promise<void>;
@@ -140,7 +142,8 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
         aria-busy={testing ?? false} aria-describedby={sendHintId}
         onClick={() => { void onSend(); }}>In OBS abspielen</button>
       <div className="test-hint" id={sendHintId} data-rule-send-hint>
-        {dirty ? "Zum Abspielen erst speichern" : !confirmed && loaded ? "Regeln werden gerade aktualisiert." : ""}
+        {dirty ? "Zum Abspielen erst speichern" : !confirmed && loaded ? "Regeln werden gerade aktualisiert."
+          : topfiByChance && !runActions ? "Fällt die Wahl auf Topfi, spielt der Ersatz-Alert." : ""}
       </div>
     </div>
     {editing && <TestValuesDialog type={test.type} values={input.values} defaults={test.defaults} hidden={test.hidden}
@@ -153,7 +156,7 @@ export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceVa
             {"Variante " + String(index + 1) + " (" + String(choice.weight_pct) + " %)"}
           </option>)}
         </select></label>
-        {sideEffects && <RunActionsCheck className="lv-check" data-run-actions checked={runActions} onChange={onRunActions} />}
+        {(sideEffects || topfiByChance) && <RunActionsCheck topfi={topfiByChance} className="lv-check" data-run-actions checked={runActions} onChange={onRunActions} />}
       </>}>
       {/* Was die Felder bestimmt, steht über ihnen. */}
       {includesGifts && <fieldset className="test-as" data-test-as-group>

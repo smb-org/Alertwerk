@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { topfiInRuleTest } from "../../shared/rule-test";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
@@ -7,9 +8,10 @@ import { eventLine, Glyph } from "../event-log/icons";
 import { eventLabels } from "../labels";
 import { genericTestTypes } from "../sections/ConnectionSection";
 import { channelError } from "../sections/channel-errors";
+import { useRules } from "../sections/rule-usage";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
-import { RUN_ACTIONS_ASK, RunActionsCheck } from "./RunActionsCheck";
+import { RUN_ACTIONS_ASK, RunActionsCheck, TOPFI_FALLBACK_NOTE } from "./RunActionsCheck";
 import { reportTest, type TestAccepted } from "./test-result";
 import { testBodyFields } from "./test-values";
 import { TestValuesButton } from "./TestValuesButton";
@@ -35,6 +37,7 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
   const [values, setValues] = useState<Record<string, Values>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const locked = useRef(new Set<string>());
+  const playsTopfi = useRules(channelId, active)?.some((rule) => rule.enabled && topfiInRuleTest(rule, null) !== "never") ?? false;
 
   const testWrite = useWrite<{ type: string; run_fx: boolean; fields?: Record<string, unknown> }, TestAccepted>({
     ask: false,
@@ -97,11 +100,12 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
       </select>
       <button type="button" className="btn-primary" data-desk-send onClick={() => { void send(type); }}>Test senden</button>
       <TestValuesButton label="Testwerte zur Auswahl" onClick={() => setEditing(type)} />
-      <RunActionsCheck compact data-desk-actions checked={runActions} onChange={setRunActions} />
+      <RunActionsCheck compact topfi={playsTopfi} data-desk-actions checked={runActions} onChange={setRunActions} />
+      {playsTopfi && <small className="lv-send-note" data-desk-topfi>{TOPFI_FALLBACK_NOTE}</small>}
     </div>
     {editing && <TestValuesDialog type={editing} values={values[editing] ?? {}}
       onChange={(next) => setValues((current) => ({ ...current, [editing]: next }))}
       onClose={() => setEditing(null)}
-      send={{ runActions, onRunActions: setRunActions, onSend: (own) => { setEditing(null); void send(editing, own); } }} />}
+      send={{ topfi: playsTopfi, runActions, onRunActions: setRunActions, onSend: (own) => { setEditing(null); void send(editing, own); } }} />}
   </section>;
 }

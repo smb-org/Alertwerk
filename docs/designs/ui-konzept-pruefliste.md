@@ -1026,7 +1026,7 @@ Keine.
 | T-31 | Server-Rollen Zugangsdaten | Nur Server | bewusst nicht: Grenze oder Recht |  |
 | T-32 | Server-Rollen Prüfung | Nur Server | bewusst nicht: Grenze oder Recht |  |
 | T-33 | Nur Server: Topfi-Einbettung embed.x (0–1920), embed.foot (0–1080), embed.size … | Nur Server | bewusst nicht: intern |  |
-| T-34 | Nur Server: Topfi-Test (POST /topfi/test mit run_fx) und Job-Status GET /topfi/jobs/{id} | Kanal → Topfi: „Topfi testen“ (mit oder ohne Sprache); Auftragsstand als Statuszeile | vorhanden |  |
+| T-34 | Nur Server: Topfi-Test (POST /topfi/test mit run_fx) und Job-Status GET /topfi/jobs/{id} | Kanal → Topfi: „Topfi testen“ (sendet immer an Topfi); Auftragsstand als Statuszeile | vorhanden |  |
 | T-35 | Nur Server: Zugangsdaten entfernen über DELETE, Test-Route | Kanal → Topfi: Zugangsdaten entfernen, „Topfi testen“ | vorhanden |  |
 
 ### Verbindung, Team, Status
