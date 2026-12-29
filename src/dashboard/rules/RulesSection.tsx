@@ -81,6 +81,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [editVersion, setEditVersion] = useState(0);
   const nextEdit = useCallback(() => { setEditVersion(editGeneration.current += 1); }, []);
   const testInFlight = useRef(new Set<number>());
+  // Vom Server als gelöscht bestätigte Originale: Eine Kopie geht nicht mehr unter sie, auch wenn die Liste sie noch zeigt.
+  const goneOriginals = useRef(new Set<string>());
   const actionIdentities = useRef(new WeakMap<object, number>());
   const counterSelectionVersions = useRef(new Map<number, number>());
   // Aktionen mit bestätigter, noch laufender Zähler-Anlage.
@@ -209,7 +211,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const runWrite = useCallback(async (variables: MutationVariables, confirmed?: true): Promise<MutationResult | undefined> => {
     try { return await write.run(variables, confirmed); }
     catch (error) {
-      if (originalMissing(error)) void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, variables.eventType) });
+      if (originalMissing(error)) {
+        if (variables.kind === "save" && variables.after) goneOriginals.current.add(variables.after);
+        void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, variables.eventType) });
+      }
       throw error;
     }
     finally {
@@ -241,7 +246,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
       // Eine Kopie steht unter ihrem Original, auch mit Tabelle; gibt es das nicht mehr, ist sie eine neue Regel wie jede andere.
-      const after = submitted.id === 0 ? rules.find((rule) => rule.record_id && rule.record_id === submitted.copy_of)?.record_id : undefined;
+      const after = submitted.id === 0 ? rules.find((rule) => rule.record_id && rule.record_id === submitted.copy_of &&
+        !goneOriginals.current.has(rule.record_id))?.record_id : undefined;
       const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
         draft: refreshPersonNames(submitted, personNames), ...(selectedSaved ? { original: selectedSaved } : {}),
         ...(after ? { after } : submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: rules } : {}) }, approved);
@@ -680,6 +686,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     else stash();
     dropDraft(newKey);
     nextSelection(null);
+    // Ersetzt er eine neue Regel, bleibt der Schlüssel von „Testen als“ gleich und setzt es nicht selbst zurück.
+    setTestAs("sub");
     setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
@@ -699,6 +707,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   /** Kopiert, was der Editor zu dieser Regel zeigt: ihren offenen oder beiseitegelegten Entwurf, sonst den gespeicherten Stand. */
   function duplicateRule(rule: Rule): void {
     const key = draftKey(rule);
+    // Was man duplizieren kann, gibt es, etwa nach dem Zurückholen.
+    if (rule.record_id) goneOriginals.current.delete(rule.record_id);
     openNewDraft(makeRuleCopy(rule, dirty && draftKey(draftRef.current) === key ? draftRef.current : keptRef.current.get(key)?.draft));
   }
 

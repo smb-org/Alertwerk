@@ -7,6 +7,7 @@ import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { Rule, RuleEventType } from "../../src/shared/types";
+import { testSetting } from "./test-setting";
 import { renderDashboard } from "./test-utils";
 
 const person = (id: number, key: string) => ({ user_id: String(id), login: "person_" + key, display_name: "Person_" + key.toUpperCase(),
@@ -66,7 +67,9 @@ interface Post { path: string; body: Record<string, unknown> }
 
 /** Ein Server im Speicher, der wie der echte einfügt: unter `after_record_id`, sonst über dem festen Ende. */
 async function mount(initial: Rule[], eventType: RuleEventType = "alertwerk.sub") {
-  const state = { rules: structuredClone(initial), posts: [] as Post[], hold: null as Promise<void> | null };
+  const state = { rules: structuredClone(initial), posts: [] as Post[], hold: null as Promise<void> | null,
+    /** Wie der Listenabruf nach einer Ablehnung ausgeht, bis zum nächsten Speichern. */
+    onReject: null as "hängt" | "scheitert" | null, list: null as "hängt" | "scheitert" | null };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
@@ -78,9 +81,11 @@ async function mount(initial: Rule[], eventType: RuleEventType = "alertwerk.sub"
       state.posts.push({ path: url.pathname, body });
       if (!url.pathname.endsWith("/rules")) return Response.json({ rules: state.rules });
       await state.hold;
+      state.list = null;
       const { after_record_id: after, ...content } = body;
       const above = state.rules.findIndex((rule) => rule.record_id === after);
       if (after !== undefined && above < 0) {
+        state.list = state.onReject;
         return Response.json({ error: "validation_failed", fields: [{ field: "after_record_id", code: "not_found" }] }, { status: 400 });
       }
       const pinned = state.rules.findIndex((rule) => rule.is_fallback);
@@ -90,6 +95,8 @@ async function mount(initial: Rule[], eventType: RuleEventType = "alertwerk.sub"
       return Response.json(state.rules.find((rule) => rule.id === created.id), { status: 201 });
     }
     const only = url.searchParams.get("event_type");
+    if (only && state.list === "hängt") return new Promise<Response>(() => undefined);
+    if (only && state.list === "scheitert") return Response.json({ error: "request_failed" }, { status: 500 });
     return Response.json({ rules: state.rules.filter((rule) => !only || rule.event_type === only) });
   }));
   const view = renderDashboard(<><Toasts /><SaveBar activeSection="rules" /><RulesSection channelId="1234" active /></>);
@@ -232,5 +239,57 @@ describe("„Duplizieren“ im Menü einer Regel", () => {
     save();
     await vi.waitFor(() => expect(order()).toEqual(["Zwei", "Drei", "Eins (Kopie)", "Sonst"]));
     expect(server.posts[1]!.body).not.toHaveProperty("after_record_id");
+  });
+
+  it.each(["hängt", "scheitert"] as const)("vergisst das gelöschte Original auch, wenn der Listenabruf danach %s", async (outcome) => {
+    const server = await mount(three());
+    duplicate(1);
+    server.rules = server.rules.filter((rule) => rule.id !== 1);
+    server.onReject = outcome;
+    let release!: () => void;
+    server.hold = new Promise((resolve) => { release = resolve; });
+    save();
+    await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+    type("Weitergetippt");
+    release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Das Original wurde inzwischen gelöscht."));
+    await vi.waitFor(() => expect(find("[data-page-save]").disabled).toBe(false));
+    expect(row(1)).not.toBeNull();
+    expect(nameField().value).toBe("Weitergetippt");
+    save();
+    await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+    expect(server.posts[1]!.body).toMatchObject({ name: "Weitergetippt" });
+    expect(server.posts[1]!.body).not.toHaveProperty("after_record_id");
+  });
+
+  it("vergisst das gelöschte Original auch für einen inzwischen beiseitegelegten Entwurf, mit Tabelle vorn", async () => {
+    const server = await mount([makeRule(1, "Eins"), makeRule(2, "Videos", { conditions: { v: 1, all: [table] } }), sonst]);
+    duplicate(2);
+    server.rules = server.rules.filter((rule) => rule.id !== 2);
+    server.onReject = "scheitert";
+    let release!: () => void;
+    server.hold = new Promise((resolve) => { release = resolve; });
+    save();
+    await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+    fireEvent.click(row(1).querySelector(".rule-info")!);
+    release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Das Original wurde inzwischen gelöscht."));
+    fireEvent.click(find("#rules .draft-row .rule-info"));
+    await vi.waitFor(() => expect(find("[data-page-save]").disabled).toBe(false));
+    save();
+    await vi.waitFor(() => expect(server.posts.map(({ path }) => path.split("/").at(-1))).toEqual(["rules", "rules", "reorder"]));
+    expect(server.posts[1]!.body).not.toHaveProperty("after_record_id");
+  });
+
+  it("beginnt beim Ersetzen eines neuen Entwurfs wieder mit „Als Sub“", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await mount([makeRule(1, "Eins", { include_gifts: true }), sonst]);
+    const asSub = () => testSetting('[data-test-as="sub"]')!.checked;
+    fireEvent.click(find("[data-new-rule]"));
+    fireEvent.click(find("[data-include-gifts]"));
+    fireEvent.click(testSetting('[data-test-as="gift"]')!);
+    expect(asSub()).toBe(false);
+    duplicate(1);
+    expect(asSub()).toBe(true);
   });
 });

@@ -631,8 +631,9 @@ test("a duplicated rule is saved directly below its original", async ({ page }) 
   await openLine(page);
   await openKind(page, "channel.cheer");
   const titles = page.locator("#rules .rule-row:not(.draft-row) .rule-title strong");
-  const before = await titles.allTextContents();
   const row = page.locator(`#rules [data-rule-id="${String(seeded.multi)}"]`);
+  await expect(row).toBeVisible();
+  const before = await titles.allTextContents();
   const original = await row.locator(".rule-title strong").innerText();
   await row.locator(".rule-menu summary").focus();
   await page.keyboard.press("Enter");
