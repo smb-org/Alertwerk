@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
-import { historyText, verdictText } from "../../src/dashboard/rules/RuleTestPanel";
+import { historyText, verdictText } from "../../src/dashboard/rules/rule-check";
 import { rebaseDraft } from "../../src/dashboard/rules/kept-drafts";
 import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { keys } from "../../src/dashboard/data/keys";
 import type { Rule } from "../../src/shared/types";
+import { openRuleCheck, ruleAnswer, ruleAnswered } from "./test-setting";
 import { renderDashboard } from "./test-utils";
 
 const rule = (id: number, name: string, patch: Record<string, unknown> = {}) => ({
@@ -64,11 +65,9 @@ const name = () => find<HTMLTextAreaElement>("#name");
 const type = (value: string) => fireEvent.change(name(), { target: { value } });
 const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`));
 const mark = (id: number) => document.querySelector(`#rules [data-rule-id='${String(id)}'] .draft-mark`);
-const check = async () => {
-  await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
-  const before = previews.length;
-  fireEvent.click(find("[data-rule-check]"));
-  await vi.waitFor(() => expect(previews.length).toBe(before + 1));
+/** Die Prüfung, die zum gezeigten Stand gehört. */
+const checked = async () => {
+  await ruleAnswered();
   return previews.at(-1)!;
 };
 
@@ -152,21 +151,22 @@ describe("Entwürfe je Regel", () => {
 
   it("prüft den Entwurf, auch einer neuen Regel, und zeigt die Zahl der letzten Ereignisse", async () => {
     await mount();
-    const saved = await check();
+    const saved = await checked();
     expect(saved.path).toBe("/api/c/1234/rules/1/preview");
     expect(saved.body).not.toHaveProperty("draft");
-    await vi.waitFor(() => expect(find("[data-rule-history]").textContent)
-      .toBe("12 von 40 hätten gepasst, 5 nicht prüfbar"));
+    await openRuleCheck();
+    expect(find("[data-rule-history]").textContent).toBe("12 von 40 hätten gepasst, 5 nicht prüfbar");
 
     type("Eins neu");
-    const draft = await check();
+    const draft = await checked();
     expect(draft.body.draft).toMatchObject({ name: "Eins neu", event_type: "channel.raid" });
-    await vi.waitFor(() => expect(find("[data-rule-results]").textContent).toContain("Geprüft: ungespeicherter Entwurf"));
+    // Das offene Fenster bleibt offen und zieht nach.
+    expect(find("[data-rule-results]").textContent).toContain("Geprüft: ungespeicherter Entwurf");
 
     fireEvent.click(find("[data-new-rule]"));
     type("Ganz neu");
     fireEvent.click(find("#add-condition"));
-    const fresh = await check();
+    const fresh = await checked();
     expect(fresh.path).toBe("/api/c/1234/rules/preview");
     expect(fresh.body.draft).toMatchObject({ name: "Ganz neu", expected_revision: 0 });
     fireEvent.click(find("[data-show-plan]"));
@@ -182,7 +182,7 @@ describe("Entwürfe je Regel", () => {
     fireEvent.click(find("[data-rule-stop='1']"));
     await vi.waitFor(() => expect(name().value).toBe("Eins"));
     type("Eins neu");
-    const sent = await check();
+    const sent = await checked();
     expect(sent.body.draft).toMatchObject({ choices: [] });
     expect(sent.body).not.toHaveProperty("force_choice");
     view.unmount();
@@ -194,19 +194,18 @@ describe("Entwürfe je Regel", () => {
     const serve = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith("/preview")
       ? Response.json({ error: "internal_error" }, { status: 500 }) : serve(input, init));
-    await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
-    fireEvent.click(find("[data-rule-check]"));
-    await vi.waitFor(() => expect(find("[data-toast]").textContent).toBe("Die Regel konnte nicht geprüft werden."));
+    expect(await ruleAnswered()).toBe("nicht prüfbar");
+    expect(find("[data-rule-check]").title).toContain("Die Regel konnte nicht geprüft werden.");
+    expect(document.querySelector("[data-toast]")?.textContent ?? "").toBe("");
   });
 
   it("verlangt für den Entwurf einer neuen Regel einen Namen", async () => {
     await mount();
     fireEvent.click(find("[data-new-rule]"));
     fireEvent.click(find("#add-condition"));
-    await vi.waitFor(() => expect(find("[data-rule-check]").disabled).toBe(false));
-    fireEvent.click(find("[data-rule-check]"));
-    expect(find("[data-toast]").textContent).toContain("Namen");
-    expect(previews).toHaveLength(0);
+    expect(ruleAnswer()).toBe("Zum Prüfen fehlt ein Name");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+    expect(previews.filter(({ path }) => path.endsWith("/rules/preview"))).toHaveLength(0);
   });
 
   it("meldet den veralteten Stand, wenn die Regel inzwischen geändert wurde", async () => {
@@ -257,13 +256,13 @@ describe("Entwürfe je Regel", () => {
 
   it("sagt das Gesamtergebnis in einem Satz und nennt, was ungeprüft bleibt", () => {
     const base = { conditions: [{ field: "a", matched: true }, { field: "b", matched: false }], matched: false,
-      rule: rule(1, "a", { cooldown_s: 60 }) as unknown as Rule, silent: false, delegated: false, below: true, draft: true, text: "" };
-    expect(verdictText(base)).toEqual({ verdict: "Diese Regel würde nicht greifen: 1 von 2 Bedingungen passt nicht.",
+      rule: rule(1, "a", { cooldown_s: 60 }) as unknown as Rule, silent: false, delegated: false, draft: true, text: null };
+    expect(verdictText(base, true)).toEqual({ verdict: "Diese Regel würde nicht greifen: 1 von 2 Bedingungen passt nicht.",
       open: "Nicht mitgeprüft: Regeln darüber und Cooldown." });
-    const passes = { ...base, matched: true, below: false, rule: rule(1, "a") as unknown as Rule };
-    expect(verdictText(passes)).toEqual({ verdict: "Diese Regel würde greifen.", open: "" });
-    expect(verdictText({ ...passes, silent: true }).verdict).toBe("Diese Regel würde greifen, spielt aber nichts ab.");
-    expect(verdictText({ ...passes, rule: rule(1, "a", { enabled: false }) as unknown as Rule }).verdict)
+    const passes = { ...base, matched: true, rule: rule(1, "a") as unknown as Rule };
+    expect(verdictText(passes, false)).toEqual({ verdict: "Diese Regel würde greifen.", open: "" });
+    expect(verdictText({ ...passes, silent: true }, false).verdict).toBe("Diese Regel würde greifen, spielt aber nichts ab.");
+    expect(verdictText({ ...passes, rule: rule(1, "a", { enabled: false }) as unknown as Rule }, false).verdict)
       .toBe("Diese Regel ist aus. Eingeschaltet würde sie greifen.");
   });
 

@@ -241,6 +241,24 @@ describe("Regelentwurf prüfen", () => {
     await expect(count(0)).resolves.toEqual({ limit: 200, checked: 200, matched: 200, unknown: 0 });
   });
 
+  it("lässt den Vergleich nur mit `history: false` weg und ändert sonst nichts an der Antwort", async () => {
+    const { stub } = await channel();
+    await raid(stub, 50);
+    const rule = await (await call(stub, "POST", "/rules", draft({ conditions: viewers(40) }))).json() as { id: number };
+    const stable = (value: unknown) => JSON.parse(JSON.stringify(value, (key, item: unknown) => key === "checked_at" ? 0 : item)) as object;
+    for (const [path, body] of [["/rules/preview", { draft: draft({ conditions: viewers(40) }) }],
+      [`/rules/${String(rule.id)}/preview`, {}]] as const) {
+      const check = async (more: object) => stable(await (await call(stub, "POST", path, { ...body, ...more })).json());
+      const { history, ...rest } = await check({}) as { history: unknown };
+      expect(history).toEqual({ limit: 200, checked: 1, matched: 1, unknown: 0 });
+      await expect(check({ history: true })).resolves.toEqual({ ...rest, history });
+      await expect(check({ history: false })).resolves.toEqual(rest);
+      const wrong = await call(stub, "POST", path, { ...body, history: 0 });
+      expect(wrong.status).toBe(400);
+      await expect(wrong.json()).resolves.toMatchObject({ fields: [{ field: "history", code: "boolean" }] });
+    }
+  });
+
   it("rät nicht: fehlende Werte sind nicht prüfbar, gespeicherte werden genutzt", async () => {
     const { stub } = await channel();
     const check = async (all: unknown[]) => (await (await call(stub, "POST", "/rules/preview",

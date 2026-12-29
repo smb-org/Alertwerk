@@ -1,79 +1,54 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
-import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type Ref } from "react";
+import type { Rule } from "../../shared/types";
 import { eventLabels } from "../labels";
 import { RunActionsCheck } from "../live/RunActionsCheck";
-import { TestValuesButton } from "../live/TestValuesButton";
+import { TestValuesIcon } from "../live/TestValuesButton";
 import { TestValuesDialog } from "../live/TestValuesDialog";
 import { CloseButton } from "../shell/close-details";
 import { Icon } from "../shell/icons";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
 import { personLabel } from "./personal-media-draft";
+import { actualText, historyText, verdictOfCheck, verdictText, type RuleCheckResult, type ShortVerdict } from "./rule-check";
 import { effectiveTestPerson } from "./rule-test-person";
-import { isListCondition } from "./rule-conditions";
 import { SUB_KIND_TYPES, type RuleTestInput, type RuleTestValues, type SubKind } from "./rule-test-values";
-import { conditionText, conditionValueText } from "./rule-summary";
+import { conditionText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
-import { fieldForCondition } from "../../shared/catalog";
+import type { RuleCheckState } from "./use-rule-check";
 
-export interface RuleCheckResult {
-  conditions: Array<{ field: string; matched: boolean; actual?: unknown }>; text: string; matched: boolean;
-  /** Die geprüfte Regel samt Bedingungen, wie der Server sie bekam. */
-  rule: Rule;
-  /** Passt, spielt aber keinen Alert. */
-  silent: boolean;
-  /** Über ihr stehen eingeschaltete Regeln; die prüft der Server hier nicht mit. */
-  below: boolean;
-  /** Den Alert spielt Topfi. */
-  delegated: boolean;
-  /** Geprüft wurde der ungespeicherte Entwurf. */
-  draft: boolean;
-  history?: { limit: number; checked: number; matched: number; unknown: number } | undefined;
+/** Ob die Regel mit den Testwerten greift: ohne Prüfung klar, oder das letzte Ergebnis und ob schon ein neues unterwegs ist. */
+export type RuleAnswer = { verdict: ShortVerdict } | RuleCheckState & {
+  /** Über ihr stehen eingeschaltete Regeln, oder das ist nicht bekannt; der Server prüft sie hier nicht mit. */
+  above: boolean;
+};
+
+const toneIcons = { yes: "check", no: "close", note: "info" } as const;
+
+/** Was neben den Testwerten steht. `reason` ist der ausführliche Satz dazu. */
+function shortAnswer(answer: RuleAnswer, lists: RuleListItem[]): ShortVerdict & { reason?: string } {
+  if ("verdict" in answer) return answer.verdict;
+  const { outcome, above } = answer;
+  if (!outcome) return { text: "wird geprüft …", tone: "note" };
+  if (outcome.kind === "result") return verdictOfCheck(outcome.result, above, lists);
+  return outcome.kind === "invalid" ? { text: "Entwurf unvollständig", tone: "note", reason: outcome.reason }
+    : { text: "nicht prüfbar", tone: "note", reason: outcome.reason + " Klicken, um es erneut zu versuchen." };
 }
 
-/** „12 von 40 hätten gepasst“; was sich nicht nachrechnen lässt, steht daneben. */
-export function historyText(history: NonNullable<RuleCheckResult["history"]>): string {
-  if (history.checked === 0) return "Noch keine echten Ereignisse dieser Art.";
-  return String(history.matched) + " von " + String(history.checked) + " hätten gepasst" +
-    (history.unknown > 0 ? ", " + String(history.unknown) + " nicht prüfbar" : "");
-}
-
-/** Das Gesamtergebnis in einem Satz, mit dem, was die Prüfung nicht weiß. */
-export function verdictText({ rule, matched, silent, delegated, below, conditions }: RuleCheckResult): { verdict: string; open: string } {
-  const failed = conditions.filter((condition) => !condition.matched).length;
-  const verdict = !matched
-    ? "Diese Regel würde nicht greifen" + (failed === 0 ? "." : ": " + String(failed) + " von " + String(conditions.length) +
-      (conditions.length === 1 ? " Bedingung" : " Bedingungen") + (failed === 1 ? " passt" : " passen") + " nicht.")
-    : (rule.enabled ? "Diese Regel würde greifen" : "Diese Regel ist aus. Eingeschaltet würde sie greifen") +
-      (silent ? (rule.choices.length > 1 ? ", spielt in dieser Variante aber nichts ab." : ", spielt aber nichts ab.")
-        : delegated ? ". Die Aktion geht an Topfi." : ".");
-  const open = [below ? "Regeln darüber" : "", rule.cooldown_s > 0 ? "Cooldown" : ""].filter(Boolean).join(" und ");
-  return { verdict: verdict + (!matched && !rule.enabled ? " Außerdem ist sie aus." : ""),
-    open: open && "Nicht mitgeprüft: " + open + "." };
-}
-
-/** Der Ist-Wert, soweit er sich lesen lässt; Listen und IDs sagen nur passt oder nicht. */
-function actualText(eventType: RuleEventType, condition: RuleCondition, actual: unknown): string {
-  if (actual === undefined || actual === null || isListCondition(condition) || condition.field.endsWith("_id") ||
-      (typeof actual === "object" && !Array.isArray(actual))) return "";
-  return "war: " + conditionValueText(actual, fieldForCondition(eventType, condition.field));
-}
-
-/** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection, weil jede Entwurfsänderung sie verwirft. */
-export function RuleTestPanel({ target, pane, who, facts, preview, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
-  sideEffects, runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend,
+/** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection und `use-rule-check.ts`. */
+export function RuleTestPanel({ target, pane, who, facts, answer, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
+  sideEffects, runActions, onRunActions, dirty, confirmed, loaded, busy, testReady, testing, onSend,
   people, personId, onPerson, ruleKey, test, input, onInput, onReset }: {
+  /** Die getestete Regel, wie sie hinter „für“ steht. */
   target: string; pane: "list" | "edit";
   /** Womit getestet wird: der Name, der bei Platzmangel kürzt, und dahinter die Werte. */
   who: string | null; facts: string[];
-  preview: RuleCheckResult | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
+  /** `null`, solange keine Regel offen ist. */
+  answer: RuleAnswer | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
   /** Die getestete Regel hat Zusatzaktionen; ohne sie gibt es den Haken nicht. */
   sideEffects: boolean; runActions: boolean; onRunActions: (value: boolean) => void;
   /** Gezeigt wird ein ungespeicherter Entwurf: Prüfen geht, Abspielen nicht. */
-  dirty: boolean; confirmed: boolean;
-  /** Die gezeigte Regel hat Bedingungen neben der Tabelle „Video je Person“; ohne sie gibt es den Prüfknopf nicht. */
-  checkable: boolean; loaded: boolean;
-  busy: boolean; testReady: boolean; testing: boolean | undefined; onCheck: () => Promise<void>; onSend: () => Promise<void>;
+  dirty: boolean; confirmed: boolean; loaded: boolean;
+  busy: boolean; testReady: boolean; testing: boolean | undefined; onSend: () => Promise<void>;
   /** Personen der Tabelle „Video je Person“; ohne sie gibt es die Auswahl nicht. */
   people: readonly PersonalMediaPerson[]; personId: string | null; onPerson: (userId: string) => void;
   /** Die gespeicherte Regel, der die eigenen Testwerte gehören; `null` bei einer neuen. */
@@ -84,8 +59,8 @@ export function RuleTestPanel({ target, pane, who, facts, preview, lists, forceV
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const values = useRef<HTMLButtonElement>(null);
-  const check = useRef<HTMLButtonElement>(null);
-  const verdict = useRef<HTMLElement>(null);
+  const details = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLElement>(null);
   const sendHintId = useId();
   const [editing, setEditing] = useState(false);
   // Wechselt die Regel von selbst, schließt ihr Fenster. Eine neue behält es beim ersten Speichern, wie ihre Werte.
@@ -94,80 +69,70 @@ export function RuleTestPanel({ target, pane, who, facts, preview, lists, forceV
     setSeenRuleKey(ruleKey);
     if (seenRuleKey !== null) setEditing(false);
   }
-  // Jedes neue Ergebnis klappt auf, bis man genau dieses schließt.
-  const [closed, setClosed] = useState<RuleCheckResult | null>(null);
-  const open = checkable && preview !== null && closed !== preview;
-  // Wer geprüft hat, steht danach auf dem Ergebnis; Escape bringt ihn zurück.
-  useEffect(() => { if (preview) verdict.current?.focus(); }, [preview]);
+  const short = answer && shortAnswer(answer, lists);
+  const checked = answer && "outcome" in answer ? answer : null;
+  const pending = checked?.pending ?? false;
+  const result = checked?.outcome?.kind === "result" ? checked.outcome.result : null;
+  // Auf- und zugeklappt wird nur von Hand.
+  const open = checked?.open ?? false;
+  const show = checked?.show;
+  useEffect(() => { if (open) heading.current?.focus({ preventScroll: true }); }, [open]);
   useEffect(() => {
     if (!open) return;
     // Wie bei jedem Fenster schließt ein Klick daneben. Die Testzeile gehört dazu, Dialoge zählen nicht als daneben.
     const closeOutside = (event: Event) => {
-      if (event.target instanceof Element && !event.target.closest("dialog") && !bar.current?.contains(event.target)) setClosed(preview);
+      if (event.target instanceof Element && !event.target.closest("dialog") && !bar.current?.contains(event.target)) show?.(false);
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () => document.removeEventListener("pointerdown", closeOutside, true);
-  }, [open, preview]);
-  // Verschwinden Ergebnis oder Prüfknopf unter dem Fokus, etwa mit der letzten Bedingung, bleibt er in der Zeile.
-  const focused = useRef<HTMLElement | null>(null);
-  const keepFocus = {
-    onFocus: (event: FocusEvent<HTMLElement>) => { focused.current = event.currentTarget; },
-    onBlur: () => { focused.current = null; }
-  };
+  }, [open, show]);
+  /** Das Ergebnis; ist es kein Knopf, der Text mit den Testwerten. */
+  function focusTrigger() {
+    (details.current ?? values.current)?.focus({ preventScroll: true });
+  }
+  // Verschwindet das Ergebnis unter dem Fokus, etwa mit der letzten Bedingung, bleibt er in der Zeile.
+  const focused = useRef<Element | null>(null);
+  const clickable = result !== null || checked?.outcome?.kind === "failed";
   useLayoutEffect(() => {
     if (!focused.current || focused.current.isConnected) return;
     focused.current = null;
     focusTrigger();
-  }, [preview, checkable]);
-  /** Der Prüfknopf; fehlt er oder ist er gerade gesperrt, der Text mit den Testwerten. */
-  function focusTrigger() {
-    (check.current?.disabled === false ? check.current : values.current)?.focus({ preventScroll: true });
-  }
+  }, [clickable, open]);
   function close() {
     focusTrigger();
-    setClosed(preview);
+    show?.(false);
   }
-  const waiting = !confirmed && loaded ? "Regeln werden gerade aktualisiert." : "";
-  const title = "Test " + target + ": " + [who, ...facts].filter(Boolean).join(" · ");
+  const title = "Testwerte einstellen für " + target + ": " + [who, ...facts].filter(Boolean).join(" · ");
+  const content = short && <>
+    {/* Ein altes Ergebnis gilt nicht mehr, sobald ein neues unterwegs ist: Dann steht vor dem Text weder Haken noch Kreuz. */}
+    <span className="test-tone" data-tone={pending ? "note" : short.tone}><Icon name={pending ? "clock" : toneIcons[short.tone]} size={16} /></span>
+    <span className="test-answer-text">{short.text}</span>
+  </>;
+  const hint = pending ? "Wird geprüft …" : short?.reason ?? short?.text;
   return <div className="test-bar" ref={bar} data-rule-test-bar data-pane={pane} onKeyDown={(event) => {
     if (event.key === "Escape" && open) close();
   }}>
     <button type="button" ref={values} className="link-plain test-values" data-test-summary aria-haspopup="dialog" aria-label={title} title={title}
-      onClick={() => setEditing(true)}>
+      // Safari gibt Knöpfen beim Klick keinen Fokus; das Fenster gibt ihn beim Schließen hierher zurück.
+      onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); setEditing(true); }}>
+      <TestValuesIcon />
       {/* Zuerst kürzt der Name. Höchstens 12 schmale Zeichen bleiben, ein kurzer Name braucht nie mehr Platz als er hat. */}
       {who && <span className="test-name" style={{ minWidth: String(Math.min(who.length, 12) * 0.45) + "ch" }}>{who}</span>}
       {facts.length > 0 && <span className="test-facts">{(who ? " · " : "") + facts.join(" · ")}</span>}
     </button>
-    {checkable && <div className="test-act">
-      <button type="button" ref={check} className="link-plain float-trigger" aria-expanded={open} data-rule-check
-        title="Spielt nichts ab." disabled={!confirmed || busy} {...keepFocus}
-        onClick={() => { void onCheck(); }}>Würde die Regel greifen?</button>
-      <div className="test-hint" data-rule-check-hint role="status" aria-live="polite">
-        {waiting || (preview?.history ? (preview.draft ? "Entwurf: " : "") + historyText(preview.history)
-          : dirty ? "Prüft den ungespeicherten Entwurf." : "")}
+    {short && <div className="test-act test-answer" onFocus={(event: FocusEvent) => { focused.current = event.target; }}
+      onBlur={() => { focused.current = null; }}>
+      {/* Während einer Prüfung bleibt der Text stehen, angesagt wird also nur ein neues Ergebnis. */}
+      <div role="status" aria-busy={pending} data-rule-answer>
+        {clickable ? <button type="button" ref={details} className="link-plain float-trigger" data-rule-check title={hint}
+          {...(result ? { "aria-expanded": open } : {})}
+          onClick={() => {
+            if (result) checked!.show(!open);
+            else if (!pending) checked!.retry();
+          }}>{content}</button>
+          : <span className="test-answer-plain" title={hint}>{content}</span>}
       </div>
-      {open && <div className="test-pop float">
-        <CloseButton onClose={close} />
-        <div data-rule-results>
-          <p className="check-summary">
-            <b ref={verdict} className="float-title" tabIndex={-1} data-rule-verdict {...keepFocus}>{verdictText(preview).verdict}</b>
-            {verdictText(preview).open && <span>{verdictText(preview).open}</span>}
-            <span>{preview.draft ? "Geprüft: ungespeicherter Entwurf" : "Geprüft: gespeicherte Regel"}</span>
-            {preview.history && <span data-rule-history title={"Die letzten " + String(preview.history.limit) +
-              " echten Ereignisse, ohne Tests. Reihenfolge, Cooldown und Zufall zählen nicht."}>{historyText(preview.history)}</span>}
-          </p>
-          {preview.conditions.map((result, index) => {
-            const condition = preview.rule.conditions.all[index];
-            const was = condition ? actualText(preview.rule.event_type, condition, result.actual) : "";
-            return <div className="condition-result" key={result.field + ":" + index}>
-              <span>{condition ? conditionText(preview.rule.event_type, condition, lists) : "Bedingung " + String(index + 1)}
-                {was && <small>{was}</small>}</span>
-              <strong data-match={String(result.matched)}><Icon name={result.matched ? "check" : "close"} size={14} />
-                {result.matched ? "passt" : "passt nicht"}</strong>
-            </div>;
-          })}
-        </div>
-      </div>}
+      {open && result && <CheckDetails result={result} above={checked!.above} pending={pending} counting={checked!.counting} lists={lists} heading={heading} onClose={close} />}
     </div>}
     <div className="test-act">
       <button type="button" className="btn-primary" data-rule-test-send data-quiet={dirty || undefined}
@@ -175,10 +140,9 @@ export function RuleTestPanel({ target, pane, who, facts, preview, lists, forceV
         aria-busy={testing ?? false} aria-describedby={sendHintId}
         onClick={() => { void onSend(); }}>In OBS abspielen</button>
       <div className="test-hint" id={sendHintId} data-rule-send-hint>
-        {dirty ? "Zum Abspielen erst speichern" : checkable ? "" : waiting}
+        {dirty ? "Zum Abspielen erst speichern" : !confirmed && loaded ? "Regeln werden gerade aktualisiert." : ""}
       </div>
     </div>
-    <TestValuesButton label="Testwerte einstellen" onClick={() => setEditing(true)} />
     {editing && <TestValuesDialog type={test.type} values={input.values} defaults={test.defaults} hidden={test.hidden}
       onChange={(next) => onInput({ ...input, values: next })} onReset={onReset} onClose={() => setEditing(false)}
       below={<>
@@ -210,5 +174,37 @@ export function RuleTestPanel({ target, pane, who, facts, preview, lists, forceV
         {people.map((person) => <option key={person.user_id} value={person.user_id}>{personLabel(person)}</option>)}
       </select></label>}
     </TestValuesDialog>}
+  </div>;
+}
+
+/** Das Ergebnis im Einzelnen: je Bedingung, der Vergleich mit echten Ereignissen und was die Prüfung offen lässt. */
+function CheckDetails({ result, above, pending, counting, lists, heading, onClose }: {
+  result: RuleCheckResult; above: boolean; pending: boolean; counting: boolean; lists: RuleListItem[]; heading: Ref<HTMLElement>; onClose: () => void;
+}) {
+  const { verdict, open } = verdictText(result, above);
+  const { rule, history, text } = result;
+  return <div className="test-pop float" aria-busy={pending}>
+    <CloseButton onClose={onClose} />
+    <div data-rule-results>
+      <p className="check-summary">
+        <b ref={heading} className="float-title" tabIndex={-1} data-rule-verdict>{verdict}</b>
+        {open && <span>{open}</span>}
+        <span>{result.draft ? "Geprüft: ungespeicherter Entwurf" : "Geprüft: gespeicherte Regel"}</span>
+        {/* Die Zeile steht vom Aufklappen an da, so rückt nichts nach. */}
+        {counting ? <span data-rule-history>Echte Ereignisse: wird geprüft …</span> : history && <span data-rule-history title={"Die letzten " + String(history.limit) +
+          " echten Ereignisse, ohne Tests. Reihenfolge, Cooldown und Zufall zählen nicht."}>{historyText(history)}</span>}
+        {text && <span data-rule-text>{(result.delegated ? "Text im Ersatz-Alert: „" : "Text im Alert: „") + text + "“"}</span>}
+      </p>
+      {result.conditions.map((item, index) => {
+        const condition = rule.conditions.all[index];
+        const was = condition ? actualText(rule.event_type, condition, item.actual) : "";
+        return <div className="condition-result" key={item.field + ":" + index}>
+          <span>{condition ? conditionText(rule.event_type, condition, lists) : "Bedingung " + String(index + 1)}
+            {was && <small>{was}</small>}</span>
+          <strong data-match={String(item.matched)}><Icon name={item.matched ? "check" : "close"} size={14} />
+            {item.matched ? "passt" : "passt nicht"}</strong>
+        </div>;
+      })}
+    </div>
   </div>;
 }

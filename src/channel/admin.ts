@@ -745,8 +745,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private previewRule(id: number | null, value: Record<string, unknown>): Response {
-    const unknown = Object.keys(value).find((key) => !["draft", "event", "fields", "force_choice", "as"].includes(key));
+    const unknown = Object.keys(value).find((key) => !["draft", "event", "fields", "force_choice", "as", "history"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    if (value.history !== undefined && typeof value.history !== "boolean") return apiValidation([{ field: "history", code: "boolean" }]);
     const row = id === null ? undefined
       : this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (id !== null && !row) return apiError("rule_not_found", 404);
@@ -878,7 +879,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       }
       return apiJson({ matched: decision.kind === "match", conditions: conditionResults, decision,
         ...(decision.kind === "match" ? { plan: decision.plan, delegated_to_topfi: delegatedToTopfi } : {}), text,
-        history: countRuleHistory(this.ctx.storage.sql, rule, listContains) });
+        // Up to 200 stored events; the dashboard only asks for them while the details are open.
+        ...(value.history === false ? {} : { history: countRuleHistory(this.ctx.storage.sql, rule, listContains) }) });
     } catch (error) {
       if (error instanceof RangeError && error.message === "force_choice_range") {
         return apiValidation([{ field: "force_choice", code: "range" }]);

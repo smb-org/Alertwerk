@@ -89,12 +89,12 @@ describe("rule test panel", () => {
   const test = ruleTestValues(rule([]), [], NO_TEST_INPUT, { gift: false, person: null });
 
   function panel(extra: Partial<Parameters<typeof RuleTestPanel>[0]> = {}) {
-    const view = render(<RuleTestPanel target="Regel" pane="edit" who="Mara" facts={["Stufe 1"]} preview={null} lists={[]}
+    const view = render(<RuleTestPanel target="Regel" pane="edit" who="Mara" facts={["Stufe 1"]} answer={null} lists={[]}
       forceValue="" forceChoices={[]} onForceChoice={() => {}} includesGifts={false} giftTest={false}
-      onTestAs={() => {}} sideEffects={false} runActions={false} onRunActions={() => {}} dirty={false} confirmed checkable loaded
-      busy={false} testReady testing={false} onCheck={async () => {}} onSend={async () => {}} people={[]} personId={null}
+      onTestAs={() => {}} sideEffects={false} runActions={false} onRunActions={() => {}} dirty={false} confirmed loaded
+      busy={false} testReady testing={false} onSend={async () => {}} people={[]} personId={null}
       onPerson={() => {}} ruleKey="1" test={test} input={NO_TEST_INPUT} onInput={() => {}} onReset={() => {}} {...extra} />);
-    fireEvent.click(view.getByRole("button", { name: "Testwerte einstellen" }));
+    fireEvent.click(view.getByRole("button", { name: /^Testwerte einstellen/u }));
     return view;
   }
 
@@ -126,11 +126,11 @@ describe("rule test panel", () => {
     expect(onPerson).toHaveBeenCalledExactlyOnceWith("1002");
   });
 
-  it("opens the same window from the text", () => {
+  it("opens the window again from the text", () => {
     const view = panel();
     fireEvent.submit(view.container.querySelector("dialog form")!);
     expect(view.queryByRole("dialog")).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "Test Regel: Mara · Stufe 1" }));
+    fireEvent.click(view.getByRole("button", { name: "Testwerte einstellen für Regel: Mara · Stufe 1" }));
     expect(view.getByRole("dialog")).toBeInTheDocument();
   });
 });

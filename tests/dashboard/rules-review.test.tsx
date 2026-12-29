@@ -6,6 +6,7 @@ import { clearToast } from "../../src/dashboard/shell/toast";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { Jump } from "../../src/dashboard/shell/jump";
 import type { Rule, RuleCondition } from "../../src/shared/types";
+import { ruleAnswered } from "./test-setting";
 import { renderDashboard } from "./test-utils";
 
 type Patch = Partial<Omit<Rule, "conditions">> & { id: number; conditions?: RuleCondition[] };
@@ -51,9 +52,9 @@ describe("Review-Funde Regeln", () => {
     openRaid();
     await rowsShown();
     expect(find("[data-rule-test-bar]").getAttribute("data-pane")).toBe("list");
-    expect(find("[data-test-summary]")).toHaveAccessibleName("Test „Erste“: Raider42 · 5 Zuschauer");
+    expect(find("[data-test-summary]")).toHaveAccessibleName("Testwerte einstellen für „Erste“: Raider42 · 5 Zuschauer");
     fireEvent.click(row(2).querySelector(".rule-info")!);
-    expect(find("[data-test-summary]")).toHaveAccessibleName(/^Test „Zweite“: /u);
+    expect(find("[data-test-summary]")).toHaveAccessibleName(/^Testwerte einstellen für „Zweite“: /u);
     expect(find("[data-rule-test-bar]").getAttribute("data-pane")).toBe("edit");
   });
 
@@ -140,15 +141,14 @@ describe("Review-Funde Regeln", () => {
     expect(client.getQueryData<{ generation?: number }>(keys.counters("1234"))?.generation).toBe(3);
   });
 
-  it("9: Fehler beim Prüfen und Abspielen erscheinen als Meldung, auch ohne sichtbaren Editor", async () => {
+  it("9: ein Fehler beim Prüfen steht in der Testzeile, einer beim Abspielen erscheint als Meldung, auch ohne sichtbaren Editor", async () => {
     mount([rule({ id: 1, conditions: [{ field: "twitch.viewers", op: "gte", value: 5 }] })], (url, init) => init.method === "POST"
       ? Response.json({ error: "boom" }, { status: 500 }) : undefined);
     openRaid();
     await rowsShown();
-    await vi.waitFor(() => expect(find("[data-rule-check]")).toBeEnabled());
-    fireEvent.click(find("[data-rule-check]"));
-    await vi.waitFor(() => expect(find("[data-toast]").getAttribute("data-kind")).toBe("error"));
     act(() => clearToast());
+    expect(await ruleAnswered()).toBe("nicht prüfbar");
+    expect(find("[data-toast]").getAttribute("data-kind")).not.toBe("error");
     fireEvent.click(find("[data-rule-test-send]"));
     await vi.waitFor(() => expect(find("[data-toast]").getAttribute("data-kind")).toBe("error"));
   });

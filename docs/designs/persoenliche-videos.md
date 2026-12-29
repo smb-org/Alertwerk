@@ -347,7 +347,7 @@ Regelliste und Linienplan:
 - Login und Anzeigename der Person gehen wie heute als Testwerte (`fields`) mit, damit die Szene ihren Namen trägt. Spricht im Test Topfi, sieht Topfi diesen Namen; das können Testwerte heute schon.
 - Ohne `force_person_id` läuft der Test der Regel ohne persönliches Video.
 - Ein anonymes Ereignis bekommt auch im Test mit `force_person_id` kein persönliches Video.
-- „Würde die Regel greifen?“ (`POST /rules/…/preview`) stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
+- Die Prüfung, ob die Regel greift (`POST /rules/…/preview`), stellt nichts zu und schickt nichts an Topfi; dort steht die ID der gewählten Person als Testwert im Feld, damit die Tabelle trifft. `ruleTestFields` (`src/dashboard/rules/rule-test-fields.ts`) überspringt die Bedingung sonst wie `in_list`.
 - Mit „Als Geschenk“ ist die gewählte Person die schenkende.
 
 ### Event-Log

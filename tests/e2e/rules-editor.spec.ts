@@ -253,7 +253,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await row(seeded.multi).click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
   await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
-  const values = page.getByRole("button", { name: "Testwerte einstellen" });
+  const values = page.getByRole("button", { name: /^Testwerte einstellen/u });
   const done = page.getByRole("button", { name: "Fertig" });
   await values.click();
   await page.locator("[data-force-choice]").selectOption("0");
@@ -573,56 +573,89 @@ test("the phone list offers no test buttons for the rule it does not show", asyn
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".rules-line[data-pane=list]")).toBeVisible();
   await expect(page.locator("[data-rule-test-send]")).toBeHidden();
-  await expect(page.locator("[data-rule-check]")).toBeHidden();
+  await expect(page.locator("[data-rule-answer]")).toBeHidden();
   await page.locator("[data-new-rule]").click();
-  await expect(page.locator("[data-test-summary]")).toHaveAccessibleName(/^Test Neue Regel: /u);
+  await expect(page.locator("[data-test-summary]")).toHaveAccessibleName(/^Testwerte einstellen für die neue Regel: /u);
   await expect(page.locator("[data-rule-test-send]")).toBeVisible();
-  await page.locator("#add-condition").click();
-  await expect(page.locator("[data-rule-check]")).toBeVisible();
-  // Mit Bedingung gibt es den Prüfknopf, in der Liste bleibt auch er verborgen.
+  await expect(page.locator("[data-rule-answer]")).toBeVisible();
   await page.locator("[data-pane-back]").click();
-  await expect(page.locator("[data-rule-check]")).toBeAttached();
-  await expect(page.locator("[data-rule-check]")).toBeHidden();
+  await expect(page.locator("[data-rule-answer]")).toBeAttached();
+  await expect(page.locator("[data-rule-answer]")).toBeHidden();
 });
 
-test("the test buttons keep their place while the values, hints and result change", async ({ page }) => {
+test("the test line keeps its place while the values, the hint and the answer change", async ({ page }) => {
   await seedPreviewRules(page);
   const values = page.locator("[data-test-summary]");
   const send = page.locator("[data-rule-test-send]");
-  const check = page.locator("[data-rule-check]");
+  const answer = page.locator("[data-rule-answer]");
+  const settled = () => expect(answer).toHaveAttribute("aria-busy", "false");
   for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     await page.setViewportSize({ width, height });
     await page.reload();
     await openLine(page);
     await page.locator("[data-new-rule]").click();
+    await page.locator("#name").fill("Entwurf");
     await page.locator("#add-condition").click();
-    await expect(check).toBeEnabled();
+    await settled();
     const top = async () => page.evaluate(() => scrollTo(0, 0));
     await top();
-    const before = [await check.boundingBox(), await send.boundingBox()];
+    const before = [await answer.boundingBox(), await send.boundingBox()];
     // Was passt, steht ganz da.
     expect(await values.locator("span").evaluateAll((parts) => parts.every((part) => part.scrollWidth <= part.clientWidth))).toBe(true);
-    // Ein Name, der nicht in die Zeile passt.
+    // Ein Name, der nicht in die Zeile passt: Er kürzt, sein Symbol bleibt.
     await values.click();
     await page.locator('dialog input[type="text"]').first().fill("Ein_sehr_langer_Name_".repeat(5));
     await page.getByRole("button", { name: "Fertig" }).click();
     await expect(values).toContainText("Ein_sehr_langer_Name_");
+    await expect(values).toBeFocused();
+    expect((await values.locator("svg").boundingBox())!.width).toBeGreaterThanOrEqual(16);
     await top();
-    expect([await check.boundingBox(), await send.boundingBox()]).toEqual(before);
-    await page.locator("#name").fill("Entwurf");
-    await top();
-    await check.click();
+    // Schon während der neuen Prüfung und danach steht alles, wo es war.
+    expect([await answer.boundingBox(), await send.boundingBox()]).toEqual(before);
+    await settled();
+    expect([await answer.boundingBox(), await send.boundingBox()]).toEqual(before);
+    await page.locator("[data-rule-check]").click();
     await expect(page.locator("[data-rule-verdict]")).toBeVisible();
-    await top();
-    expect([await check.boundingBox(), await send.boundingBox()]).toEqual(before);
-    // Die Hinweise stehen unter ihrem Knopf und treffen sich nicht.
+    expect([await answer.boundingBox(), await send.boundingBox()]).toEqual(before);
     await page.keyboard.press("Escape");
-    const left = (await page.locator("[data-rule-check-hint]").boundingBox())!;
-    const right = (await page.locator("[data-rule-send-hint]").boundingBox())!;
+    // Auch der längste Satz trifft weder „In OBS abspielen“ noch dessen Hinweis.
+    await answer.locator(".test-answer-text").evaluate((text) => {
+      text.textContent = "ist aus, würde sonst bei den Personen der Liste greifen, wenn keine Regel darüber passt";
+    });
+    const left = (await answer.boundingBox())!;
+    const right = (await send.boundingBox())!;
+    const hint = (await page.locator("[data-rule-send-hint]").boundingBox())!;
+    expect(right).toEqual(before[1]);
     expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+    expect(left.y + left.height).toBeLessThanOrEqual(hint.y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.locator("[data-page-discard]").click();
   }
+});
+
+test("the answer names the rules above and follows the test values", async ({ page }) => {
+  const add = async (name: string, all: object[]) => {
+    const { alerts } = (await call<{ alerts: Array<{ id: number }> }>(page, "GET", "/alerts")).body;
+    const made = await call<{ id: number }>(page, "POST", "/rules", { event_type: "channel.subscription.gift", name, enabled: true,
+      priority: 0, conditions: { v: 1, all }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts[0]!.id }] }], expected_revision: 0 });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    return made.body.id;
+  };
+  const one = await add("Genau ein Sub", [{ field: "twitch.total", op: "eq", value: 1 }]);
+  const every = await add("Alle Geschenke", []);
+  await page.reload();
+  await openLine(page, "channel.subscription.gift");
+  const answer = page.locator("[data-rule-answer]");
+  const open = (id: number) => page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`).click();
+  await open(every);
+  await expect(answer).toHaveText("greift immer, wenn keine Regel darüber passt");
+  await open(one);
+  await expect(answer).toHaveText("würde greifen");
+  await page.locator("[data-test-summary]").click();
+  await page.getByRole("slider", { name: /Anzahl Subs/u }).fill("5");
+  await page.getByRole("button", { name: "Fertig" }).click();
+  await expect(answer).toHaveText("greift nicht: genau 1 verschenkten Sub");
 });
 
 test("a duplicated rule is saved directly below its original", async ({ page }) => {
@@ -676,9 +709,19 @@ test("an open draft survives switching rules and can be checked without saving",
 
   // Die Prüfung nimmt den Entwurf, speichert ihn aber nicht; die Seite bleibt dabei stehen.
   const form = await page.locator("#rule-form").boundingBox();
+  await expect(page.locator("[data-rule-answer]")).toHaveAttribute("aria-busy", "false");
+  // Der Vergleich mit echten Ereignissen kommt erst mit dem Aufklappen; dabei ändert das Fenster seine Größe nicht.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/preview", async (route) => { await held; await route.continue(); });
   await page.locator("[data-rule-check]").click();
   await expect(page.locator("[data-rule-results]")).toContainText("Geprüft: ungespeicherter Entwurf");
+  await expect(page.locator("[data-rule-history]")).toHaveText("Echte Ereignisse: wird geprüft …");
+  const details = await page.locator(".test-pop").boundingBox();
+  release();
   await expect(page.locator("[data-rule-history]")).toHaveText(/hätten gepasst|Noch keine/);
+  expect(await page.locator(".test-pop").boundingBox()).toEqual(details);
+  await page.unroute("**/preview");
   expect(await page.locator("#rule-form").boundingBox()).toEqual(form);
   expect(dialogs).toEqual([]);
 
@@ -722,6 +765,9 @@ test("a big draft is checked and its result read with the keyboard alone", async
   await page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`).press("Enter");
   await page.locator("#name").fill("Groß, umbenannt");
   const check = page.locator("[data-rule-check]");
+  await expect(page.locator("[data-rule-answer]")).toHaveText("greift nicht: nur wenn live");
+  await expect(page.locator("[data-rule-answer]")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("#name")).toBeFocused();
   await check.press("Enter");
   const verdict = page.locator("[data-rule-verdict]");
   await expect(verdict).toBeFocused();
@@ -781,9 +827,10 @@ test("eine Sub-Regel ohne Bedingungen spielt mit eigenen Testwerten als Resub im
     await page.locator(`#rules [data-rule-id="${String(rule.body.id)}"] .rule-info`).click();
     const bar = page.locator("[data-rule-test-bar]");
     await expect(bar.locator("[data-rule-test-send]")).toHaveText("In OBS abspielen");
+    await expect(bar.locator("[data-rule-answer]")).toHaveText(/^greift immer/u);
     await expect(bar.locator("[data-rule-check]")).toHaveCount(0);
 
-    await bar.getByRole("button", { name: "Testwerte einstellen" }).click();
+    await bar.getByRole("button", { name: /^Testwerte einstellen/u }).click();
     const dialog = page.getByRole("dialog");
     await dialog.locator('[data-test-kind="renewal"]').check();
     await dialog.getByRole("slider", { name: /Monate/u }).fill("12");

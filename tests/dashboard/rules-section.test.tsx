@@ -12,7 +12,7 @@ import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
 import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 import { sceneAlert } from "./scene-test-utils";
-import { testSetting } from "./test-setting";
+import { openRuleCheck, ruleAnswer, ruleAnswered, testSetting } from "./test-setting";
 
 const roundTripRule = {
   id: 77, record_id: "rule-record-77", event_type: "channel.raid", position: 0, enabled: false,
@@ -1618,17 +1618,18 @@ describe("rules page editor", () => {
     });
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelectorAll("#rules [data-rule-id]")).toHaveLength(2));
-    fireEvent.click(window.document.querySelector("[data-rule-check]") as unknown as HTMLButtonElement);
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/77/preview"))).toBe(true));
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='78'] .rule-info") as unknown as HTMLButtonElement);
-    expect(window.document.querySelector("[data-rule-results]")).toBeNull();
-    finishPreview(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Old rule result" }));
+    expect(ruleAnswer()).toBe("wird geprüft …");
+    finishPreview(Response.json({ matched: false, conditions: [{ field: "twitch.viewers", matched: false }], text: "Old rule result" }));
     await act(async () => { await Promise.resolve(); });
-    expect(window.document.querySelector("[data-rule-results]")).toBeNull();
-    expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old rule result");
+    expect(ruleAnswer()).toBe("wird geprüft …");
+    expect(await ruleAnswered()).toBe("ist aus, würde sonst greifen");
+    await openRuleCheck();
+    expect(window.document.querySelector("[data-rule-text]")).toHaveTextContent("Second rule result");
   });
 
-  // Seit #205 prüft „Würde die Regel greifen?“ den Entwurf, statt erst Speichern zu verlangen.
+  // Geprüft wird auch ein Entwurf, ohne vorher Speichern zu verlangen.
   it("checks the draft and names it while the draft is dirty", async () => {
     let previews = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -1639,18 +1640,15 @@ describe("rules page editor", () => {
     });
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
-    const check = window.document.querySelector("[data-rule-check]") as unknown as HTMLButtonElement;
-    const hint = window.document.querySelector("[data-rule-check-hint]") as HTMLElement | null;
-    expect(check.disabled).toBe(false);
-    expect(hint).not.toBeNull();
-    expect(hint!.textContent).toBe("");
+    await openRuleCheck();
+    expect(window.document.querySelector("[data-rule-results]")).toHaveTextContent("Geprüft: gespeicherte Regel");
+    // Einmal von selbst, einmal beim Aufklappen.
+    expect(previews).toBe(2);
     const name = window.document.getElementById("name") as unknown as HTMLInputElement;
     fireEvent.change(name, { target: { value: "Unsaved draft" } });
-    expect(check.disabled).toBe(false);
-    expect(hint!.textContent).toContain("ungespeicherten Entwurf");
-    fireEvent.click(check);
-    await vi.waitFor(() => expect(previews).toBe(1));
-    expect(window.document.querySelector("[data-rule-check-hint]")).not.toBeNull();
+    await vi.waitFor(() => expect(previews).toBe(3));
+    await ruleAnswered();
+    expect(window.document.querySelector("[data-rule-results]")).toHaveTextContent("Geprüft: ungespeicherter Entwurf");
   });
 
   it("keeps valid fixture fields for list membership and timestamp range checks", async () => {
@@ -1675,7 +1673,6 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
-    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
 
     await vi.waitFor(() => expect(previewFields).toBeDefined());
     expect(previewFields).not.toHaveProperty("user_id");
@@ -1700,13 +1697,10 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-selected")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
 
-    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
-
-    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) =>
-      String(input).endsWith("/77/preview"))).toBe(true));
-    await vi.waitFor(() => expect(window.document.querySelector("[data-sidebar-caption]"))
-      .toHaveTextContent("ALERT: Fixture Viewer"));
+    await openRuleCheck();
     expect(window.document.querySelector("[data-rule-verdict]")).toHaveTextContent("Die Aktion geht an Topfi.");
+    expect(window.document.querySelector("[data-rule-text]")).toHaveTextContent("Text im Ersatz-Alert: „ALERT: Fixture Viewer“");
+    expect(window.document.querySelector("[data-sidebar-caption]")).toHaveTextContent("Topfi spielt diesen Alert.");
   });
 
   it("reconciles saved rule order, active counts, and tile references from the server", async () => {
@@ -2236,13 +2230,11 @@ describe("rules page editor", () => {
     });
     const window = mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
-    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/77/preview"))).toBe(true));
     fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Changed while checking" } });
     finishPreview(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Old check" }));
     await act(async () => { await Promise.resolve(); });
-    expect(window.document.querySelector("[data-rule-results]")).toBeNull();
-    expect(window.document.querySelector("[data-sidebar-caption]")?.textContent).not.toBe("Old check");
+    expect(ruleAnswer()).toBe("wird geprüft …");
   });
 
   it("keeps the newest rule-check result when an older check finishes last", async () => {
@@ -2260,21 +2252,19 @@ describe("rules page editor", () => {
       return Response.json({ rules: [roundTripRule] });
     });
     const window = mountRules(fetchMock);
-    await vi.waitFor(() => expect((window.document.querySelector("[data-rule-check]") as HTMLButtonElement).disabled).toBe(false));
-    const check = window.document.querySelector<HTMLButtonElement>("[data-rule-check]")!;
-    fireEvent.click(check);
-    fireEvent.click(check);
+    await vi.waitFor(() => expect(requests).toBe(1));
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Changed while checking" } });
     await vi.waitFor(() => expect(requests).toBe(2));
     await act(async () => {
       finishSecond(Response.json({ matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "Newest check" }));
       await Promise.resolve();
     });
-    await vi.waitFor(() => expect(window.document.querySelector("[data-rule-results] strong")?.getAttribute("data-match")).toBe("true"));
+    expect(await ruleAnswered()).toBe("ist aus, würde sonst greifen");
     await act(async () => {
       finishFirst(Response.json({ matched: false, conditions: [{ field: "twitch.viewers", matched: false }], text: "Old check" }));
       await Promise.resolve();
     });
-    expect(window.document.querySelector("[data-rule-results] strong")?.getAttribute("data-match")).toBe("true");
+    expect(ruleAnswer()).toBe("ist aus, würde sonst greifen");
   });
 
   it("renders the Satz-Editor summary, stateful switches, and keyboard-accessible menus", async () => {
@@ -3150,7 +3140,6 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("[data-rule-test-send]")).toBeEnabled());
     const forceChoice = testSetting<HTMLSelectElement>("[data-force-choice]")!;
     expect([...forceChoice.options].map((option) => option.value)).toEqual([""]);
-    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
     await vi.waitFor(() => expect(previewBody).toBeDefined());
     fireEvent.click(window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement);
     await vi.waitFor(() => expect(testBody).toBeDefined());
@@ -3695,7 +3684,6 @@ describe("rule preview in the side column", () => {
   };
   const rename = (name: string) => fireEvent.change(document.getElementById("name")!, { target: { value: name } });
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-  const checkButton = () => find<HTMLButtonElement>("[data-rule-check]")!;
 
   it("previews the first rule, then the fallback rule", async () => {
     const cheer = { ...FALLBACK, id: 98, event_type: "channel.cheer" };
@@ -3856,51 +3844,33 @@ describe("rule preview in the side column", () => {
       } });
     }
     const sentBody = () => JSON.parse(String(checkBody() ?? "{}")) as Record<string, unknown>;
-    const runCheck = async () => {
-      await vi.waitFor(() => expect(checkButton()).toBeEnabled());
-      fireEvent.click(checkButton());
-      await vi.waitFor(() => expect(checkBody()).toBeDefined());
-      await settle();
-    };
+    const text = () => find("[data-rule-text]")?.textContent ?? null;
 
-    it("checks the variant the preview shows", async () => {
+    it("checks the variant the preview shows and leaves the caption alone", async () => {
       mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: "VIER Mara" });
       await vi.waitFor(() => expect(variant()).toBe("Variante 2 von 2 · 50 %"));
-      await runCheck();
+      await openRuleCheck();
       expect(sentBody().force_choice).toBe(1);
-      expect(caption()).toBe("VIER Mara");
+      expect(text()).toBe("Text im Alert: „VIER Mara“");
+      expect(caption()).toBe("Alert vier · Vorschau mit Beispielwerten");
     });
 
-    it("checks the forced variant", async () => {
-      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
+    it("checks the forced variant and says that it plays nothing", async () => {
+      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null, plan: { actions: [] } });
       await vi.waitFor(() => expect(variant()).toBe("Variante 2 von 2 · 50 %"));
       force("0");
-      await runCheck();
+      await openRuleCheck();
       expect(sentBody().force_choice).toBe(0);
+      expect(find("[data-rule-verdict]")).toHaveTextContent("spielt in dieser Variante aber nichts ab.");
+      expect(text()).toBeNull();
+      expect(card()).toHaveTextContent("Diese Variante zeigt keinen Alert.");
     });
 
     it("sends no variant for a rule without variants, and a test stays random", async () => {
       mountCheck({ ...CHECKABLE, choices: [], always_actions: [{ type: "alert", alert_id: 3 }] }, { matched: true, conditions: [], text: "DREI" });
-      await runCheck();
+      await ruleAnswered();
+      expect(checkBody()).toBeDefined();
       expect(sentBody()).not.toHaveProperty("force_choice");
-    });
-
-    it("says why nothing is shown", async () => {
-      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: false, conditions: [{ field: "twitch.viewers", matched: false }], text: null });
-      await runCheck();
-      expect(caption()).toBe("Die Bedingungen treffen nicht zu.");
-      cleanup();
-      mountCheck({ ...CHECKABLE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
-      force("0");
-      await runCheck();
-      expect(caption()).toBe("Diese Variante zeigt keinen Alert.");
-    });
-
-    it("says the same for the same state before and after the check", async () => {
-      mountCheck({ ...CHECKABLE, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] }, { matched: true, conditions: [], text: null });
-      await vi.waitFor(() => expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert."));
-      await runCheck();
-      expect(caption()).toBe("Diese Regel zeigt keinen Alert.");
     });
 
     it("does not send a random test with a fixed variant", async () => {
@@ -4001,61 +3971,59 @@ describe("rule preview in the side column", () => {
     });
   });
 
-  it("drops the checked text when the shown alert changes", async () => {
+  it("checks again when the shown alert changes, not when it is only loaded again", async () => {
     let revision = 3;
+    let checks = 0;
     const shown = () => [{ ...ALERTS[0]!, revision }, ALERTS[1]!];
-    mountPreview([CHECKABLE], { alerts: shown,
-      answer: (url) => url.pathname.endsWith("/preview")
-        ? Response.json({ matched: true, conditions: [], text: "GEPRÜFT" }) : undefined });
-    await vi.waitFor(() => expect(checkButton()).toBeEnabled());
-    fireEvent.click(checkButton());
-    await vi.waitFor(() => expect(caption()).toBe("GEPRÜFT"));
+    mountPreview([CHECKABLE], { alerts: shown, answer: (url) => url.pathname.endsWith("/preview")
+      ? Response.json({ matched: true, conditions: [], text: "GEPRÜFT " + String(checks += 1) }) : undefined });
+    const reload = () => act(async () => { await queryClient.invalidateQueries({ queryKey: keys.alerts("1234") }); });
+    await openRuleCheck();
+    expect(checks).toBe(2);
+    await reload();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+    expect(checks).toBe(2);
     revision = 4;
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.alerts("1234") }); });
-    await vi.waitFor(() => expect(caption()).toBe("Alert drei · Vorschau mit Beispielwerten"));
-    expect(document.querySelector("[data-rule-verdict]")).toBeNull();
+    await reload();
+    await vi.waitFor(() => expect(find("[data-rule-text]")).toHaveTextContent("GEPRÜFT 3"));
   });
 
-
-  describe("after „Würde die Regel greifen?“", () => {
+  describe("the answer beside the test values", () => {
     const CHOICES = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];
     const checked = { matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "GEPRÜFT" };
-    const gone = () => {
-      expect(card()).not.toHaveTextContent("GEPRÜFT");
-      expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(0);
-      expect(document.querySelector("[data-rule-verdict]")).toBeNull();
-    };
+    const busy = () => find("[data-rule-answer]")?.getAttribute("aria-busy");
 
-    it("drops the checked text after a change", async () => {
+    it("is out of date after every change and checked again by itself", async () => {
       vi.stubGlobal("confirm", () => true);
-      mountPreview([{ ...CHECKABLE, choices: CHOICES }, { ...CHECKABLE, id: 78, name: "Zwei" }, FALLBACK],
-        { answer: (url) => url.pathname.endsWith("/preview") ? Response.json(checked) : undefined });
-      const check = async () => {
-        await vi.waitFor(() => expect(checkButton()).toBeEnabled());
-        fireEvent.click(checkButton());
-        await vi.waitFor(() => expect(caption()).toBe("GEPRÜFT"));
-        expect(document.querySelector("[data-rule-verdict]")).toHaveTextContent("greifen.");
+      let checks = 0;
+      mountPreview([{ ...CHECKABLE, choices: CHOICES }, { ...CHECKABLE, id: 78, name: "Zwei", position: 1 }, FALLBACK],
+        { answer: (url) => { if (!url.pathname.endsWith("/preview")) return undefined; checks += 1; return Response.json(checked); } });
+      const again = async (text: string, count: number) => {
+        expect(busy()).toBe("true");
+        expect(await ruleAnswered()).toBe(text);
+        expect(checks).toBe(count);
       };
       await vi.waitFor(() => expect(drawn()).toContain("DREI"));
-      await check();
+      await again("würde greifen", 1);
       force("1");
-      gone();
-      await check();
+      // Bis zur Antwort steht das alte Ergebnis noch da, aber nicht als aktuelles: Uhr statt Haken.
+      expect(ruleAnswer()).toBe("würde greifen");
+      expect(find("[data-rule-answer] [data-tone]")!.dataset.tone).toBe("note");
+      await again("würde greifen", 2);
+      expect(find("[data-rule-answer] [data-tone]")!.dataset.tone).toBe("yes");
       rename("Anders");
-      gone();
+      await again("würde greifen", 3);
       discardRules();
-      await check();
+      await again("würde greifen", 4);
       select(78);
-      gone();
-      await check();
+      expect(ruleAnswer()).toBe("wird geprüft …");
+      await again("würde greifen, wenn keine Regel darüber passt", 5);
       // Auch ohne Klick in den Editor: Schalter in der Liste, dann Löschen der gewählten Regel.
       fireEvent.click(find("#rules [data-rule-id='78'] .rule-toggle")!);
-      await vi.waitFor(() => expect(find("#rules [data-rule-id='78'] .rule-toggle")).toHaveAttribute("aria-checked", "false"));
-      gone();
-      await check();
+      await vi.waitFor(() => expect(ruleAnswer()).toBe("ist aus, würde sonst greifen, wenn keine Regel darüber passt"), { timeout: 3_000 });
       fireEvent.click(find("#rules [data-rule-id='78'] [aria-label='Regel löschen']")!);
       await vi.waitFor(() => expect(find("#rules [data-rule-id='78']")).toBeNull());
-      gone();
+      expect(await ruleAnswered()).toBe("würde greifen");
     });
 
     function lateCheck(first: () => Response) {
@@ -4065,43 +4033,34 @@ describe("rule preview in the side column", () => {
       mountPreview([{ ...CHECKABLE, choices: CHOICES }], { answer: async (url) => {
         if (!url.pathname.endsWith("/preview")) return undefined as unknown as Response;
         calls += 1;
-        if (calls > 1) return Response.json({ ...checked, text: "NEU GEPRÜFT" });
+        if (calls > 1) return Response.json(checked);
         await gate;
         return first();
       } });
       return { release: () => release(), calls: () => calls };
     }
-    async function switchDuringCheck({ release, calls }: ReturnType<typeof lateCheck>) {
-      await vi.waitFor(() => expect(drawn()).toContain("DREI"));
-      await vi.waitFor(() => expect(checkButton()).toBeEnabled());
-      fireEvent.click(checkButton());
+
+    it.each([
+      ["result", () => Response.json({ ...checked, matched: false })],
+      ["error", () => Response.json({ error: "boom" }, { status: 500 })]
+    ])("ignores a late %s after switching the variant", async (_label, reply) => {
+      const { release, calls } = lateCheck(reply);
       await vi.waitFor(() => expect(calls()).toBe(1));
       force("1");
       release();
       await settle();
-      gone();
-      fireEvent.click(checkButton());
-      await vi.waitFor(() => expect(caption()).toBe("NEU GEPRÜFT"));
-    }
-
-    it("ignores a late check result after switching the variant", async () => {
-      await switchDuringCheck(lateCheck(() => Response.json(checked)));
+      expect(ruleAnswer()).toBe("wird geprüft …");
+      expect(await ruleAnswered()).toBe("würde greifen");
+      expect(calls()).toBe(2);
     });
 
-    it("ignores a late check error after switching the variant", async () => {
-      await switchDuringCheck(lateCheck(() => Response.json({ error: "boom" }, { status: 500 })));
-    });
-
-    it("ignores a late check result after the rule was switched off", async () => {
-      const late = lateCheck(() => Response.json(checked));
-      await vi.waitFor(() => expect(checkButton()).toBeEnabled());
-      fireEvent.click(checkButton());
+    it("ignores a late result after the rule was switched off", async () => {
+      const late = lateCheck(() => Response.json({ ...checked, matched: false }));
       await vi.waitFor(() => expect(late.calls()).toBe(1));
       fireEvent.click(find("#rules [data-rule-id='77'] .rule-toggle")!);
       await vi.waitFor(() => expect(find("#rules [data-rule-id='77'] .rule-toggle")).toHaveAttribute("aria-checked", "false"));
       late.release();
-      await settle();
-      gone();
+      await vi.waitFor(() => expect(ruleAnswer()).toBe("ist aus, würde sonst greifen"), { timeout: 3_000 });
     });
   });
 });
@@ -4159,6 +4118,7 @@ describe("own test values of a rule", () => {
   const facts = () => find("[data-test-summary]").textContent;
   const chatPreview = () => find("[data-always-actions] [data-text-preview]").textContent;
   const button = (name: string) => within(document.body).getByRole("button", { name });
+  const openValues = () => fireEvent.click(find("[data-test-summary]"));
   const dialog = () => within(document.body).getByRole("dialog");
   const type = (role: "textbox" | "slider", name: RegExp, value: string) =>
     fireEvent.change(within(dialog()).getByRole(role, { name }), { target: { value } });
@@ -4171,11 +4131,10 @@ describe("own test values of a rule", () => {
   }
   const last = (sent: Array<{ path: string; body: Body }>, path: string) => sent.filter((item) => item.path === path).at(-1)?.body;
   async function checkAndSend(sent: Array<{ path: string; body: Body }>) {
+    await ruleAnswered();
     const before = sent.length;
-    fireEvent.click(find("[data-rule-check]"));
-    await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
     fireEvent.click(find("[data-rule-test-send]"));
-    await vi.waitFor(() => expect(sent).toHaveLength(before + 2));
+    await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
     await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
     return { checked: last(sent, "preview")!, played: last(sent, "test")! };
   }
@@ -4184,7 +4143,7 @@ describe("own test values of a rule", () => {
     const sent = mount();
     await open(77);
     expect(facts()).toBe("Raider42 · 50 Zuschauer");
-    fireEvent.click(button("Testwerte einstellen"));
+    openValues();
     expect(within(dialog()).getByRole("slider", { name: /Zuschauer/u })).toHaveValue("50");
     type("textbox", /Name/u, "Kim");
     type("slider", /Zuschauer/u, "64");
@@ -4199,7 +4158,7 @@ describe("own test values of a rule", () => {
   it("goes back to the preset on reset and for another rule", async () => {
     mount();
     await open(77);
-    const change = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); };
+    const change = () => { openValues(); type("textbox", /Name/u, "Kim"); };
     change();
     fireEvent.click(within(dialog()).getByRole("button", { name: "Zurücksetzen" }));
     done();
@@ -4213,7 +4172,7 @@ describe("own test values of a rule", () => {
   });
 
   describe("when the same rule is opened again", () => {
-    const setName = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); done(); };
+    const setName = () => { openValues(); type("textbox", /Name/u, "Kim"); done(); };
 
     it("keeps the own values, from the list and from the plan", async () => {
       mount();
@@ -4269,7 +4228,7 @@ describe("own test values of a rule", () => {
   it("follows the conditions again after choosing the preset kind", async () => {
     mount();
     await open(79, "alertwerk.sub");
-    fireEvent.click(button("Testwerte einstellen"));
+    openValues();
     const kind = (name: string) => within(dialog()).getByRole("radio", { name });
     fireEvent.click(kind("Resub"));
     fireEvent.click(kind("Neuer Sub"));
@@ -4281,7 +4240,7 @@ describe("own test values of a rule", () => {
   });
 
   describe("when the shown rule changes by itself", () => {
-    const setName = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); done(); };
+    const setName = () => { openValues(); type("textbox", /Name/u, "Kim"); done(); };
     const shownRule = () => find<HTMLTextAreaElement>("#name").value;
     const reload = () => act(async () => { await queryClient.invalidateQueries({ queryKey: keys.rules("1234") }); });
 
@@ -4298,7 +4257,7 @@ describe("own test values of a rule", () => {
     it("closes the open window with the rule that is gone, not with another one", async () => {
       mount();
       await open(77);
-      fireEvent.click(button("Testwerte einstellen"));
+      openValues();
       type("textbox", /Name/u, "Kim");
       rules = [RAID, SUB];
       await reload();
@@ -4345,7 +4304,7 @@ describe("own test values of a rule", () => {
       fireEvent.click(find("[data-new-rule]"));
       fireEvent.change(find("#name"), { target: { value: "Frisch" } });
       setName();
-      fireEvent.click(button("Testwerte einstellen"));
+      openValues();
       saveRules();
       await vi.waitFor(() => expect(find<HTMLInputElement>("#rule-id").value).toBe("90"));
       expect(facts()).toMatch(/^Kim · /u);
@@ -4353,45 +4312,168 @@ describe("own test values of a rule", () => {
     });
   });
 
-  it("drops a shown result and a running check when a value changes", async () => {
-    let answer!: (response: Response) => void;
-    const answers = [Promise.resolve(Response.json({ matched: true, conditions: [], text: "GEPRÜFT" })),
-      new Promise<Response>((resolve) => { answer = resolve; })];
+  it("follows the test values without a click and drops a check they overtook", async () => {
+    let late!: (response: Response) => void;
+    const reply = (matched: boolean) => Response.json({ matched, conditions: [{ field: "twitch.viewers", matched }], text: null });
+    const answers = [Promise.resolve(reply(true)), new Promise<Response>((resolve) => { late = resolve; }), Promise.resolve(reply(false))];
     const sent = mount(() => answers.shift()!);
     await open(77);
-    fireEvent.click(find("[data-rule-check]"));
-    await vi.waitFor(() => expect(find("[data-rule-verdict]")).not.toBeNull());
-    fireEvent.click(button("Testwerte einstellen"));
-    type("slider", /Zuschauer/u, "20");
-    expect(find("[data-rule-verdict]")).toBeNull();
-    done();
-
-    fireEvent.click(find("[data-rule-check]"));
+    expect(await ruleAnswered()).toBe("würde greifen");
+    openValues();
+    type("slider", /Zuschauer/u, "60");
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    fireEvent.click(button("Testwerte einstellen"));
-    type("slider", /Zuschauer/u, "30");
-    await act(async () => { answer(Response.json({ matched: true, conditions: [], text: "SPÄT" })); await Promise.resolve(); });
+    type("slider", /Zuschauer/u, "20");
+    await act(async () => { late(reply(true)); await Promise.resolve(); });
+    expect(find("[data-rule-answer]")).toHaveAttribute("aria-busy", "true");
+    expect(await ruleAnswered()).toBe("greift nicht: ab 50 Zuschauern");
+    expect(sent.map(({ body }) => body.fields.viewers)).toEqual([50, 60, 20]);
+  });
+
+  it("asks once for several quick changes, never without one, and leaves the focus where it is", async () => {
+    const sent = mount();
+    await open(77);
+    await ruleAnswered();
+    expect(sent).toHaveLength(1);
+    const name = find("#name");
+    act(() => name.focus());
+    for (const value of ["N", "Ne", "Neu"]) fireEvent.change(name, { target: { value } });
+    await ruleAnswered();
+    expect(name).toHaveFocus();
     expect(find("[data-rule-verdict]")).toBeNull();
+    // Neu geladene, unveränderte Regeln sind keine Änderung.
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.rules("1234") }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+    expect(sent.map(({ body }) => (body.draft as { name?: string } | undefined)?.name)).toEqual([undefined, "Neu"]);
+  });
+
+  describe("what is only read while the details are open", () => {
+    const counted = (matched: number) => Response.json({ matched: true, conditions: [], text: null,
+      history: { limit: 200, checked: 40, matched, unknown: 0 } });
+    const history = () => find("[data-rule-history]")?.textContent ?? null;
+    const asked = (sent: Array<{ body: Body }>) => sent.map(({ body }) => body.history);
+
+    it("compares with real events once on opening and with every new state while open", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let calls = 0;
+      const sent = mount(async () => {
+        calls += 1;
+        if (calls === 2) await gate;
+        return calls === 1 ? Response.json({ matched: true, conditions: [], text: null }) : counted(calls);
+      });
+      await open(77);
+      await ruleAnswered();
+      expect(asked(sent)).toEqual([false]);
+
+      fireEvent.click(find("[data-rule-check]"));
+      expect(history()).toBe("Echte Ereignisse: wird geprüft …");
+      // Das Ergebnis selbst gilt weiter.
+      expect(ruleAnswer()).toBe("würde greifen");
+      expect(find("[data-rule-answer]")).toHaveAttribute("aria-busy", "false");
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      release();
+      await vi.waitFor(() => expect(history()).toBe("2 von 40 hätten gepasst"));
+      expect(asked(sent)).toEqual([false, undefined]);
+
+      fireEvent.change(find("#name"), { target: { value: "Neu" } });
+      expect(history()).toBe("Echte Ereignisse: wird geprüft …");
+      await vi.waitFor(() => expect(history()).toBe("3 von 40 hätten gepasst"), { timeout: 3_000 });
+      expect(asked(sent)).toEqual([false, undefined, undefined]);
+
+      // Zuklappen fragt nichts, danach wird wieder ohne Vergleich geprüft; jedes Aufklappen fragt frisch.
+      fireEvent.click(find("[data-rule-check]"));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+      expect(sent).toHaveLength(3);
+      fireEvent.change(find("#name"), { target: { value: "Neuer" } });
+      await ruleAnswered();
+      fireEvent.click(find("[data-rule-check]"));
+      await vi.waitFor(() => expect(history()).toBe("5 von 40 hätten gepasst"));
+      expect(asked(sent)).toEqual([false, undefined, undefined, false, undefined]);
+    });
+  });
+
+  it.each([["with", 1], ["without", 0]])("checks again when the stream starts, %s a condition that depends on it", async (label, more) => {
+    const live = { field: "ctx.is_live", op: "eq", value: true };
+    const sent = mount(undefined, [label === "with" ? { ...RAID, conditions: { v: 1, all: [live] } } : RAID]);
+    const status = async (live_since: number | null) => {
+      act(() => { queryClient.setQueryData(keys.status("1234"), { live_since }); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+    };
+    await open(77);
+    await status(null);
+    await ruleAnswered();
+    expect(sent).toHaveLength(1);
+    await status(1_000);
+    expect(sent).toHaveLength(1 + more);
+    // Ein anderer Zeitpunkt desselben Streams ändert nichts.
+    await status(2_000);
+    expect(sent).toHaveLength(1 + more);
+    await status(null);
+    expect(sent).toHaveLength(1 + 2 * more);
+  });
+
+  it("checks again when the alert that stands in for Topfi changed", async () => {
+    const sent = mount(undefined, [{ ...RAID, choices: [{ weight_pct: 100,
+      actions: [{ type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }] }] }]);
+    await open(77);
+    await ruleAnswered();
+    expect(sent).toHaveLength(1);
+    act(() => { queryClient.setQueryData(keys.alerts("1234"), { alerts: [sceneAlert({ id: 3, name: "Alert 3", revision: 99 })] }); });
+    await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 3_000 });
+  });
+
+  it("stays quiet when a check fails and tries again on a click", async () => {
+    const answers = [Response.json({ error: "boom" }, { status: 500 }), Response.json({ matched: true, conditions: [] }),
+      Response.json({ error: "validation_failed", fields: [{ field: "choices", code: "weights_sum" }] }, { status: 400 })];
+    const sent = mount(() => Promise.resolve(answers.shift()!));
+    await open(77);
+    expect(await ruleAnswered()).toBe("nicht prüfbar");
+    const retry = find("[data-rule-check]");
+    expect(retry.title).toBe("Die Regel konnte nicht geprüft werden. Klicken, um es erneut zu versuchen.");
+    act(() => retry.focus());
+    fireEvent.click(retry);
+    expect(await ruleAnswered()).toBe("würde greifen");
+    expect(find("[data-rule-check]")).toHaveFocus();
+    expect(find("[data-rule-verdict]")).toBeNull();
+    fireEvent.change(find("#name"), { target: { value: "Neu" } });
+    expect(await ruleAnswered()).toBe("Entwurf unvollständig");
+    expect(find("[data-rule-check]")).toBeNull();
+    fireEvent.change(find("#name"), { target: { value: " " } });
+    expect(ruleAnswer()).toBe("Zum Prüfen fehlt ein Name");
+    expect(sent).toHaveLength(3);
+    expect(find("[data-toast]")?.textContent ?? "").toBe("");
+  });
+
+  it("opens the test values from one place only and gives the focus back to it", async () => {
+    mount();
+    await open(77);
+    expect(document.querySelectorAll("[data-rule-test-bar] [aria-haspopup=dialog]")).toHaveLength(1);
+    const values = button("Testwerte einstellen für „Round trip“: Raider42 · 50 Zuschauer");
+    expect(values).toBe(find("[data-test-summary]"));
+    expect(values.querySelector("svg")).not.toBeNull();
+    fireEvent.click(values);
+    done();
+    expect(find("dialog")).toBeNull();
+    expect(values).toHaveFocus();
   });
 
   it("checks a changed draft with own values and keeps the test locked", async () => {
     const sent = mount();
     await open(77);
-    fireEvent.click(button("Testwerte einstellen"));
+    openValues();
     type("slider", /Zuschauer/u, "64");
     done();
     fireEvent.change(find("#name"), { target: { value: "Neu" } });
     expect(find("[data-rule-test-send]")).toBeDisabled();
-    fireEvent.click(find("[data-rule-check]"));
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.body).toMatchObject({ draft: { name: "Neu" }, fields: { viewers: 64 } });
+    await ruleAnswered();
+    expect(sent.at(-1)!.body).toMatchObject({ draft: { name: "Neu" }, fields: { viewers: 64 } });
   });
 
   it.each([["without", 79], ["with", 81]])("plays a sub rule %s conditions as a resub, a new sub or a gift", async (_label, id) => {
     const sent = mount();
     await open(id, "alertwerk.sub");
-    expect(Boolean(find("[data-rule-check]"))).toBe(id === 81);
-    // Ohne Bedingungen gibt es nichts zu prüfen, dann wird nur abgespielt.
+    if (id === 79) expect(ruleAnswer()).toBe("greift immer");
+    // Ohne Bedingungen ist die Antwort klar und nichts zu prüfen, dann wird nur abgespielt.
     const play = async () => {
       if (id === 81) {
         const both = await checkAndSend(sent);
@@ -4404,7 +4486,7 @@ describe("own test values of a rule", () => {
       await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
       return { checked: undefined, played: last(sent, "test")! };
     };
-    fireEvent.click(button("Testwerte einstellen"));
+    openValues();
     const kind = (name: string) => within(dialog()).getByRole("radio", { name });
     expect(kind("Neuer Sub")).toBeChecked();
     expect(within(dialog()).queryByRole("slider", { name: /Monate/u })).toBeNull();
@@ -4439,7 +4521,7 @@ describe("own test values of a rule", () => {
     expect(gift.played).toMatchObject({ type: "channel.subscription.gift", fields: { total: 20 } });
   });
 
-  describe("extra actions and the check button", () => {
+  describe("extra actions and the answer", () => {
     const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`));
     const extras = () => testSetting("[data-run-actions]");
     const removeCondition = () => fireEvent.click(find("#conditions [aria-label='Bedingung entfernen']"));
@@ -4487,25 +4569,23 @@ describe("own test values of a rule", () => {
     describe("discarding a draft whose condition was checked", () => {
       const history = { limit: 200, checked: 40, matched: 12, unknown: 0 };
       const answer = () => Response.json({ matched: true, conditions: [], text: "GEPRÜFT", history });
-      const caption = () => find("[data-sidebar-caption]")?.textContent;
       async function checkDraft(check: () => Promise<Response>) {
         const sent = mount(check, [PLAIN]);
         await open(82);
         fireEvent.click(find("#add-condition"));
-        fireEvent.click(find("[data-rule-check]"));
         await vi.waitFor(() => expect(sent).toHaveLength(1));
       }
       const gone = () => {
+        expect(ruleAnswer()).toBe("greift immer");
         expect(find("[data-rule-check]")).toBeNull();
         expect(find("[data-rule-verdict]")).toBeNull();
-        expect(find("[data-rule-check-hint]")).toBeNull();
-        expect(caption()).not.toBe("GEPRÜFT");
       };
 
       it("drops the result", async () => {
         await checkDraft(() => Promise.resolve(answer()));
-        await vi.waitFor(() => expect(find("[data-rule-check-hint]")).toHaveTextContent("Entwurf: 12 von 40 hätten gepasst"));
-        expect(caption()).toBe("GEPRÜFT");
+        await openRuleCheck();
+        expect(find("[data-rule-history]")).toHaveTextContent("12 von 40 hätten gepasst");
+        expect(find("[data-rule-text]")).toHaveTextContent("GEPRÜFT");
         discardRules();
         gone();
       });
@@ -4519,65 +4599,92 @@ describe("own test values of a rule", () => {
       });
     });
 
-    it("offers no check for a rule without conditions and for „Sonst“", async () => {
-      mount(undefined, [RAID, PLAIN,
+    it("answers a rule without conditions and „Sonst“ without asking, and names the rules above", async () => {
+      const sent = mount(undefined, [{ ...PLAIN, position: 0 },
         { ...PLAIN, id: 83, record_id: "rule-record-83", name: "Sonst", is_fallback: true, position: 3 }]);
-      await open(77);
-      expect(button("Würde die Regel greifen?")).toHaveAccessibleDescription("Spielt nichts ab.");
-      for (const id of [82, 83]) {
-        await open(id);
-        expect(find("[data-rule-check]")).toBeNull();
-        expect(find("[data-rule-check-hint]")).toBeNull();
-        expect(find("[data-rule-send-hint]")).toBeEmptyDOMElement();
-      }
+      await open(82);
+      expect(ruleAnswer()).toBe("greift immer");
+      expect(find("[data-rule-answer]")).toHaveAttribute("role", "status");
+      expect(find("[data-rule-check]")).toBeNull();
+      expect(find("[data-rule-send-hint]")).toBeEmptyDOMElement();
+      await open(83);
+      expect(ruleAnswer()).toBe("greift immer, wenn keine Regel darüber passt");
+      // Eine ausgeschaltete Regel darüber zählt nicht.
+      fireEvent.click(find("#rules [data-rule-id='82'] .rule-toggle"));
+      rules = rules.map((rule) => rule.id === 82 ? { ...rule, enabled: false } : rule);
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.rules("1234") }); });
+      await vi.waitFor(() => expect(ruleAnswer()).toBe("greift immer"));
       select(82);
-      fireEvent.change(find("#name"), { target: { value: "Neu" } });
-      expect(find("[data-rule-check-hint]")).toBeNull();
+      expect(ruleAnswer()).toBe("ist aus, würde sonst immer greifen");
+      fireEvent.change(find("#name"), { target: { value: "" } });
+      expect(ruleAnswer()).toBe("ist aus, würde sonst immer greifen");
       expect(find("[data-rule-test-send]")).toHaveAccessibleDescription("Zum Abspielen erst speichern");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+      expect(sent.filter(({ path }) => path === "preview")).toHaveLength(0);
       fireEvent.click(find("#add-condition"));
-      expect(find("[data-rule-check]")).toBeEnabled();
-      expect(find("[data-rule-check-hint]")).toHaveTextContent("Prüft den ungespeicherten Entwurf.");
+      expect(ruleAnswer()).toBe("Zum Prüfen fehlt ein Name");
+      fireEvent.change(find("#name"), { target: { value: "Neu" } });
+      expect(ruleAnswer()).toBe("wird geprüft …");
+      expect(await ruleAnswered()).toBe("ist aus, würde sonst greifen");
       expect(find("[data-rule-send-hint]")).toHaveTextContent("Zum Abspielen erst speichern");
     });
 
-    it("offers the check only for conditions besides the table of people", async () => {
-      const table = { field: "twitch.user_id", op: "personal_media",
-        value: { people: [{ user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [1] }] } };
-      const people = { ...SUB, conditions: { v: 1, all: [table] } };
-      mount(undefined, [people, { ...TIER_SUB, conditions: { v: 1, all: [table, ...TIER_SUB.conditions.all] } }]);
+    it("answers for the table of people without asking, with other conditions it checks", async () => {
+      const table = (people: object[]) => ({ field: "twitch.user_id", op: "personal_media", value: { people } });
+      const person = { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [1] };
+      const sent = mount(undefined, [{ ...SUB, conditions: { v: 1, all: [table([person])] } },
+        { ...SUB, id: 80, record_id: "rule-record-80", name: "Leer", position: 1, conditions: { v: 1, all: [table([])] } },
+        { ...TIER_SUB, position: 2, conditions: { v: 1, all: [table([person]), ...TIER_SUB.conditions.all] } }]);
       await open(79, "alertwerk.sub");
       expect(facts()).toBe("Person_A · Neuer Sub · Stufe 1");
-      expect(find("[data-rule-check]")).toBeNull();
+      expect(ruleAnswer()).toBe("greift bei den Personen der Liste");
+      await open(80);
+      expect(ruleAnswer()).toBe("greift bei niemandem");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+      expect(sent).toHaveLength(0);
       await open(81);
-      expect(find("[data-rule-check]")).toBeEnabled();
+      expect(await ruleAnswered()).toBe("würde greifen, wenn keine Regel darüber passt");
+      expect(sent).toHaveLength(1);
     });
 
-    it("closes the result with Escape, the button and a click beside it, not with one in the line", async () => {
+    it("opens the details by hand only and closes them with Escape, the button and a click beside, not with one in the line", async () => {
       mount();
       await open(77);
-      const check = async () => {
-        fireEvent.click(find("[data-rule-check]"));
-        await vi.waitFor(() => expect(find("[data-rule-verdict]")).toHaveFocus());
-      };
+      await ruleAnswered();
       const closed = () => {
         expect(find("[data-rule-verdict]")).toBeNull();
         expect(find("[data-rule-check]")).toHaveAttribute("aria-expanded", "false");
       };
-      await check();
+      closed();
+      const openDetails = () => {
+        fireEvent.click(find("[data-rule-check]"));
+        expect(find("[data-rule-verdict]")).toHaveFocus();
+      };
+      openDetails();
       expect(find("[data-rule-check]")).toHaveAttribute("aria-expanded", "true");
       fireEvent.keyDown(find("[data-rule-verdict]"), { key: "Escape" });
       closed();
       expect(find("[data-rule-check]")).toHaveFocus();
-      await check();
+      openDetails();
       fireEvent.click(within(find(".test-pop")).getByRole("button", { name: "Schließen" }));
       closed();
       expect(find("[data-rule-check]")).toHaveFocus();
-      await check();
+      openDetails();
+      fireEvent.click(find("[data-rule-check]"));
+      closed();
+      openDetails();
       fireEvent.pointerDown(find("[data-rule-test-send]"));
-      // Das Fenster „Testwerte“ und Escape darin lassen das Ergebnis stehen, solange sich nichts ändert.
-      fireEvent.click(button("Testwerte einstellen"));
+      // Das Fenster „Testwerte“ und Escape darin lassen das Ergebnis stehen; mit neuen Werten zieht es nach.
+      openValues();
       fireEvent.pointerDown(dialog());
-      fireEvent.keyDown(within(dialog()).getByRole("slider", { name: /Zuschauer/u }), { key: "Escape" });
+      const slider = within(dialog()).getByRole("slider", { name: /Zuschauer/u });
+      act(() => slider.focus());
+      fireEvent.change(slider, { target: { value: "64" } });
+      expect(find(".test-pop")).toHaveAttribute("aria-busy", "true");
+      await ruleAnswered();
+      expect(find(".test-pop")).toHaveAttribute("aria-busy", "false");
+      expect(slider).toHaveFocus();
+      fireEvent.keyDown(slider, { key: "Escape" });
       done();
       expect(find("[data-rule-verdict]")).not.toBeNull();
       fireEvent.pointerDown(find("#name"));
@@ -4616,8 +4723,8 @@ describe("own test values of a rule", () => {
     it.each(["result", "button"])("keeps the focus when the last condition goes while the %s has it", async (holder) => {
       mount();
       await open(77);
-      fireEvent.click(find("[data-rule-check]"));
-      await vi.waitFor(() => expect(find("[data-rule-verdict]")).toHaveFocus());
+      await openRuleCheck();
+      expect(find("[data-rule-verdict]")).toHaveFocus();
       if (holder === "button") act(() => find("[data-rule-check]").focus());
       removeCondition();
       expect(find("[data-rule-verdict]")).toBeNull();

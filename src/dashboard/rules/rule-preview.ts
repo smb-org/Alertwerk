@@ -2,7 +2,8 @@ import type { Rule, RuleConditions, RuleEventType } from "../../shared/types";
 
 export type RulePreviewResult = (
   | { kind: "alert"; alert_id: number }
-  | { kind: "topfi" }
+  /** Topfi spielt; der Ersatz-Alert liefert den Text und springt ein. */
+  | { kind: "topfi"; fallback_alert_id: number }
   | { kind: "none" }
 ) & { variant?: { index: number; count: number; weight: number } };
 
@@ -24,7 +25,8 @@ export function previewOfRule(rule: Pick<Rule, "always_actions" | "choices">, fo
   const variant = shown && choices.length > 1 ? { variant: { index, count: choices.length, weight: shown.weight_pct } } : {};
   const playback = shown && forcedIndex !== index && shown.weight_pct <= 0 ? undefined : playbackAt(index);
   if (playback?.type === "alert") return { kind: "alert", alert_id: playback.alert_id, ...variant };
-  return { kind: playback?.type === "topfi" ? "topfi" : "none", ...variant };
+  if (playback?.type === "topfi") return { kind: "topfi", fallback_alert_id: playback.fallback_alert_id, ...variant };
+  return { kind: "none", ...variant };
 }
 
 /** Die Variante, die die Vorschau zeigt; `null`, wenn die Regel keine Varianten hat. */
