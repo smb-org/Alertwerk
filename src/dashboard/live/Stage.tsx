@@ -22,16 +22,17 @@ export function Stage({ channelId, active, onOpenConnection }: {
   const queryClient = useQueryClient();
   const events = useRecentEvents(channelId, active);
   const list = events.data?.events ?? [];
-  const playing = list.find((item) => item.status === "playing");
+  // `still_playing`: fertig, aber eine andere Szene hält die Bühne noch.
+  const playing = list.find((item) => item.status === "playing" || item.still_playing === true);
   const queued = list.filter((item) => item.status === "queued").reverse();
   const candidates = [...(playing ? [playing] : []),
-    ...list.filter((item) => item.status === "done" || item.status === "failed")].slice(0, SCENE_CANDIDATES);
+    ...list.filter((item) => item !== playing && (item.status === "done" || item.status === "failed"))].slice(0, SCENE_CANDIDATES);
 
   // Die Liste sagt nicht, welches Ereignis einen Alert hatte: erst die Einzelheiten haben die Szene.
   const shown = useQuery({
     // Status und Phase gehören dazu: Die Szene wird erst beim Senden gespeichert, die Nummern ändern sich dabei nicht.
     queryKey: keys.channel(channelId, "desk-stage",
-      candidates.map((item) => `${String(item.seq)}:${String(item.status)}:${String(item.phase)}`).join()),
+      candidates.map((item) => `${String(item.seq)}:${String(item.status)}:${String(item.phase)}:${String(item.still_playing)}`).join()),
     queryFn: async () => {
       for (const item of candidates) {
         const detail = await queryClient.fetchQuery({
@@ -98,7 +99,7 @@ export function Stage({ channelId, active, onOpenConnection }: {
       {current && <p className="lv-last" data-ev={eventLine(current.item.type)}>
         <Glyph name={eventLine(current.item.type)} />
         <span>
-          <strong>{current.item.status === "playing" ? "Spielt" : "Zuletzt"}: {current.item.rule_name
+          <strong>{current.item.status === "playing" || current.item.still_playing === true ? "Spielt" : "Zuletzt"}: {current.item.rule_name
             ? String(current.item.rule_name) : eventTypeLabel(current.item.type)}</strong>
           <span>{who(current.item)}, {eventClockTime(current.item.received_at)}{current.item.is_test ? " · Test" : ""}</span>
         </span>

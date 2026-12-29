@@ -56,6 +56,7 @@ import { handleWidgetRoute } from "./widgets/routes";
 import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { readImageUrl } from "./scene-media";
+import { isStillPlaying, playbackOverlays } from "./overlays/status";
 import { isReplayGone, takeReplayAlert } from "./overlays/alert-places";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
@@ -93,7 +94,7 @@ function slugCounterLabel(label: string): string {
 /** A row of the event list: the scalar columns, payload and trace, and two fields from plan and render as JSON. */
 type EventListRow = Pick<EventSqlRow, "seq" | "message_id" | "event_type" | "event_version" | "user_id" | "user_login" |
   "user_name" | "received_at" | "occurred_at" | "status" | "phase" | "rule_id" | "choice_index" | "blocked" |
-  "is_test" | "delivery_id" | "payload" | "trace"> & { replay_of: string | null; media_choice: string | null };
+  "is_test" | "delivery_id" | "payload" | "trace" | "deadline_at"> & { replay_of: string | null; media_choice: string | null };
 
 interface StoredWebhookTarget {
   id: string;
@@ -387,7 +388,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     // Only the fields of the list: a stored scene can be large, and broken JSON in plan or render yields NULL.
     const rows = this.ctx.storage.sql.exec<EventListRow>(
       `SELECT seq, message_id, event_type, event_version, user_id, user_login, user_name, received_at, occurred_at,
-         status, phase, rule_id, choice_index, blocked, is_test, delivery_id, payload, trace,
+         status, phase, rule_id, choice_index, blocked, is_test, delivery_id, payload, trace, deadline_at,
          CASE WHEN json_valid(plan) THEN plan -> '$.replay_of' END AS replay_of,
          CASE WHEN json_valid(render) THEN render -> '$.media_choice' END AS media_choice
        FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...values, limit + 1
@@ -412,7 +413,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       status: row.status, phase: row.phase, rule_id: row.rule_id, ...eventRuleRef(trace, row.rule_id),
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
-      delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null
+      delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null,
+      ...(isStillPlaying(row, Date.now()) ? { still_playing: true } : {})
     };
   }
 
@@ -469,7 +471,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       tts_text: blocked && typeof render.tts_text === "string" ? "[maskiert]" : render.tts_text ?? null,
       tts_voice: render.tts_voice ?? null, cache_hit: render.cache_hit ?? null,
       deadline_ms: render.deadline_ms ?? null, delivery_id: row.delivery_id,
-      media_choice: playedMedia(render), personal_media_issue: render.personal_media_issue
+      media_choice: playedMedia(render), personal_media_issue: render.personal_media_issue,
+      overlays: playbackOverlays(this.alertPlaceContext(), render)
     };
     return apiJson({ event: {
       seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,

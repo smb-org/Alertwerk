@@ -35,7 +35,8 @@ import { cleanUpUploads, isUploadCleanupDue, nextUploadCleanupAt } from "./chann
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { recordFallbackTrash } from "./channel/changes/trash";
-import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
+import { isValidCaps, knownCaps } from "./channel/overlay-caps";
+import { overlayStatus, type OverlayStatus } from "./channel/overlays/status";
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
 import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
@@ -437,9 +438,9 @@ export class ChannelObject extends ChannelTestHooks {
     return generations[role];
   }
 
-  async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
+  async actionStatus(): Promise<OverlayStatus & { configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
+    live_since: number | null;
     queue_size: number; last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
@@ -464,21 +465,18 @@ export class ChannelObject extends ChannelTestHooks {
         "SELECT started_at FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
       ).toArray()[0]?.started_at ?? null
       : null;
-    const overlaySocketCount = this.getWebSockets("overlay").length;
     const queueSize = this.ctx.storage.sql.exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
     ).one().n;
-    const overlayOwner = this.findOwner("overlay");
+    const overlays = overlayStatus({ ...this.alertPlaceContext(), sql: this.ctx.storage.sql },
+      this.getWebSockets("overlay"), (key) => this.findOwner("overlay", key));
     return {
       configured,
       unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
       last_greet: lastGreet,
       greet_failure_reason: lastGreet?.reason ?? null,
       live_since: liveSince,
-      overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
-        ready: overlayOwner !== null,
-        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, overlayOwner),
-        order_outdated: overlayOrderOutdated(this.ctx.storage.sql, overlayOwner) },
+      ...overlays,
       queue_size: queueSize,
       last_alert: findLatestAlert(this.ctx.storage.sql)
     };

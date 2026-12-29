@@ -15,6 +15,7 @@ import {
   type SessionClaims,
   type VerifiedLink
 } from "./crypto";
+import type { OverlayStatus } from "./channel/overlays/status";
 import { authErrorPage } from "./auth-error-page";
 import type { AllowMissing } from "./channel/config-import";
 import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
@@ -138,9 +139,9 @@ interface ChannelRpc {
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
-  actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
+  actionStatus(): Promise<OverlayStatus & { configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
+    live_since: number | null;
     queue_size: number; last_alert: { at: number; type: string } | null }>;
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
   addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string; error?: string }>;
