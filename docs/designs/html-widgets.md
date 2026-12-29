@@ -1,6 +1,6 @@
 # Fremde und eigene HTML-Widgets
 
-Vorschlag für #270 unter dem Epic #264, noch nicht freigegeben. Er baut auf [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 7.5, 7.6) und beschreibt Verhalten und Verträge, keinen Code. Er kommt ohne mehrere Overlays (#271) aus; was mit ihnen besser wird, steht am jeweiligen Ort.
+Vorschlag für #270 unter dem Epic #264, noch nicht freigegeben. Er baut auf [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 7.5, 7.6) und beschreibt Verhalten und Verträge, keinen Code. Er kommt ohne Szenen (#271, [szenen.md](szenen.md)) aus; was mit ihnen besser wird, steht am jeweiligen Ort.
 
 Herkunft der Aussagen: **(N)** vom Nutzer entschieden (Issue, Epic oder [ui-optimierungen.md](ui-optimierungen.md)), **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Code oder aus der Doku am Ende.
 
@@ -68,7 +68,7 @@ Nicht-Ziele **(F)**:
 - Die Overlay-Seite bindet nie eine fremde Adresse ein, sondern eine **Rahmenadresse** von Alertwerk. Ihre CSP behält Topfis enge Regel und bekommt nur `'self'` dazu. Das gilt immer, eine neue Adresse verlangt also kein Neuladen des Overlays.
 - Die Rahmenadresse nennt Kanal, Widget und eine Kennung des Inhalts und ist unterschrieben wie die Links, aber mit eigenem Zweck: Als Overlay-Link gilt sie nicht, und umgekehrt. Die Kennung wechselt nur mit der Adresse oder dem Code, nicht mit Name, Platz oder Größe; die Revision taugt dafür nicht, sie steigt bei jeder Änderung. Die Unterschrift wird vor jedem Zugriff auf das Kanal-Objekt geprüft (Regel 12). Der Overlay-Link kommt darin nicht vor.
 - Unterschrieben wird einmal je Kanal, und das Ergebnis liegt wie `overlay_media_token` fertig in `kv`: Die Nachricht `widgets` entsteht synchron, das Unterschreiben nicht. Widget und Kennung prüft das Kanal-Objekt. Die Kennung ist bei einer Adresse zufällig, bei Code sein Fingerabdruck.
-- Mit weiteren Overlays (#271) gilt alles Folgende samt Seitenberechtigung, Aufräumen und `hello.caps` auch für deren Seite `/w/<token>`. Ihre CSP erlaubt nur `frame-src 'self'`, Topfi nicht. Wer von beiden zuletzt gebaut wird, zieht das nach.
+- Mit Szenen (#271, [szenen.md](szenen.md)) gilt alles Folgende samt Seitenberechtigung, Aufräumen und `hello.caps` für die Seite jeder Szene, auch `/s/<token>`. Die CSP einer Szene ohne Topfi erlaubt dann `frame-src 'self'` statt `'none'`. Wer von beiden zuletzt gebaut wird, zieht das nach.
 - **„Fremde Seite“:** Der Worker setzt die gespeicherte Adresse in eine kleine Zwischenseite ein, die nur den fremden Rahmen enthält. Sie hat kein Skript und kein Geheimnis außer dieser Adresse. Ihre CSP: `default-src 'none'`, `frame-src https:`, Stile nur mit Einmal-Kennung, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'self'`. Nur hier darf eine fremde Seite auf andere `https`-Adressen umleiten. Die Zwischenseite gibt es nur, solange das Widget eingeblendet ist, sonst 404.
 - **„Eigener Code“:** Der Worker liefert den Code selbst, mit `sandbox` ohne Freigaben, `default-src 'none'`, `style-src 'unsafe-inline'`, `img-src https: data:`, `font-src https: data:`, `base-uri 'none'`, `form-action 'none'` und `frame-ancestors 'self'`. Skripte, Weiterleitungen per `<meta>` und Rahmen im Rahmen gehen damit nicht, auch wenn jemand die Adresse direkt öffnet.
 - Beide Antworten tragen `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` und `Cache-Control: no-store`.
@@ -111,7 +111,7 @@ Keine. Die Overlay-Seite schickt nichts in den Rahmen und liest nichts daraus. Z
 - **Alertwerk kann einen Ausfall nicht erkennen.** Browser melden das Ende des Ladens auch dann, wenn die Seite fehlt oder das Einbetten verbietet (`X-Frame-Options`, `frame-ancestors`), und geben für Rahmen nie einen Fehler aus. Das Pult sagt deshalb nur „Eingeblendet“, nie „läuft“. Im schlechtesten Fall steht eine Fehlerseite des Browsers im Bild **(U)**.
 - Eine Prüfung durch den Server beim Speichern wurde verworfen: Er sieht oft etwas anderes als OBS, und jede Adresse abzurufen wäre eine neue Angriffsfläche.
 - **Bremsen:** Chromium legt Rahmen fremder Herkunft auf dem Desktop in einen eigenen Prozess. `obs-browser` schaltet das nicht ab. Eine Endlosschleife sollte die Alerts deshalb nicht anhalten **(U, in OBS zu prüfen)**. Grafikleistung und Arbeitsspeicher teilen sich trotzdem alle; eine schwere Seite kann Alerts ruckeln lassen.
-- **Notausschalter** ist „Ausblenden“ im Pult. Reagiert das Overlay nicht mehr, danach die Quelle in OBS neu laden: Das Widget kommt nicht wieder. Bremst es dauerhaft, gehört es als eigene Browserquelle nach OBS oder mit #271 in ein weiteres Overlay ohne Alerts.
+- **Notausschalter** ist „Ausblenden“ im Pult. Reagiert das Overlay nicht mehr, danach die Quelle in OBS neu laden: Das Widget kommt nicht wieder. Bremst es dauerhaft, gehört es als eigene Browserquelle nach OBS oder mit #271 in eine eigene Szene ohne Alerts.
 
 ### Adresse: eintragen ja, auslesen nein (F)
 
