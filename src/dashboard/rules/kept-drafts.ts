@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Rule } from "../../shared/types";
 import { registerDraft } from "../shell/drafts";
+import type { RuleDraft } from "./rule-types";
 
 /** Ein offener Entwurf, den gerade kein Editor zeigt. `at`: seit wann er beiseite liegt. */
 export interface KeptDraft { draft: Rule; at: number }
@@ -19,6 +20,13 @@ export function rebaseDraft(draft: Rule, before: readonly Rule[], after: readonl
   const next = after.find(same);
   if (!next || !before.some((rule) => same(rule) && rule.revision === draft.revision)) return draft;
   return { ...draft, revision: next.revision, position: next.position, enabled: next.enabled, updated_at: next.updated_at };
+}
+
+/** Weitergetipptes auf einer eben angelegten Regel: Ab jetzt gehört es zu ihr und ist keine Kopie mehr. */
+export function adoptSaved(draft: RuleDraft, saved: Rule): RuleDraft {
+  const next = { ...draft, id: saved.id, record_id: saved.record_id, revision: saved.revision };
+  delete next.copy_of;
+  return next;
 }
 
 /**
@@ -47,7 +55,7 @@ export function useKeptDrafts(unseen: boolean, next: () => void) {
     if (!entry) return;
     next.delete(key);
     if (JSON.stringify(entry.draft) !== JSON.stringify(submitted)) next.set(draftKey(result),
-      { ...entry, draft: { ...entry.draft, id: result.id, record_id: result.record_id, revision: result.revision } });
+      { ...entry, draft: adoptSaved(entry.draft, result) });
   }), [update]);
 
   const any = kept.size > 0;

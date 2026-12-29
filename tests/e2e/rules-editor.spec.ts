@@ -253,7 +253,9 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await row(seeded.multi).click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
   await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
-  await page.locator("[data-rule-test-bar] summary").click();
+  const values = page.getByRole("button", { name: "Testwerte einstellen" });
+  const done = page.getByRole("button", { name: "Fertig" });
+  await values.click();
   await page.locator("[data-force-choice]").selectOption("0");
   await expect(variant).toHaveText("Variante 1 von 3 · 0 %");
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
@@ -264,7 +266,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   // Der Entwurf zählt, nicht der gespeicherte Stand; Verwerfen stellt die Vorschau zurück.
   await page.locator("[data-force-choice]").selectOption("");
   await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
-  await page.locator("[data-rule-test-bar] summary").click();
+  await done.click();
   const alertSelect = page.locator("[data-action-alert]").nth(1);
   await expect(alertSelect).toHaveValue(String(seeded.secondId));
   await alertSelect.selectOption({ label: seeded.first });
@@ -573,7 +575,7 @@ test("the phone list offers no test buttons for the rule it does not show", asyn
   await expect(page.locator("[data-rule-test-send]")).toBeHidden();
   await expect(page.locator("[data-rule-check]")).toBeHidden();
   await page.locator("[data-new-rule]").click();
-  await expect(page.locator(".test-values>summary")).toContainText("Neue Regel");
+  await expect(page.locator("[data-test-summary]")).toHaveAccessibleName(/^Test Neue Regel: /u);
   await expect(page.locator("[data-rule-test-send]")).toBeVisible();
   await page.locator("#add-condition").click();
   await expect(page.locator("[data-rule-check]")).toBeVisible();
@@ -581,6 +583,76 @@ test("the phone list offers no test buttons for the rule it does not show", asyn
   await page.locator("[data-pane-back]").click();
   await expect(page.locator("[data-rule-check]")).toBeAttached();
   await expect(page.locator("[data-rule-check]")).toBeHidden();
+});
+
+test("the test buttons keep their place while the values, hints and result change", async ({ page }) => {
+  await seedPreviewRules(page);
+  const values = page.locator("[data-test-summary]");
+  const send = page.locator("[data-rule-test-send]");
+  const check = page.locator("[data-rule-check]");
+  for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await openLine(page);
+    await page.locator("[data-new-rule]").click();
+    await page.locator("#add-condition").click();
+    await expect(check).toBeEnabled();
+    const top = async () => page.evaluate(() => scrollTo(0, 0));
+    await top();
+    const before = [await check.boundingBox(), await send.boundingBox()];
+    // Was passt, steht ganz da.
+    expect(await values.locator("span").evaluateAll((parts) => parts.every((part) => part.scrollWidth <= part.clientWidth))).toBe(true);
+    // Ein Name, der nicht in die Zeile passt.
+    await values.click();
+    await page.locator('dialog input[type="text"]').first().fill("Ein_sehr_langer_Name_".repeat(5));
+    await page.getByRole("button", { name: "Fertig" }).click();
+    await expect(values).toContainText("Ein_sehr_langer_Name_");
+    await top();
+    expect([await check.boundingBox(), await send.boundingBox()]).toEqual(before);
+    await page.locator("#name").fill("Entwurf");
+    await top();
+    await check.click();
+    await expect(page.locator("[data-rule-verdict]")).toBeVisible();
+    await top();
+    expect([await check.boundingBox(), await send.boundingBox()]).toEqual(before);
+    // Die Hinweise stehen unter ihrem Knopf und treffen sich nicht.
+    await page.keyboard.press("Escape");
+    const left = (await page.locator("[data-rule-check-hint]").boundingBox())!;
+    const right = (await page.locator("[data-rule-send-hint]").boundingBox())!;
+    expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator("[data-page-discard]").click();
+  }
+});
+
+test("a duplicated rule is saved directly below its original", async ({ page }) => {
+  const seeded = await seedPreviewRules(page);
+  await page.reload();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  const titles = page.locator("#rules .rule-row:not(.draft-row) .rule-title strong");
+  const row = page.locator(`#rules [data-rule-id="${String(seeded.multi)}"]`);
+  await expect(row).toBeVisible();
+  const before = await titles.allTextContents();
+  const original = await row.locator(".rule-title strong").innerText();
+  await row.locator(".rule-menu summary").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(row.getByRole("button", { name: "Duplizieren" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#name")).toHaveValue(`${original} (Kopie)`);
+  await expect(page.locator("#rules-editor-head")).toBeFocused();
+  await expect(titles).toHaveText(before);
+  await page.locator("[data-page-save]").click();
+  const at = before.indexOf(original) + 1;
+  const after = [...before.slice(0, at), `${original} (Kopie)`, ...before.slice(at)];
+  await expect(titles).toHaveText(after);
+  await expect(page.locator("[data-page-save]")).toBeDisabled();
+  await page.reload();
+  await openLine(page);
+  await openKind(page, "channel.cheer");
+  await expect(titles).toHaveText(after);
 });
 
 test("an open draft survives switching rules and can be checked without saving", async ({ page }) => {
@@ -658,13 +730,19 @@ test("a big draft is checked and its result read with the keyboard alone", async
   await expect(results.locator(".condition-result")).toHaveCount(5);
   await expect(results).toContainText("ab 5 Bits");
   await expect(results).toContainText("Rolle ist einer von VIP, Abonnent");
-  // Vom Ergebnis mit Tab weiter in die Klappe, mit Escape zurück an den Ausgangspunkt.
-  await page.keyboard.press("Tab");
-  await expect(page.locator("[data-force-choice]")).toBeFocused();
-  await expect(page.locator("[data-force-choice] option")).toHaveCount(11);
+  // Vom Ergebnis mit Escape zurück an den Ausgangspunkt.
   await page.keyboard.press("Escape");
   await expect(verdict).toBeHidden();
   await expect(check).toBeFocused();
+  // Der Text davor öffnet die Testwerte, Escape bringt auch dorthin zurück.
+  await page.keyboard.press("Shift+Tab");
+  const summary = page.locator("[data-test-summary]");
+  await expect(summary).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-force-choice] option")).toHaveCount(11);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(summary).toBeFocused();
   // Ohne Topfi-Gegenstelle antwortet der Testserver auf dessen Statusabfrage mit 503.
   expect(errors.filter((error) => !error.endsWith("/topfi/status"))).toEqual([]);
 });

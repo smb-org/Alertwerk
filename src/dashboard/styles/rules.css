@@ -66,25 +66,20 @@
 .link-plain{height:auto;min-height:32px;padding:0 4px;border:0;border-radius:4px;background:transparent;color:var(--color-ink);text-decoration:underline;text-underline-offset:4px;cursor:pointer}
 .link-plain:hover:not(:disabled){background:var(--color-raised);color:var(--color-ink)}
 .link-plain:disabled{color:var(--color-muted);cursor:default}
-.test-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 16px;margin-left:auto}
-.test-title{display:flex;min-width:0}
-.test-name,.test-facts{overflow:hidden;text-overflow:ellipsis;white-space:pre;text-decoration:underline;text-underline-offset:4px}
-.test-name{flex:0 1 auto;min-width:64px}
-.test-facts{flex:none;max-width:calc(100% - 64px)}
-.test-values>summary{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:fit-content;max-width:min(420px,calc(100vw - 32px));padding:0 10px;border-radius:var(--r-ctl);white-space:nowrap;cursor:pointer;line-height:32px}
-/* Mittlere Breite: Die Zeile bleibt neben dem Kopf, der Regler rutscht nicht allein in die nächste. */
-@media(min-width:900px) and (max-width:1299px){.test-values>summary{max-width:360px}}
-.test-values>summary::-webkit-details-marker{display:none}
-.test-values>summary::before{content:"▸" / "";flex:none;width:1em}
-.test-values[open]>summary::before{content:"▾" / ""}
+/* Die Zeile bricht nur nach der Fensterbreite um, nie nach ihrem Text: Der kürzt, die Knöpfe bleiben stehen. */
+.test-bar{display:flex;flex:1 1 560px;align-items:center;justify-content:flex-end;gap:8px 16px;min-width:0;margin-left:auto}
+.test-bar>*{flex:none}
+.test-bar>.test-values{display:flex;flex:0 1 auto;align-items:center;min-width:0;max-width:600px;padding:0 10px;border-radius:var(--r-ctl);text-decoration:none;white-space:pre}
+.test-name,.test-facts{line-height:32px;overflow:hidden;text-overflow:ellipsis;text-decoration:underline;text-underline-offset:4px}
+/* Erst schrumpft der Name bis auf ein paar Zeichen (Mindestbreite im Element), dann die Werte. */
+.test-name{flex:0 1000 auto}
+.test-facts{flex:0 1 auto;min-width:0}
+.test-act{position:relative}
 .test-bar [data-rule-check]{padding:0 10px;border-radius:var(--r-ctl)}
-.test-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;box-sizing:border-box;display:grid;gap:10px;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto}
-/* Mit der Auswahl „Person“ ist das Fenster höher: Es nutzt den Platz bis zum unteren Rand, schmal rollt nur die Seite. */
-.test-pop:has([data-test-person]){max-height:max(60vh,calc(100dvh - 206px))}
-@media(max-width:899px){.test-pop:has([data-test-person]){max-height:none}}
-.test-pop label:not(.property-check){display:grid;gap:4px}
-.test-pop fieldset{margin:0;padding:0;border:0}
-.test-bar .rule-check-hint{position:absolute;right:0;top:100%;margin:0;color:var(--color-muted);font-size:12px;white-space:nowrap}
+/* Unter seinem Knopf und zur freien Seite hin, damit sich beide Hinweise nie treffen. */
+.test-hint{position:absolute;top:calc(100% + 2px);right:10px;color:var(--color-muted);font-size:12px;line-height:16px;white-space:nowrap}
+[data-rule-send-hint]{right:auto;left:0}
+.test-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;box-sizing:border-box;width:min(360px,calc(100vw - 32px));max-height:60vh;overflow:auto}
 
 /* Liste und Werkbank ohne Kästen, getrennt durch eine Linie. */
 .rule-layout.rules-line{grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
@@ -293,8 +288,11 @@
   .plan.is-searching .plan-line:not(.has-hit){display:none}
   .plan.is-searching .plan-none{display:block;padding:12px 0;color:var(--color-muted)}
   .rules-back[data-show-plan]{padding:0 8px}
-  .test-bar{flex:1 0 100%;justify-content:flex-start;gap:8px;margin:0 0 14px}
-  .test-bar [data-rule-check]{padding:0 4px}
+  /* Zwei feste Zeilen: oben die Testwerte, darunter die Knöpfe und Platz für ihre Hinweise. */
+  .test-bar{display:grid;flex:1 0 100%;grid-template-columns:minmax(0,max-content) max-content max-content 1fr;gap:4px 5px;margin:0 0 36px}
+  /* Breite 0 plus Mindestbreite: Ein langer Text macht die Spalten der Knöpfe nicht breiter. */
+  .test-bar>.test-values{grid-column:1/-1;width:0;min-width:100%;padding:0 4px}
+  .test-bar [data-rule-check]{padding:0 4px;white-space:normal;text-align:left}
   /* Die Regel, die getestet würde, ist in der Listenansicht nicht zu sehen. */
   .test-bar[data-pane=list]{display:none}
   .plan.is-searching .plan-stops{display:grid;grid-auto-flow:row;gap:0;padding-left:46px}
@@ -303,7 +301,8 @@
   .plan.is-searching .plan-stops button{grid-template-rows:none;height:auto;min-height:44px;padding:0}
   .plan.is-searching .plan-stops button::before,.plan.is-searching .plan-spur,.plan.is-searching .plan-dest{display:none}
   .plan.is-searching .plan-title{align-self:center;padding:0}
-  .test-bar .rule-check-hint{left:0;right:auto}
+  .test-act>[data-rule-check-hint]{right:auto;left:4px;width:calc(100% - 4px);white-space:normal}
+  .test-pop{right:auto;left:0;max-height:none}
   /* Eine Ebene nach der anderen. */
   .rules-line[data-pane=list]>.rule-editor{display:none}
   .rules-line[data-pane=edit]>.rules-list{display:none}
@@ -466,7 +465,6 @@
   .section-layout>.sections .panel-head{grid-area:1/1/auto/-1}
   .section-layout>.sections .panel-body{grid-area:2/1}
 }}
-.rule-check-hint{box-sizing:border-box;height:36px;min-height:36px;display:flex;align-items:center;overflow:hidden;color:var(--color-muted);font-size:12px;line-height:16px}
 .fallback-row>.rule-edit:first-child,.fallback-row>.rule-toggle{display:none}
 .fallback-row::before{content:""}
 .fallback-lock{height:auto;min-height:0;padding:0;border:0;background:transparent;font-size:12px;color:var(--color-muted)}

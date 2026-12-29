@@ -54,7 +54,7 @@ function mount({ eventType = "alertwerk.sub", rules, subRules = [], alerts = [al
   render(<RuleListPanel query="" onQuery={nothing} eventType={eventType} eventLabel="Sub" rules={rules} subRules={subRules}
     allRules={[...rules, ...subRules]} alerts={alerts} lists={[]} counters={[]} selectedId={undefined} busy={false}
     loading={loaded} subLoading={loaded} loadingAnnounced={false} templateOpen onToggleTemplates={nothing}
-    onTemplate={nothing} onNewRule={nothing} onOpenSubRule={nothing} onSelect={nothing} onEdit={nothing}
+    onTemplate={nothing} onNewRule={nothing} onOpenSubRule={nothing} onSelect={nothing} onEdit={nothing} onDuplicate={nothing}
     onToggle={nothing} onDelete={nothing} onMove={nothing} openDrafts={new Set()}
     {...(mediaLibrary === undefined ? {} : { mediaLibrary })} />);
 }

@@ -78,6 +78,7 @@ import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { recordMember, type MemberChange } from "./changes/members";
 import { countRuleHistory, ruleFromDraft } from "./rule-check";
+import { newRulePosition } from "./rule-position";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 import { lookupUsers } from "./user-lookup";
 
@@ -565,6 +566,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const eventType = value.event_type as RuleEventType;
     const draft: Record<string, unknown> = { ...value, is_fallback: false, is_legacy_fallback: false };
     delete draft.activation;
+    delete draft.after_record_id;
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -574,22 +576,20 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (count >= 100) return apiError("rule_limit", 409);
     const now = Date.now();
     const needsBefore = ruleNeeds(this.chatActivationContext());
-    const fallbackPosition = this.ctx.storage.sql.exec<{ position: number | null }>(
-      `SELECT MIN(position) AS position FROM rule WHERE event_type = ?
-       AND (is_fallback = 1 OR is_legacy_fallback = 1)`, eventType
-    ).toArray()[0]?.position ?? count;
+    const position = newRulePosition(this.ctx.storage.sql, eventType, value.after_record_id);
+    if (position === null) return apiValidation([{ field: "after_record_id", code: "not_found" }]);
     const changes = this.changeContext();
     const recordId = crypto.randomUUID();
     const id = this.applySubscriptionCoverageChange(now, () => changeElement(changes, { kind: "rule", key: recordId, actor, now }, () => {
       this.ctx.storage.sql.exec(
         "UPDATE rule SET position = position + 1 WHERE event_type = ? AND position >= ?",
-        eventType, fallbackPosition);
+        eventType, position);
       this.ctx.storage.sql.exec(
         `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
            cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id,
            include_gifts)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
-        eventType, fallbackPosition, value.enabled === false ? 0 : 1, String(value.name).trim(),
+        eventType, position, value.enabled === false ? 0 : 1, String(value.name).trim(),
         JSON.stringify(conditions), typeof value.text_override === "string" ? value.text_override : null,
         value.cooldown_s, value.cooldown_scope, value.priority,
         JSON.stringify(value.always_actions), JSON.stringify(value.choices),

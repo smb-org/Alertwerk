@@ -21,24 +21,24 @@ import { PauseSection } from "./PauseSection";
 import { RuleListPanel } from "./RuleListPanel";
 import { RulePreview, type PreviewSource } from "./RulePreview";
 import { RuleLineHead } from "./RuleLineHead";
-import { RuleTestPanel, testSummary, type RuleCheckResult } from "./RuleTestPanel";
+import { RuleTestPanel, type RuleCheckResult } from "./RuleTestPanel";
 import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { revealRuleEditor } from "./reveal-editor";
 import { RUN_ACTIONS_ASK } from "../live/RunActionsCheck";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { conditionObject, defaultConditionValue, isListCondition } from "./rule-conditions";
-import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
+import { makeBlankRule, makeRuleCopy, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
   rulePayload, ruleTemplateAllowed, toRuleAction } from "./rule-draft";
 import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, lostTableNote, personalTableSavable,
-  refreshPersonNames } from "./personal-media-draft";
+  refreshPersonNames, visibleConditions } from "./personal-media-draft";
 import { usePersonalMediaLibrary, usePersonNames } from "./personal-media-library";
 import { effectiveTestPerson, personCheckFields, personSendTest, testPeople } from "./rule-test-person";
 import { hasSideEffects, NO_TEST_INPUT, ruleTestValues } from "./rule-test-values";
-import { applyWriteResult, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
-import { draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
+import { applyWriteResult, originalMissing, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
+import { adoptSaved, draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
 import { toastDeleted } from "../changes/restore";
-import type { ActionDraft, AlertChoice, CounterItem, MutationResult, MutationVariables, RuleList, RuleListItem,
+import type { ActionDraft, AlertChoice, CounterItem, MutationResult, MutationVariables, RuleDraft, RuleList, RuleListItem,
   WebhookTarget } from "./rule-types";
 
 const eventTypes = RULE_EVENT_TYPES;
@@ -81,6 +81,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [editVersion, setEditVersion] = useState(0);
   const nextEdit = useCallback(() => { setEditVersion(editGeneration.current += 1); }, []);
   const testInFlight = useRef(new Set<number>());
+  // Vom Server als gelöscht bestätigte Originale: Eine Kopie geht nicht mehr unter sie, auch wenn die Liste sie noch zeigt.
+  const goneOriginals = useRef(new Set<string>());
   const actionIdentities = useRef(new WeakMap<object, number>());
   const counterSelectionVersions = useRef(new Map<number, number>());
   // Aktionen mit bestätigter, noch laufender Zähler-Anlage.
@@ -208,6 +210,13 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   /** A write cancels every rules query; the gift tab's sub rules are loaded again afterwards, also when the write failed. */
   const runWrite = useCallback(async (variables: MutationVariables, confirmed?: true): Promise<MutationResult | undefined> => {
     try { return await write.run(variables, confirmed); }
+    catch (error) {
+      if (originalMissing(error)) {
+        if (variables.kind === "save" && variables.after) goneOriginals.current.add(variables.after);
+        void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, variables.eventType) });
+      }
+      throw error;
+    }
     finally {
       // Writes on the sub tab already reload this key (writes.tsx); a second load would keep the test buttons locked longer.
       if (variables.event_type !== "alertwerk.sub") void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, "alertwerk.sub") });
@@ -233,12 +242,15 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         value.conditions.all.every((condition) => !isListCondition(condition) ||
           lists.some((list) => list.id === conditionObject(condition.value).list_id))))),
     onDiscard: resetAfterDiscard,
-    save: async (submitted, approved) => {
+    save: async (submitted: RuleDraft, approved) => {
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
+      // Eine Kopie steht unter ihrem Original, auch mit Tabelle; gibt es das nicht mehr, ist sie eine neue Regel wie jede andere.
+      const after = submitted.id === 0 ? rules.find((rule) => rule.record_id && rule.record_id === submitted.copy_of &&
+        !goneOriginals.current.has(rule.record_id))?.record_id : undefined;
       const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
         draft: refreshPersonNames(submitted, personNames), ...(selectedSaved ? { original: selectedSaved } : {}),
-        ...(submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: rules } : {}) }, approved);
+        ...(after ? { after } : submitted.id === 0 && hasPersonalTable(submitted) ? { toFront: rules } : {}) }, approved);
       if (!result?.saved) return undefined;
       const base = result.created ?? result.saved;
       keptDrafts.saved(submitted, base);
@@ -246,8 +258,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       if (selectionGeneration.current === generation && eventType === submitted.event_type) {
         const current = draftRef.current;
         if (draftKey(current) === draftKey(submitted)) {
-          const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved :
-            { ...current, id: base.id, record_id: base.record_id, revision: base.revision };
+          const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved : adoptSaved(current, base);
           draftRef.current = adopted;
           commitDraft(adopted);
         }
@@ -388,6 +399,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const test = useMemo(() => ruleTestValues(checkDraft ? { event_type: checkSource.event_type,
     conditions: rulePayload(checkSource).conditions as Rule["conditions"] } : checkSource, catalog[checkSource.event_type], testInput,
   { gift: giftTest, person: testPerson }), [checkDraft, checkSource, giftTest, testInput, testPerson]);
+  // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
+  // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
+  const forcedSaved = forceChoiceIsValid ? selectedSaved?.choices[forcedChoiceIndex] : undefined;
+  const runFx = runActions && selectedSaved !== null && hasSideEffects(forcedSaved
+    ? { always_actions: selectedSaved.always_actions, choices: [forcedSaved] } : selectedSaved);
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draftRef.current, ...patch });
   }
@@ -451,6 +467,17 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
 
   function clearPreview(): void {
     setPreview(null);
+  }
+
+  /** „Zurücksetzen“ im Fenster „Testwerte“. */
+  function resetTest(): void {
+    ruleCheckGeneration.current += 1;
+    setTestInput(NO_TEST_INPUT);
+    setTestPersonId(null);
+    setForceChoice("");
+    setTestAs("sub");
+    setRunActions(false);
+    clearPreview();
   }
 
   /** Neue Auswahl im Editor. `next` ist ihr `draftKey`: Dieselbe Regel und derselbe Entwurf behalten die eigenen Testwerte. */
@@ -649,17 +676,18 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     }
   }
 
-  function makeTemplate(kind: string): boolean {
-    if (!ruleTemplateAllowed(kind, eventType)) return false;
+  /** Öffnet einen fertigen Entwurf als neue Regel. Je Ereignisart gibt es nur einen; einen begonnenen ersetzt er erst nach Rückfrage. */
+  function openNewDraft(next: RuleDraft): void {
     const newKey = "new:" + eventType;
     const editingNew = creating && !selectedSaved;
     if ((keptRef.current.has(newKey) || (editingNew && dirty)) &&
-        !window.confirm("Den offenen Entwurf der neuen Regel ersetzen?")) return false;
-    const next = makeTemplateRule(kind, eventType, alerts);
+        !window.confirm("Den offenen Entwurf der neuen Regel ersetzen?")) return;
     if (editingNew) discard();
     else stash();
     dropDraft(newKey);
     nextSelection(null);
+    // Ersetzt er eine neue Regel, bleibt der Schlüssel von „Testen als“ gleich und setzt es nicht selbst zurück.
+    setTestAs("sub");
     setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
@@ -669,7 +697,19 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomSceneModes(new Set());
     setTemplateOpen(false);
     setDraft(next);
-    return true;
+    requestReveal();
+  }
+
+  function makeTemplate(kind: string): void {
+    if (ruleTemplateAllowed(kind, eventType)) openNewDraft(makeTemplateRule(kind, eventType, alerts));
+  }
+
+  /** Kopiert, was der Editor zu dieser Regel zeigt: ihren offenen oder beiseitegelegten Entwurf, sonst den gespeicherten Stand. */
+  function duplicateRule(rule: Rule): void {
+    const key = draftKey(rule);
+    // Was man duplizieren kann, gibt es, etwa nach dem Zurückholen.
+    if (rule.record_id) goneOriginals.current.delete(rule.record_id);
+    openNewDraft(makeRuleCopy(rule, dirty && draftKey(draftRef.current) === key ? draftRef.current : keptRef.current.get(key)?.draft));
   }
 
   async function moveRule(rule: Rule, offset: number): Promise<void> {
@@ -794,10 +834,6 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (!testReady || !selectedSaved) return;
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
-    // Ohne Zusatzaktionen ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
-    // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
-    const runFx = runActions && hasSideEffects(forceChoiceIsValid
-      ? { always_actions: selectedSaved.always_actions, choices: [selectedSaved.choices[forcedChoiceIndex]!] } : selectedSaved);
     const ok = confirmLive("test", runFx ? RUN_ACTIONS_ASK : undefined);
     if (ok !== true && !(await ok)) return;
     const { fields, body: personBody } = personSendTest(test.fields, testPerson);
@@ -907,14 +943,17 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
   const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
   const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
-  const testPanel = <RuleTestPanel summary={testSummary(test, fields)} pane={pane} ruleKey={testInputKey} test={test} input={testInput} onInput={setTestInput}
+  const facts = [...test.facts, ...(forceChoiceIsValid ? ["Variante " + String(forcedChoiceIndex + 1)] : []),
+    ...(runFx ? ["mit Zusatzaktionen"] : [])];
+  const testPanel = <RuleTestPanel who={test.who} facts={!test.who && facts.length === 0 ? ["Beispielwerte"] : facts}
+    pane={pane} ruleKey={testInputKey} test={test} input={testInput} onInput={setTestInput} onReset={resetTest}
     target={selectedSaved ? "„" + (selectedSaved.is_fallback ? "Sonst" : selectedSaved.name) + "“" : "Neue Regel"}
     preview={preview} lists={lists} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
     includesGifts={savedIncludesGifts} giftTest={giftTest} onTestAs={(value) => { setTestAs(value); clearPreview(); }}
     people={people} personId={testPersonId} onPerson={setTestPersonId}
     sideEffects={selectedSaved !== null && hasSideEffects(selectedSaved)} runActions={runActions} onRunActions={setRunActions}
-    dirty={checkDraft} confirmed={confirmed} checkable={(Boolean(selectedSaved) || creating) && checkSource.conditions.all.length > 0}
+    dirty={checkDraft} confirmed={confirmed} checkable={(Boolean(selectedSaved) || creating) && visibleConditions(checkSource).length > 0}
     loaded={Boolean(rulesQuery.data)} busy={write.isPending} testReady={testReady}
     testing={selectedSaved ? testingRules.has(selectedSaved.id) : undefined} onCheck={checkRule} onSend={sendRuleTest} />;
 
@@ -933,14 +972,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         allRules={allRulesQuery.data?.rules} alerts={alerts} lists={lists} counters={counters} selectedId={selectedSaved?.id} busy={write.isPending}
         loading={rulesQuery} subLoading={subRulesQuery} loadingAnnounced={rulesLoadingAnnounced} templateOpen={templateOpen}
         onToggleTemplates={() => setTemplateOpen((open) => !open)}
-        onTemplate={(kind) => {
-          if (makeTemplate(kind)) {
-            setTemplateOpen(false);
-            requestReveal();
-          }
-        }}
+        onTemplate={makeTemplate}
         onNewRule={() => startNewRule()} onOpenSubRule={openSubRule} onSelect={selectRule}
-        onEdit={(rule) => { selectRule(rule); requestReveal(); }} openDrafts={openDrafts}
+        onEdit={(rule) => { selectRule(rule); requestReveal(); }} onDuplicate={duplicateRule} openDrafts={openDrafts}
         onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule} mediaLibrary={personalMedia.library}
         {...(creating ? { newDraft: { name: draft.name, selected: true, onOpen: () => setPane("edit") } }
           : newDraftKept ? { newDraft: { name: newDraftKept.draft.name, selected: false, onOpen: () => startNewRule() } } : {})} />

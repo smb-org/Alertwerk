@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { eventLabels } from "../labels";
 import { RunActionsCheck } from "./RunActionsCheck";
-import { presetNumber, testFields, type TestField } from "./test-values";
+import { presetNumber, testFields, usablePreset, type TestField } from "./test-values";
 import "../styles/test-values.css";
 
 type Values = Record<string, string>;
@@ -10,7 +10,7 @@ type Values = Record<string, string>;
  * Testwerte als Überlagerung: ein natives Dialogfenster, Escape und „Zurück“ im Browser schließen, der Fokus geht zurück.
  * Mit `send` sendet der Fuß den Test (Pult); ohne gelten Änderungen sofort, der Fuß setzt zurück oder schließt.
  */
-export function TestValuesDialog({ type, values, onChange, defaults, hidden, children, send, onReset, onClose }: {
+export function TestValuesDialog({ type, values, onChange, defaults, hidden, children, below, send, onReset, onClose }: {
   type: string; values: Values; onChange: (values: Values) => void;
   /** Vorgaben je Pfad statt der Werte aus dem Beispielereignis. */
   defaults?: Record<string, unknown>;
@@ -18,6 +18,8 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   hidden?: readonly string[];
   /** Weitere Bedienelemente über den Feldern; Knöpfe darin brauchen `type="button"`, sonst nimmt Enter sie. */
   children?: ReactNode;
+  /** Dasselbe unter den Feldern. */
+  below?: ReactNode;
   send?: { runActions: boolean; onRunActions: (value: boolean) => void; onSend: (values: Values) => void };
   /** „Zurücksetzen“, wenn dazu mehr gehört als die Felder. */
   onReset?: () => void;
@@ -64,6 +66,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
           {only && <small>{only.note}</small>}
         </label>;
       })}
+      {below}
       {send && <RunActionsCheck className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
       <footer>
         {send ? <>
@@ -78,9 +81,6 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   </dialog>;
 }
 
-/** Ohne brauchbare Vorgabe, etwa bei einer unfertigen Bedingung, gilt der Wert des Beispielereignisses. */
-const usable = (preset: unknown): boolean => preset !== undefined && preset !== null && preset !== "" && !Number.isNaN(preset);
-
 function Control({ field, own, preset, disabled, onChange }: {
   field: TestField; own: string | undefined; preset: unknown; disabled: boolean; onChange: (value: string) => void;
 }) {
@@ -92,7 +92,7 @@ function Control({ field, own, preset, disabled, onChange }: {
     </select>;
   }
   if (field.kind === "number") return <NumberControl field={field} own={own} preset={preset} onChange={onChange} />;
-  return <input type="text" maxLength={field.maxLength ?? 200} disabled={disabled} autoComplete="off" placeholder={String(usable(preset) ? preset : field.hint)} value={own ?? ""}
+  return <input type="text" maxLength={field.maxLength ?? 200} disabled={disabled} autoComplete="off" placeholder={String(usablePreset(preset) ? preset : field.hint)} value={own ?? ""}
     onChange={(event) => onChange(event.currentTarget.value)} />;
 }
 

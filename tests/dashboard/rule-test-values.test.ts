@@ -23,7 +23,8 @@ describe("test values of a rule", () => {
   it("are the derived ones without own values", () => {
     const conditions: RuleCondition[] = [{ field: "twitch.viewers", op: "gte", value: 50 }];
     const raid = values("channel.raid", conditions);
-    expect(raid).toMatchObject({ type: "channel.raid", kind: null, fields: { viewers: 50 }, defaults: { viewers: 50 }, own: [] });
+    expect(raid).toMatchObject({ type: "channel.raid", kind: null, fields: { viewers: 50 }, defaults: { viewers: 50 },
+      who: "Raider42", facts: ["50 Zuschauer"] });
     expect(raid.fields).toEqual(ruleTestFields({ event_type: "channel.raid", conditions: { v: 1, all: conditions } },
       fieldsForRuleEvent("channel.raid")));
   });
@@ -34,7 +35,7 @@ describe("test values of a rule", () => {
     { values: { viewers: "7", from_broadcaster_user_name: "Kim" } });
     expect(raid.fields).toEqual({ viewers: 7, from_broadcaster_user_name: "Kim" });
     expect(raid.defaults).toEqual({ viewers: 50, from_broadcaster_user_name: "Tom" });
-    expect(raid.own).toEqual(["Name Kim", "Zuschauer 7"]);
+    expect(raid).toMatchObject({ who: "Kim", facts: ["7 Zuschauer"] });
     // Ein leeres Feld heißt Vorgabe.
     expect(values("channel.raid", [], { values: { viewers: "7", from_broadcaster_user_name: " " } }).fields).toEqual({ viewers: 7 });
   });
@@ -54,15 +55,42 @@ describe("test values of a rule", () => {
     const cheer = values("channel.cheer", [{ field: "twitch.is_anonymous", op: "eq", value: true }], { values: { user_name: "Kim" } });
     expect(cheer.fields).toEqual({ is_anonymous: true });
     expect(cheer.hidden).toEqual(["user_name"]);
-    expect(cheer.own).toEqual([]);
+    expect(cheer).toMatchObject({ who: "Anonym", facts: ["100 Bits"] });
+  });
+});
+
+describe("what a test says it uses", () => {
+  const facts = (type: RuleEventType, all: RuleCondition[] = [], own: Record<string, string> = {}) => {
+    const { who, facts } = values(type, all, { values: own });
+    return [who, ...facts];
+  };
+
+  it("are readable values, without the internal ones of the conditions", () => {
+    expect(facts("alertwerk.sub", [{ field: "ctx.sub_kind", op: "eq", value: "new" }, { field: "ctx.upgrade", op: "eq", value: true },
+      { field: "twitch.is_gift", op: "eq", value: true }])).toEqual(["Mara", "Neuer Sub", "Stufe 1"]);
+    expect(facts("channel.hype_train.end")).toEqual([null, "Stufe 2"]);
+    expect(facts("alertwerk.test")).toEqual([null]);
+    expect(facts("channel.bits.use", [], { bits: "1200" })).toEqual(["Mara", "1.200 Bits"]);
+    expect(facts("channel.raid", [], { viewers: "1" })).toEqual(["Raider42", "1 Zuschauer"]);
+  });
+
+  it("show a text only when it was set or a condition asks for it", () => {
+    expect(facts("channel.chat.message")).toEqual(["Mara"]);
+    expect(facts("channel.chat.message", [{ field: "twitch.message.text", op: "contains", value: "!so" }])).toEqual(["Mara", "„!so“"]);
+  });
+
+  it("fall back to the sample event while a condition is unfinished", () => {
+    expect(facts("channel.raid", [{ field: "twitch.viewers", op: "gte", value: Number.NaN },
+      { field: "twitch.from_broadcaster_user_name", op: "eq", value: "" }])).toEqual(["Raider42", "5 Zuschauer"]);
   });
 });
 
 describe("new sub or resub", () => {
   it("starts with the kind the conditions ask for", () => {
-    expect(sub([])).toMatchObject({ type: "channel.subscribe", kind: "new", own: [] });
+    expect(sub([])).toMatchObject({ type: "channel.subscribe", kind: "new", who: "Mara",
+      facts: ["Neuer Sub", "Stufe 1"] });
     expect(sub([{ field: "ctx.sub_months", op: "gte", value: 12 }])).toMatchObject({ type: "channel.subscription.message",
-      kind: "renewal", own: [], defaults: { cumulative_months: 12 } });
+      kind: "renewal", facts: ["Resub", "Stufe 1", "12 Monate"], defaults: { cumulative_months: 12 } });
   });
 
   it("names the preset kind beside the chosen one", () => {
@@ -73,7 +101,8 @@ describe("new sub or resub", () => {
 
   it("sends a rule without conditions as a resub with own months in both keys", () => {
     const test = sub([], { kind: "renewal", values: { cumulative_months: "12", "message.text": "Ein Jahr!" } });
-    expect(test).toMatchObject({ type: "channel.subscription.message", kind: "renewal", own: ["Resub", "Monate 12", "Nachricht Ein Jahr!"] });
+    expect(test).toMatchObject({ type: "channel.subscription.message", kind: "renewal",
+      facts: ["Resub", "Stufe 1", "12 Monate", "„Ein Jahr!“"] });
     expect(test.fields).toMatchObject({ "ctx.sub_kind": "renewal", cumulative_months: 12, "ctx.sub_months": 12,
       "message.text": "Ein Jahr!", "message.fragments": [{ type: "text", text: "Ein Jahr!" }] });
     expect(test.defaults).toMatchObject({ cumulative_months: 6 });
@@ -89,7 +118,7 @@ describe("new sub or resub", () => {
       { field: "twitch.message.text", op: "contains", value: "Hallo" }, { field: "twitch.tier", op: "eq", value: "2000" }];
     const own = { cumulative_months: "24", "message.text": "Zwei Jahre!", tier: "3000" };
     const fresh = sub(all, { kind: "new", values: own });
-    expect(fresh).toMatchObject({ type: "channel.subscribe", kind: "new", own: ["Neuer Sub", "Stufe 3"] });
+    expect(fresh).toMatchObject({ type: "channel.subscribe", kind: "new", facts: ["Neuer Sub", "Stufe 3"] });
     expect(fresh.fields).toMatchObject({ "ctx.sub_kind": "new", "ctx.sub_months": 1, tier: "3000" });
     for (const key of renewalOnly) expect(fresh.fields, key).not.toHaveProperty([key]);
     expect(testPlaceholders(fresh.sample.type, fresh.sample.conditions, fresh.sample.values))
@@ -125,7 +154,8 @@ describe("test values as a gift", () => {
   it("take the fields of a gift, own values too, and no kind", () => {
     const all: RuleCondition[] = [{ field: "twitch.tier", op: "eq", value: "2000" }, { field: "ctx.sub_months", op: "gte", value: 4 }];
     const gift = sub(all, { kind: "renewal", values: { total: "20", user_name: "Kim", cumulative_months: "12" } }, { gift: true });
-    expect(gift).toMatchObject({ type: "channel.subscription.gift", kind: null, own: ["Name Kim", "Anzahl Subs 20"] });
+    expect(gift).toMatchObject({ type: "channel.subscription.gift", kind: null, who: "Kim",
+      facts: ["als Geschenk", "Stufe 2", "20 Subs"] });
     expect(gift.fields).toEqual({ tier: "2000", total: 20, user_name: "Kim" });
     expect(gift.defaults).toEqual({ tier: "2000" });
     expect(testPlaceholders(gift.sample.type, gift.sample.conditions, gift.sample.values))
@@ -137,7 +167,7 @@ describe("test values with a person", () => {
   it("let the person win over an own name and never carry the ID", () => {
     const test = sub([], { values: { user_name: "Kim", tier: "2000" } }, { person });
     expect(test.hidden).toEqual(["user_name"]);
-    expect(test.own).toEqual(["Stufe 2"]);
+    expect(test).toMatchObject({ who: "Person_A", facts: ["Neuer Sub", "Stufe 2"] });
     expect(personCheckFields(test.fields, person)).toMatchObject({ user_id: "1001", user_name: "Person_A", tier: "2000" });
     const sent = personSendTest(test.fields, person);
     expect(sent.fields).toMatchObject({ user_name: "Person_A", tier: "2000" });
@@ -174,10 +204,11 @@ describe("extra actions of a rule", () => {
 
   it("names an own recipient only while it is a single gift", () => {
     const test = (total: string) => sub([], { values: { total, "alertwerk_gift.recipient.name": "Kim" } }, { gift: true });
-    expect(test("1").own).toContain("Beschenkter Kim");
-    expect(test("3").own).toEqual(["Anzahl Subs 3"]);
+    expect(test("1").facts).toEqual(["als Geschenk", "Stufe 1", "1 Sub", "an Kim"]);
+    expect(test("3").facts).toEqual(["als Geschenk", "Stufe 1", "3 Subs"]);
     expect(sub([{ field: "twitch.total", op: "gte", value: Number.NaN }],
-      { values: { "alertwerk_gift.recipient.name": "Kim" } }, { gift: true }).own).toEqual(["Beschenkter Kim"]);
+      { values: { "alertwerk_gift.recipient.name": "Kim" } }, { gift: true }).facts)
+      .toEqual(["als Geschenk", "Stufe 1", "1 Sub", "an Kim"]);
     expect(testPlaceholders(test("1").sample.type, test("1").sample.conditions, test("1").sample.values).recipient).toBe("Kim");
   });
 });

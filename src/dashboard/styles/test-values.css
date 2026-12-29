@@ -15,6 +15,7 @@
 .lv-range{display:flex;align-items:center;gap:12px}
 .lv-range input{flex:1}
 .lv-range output{min-width:5ch;text-align:right;font-variant-numeric:tabular-nums}
+.lv-values .test-as{display:flex;flex-wrap:wrap;gap:0 20px}
 .lv-values footer{display:flex;justify-content:flex-end;gap:8px}
 
 @media(max-width:899px){

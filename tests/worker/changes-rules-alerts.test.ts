@@ -452,3 +452,62 @@ describe("Rücknahme einer Chat-Regel", () => {
       }
     });
 });
+
+describe("Regel direkt unter einer anderen anlegen", () => {
+  const positions = async (channel: Channel): Promise<Json[]> => sql(channel,
+    "SELECT name, position, revision, is_fallback FROM rule WHERE event_type = 'channel.cheer' ORDER BY position, id");
+  const names = async (channel: Channel): Promise<string[]> => (await positions(channel))
+    .map((row) => row.is_fallback ? "Sonst" : row.name as string);
+  /** Drei Regeln über „Sonst“, dazu der Rumpf einer Kopie. */
+  async function seed(channel: Channel): Promise<{ rules: Json[]; copy: (after: unknown) => Write }> {
+    const choices = [choice(100, play((await newAlert(channel, "Alert")).id))];
+    const rules: Json[] = [];
+    for (const name of ["Eins", "Zwei", "Drei"]) rules.push(await newRule(channel, choices, name));
+    return { rules, copy: (after) => ({ method: "POST", path: "/rules",
+      body: { ...ruleBody(choices, "Kopie"), expected_revision: 0, after_record_id: after } }) };
+  }
+
+  it("legt sie in einem Schritt an, mit einem Eintrag und ohne neue Revision der übrigen", async () => {
+    const channel = await addChannel();
+    const { rules, copy } = await seed(channel);
+    const before = await positions(channel);
+    await clearHistory(channel);
+
+    const response = await send(channel, copy(rules[0]!.record_id));
+
+    expect(response.status).toBe(201);
+    const created = await response.json() as Json;
+    expect(created).toMatchObject({ name: "Kopie", position: rules[0]!.position + 1, revision: 1 });
+    expect(created).not.toHaveProperty("after_record_id");
+    const after = await positions(channel);
+    expect(after.map((row) => row.is_fallback ? "Sonst" : row.name)).toEqual(["Eins", "Kopie", "Zwei", "Drei", "Sonst"]);
+    expect(new Set(after.map((row) => row.position)).size).toBe(after.length);
+    expect(after.filter((row) => row.name !== "Kopie").map((row) => row.revision)).toEqual(before.map((row) => row.revision));
+    expect(await history(channel)).toMatchObject([{ element_kind: "rule", element_key: created.record_id, element_name: "Kopie" }]);
+    expect(await history(channel)).toHaveLength(1);
+  });
+
+  it("bleibt über „Sonst“, auch unter der letzten Regel und mit „Sonst“ selbst als Ziel", async () => {
+    const channel = await addChannel();
+    const { rules, copy } = await seed(channel);
+    expect((await send(channel, copy(rules[2]!.record_id))).status).toBe(201);
+    expect(await names(channel)).toEqual(["Eins", "Zwei", "Drei", "Kopie", "Sonst"]);
+    const [fallback] = await sql(channel, "SELECT record_id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1");
+    expect((await send(channel, copy(fallback!.record_id))).status).toBe(201);
+    expect(await names(channel)).toEqual(["Eins", "Zwei", "Drei", "Kopie", "Kopie", "Sonst"]);
+  });
+
+  it("legt nichts an, wenn es die andere Regel nicht gibt oder sie zu einem anderen Ereignis gehört", async () => {
+    const channel = await addChannel();
+    const { copy } = await seed(channel);
+    const [raid] = await sql(channel, "SELECT record_id FROM rule WHERE event_type = 'channel.raid' LIMIT 1");
+    const before = await snapshot(channel);
+    for (const target of [crypto.randomUUID(), raid!.record_id, "", 5, null]) {
+      const response = await send(channel, copy(target));
+      expect(response.status, String(target)).toBe(400);
+      expect(await response.json()).toMatchObject({ error: "validation_failed",
+        fields: [{ field: "after_record_id", code: "not_found" }] });
+    }
+    expect(await snapshot(channel)).toEqual(before);
+  });
+});

@@ -12,10 +12,12 @@ export async function performRuleWrite(api: string, variables: MutationVariables
     const draft = variables.draft;
     const saved = await request<Rule>(draft.id > 0 ? api + "/rules/" + draft.id : api + "/rules", {
       method: draft.id > 0 ? "PUT" : "POST",
-      body: rulePayload(draft, variables.original)
+      body: { ...rulePayload(draft, variables.original), ...(variables.after ? { after_record_id: variables.after } : {}) }
     });
     try {
       const data = await request<RuleList>(listPath);
+      // Der Server hat die Regeln darunter verschoben, ohne neue Revision: Ihre Entwürfe übernehmen nur die Stelle.
+      if (variables.after) return { saved, rules: data.rules, before: data.rules };
       return variables.toFront ? await moveToFront(api, listPath, saved, data.rules, variables.toFront) : { saved, rules: data.rules };
     } catch {
       return { saved, ...(variables.toFront ? { atFront: false } : {}) };
@@ -111,12 +113,19 @@ export function isRule(value: unknown): value is Rule {
   return typeof value === "object" && value !== null && "id" in value && "event_type" in value && "revision" in value;
 }
 
-/** Eigener Satz für eine abgelehnte Regel mit „Video je Person“; `null` heißt: der übliche. */
+/** Die Regel, unter der eine Kopie stehen soll, gibt es nicht mehr. */
+export const originalMissing = (error: unknown): boolean =>
+  error instanceof ApiError && error.data?.fields?.[0]?.field === "after_record_id";
+
+/** Eigener Satz für eine abgelehnte Kopie oder Regel mit „Video je Person“; `null` heißt: der übliche. */
 export function ruleWriteErrorText(error: unknown, variables: MutationVariables): string | null {
   if (!(error instanceof ApiError)) return null;
   const rule = variables.kind === "save" ? variables.draft : variables.kind === "toggle" ? variables.rule : null;
   if (error.code === "body_too_large" && rule && hasPersonalTable(rule)) {
     return "Die Regel ist zu groß. Verteile die Personen auf zwei Regeln.";
+  }
+  if (originalMissing(error)) {
+    return "Das Original wurde inzwischen gelöscht. Speichere noch einmal, dann steht die Kopie dort, wo neue Regeln hinkommen.";
   }
   const first = error.data?.fields?.[0];
   return (first?.code === "media_reference" || first?.code === "media_kind") && /^conditions\..*\.people\[/u.test(first.field ?? "")
