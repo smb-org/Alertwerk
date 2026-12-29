@@ -271,7 +271,9 @@ function pagesByOverlay(ctx: Pick<WidgetContext, "widgetSockets">): Map<string, 
   const pages = new Map<string, WebSocket[]>();
   for (const socket of ctx.widgetSockets().filter(supportsWidgets)) {
     const key = socketOverlay(socket);
-    pages.set(key, [...pages.get(key) ?? [], socket]);
+    const sockets = pages.get(key);
+    if (sockets) sockets.push(socket);
+    else pages.set(key, [socket]);
   }
   return pages;
 }

@@ -46,7 +46,7 @@ Es bleibt bei **einer Bühne mit einem Halter**: Kanalweit läuft zu jeder Zeit 
 | Eine Seite kommt dazu, während ein Alert läuft | Sie bekommt ihn nicht mehr und spielt ab dem nächsten mit. |
 | Ein Ziel wird langsam fertig oder meldet nichts | Der nächste Alert wartet höchstens bis zur Frist, also bis zu 3 s über die Länge hinaus. |
 | Nur eine verborgene Seite enthält den Alert | Er spielt dort ungesehen und in echter Länge. So bleibt ein Alert aus, den es in „IRL“ nicht geben soll **(N)**. |
-| Keine offene Seite enthält den Alert, andere Szenen sind offen | Er verfällt mit `scene_closed`, sobald er an der Reihe und älter als 15 s ist; **die 15 s laufen ab Eingang**, mehrere solche Alerts verfallen also zusammen und halten nichts auf. Er wird nicht überholt und nicht nachgeholt. Grenze: Lädt seine Szene genau dann neu und ist er schon älter, verfällt er. |
+| Keine offene Seite enthält den Alert, andere Szenen sind offen | Er verfällt mit `scene_closed`, sobald er an der Reihe und älter als 15 s ist; **die 15 s laufen ab Eingang**, mehrere solche Alerts verfallen also zusammen und halten nichts auf. Er wird nicht überholt und nicht nachgeholt. Grenze: Lädt seine Szene genau dann neu und ist er schon älter, verfällt er. Verbindet sie sich nach den 15 s, aber bevor der Server den fälligen Verfall vollzogen hat, spielt er noch. |
 | Gar keine Seite ist offen | wie heute: bis zu 120 s ab Eingang warten, dann `queue_ttl` |
 | Der Alert ist in keiner Szene eingeschaltet | verfällt sofort mit `no_scene`; Aktionen der Regel (Chat, Zähler, Webhook) laufen wie immer |
 | Zwei Szenen mit demselben Alert liegen in OBS übereinander | Er ist doppelt im Bild und doppelt zu hören. Die Anleitung warnt davor. |

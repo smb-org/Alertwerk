@@ -1,5 +1,5 @@
 import type { ResolvedScene } from "../shared/types";
-import type { AlertTarget } from "./delivery";
+import type { AlertTarget, OverlayView } from "./delivery";
 import { readAttachment } from "./helpers";
 import { refreshSceneMediaCredentials } from "./scene-media";
 
@@ -43,6 +43,14 @@ export function supportsObs(socket: WebSocket | null): boolean {
   return supports(socket, "obs");
 }
 
+/** A copy of the scene at the place of a view, or without one if the view has none. Nothing else changes. */
+export function sceneAtPlace(scene: ResolvedScene, { place }: Pick<OverlayView, "place">): ResolvedScene {
+  const placed = { ...scene };
+  if (place) placed.place = place;
+  else delete placed.place;
+  return placed;
+}
+
 /**
  * The scene as the page of a target gets it. Without `voice_parts` (whether all targets have it) never with
  * `voice_order`, the page then plays `scene.tts` only. The view of the target's scene replaces place and media token;
@@ -52,11 +60,9 @@ export function sceneForTarget(scene: ResolvedScene, target: AlertTarget, voiceP
   const { view } = target.overlay;
   const dropOrder = Boolean(scene.voice_order) && !voiceParts;
   if (!dropOrder && view === null) return scene;
-  const adapted = { ...scene };
+  const adapted = view === null ? { ...scene } : sceneAtPlace(scene, view);
   if (dropOrder) delete adapted.voice_order;
   if (view === null) return adapted;
-  if (view.place) adapted.place = view.place;
-  else delete adapted.place;
   return view.mediaToken === null ? adapted
     : refreshSceneMediaCredentials(adapted, view.mediaToken) as ResolvedScene;
 }

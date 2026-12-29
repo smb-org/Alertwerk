@@ -390,6 +390,37 @@ describe("Erneut abspielen", () => {
     test.expectOwnToken(irl, test.irl.token);
   });
 
+  it.each<[string, AlertDocument["frame"] | null]>([
+    ["am anderen Platz", { ...FRAME, x: 1, y: 2, sw: 3 }], ["ohne Platz", null]
+  ])("ein Replay eines Replays, der in der ersten Szene %s lief, spielt nach dem Löschen wie dieser", async (_name, frame) => {
+    const test = await channel({ ordered: true });
+    const main = await test.connect();
+    await test.played("original", main);
+    await test.setFrame(frame);
+    const once = await test.replay("original");
+    await test.deliver(main);
+    await test.finish(main);
+    await test.deleteAlert();
+    await test.replay(once);
+    await test.deliver(main);
+    await test.finish(main);
+    // The original keeps its own place.
+    await test.replay("original");
+    await test.deliver(main);
+
+    const place = frame ? { scene: MAIN_SIZE, x: 1, y: 2, sw: 3 } : undefined;
+    expect(main.alerts().map(({ scene }) => scene.place)).toEqual([MAIN_PLACE, place, place, MAIN_PLACE]);
+    const [original, first, second, last] = main.alerts().map(({ scene }) => scene);
+    expect(second).toEqual(first);
+    expect({ ...second, place: MAIN_PLACE }).toEqual(original);
+    expect(last).toEqual(original);
+    // Of the stored scene only the place differs.
+    const { scene: stored } = await test.render("original") as { scene: Record<string, unknown> };
+    const { scene: replayed } = await test.render(once) as { scene: Record<string, unknown> };
+    expect({ ...replayed, place: MAIN_PLACE }).toEqual(stored);
+    if (!frame) expect(replayed).not.toHaveProperty("place");
+  });
+
   it("eine Zeile ohne Identität spielt in der ersten Szene am gespeicherten Platz, was auch immer ihre Nummer heute meint", async () => {
     const test = await channel();
     const [main, irl] = [await test.connect(), await test.connect(test.irl.key)];

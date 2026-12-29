@@ -164,6 +164,19 @@ describe("Die Szene des Alerts ist zu, eine andere offen", () => {
     expect(await test.outcome("late")).toMatchObject({ status: "playing" });
   });
 
+  it("öffnet die Szene nach den 15 s, aber vor dem fälligen Durchlauf, spielt er noch dort", async () => {
+    const test = await channel();
+    await test.onlyIrl(test.a);
+    const main = await test.connect();
+    await test.enqueue("due", test.a);
+    test.at(WAIT + 1_000);
+    const irl = await test.connect(test.irl.key);
+    expect(await test.outcome("due")).toMatchObject({ status: "queued" });
+    expect(await test.ticks(WAIT + 1_100, main, irl)).toHaveLength(1);
+    expect([main.packets.length, irl.packets.length]).toEqual([0, 1]);
+    expect(await test.outcome("due")).toMatchObject({ status: "playing" });
+  });
+
   it("schließt auch die andere, gelten 120 s; öffnet sie wieder, zählen die 15 s ab Eingang", async () => {
     const test = await channel();
     await test.onlyIrl(test.a);

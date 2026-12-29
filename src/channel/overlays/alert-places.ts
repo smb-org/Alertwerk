@@ -1,10 +1,11 @@
 /** In which scenes an alert plays, and at which place: free functions that only read, but for `writeAlertPlaces`. */
 import { placeInScene } from "../../shared/compose";
-import type { ScenePlace } from "../../shared/types";
+import type { ResolvedScene, ScenePlace } from "../../shared/types";
 import { MAIN_OVERLAY } from "../constants";
 import { deliveryStates, type DeliveryOverlay, type OverlayView } from "../delivery";
 import { isRecord } from "../helpers";
 import { alertIdFromPlan } from "../media-choice";
+import { sceneAtPlace } from "../overlay-caps";
 import { overlayExists, readOverlays, type OverlayContext } from "./read";
 
 export interface AlertPlaceContext extends OverlayContext {
@@ -159,6 +160,16 @@ export function noteDeliveredAlert(render: Record<string, unknown>, recordId: st
   else render.alert_record_id = recordId;
   if (places.length === 0) delete render.overlay_places;
   else render.overlay_places = Object.fromEntries(places);
+}
+
+/**
+ * The scene a replay stores: at the place the first scene got it, which `noteDeliveredAlert` leaves out. So a replay of
+ * this replay plays there too once the alert is deleted. The same object if the first scene was no target or got it as
+ * it was stored.
+ */
+export function sceneOfReplay(scene: ResolvedScene, overlays: DeliveryOverlay[]): ResolvedScene {
+  const view = overlays.find(({ key }) => key === MAIN_OVERLAY)?.view;
+  return view ? sceneAtPlace(scene, view) : scene;
 }
 
 /**

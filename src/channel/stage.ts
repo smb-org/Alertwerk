@@ -32,7 +32,7 @@ import { selectObsPage } from "./overlay-owner";
 import {
   composeAlertScene, overlayMediaUrl, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
 } from "./scene-media";
-import { noteDeliveredAlert, placedAlert, readReplayAlert, type PlacedAlert } from "./overlays/alert-places";
+import { noteDeliveredAlert, placedAlert, readReplayAlert, sceneOfReplay, type PlacedAlert } from "./overlays/alert-places";
 import { readOverlays } from "./overlays/read";
 import { isForTopfi } from "./overlays/topfi";
 import { systemActor } from "./changes/actor";
@@ -710,12 +710,12 @@ export abstract class ChannelStage extends ChannelTopfi {
     const playbackDeadlineAt = Date.now() + deadlineMs + 3_000;
     const existingRender = parseJson(current.render);
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
-    render.scene = built.scene;
+    const overlays = live.map(({ overlay }) => overlay);
+    render.scene = replay ? sceneOfReplay(built.scene, overlays) : built.scene;
     render.deadline_ms = built.deadlineMs;
-    const states: DeliveryStates = Object.fromEntries(live.map(({ overlay }) => [overlay.key, "sent" as const]));
+    const states: DeliveryStates = Object.fromEntries(overlays.map(({ key }) => [key, "sent" as const]));
     render.overlays = states;
-    noteDeliveredAlert(render, prepared ? prepared.alert.recordId : readReplayAlert(plan)?.record_id ?? null,
-      live.map(({ overlay }) => overlay));
+    noteDeliveredAlert(render, prepared ? prepared.alert.recordId : readReplayAlert(plan)?.record_id ?? null, overlays);
     // The plan keeps the choice; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (prepared) {
