@@ -18,7 +18,7 @@ import {
 import { MAIN_OVERLAY, TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import type { DeliveryOverlay } from "./delivery";
 import { enabledOverlayKeys, planOverlays, type AlertPlaceContext, type PlacedAlert } from "./overlays/alert-places";
-import { overlayByLink } from "./overlays/read";
+import { overlayByLink, readOverlayLinks } from "./overlays/read";
 import { overlayTokenOf, refreshOverlayTokens, type OverlayTokens } from "./overlays/tokens";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
 import type { ChangeContext, MediaDueCache, UnplannedEntries } from "./changes/context";
@@ -185,6 +185,11 @@ export abstract class ChannelBase extends DurableObject<Env> {
 
   getLinkGenerations(): LinkGenerations {
     return this.readLinkGenerations();
+  }
+
+  /** Secret: for the Worker, which signs the addresses of the further scenes with these ids. Never put them into an answer. */
+  getOverlayLinks(): Array<{ key: string; linkId: string }> {
+    return readOverlayLinks({ sql: this.ctx.storage.sql });
   }
 
   /** Call it after every change of scenes: until then a new scene, or one with a new link, has no media token. */

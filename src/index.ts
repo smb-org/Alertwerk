@@ -24,6 +24,7 @@ import { testFixture } from "./fixtures";
 import { serveMedia } from "./media";
 import { channelRequest } from "./channel-request";
 import { handleChangesApi } from "./changes-api";
+import { handleOverlaysApi } from "./overlays-api";
 import { handleWidgetsApi } from "./widgets-api";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
@@ -116,6 +117,7 @@ interface ChannelRpc {
   checkSceneLink(channelId: string, linkId: string, mediaKey?: string): Promise<string | null>;
   mediaIsServable(key: string): Promise<boolean>;
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
+  getOverlayLinks(): Promise<Array<{ key: string; linkId: string }>>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }>;
   rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | string | null>;
@@ -1322,6 +1324,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   const widgets = await handleWidgetsApi(request, env, env.CHANNEL.getByName(channelId), channelId, channelPath,
     { role, actor, epoch: session.epoch });
   if (widgets) return widgets;
+  const overlays = await handleOverlaysApi(request, env.CHANNEL.getByName(channelId), channelId, channelPath,
+    { role, actor, epoch: session.epoch, linkConfig: getLinkConfig(env), channelStatus });
+  if (overlays) return overlays;
   const ruleWrite = request.method === "POST" && channelPath === "/rules" ||
     request.method === "PUT" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath) ||
     request.method === "DELETE" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath);

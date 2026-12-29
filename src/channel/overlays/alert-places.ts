@@ -99,13 +99,20 @@ function alertOverlays(ctx: OverlayContext, { recordId, frame }: PlacedAlert): E
   });
 }
 
-/** The alerts that are switched on in a scene, as `alertOverlays` has it, each with the place it has there. */
+/** The alerts that are switched on in a scene, as `alertOverlays` has it. Bind the scene and what counts without a row. */
+const ALERTS_IN = `FROM alert LEFT JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id AND place.overlay = ?
+  WHERE COALESCE(place."on", ?) = 1`;
+
+export function alertCountIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): number {
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${ALERTS_IN}`, overlay, overlay === MAIN_OVERLAY ? 1 : 0).one().n;
+}
+
+/** These alerts, each with the place it has there. */
 export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace }> {
   const isMain = overlay === MAIN_OVERLAY;
   return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; frame: string | null }>(
     `SELECT alert.record_id, place.x, place.y, place.sw, CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
-     FROM alert LEFT JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id AND place.overlay = ?
-     WHERE COALESCE(place."on", ?) = 1 ORDER BY alert.id`, overlay, isMain ? 1 : 0).toArray()
+     ${ALERTS_IN} ORDER BY alert.id`, overlay, isMain ? 1 : 0).toArray()
     .map((row) => ({ recordId: row.record_id, place: (isMain ? null : readPlace(row)) ?? readPlace(parseJson(row.frame)) ?? WHOLE_WIDTH }));
 }
 

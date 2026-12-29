@@ -9,12 +9,19 @@ export interface OverlayStatus {
   scenes: Array<{ key: string; name: string; connected: boolean; count: number }>;
 }
 
+/** How many pages of each scene are connected, also of a scene that is unknown. */
+export function countPages(sockets: WebSocket[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const key of sockets.map(socketOverlay)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return counts;
+}
+
 /** `pageOf` is the page of a scene. `overlay_socket` speaks for all scenes: one of them is enough. */
 export function overlayStatus(ctx: OverlayContext & { sql: SqlStorage }, sockets: WebSocket[],
   pageOf: (key: string) => WebSocket | null): OverlayStatus {
-  const keys = sockets.map(socketOverlay);
+  const connected = countPages(sockets);
   const scenes = readOverlays(ctx).map(({ key, name }) => {
-    const count = keys.filter((other) => other === key).length;
+    const count = connected.get(key) ?? 0;
     return { key, name, connected: count > 0, count };
   });
   const pages = scenes.map(({ key }) => pageOf(key)).filter((page) => page !== null);

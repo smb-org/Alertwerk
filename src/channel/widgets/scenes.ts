@@ -17,6 +17,12 @@ export function placedOverlays(ctx: Sql, id: number): string[] {
     .map(({ overlay }) => overlay).filter((overlay) => overlayExists(ctx, overlay));
 }
 
+/** How many widgets are in a scene, shown or not. */
+export function widgetCountIn(ctx: Sql, overlay: string): number {
+  return ctx.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM widget_place WHERE overlay = ? AND widget_id IN (SELECT id FROM widget)",
+    overlay).one().n;
+}
+
 /** The scenes the widget is shown in at `now`; none for a run that is overdue and only waits for the alarm. */
 export function shownOverlays(ctx: Sql, id: number, now: number): string[] {
   const run = ctx.sql.exec<{ shown_at: number }>("SELECT shown_at FROM widget_live WHERE widget_id = ? AND hide_at > ?", id, now)

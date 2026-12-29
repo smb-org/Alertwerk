@@ -1,0 +1,124 @@
+import type { ChangeActor } from "../../shared/changes";
+import type { OverlayInfo } from "../../shared/overlays";
+import { AuthorizationError } from "../changes/authorize";
+import { MAIN_OVERLAY } from "../constants";
+import { socketOverlay } from "../delivery";
+import { apiError, apiJson, apiValidation, closeSocket, noStoreHeaders, readApiJson } from "../helpers";
+import type { StoreFailure } from "../store-failure";
+import type { WidgetContext } from "../widgets/context";
+import { sendWidgets } from "../widgets/live";
+import { widgetCountIn } from "../widgets/scenes";
+import { alertCountIn } from "./alert-places";
+import { countPages } from "./status";
+import { createOverlay, deleteOverlay, listOverlays, rotateOverlayLink, updateOverlay, type StoredOverlay } from "./store";
+import { topfiOverlay } from "./topfi";
+
+const OVERLAY_REQUEST_BYTES = 2 * 1024;
+
+export interface OverlayRouteContext extends WidgetContext {
+  /** Asks the directory a second time who acts, for what managers may not do; throws an `AuthorizationError`. */
+  confirmOwner(actor: ChangeActor): Promise<ChangeActor>;
+  refreshOverlayTokens(): Promise<void>;
+  /** Raises the version of the Topfi settings and brings the open pages in line with them. */
+  announceTopfiChange(): void;
+}
+
+/** A scene as the object answers it. The Worker adds the address, which never leaves the object, nor does the link id. */
+export type StoredOverlayInfo = Omit<OverlayInfo, "url">;
+
+/**
+ * The routes for scenes, or null for any other path. The caller plans the alarm after a write; the tokens of the scenes are
+ * renewed by then. The first scene is not rotated here but by `rotateLink`.
+ */
+export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Request, path: string,
+  actor: ChangeActor): Promise<Response | null> {
+  if (path === "/overlays" && request.method === "GET") {
+    const describe = describer(ctx);
+    return apiJson({ overlays: listOverlays(ctx).map(describe) });
+  }
+  if (path === "/overlays" && request.method === "POST") {
+    const body = await readBody(request, ["name", "w", "h", "copy_of"]);
+    if (body instanceof Response) return body;
+    const made = createOverlay(ctx, { name: body.name, w: body.w, h: body.h, copy_of: body.copy_of }, actor, Date.now());
+    if (!made.ok) return refuse(made);
+    await ctx.refreshOverlayTokens();
+    return apiJson(describer(ctx)(made.overlay), 201);
+  }
+  const overlay = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})$/u);
+  if (overlay && request.method === "PUT") {
+    const body = await readBody(request, ["name", "w", "h", "expected_revision", "expected_record_id"]);
+    if (body instanceof Response) return body;
+    const key = overlay[1]!;
+    const changed = updateOverlay(ctx, key, { name: body.name, w: body.w, h: body.h, expected_revision: body.expected_revision,
+      expected_record_id: body.expected_record_id }, actor, Date.now());
+    if (!changed.ok) return refuse(changed);
+    if (changed.resized) {
+      sendWidgets(ctx);
+      if (topfiOverlay(ctx) === key) ctx.announceTopfiChange();
+    }
+    return apiJson(describer(ctx)(changed.overlay));
+  }
+  if (overlay && request.method === "DELETE") {
+    const body = await readBody(request, ["expected_revision", "expected_record_id"]);
+    if (body instanceof Response) return body;
+    const key = overlay[1]!;
+    // The last `await` before the transaction, here and below.
+    const owner = await confirm(ctx, actor);
+    if (owner instanceof Response) return owner;
+    const expected = { expected_revision: body.expected_revision, expected_record_id: body.expected_record_id };
+    const deleted = deleteOverlay(ctx, key, expected, owner, Date.now());
+    if (!deleted.ok) return refuse(deleted);
+    closePages(ctx, key);
+    if (deleted.hidden) sendWidgets(ctx);
+    await ctx.refreshOverlayTokens();
+    return done();
+  }
+  const rotate = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})\/rotate$/u);
+  if (rotate && request.method === "POST") {
+    const key = rotate[1]!;
+    const owner = await confirm(ctx, actor);
+    if (owner instanceof Response) return owner;
+    if (ctx.isSuspended()) return apiError("channel_not_active", 409);
+    const rotated = rotateOverlayLink(ctx, key, owner, Date.now());
+    if (!rotated.ok) return refuse(rotated);
+    closePages(ctx, key);
+    await ctx.refreshOverlayTokens();
+    return done();
+  }
+  return null;
+}
+
+/** Turns stored scenes into what a client may see of them: only what is named here. */
+function describer(ctx: OverlayRouteContext): (overlay: StoredOverlay) => StoredOverlayInfo {
+  const pages = countPages(ctx.widgetSockets());
+  const topfi = topfiOverlay(ctx);
+  return ({ key, revision, name, w, h }) => ({ key, record_id: key === MAIN_OVERLAY ? null : key, revision, name, w, h,
+    alerts: alertCountIn(ctx, key), widgets: widgetCountIn(ctx, key), topfi: key === topfi, connected: pages.get(key) ?? 0 });
+}
+
+/** For a scene whose address is dead. Its pages clear themselves and do not come back. */
+function closePages(ctx: OverlayRouteContext, key: string): void {
+  for (const socket of ctx.widgetSockets()) if (socketOverlay(socket) === key) closeSocket(socket, "link_rotated");
+}
+
+async function confirm(ctx: OverlayRouteContext, actor: ChangeActor): Promise<ChangeActor | Response> {
+  try { return await ctx.confirmOwner(actor); } catch (error) {
+    if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+    throw error;
+  }
+}
+
+async function readBody(request: Request, allowed: readonly string[]): Promise<Record<string, unknown> | Response> {
+  const parsed = await readApiJson(request, OVERLAY_REQUEST_BYTES);
+  if (!parsed.ok) return apiError(parsed.error, parsed.status);
+  const unknown = Object.keys(parsed.value).find((key) => !allowed.includes(key));
+  return unknown === undefined ? parsed.value : apiValidation([{ field: unknown, code: "unknown_key" }]);
+}
+
+function done(): Response {
+  return new Response(null, { status: 204, headers: noStoreHeaders() });
+}
+
+function refuse({ error, status, fields, revision, record_id }: StoreFailure): Response {
+  return apiError(error, status, { fields, revision, record_id });
+}

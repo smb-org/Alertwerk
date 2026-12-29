@@ -26,6 +26,11 @@ export type OverlayResult<More = unknown> = { ok: true; overlay: StoredOverlay }
 
 const NOT_FOUND = failure("overlay_not_found", 404);
 
+/** The first scene and then the further ones, the oldest first. */
+export function listOverlays(ctx: OverlayStoreContext): StoredOverlay[] {
+  return readOverlays(ctx).map(({ key }) => readStored(ctx, key)!);
+}
+
 /**
  * Creates a scene, empty or with all that is in the scene `copy_of`: the alerts that are switched on there and the widgets,
  * each at the same place in percent. No widget is shown in it. The revisions of alerts and widgets stay as they are, because
