@@ -148,6 +148,12 @@ describe("what text_image shows at a time", () => {
 
   it("works on its own, as copied into the page of the overlay", () => {
     const copy = new Function(`return (${textImageAt.toString()})`)() as typeof textImageAt;
-    expect(copy(of(2, { schedule: { every_min: 1, for_s: 30 } }), 0, 10_000)).toEqual({ visible: true, index: 1, nextAt: 20_000 });
+    const planned = of(2, { schedule: { every_min: 1, for_s: 30 } });
+    expect(copy(planned, 0, 10_000)).toEqual({ visible: true, index: 1, nextAt: 20_000 });
+    expect(copy(planned, 0, 30_000)).toEqual({ visible: false, index: 1, nextAt: 60_000 });
+    expect(copy(of(2), 0, 10_000)).toEqual({ visible: true, index: 1, nextAt: 20_000 });
+    expect(copy(of(0), 0, 10_000)).toEqual({ visible: false, index: 0, nextAt: null });
+    const copiedSize = new Function(`return (${textImageSize.toString()})`)() as typeof textImageSize;
+    for (const format of ["strip", "banner", "wide", "square", undefined]) expect(copiedSize(format)).toEqual(textImageSize(format));
   });
 });

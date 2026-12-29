@@ -45,7 +45,7 @@ export function defaultTextImageSettings(): TextImageSettings {
   return { items: [], rotate_s: 10, schedule: null, format: "banner" };
 }
 
-/** Die Fläche ist fest und hängt nur am Format. Ein unbekanntes zählt wie die Vorgabe. */
+/** Die Fläche ist fest und hängt nur am Format. Ein unbekanntes zählt wie die Vorgabe. In sich geschlossen wie `textImageAt`. */
 export function textImageSize(format: unknown): { w: number; h: number } {
   const h = format === "strip" ? 100 : format === "wide" ? 450 : format === "square" ? 800 : 200;
   return { w: 800, h };
