@@ -16,19 +16,25 @@ function parsedPlaceholders(type: EventType, fields: Record<string, unknown>): P
 }
 
 /**
- * Die Platzhalter, die ein Test füllt, die eine Stelle für alle Vorschauen. `conditions` sind die der
+ * Die Platzhalter, die ein Test füllt, die eine Stelle für Vorschauen und Beispielstimme. `conditions` sind die der
  * Regel, `values` eigene Testwerte darüber; Pfade wie in `test-values.ts`. Ergibt eine unfertige Bedingung kein
  * gültiges Ereignis, gelten die eigenen Werte allein, notfalls das Beispielereignis.
- * Ist die Chatnachricht kein Befehl, stehen in `{command}` und `{args}` Beispiele; `{event}` bleibt der echte Satz.
  */
 export function testPlaceholders(type: EventType, conditions?: Rule["conditions"],
   values: Record<string, unknown> = {}): Placeholders {
   const ruleType = ruleEventTypeFor(type);
   const derived = conditions && ruleType
     ? ruleTestFields({ event_type: ruleType, conditions }, fieldsForRuleEvent(ruleType)) : {};
-  const placeholders = parsedPlaceholders(type, { ...derived, ...values }) ?? parsedPlaceholders(type, values) ??
-    parsedPlaceholders(type, {})!;
-  return type === "channel.chat.message" && !placeholders.command
+  return parsedPlaceholders(type, { ...derived, ...values }) ?? parsedPlaceholders(type, values) ?? parsedPlaceholders(type, {})!;
+}
+
+/**
+ * `testPlaceholders` zum Anzeigen: Die Beispielnachricht im Chat ist kein Befehl, deshalb stehen in `{command}` und
+ * `{args}` Beispiele. Gesprochen werden sie nie, und `{event}` bleibt der echte Satz.
+ */
+export function shownPlaceholders(...input: Parameters<typeof testPlaceholders>): Placeholders {
+  const placeholders = testPlaceholders(...input);
+  return input[0] === "channel.chat.message" && placeholders.message === SAMPLE.message
     ? { ...placeholders, command: SAMPLE.command, args: SAMPLE.args } : placeholders;
 }
 

@@ -3,7 +3,7 @@ import type { EventType, Rule, RuleEventType } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import { eventPlaceholderNames } from "../../events";
 import { renderActionTemplate } from "../../actions/template";
-import { testPlaceholders } from "./rule-test-fields";
+import { shownPlaceholders } from "./rule-test-fields";
 import type { TestSample } from "./rule-test-values";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
@@ -37,8 +37,8 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
   const previewEventType: EventType = eventType === "alertwerk.sub"
     ? concreteSubType({ conditions }) : eventType;
   const placeholders = eventPlaceholderNames(previewEventType);
-  const previewValues = sample ? testPlaceholders(sample.type, sample.conditions, sample.values)
-    : testPlaceholders(previewEventType, conditions);
+  const previewValues = sample ? shownPlaceholders(sample.type, sample.conditions, sample.values)
+    : shownPlaceholders(previewEventType, conditions);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
     {label && <label htmlFor={id}>{label}</label>}
