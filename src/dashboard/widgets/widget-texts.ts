@@ -1,5 +1,5 @@
 /** Texte zu den Zuständen, Fehlercodes und Feldfehlern der Widgets. */
-import { TEXT_IMAGE_ITEMS_MAX, TEXT_IMAGE_TEXT_MAX, type TextImageFormat, type TextImageSchedule } from "../../shared/text-image";
+import { TEXT_IMAGE_ITEMS_MAX, TEXT_IMAGE_TEXT_MAX, type TextImageFormat, type TextImageItem, type TextImageSchedule } from "../../shared/text-image";
 import {
   WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetKindInfo, type WidgetView
 } from "../../shared/widgets";
@@ -23,6 +23,7 @@ export const textImageLabels = { format: "Format", schedule: "Zeigen", rotate_s:
 export const formatLabels: Record<TextImageFormat, string> = {
   strip: "Streifen 8:1", banner: "Banner 4:1", wide: "Breit 16:9", square: "Quadrat 1:1"
 };
+export const sizeLabels: Record<TextImageItem["size"], string> = { s: "Klein", m: "Mittel", l: "Groß" };
 export const scheduleText = ({ every_min, for_s }: TextImageSchedule): string =>
   `alle ${String(every_min)} Min. für ${String(for_s)} s`;
 

@@ -369,8 +369,8 @@ describe("Widgets", () => {
   const widget = (action: "create" | "update" | "delete", fields?: string[]) => entry(1, { action,
     elements: [{ kind: "widget", key: "w-1", name: "Hot Words", summary: fields ? { fields } : {} }] });
 
-  async function detail(changed: ChangeListEntry, before: unknown, after: unknown, available = true) {
-    api((call) => /\/changes\/\d+$/u.test(call.url) ? { ...changed, remaining_elements: 0, next_cursor: null,
+  async function detail(changed: ChangeListEntry, before: unknown, after: unknown, available = true, media: unknown[] = []) {
+    api((call) => call.url.endsWith("/media") ? { media } : /\/changes\/\d+$/u.test(call.url) ? { ...changed, remaining_elements: 0, next_cursor: null,
       elements: [{ ...changed.elements[0], id: 1, refs: null, before, after, available }] } : standard(call, [changed]));
     open();
     const side = screen.getByRole("complementary", { name: "Eintrag" });
@@ -443,6 +443,20 @@ describe("Widgets", () => {
       ["Wechsel", "alle 10 s", "alle 15 s"],
       ["Einträge", "keine", "1. „Folge @kanal“ mit Bild; 2. Bild; 3. „Rabatt“"]
     ]);
+  });
+
+  it("names what changed in an entry of „Text und Bild“ apart from its text", async () => {
+    const item = { media_id: null as number | null, text: "", font: "Schibsted Grotesk", size: "m", color: "#f1f5ee",
+      background: null as string | null };
+    const state = (items: object[]) => ({ ...stored(), kind: "text_image", settings: { v: 1, items, rotate_s: 10, schedule: null, format: "banner" } });
+    const same = { ...item, text: "Rabatt" };
+    const side = await detail(widget("update", ["settings"]),
+      state([{ ...item, text: "Folge", media_id: 4 }, same, { ...item, media_id: 4 }]),
+      state([{ ...item, text: "Folge", media_id: 4, font: "Commit Mono", size: "l", color: "#ff0000", background: "#182c2b" }, same,
+        { ...item, media_id: 5 }]), true, [{ id: 4, name: "Logo A" }]);
+    await waitFor(() => expect(rows(side)).toEqual([["Einträge",
+      "1. „Folge“ mit Bild (Schrift Schibsted Grotesk, Größe Mittel, Farbe #f1f5ee, Hintergrund durchsichtig); 2. „Rabatt“; 3. Bild (Logo A)",
+      "1. „Folge“ mit Bild (Schrift Commit Mono, Größe Groß, Farbe #ff0000, Hintergrund #182c2b); 2. „Rabatt“; 3. Bild (Bild Nr. 5)"]]));
   });
 
   it("says in the check view why a deleted widget does not come back as it was", async () => {

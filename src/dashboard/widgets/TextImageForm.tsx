@@ -15,12 +15,11 @@ import { WidgetScenePreview } from "../editor/WidgetScenePreview";
 import { Icon } from "../shell/icons";
 import { hashOf } from "../shell/views";
 import { useWidgetDraft, wholeNumber, type WidgetFields, type WidgetFormProps } from "./widget-draft";
-import { formatLabels, textImageLabels, widgetFieldText } from "./widget-texts";
+import { formatLabels, sizeLabels, textImageLabels, widgetFieldText } from "./widget-texts";
 import { Field, FieldHelp } from "./WidgetField";
 
 const textImage = widgetKindInfo("text_image")!;
 const noMedia: EditorMedia[] = [];
-const sizeLabels: Record<TextImageItem["size"], string> = { s: "Klein", m: "Mittel", l: "Groß" };
 
 /** `background` bleibt stehen, solange `isClear` gilt: Wer „ohne“ nur ausprobiert, bekommt seine Farbe zurück. */
 interface ItemFields extends Omit<TextImageItem, "background"> { background: string; isClear: boolean }

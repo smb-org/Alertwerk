@@ -10,7 +10,9 @@ import { eventLabels, roleLabels } from "../labels";
 import { mediaKindLabels, mediaSize } from "../sections/MediaPreview";
 import type { IconName } from "../shell/icons";
 import { actionText, branches, branchText, conditionsText } from "../rules/rule-line";
-import { formatLabels, hideLimitText, hotWordsLabels, operatorLabels, scheduleText, textImageLabels } from "../widgets/widget-texts";
+import {
+  formatLabels, hideLimitText, hotWordsLabels, operatorLabels, scheduleText, sizeLabels, textImageLabels
+} from "../widgets/widget-texts";
 import type { TextImageItem, TextImageSchedule } from "../../shared/text-image";
 import type { AlertChoice, RuleListItem } from "../rules/rule-types";
 
@@ -242,13 +244,36 @@ function placesText(places: unknown[]): string {
   }).join("; ") || "keine Angabe";
 }
 
-/** Die Einträge eines Widgets „Text und Bild“ mit ihrem Text. Die Namen der Bilder kennt der Stand nicht. */
-function itemsText(items: unknown[]): string {
+/** Ob ein Stand Einträge mit Bild hat. Er trägt nur deren Ids. */
+export function stateHasImages(state: ChangeState | null): boolean {
+  const items = record(state) && record(state.settings) ? state.settings.items : null;
+  return Array.isArray(items) && items.some((item) => record(item) && Boolean(item.media_id));
+}
+
+/**
+ * Die Einträge eines Widgets „Text und Bild“ mit ihrem Text. Mit `other`, den Einträgen des anderen Stands, steht in
+ * Klammern, worin sich der Eintrag an derselben Stelle sonst unterscheidet.
+ */
+function itemsText(items: unknown[], other: unknown[] = [], mediaNames: ReadonlyMap<number, string> = new Map()): string {
   return items.map((item, index) => {
-    const { text, media_id } = (record(item) ? item : {}) as Partial<TextImageItem>;
+    const own = (record(item) ? item : {}) as Partial<TextImageItem>;
+    const { text, media_id } = own;
     const words = typeof text === "string" && text.trim() ? `„${text.trim().replace(/\s+/gu, " ")}“` : "";
-    return `${String(index + 1)}. ${[words, media_id ? "Bild" : ""].filter(Boolean).join(" mit ") || "eigene Angaben"}`;
+    const name = `${String(index + 1)}. ${[words, media_id ? "Bild" : ""].filter(Boolean).join(" mit ") || "eigene Angaben"}`;
+    const details = record(item) && record(other[index]) ? itemDetails(own, other[index], mediaNames) : [];
+    return details.length > 0 ? `${name} (${details.join(", ")})` : name;
   }).join("; ") || "keine";
+}
+
+function itemDetails(item: Partial<TextImageItem>, other: Partial<TextImageItem>, mediaNames: ReadonlyMap<number, string>): string[] {
+  const { media_id, font, size, color, background } = item;
+  return [
+    media_id && media_id !== other.media_id ? mediaNames.get(media_id) ?? `Bild Nr. ${String(media_id)}` : "",
+    font !== other.font ? `Schrift ${String(font)}` : "",
+    size !== other.size ? `Größe ${sizeLabels[size!] ?? String(size)}` : "",
+    color !== other.color ? `Farbe ${String(color)}` : "",
+    background !== other.background ? `Hintergrund ${background === null ? "durchsichtig" : String(background)}` : ""
+  ].filter(Boolean);
 }
 
 const yesNo = (value: unknown): string => value ? "Ja" : "Nein";
@@ -304,7 +329,7 @@ export function memberNames(members: unknown[]): string {
 
 export interface FieldRow { field: string; label: string; before: string; after: string }
 
-/** Die Felder, die sich geändert haben, vorher und nachher. `mediaNames` nennt die Videos der Tabelle je Person. */
+/** Die Felder, die sich geändert haben, vorher und nachher. `mediaNames` nennt die Videos je Person und die Bilder. */
 export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMap<number, string> = new Map()): FieldRow[] {
   const named = Array.isArray(element.summary.fields) ? element.summary.fields.map(String) :
     element.kind === "list_members" ? ["members"] : [];
@@ -320,6 +345,9 @@ export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMa
     const plain = () => field === "settings"
       ? row(field, fieldLabel(field), side(field, element.before), side(field, element.after))
       : row(field, fieldLabel(field), side(field, before), side(field, after));
+    if (field === "items" && record(before) && record(after) && Array.isArray(before.items) && Array.isArray(after.items)) {
+      return [row(field, fieldLabel(field), itemsText(before.items, after.items, mediaNames), itemsText(after.items, before.items, mediaNames))];
+    }
     const table = field === "conditions" ? personalMediaChange(element.before, element.after, mediaNames) : null;
     if (!table) return [plain()];
     const people = row("conditions.personal_media", "Video je Person", table.before, table.after);
