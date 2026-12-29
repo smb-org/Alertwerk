@@ -409,13 +409,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     : { ...checked, above };
 
   // Hat er nichts zu entscheiden, ist der Haken verborgen und gilt nicht, auch wenn er von einer anderen Regel noch gesetzt ist.
-  // Mit erzwungener Variante laufen nur ihre und die, die immer laufen.
-  const forcedSaved = forceChoiceIsValid ? selectedSaved?.choices[forcedChoiceIndex] : undefined;
-  const sideEffects = selectedSaved !== null && hasSideEffects(forcedSaved
-    ? { always_actions: selectedSaved.always_actions, choices: [forcedSaved] } : selectedSaved);
+  const testedChoice = forceChoiceIsValid ? forcedChoiceIndex : null;
+  const sideEffects = selectedSaved !== null && hasSideEffects(selectedSaved, testedChoice);
   // Steht Topfi fest, spricht es auch ohne Haken; das entscheidet der Server ebenso.
-  const topfiByChance = selectedSaved !== null &&
-    topfiInRuleTest(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null) === "maybe";
+  const topfiByChance = selectedSaved !== null && topfiInRuleTest(selectedSaved, testedChoice) === "maybe";
   const runFx = runActions && (sideEffects || topfiByChance);
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draftRef.current, ...patch });
@@ -789,7 +786,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (ok !== true && !(await ok)) return;
     const { fields, body: personBody } = personSendTest(test.fields, testPerson);
     const body: Record<string, unknown> = {
-      type: test.type, fields, run_fx: runFx, force_rule_id: selectedSaved.id, ...personBody
+      type: test.type, fields, run_fx: runFx, force_rule_id: selectedSaved.id, ...personBody,
+      // Getestet wird nur, was hier zu sehen ist: Eine inzwischen geänderte Regel lehnt der Server ab.
+      ...(selectedSaved.record_id ? { force_rule_record_id: selectedSaved.record_id, force_rule_revision: selectedSaved.revision } : {})
     };
     if (forceChoiceIsValid) body.force_choice = forcedChoiceIndex;
     testInFlight.current.add(ruleId);
@@ -798,7 +797,10 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       await request(api + "/test", { method: "POST", body });
       toast("Test gesendet.");
     } catch (error) {
-      toast(ruleError(error, "Der Test konnte nicht gesendet werden."), "error");
+      if (error instanceof ApiError && error.code === "revision_conflict") {
+        toast("Die Regel wurde inzwischen geändert und wird neu geladen. Prüfe sie und teste noch einmal.", "error");
+        void queryClient.invalidateQueries({ queryKey: keys.rules(channelId) });
+      } else toast(ruleError(error, "Der Test konnte nicht gesendet werden."), "error");
     } finally {
       testInFlight.current.delete(ruleId);
       setTestingRules(new Set(testInFlight.current));

@@ -20,7 +20,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   children?: ReactNode;
   /** Dasselbe unter den Feldern. */
   below?: ReactNode;
-  send?: { runActions: boolean; onRunActions: (value: boolean) => void; onSend: (values: Values) => void };
+  send?: { topfi: boolean; runActions: boolean; onRunActions: (value: boolean) => void; onSend: (values: Values) => void };
   /** „Zurücksetzen“, wenn dazu mehr gehört als die Felder. */
   onReset?: () => void;
   onClose: () => void;
@@ -67,7 +67,7 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
         </label>;
       })}
       {below}
-      {send && <RunActionsCheck topfi className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
+      {send && <RunActionsCheck topfi={send.topfi} className="lv-check" checked={send.runActions} onChange={send.onRunActions} />}
       <footer>
         {send ? <>
           <button type="button" onClick={onClose}>Abbrechen</button>

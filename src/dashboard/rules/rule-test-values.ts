@@ -5,6 +5,7 @@
 import { fieldForCondition, fieldsForEvent, type FieldDescriptor } from "../../shared/catalog";
 import { GIFT_RECIPIENT_PATH } from "../../shared/gift-recipient";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
+import { testedChoices } from "../../shared/rule-test";
 import { concreteSubType, isRenewalOnlyField } from "../../shared/subscription";
 import type { EventType, Rule, RuleCondition, RuleConditions } from "../../shared/types";
 import { presetNumber, testBodyFields, testFields, usablePreset, type TestField } from "../live/test-values";
@@ -49,11 +50,11 @@ export interface RuleTestValues {
 }
 
 /**
- * Ob die Regel Zusatzaktionen hat. „Ignorieren“ zählt mit, wenn es einen Zähler erhöht: Der Server hält auch das zurück.
+ * Ob das, was der Test der Regel spielen kann, Zusatzaktionen hat; `forcedChoice` wie in `testedChoices`. „Ignorieren“ zählt mit, wenn es einen Zähler erhöht: Der Server hält auch das zurück.
  * Topfi ist keine, sondern spielt wie ein Alert; ob `run_fx` darüber entscheidet, sagt `topfiInRuleTest`.
  */
-export function hasSideEffects(rule: Pick<Rule, "always_actions" | "choices">): boolean {
-  return [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)]
+export function hasSideEffects(rule: Pick<Rule, "always_actions" | "choices">, forcedChoice: number | null): boolean {
+  return [...rule.always_actions, ...testedChoices(rule, forcedChoice).flatMap((choice) => choice.actions)]
     .some((action) => action.type === "ignore" ? Boolean(action.count_as) : action.type !== "alert" && action.type !== "topfi");
 }
 

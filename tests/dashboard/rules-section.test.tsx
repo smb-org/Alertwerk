@@ -4083,9 +4083,11 @@ describe("own test values of a rule", () => {
     conditions: { v: 1, all: [] }, always_actions: [] };
 
   let rules: Array<Record<string, unknown>> = [];
+  let testReply: (() => Response) | undefined;
 
   function mount(check?: () => Promise<Response>, initial: typeof rules = [RAID, SECOND, SUB, TIER_SUB]) {
     rules = initial;
+    testReply = undefined;
     const sent: Array<{ path: string; body: Body }> = [];
     mountRules(async (input, init = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -4103,7 +4105,7 @@ describe("own test values of a rule", () => {
         if (url.pathname.endsWith("/preview")) {
           return check?.() ?? Response.json({ matched: true, conditions: [], text: "GEPRÜFT" });
         }
-        return Response.json({ ok: true });
+        return testReply?.() ?? Response.json({ ok: true });
       }
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [sceneAlert({ id: 3, name: "Alert 3" })] });
       if (url.pathname.includes("/media")) return Response.json({ media: [] });
@@ -4620,6 +4622,28 @@ describe("own test values of a rule", () => {
         expect(confirm).toHaveBeenCalledExactlyOnceWith(
           "Die Zusatzaktionen wirken echt, etwa im Chat oder in Discord. Test senden?");
       });
+    });
+
+    it("names the shown state of the rule and loads the line again when it is outdated", async () => {
+      const alert = { type: "alert", alert_id: 3 };
+      const sent = mount(undefined, [RAID]);
+      await open(77);
+      testReply = () => Response.json({ error: "revision_conflict" }, { status: 409 });
+      rules = [{ ...RAID, revision: RAID.revision + 1, name: "Neuer Stand", choices: [{ weight_pct: 100, actions: [alert] }] }];
+      const send = async () => {
+        const before = sent.length;
+        fireEvent.click(find("[data-rule-test-send]"));
+        await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+        return last(sent, "test")!;
+      };
+      const shown = { force_rule_id: 77, force_rule_record_id: RAID.record_id, force_rule_revision: RAID.revision };
+      expect(await send()).toMatchObject(shown);
+      await vi.waitFor(() => expect(document.querySelector("[data-toast]"))
+        .toHaveTextContent("Die Regel wurde inzwischen geändert und wird neu geladen. Prüfe sie und teste noch einmal."));
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='77']")).toHaveTextContent("Neuer Stand"));
+      await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+      testReply = undefined;
+      expect(await send()).toMatchObject({ ...shown, force_rule_revision: RAID.revision + 1 });
     });
 
     describe("discarding a draft whose condition was checked", () => {

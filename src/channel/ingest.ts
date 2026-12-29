@@ -28,6 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
+import { checkShownRule, readShownRule, type RuleTestError } from "./rule-test";
 import { readPersonalMedia } from "../shared/personal-media";
 import { topfiInRuleTest } from "../shared/rule-test";
 import { ruleNeedsRecipient } from "./eventsub";
@@ -74,7 +75,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     firstDeliveryTs: unknown,
     event: unknown,
     opts: unknown = {}
-  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_person_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
+  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_person_mismatch" | RuleTestError | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
     if (type === "channel.subscription.end" || type === "channel.chat.notification") {
       return this.ingestSubSignal(type, version, messageId, firstDeliveryTs, event, opts);
     }
@@ -104,10 +105,14 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       (opts.fields !== undefined && !isRecord(opts.fields)) ||
       (opts.eventSub !== undefined && (!isRecord(opts.eventSub) || typeof opts.eventSub.subscriptionId !== "string" ||
         !isRecord(opts.eventSub.condition))) ||
-      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forcePersonId", "forceAlertId", "forceAlertRecordId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
+      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forceRuleRecordId", "forceRuleRevision", "forcePersonId", "forceAlertId", "forceAlertRecordId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
       return "invalid_input";
     }
+    const shownRule = readShownRule(opts);
+    if (shownRule === undefined) return "invalid_input";
     if (this.isSuspended()) return "suspended";
+    const ruleChanged = checkShownRule(this.ctx.storage.sql, shownRule);
+    if (ruleChanged) return ruleChanged;
     if (typeof opts.forceRuleId === "number") {
       const forced = this.ctx.storage.sql.exec<{ event_type: string; include_gifts: number; conditions: string }>(
         "SELECT event_type, include_gifts, conditions FROM rule WHERE id = ?", opts.forceRuleId
@@ -149,6 +154,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       runFx: opts.runFx === true,
       ...(typeof opts.forceChoice === "number" ? { forceChoice: opts.forceChoice } : {}),
       ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {}),
+      ...(shownRule ? { forceRuleRecordId: shownRule.recordId, forceRuleRevision: shownRule.revision } : {}),
       ...(typeof opts.forcePersonId === "string" ? { forcePersonId: opts.forcePersonId } : {}),
       ...(typeof opts.forceAlertId === "number" ? { forceAlertId: opts.forceAlertId } : {}),
       ...(typeof opts.forceAlertRecordId === "string" ? { forceAlertRecordId: opts.forceAlertRecordId } : {}),
@@ -242,7 +248,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         outcome = "duplicate";
         return;
       }
-      // The check above ran before the awaits; repeat it in the step that queues the event.
+      // The checks above ran before the awaits; repeat them in the step that queues the event.
+      const ruleChanged = checkShownRule(this.ctx.storage.sql, shownRule);
+      if (ruleChanged) {
+        outcome = ruleChanged;
+        return;
+      }
       alertTest = resolveForcedAlert();
       if (typeof alertTest === "string") {
         outcome = alertTest;
@@ -509,8 +520,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           ...(inputOptions.isTest ? { opts: inputOptions } : {}) };
         const hasAlert = actions.some((action) => action.type === "alert" || action.type === "topfi");
         if (actions.some((action) => action.type === "topfi")) {
+          // Only for the state the dashboard shows: a variant that became Topfi meanwhile must not speak unasked.
           // Stored with the event, because the rule may change before the event is sent.
-          const certain = isTest && inputOptions.forceRuleId !== undefined &&
+          const certain = shownRule !== null &&
             topfiInRuleTest(decision.rule, inputOptions.forceChoice ?? null) === "certain";
           plan.topfi = { job_id: null, latest_end_at: null, last_reason: null, ...(certain ? { test_certain: true } : {}) };
         }
@@ -587,7 +599,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (error instanceof Error && error.message === "fixture_ingest_rollback") return "invalid_input";
       throw error;
     }
-    if (outcome === "force_alert_missing" || outcome === "force_media_mismatch") return outcome;
+    if (outcome === "force_rule_changed" || outcome === "force_alert_missing" || outcome === "force_media_mismatch") return outcome;
     if (shouldTrackChat && !isTest) this.trackChatMessage(now, actor.id, outcome === "silent");
     if (outcome !== "duplicate" && outcome !== "silent") await this.wakeForNewEvent(now);
     return outcome as "duplicate" | "accepted" | "silent";

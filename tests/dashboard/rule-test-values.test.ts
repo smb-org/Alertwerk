@@ -215,15 +215,21 @@ describe("extra actions of a rule", () => {
     { type: "obs_scene", scene: "Raid" }, { type: "counter", counter: "raids", delta: 1 },
     { type: "ignore", count_as: "raids" }
   ])("count $type, always and in a single variant", (action) => {
-    expect(hasSideEffects({ always_actions: [action], choices: [] })).toBe(true);
-    expect(hasSideEffects({ always_actions: [], choices: [{ weight_pct: 100, actions: [alert] },
-      { weight_pct: 0, actions: [silent, action] }] })).toBe(true);
+    expect(hasSideEffects({ always_actions: [action], choices: [] }, null)).toBe(true);
+    const rule = { always_actions: [], choices: [{ weight_pct: 99, actions: [alert] }, { weight_pct: 1, actions: [silent, action] }] };
+    expect([null, 0, 1].map((forced) => hasSideEffects(rule, forced))).toEqual([true, false, true]);
+  });
+
+  it("count a variant without a share only when it is chosen", () => {
+    const rule = { always_actions: [], choices: [{ weight_pct: 100, actions: [alert] },
+      { weight_pct: 0, actions: [{ type: "counter", counter: "raids", delta: 1 } as RuleAction] }] };
+    expect([null, 0, 1].map((forced) => hasSideEffects(rule, forced))).toEqual([false, false, true]);
   });
 
   it("do not count Topfi, alerts and plain ignoring", () => {
-    expect(hasSideEffects({ always_actions: [topfi], choices: [{ weight_pct: 100, actions: [topfi, silent] }] })).toBe(false);
-    expect(hasSideEffects({ always_actions: [silent], choices: [{ weight_pct: 100, actions: [alert] }] })).toBe(false);
-    expect(hasSideEffects({ always_actions: [alert], choices: [] })).toBe(false);
+    expect(hasSideEffects({ always_actions: [topfi], choices: [{ weight_pct: 100, actions: [topfi, silent] }] }, null)).toBe(false);
+    expect(hasSideEffects({ always_actions: [silent], choices: [{ weight_pct: 100, actions: [alert] }] }, null)).toBe(false);
+    expect(hasSideEffects({ always_actions: [alert], choices: [] }, null)).toBe(false);
   });
 
   it("names an own recipient only while it is a single gift", () => {

@@ -26,6 +26,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `gift-recipient.ts`: freie Funktionen dazu, wer ein einzelnes verschenktes Sub bekommen hat: Chat-Hinweis lesen, Merker für Hinweise vor dem Geschenk (`kv`), Zuordnung in beide Richtungen, Stempel `alertwerk_gift`.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `alert-speech.ts`: freie Funktion, die die Sprache einer Zustellung vorbereitet: ein Audio am Anfang oder Ansage und Nachricht nach `tts.order`.
+  - `rule-test.ts`: freie Funktionen dazu, ob ein Regeltest noch die Regel meint, die das Dashboard zeigt (Datensatz und Revision).
   - `overlay-owner.ts`: freie Funktionen zur Wahl unter Sockets (offen, `hello`, frisches Lebenszeichen): Seite einer Szene (Aufrufer filtert nach Szene) und Goal-Besitzer.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).
     - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `members.ts` (Eintrag zu einer Rollenänderung), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).

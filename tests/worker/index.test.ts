@@ -2614,7 +2614,7 @@ describe("multichannel Worker routes", () => {
       expected_revision: 0
     }), env);
     expect(created.status).toBe(201);
-    const forcedRule = await created.json() as { id: number };
+    const forcedRule = await created.json() as { id: number; record_id: string; revision: number };
     const previewConditional = await handleRequest(json(`${firstPath}/rules/${forcedRule.id}/preview`, managerCookie, {
       fields: { user_id: "different-user" }, force_choice: 0
     }), env);
@@ -2681,6 +2681,23 @@ describe("multichannel Worker routes", () => {
     }), env);
     expect(invalidChoice.status).toBe(400);
     expect(await invalidChoice.json()).toMatchObject({ fields: [{ field: "force_choice", code: "range" }] });
+    const ruleTest = async (body: Record<string, unknown>) => handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", ...body }), env);
+    const shown = { force_rule_id: forcedRule.id, force_rule_record_id: forcedRule.record_id, force_rule_revision: forcedRule.revision };
+    expect((await ruleTest(shown)).status).toBe(202);
+    for (const body of [{ ...shown, force_rule_revision: forcedRule.revision + 1 }, { ...shown, force_rule_record_id: "replaced-record" },
+      { ...shown, force_rule_id: 999_999 }]) {
+      const changed = await ruleTest(body);
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toEqual({ error: "revision_conflict" });
+    }
+    for (const body of [{ ...shown, force_rule_revision: undefined }, { ...shown, force_rule_record_id: undefined },
+      { ...shown, force_rule_id: undefined }, { ...shown, force_rule_revision: "1" }, { ...shown, force_rule_revision: 1.5 },
+      { ...shown, force_rule_record_id: "" }, { ...shown, force_rule_record_id: "x".repeat(65) }]) {
+      const rejected = await ruleTest(body);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: "invalid_test_event" });
+    }
     const mismatch = await handleRequest(json(`${firstPath}/test`, managerCookie, {
       type: "channel.raid", force_rule_id: forcedRule.id
     }), env);

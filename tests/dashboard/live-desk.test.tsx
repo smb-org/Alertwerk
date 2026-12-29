@@ -68,7 +68,7 @@ describe("Pult", () => {
     renderDashboard(desk());
     fireEvent.click(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }));
     expect(screen.getByRole("checkbox", { name: "Zusatzaktionen ausführen" }))
-      .toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler, Topfi. Ohne Haken spielt statt Topfi der Ersatz-Alert.");
+      .toHaveAccessibleDescription("Chat, Discord, OBS-Szene, Zähler. Der Alert spielt immer.");
     fireEvent.change(screen.getByLabelText("Ereignistyp für den Test"), { target: { value: "channel.cheer" } });
     fireEvent.click(screen.getByRole("button", { name: "Test senden" }));
     await waitFor(() => expect(tests(calls)).toHaveLength(1));
@@ -90,6 +90,13 @@ describe("Pult", () => {
         await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
         expect(note()).toBeNull();
       }
+      const hint = shown ? "Chat, Discord, OBS-Szene, Zähler, Topfi. Ohne Haken spielt statt Topfi der Ersatz-Alert."
+        : "Chat, Discord, OBS-Szene, Zähler. Der Alert spielt immer.";
+      const box = () => screen.getAllByRole("checkbox", { name: "Zusatzaktionen ausführen" }).at(-1);
+      expect(box()).toHaveAccessibleDescription(hint);
+      fireEvent.click(screen.getByRole("button", { name: "Testwerte: Neuer Sub" }));
+      expect(within(screen.getByRole("dialog")).getByRole("checkbox", { name: "Zusatzaktionen ausführen" }))
+        .toHaveAccessibleDescription(hint);
       view.unmount();
     }
   });

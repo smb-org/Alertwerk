@@ -100,12 +100,12 @@ export function TestDesk({ channelId, active }: { channelId: string; active: boo
       </select>
       <button type="button" className="btn-primary" data-desk-send onClick={() => { void send(type); }}>Test senden</button>
       <TestValuesButton label="Testwerte zur Auswahl" onClick={() => setEditing(type)} />
-      <RunActionsCheck compact topfi data-desk-actions checked={runActions} onChange={setRunActions} />
+      <RunActionsCheck compact topfi={playsTopfi} data-desk-actions checked={runActions} onChange={setRunActions} />
       {playsTopfi && <small className="lv-send-note" data-desk-topfi>{TOPFI_FALLBACK_NOTE}</small>}
     </div>
     {editing && <TestValuesDialog type={editing} values={values[editing] ?? {}}
       onChange={(next) => setValues((current) => ({ ...current, [editing]: next }))}
       onClose={() => setEditing(null)}
-      send={{ runActions, onRunActions: setRunActions, onSend: (own) => { setEditing(null); void send(editing, own); } }} />}
+      send={{ topfi: playsTopfi, runActions, onRunActions: setRunActions, onSend: (own) => { setEditing(null); void send(editing, own); } }} />}
   </section>;
 }
