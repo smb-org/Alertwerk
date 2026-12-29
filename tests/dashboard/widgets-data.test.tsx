@@ -93,7 +93,9 @@ describe("texts", () => {
     ["widget_kind_unknown", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_kind_unavailable", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_not_found", "Das Widget gibt es nicht mehr."],
-    ["widget_not_placed", "Das Widget liegt nicht in der Szene. Speichere erst einen Platz dafür."],
+    ["widget_not_placed", "Das Widget liegt nicht in dieser Szene."],
+    ["widget_place_limit", "Ein Widget kann höchstens in 20 Szenen liegen."],
+    ["overlay_not_found", "Diese Szene gibt es nicht mehr."],
     ["chat_unavailable", "Der Chat ist gerade nicht verbunden."]
   ])("has a text for %s", (code, text) => {
     expect(widgetErrorText(new ApiError(409, code))).toBe(text);
@@ -186,6 +188,7 @@ describe("reading and writing", () => {
     return { ...view, invalidated };
   }
 
+  const widget = { id: 7, record_id: "record-a" };
   const expected = { expected_revision: 3, expected_record_id: "record-a" };
   const cases: Array<[string, () => Promise<unknown>, { method: string; path: string; body: unknown }, string | null]> = [
     ["createWidget", () => writes.createWidget.run({ kind: "hot_words" }),
@@ -194,10 +197,16 @@ describe("reading and writing", () => {
       { method: "PUT", path: "/api/c/1234/widgets/7", body: { name: "Neu", ...expected } }, "save"],
     ["deleteWidget", () => writes.deleteWidget.run({ id: 7, ...expected }),
       { method: "DELETE", path: "/api/c/1234/widgets/7", body: expected }, "delete"],
-    ["showWidget", () => writes.showWidget.run({ id: 7 }),
-      { method: "POST", path: "/api/c/1234/widgets/7/show", body: {} }, "show"],
-    ["hideWidget", () => writes.hideWidget.run({ id: 7 }),
-      { method: "POST", path: "/api/c/1234/widgets/7/hide", body: {} }, null],
+    ["showWidget", () => writes.showWidget.run({ widget }),
+      { method: "POST", path: "/api/c/1234/widgets/7/show", body: { expected_record_id: "record-a" } }, "show"],
+    ["showWidget", () => writes.showWidget.run({ widget, overlay: "irl" }),
+      { method: "POST", path: "/api/c/1234/widgets/7/show", body: { expected_record_id: "record-a", overlay: "irl" } }, "show"],
+    ["hideWidget", () => writes.hideWidget.run({ widget }),
+      { method: "POST", path: "/api/c/1234/widgets/7/hide", body: { expected_record_id: "record-a" } }, null],
+    ["hideWidget", () => writes.hideWidget.run({ widget, overlay: "irl" }),
+      { method: "POST", path: "/api/c/1234/widgets/7/hide", body: { expected_record_id: "record-a", overlay: "irl" } }, null],
+    ["saveWidget", () => writes.saveWidget.run({ id: 7, overlay: "irl", place: null, ...expected }),
+      { method: "PUT", path: "/api/c/1234/widgets/7", body: { overlay: "irl", place: null, ...expected } }, "save"],
     ["retryChat", () => writes.retryChat.run(),
       { method: "POST", path: "/api/c/1234/subscriptions/reconcile", body: {} }, "save"]
   ];
@@ -214,16 +223,38 @@ describe("reading and writing", () => {
     else expect(invalidated()).not.toContainEqual(keys.subscriptions("1234"));
   });
 
-  it.each(["widget_not_found", "chat_unavailable"])("says %s and reads the widgets again", async (code) => {
+  it("shows in a second scene although the widget is shown elsewhere", async () => {
+    await setup();
+    const before = reads;
+
+    await writes.showWidget.run({ widget, overlay: "irl" });
+
+    expect(sent.map(({ path }) => path)).toEqual(["/api/c/1234/widgets/7/show"]);
+    // Kein Nachsehen vorweg, nur das Nachladen danach.
+    expect(reads).toBe(before + 1);
+  });
+
+  it.each(["showWidget", "hideWidget"] as const)("%s says that the widget is gone when its number means another one", async (name) => {
+    await setup();
+    answer = () => Response.json({ error: "record_identity_conflict" }, { status: 409 });
+    const before = reads;
+
+    await expect(writes[name].run({ widget })).rejects.toThrow("record_identity_conflict");
+
+    expect(await screen.findByText("Dieses Widget gibt es nicht mehr. Die Liste ist neu geladen.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Neu laden" })).not.toBeInTheDocument();
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+  });
+
+  it.each(["widget_not_found", "chat_unavailable", "widget_not_placed", "overlay_not_found"])("says %s and reads the widgets again", async (code) => {
     await setup();
     answer = () => Response.json({ error: code }, { status: 409 });
     const before = reads;
 
-    await expect(writes.showWidget.run({ id: 7 })).rejects.toThrow(code);
+    await expect(writes.showWidget.run({ widget })).rejects.toThrow(code);
 
     expect(await screen.findByText(widgetErrorText(new ApiError(409, code)))).toBeInTheDocument();
-    // Vor dem Einblenden liest der Schreibweg einmal selbst nach.
-    await waitFor(() => expect(reads).toBeGreaterThan(before + 1));
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
   });
 
   it("offers to reload after a conflict", async () => {
@@ -287,7 +318,7 @@ describe("reading and writing", () => {
     const retried = writes.retryChat.run();
     await waitFor(() => expect(sent).toHaveLength(1));
 
-    const hidden = writes.hideWidget.run({ id: 7 });
+    const hidden = writes.hideWidget.run({ widget });
 
     await waitFor(() => expect(sent.map(({ path }) => path)).toContain("/api/c/1234/widgets/7/hide"));
     await hidden;

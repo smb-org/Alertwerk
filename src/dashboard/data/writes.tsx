@@ -10,12 +10,15 @@ import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 
 const dependents: Record<string, readonly string[]> = {
-  alerts: ["rules", "media"],
+  alerts: ["rules", "media", "overlays"],
   rules: ["alerts"],
   media: ["alerts"],
   voices: ["alerts"],
-  topfi: ["media"],
-  config: ["config"]
+  topfi: ["media", "overlays"],
+  widgets: ["overlays"],
+  // Zählung und Größe der Szenen stehen in `overlays`, deshalb auch umgekehrt.
+  overlays: ["alerts", "widgets", "topfi", "links", "status"],
+  config: ["config", "overlays"]
 };
 
 const draftSections: Record<string, string | null> = {
@@ -26,7 +29,8 @@ const draftSections: Record<string, string | null> = {
   media: "media",
   voices: "voice",
   topfi: "topfi",
-  widgets: "widgets"
+  widgets: "widgets",
+  overlays: "scene"
 };
 
 /** Die letzte Konfliktmeldung und der Entwurf, den ihr „Neu laden“ verwirft. */
@@ -194,5 +198,5 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function resourceLabel(resource: string): string {
   return ({ config: "Die Einstellungen", rules: "Die Regeln", alerts: "Die Alert-Vorlage", media: "Das Medium",
     lists: "Die Liste", voices: "Die Stimme", topfi: "Die Topfi-Einstellungen",
-    widgets: "Das Widget" } as Record<string, string>)[resource] ?? "Der Eintrag";
+    widgets: "Das Widget", overlays: "Szene" } as Record<string, string>)[resource] ?? "Der Eintrag";
 }

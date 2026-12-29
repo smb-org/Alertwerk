@@ -1,6 +1,7 @@
+import type { AlertPlaceInfo } from "../../shared/overlays";
 import type { AlertDocument, RuleEventType, Rule } from "../../shared/types";
 
-export interface AlertChoice { id: number; name: string; revision?: number; doc?: AlertDocument }
+export interface AlertChoice { id: number; name: string; revision?: number; doc?: AlertDocument; places?: AlertPlaceInfo[] }
 export interface RuleList { rules: Rule[] }
 /** Ein Entwurf im Editor. `copy_of`: die `record_id` des Originals, unter dem eine neue Kopie stehen soll; geht nie zum Server. */
 export type RuleDraft = Rule & { copy_of?: string | undefined };

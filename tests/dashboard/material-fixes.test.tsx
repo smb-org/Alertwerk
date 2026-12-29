@@ -9,7 +9,7 @@ import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { topfiTestResult } from "../../src/dashboard/sections/TopfiSection";
 import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import { renderDashboard } from "./test-utils";
+import { renderDashboard, testClient } from "./test-utils";
 
 type Call = { path: string; search: string; method: string; body: unknown };
 type Reply = (call: Call) => Response | undefined;
@@ -376,6 +376,25 @@ describe("Verbindung", () => {
     await screen.findByDisplayValue("https://alertwerk.test/o/old");
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-rotate="overlay"]')!);
     expect(await screen.findByDisplayValue("https://alertwerk.test/o/new")).toBeInTheDocument();
+  });
+
+  it("enters the new address of the first scene for the scenes, too", async () => {
+    stub((call) => {
+      if (call.path === "/links") return Response.json({ links: { overlay: "https://alertwerk.test/o/old" } });
+      if (call.method === "POST") return Response.json({ role: "overlay", url: "https://alertwerk.test/o/new" });
+      return undefined;
+    });
+    vi.stubGlobal("confirm", () => true);
+    const client = testClient();
+    client.setDefaultOptions({ queries: { gcTime: Infinity } });
+    client.setQueryData(keys.overlays("1"), [{ key: "main", url: "https://alertwerk.test/o/old" },
+      { key: "irl", url: "https://alertwerk.test/s/irl" }]);
+    renderDashboard(<ConnectionSection channelId="1" role="owner" />, client);
+    await screen.findByDisplayValue("https://alertwerk.test/o/old");
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-rotate="overlay"]')!);
+    await waitFor(() => expect(client.getQueryData(keys.overlays("1"))).toEqual([
+      { key: "main", url: "https://alertwerk.test/o/new" }, { key: "irl", url: "https://alertwerk.test/s/irl" }]));
+    expect(client.getQueryState(keys.overlays("1"))?.isInvalidated).toBe(true);
   });
 });
 

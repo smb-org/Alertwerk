@@ -4,6 +4,7 @@ import {
   WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetKindInfo, type WidgetView
 } from "../../shared/widgets";
 import { ApiError, displayError } from "../data/api";
+import { sceneMessages } from "../sections/channel-errors";
 
 /** Grenzen der Server-Prüfung (`src/shared/hot-words.ts`). */
 const EXTRA_FILLERS_LIMIT = 100;
@@ -83,6 +84,8 @@ export function overlayOutdatedText(kind: string): string {
   return `Die Overlay-Seite in OBS kennt ${missing} noch nicht. Lade die Browserquelle in OBS neu.`;
 }
 export const widgetGoneText = "Das Widget gibt es nicht mehr.";
+/** Beim Schalten: Die Nummer meint inzwischen ein anderes Widget. */
+export const widgetReplacedText = "Dieses Widget gibt es nicht mehr. Die Liste ist neu geladen.";
 /** Als Antwort des Servers und als Grund an der gesperrten Art. */
 export function kindFullText({ label, max }: Pick<WidgetKindInfo, "label" | "max">): string {
   return max === 1 ? `${label} gibt es in diesem Kanal schon.` : `Mehr als ${String(max)} Widgets „${label}“ gehen nicht.`;
@@ -99,7 +102,9 @@ const errors: Record<string, string> = {
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
   widget_not_found: widgetGoneText,
-  widget_not_placed: "Das Widget liegt nicht in der Szene. Speichere erst einen Platz dafür.",
+  widget_not_placed: sceneMessages.widget_not_placed,
+  widget_place_limit: sceneMessages.widget_place_limit,
+  overlay_not_found: sceneMessages.overlay_not_found,
   chat_unavailable: "Der Chat ist gerade nicht verbunden."
 };
 

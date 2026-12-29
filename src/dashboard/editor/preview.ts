@@ -9,6 +9,7 @@ import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../sh
 import { alertSpeech, speechTemplate, type AlertSpeechInput } from "../../shared/speech";
 import { alertSpeechParts, alertSpeechTexts, type SpeechText } from "../../shared/speech-parts";
 import { concreteSubType } from "../../shared/subscription";
+import type { AlertPlaceInfo } from "../../shared/overlays";
 import type { AlertDocument, CanvasSize, EventType, RenderState, ResolvedScene, RuleConditions, VoicePosition } from "../../shared/types";
 import { normalizePolicyText } from "../../text-policy";
 import { playableVoiceOrder } from "../../shared/voice-parts";
@@ -40,6 +41,8 @@ export interface EditorAlert {
   revision: number;
   doc: AlertDocument;
   used_by?: Array<{ name: string }>;
+  /** Zustand und Platz je Szene; fehlt in einem alten Cache. */
+  places?: AlertPlaceInfo[];
 }
 
 /** Wann der Zustand `neutral` gilt; im Dashboard heißt er „Ohne Namen“. */

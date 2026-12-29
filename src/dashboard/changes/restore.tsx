@@ -64,7 +64,7 @@ export const usePendingCheck = () => useSyncExternalStore(
   (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => pendingCheck);
 
 export type UndoTarget =
-  | { kind: "alert" | "rule" | "list" | "counter" | "widget"; key: string }
+  | { kind: "alert" | "rule" | "list" | "counter" | "widget" | "overlay"; key: string }
   | { kind: "media"; key: string; id: number };
 
 const undoing = new Set<string>();
@@ -76,7 +76,7 @@ export function setOpenChanges(open: (() => boolean) | null): void {
 }
 
 /**
- * Sicher bestimmt: Alert, Regel, Liste und Widget haben eine `record_id`, die nie wiederkehrt; beim Zähler zählt die
+ * Sicher bestimmt: Alert, Regel, Liste, Widget und Szene haben eine `record_id`, die nie wiederkehrt; beim Zähler zählt die
  * neueste Löschung seines Namens, die eben entstandene. Ein Medium wird über seine Id geholt und braucht keinen Eintrag.
  */
 async function undoDelete(client: QueryClient, channelId: string, target: UndoTarget): Promise<void> {

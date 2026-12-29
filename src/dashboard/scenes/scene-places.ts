@@ -1,0 +1,34 @@
+/** Was in welcher Szene liegt: reine Auskünfte über Alerts und Widgets. */
+import type { AlertPlaceInfo } from "../../shared/overlays";
+import type { AlertDocument } from "../../shared/types";
+import type { WidgetPlace, WidgetView } from "../../shared/widgets";
+
+/** Schlüssel der ersten Szene. */
+export const MAIN_SCENE = "main";
+
+/** Ein Alert, wie Liste und Regeln ihn kennen. `places` fehlt in einem alten Cache. */
+export interface PlacedAlert {
+  doc?: AlertDocument;
+  places?: AlertPlaceInfo[];
+}
+
+type Place = NonNullable<AlertPlaceInfo["place"]>;
+
+/** Ohne Eintrag aus; ohne eigenen Platz gilt `frame`, sonst links oben in voller Breite. Ohne `places`: nur erste Szene. */
+export function alertInScene({ doc, places }: PlacedAlert, key: string): { on: boolean; place: Place } {
+  const entry = places?.find((item) => item.overlay === key);
+  const frame = doc?.frame;
+  const place = entry?.place ?? (frame ? { x: frame.x, y: frame.y, sw: frame.sw } : { x: 0, y: 0, sw: 100 });
+  return { on: places ? entry?.on === true : key === MAIN_SCENE, place };
+}
+
+/** Schlüssel der Szenen, in denen der Alert an ist. */
+export function scenesOfAlert({ places }: PlacedAlert): string[] {
+  return places ? places.filter((item) => item.on).map((item) => item.overlay) : [MAIN_SCENE];
+}
+
+/** `place: null`: Das Widget liegt dort nicht. */
+export function widgetInScene(widget: Pick<WidgetView, "places" | "shown_in">,
+  key: string): { place: WidgetPlace | null; shown: boolean } {
+  return { place: widget.places.find((item) => item.overlay === key)?.place ?? null, shown: widget.shown_in.includes(key) };
+}
