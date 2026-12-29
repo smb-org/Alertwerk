@@ -1,7 +1,11 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
+import { flushWidgets } from "../../src/channel/widgets/chat-tap";
 import type { WidgetContext } from "../../src/channel/widgets/context";
-import { nextSevenTvAt, parseSevenTvEmotes, SEVENTV_PAUSE_MS, sevenTvEmote } from "../../src/channel/widgets/seventv";
+import {
+  nextSevenTvAt, parseSevenTvEmotes, SEVENTV_CHANNEL_KEY, SEVENTV_PAUSE_MS, sevenTvEmote, storeSevenTv
+} from "../../src/channel/widgets/seventv";
+import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { testActor } from "./actor";
 import {
   addChannel, call, lastSeq, manageChannels, openOverlay, remove, send, snapshot, sql, type Channel, type Json
@@ -136,8 +140,10 @@ describe("the emotes of 7TV", () => {
 describe("an answer of 7TV", () => {
   it("has the name of the entry, and what is broken is left out", () => {
     const good = entry("Gut", "id1", true);
-    expect(parseSevenTvEmotes([null, "Text", {}, entry(5), entry(""), entry("zwei Wörter"), entry("x".repeat(101)), entry("Pfad", "../x"),
+    expect(parseSevenTvEmotes([null, "Text", {}, entry(5), entry(""), entry("zwei Wörter"), entry("x".repeat(HOT_WORDS_LIMITS.wordLength + 1)), entry("Pfad", "../x"),
       entry("Zahl", 5), entry("Leer", ""), entry("Offen", "id2", null), { name: "Ohne", id: "id3" }, good])).toEqual([["Gut", "id1", 1]]);
+    const longest = "😂".repeat(HOT_WORDS_LIMITS.wordLength);
+    expect(parseSevenTvEmotes([entry(longest, "id1")])).toEqual([[longest, "id1", 0]]);
   });
 
   it("has at most 3000 emotes that count", () => {
@@ -149,8 +155,8 @@ describe("an answer of 7TV", () => {
   it("fits into its row, also with the longest names", async () => {
     const channel = await addChannel();
     await channel.rpc.setSevenTvForTest!(Array.from({ length: 3_000 }, (_, index) =>
-      entry(`${"字".repeat(96)}${String(index)}`, `${"x".repeat(60)}${String(index)}`, true)));
-    expect(await emote(channel, `${"字".repeat(96)}2999`)).toEqual({ id: `${"x".repeat(60)}2999`, animated: true });
+      entry(`${"字".repeat(21)}${String(index)}`, `${"x".repeat(60)}${String(index)}`, true)));
+    expect(await emote(channel, `${"字".repeat(21)}2999`)).toEqual({ id: `${"x".repeat(60)}2999`, animated: true });
   });
 
   it.each<[string, Answer]>([
@@ -400,6 +406,49 @@ describe("in the chat", () => {
     expect(await rowsOf(channel)).toEqual([]);
   });
 
+  it("one with a name that is longer than a word does not count, so that no blocked term hides at its end", async () => {
+    const name = `${"x".repeat(HOT_WORDS_LIMITS.wordLength)}blöd`;
+    const channel = await shown(entry(name, "id1"));
+    await channel.rpc.setBlockTermsForTest!(["blöd"]);
+    await write(channel, ANNA, name);
+    expect(await rowsOf(channel)).toEqual([]);
+    // Also if it was stored before.
+    await within(channel, (ctx) => { storeSevenTv(ctx, SEVENTV_CHANNEL_KEY, [[name, "id1", 0], ["Kurz", "id2", 0]]); });
+    expect(await emote(channel, name)).toBeNull();
+    await write(channel, BEN, name);
+    await write(channel, BEN, "Kurz");
+    expect(await rowsOf(channel)).toMatchObject([{ label: "Kurz", n: 1 }]);
+  });
+
+  it.each<[string, Json[]]>([["", EMOTES], [", also if the set has lost it since", []]])(
+    "`!hotwords weg d:` takes `D:` and leaves the word `d`%s", async (_, later) => {
+      const channel = await shown(...EMOTES);
+      await write(channel, ANNA, "D:");
+      await write(channel, BEN, "d");
+      await channel.rpc.setSevenTvForTest!(later);
+      // After a restart the round is read from the database for the command.
+      await channel.rpc.setWidgetTimingForTest!({ saveMs: 0 });
+      await within(channel, (ctx) => { flushWidgets(ctx, Date.now()); });
+      await evictDurableObject(env.CHANNEL.getByName(channel.id));
+      await withoutWidgetTimer(channel);
+      // The second one, perhaps of another moderator, does not go on to the word.
+      for (const name of ["d:", "d:", "D:"]) {
+        await write(channel, channel.id, `!hotwords weg ${name}`);
+        expect(await rowsOf(channel)).toEqual([{ label: "d", emote_id: null, n: 1 }]);
+      }
+      await channel.rpc.setSevenTvForTest!(EMOTES);
+      await write(channel, BEN, "D:");
+      expect(await rowsOf(channel)).toEqual([{ label: "d", emote_id: null, n: 1 }]);
+    });
+
+  it.each([true, false])("`!hotwords weg :TF:` keeps `:tf:` out, counted before: %s", async (isCounted) => {
+    const channel = await shown(entry(":tf:", "id1"));
+    if (isCounted) await write(channel, ANNA, ":tf:");
+    await write(channel, channel.id, "!hotwords weg :TF:");
+    for (const text of [":tf:", "ja"]) await write(channel, BEN, text);
+    expect(await rowsOf(channel)).toMatchObject([{ label: "ja", n: 1 }]);
+  });
+
   it.each(["catJAM", "catjam"])("`!hotwords weg %s` keeps it out until the round ends, also after a restart", async (name) => {
     const channel = await shown(...EMOTES);
     await write(channel, ANNA, "catJAM");
@@ -419,5 +468,9 @@ describe("in the chat", () => {
     await write(channel, BEN, "catjam!");
     await write(channel, BEN, "oh D:");
     expect(await rowsOf(channel)).toMatchObject([{ ...CATJAM, n: 2 }, { label: "D:", n: 1 }, { label: "2", n: 0 }]);
+    await write(channel, ANNA, "d:");
+    await channel.rpc.setSevenTvForTest!([]);
+    await write(channel, uniqueTwitchId(), "D:");
+    expect(await rowsOf(channel)).toMatchObject([{ label: "D:", n: 3 }, { ...CATJAM, n: 2 }, { label: "2", n: 0 }]);
   });
 });

@@ -244,9 +244,11 @@ describe("the command that removes a word", () => {
   const KAPPA = { key: "emote 25", label: "Kappa", emote_id: "25" };
 
   it("names one word as it would be counted, also a filler", () => {
-    for (const message of ["!hotwords weg Blöd!", "!HotWords  WEG  Blöd \u{e0000}", "\u3164 \uff01hotwords weg Blöd"]) {
+    for (const message of ["!HotWords  WEG  Blöd \u{e0000}", "\u3164 \uff01hotwords weg Blöd", `!hotwords weg Blöd${"!".repeat(22)}`]) {
       expect(commandOf(text(message)), message).toEqual({ type: "remove", word: word("blöd", "Blöd") });
     }
+    // An emote could have that name.
+    expect(commandOf(text("!hotwords weg Blöd!"))).toEqual({ type: "remove", word: word("blöd", "Blöd"), typed: "blöd!" });
     expect(commandOf(text("!hotwords weg und"))).toEqual({ type: "remove", word: word("und", "und") });
     for (const name of ["weg", "stop", "2"]) expect(commandOf(text(`!hotwords weg ${name}`))).toEqual({ type: "remove", word: word(name, name) });
   });
@@ -408,6 +410,39 @@ describe("an emote of 7TV", () => {
     expect(answerOf([seventv("catJAM"), word("2", "2")], "na catjam")).toBe("7tv a1");
     expect(answerOf([word("catjam", "catjam"), word("2", "2")], "na catJAM")).toBe("catjam");
     expect(answerOf([seventv("D:"), word("2", "2")], "oh D: 2")).toBe("7tv a2");
+  });
+
+  it("is an answer in capital or small letters, before the word that is left without its punctuation", () => {
+    const answerOf = (answers: ReturnType<typeof word>[], message: string, using?: typeof lookup) =>
+      pickHotWordAnswer(messageOf(text(message)), answers, using)?.key;
+    // Also if the set has lost it since.
+    for (const using of [lookup, undefined]) {
+      for (const message of ["d:", "oh D: 2", "d\u200b:"]) expect(answerOf([word("d", "d"), seventv("D:"), word("2", "2")], message, using)).toBe("7tv a2");
+      expect(answerOf([seventv("D:"), word("d", "d")], "d", using)).toBe("d");
+      expect(answerOf([seventv(":tf:"), word("2", "2")], ":TF:", using)).toBe("7tv a3");
+    }
+    expect(answerOf([seventv("D:"), word("2", "2")], "d", lookup)).toBeUndefined();
+    const command = (message: string) => parseHotWordsCommand(messageOf(text(message)), lookup);
+    expect(command("!hotwords D: d:")).toBeNull();
+    expect(command("!hotwords D: d: d")).toEqual({ type: "answers", answers: [seventv("D:"), word("d", "d")] });
+  });
+
+  it("is what `weg` names in capital or small letters if it was counted, also if the set has lost it since", () => {
+    const smiley = { key: "7tv c1", label: ":D", emote_id: null, seventv: { id: "c1", animated: false } };
+    const counted = [word("d", "d"), seventv("D:"), seventv(":tf:"), smiley];
+    const removed = (name: string, using?: typeof lookup) =>
+      parseHotWordsCommand(messageOf(text(`!hotwords weg ${name}`)), using, () => counted);
+    for (const using of [lookup, undefined]) {
+      for (const name of ["D:", "d:"]) expect(removed(name, using)).toEqual({ type: "remove", word: seventv("D:", name) });
+      expect(removed(":TF:", using)).toEqual({ type: "remove", word: seventv(":tf:", ":TF:") });
+      // Without the emote this is no word at all.
+      expect(removed(":d", using)).toEqual({ type: "remove", word: { ...smiley, label: ":d" } });
+      expect(removed("d", using)).toEqual({ type: "remove", word: word("d", "d") });
+      expect(removed("d: ja", using)).toBeNull();
+    }
+    // The answers of a new round have nothing to do with the round before.
+    expect(parseHotWordsCommand(messageOf(text("!hotwords d: 2")), lookup, () => counted))
+      .toEqual({ type: "answers", answers: [word("d", "d"), word("2", "2")] });
   });
 });
 

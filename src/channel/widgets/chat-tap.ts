@@ -1,7 +1,7 @@
 import { getChatBadgeRoles } from "../../events";
 import {
   defaultHotWordsSettings, HOT_WORDS_FILLERS, HOT_WORDS_TIMING, matchesHotWordBlockTerms, parseHotWordsCommand, pickHotWord,
-  pickHotWordAnswer, type HotWordPick, type HotWordsCommand, type HotWordsSettings, type SevenTvEmote
+  pickHotWordAnswer, type HotWordsCommand, type HotWordsSettings, type SevenTvEmote
 } from "../../shared/hot-words";
 import { CHAT_EVENT_TYPE } from "../changes/chat-activation";
 import { getEventActor, isRecord } from "../helpers";
@@ -81,21 +81,21 @@ export interface ChatTapContext extends WidgetContext {
  */
 export function tapChat(ctx: ChatTapContext, event: Record<string, unknown>, messageId: string, sentAt: number | null,
   now: number): void {
-  const command = readCommand(ctx, event);
+  const command = readCommand(ctx, event, now);
   if (command && command.type !== "remove") {
     obeySwitch(ctx, command, event, messageId, now);
     return;
   }
   const running = runningRound(ctx, now);
   if (!running || (sentAt !== null && sentAt < running.shownAt)) return;
-  if (command) obeyRemoval(ctx, running, command.word, event, messageId, now);
+  if (command) obeyRemoval(ctx, running, command, event, messageId, now);
   else countMessage(ctx, running, event, sentAt, now);
 }
 
-function readCommand(ctx: ChatTapContext, { message }: Record<string, unknown>): HotWordsCommand | null {
+function readCommand(ctx: ChatTapContext, { message }: Record<string, unknown>, now: number): HotWordsCommand | null {
   if (!isRecord(message) || typeof message.text !== "string" || !COMMAND_MARK.test(message.text)) return null;
   return parseHotWordsCommand({ text: message.text, fragments: Array.isArray(message.fragments) ? message.fragments : [] },
-    (name) => sevenTvEmote(ctx, name));
+    (name) => sevenTvEmote(ctx, name), () => Object.values(runningRound(ctx, now)?.round.words ?? {}));
 }
 
 /**
@@ -137,14 +137,14 @@ function obeySwitch(ctx: ChatTapContext, command: Exclude<HotWordsCommand, { typ
  * Saves the round at once, together with the note that the command was obeyed: a crash must not bring the word back. The round
  * in memory is only replaced once that has worked. The pages hear of it from the timer.
  */
-function obeyRemoval(ctx: ChatTapContext, running: RunningRound, word: HotWordPick, event: Record<string, unknown>, messageId: string,
-  now: number): void {
+function obeyRemoval(ctx: ChatTapContext, running: RunningRound, { word, typed }: Extract<HotWordsCommand, { type: "remove" }>,
+  event: Record<string, unknown>, messageId: string, now: number): void {
   const { runtime } = ctx;
   if (!runtime.owner || !mayOperate(ctx, event, settingsOf(running.settings).operators) || wasObeyed(ctx, messageId)) return;
   const { widget_id, shown_at } = runtime.owner;
   const round = parseRound(running.round);
   if (!round) throw new TypeError("invalid_round");
-  removeWord(round, word);
+  removeWord(round, word, typed);
   ctx.transaction(() => {
     writeWidgetLiveData(ctx, widget_id, shown_at, round, now);
     noteObeyed(ctx, messageId, now);

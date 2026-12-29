@@ -1,4 +1,4 @@
-import { isEmoteId, type SevenTvEmote } from "../../shared/hot-words";
+import { HOT_WORDS_LIMITS, isEmoteId, type SevenTvEmote } from "../../shared/hot-words";
 import { storedSchemaVersion } from "../changes/context";
 import { isRecord, parseJson, readLimitedResponseText } from "../helpers";
 import type { WidgetContext } from "./context";
@@ -15,8 +15,11 @@ export const SEVENTV_PAUSE_MS = 10 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_EMOTES = 3_000;
-/** A name is what somebody types: without a space, since that ends a word. */
-const NAME = /^\S{1,100}$/u;
+/**
+ * A name is what somebody types: without a space, since that ends a word, and no longer than a word may be. Of a longer one
+ * the label would show only the beginning, and nobody would see a blocked term behind it.
+ */
+const NAME = new RegExp(`^\\S{1,${String(HOT_WORDS_LIMITS.wordLength)}}$`, "u");
 
 export const SEVENTV_CHANNEL_KEY = "seventv_channel";
 const GLOBAL_KEY = "seventv_global";
@@ -32,7 +35,8 @@ type SevenTvContext = Pick<WidgetContext, "sql" | "readKv" | "writeKv" | "isActi
 /** The emote with exactly this name, one of the channel before a global one. Reads the database once, then the memory. */
 export function sevenTvEmote(ctx: Pick<WidgetContext, "readKv" | "runtime">, name: string): SevenTvEmote | undefined {
   ctx.runtime.sevenTv ??= new Map([GLOBAL_KEY, SEVENTV_CHANNEL_KEY].flatMap((key) =>
-    ((parseJson(ctx.readKv(key)) ?? []) as StoredEmote[]).map(([known, id, animated]) => [known, { id, animated: animated === 1 }])));
+    ((parseJson(ctx.readKv(key)) ?? []) as StoredEmote[]).filter(([known]) => NAME.test(known))
+      .map(([known, id, animated]) => [known, { id, animated: animated === 1 }])));
   return ctx.runtime.sevenTv.get(name);
 }
 

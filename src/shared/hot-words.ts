@@ -83,7 +83,8 @@ interface ChatText { text: string; fragments: unknown[] }
 
 export type HotWordsCommand =
   | { type: "toggle" | "stop" }
-  | { type: "remove"; word: HotWordPick }
+  /** `typed` in Kleinbuchstaben, wenn es mehr ist als das Wort, etwa mit Satzzeichen: So könnte noch ein Emote heißen. */
+  | { type: "remove"; word: HotWordPick; typed?: string }
   /** Zwei bis `HOT_WORDS_LIMITS.answers` verschiedene, wie getippt. */
   | { type: "answers"; answers: HotWordPick[] };
 
@@ -199,7 +200,7 @@ export function matchesHotWordBlockTerms(label: string, terms: readonly string[]
 /** Die erste vorgegebene Antwort der Nachricht, wo immer sie steht. Füllwörter gibt es hier nicht. */
 export function pickHotWordAnswer(message: ChatText, answers: readonly HotWordPick[], seventv?: SevenTvLookup): HotWordPick | null {
   if (startsWithChatCommand(withoutInvisible(message.text))) return null;
-  for (const candidate of candidates(message.fragments, seventv)) {
+  for (const candidate of candidates(message.fragments, withKnownEmotes(answers, seventv))) {
     const answer = candidate && answers.find((other) => isSameAnswer(other, candidate));
     if (answer) return answer;
   }
@@ -212,24 +213,41 @@ function isSameAnswer(left: HotWordPick, right: HotWordPick): boolean {
 }
 
 /**
- * `!hotwords`, `!hotwords stop`, `!hotwords weg <Wort>` und `!hotwords <Antwort> <Antwort> …`. Jeder andere Zusatz ist kein
- * Command, auch eine einzelne Antwort: Ein Tippfehler startet nie eine Runde.
+ * Sucht zuerst unter Wörtern, die es schon gibt, nach einem Emote von 7TV mit diesem Namen, ohne Groß- und Kleinschreibung.
+ * Das getippte „d:“ meint dann „D:“ und nicht das Wort „d“, auch wenn der Satz das Emote nicht mehr hat.
  */
-export function parseHotWordsCommand({ text, fragments }: ChatText, seventv?: SevenTvLookup): HotWordsCommand | null {
+function withKnownEmotes(known: ReadonlyArray<Pick<HotWordPick, "label" | "seventv">>, seventv?: SevenTvLookup): SevenTvLookup {
+  return (name) => {
+    const label = withoutInvisible(name).toLowerCase();
+    return known.find((word) => word.seventv && word.label.toLowerCase() === label)?.seventv ?? seventv?.(name);
+  };
+}
+
+/**
+ * `!hotwords`, `!hotwords stop`, `!hotwords weg <Wort>` und `!hotwords <Antwort> <Antwort> …`. Jeder andere Zusatz ist kein
+ * Command, auch eine einzelne Antwort: Ein Tippfehler startet nie eine Runde. `counted` liefert die Wörter der laufenden Runde
+ * und wird nur für `weg` gefragt.
+ */
+export function parseHotWordsCommand({ text, fragments }: ChatText, seventv?: SevenTvLookup,
+  counted: () => Parameters<typeof withKnownEmotes>[0] = () => []): HotWordsCommand | null {
   const [command, first, ...rest] = splitWords(text).map((token) => withoutInvisible(token).toLowerCase()).filter(Boolean);
   if (command !== "!hotwords") return null;
   if (first === undefined) return { type: "toggle" };
   if (first === "stop") return rest.length === 0 ? { type: "stop" } : null;
   if (!fragments.every((fragment) => isRecord(fragment) && (fragment.type === "text" || fragment.type === "emote"))) return null;
-  const words = candidates(fragments, seventv);
+  const answers: HotWordPick[] = [];
+  const words = candidates(fragments, withKnownEmotes(first === "weg" ? counted() : answers, seventv));
   // Der Command selbst.
   words.next();
   if (first === "weg") {
     words.next();
     const word = words.next().value;
-    return word && words.next().done ? { type: "remove", word } : null;
+    if (!word || !words.next().done) return null;
+    const [typed] = rest;
+    // Länger als ein Wort ist kein Name, der zählt.
+    if (typed === undefined || typed === word.label.toLowerCase() || isTooLong(typed)) return { type: "remove", word };
+    return { type: "remove", word, typed };
   }
-  const answers: HotWordPick[] = [];
   for (const word of words) {
     if (!word) return null;
     if (answers.some((answer) => isSameAnswer(answer, word))) continue;

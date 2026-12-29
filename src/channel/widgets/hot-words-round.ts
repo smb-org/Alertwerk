@@ -124,10 +124,12 @@ function withdraw(round: HotWordsRound, userId: string, votes: Vote[]): void {
 
 /**
  * Removes a word with its votes and keeps it out until the round ends, also if nobody has written it yet. With more than
- * `HOT_WORDS_LIMITS.removed` the oldest may come back.
+ * `HOT_WORDS_LIMITS.removed` the oldest may come back. `typed` keeps out an emote of that name as well. If it was removed
+ * before, the emote was meant again, and not the word that is left without the punctuation.
  */
-export function removeWord(round: HotWordsRound, { key, label }: HotWordPick): void {
-  round.removed = [...new Set([...round.removed, key, label.toLowerCase()])].slice(-HOT_WORDS_LIMITS.removed);
+export function removeWord(round: HotWordsRound, { key, label }: HotWordPick, typed = label.toLowerCase()): void {
+  if (typed !== label.toLowerCase() && round.removed.includes(typed)) return;
+  round.removed = [...new Set([...round.removed, key, label.toLowerCase(), typed])].slice(-HOT_WORDS_LIMITS.removed);
   const ids = new Set<number>();
   for (const [other, word] of Object.entries(round.words)) {
     if (!isRemoved(round, { key: other, label: word.label })) continue;
