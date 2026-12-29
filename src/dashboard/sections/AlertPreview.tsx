@@ -6,6 +6,7 @@ import { overlayPlacement, renderStaticScenePreview } from "../../stage";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
 import { neutralPreview } from "../rules/rule-preview";
+import type { TestSample } from "../rules/rule-test-values";
 import { sceneRatioStyle, useSceneSizeState } from "../data/scene-size";
 import { resolveEditorScene, type EditorMedia } from "../editor/preview";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "../editor/video-clip";
@@ -15,11 +16,12 @@ import { EMPTY_CLIP_HINT, useEmptyClip } from "../editor/video-clip";
  * steht hier immer ihr Standardeintrag, wie im Editor. `textOverride` ist der eigene Text der Regel,
  * `variant` nennt die gezeigte Variante, `caption` ersetzt die Bildunterschrift. `forRule` markiert die
  * Vorschau einer Regel: Verlangen ihre Bedingungen gesperrt oder anonym, steht die neutrale Szene da, und
- * bei einem Alert mit KI ist unter dem Bild Platz für den Hinweis zum eigenen Text.
+ * bei einem Alert mit KI ist unter dem Bild Platz für den Hinweis zum eigenen Text. `sample` sind die Testwerte der Regel.
  */
-export function AlertPreview({ channelId, alert, eventType, conditions, textOverride, variant, caption, forRule = false }: {
+export function AlertPreview({ channelId, alert, eventType, conditions, textOverride, variant, caption, forRule = false, sample }: {
   channelId: string; alert: { name: string; doc: AlertDocument }; eventType: RuleEventType; conditions: RuleConditions;
   textOverride: string | null; variant?: string | null; caption?: string | null; forRule?: boolean;
+  sample?: TestSample | undefined;
 }) {
   const mediaQuery = useQuery<{ media: EditorMedia[] }>({
     queryKey: keys.media(channelId),
@@ -28,14 +30,14 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
   const { size, loading: sizeLoading } = useSceneSizeState(channelId);
   const media = mediaQuery.data?.media;
   const loading = sizeLoading || mediaQuery.isPending;
-  const type: EventType = eventType === "alertwerk.sub" ? concreteSubType({ conditions }) : eventType;
+  const type: EventType = sample?.type ?? (eventType === "alertwerk.sub" ? concreteSubType({ conditions }) : eventType);
   const { doc } = alert;
   // Über den Text verglichen: Beim Tippen wird nur neu gezeichnet, wenn sich die Szene wirklich ändert.
   const state = forRule && neutralPreview(eventType, conditions) ? "neutral" : "normal";
   const sceneText = useMemo(() => media && size
     ? JSON.stringify(resolveEditorScene(doc, media, size, type, state, undefined, undefined, textOverride, forRule, 0, false,
-      forRule ? conditions : undefined)) : null,
-  [doc, media, size, type, state, textOverride, forRule, conditions]);
+      forRule ? sample?.conditions ?? conditions : undefined, sample?.values)) : null,
+  [doc, media, size, type, state, textOverride, forRule, conditions, sample]);
   const scene = useMemo(() => sceneText === null ? null : JSON.parse(sceneText) as ResolvedScene, [sceneText]);
   const ttsActive = doc.tts.enabled;
   const canvasRef = useStaticScene(scene, ttsActive);

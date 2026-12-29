@@ -4102,3 +4102,169 @@ describe("rule preview in the side column", () => {
     });
   });
 });
+
+describe("own test values of a rule", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  type Body = Record<string, unknown> & { fields: Record<string, unknown> };
+  const RAID = { ...roundTripRule, enabled: true, text_override: null,
+    conditions: { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 50 }] },
+    always_actions: [{ type: "chat_reply", mode: "fixed", text: "{name} bringt {viewers}" }],
+    choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] };
+  const SECOND = { ...RAID, id: 78, record_id: "rule-record-78", name: "Zweite", position: 1 };
+  const SUB = { ...RAID, id: 79, record_id: "rule-record-79", event_type: "alertwerk.sub", include_gifts: true,
+    conditions: { v: 1, all: [] }, always_actions: [{ type: "chat_reply", mode: "fixed", text: "{name}|{months}|{message}|{total}" }] };
+
+  function mount(check?: () => Promise<Response>) {
+    const sent: Array<{ path: string; body: Body }> = [];
+    mountRules(async (input, init = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (init.method === "POST") {
+        sent.push({ path: url.pathname.split("/").at(-1)!, body: JSON.parse(String(init.body)) as Body });
+        if (url.pathname.endsWith("/preview")) {
+          return check?.() ?? Response.json({ matched: true, conditions: [], text: "GEPRÜFT" });
+        }
+        return Response.json({ ok: true });
+      }
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [sceneAlert({ id: 3, name: "Alert 3" })] });
+      if (url.pathname.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+      const type = url.searchParams.get("event_type");
+      return Response.json({ rules: [RAID, SECOND, SUB].filter((rule) => !type || rule.event_type === type) });
+    });
+    return sent;
+  }
+  const find = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+  const facts = () => find(".test-facts").textContent;
+  const chatPreview = () => find("[data-always-actions] [data-text-preview]").textContent;
+  const button = (name: string) => within(document.body).getByRole("button", { name });
+  const dialog = () => within(document.body).getByRole("dialog");
+  const type = (role: "textbox" | "slider", name: RegExp, value: string) =>
+    fireEvent.change(within(dialog()).getByRole(role, { name }), { target: { value } });
+  const done = () => fireEvent.submit(dialog().querySelector("form")!);
+  async function open(id: number, line?: string) {
+    if (line) fireEvent.click(find(`[data-rule-tabs] [data-event="${line}"]`));
+    await vi.waitFor(() => expect(find(`#rules [data-rule-id='${String(id)}']`)).not.toBeNull());
+    fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`));
+    await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+  }
+  const last = (sent: Array<{ path: string; body: Body }>, path: string) => sent.filter((item) => item.path === path).at(-1)?.body;
+  async function checkAndSend(sent: Array<{ path: string; body: Body }>) {
+    const before = sent.length;
+    fireEvent.click(find("[data-rule-check]"));
+    await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+    fireEvent.click(find("[data-rule-test-send]"));
+    await vi.waitFor(() => expect(sent).toHaveLength(before + 2));
+    await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+    return { checked: last(sent, "preview")!, played: last(sent, "test")! };
+  }
+
+  it("shows the derived values as preset and sends own ones to check and test", async () => {
+    const sent = mount();
+    await open(77);
+    expect(facts()).toBe(": Anzahl Raider 50");
+    fireEvent.click(button("Testwerte einstellen"));
+    expect(within(dialog()).getByRole("slider", { name: /Zuschauer/u })).toHaveValue("50");
+    type("textbox", /Name/u, "Kim");
+    type("slider", /Zuschauer/u, "64");
+    done();
+    expect(facts()).toBe(": eigene Werte: Name Kim, Zuschauer 64");
+    expect(chatPreview()).toBe("Kim bringt 64");
+    const { checked, played } = await checkAndSend(sent);
+    expect(played.fields).toEqual({ from_broadcaster_user_name: "Kim", viewers: 64 });
+    expect(checked.fields).toEqual(played.fields);
+  });
+
+  it("goes back to the preset on reset and for another rule", async () => {
+    mount();
+    await open(77);
+    const change = () => { fireEvent.click(button("Testwerte einstellen")); type("textbox", /Name/u, "Kim"); };
+    change();
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Zurücksetzen" }));
+    done();
+    expect(facts()).toBe(": Anzahl Raider 50");
+    change();
+    done();
+    await open(78);
+    expect(facts()).toBe(": Anzahl Raider 50");
+    await open(77);
+    expect(facts()).toBe(": Anzahl Raider 50");
+  });
+
+  it("drops a shown result and a running check when a value changes", async () => {
+    let answer!: (response: Response) => void;
+    const answers = [Promise.resolve(Response.json({ matched: true, conditions: [], text: "GEPRÜFT" })),
+      new Promise<Response>((resolve) => { answer = resolve; })];
+    const sent = mount(() => answers.shift()!);
+    await open(77);
+    fireEvent.click(find("[data-rule-check]"));
+    await vi.waitFor(() => expect(find("[data-rule-verdict]")).not.toBeNull());
+    fireEvent.click(button("Testwerte einstellen"));
+    type("slider", /Zuschauer/u, "20");
+    expect(find("[data-rule-verdict]")).toBeNull();
+    // Escape schließt nur das Fenster, nicht die Klappe darunter.
+    fireEvent.keyDown(within(dialog()).getByRole("slider", { name: /Zuschauer/u }), { key: "Escape" });
+    expect(find<HTMLDetailsElement>("details.test-values").open).toBe(true);
+    done();
+
+    fireEvent.click(find("[data-rule-check]"));
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    fireEvent.click(button("Testwerte einstellen"));
+    type("slider", /Zuschauer/u, "30");
+    await act(async () => { answer(Response.json({ matched: true, conditions: [], text: "SPÄT" })); await Promise.resolve(); });
+    expect(find("[data-rule-verdict]")).toBeNull();
+  });
+
+  it("checks a changed draft with own values and keeps the test locked", async () => {
+    const sent = mount();
+    await open(77);
+    fireEvent.click(button("Testwerte einstellen"));
+    type("slider", /Zuschauer/u, "64");
+    done();
+    fireEvent.change(find("#name"), { target: { value: "Neu" } });
+    expect(find("[data-rule-test-send]")).toBeDisabled();
+    fireEvent.click(find("[data-rule-check]"));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.body).toMatchObject({ draft: { name: "Neu" }, fields: { viewers: 64 } });
+  });
+
+  it("plays a sub rule without conditions as a resub, a new sub or a gift", async () => {
+    const sent = mount();
+    await open(79, "alertwerk.sub");
+    fireEvent.click(button("Testwerte einstellen"));
+    const kind = (name: string) => within(dialog()).getByRole("radio", { name });
+    expect(kind("Neuer Sub")).toBeChecked();
+    expect(within(dialog()).queryByRole("slider", { name: /Monate/u })).toBeNull();
+    fireEvent.click(kind("Resub"));
+    type("slider", /Monate/u, "12");
+    type("textbox", /Nachricht/u, "Ein Jahr!");
+    expect(facts()).toBe(": eigene Werte: Resub, Monate 12 …");
+    expect(chatPreview()).toBe("Mara|12|Ein Jahr!|");
+    const resub = await checkAndSend(sent);
+    expect(resub.played).toMatchObject({ type: "channel.subscription.message",
+      fields: { "ctx.sub_kind": "renewal", cumulative_months: 12, "ctx.sub_months": 12, "message.text": "Ein Jahr!" } });
+    expect(resub.checked.fields).toEqual(resub.played.fields);
+
+    fireEvent.click(kind("Neuer Sub"));
+    expect(within(dialog()).queryByRole("textbox", { name: /Nachricht/u })).toBeNull();
+    expect(chatPreview()).toBe("Mara|1||");
+    const fresh = await checkAndSend(sent);
+    expect(fresh.played).toMatchObject({ type: "channel.subscribe", fields: { "ctx.sub_kind": "new", "ctx.sub_months": 1 } });
+    expect(Object.keys(fresh.played.fields).filter((key) => /^message|cumulative|streak/u.test(key))).toEqual([]);
+    expect(fresh.checked.fields).toEqual(fresh.played.fields);
+
+    fireEvent.click(kind("Resub"));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Zurücksetzen" }));
+    expect(kind("Neuer Sub")).toBeChecked();
+    done();
+
+    fireEvent.click(find('[data-test-as="gift"]'));
+    fireEvent.click(button("Testwerte einstellen"));
+    expect(within(dialog()).queryByRole("radio")).toBeNull();
+    type("slider", /Anzahl Subs/u, "20");
+    done();
+    expect(chatPreview()).toBe("Mara|||20");
+    const gift = await checkAndSend(sent);
+    expect(gift.checked).toMatchObject({ as: "gift", fields: { total: 20 } });
+    expect(gift.played).toMatchObject({ type: "channel.subscription.gift", fields: { total: 20 } });
+  });
+});

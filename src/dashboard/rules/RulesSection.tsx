@@ -2,7 +2,6 @@ import type { CSSProperties } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RULE_EVENT_TYPES, type Rule, type RuleAction, type RuleCondition, type RuleEventType } from "../../shared/types";
-import { concreteSubType } from "../../shared/subscription";
 import { TOPFI_TYPES } from "../../topfi";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -24,7 +23,6 @@ import { RulePreview, type PreviewSource } from "./RulePreview";
 import { RuleLineHead } from "./RuleLineHead";
 import { RuleTestPanel, testSummary, type RuleCheckResult } from "./RuleTestPanel";
 import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
-import { giftTestFields } from "./gift-rules-ui";
 import { revealRuleEditor } from "./reveal-editor";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
@@ -34,8 +32,8 @@ import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackInto
 import { allowsPersonalTable, conditionLimitReached, hasPersonalTable, lostTableNote, personalTableSavable,
   refreshPersonNames } from "./personal-media-draft";
 import { usePersonalMediaLibrary, usePersonNames } from "./personal-media-library";
-import { ruleTestFields } from "./rule-test-fields";
 import { effectiveTestPerson, personCheckFields, personSendTest, testPeople } from "./rule-test-person";
+import { NO_TEST_INPUT, ruleTestValues } from "./rule-test-values";
 import { applyWriteResult, performRuleWrite, ruleError, ruleWriteErrorText } from "./rule-write";
 import { draftKey, rebaseDraft, useKeptDrafts } from "./kept-drafts";
 import { toastDeleted } from "../changes/restore";
@@ -64,6 +62,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const [preview, setPreview] = useState<RuleCheckResult | null>(null);
   const [forceChoice, setForceChoice] = useState("");
   const [testPersonId, setTestPersonId] = useState<string | null>(null);
+  const [testInput, setTestInput] = useState(NO_TEST_INPUT);
   const [runActions, setRunActions] = useState(false);
   const [testAs, setTestAs] = useState<"sub" | "gift">("sub");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -363,22 +362,21 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Alert, den die Vorschau zeigt: Wurde er danach geändert, passt der geprüfte Text nicht mehr zum Bild.
   const checkedAlertId = selectedSaved ? previewOfRule(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null) : null;
   const checkedAlert = checkedAlertId?.kind === "alert" ? alerts.find((item) => item.id === checkedAlertId.alert_id) : undefined;
-  // Dasselbe gilt für die Person, mit der geprüft wurde.
+  // Dasselbe gilt für die Person und die eigenen Testwerte, mit denen geprüft wurde.
   const people = allowsPersonalTable(checkSource) ? testPeople(checkSource) : [];
   const testPerson = effectiveTestPerson(people, testPersonId);
   const checkedRuleKey = JSON.stringify([selectedSaved?.id, selectedSaved?.record_id, selectedSaved?.revision,
-    checkedAlert?.id, checkedAlert?.revision, testPerson?.user_id]);
+    checkedAlert?.id, checkedAlert?.revision, testPerson?.user_id, testInput]);
   const [seenCheckedRuleKey, setSeenCheckedRuleKey] = useState(checkedRuleKey);
   if (seenCheckedRuleKey !== checkedRuleKey) {
     setSeenCheckedRuleKey(checkedRuleKey);
     clearPreview();
   }
   useLayoutEffect(() => { ruleCheckGeneration.current += 1; }, [checkedRuleKey]);
-  // Zusammenfassung, Prüfen und Testen nennen dieselben Werte; ein Geschenk hat weniger davon.
-  const savedTestValues = checkDraft ? ruleTestFields({ ...draft,
-    conditions: rulePayload(draft).conditions as Rule["conditions"] }, fields)
-    : selectedSaved ? ruleTestFields(selectedSaved, fields) : {};
-  const testValues = giftTest ? giftTestFields(savedTestValues) : savedTestValues;
+  // Zusammenfassung, Vorschau, Prüfen und Testen nehmen dieselben Werte.
+  const test = useMemo(() => ruleTestValues(checkDraft ? { event_type: checkSource.event_type,
+    conditions: rulePayload(checkSource).conditions as Rule["conditions"] } : checkSource, catalog[checkSource.event_type], testInput,
+  { gift: giftTest, person: testPerson }), [checkDraft, checkSource, giftTest, testInput, testPerson]);
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draftRef.current, ...patch });
   }
@@ -450,6 +448,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     nextEdit();
     setForceChoice("");
     setTestPersonId(null);
+    setTestInput(NO_TEST_INPUT);
   }
 
   function switchType(next: RuleEventType): void {
@@ -715,6 +714,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (current) discard();
     setForceChoice("");
     setTestPersonId(null);
+    setTestInput(NO_TEST_INPUT);
     try {
       if (await runWrite({ kind: "delete", eventType, event_type: eventType, rule }, true)) dropDraft(key);
       else if (current) setDraft(current);
@@ -752,7 +752,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         decision?: { trace?: { rules: Array<{ conditions: Array<{ actual: unknown }> }> } } }>(
         api + "/rules/" + (ruleId ? ruleId + "/" : "") + "preview", {
           method: "POST", body: { ...choice, ...(giftTest ? { as: "gift" } : {}),
-            ...(sent ? { draft: sent } : {}), fields: personCheckFields(testValues, testPerson) }
+            ...(sent ? { draft: sent } : {}), fields: personCheckFields(test.fields, testPerson) }
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType ||
           askedAsGift !== giftTestRef.current) return;
@@ -783,12 +783,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (testInFlight.current.has(ruleId)) return;
     const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
     if (ok !== true && !(await ok)) return;
-    const sentGift = giftTest;
-    const { fields, body: personBody } = personSendTest(testValues, testPerson);
-    const incomingType = sentGift ? "channel.subscription.gift"
-      : eventType === "alertwerk.sub" ? concreteSubType({ payload: fields }) : eventType;
+    const { fields, body: personBody } = personSendTest(test.fields, testPerson);
     const body: Record<string, unknown> = {
-      type: incomingType, fields, run_fx: runActions, force_rule_id: selectedSaved.id, ...personBody
+      type: test.type, fields, run_fx: runActions, force_rule_id: selectedSaved.id, ...personBody
     };
     if (forceChoiceIsValid) body.force_choice = forcedChoiceIndex;
     testInFlight.current.add(ruleId);
@@ -893,7 +890,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
   const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
   const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
-  const test = <RuleTestPanel summary={testSummary(testValues, fields)} pane={pane}
+  const testPanel = <RuleTestPanel summary={testSummary(test, fields)} pane={pane} test={test} input={testInput} onInput={setTestInput}
     target={selectedSaved ? "„" + (selectedSaved.is_fallback ? "Sonst" : selectedSaved.name) + "“" : "Neue Regel"}
     preview={preview} lists={lists} forceValue={forceChoiceIsValid ? forceChoice : ""} forceChoices={forceChoices}
     onForceChoice={(value) => { setForceChoice(value); ruleCheckGeneration.current += 1; clearPreview(); }}
@@ -913,7 +910,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
 
   return <>
     <RuleLineHead channelId={channelId} active={active} eventType={eventType} visibleEventTypes={visibleEventTypes}
-      counts={countsQuery.data?.counts} onSwitch={switchType} onShowPlan={() => setView("plan")} test={test} />
+      counts={countsQuery.data?.counts} onSwitch={switchType} onShowPlan={() => setView("plan")} test={testPanel} />
     <div className="rule-layout panel-body rules-line" data-pane={pane} style={{ "--line": lineColor(eventType) } as CSSProperties}>
       <RuleListPanel query={ruleQuery} onQuery={setRuleQuery} eventType={eventType} eventLabel={eventLabel} rules={rules} subRules={subRules}
         allRules={allRulesQuery.data?.rules} alerts={alerts} lists={lists} counters={counters} selectedId={selectedSaved?.id} busy={write.isPending}
@@ -935,7 +932,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         <div className="bench-preview" data-rule-preview-mount>
           <RulePreview channelId={channelId} rule={draft} ruleSource={ruleSource}
             forcedIndex={forceChoiceIsValid ? forcedChoiceIndex : null} alerts={alerts} alertSource={alertSource}
-            checkedText={preview?.text ?? null} />
+            checkedText={preview?.text ?? null} sample={test.sample} />
         </div>
         <form id="rule-form" noValidate data-dirty={String(dirty)} onSubmit={(event) => event.preventDefault()}>
           <input id="rule-id" type="hidden" value={selectedSaved?.id ?? ""} readOnly />
@@ -973,12 +970,12 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
               const next = change(draftRef.current);
               if (editVersion === editGeneration.current && next !== draftRef.current) setDraft(next);
             }} />
-          <OutcomesSection draft={draft} eventType={eventType} ruleId={selectedSaved?.id} supportsTopfi={supportsTopfi} mediaLibrary={personalMedia.library}
+          <OutcomesSection draft={draft} eventType={eventType} sample={test.sample} ruleId={selectedSaved?.id} supportsTopfi={supportsTopfi} mediaLibrary={personalMedia.library}
             weightsValid={weightsValid} alerts={alerts} counters={counters} targets={targets} sceneNames={sceneNames}
             customCounterDeltaActions={customCounterDeltaActions} setCustomCounterDeltaActions={setCustomCounterDeltaActions}
             setCounterDeltaMode={setCounterDeltaMode} customSceneModes={customSceneModes}
             setCustomSceneModes={setCustomSceneModes} updateDraft={updateDraft} updateAction={updateAction} />
-          <ExtrasSection draft={draft} eventType={eventType} ruleId={selectedSaved?.id} counters={counters} targets={targets}
+          <ExtrasSection draft={draft} eventType={eventType} sample={test.sample} ruleId={selectedSaved?.id} counters={counters} targets={targets}
             sceneNames={sceneNames} scenesFailed={allRulesQuery.isError} customCounterDeltaActions={customCounterDeltaActions}
             setCounterDeltaMode={setCounterDeltaMode} customSceneModes={customSceneModes}
             setCustomSceneModes={setCustomSceneModes} creatingCounterAt={creatingCounterAt} newCounterLabel={newCounterLabel}
@@ -988,7 +985,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
             onRemove={removeAlwaysAction} />
           <PauseSection draft={draft} selectionKey={cooldownSelectionKey} customCooldown={customCooldown}
             setCustomCooldown={setCustomCooldown} updateDraft={updateDraft} updateField={updateField} />
-          <AdvancedSection draft={draft} eventType={eventType} open={advancedOpen} updateField={updateField} />
+          <AdvancedSection draft={draft} eventType={eventType} sample={test.sample} open={advancedOpen} updateField={updateField} />
         </form>
       </section>
     </div>

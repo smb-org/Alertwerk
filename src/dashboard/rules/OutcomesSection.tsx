@@ -9,13 +9,14 @@ import { choicePlayback, distributeShares, makeSideEffect, replaceChoicePlayback
 import { isPlaybackAction } from "./rule-preview";
 import { Icon } from "../shell/icons";
 import { playbackColor } from "./rule-summary";
+import type { TestSample } from "./rule-test-values";
 import type { ActionDraft, AlertChoice, CounterItem, WebhookTarget } from "./rule-types";
 import { toast } from "../shell/toast";
 
-export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, mediaLibrary, weightsValid, alerts, counters, targets, sceneNames,
+export function OutcomesSection({ draft, eventType, sample, ruleId, supportsTopfi, mediaLibrary, weightsValid, alerts, counters, targets, sceneNames,
   customCounterDeltaActions, setCustomCounterDeltaActions, setCounterDeltaMode, customSceneModes, setCustomSceneModes,
   updateDraft, updateAction }: {
-  draft: Rule; eventType: RuleEventType; ruleId: number | undefined; supportsTopfi: boolean; weightsValid: boolean;
+  draft: Rule; eventType: RuleEventType; sample: TestSample; ruleId: number | undefined; supportsTopfi: boolean; weightsValid: boolean;
   /** Für die Hinweise zu „Video je Person“; `null`, bis sie da ist. */
   mediaLibrary: PersonalMediaLibrary | null;
   alerts: AlertChoice[]; counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[];
@@ -241,7 +242,7 @@ export function OutcomesSection({ draft, eventType, ruleId, supportsTopfi, media
                   const sceneModeKey = `${ruleId ?? "new"}:${eventType}:variant:${String(choiceIndex)}:${String(actionIndex)}`;
                   const sceneName = action.type === "obs_scene" ? action.scene : "";
                   return <div className="satz-extra" data-variant-action key={String(actionIndex)}>
-                    <SideEffectRow action={action} eventType={eventType} conditions={draft.conditions}
+                    <SideEffectRow action={action} eventType={eventType} conditions={draft.conditions} sample={sample}
                       counters={counters} targets={targets} sceneNames={sceneNames} variant
                       customCounterDelta={customDelta}
                       customScene={customSceneModes.has(sceneModeKey) || !sceneNames.includes(sceneName)}

@@ -1,4 +1,4 @@
-import type { EventType, Rule } from "../../shared/types";
+import { ruleEventTypeFor, type EventType, type Rule } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
 import { isPersonalMediaCondition } from "../../shared/personal-media";
@@ -16,15 +16,14 @@ function parsedPlaceholders(type: EventType, fields: Record<string, unknown>): P
 }
 
 /**
- * Die Platzhalter, die ein Test füllt, die eine Stelle für alle Vorschauen. `conditions` sind die einer Sub- oder
- * Chat-Regel, `values` eigene Testwerte darüber; Pfade wie in `test-values.ts`. Ergibt eine unfertige Bedingung kein
+ * Die Platzhalter, die ein Test füllt, die eine Stelle für alle Vorschauen. `conditions` sind die der
+ * Regel, `values` eigene Testwerte darüber; Pfade wie in `test-values.ts`. Ergibt eine unfertige Bedingung kein
  * gültiges Ereignis, gelten die eigenen Werte allein, notfalls das Beispielereignis.
  * Ist die Chatnachricht kein Befehl, stehen in `{command}` und `{args}` Beispiele; `{event}` bleibt der echte Satz.
  */
 export function testPlaceholders(type: EventType, conditions?: Rule["conditions"],
   values: Record<string, unknown> = {}): Placeholders {
-  const ruleType = type === "channel.subscribe" || type === "channel.subscription.message" ? "alertwerk.sub"
-    : type === "channel.chat.message" ? type : null;
+  const ruleType = ruleEventTypeFor(type);
   const derived = conditions && ruleType
     ? ruleTestFields({ event_type: ruleType, conditions }, fieldsForRuleEvent(ruleType)) : {};
   const placeholders = parsedPlaceholders(type, { ...derived, ...values }) ?? parsedPlaceholders(type, values) ??

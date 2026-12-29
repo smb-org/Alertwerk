@@ -100,7 +100,7 @@ export function placeholderNames(type: string): string[] {
  * Example values for the placeholders. What the event fills live comes from its test event, so preview and test show
  * the same. `onlyLive` is the rule preview: whatever the event leaves empty stays empty. Editor, tiles and scene fill
  * those with an example (#39), but never the name of an anonymous event.
- * With the `conditions` of a sub or chat rule the event values are those of its test; `values` are own test values on
+ * With the `conditions` of a rule the event values are those of its test; `values` are own test values on
  * top, with the paths of `test-values.ts`. `event` is the phrase of the test event, without an example command.
  */
 export function examplePlaceholdersForType(type: string, onlyLive = false,
@@ -126,14 +126,16 @@ export function examplePlaceholdersForType(type: string, onlyLive = false,
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
  * `ruleConditions` are the conditions of that rule; a sub rule shows a first sub or the upgrade it asks for.
+ * `testValues` are own test values on top, see `examplePlaceholdersForType`.
  * `sampleVoice` gives a document that speaks an example voice: a length in ms (0 for none) or parts after `tts.order`.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false, sampleVoice: number | SceneSampleVoice = 0, extreme = false, ruleConditions?: RuleConditions): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoice: number | SceneSampleVoice = 0, extreme = false, ruleConditions?: RuleConditions,
+  testValues?: Record<string, unknown>): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
-  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions);
+  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders, ruleConditions, testValues);
   const placeholders = extreme ? { ...examplesForType, ...extremeExamples } : examplesForType;
   // The phrase follows the extreme values; that of a chat message has none and keeps the real command.
   if (extreme && type !== "channel.chat.message") placeholders.event = eventPhrase(type, placeholders);

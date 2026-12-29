@@ -52,7 +52,8 @@ function acceptedSubKinds(condition: RuleCondition): Set<string> | null {
   return null;
 }
 
-function isRenewalOnlyField(field: string): boolean {
+/** Felder, die es nur beim Resub gibt, mit und ohne `twitch.`. */
+export function isRenewalOnlyField(field: string): boolean {
   const path = field.startsWith("twitch.") ? field.slice("twitch.".length) : field;
   return path === "ctx.sub_streak_months" || path === "ctx.message" || path === "streak_months" || path === "cumulative_months" ||
     path === "duration_months" || path.startsWith("message.");

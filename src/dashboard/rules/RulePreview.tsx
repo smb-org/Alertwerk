@@ -3,6 +3,7 @@ import { sceneRatioStyle, useSavedSceneSize } from "../data/scene-size";
 import { TopfiScenePreview } from "../editor/TopfiScenePreview";
 import { AlertPreview, PreviewText } from "../sections/AlertPreview";
 import { previewOfRule } from "./rule-preview";
+import type { TestSample } from "./rule-test-values";
 
 /** Ob die Daten da sind, von denen die Vorschau abhängt. */
 export type PreviewSource = "ready" | "loading" | "failed";
@@ -11,11 +12,12 @@ const sourceMessages = { loading: "Vorschau wird geladen …", failed: "Die Vors
 
 /**
  * Vorschau der gewählten Regel mit ihren ungespeicherten Änderungen. `checkedText` ist der Text aus
- * „Regel prüfen“ und steht anstelle der Bildunterschrift.
+ * „Regel prüfen“ und steht anstelle der Bildunterschrift. `sample` sind die Testwerte der Regel.
  */
-export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, alertSource, checkedText }: {
+export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, alertSource, checkedText, sample }: {
   channelId: string; rule: Rule; ruleSource: PreviewSource; forcedIndex: number | null;
   alerts: ReadonlyArray<{ id: number; name: string; doc?: AlertDocument }>; alertSource: PreviewSource; checkedText: string | null;
+  sample: TestSample;
 }) {
   const sceneSize = useSavedSceneSize(channelId);
   const result = ruleSource === "ready" ? previewOfRule(rule, forcedIndex) : null;
@@ -30,7 +32,7 @@ export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, 
   const alert = result?.kind === "alert" ? alerts.find((item) => item.id === result.alert_id) : undefined;
   if (alert?.doc) return <AlertPreview channelId={channelId} alert={{ name: alert.name, doc: alert.doc }}
     eventType={rule.event_type} conditions={rule.conditions} textOverride={rule.text_override}
-    variant={variant} caption={checkedText} forRule />;
+    variant={variant} caption={checkedText} forRule sample={sample} />;
 
   let message: string;
   if (ruleSource !== "ready") message = sourceMessages[ruleSource];

@@ -4,13 +4,16 @@ import { concreteSubType } from "../../shared/subscription";
 import { eventPlaceholderNames } from "../../events";
 import { renderActionTemplate } from "../../actions/template";
 import { testPlaceholders } from "./rule-test-fields";
+import type { TestSample } from "./rule-test-values";
 
 export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
-  dataAttribute }: {
+  dataAttribute, sample }: {
   eventType: RuleEventType; conditions: Rule["conditions"]; value: string; onChange: (value: string) => void;
   /** Ohne sichtbare Beschriftung dient `ariaLabel` als Name und Platzhalter des Felds. */
   ariaLabel?: string; label?: string; hint?: string;
   dataActionText?: boolean; disabled?: boolean; dataAttribute?: "data-variant-chat-reply" | "data-variant-webhook-template";
+  /** Testwerte der Regel für die Vorschau; ohne sie gelten die Bedingungen allein. */
+  sample?: TestSample | undefined;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -34,7 +37,8 @@ export function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hi
   const previewEventType: EventType = eventType === "alertwerk.sub"
     ? concreteSubType({ conditions }) : eventType;
   const placeholders = eventPlaceholderNames(previewEventType);
-  const previewValues = testPlaceholders(previewEventType, conditions);
+  const previewValues = sample ? testPlaceholders(sample.type, sample.conditions, sample.values)
+    : testPlaceholders(previewEventType, conditions);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
     {label && <label htmlFor={id}>{label}</label>}

@@ -1,11 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Rule, RuleCondition, RuleEventType } from "../../shared/types";
+import { eventLabels } from "../labels";
+import { testFields } from "../live/test-values";
+import { TestValuesButton } from "../live/TestValuesButton";
+import { TestValuesDialog } from "../live/TestValuesDialog";
 import { CloseButton } from "../shell/close-details";
 import { Icon } from "../shell/icons";
 import type { PersonalMediaPerson } from "../../shared/personal-media";
 import { personLabel } from "./personal-media-draft";
 import { effectiveTestPerson } from "./rule-test-person";
 import { isListCondition } from "./rule-conditions";
+import { NO_TEST_INPUT, SUB_KIND_TYPES, type RuleTestInput, type RuleTestValues, type SubKind } from "./rule-test-values";
 import { conditionText, conditionValueText } from "./rule-summary";
 import type { RuleListItem } from "./rule-types";
 import { fieldForCondition, type FieldDescriptor } from "../../shared/catalog";
@@ -53,8 +58,9 @@ function actualText(eventType: RuleEventType, condition: RuleCondition, actual: 
   return "war: " + conditionValueText(actual, fieldForCondition(eventType, condition.field));
 }
 
-/** Die Testwerte in wenigen Worten, etwa „Anzahl Raider 5“. */
-export function testSummary(values: Record<string, unknown>, fields: FieldDescriptor[]): string {
+/** Die Testwerte in wenigen Worten, etwa „Anzahl Raider 5“; selbst eingestellte gehen vor. */
+export function testSummary({ fields: values, own }: Pick<RuleTestValues, "fields" | "own">, fields: FieldDescriptor[]): string {
+  if (own.length > 0) return "eigene Werte: " + own.slice(0, 2).join(", ") + (own.length > 2 ? " …" : "");
   const parts = Object.entries(values).flatMap(([key, value]) => {
     const label = fields.find((field) => field.field === key || field.field === "twitch." + key)?.label;
     return label && (typeof value === "string" || typeof value === "number") ? [label + " " + String(value)] : [];
@@ -65,7 +71,7 @@ export function testSummary(values: Record<string, unknown>, fields: FieldDescri
 /** Regeltest als Zeile oben rechts. Zustand und Anfragen liegen in RulesSection, weil jede Entwurfsänderung sie verwirft. */
 export function RuleTestPanel({ target, pane, summary, preview, lists, forceValue, forceChoices, onForceChoice, includesGifts, giftTest, onTestAs,
   runActions, onRunActions, dirty, confirmed, checkable, loaded, busy, testReady, testing, onCheck, onSend,
-  people = [], personId = null, onPerson }: {
+  people = [], personId = null, onPerson, test, input = NO_TEST_INPUT, onInput }: {
   target: string; pane: "list" | "edit"; summary: string; preview: RuleCheckResult | null; lists: RuleListItem[]; forceValue: string; forceChoices: Rule["choices"];
   onForceChoice: (value: string) => void; includesGifts: boolean; giftTest: boolean; onTestAs: (value: "sub" | "gift") => void;
   runActions: boolean; onRunActions: (value: boolean) => void; dirty: boolean; confirmed: boolean; checkable: boolean; loaded: boolean;
@@ -73,6 +79,8 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   /** Personen der Tabelle „Video je Person“; ohne sie gibt es die Auswahl nicht. */
   people?: readonly PersonalMediaPerson[] | undefined; personId?: string | null | undefined;
   onPerson?: ((userId: string) => void) | undefined;
+  /** Für das Fenster „Testwerte“; ohne sie gibt es den Regler nicht. */
+  test?: RuleTestValues | undefined; input?: RuleTestInput | undefined; onInput?: ((input: RuleTestInput) => void) | undefined;
 }) {
   const values = useRef<HTMLDetailsElement>(null);
   const check = useRef<HTMLButtonElement>(null);
@@ -82,6 +90,7 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
   // Markiert „Nur prüfen“ statt der Testwerte als Auslöser, solange das Ergebnis offen ist.
   const [byCheck, setByCheck] = useState(false);
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   const pop = useRef<HTMLDivElement>(null);
   // Eine Kante des Fensters steht an der Kante seines Auslösers, solange es ins Bild passt.
   useLayoutEffect(() => {
@@ -178,5 +187,15 @@ export function RuleTestPanel({ target, pane, summary, preview, lists, forceValu
       disabled={!testReady || busy || Boolean(testing)}
       aria-busy={testing ?? false}
       onClick={() => { void onSend(); }}>Testen</button>
+    {test && testFields[test.type] && <TestValuesButton label="Testwerte einstellen" onClick={() => setEditing(true)} />}
+    {test && editing && <TestValuesDialog type={test.type} values={input.values} defaults={test.defaults} hidden={test.hidden}
+      onChange={(values) => onInput?.({ ...input, values })} onReset={() => onInput?.(NO_TEST_INPUT)} onClose={() => setEditing(false)}>
+      {test.kind && <fieldset className="test-as">
+        <legend>Art</legend>
+        {(Object.keys(SUB_KIND_TYPES) as SubKind[]).map((kind) => <label className="property-check" key={kind}>
+          <input type="radio" name="rule-test-kind" data-test-kind={kind} checked={test.kind === kind}
+            onChange={() => onInput?.({ ...input, kind })} />{eventLabels[SUB_KIND_TYPES[kind]]}</label>)}
+      </fieldset>}
+    </TestValuesDialog>}
   </div>;
 }
