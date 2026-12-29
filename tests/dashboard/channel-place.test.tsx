@@ -75,6 +75,7 @@ describe("channel list", () => {
     expect(await dialog.findByText(/In der Datei: 1 Regeln/u)).toBeInTheDocument();
     fireEvent.click(document.querySelector("[data-import-run]")!);
     expect(await dialog.findByText(/In diesem Kanal fehlt: Medien: horn\.mp3/u)).toBeInTheDocument();
+    expect(dialog.getByText(/diese Bilder in Widgets .* Ein Widget-Eintrag ohne Text entfällt ganz\./u)).toBeInTheDocument();
     fireEvent.click(dialog.getByRole("button", { name: "Trotzdem importieren" }));
     expect(await screen.findByText(/Konfiguration in A Channel importiert/u)).toBeInTheDocument();
     expect(calls.some((call) => call.path === "/admin/c/1/import?allow_missing=1&missing_media=3&missing_webhooks=")).toBe(true);

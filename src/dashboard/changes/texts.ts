@@ -10,7 +10,8 @@ import { eventLabels, roleLabels } from "../labels";
 import { mediaKindLabels, mediaSize } from "../sections/MediaPreview";
 import type { IconName } from "../shell/icons";
 import { actionText, branches, branchText, conditionsText } from "../rules/rule-line";
-import { hideLimitText, hotWordsLabels, operatorLabels } from "../widgets/widget-texts";
+import { formatLabels, hideLimitText, hotWordsLabels, operatorLabels, scheduleText, textImageLabels } from "../widgets/widget-texts";
+import type { TextImageItem, TextImageSchedule } from "../../shared/text-image";
 import type { AlertChoice, RuleListItem } from "../rules/rule-types";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -179,7 +180,7 @@ const fieldLabels: Record<string, string> = {
   platform_gift_user_id: "Geschenkkonto der Plattform", suppress_anonymous_gifts: "Anonyme Geschenke unterdrücken",
   queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
   trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
-  ...hotWordsLabels, places: "Platz", settings: "Einstellungen"
+  ...hotWordsLabels, ...textImageLabels, places: "Platz", settings: "Einstellungen"
 };
 
 export const fieldLabel = (field: string): string => fieldLabels[field] ?? (field.startsWith("doc.") ? field.slice(4) : field);
@@ -218,7 +219,7 @@ export function ruleSentence(state: ChangeState | null, refs: unknown): string |
 }
 
 /** Was ein Widget zeigt, in der Reihenfolge der Seite „Widgets“. `settings` steht nur, wenn es unlesbar ist. */
-export const widgetFields = ["name", ...Object.keys(hotWordsLabels), "settings", "places"];
+export const widgetFields = ["name", ...Object.keys(hotWordsLabels), ...Object.keys(textImageLabels), "settings", "places"];
 
 /** Der Stand eines Widgets mit seinen Einstellungen als eigenen Feldern, ohne deren internes `v`; sonst unverändert. */
 export function flatState(kind: string, state: ChangeState | null): ChangeState | null {
@@ -241,6 +242,15 @@ function placesText(places: unknown[]): string {
   }).join("; ") || "keine Angabe";
 }
 
+/** Die Einträge eines Widgets „Text und Bild“ mit ihrem Text. Die Namen der Bilder kennt der Stand nicht. */
+function itemsText(items: unknown[]): string {
+  return items.map((item, index) => {
+    const { text, media_id } = (record(item) ? item : {}) as Partial<TextImageItem>;
+    const words = typeof text === "string" && text.trim() ? `„${text.trim().replace(/\s+/gu, " ")}“` : "";
+    return `${String(index + 1)}. ${[words, media_id ? "Bild" : ""].filter(Boolean).join(" mit ") || "eigene Angaben"}`;
+  }).join("; ") || "keine";
+}
+
 const yesNo = (value: unknown): string => value ? "Ja" : "Nein";
 
 /** Ein Feld eines Stands in Worten. Was sich nicht in Worte fassen lässt, bleibt „eigene Angaben“. */
@@ -248,9 +258,13 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (!record(state)) return state === null ? "–" : "nicht lesbar";
   const value = field.startsWith("doc.") ? (record(state.doc) ? state.doc[field.slice(4)] : undefined) : state[field];
   if (field === "auto_hide_min") return typeof value === "number" ? counted(value, "Minute", "Minuten") : hideLimitText;
+  if (field === "schedule") return record(value) ? scheduleText(value as unknown as TextImageSchedule) : "dauernd";
   if (value === null || value === undefined || value === "") return "keine Angabe";
   if (field === "min_persons") return counted(value, "Person", "Personen");
   if (field === "operators") return operatorLabels[value as keyof typeof operatorLabels] ?? String(value);
+  if (field === "format") return formatLabels[value as keyof typeof formatLabels] ?? String(value);
+  if (field === "rotate_s") return `alle ${String(value)} s`;
+  if (field === "items" && Array.isArray(value)) return itemsText(value);
   if (field === "places" && Array.isArray(value)) return placesText(value);
   if (field === "settings" && typeof value === "string") return "nicht lesbar";
   const { alerts, lists } = refNames(refs);

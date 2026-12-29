@@ -431,6 +431,20 @@ describe("Widgets", () => {
     ]);
   });
 
+  it("puts „Text und Bild“ into words", async () => {
+    const item = { media_id: null as number | null, text: "", font: "Schibsted Grotesk", size: "m", color: "#f1f5ee", background: null };
+    const state = (settings: object) => ({ ...stored(), kind: "text_image", settings: { v: 1, ...settings } });
+    const old = { items: [], rotate_s: 10, schedule: null, format: "banner" };
+    const side = await detail(widget("update", ["settings"]), state(old), state({ rotate_s: 15, schedule: { every_min: 20, for_s: 30 },
+      format: "strip", items: [{ ...item, text: "Folge\n@kanal", media_id: 4 }, { ...item, media_id: 5 }, { ...item, text: "Rabatt" }] }));
+    expect(rows(side)).toEqual([
+      ["Format", "Banner 4:1", "Streifen 8:1"],
+      ["Zeigen", "dauernd", "alle 20 Min. für 30 s"],
+      ["Wechsel", "alle 10 s", "alle 15 s"],
+      ["Einträge", "keine", "1. „Folge @kanal“ mit Bild; 2. Bild; 3. „Rabatt“"]
+    ]);
+  });
+
   it("says in the check view why a deleted widget does not come back as it was", async () => {
     const found = { ...element, kind: "widget" as const, key: "w-1", name: "Hot Words" };
     const check = plan({ elements: [
