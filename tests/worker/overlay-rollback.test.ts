@@ -1,12 +1,14 @@
 import { env, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
-import { addChannel, call, identity, manageChannels, newRule, openOverlay, play, sql, type Channel,
-  type Json } from "./restore-fixtures";
+import { handleRequest } from "../../src/index";
+import { openPage } from "./overlays-fixtures";
+import { addChannel, call, check, element, identity, lastSeq, manageChannels, newAlert, newRule, openOverlay, play,
+  remove, sockets, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 import { leaveSchema19, raiseToSchema19 } from "./schema-19";
-import { LOCAL_CHAT, newWidget, show, withoutReconciliation } from "./widget-fixtures";
+import { changeWidget, LOCAL_CHAT, newWidget, show, widgets, withoutReconciliation } from "./widget-fixtures";
 
-// The way back from a later version as one run. Going up again follows with real scenes.
+// The way back to an earlier state as one run: first only with schema 19, then with real scenes, down to v0.11.0 and up again.
 
 manageChannels();
 withoutReconciliation();
@@ -104,5 +106,188 @@ describe("Rückfall von Schema 19", () => {
     expect(newRun).toBeLessThan(oldRun);
 
     expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "19" }]);
+  });
+});
+
+// v0.11.0 runs on schema 19 as well. It knows nothing of the rows of alerts and widget runs in scenes: it neither reads nor
+// writes them. Deleting alerts, rules, lists and counters, importing and restoring are locked there, deleting a widget is not.
+
+/**
+ * Does `run` as v0.11.0 would: without sight of the rows in `overlay_alert` and `widget_live_overlay`, which stay as they
+ * are, and with history entries of version 18, in which the states of alerts name no places.
+ */
+async function asV0110(channel: Channel, run: () => Promise<unknown>): Promise<void> {
+  const tables = ["overlay_alert", "widget_live_overlay"] as const;
+  const kept: Json[][] = [];
+  for (const table of tables) {
+    kept.push(await sql(channel, `SELECT * FROM ${table}`));
+    await sql(channel, `DELETE FROM ${table}`);
+  }
+  const before = (await sql(channel, "SELECT COALESCE(MAX(seq), 0) AS seq FROM change_entry"))[0]!.seq as number;
+  await run();
+  for (const [index, table] of tables.entries()) {
+    await sql(channel, `DELETE FROM ${table}`);
+    for (const row of kept[index]!) {
+      const columns = Object.keys(row);
+      await sql(channel, `INSERT INTO ${table} (${columns.map((column) => `"${column}"`).join(", ")})
+        VALUES (${columns.map(() => "?").join(", ")})`, ...columns.map((column) => row[column] as SqlStorageValue));
+    }
+  }
+  await sql(channel, "UPDATE change_element SET state_version = 18 WHERE seq > ? AND state_version IS NOT NULL", before);
+  await sql(channel, "UPDATE change_element SET before = json_remove(before, '$.places') WHERE seq > ? AND element_kind = 'alert'",
+    before);
+}
+
+const scene = (channel: Channel, name: string): Promise<Json> => call(channel, "POST", "/overlays", { name, w: 1_280, h: 720 });
+const alertNow = (channel: Channel, { id }: Json): Promise<Json> => call(channel, "GET", `/alerts/${String(id)}`);
+const placeIn = async (channel: Channel, overlay: Json | "main", alert: Json, on: boolean, place: Json = {}): Promise<void> => {
+  const now = await alertNow(channel, alert);
+  await call(channel, "PUT", "/alerts/places", { overlay: overlay === "main" ? overlay : overlay.key,
+    alerts: [{ id: now.id, ...identity(now), on, ...place }] });
+};
+const restore = async (channel: Channel, seq: number): Promise<void> => {
+  const { plan_id } = await check(channel, [seq]);
+  await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id });
+};
+const alertRows = (channel: Channel): Promise<Json[]> =>
+  sql(channel, "SELECT * FROM overlay_alert ORDER BY overlay, alert_record_id");
+const widgetPlaces = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_place ORDER BY widget_id, overlay");
+const topfiSettings = async (channel: Channel): Promise<Json> =>
+  JSON.parse((await sql(channel, "SELECT value FROM kv WHERE key = 'topfi'"))[0]!.value as string) as Json;
+
+describe("Rückfall auf v0.11.0 mit Szenen", () => {
+  it("behält Szenen, Plätze, Zustand und Topfi-Szene, auch beim Weiterarbeiten und Zurückholen", async () => {
+    const channel = await addChannel();
+    const stub = env.CHANNEL.getByName(channel.id);
+    const [irl, gaming, pause] = [await scene(channel, "IRL"), await scene(channel, "Gaming"), await scene(channel, "Pause")];
+    const frame = { w: 800, h: 600, x: 10, y: 20, sw: 30 };
+
+    // A is off in the first scene and on in „IRL“, B is on in the first one, in „Gaming“ and in „Pause“.
+    const a = await createAlert(channel, "A", frame);
+    const b = await createAlert(channel, "B", frame);
+    const d = await newAlert(channel, "D");
+    await createRuleFor(channel, 0, a);
+    await createRuleFor(channel, 1, b);
+    await placeIn(channel, "main", a, false);
+    await placeIn(channel, irl, a, true, { x: 5, y: 60, sw: 25 });
+    await placeIn(channel, gaming, b, true, { x: 40, y: 50, sw: 20 });
+    await placeIn(channel, pause, b, true, { x: 1, y: 2, sw: 3 });
+    await placeIn(channel, gaming, d, true, { x: 7, y: 8, sw: 9 });
+
+    // A widget that is shown in two scenes, and one that will be deleted by v0.11.0.
+    const words = await newWidget(channel);
+    await changeWidget(channel, words, { overlay: irl.key, place: { x: 1, y: 2, sw: 30 } });
+    await show(channel, words);
+    const image = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Sponsoren" });
+    await changeWidget(channel, image, { overlay: gaming.key, place: { x: 3, y: 4, sw: 20 } });
+
+    // Topfi lies in „Gaming“.
+    await call(channel, "PUT", "/topfi", { embed: { subtitles: false } });
+    await sql(channel, "UPDATE kv SET value = json_set(value, '$.overlay', ?) WHERE key = 'topfi'", gaming.key);
+
+    // Deleted before the way back: a scene, whose places stay, and an alert.
+    await call(channel, "DELETE", `/overlays/${String(pause.key)}`, identity(pause));
+    const sceneDeleted = await lastSeq(channel);
+    const dRows = (await alertRows(channel)).filter((row) => row.alert_record_id === d.record_id);
+    const dDeleted = await remove(channel, "/alerts", await alertNow(channel, d));
+
+    const rows = await alertRows(channel);
+    const places = await widgetPlaces(channel);
+    const scenes = await sql(channel, "SELECT * FROM overlay ORDER BY id");
+
+    // v0.11.0: move an alert, create one with its rule, work with widgets and the settings of Topfi.
+    const moved = { w: 800, h: 600, x: 55, y: 45, sw: 15 };
+    let c: Json = {};
+    let bMoved = 0;
+    let settingsSaved = 0;
+    let imageDeleted = 0;
+    await asV0110(channel, async () => {
+      await move(channel, await alertNow(channel, b), moved);
+      bMoved = await lastSeq(channel);
+      c = await createAlert(channel, "C", frame);
+      await createRuleFor(channel, 2, c);
+      await call(channel, "POST", `/widgets/${String(words.id)}/hide`);
+      await show(channel, words);
+      const now = (await widgets(channel)).find(({ id }) => id === image.id)!;
+      await call(channel, "DELETE", `/widgets/${String(image.id)}`, identity(now));
+      imageDeleted = await lastSeq(channel);
+      await call(channel, "PUT", "/topfi", { embed: { subtitles: true } });
+      settingsSaved = await lastSeq(channel);
+    });
+    // Two runs within one millisecond would not be told apart.
+    await sql(channel, "UPDATE widget_live SET shown_at = shown_at + 1");
+
+    // Up again.
+    await evictDurableObject(stub);
+    await channel.rpc.suppressAlarmsForTest!(true);
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
+
+    expect(await sql(channel, "SELECT * FROM overlay ORDER BY id")).toEqual(scenes);
+    expect(await alertRows(channel)).toEqual(rows);
+    expect(await widgetPlaces(channel)).toEqual(places.filter((row) => row.widget_id === words.id));
+    expect(await topfiSettings(channel)).toMatchObject({ overlay: gaming.key, embed: { subtitles: true } });
+    expect((await alertNow(channel, c)).places).toMatchObject([{ overlay: "main", on: true }]);
+    expect((await alertNow(channel, c)).places).toHaveLength(1);
+    expect((await alertNow(channel, a)).places).toMatchObject([{ overlay: "main", on: false }, { overlay: irl.key, on: true }]);
+    // The run that v0.11.0 began is in the first scene only, although rows of the run before are left.
+    expect((await widgets(channel))[0]).toMatchObject({ id: words.id, shown_in: ["main"] });
+
+    // Each alert plays in its scenes at its place there, and in no other one.
+    const main = await openOverlay(channel);
+    const pageOf = async (target: Json): Promise<Awaited<ReturnType<typeof openPage>>> => {
+      const { overlays } = await call(channel, "GET", "/overlays");
+      const { url } = (overlays as Json[]).find(({ key }) => key === target.key)!;
+      const page = await openPage((request) => handleRequest(request, testEnv), (url as string).split("/").at(-1)!);
+      sockets.add(page.socket);
+      await page.settle();
+      return page;
+    };
+    const pages = { main, irl: await pageOf(irl), gaming: await pageOf(gaming) };
+    const alertsOf = (name: keyof typeof pages): Json[] => (pages[name].messages as Json[]).filter(({ t }) => t === "alert");
+    const expected = [
+      { index: 0, at: { irl: { x: 5, y: 60, sw: 25 } } },
+      { index: 1, at: { main: { x: 55, y: 45, sw: 15 }, gaming: { x: 40, y: 50, sw: 20 } } },
+      { index: 2, at: { main: { x: 10, y: 20, sw: 30 } } }
+    ] as const;
+    const seen = { main: 0, irl: 0, gaming: 0 };
+    for (const { index, at } of expected) {
+      const [name, type, version] = TYPES[index];
+      const messageId = `rollback-v0110-${name}`;
+      const event = fixtureFor(type, { broadcasterId: channel.id, actorId: `viewer-${name}` });
+      expect(await channel.rpc.ingest!(type, version, messageId, Date.now(), event, { isTest: true })).toBe("accepted");
+      await channel.rpc.processQueuedAlertForTest!();
+      const targets = Object.entries(at) as Array<[keyof typeof pages, Json]>;
+      for (const [target] of targets) seen[target] += 1;
+      await vi.waitFor(() => expect([alertsOf("main").length, alertsOf("irl").length, alertsOf("gaming").length], name)
+        .toEqual([seen.main, seen.irl, seen.gaming]));
+      for (const [target, place] of targets) {
+        const message = alertsOf(target).at(-1)!;
+        expect(message.scene.place, `${name} in ${target}`).toMatchObject(place);
+        for (const t of ["started", "done"]) {
+          pages[target].socket.send(JSON.stringify({ t, id: message.id, delivery_id: message.delivery_id, reason: "ok" }));
+        }
+      }
+      await vi.waitFor(async () => expect(await sql(channel, "SELECT status FROM event WHERE message_id = ?", messageId))
+        .toEqual([{ status: "done" }]));
+    }
+
+    // Restoring what was deleted before the way back: the places count again.
+    await restore(channel, dDeleted);
+    expect((await alertRows(channel)).filter((row) => row.alert_record_id === d.record_id)).toEqual(dRows);
+    await restore(channel, sceneDeleted);
+    expect((await alertNow(channel, b)).places).toContainEqual({ overlay: pause.key, on: true, place: { x: 1, y: 2, sw: 3 } });
+
+    // Restoring what v0.11.0 recorded. Its print of B knows no scenes, so the plan reports B as changed since then, although
+    // nobody touched it: a known limit, which does not stand in the way of restoring.
+    const bRows = (await alertRows(channel)).filter((row) => row.alert_record_id === b.record_id);
+    expect(element(await check(channel, [bMoved]), b.record_id as string)).toMatchObject({ status: "full", overwrites: {} });
+    await restore(channel, bMoved);
+    expect((await alertNow(channel, b)).doc.frame).toEqual(frame);
+    expect((await alertRows(channel)).filter((row) => row.alert_record_id === b.record_id)).toEqual(bRows);
+    await restore(channel, imageDeleted);
+    expect((await widgets(channel)).find(({ name }) => name === "Sponsoren")!.places)
+      .toMatchObject([{ overlay: "main" }, { overlay: gaming.key, place: { x: 3, y: 4, sw: 20 } }]);
+    await restore(channel, settingsSaved);
+    expect(await topfiSettings(channel)).toMatchObject({ overlay: gaming.key, embed: { subtitles: false } });
   });
 });
