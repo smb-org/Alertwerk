@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AlertTarget } from "../../src/channel/delivery";
 import { alertIdFromPlan, chooseMedia, reserveNextMedia, type MediaChoiceContext } from "../../src/channel/media-choice";
 import type { EventSqlRow } from "../../src/channel/types";
 import { createStandardAlertDocument } from "../../src/composition-presets";
@@ -347,14 +348,15 @@ describe("media choice before playback", () => {
     await runInDurableObject(test.stub, async (instance, state) => {
       const channel = instance as unknown as {
         getOwner(role: "overlay"): WebSocket; fetcher: typeof fetch;
-        buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number, deadlineAt: number,
+        buildAndSendReservedAlert(row: EventSqlRow, targets: AlertTarget[], deadlineAt: number,
           fetcher: typeof fetch): Promise<void>;
       };
       const owner = channel.getOwner("overlay");
       const { ownerGen } = owner.deserializeAttachment() as { ownerGen: number };
       state.storage.sql.exec("UPDATE event SET status = 'playing', phase = 'prep', deadline_at = ?, owner_gen = ? WHERE seq = ?",
         Date.now() + 10_000, ownerGen, stale.seq);
-      await channel.buildAndSendReservedAlert(stale, owner, ownerGen, Date.now() + 8_000, channel.fetcher);
+      await channel.buildAndSendReservedAlert(stale, [{ overlay: { key: "main", view: null }, socket: owner, ownerGen }],
+        Date.now() + 8_000, channel.fetcher);
     });
     await vi.waitFor(() => expect(test.overlay.alerts()).toHaveLength(1));
     expect(test.overlay.alerts()[0]!.scene.layers.some((layer) => layer.text === "Frischer Text")).toBe(true);

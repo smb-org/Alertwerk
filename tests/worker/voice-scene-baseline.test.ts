@@ -173,7 +173,10 @@ function expectDelivery(actual: DeliveryText, name: keyof typeof EXPECTED_DELIVE
 
 function expectTexts(actual: DeliveryText, expected: DeliveryText): void {
   expect(actual.packet).toBe(expected.packet);
-  expect(actual.render).toBe(expected.render);
+  // `overlays` came later than the references. Everything else is compared as text, in its order.
+  const { overlays, ...render } = JSON.parse(actual.render) as Record<string, unknown>;
+  expect(JSON.stringify(render)).toBe(expected.render);
+  expect(overlays).toEqual({ main: "sent" });
 }
 
 describe("delivery baseline without an order of speech", () => {

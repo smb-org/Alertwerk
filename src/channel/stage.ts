@@ -18,13 +18,18 @@ import {
   isRecord, parseJson, isTwitchId, numberInRange, getEventActor, readAttachment, send, requiresFx,
   safeAvatarUrl
 } from "./helpers";
-import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
+import { MAIN_OVERLAY, QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
 import { prepareAlertSpeech, type AlertSpeech } from "./alert-speech";
 import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
 import { markPersonalMediaPlayed } from "./personal-media";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
-import { sceneForPage, supportsTrim, supportsVoiceParts } from "./overlay-caps";
-import { composeAlertScene, readSceneMedia, type AlertScene, type AlertSceneInput } from "./scene-media";
+import {
+  allTargetsSupport, isReserved, selectTargets, type AlertTarget, type DeliveryStates
+} from "./delivery";
+import { sceneForTarget, supportsTrim, supportsVoiceParts } from "./overlay-caps";
+import {
+  composeAlertScene, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
+} from "./scene-media";
 import { systemActor } from "./changes/actor";
 import { changeElement } from "./changes/element";
 import { ChannelTopfi } from "./topfi";
@@ -62,10 +67,10 @@ export abstract class ChannelStage extends ChannelTopfi {
     const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
     const hasTopfiWork = actions.some((action) => action.type === "topfi") &&
       !(isRecord(plan) && isRecord(plan.topfi) && typeof plan.topfi.local === "string");
-    const hasOwner = (): boolean => (syncOwner ? this.getOwner("overlay") : this.findOwner("overlay")) !== null;
+    const hasTarget = (): boolean => next !== null && this.alertTargets(next, syncOwner).length > 0;
     return {
       oldestReceivedAt,
-      deliverable: this.readStageHolder() === null && (hasOwner() || hasTopfiWork)
+      deliverable: this.readStageHolder() === null && (hasTarget() || hasTopfiWork)
     };
   }
 
@@ -73,6 +78,12 @@ export abstract class ChannelStage extends ChannelTopfi {
     return this.ctx.storage.sql.exec<EventSqlRow>(
       "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
     ).toArray()[0] ?? null;
+  }
+
+  /** The pages an event would go to now. For the first scene through `getOwner`, which keeps Topfi in sync. */
+  protected alertTargets(row: EventSqlRow, syncOwner = true): AlertTarget[] {
+    return selectTargets(this.deliveryOverlays(alertIdFromPlan(parseJson(row.plan))), (key) =>
+      key === MAIN_OVERLAY && syncOwner ? this.getOwner("overlay") : this.findOwner("overlay", key));
   }
 
   protected async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
@@ -510,10 +521,13 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   protected async processQueuedAlert(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     if (this.readStageHolder()) return;
-    const owner = this.getOwner("overlay");
-    if (!owner) return;
+    // Also without a queued event: a change of the page is noticed here.
+    this.getOwner("overlay");
     const row = this.nextQueuedEvent();
     if (!row) return;
+    const targets = this.alertTargets(row);
+    const first = targets[0];
+    if (!first) return;
     if (row.received_at <= now - QUEUE_TTL_MS) {
       this.expireQueueEvent(row.seq, now, "queue_ttl");
       return;
@@ -524,35 +538,35 @@ export abstract class ChannelStage extends ChannelTopfi {
     const topfiAction = queuedActions.find((action) => action.type === "topfi");
     if (topfiAction && !(isRecord(queuedPlan) && isRecord(queuedPlan.topfi) &&
         typeof queuedPlan.topfi.local === "string")) return;
-    const attachment = readAttachment(owner);
     const queuedRenderValue = parseJson(row.render);
     const queuedRender: Record<string, unknown> = isRecord(queuedRenderValue) ? { ...queuedRenderValue } : {};
     delete queuedRender.reason;
     delete queuedRender.at;
     const reserved = this.ctx.storage.transactionSync(() => {
-      if (this.readStageHolder() || this.getOwner("overlay") !== owner) return false;
+      if (this.readStageHolder() || !isReserved(targets, this.alertTargets(row))) return false;
       const updated = this.ctx.storage.sql.exec(
         `UPDATE event SET status = 'playing', phase = 'prep', deadline_at = ?, owner_gen = ?, render = ?
-         WHERE seq = ? AND status = 'queued'`, now + 10_000, attachment.ownerGen,
+         WHERE seq = ? AND status = 'queued'`, now + 10_000, first.ownerGen,
         JSON.stringify(queuedRender), row.seq
       );
       return updated.rowsWritten === 1 || this.ctx.storage.sql.exec<{ seq: number }>(
         "SELECT seq FROM event WHERE seq = ? AND status = 'playing' AND phase = 'prep' AND owner_gen = ?",
-        row.seq, attachment.ownerGen
+        row.seq, first.ownerGen
       ).toArray().length === 1;
     });
     if (!reserved) return;
-    await this.buildAndSendReservedAlert(row, owner, attachment.ownerGen, deadlineAt, fetcher);
+    await this.buildAndSendReservedAlert(row, targets, deadlineAt, fetcher);
   }
 
   /**
    * The one way an alert reaches the overlay: queue, Topfi fallback and replay. Preparation may wait on the network
-   * and reads no media lengths and no trim. If the owner changed meanwhile, or its page lost `voice_parts` while
-   * speech parts were prepared, the event returns to the queue. After that check one synchronous section reads
-   * capability and media, builds the scene, stores it and sends it; a trim saved before that section counts here,
-   * one saved after it counts for the next delivery.
+   * and reads no media lengths and no trim. `targets` are the pages it was reserved for. If none of them is a target
+   * any more, or a page of now has no `voice_parts` while speech parts were prepared, the event returns to the queue;
+   * otherwise it goes to all targets of now. After that check one synchronous section reads capabilities and media,
+   * builds the scene once, adapts it to each target, stores it and sends it; a trim saved before that section counts
+   * here, one saved after it counts for the next delivery.
    */
-  protected async buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number,
+  protected async buildAndSendReservedAlert(row: EventSqlRow, targets: AlertTarget[],
     deadlineAt: number, fetcher: typeof fetch): Promise<void> {
     let choiceLayerId: string | null = null;
     let prepared: PreparedAlert | null = null;
@@ -582,19 +596,21 @@ export abstract class ChannelStage extends ChannelTopfi {
         // From here on only the plan read by the choice counts, row.plan may be outdated.
         const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
         choiceLayerId = (chosen.choice ?? chosen.replace)?.layer_id ?? null;
-        prepared = await this.prepareAlertScene(row, chosen, supportsVoiceParts(owner), deadlineAt, fetcher);
+        prepared = await this.prepareAlertScene(row, chosen, allTargetsSupport(targets, supportsVoiceParts),
+          deadlineAt, fetcher);
       }
     } catch {
       fail(replay ? "replay_scene_unavailable" : "scene_build_failed");
       return;
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
-    const liveAttachment = readAttachment(owner);
-    // Der Text der Teile passt nur zu einer Seite mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
-    const voicePartsLost = Boolean(prepared?.speech.voice) && !supportsVoiceParts(owner);
+    // One synchronous section from here to the last `send`: no await may come in between.
+    const live = current ? this.alertTargets(current) : [];
+    const voiceParts = allTargetsSupport(live, supportsVoiceParts);
+    // Der Text der Teile passt nur zu Seiten mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
+    const voicePartsLost = Boolean(prepared?.speech.voice) && !voiceParts;
     if (!current || current.status !== "playing" || current.phase !== "prep" ||
-        current.owner_gen !== ownerGen || liveAttachment.ownerGen !== ownerGen ||
-        !this.isOwner(owner, "overlay") || voicePartsLost) {
+        current.owner_gen !== targets[0]?.ownerGen || !isReserved(targets, live) || voicePartsLost) {
       if (current?.status === "playing" && current.phase === "prep" && current.started_seen === 0) {
         const currentRender = parseJson(current.render);
         const render: Record<string, unknown> = isRecord(currentRender) ? { ...currentRender } : {};
@@ -608,25 +624,30 @@ export abstract class ChannelStage extends ChannelTopfi {
       }
       return;
     }
-    // One synchronous section from here to `send`: no await may come in between.
-    const canTrim = supportsTrim(owner);
+    const canTrim = allTargetsSupport(live, supportsTrim);
     let built: AlertScene;
+    let deadlineMs: number;
+    let deliveries: Array<{ target: AlertTarget; scene: ResolvedScene }>;
     try {
       built = stored ?? composeAlertScene(prepared!.input,
         readSceneMedia(this.ctx.storage.sql, prepared!.input.doc, this.readKv("overlay_media_token")));
+      const trim = canTrim ? built.trim : null;
+      const scene = trim ? applySceneTrim(built.scene, trim) : built.scene;
+      deadlineMs = trim ? trim.deadline_ms : built.deadlineMs;
+      // Adapted for every target before anything is written: a failure here must not leave some of them playing.
+      deliveries = live.map((target) => ({ target, scene: sceneForTarget(scene, target, voiceParts) }));
     } catch {
       fail("scene_build_failed");
       return;
     }
-    const sent = canTrim && built.trim
-      ? { scene: applySceneTrim(built.scene, built.trim), deadlineMs: built.trim.deadline_ms }
-      : { scene: built.scene, deadlineMs: built.deadlineMs };
     const deliveryId = crypto.randomUUID();
-    const playbackDeadlineAt = Date.now() + sent.deadlineMs + 3_000;
+    const playbackDeadlineAt = Date.now() + deadlineMs + 3_000;
     const existingRender = parseJson(current.render);
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
     render.scene = built.scene;
     render.deadline_ms = built.deadlineMs;
+    const states: DeliveryStates = Object.fromEntries(live.map(({ overlay }) => [overlay.key, "sent" as const]));
+    render.overlays = states;
     // The plan keeps the choice; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (prepared) {
@@ -646,17 +667,18 @@ export abstract class ChannelStage extends ChannelTopfi {
     this.ctx.storage.sql.exec(
       `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,
          deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
-      deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
+      deliveryId, live[0]!.ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
     markPersonalMediaPlayed(this.ctx.storage.sql, parseJson(current.plan), render);
-    send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: sent.deadlineMs,
-      scene: sceneForPage(sent.scene, owner) });
+    for (const { target, scene } of deliveries) {
+      send(target.socket, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: deadlineMs, scene });
+    }
     this.prefetchIfDue();
   }
 
   /**
    * Network part of a new scene: avatar, raid category, AI text and speech. Reads no media lengths and no trim.
-   * `voiceParts`: whether the page can play `tts.order`; read before the synthesis, because it decides on the text.
+   * `voiceParts`: whether all targets can play `tts.order`; read before the synthesis, because it decides on the text.
    */
   private async prepareAlertScene(row: EventSqlRow, { plan: planValue, choice, replace }: ReturnType<typeof chooseMedia>,
     voiceParts: boolean, deadlineAt: number, fetcher: typeof fetch): Promise<PreparedAlert> {
@@ -872,30 +894,4 @@ function pickFxFields(value: Record<string, unknown>): Record<string, string | n
     if (typeof value[key] === "string" || typeof value[key] === "number") output[key] = value[key] as string | number;
   }
   return output;
-}
-
-function refreshMediaUrl(value: unknown, token: string | null): unknown {
-  if (typeof value !== "string" || !value.startsWith("/media/")) return value;
-  if (!token) throw new Error("replay_media_token_unavailable");
-  const url = new URL(value, "https://alertwerk.invalid");
-  url.searchParams.set("t", token);
-  return `${url.pathname}${url.search}${url.hash}`;
-}
-
-function refreshSceneMediaCredentials(value: unknown, token: string | null): unknown {
-  if (!isRecord(value)) return value;
-  const scene = structuredClone(value);
-  if (isRecord(scene.sound)) scene.sound.url = refreshMediaUrl(scene.sound.url, token);
-  if (isRecord(scene.tts)) scene.tts.url = refreshMediaUrl(scene.tts.url, token);
-  if (isRecord(scene.voice_order) && Array.isArray(scene.voice_order.parts)) {
-    scene.voice_order.parts = scene.voice_order.parts.map((part) =>
-      isRecord(part) ? { ...part, url: refreshMediaUrl(part.url, token) } : part);
-  }
-  if (Array.isArray(scene.layers)) {
-    scene.layers = scene.layers.map((layer) => {
-      if (!isRecord(layer) || !isRecord(layer.media)) return layer;
-      return { ...layer, media: { ...layer.media, url: refreshMediaUrl(layer.media.url, token) } };
-    });
-  }
-  return scene;
 }

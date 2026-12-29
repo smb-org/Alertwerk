@@ -15,6 +15,7 @@ import {
 } from "./constants";
 import { MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelAdmin } from "./admin";
+import type { DeliveryOverlay } from "./delivery";
 import type { WidgetTiming } from "./widgets/chat-tap";
 import { parseSevenTvEmotes, SEVENTV_CHANNEL_KEY, SEVENTV_TEST_KEY, storeSevenTv } from "./widgets/seventv";
 
@@ -1239,6 +1240,20 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.requireTestMode();
     const owner = this.getOwner(role);
     return owner ? readAttachment(owner).helloAt : null;
+  }
+
+  /** Replaces the scenes every alert is in; null restores the real ones. */
+  setDeliveryOverlaysForTest(overlays: DeliveryOverlay[] | null): void {
+    this.requireTestMode();
+    this.deliveryOverlaysOverrideForTest = overlays;
+  }
+
+  /** Puts the open page with this `helloAt` into a scene. */
+  setSocketOverlayForTest(helloAt: number, overlay: string): void {
+    this.requireTestMode();
+    const socket = this.getWebSockets("overlay").find((candidate) => readAttachment(candidate).helloAt === helloAt);
+    if (!socket) throw new TypeError("overlay_socket_missing");
+    socket.serializeAttachment({ ...readAttachment(socket), overlay });
   }
 
   async setAutoResponseFreshnessForTest(helloAt: number, fresh: boolean): Promise<void> {

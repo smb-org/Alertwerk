@@ -508,6 +508,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const render: Record<string, unknown> = { ...sourceRenderValue, replay_of: source.seq, fx: [] };
     delete render.reason;
     delete render.at;
+    // Where the original was sent; the replay gets its own targets.
+    delete render.overlays;
     const plan = { replay_of: source.seq, rule_id: source.rule_id, choice_index: source.choice_index,
       replayed_by: replayedBy && isTwitchId(replayedBy) ? replayedBy : null,
       ctx: {}, actions: [], text_override: null };

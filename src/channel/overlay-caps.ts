@@ -1,5 +1,7 @@
 import type { ResolvedScene } from "../shared/types";
+import type { AlertTarget } from "./delivery";
 import { readAttachment } from "./helpers";
+import { refreshSceneMediaCredentials } from "./scene-media";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
 export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image"] as const;
@@ -36,12 +38,22 @@ export function supportsWidgets(socket: WebSocket | null): boolean {
   return supports(socket, "widgets");
 }
 
-/** Die Szene, wie die Seite sie bekommt: ohne `voice_parts` nie mit `voice_order`, dann spielt sie nur `scene.tts`. */
-export function sceneForPage(scene: ResolvedScene, socket: WebSocket): ResolvedScene {
-  if (!scene.voice_order || supportsVoiceParts(socket)) return scene;
-  const plain = { ...scene };
-  delete plain.voice_order;
-  return plain;
+/**
+ * The scene as the page of a target gets it. Without `voice_parts` (whether all targets have it) never with
+ * `voice_order`, the page then plays `scene.tts` only. The view of the target's scene replaces place and media token;
+ * a view without a token keeps the addresses. If nothing changes, this is the same object.
+ */
+export function sceneForTarget(scene: ResolvedScene, target: AlertTarget, voiceParts: boolean): ResolvedScene {
+  const { view } = target.overlay;
+  const dropOrder = Boolean(scene.voice_order) && !voiceParts;
+  if (!dropOrder && view === null) return scene;
+  const adapted = { ...scene };
+  if (dropOrder) delete adapted.voice_order;
+  if (view === null) return adapted;
+  if (view.place) adapted.place = view.place;
+  else delete adapted.place;
+  return view.mediaToken === null ? adapted
+    : refreshSceneMediaCredentials(adapted, view.mediaToken) as ResolvedScene;
 }
 
 /** A connected owner without `trim` while at least one video of the channel is trimmed. */
