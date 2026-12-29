@@ -67,6 +67,22 @@ describe("Testwerte-Fenster ohne Senden", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps typed keys away from the page behind", () => {
+    const onKeyDown = vi.fn();
+    render(<div onKeyDown={onKeyDown}><TestValuesDialog type="channel.raid" values={{}} onChange={vi.fn()} onClose={vi.fn()} /></div>);
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Name" }), { key: "Escape" });
+    expect(onKeyDown).not.toHaveBeenCalled();
+  });
+
+  it("leaves the reset to the caller when asked", () => {
+    const onChange = vi.fn();
+    const onReset = vi.fn();
+    show({ type: "channel.raid", onChange, onReset });
+    fireEvent.click(screen.getByRole("button", { name: "Zurücksetzen" }));
+    expect(onReset).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("shows extra controls above the fields and leaves hidden ones out", () => {
     show({ type: "channel.subscription.message", hidden: ["user_name"], children: <p>Wahl</p> });
     expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
@@ -109,6 +125,40 @@ describe("Vorgaben von außen", () => {
     show({ type: "channel.channel_points_custom_reward_redemption.add", defaults: { "reward.cost": 20_000 } });
     expect(range(/Punkte/u).step).toBe("100");
     expect(range(/Punkte/u).max).toBe("20000");
+  });
+
+  it("keeps the limit it opened with while an own value gets smaller", () => {
+    show({ type: "channel.raid", start: { viewers: "900" } });
+    fireEvent.change(range(/Zuschauer/u), { target: { value: "20" } });
+    expect(range(/Zuschauer/u).max).toBe("900");
+    fireEvent.click(screen.getByRole("button", { name: "Zurücksetzen" }));
+    expect(range(/Zuschauer/u).max).toBe("900");
+    expect(range(/Zuschauer/u).value).toBe("5");
+  });
+
+  it("keeps the finer step it opened with", () => {
+    show({ type: "channel.channel_points_custom_reward_redemption.add", start: { "reward.cost": "150" } });
+    expect(range(/Punkte/u).step).toBe("1");
+    fireEvent.change(range(/Punkte/u), { target: { value: "300" } });
+    expect(range(/Punkte/u).step).toBe("1");
+  });
+
+  it("reaches round values from a preset below the lower limit", () => {
+    show({ type: "channel.channel_points_custom_reward_redemption.add", defaults: { "reward.cost": 50 } });
+    expect(range(/Punkte/u)).toMatchObject({ min: "50", step: "1", value: "50" });
+    cleanup();
+    show({ type: "channel.channel_points_custom_reward_redemption.add", defaults: { "reward.cost": 0 } });
+    expect(range(/Punkte/u)).toMatchObject({ min: "0", step: "100", value: "0" });
+  });
+
+  it("falls back to the sample event for an empty or invalid preset", () => {
+    for (const preset of [Number.NaN, "", null, "abc"]) {
+      show({ type: "channel.raid", defaults: { viewers: preset } });
+      expect(range(/Zuschauer/u), String(preset)).toMatchObject({ min: "1", max: "500", value: "5" });
+      cleanup();
+    }
+    show({ type: "channel.raid", defaults: { from_broadcaster_user_name: "" } });
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveAttribute("placeholder", "Raider42");
   });
 
   it("names the preset tier and keeps tier 1 selectable", () => {

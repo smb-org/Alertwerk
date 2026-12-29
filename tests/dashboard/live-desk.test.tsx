@@ -73,6 +73,44 @@ describe("Pult", () => {
     expect(tests(calls)[0]!.body).toEqual({ type: "channel.cheer", run_fx: true });
   });
 
+  describe("Testwerte eines Felds", () => {
+    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+    const open = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Testwerte: Raid" }));
+      return within(screen.getByRole("dialog"));
+    };
+
+    it("sends own values and the box of the window", async () => {
+      const calls = api();
+      vi.stubGlobal("confirm", vi.fn(() => true));
+      renderDashboard(desk());
+      const dialog = open();
+      fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Kim" } });
+      fireEvent.change(dialog.getByRole("slider", { name: /Zuschauer/u }), { target: { value: "64" } });
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Aktionen ausführen" }));
+      fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() => expect(tests(calls)).toHaveLength(1));
+      expect(tests(calls)[0]!.body).toEqual({ type: "channel.raid", run_fx: true,
+        fields: { from_broadcaster_user_name: "Kim", viewers: 64 } });
+      // Der Haken ist derselbe wie im Pult.
+      expect(screen.getByRole("checkbox", { name: "Aktionen ausführen" })).toBeChecked();
+    });
+
+    it("sends nothing on Abbrechen and leaves a plain test plain", async () => {
+      const calls = api();
+      renderDashboard(desk());
+      const dialog = open();
+      fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Kim" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Abbrechen" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(tests(calls)).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "Raid" }));
+      await waitFor(() => expect(tests(calls)).toHaveLength(1));
+      expect(tests(calls)[0]!.body).toEqual({ type: "channel.raid", run_fx: false });
+    });
+  });
+
   it("sends only changed values", () => {
     expect(testBodyFields("channel.raid", {})).toBeUndefined();
     expect(testBodyFields("channel.raid", { viewers: "64", from_broadcaster_user_name: " " })).toEqual({ viewers: 64 });

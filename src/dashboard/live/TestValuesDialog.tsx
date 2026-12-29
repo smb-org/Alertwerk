@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { eventLabels } from "../labels";
 import { testFields, type TestField } from "./test-values";
 import "../styles/test-values.css";
@@ -9,7 +9,7 @@ type Values = Record<string, string>;
  * Testwerte als Überlagerung: ein natives Dialogfenster, Escape schließt und der Fokus geht zurück.
  * Mit `send` sendet der Fuß den Test (Pult); ohne gelten Änderungen sofort, der Fuß setzt zurück oder schließt.
  */
-export function TestValuesDialog({ type, values, onChange, defaults, hidden, children, send, onClose }: {
+export function TestValuesDialog({ type, values, onChange, defaults, hidden, children, send, onReset, onClose }: {
   type: string; values: Values; onChange: (values: Values) => void;
   /** Vorgaben je Pfad statt der Werte aus dem Beispielereignis. */
   defaults?: Record<string, unknown>;
@@ -18,6 +18,8 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   /** Weitere Bedienelemente über den Feldern; Knöpfe darin brauchen `type="button"`, sonst nimmt Enter sie. */
   children?: ReactNode;
   send?: { runActions: boolean; onRunActions: (value: boolean) => void; onSend: (values: Values) => void };
+  /** „Zurücksetzen“, wenn dazu mehr gehört als die Felder. */
+  onReset?: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -30,6 +32,8 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
   const set = (path: string, value: string) => onChange({ ...values, [path]: value });
 
   return <dialog ref={ref} className="lv-values" aria-labelledby="lv-values-title"
+    // Was hier getippt wird, erreicht die Seite dahinter nicht.
+    onKeyDown={(event) => event.stopPropagation()}
     onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <form onSubmit={(event) => { event.preventDefault(); if (send) send.onSend(values); else onClose(); }}>
       <h2 id="lv-values-title">Testwerte: {eventLabels[type] ?? "Ereignis"}</h2>
@@ -46,13 +50,16 @@ export function TestValuesDialog({ type, values, onChange, defaults, hidden, chi
           <button type="button" onClick={onClose}>Abbrechen</button>
           <button type="submit" className="btn-primary">Test senden</button>
         </> : <>
-          <button type="button" onClick={() => onChange({})}>Zurücksetzen</button>
+          <button type="button" onClick={onReset ?? (() => onChange({}))}>Zurücksetzen</button>
           <button type="submit" className="btn-primary">Fertig</button>
         </>}
       </footer>
     </form>
   </dialog>;
 }
+
+/** Ohne brauchbare Vorgabe, etwa bei einer unfertigen Bedingung, gilt der Wert des Beispielereignisses. */
+const usable = (preset: unknown): boolean => preset !== undefined && preset !== null && preset !== "" && !Number.isNaN(preset);
 
 function Control({ field, own, preset, onChange }: {
   field: TestField; own: string | undefined; preset: unknown; onChange: (value: string) => void;
@@ -64,18 +71,25 @@ function Control({ field, own, preset, onChange }: {
       {field.options.filter((option) => option !== fallback).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>;
   }
-  if (field.kind === "number") {
-    const base = Number(preset ?? field.value);
-    const value = Number(own ?? base);
-    // Eine Vorgabe aus einer Bedingung darf außerhalb liegen: Grenzen und Schritt geben nach, statt sie zu kappen.
-    const min = Math.min(field.min, base, value);
-    const step = [base, value].every((number) => (number - min) % field.step === 0) ? field.step : 1;
-    return <span className="lv-range">
-      <input type="range" min={min} max={Math.max(field.max, base, value)} step={step} value={value}
-        onChange={(event) => onChange(event.currentTarget.value)} />
-      <output>{value.toLocaleString("de-DE")}</output>
-    </span>;
-  }
-  return <input type="text" maxLength={200} autoComplete="off" placeholder={String(preset ?? field.hint)} value={own ?? ""}
+  if (field.kind === "number") return <NumberControl field={field} own={own} preset={preset} onChange={onChange} />;
+  return <input type="text" maxLength={200} autoComplete="off" placeholder={String(usable(preset) ? preset : field.hint)} value={own ?? ""}
     onChange={(event) => onChange(event.currentTarget.value)} />;
+}
+
+function NumberControl({ field, own, preset, onChange }: {
+  field: Extract<TestField, { kind: "number" }>; own: string | undefined; preset: unknown; onChange: (value: string) => void;
+}) {
+  const base = usable(preset) && Number.isFinite(Number(preset)) ? Number(preset) : field.value;
+  const value = own ? Number(own) : base;
+  // Eine Vorgabe aus einer Bedingung darf außerhalb liegen: Grenzen und Schritt geben nach, statt sie zu kappen.
+  // Solange das Fenster offen ist, geben sie nur weiter nach; sonst spränge die Skala beim Ziehen.
+  const [range, setRange] = useState({ min: field.min, max: field.max, step: field.step });
+  const min = Math.min(range.min, base, value);
+  const max = Math.max(range.max, base, value);
+  const step = [base, value].every((number) => (number - field.min) % field.step === 0) ? range.step : 1;
+  if (min !== range.min || max !== range.max || step !== range.step) setRange({ min, max, step });
+  return <span className="lv-range">
+    <input type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(event.currentTarget.value)} />
+    <output>{value.toLocaleString("de-DE")}</output>
+  </span>;
 }
