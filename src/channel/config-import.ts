@@ -29,6 +29,7 @@ import {
   applyOverlayImport, exportOverlays, NO_OVERLAYS, readAlertPlaceSection, readOverlaySection, readWidgetPlaces, type OverlayImport,
   type Report, type SkippedPlace
 } from "./overlays/transfer";
+import { removeAllAddresses } from "./widgets/addresses";
 import { clearWidgetLive } from "./widgets/live";
 import { decodeWidgetSettings, encodeWidgetSettings, fieldsWithoutImage, widgetKindUsable } from "./widgets/store";
 
@@ -135,7 +136,8 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
  * Replaces the configuration with an export. Everything is validated with the validators of the normal API and
  * written in one transaction, together with one entry in the history that keeps all it replaces; any error leaves the
  * channel untouched, also a history without room for that. Media and webhook targets are matched in
- * this channel (media by name, kind and size; targets by name). References without a match reject the import
+ * this channel (media by name, kind and size; targets by name). The addresses of web pages are in no export, so all are gone
+ * afterwards. References without a match reject the import
  * with a list, unless `allowMissing` is set: then the sound of an alert is cleared, layers with such a media and
  * webhook actions are dropped, and an item of a widget keeps only its text.
  *
@@ -431,6 +433,7 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     clearWidgetLive(ctx);
     sql.exec("DELETE FROM widget_place");
     sql.exec("DELETE FROM widget");
+    removeAllAddresses(ctx);
     for (const { info, name, settings, places } of widgets) {
       const { id } = sql.exec<{ id: number }>(
         "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",

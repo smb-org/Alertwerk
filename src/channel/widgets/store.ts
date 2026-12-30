@@ -5,14 +5,15 @@ import {
   type WidgetKindInfo, type WidgetPlace, type WidgetView
 } from "../../shared/widgets";
 import type { ChangeContext } from "../changes/context";
-import { changeElement } from "../changes/element";
+import { changeElement, type SingleChange } from "../changes/element";
 import { tableLookup, type ReferenceLookup } from "../changes/lookup";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
-import { overlayWidgetOutdated } from "../overlay-caps";
+import { overlayWidgetDenied, overlayWidgetOutdated } from "../overlay-caps";
 import { readOverlays } from "../overlays/read";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
+import { addressHost, checkAddress, readAddresses, removeAddress, setAddress, usableAddress } from "./addresses";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
@@ -25,6 +26,8 @@ type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
   x: number | null; y: number | null; sw: number | null; shown_at: number | null; hide_at: number | null;
   data: string | null;
+  /** Since when it is shown in the scene it was read for; without a row there, since the run began. */
+  since: number | null;
   /** Whether the widget is shown in the scene it was read for. */
   is_here: number;
 };
@@ -53,7 +56,8 @@ export function listWidgets(ctx: WidgetContext): WidgetView[] {
   return readWidgets(ctx, null).map(view);
 }
 
-export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown },
+/** `address` is the one of a web page, which it can also get later. */
+export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown; address?: unknown },
   actor: ChangeActor, now: number): WidgetResult {
   const info = widgetKindInfo(input.kind);
   if (!info) return failure("widget_kind_unknown", 400);
@@ -65,6 +69,8 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
   if (!settings.ok) return invalid(settings.fields);
   const missing = missingImages(ctx, info.kind, settings.settings);
   if (missing.length > 0) return invalid(missing);
+  const address = enteredAddress(ctx, info.kind, input.address);
+  if (address && "ok" in address) return address;
   const kinds = ctx.sql.exec<{ kind: string }>("SELECT kind FROM widget").toArray();
   if (kinds.length >= WIDGET_LIMIT) return failure("widget_limit", 409);
   if (kinds.filter(({ kind }) => kind === info.kind).length >= info.max) {
@@ -73,19 +79,22 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
 
   const recordId = crypto.randomUUID();
   let id = 0;
-  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: recordId, actor, now }, () => {
+  const secret = address && addressChange(address.host, null);
+  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: recordId, actor, now, secret }, () => {
     // The id can be that of a deleted widget, so the revision has to be one the channel never had.
+    const revision = nextRestoredRevision(ctx);
     id = ctx.sql.exec<{ id: number }>(
       "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-      recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), nextRestoredRevision(ctx), now).one().id;
+      recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), revision, now).one().id;
     writePlace(ctx, id, MAIN_OVERLAY, DEFAULT_WIDGET_PLACE);
+    if (address) setAddress(ctx, recordId, { address: address.address, revision });
   }));
   return { ok: true, widget: readView(ctx, id) };
 }
 
-/** Changes only what `patch` names. Settings are replaced as a whole. */
+/** Changes only what `patch` names. Settings are replaced as a whole. The address that is stored already is no change. */
 export function updateWidget(ctx: WidgetContext, id: number,
-  patch: { name?: string; settings?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
+  patch: { name?: string; settings?: unknown; address?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
   const row = readWidgets(ctx, id)[0];
   if (!row) return failure("widget_not_found", 404);
   const conflict = identityConflict(row, patch);
@@ -103,10 +112,16 @@ export function updateWidget(ctx: WidgetContext, id: number,
     if (missing.length > 0) return invalid(missing);
     settings = encodeWidgetSettings(info, checked.settings);
   }
+  const entered = enteredAddress(ctx, row.kind, patch.address);
+  if (entered && "ok" in entered) return entered;
+  const known = readAddresses(ctx).get(row.record_id);
+  const address = entered && entered.address !== known?.address ? entered : null;
 
-  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
+  const secret = address && addressChange(address.host, known ? addressHost(known) : null);
+  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now, secret }, () => {
     ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
+    if (address) setAddress(ctx, row.record_id, { address: address.address, revision: row.revision + 1 });
   }));
   return { ok: true, widget: readView(ctx, id) };
 }
@@ -127,14 +142,15 @@ export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedI
 }
 
 /**
- * Removes a widget with its places, and hides it. `revision` is its last one: no later widget with this id gets it.
- * Checks nothing. Call it inside the transaction that records the deletion.
+ * Removes a widget with its places and its address, and hides it. `revision` is its last one: no later widget with this id
+ * gets it. Checks nothing. Call it inside the transaction that records the deletion.
  */
 export function removeWidgetRows(ctx: Pick<ChangeContext, "sql" | "readKv" | "writeKv">, id: number, revision: number): void {
   raiseRevisionHighWater(ctx, revision);
   writeHidden(ctx, id);
   ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ?", id);
-  ctx.sql.exec("DELETE FROM widget WHERE id = ?", id);
+  const [removed] = ctx.sql.exec<{ record_id: string }>("DELETE FROM widget WHERE id = ? RETURNING record_id", id).toArray();
+  if (removed) removeAddress(ctx, removed.record_id);
 }
 
 /** Whether the channel has to read its chat for a widget, shown or not: it may be shown by a command. */
@@ -151,6 +167,7 @@ export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null, 
   return ctx.sql.exec<WidgetRow>(
     `SELECT widget.id, widget.record_id, widget.kind, widget.name, widget.settings, widget.revision,
        place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data,
+       COALESCE(here.shown_at, live.shown_at) AS since,
        place.overlay IS NOT NULL AND live.shown_at IS NOT NULL AND (here.overlay IS NOT NULL OR place.overlay = '${MAIN_OVERLAY}' AND
          NOT EXISTS (SELECT 1 FROM widget_live_overlay AS run WHERE run.widget_id = widget.id AND run.run_at = live.shown_at)) AS is_here
      FROM widget LEFT JOIN widget_place AS place ON place.widget_id = widget.id AND place.overlay = ?
@@ -168,6 +185,7 @@ export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): Widget
 /** Turns rows of `readWidgets` into what the API delivers. Call it with the id of the rows, or with null for all. */
 function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) => WidgetView {
   const scenesOf = readWidgetScenes(ctx, readOverlays(ctx).map(({ key }) => key), only);
+  const addresses = readAddresses(ctx);
   let dataOf: ReturnType<typeof currentData> | undefined;
   const owners = new Map<string, WebSocket | null>();
   const ownerOf = (overlay: string): WebSocket | null => {
@@ -177,6 +195,7 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
   return (row) => {
     const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
     const { places, shownIn } = scenesOf(id);
+    const address = usableAddress(ctx, addresses.get(record_id));
     dataOf ??= currentData(ctx);
     return {
       id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
@@ -184,7 +203,9 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
       // Of the data only the notice: the rest is not meant for anybody outside.
       live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
       chat: widgetChatState(ctx, kind),
-      overlay_outdated: shownIn.some((overlay) => overlayWidgetOutdated(ownerOf(overlay), kind))
+      overlay_outdated: shownIn.some((overlay) => overlayWidgetOutdated(ownerOf(overlay), kind)),
+      overlay_denied: shownIn.some((overlay) => overlayWidgetDenied(ownerOf(overlay), kind)),
+      address_host: address ? addressHost(address) : null, address_revision: address?.revision ?? null
     };
   };
 }
@@ -216,6 +237,19 @@ function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: numbe
   if (name.length === 0 || name.length > WIDGET_NAME_MAX) return invalid([{ field: "name", code: "text" }]);
   const others = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
   return others.some((other) => other.id !== ownId) ? invalid([{ field: "name", code: "duplicate" }]) : null;
+}
+
+/** The checked address of a request, null if it names none. An error never repeats what was entered. */
+function enteredAddress(ctx: WidgetContext, kind: string, raw: unknown): { address: string; host: string } | StoreFailure | null {
+  if (raw === undefined) return null;
+  if (kind !== "web_page") return invalid([{ field: "address", code: "unknown_key" }]);
+  const checked = checkAddress(ctx, raw);
+  return checked.ok ? { address: checked.address, host: checked.host } : invalid([{ field: "address", code: checked.code }]);
+}
+
+/** What the history may tell of a new address. */
+function addressChange(host: string, before: string | null): SingleChange["secret"] {
+  return { field: "address", summary: { address_host: host, address_host_before: before } };
 }
 
 /** Every item whose medium is missing, in the trash or no image. The channel has a row for each it may use, own or not. */

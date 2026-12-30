@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { WidgetContext } from "../../src/channel/widgets/context";
 import { serverKind } from "../../src/channel/widgets/kinds";
 import { readWidgetLive, sendWidgetData, sendWidgets, shownWidgets, writeWidgetLiveData } from "../../src/channel/widgets/live";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
@@ -283,7 +284,7 @@ describe("every open page hears of", () => {
   it("new data of a shown widget", async () => {
     const { channel, widget, pages } = await setup();
     vi.spyOn(serverKind("hot_words"), "read").mockImplementation((stored) => stored);
-    vi.spyOn(serverKind("hot_words"), "view").mockImplementation((data) => ({ count: (data as Json | null)?.count ?? 0 }));
+    vi.spyOn(serverKind("hot_words"), "view").mockImplementation(({ data }) => ({ count: (data as Json | null)?.count ?? 0 }));
     await within(channel, (ctx) => { sendWidgetData(ctx, widget.id as number); });
     expect(await news(channel, ...pages)).toEqual([]);
     await show(channel, widget);
@@ -298,7 +299,7 @@ describe("every open page hears of", () => {
 });
 
 describe("what leaves the server", () => {
-  it("is display(settings) and view(data, settings), never what is stored", async () => {
+  it("is display(settings) and view of the data, never what is stored", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
     await sql(channel, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5,\"intern\":\"geheim\"}'");
@@ -318,7 +319,8 @@ describe("what leaves the server", () => {
     // The version of the settings is nothing a kind gets to see.
     expect(display).toHaveBeenLastCalledWith({ entries: 5, intern: "geheim" });
     expect(view).toHaveBeenCalledTimes(3);
-    expect(view).toHaveBeenLastCalledWith({ voters: ["geheim"] }, { entries: 5, intern: "geheim" }, [], expect.any(Function));
+    expect(view).toHaveBeenLastCalledWith({ data: { voters: ["geheim"] }, settings: { entries: 5, intern: "geheim" }, blockTerms: [],
+      mediaUrl: expect.any(Function), address: null, since: expect.any(Number) });
     expect(JSON.stringify(received)).not.toContain("geheim");
   });
 
@@ -396,6 +398,83 @@ describe("overlay_outdated", () => {
     await openOverlay(channel);
     await unplace(channel, widget);
     expect((await listed(channel))[0]).toMatchObject({ overlay_outdated: false, live: { notice: null } });
+  });
+});
+
+describe("a web page", () => {
+  const ADDRESS = "https://widget.example/eins";
+  const WEB_CAPS = [...CAPS, "web_page"];
+  const DENIED_CAPS = [...CAPS, "web_page_denied"];
+
+  async function openWith(channel: Channel, caps: string[]): Promise<Overlay> {
+    const overlay = await openOverlay(channel);
+    hello(overlay, caps);
+    await vi.waitFor(() => expect(overlay.messages.filter((message) => message.t === "widgets")).toHaveLength(1));
+    overlay.messages.length = 0;
+    return overlay;
+  }
+  /** A web page and a „Text und Bild“, both shown. */
+  async function webSetup(): Promise<{ channel: Channel; web: Json; banner: Json }> {
+    const channel = await addChannel();
+    const web = await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS });
+    const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
+    await show(channel, web);
+    await show(channel, banner);
+    return { channel, web, banner };
+  }
+  const itemsOf = async (channel: Channel, overlay: Overlay): Promise<Json[]> => {
+    const all = await widgetMessages(channel, overlay);
+    overlay.messages.length = 0;
+    return all.filter((message) => message.t === "widgets").at(-1)!.items as Json[];
+  };
+
+  it("goes only to pages that show web pages; everything else is the same for all", async () => {
+    const { channel, web, banner } = await webSetup();
+    const capable = await openWith(channel, WEB_CAPS);
+    const denied = await openWith(channel, DENIED_CAPS);
+    const old = await openWith(channel, CAPS);
+    const both = await openWith(channel, [...CAPS, "web_page", "web_page_denied"]);
+    await within(channel, (ctx) => { sendWidgets(ctx); });
+    const [withAddress, ...others] = [await itemsOf(channel, capable), await itemsOf(channel, denied),
+      await itemsOf(channel, old), await itemsOf(channel, both)];
+    expect(withAddress!.map(({ id }) => id)).toEqual([web.id, banner.id]);
+    expect(withAddress![0]).toMatchObject({ kind: "web_page", settings: { w: 800, h: 600 },
+      data: { address: ADDRESS, since: expect.any(Number) } });
+    for (const items of others) expect(items).toEqual([withAddress![1]]);
+    // Never the state of one widget, which would go to every page of the scene.
+    await within(channel, (ctx) => { sendWidgetData(ctx, web.id as number); });
+    for (const overlay of [capable, denied, old]) expect(await widgetMessages(channel, overlay)).toEqual([]);
+  });
+
+  it("is left out once its origin is one of Topfi, also after it was saved", async () => {
+    const { channel, banner } = await webSetup();
+    const capable = await openWith(channel, WEB_CAPS);
+    const before = await within(channel, (ctx) => shownWidgets(ctx));
+    expect(before).toContain(ADDRESS);
+    // As if the operator had added this origin to the list afterwards: the one of the tests is in it.
+    await sql(channel, "UPDATE kv SET value = replace(value, 'widget.example', 'topfi.example') WHERE key = 'widget_addresses'");
+    await within(channel, (ctx) => { sendWidgets(ctx); });
+    expect((await itemsOf(channel, capable)).map(({ id }) => id)).toEqual([banner.id]);
+    expect(await within(channel, (ctx) => shownWidgets(ctx))).not.toContain("topfi.example");
+  });
+
+  it("names the owner outdated if it knows nothing of web pages, denied if it may not show them", async () => {
+    const { channel, web } = await webSetup();
+    const flags = async (): Promise<unknown[]> => {
+      const { overlay_outdated, overlay_denied } = (await listed(channel)).find(({ id }) => id === web.id)!;
+      return [overlay_outdated, overlay_denied];
+    };
+    expect(await flags()).toEqual([false, false]); // no owner
+    await openWith(channel, CAPS);
+    expect(await flags()).toEqual([true, false]);
+    await openWith(channel, DENIED_CAPS);
+    expect(await flags()).toEqual([false, true]);
+    await hide(channel, web);
+    expect(await flags()).toEqual([false, false]);
+    await show(channel, web);
+    await openWith(channel, WEB_CAPS);
+    expect(await flags()).toEqual([false, false]);
   });
 });
 

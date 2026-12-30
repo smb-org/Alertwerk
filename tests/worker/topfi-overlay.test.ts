@@ -127,22 +127,22 @@ describe("Die Seite einer Szene", () => {
   it.each(["none", "main"] as const)("hat Topfi in der ersten Szene, solange nichts anderes gespeichert ist (%s)", async (stored) => {
     const test = await channel(stored);
     const main = await test.html(`/o/${test.mainToken}`);
-    expect(main.policy).toContain("frame-src https://topfi.example;");
+    expect(main.policy).toContain("frame-src https: https://topfi.example;");
     expect(main.body).toContain('<iframe id="topfi"');
     const irl = await test.html(`/s/${test.irl.token}`);
-    expect(irl.policy).toContain("frame-src 'none'");
+    expect(irl.policy).toContain("frame-src https:;");
     expect(irl.body).not.toMatch(/<iframe|fixture-widget-key/u);
   });
 
-  it("trägt iframe, Adresse und CSP nur in der Szene von Topfi, in deren Größe", async () => {
+  it("trägt iframe, Adresse und Herkunft in der CSP nur in der Szene von Topfi, in deren Größe", async () => {
     const test = await channel();
     const irl = await test.html(`/s/${test.irl.token}`);
-    expect(irl.policy).toContain("frame-src https://topfi.example;");
+    expect(irl.policy).toContain("frame-src https: https://topfi.example;");
     expect(irl.body).toContain(`src="${srcFor(IRL_SIZE).replaceAll("&", "&amp;")}"`);
     expect(irl.body).toContain("width:1280px;height:720px");
     for (const path of [`/o/${test.mainToken}`, `/s/${test.gaming.token}`]) {
       const { body, policy } = await test.html(path);
-      expect(policy, path).toContain("frame-src 'none'");
+      expect(policy, path).toContain("frame-src https:;");
       expect(body, path).not.toMatch(/<iframe|fixture-widget-key/u);
     }
   });
@@ -150,11 +150,11 @@ describe("Die Seite einer Szene", () => {
   it("hat Topfi wieder in der ersten Szene, wenn es seine nicht mehr gibt, und nirgends, wenn er aus ist", async () => {
     const test = await channel();
     await removeOverlay(test.channelId, test.irl.key);
-    expect((await test.html(`/o/${test.mainToken}`)).policy).toContain("frame-src https://topfi.example;");
+    expect((await test.html(`/o/${test.mainToken}`)).policy).toContain("frame-src https: https://topfi.example;");
     await test.setOverlay(test.gaming.key);
     await test.request("/topfi", "PUT", { enabled: false }, 200);
     for (const path of [`/o/${test.mainToken}`, `/s/${test.gaming.token}`]) {
-      expect((await test.html(path)).policy, path).toContain("frame-src 'none'");
+      expect((await test.html(path)).policy, path).toContain("frame-src https:;");
     }
   });
 });
@@ -487,8 +487,8 @@ describe("Verlegen über PUT /topfi/overlay", () => {
   it("gibt iframe, CSP und topfi_msg danach nur der neuen Szene und hält diese fest", async () => {
     const test = await channel("main");
     await test.move(test.irl.key);
-    expect((await test.html(`/s/${test.irl.token}`)).policy).toContain("frame-src https://topfi.example;");
-    expect((await test.html(`/o/${test.mainToken}`)).policy).toContain("frame-src 'none'");
+    expect((await test.html(`/s/${test.irl.token}`)).policy).toContain("frame-src https: https://topfi.example;");
+    expect((await test.html(`/o/${test.mainToken}`)).policy).toContain("frame-src https:;");
 
     const [irl, main] = [await test.open(test.irl.token), await test.open(test.mainToken)];
     const { eventId } = await test.delegate("job");

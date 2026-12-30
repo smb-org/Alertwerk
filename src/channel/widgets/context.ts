@@ -20,6 +20,10 @@ export interface WidgetContext extends ChangeContext, ChatStateContext {
    */
   mediaUrl(id: number, overlay: string): string | null;
   send(socket: WebSocket, message: unknown): void;
+  /** The host of Alertwerk, null if it is not known. No page of it may be shown as a web page. */
+  ownHost(): string | null;
+  /** The origins of Topfi. A web page of one of them could read its credentials. */
+  blockedOrigins(): readonly string[];
   /** Lifts `available`, so that a kind can be tested before it is released. */
   testMode: boolean;
 }

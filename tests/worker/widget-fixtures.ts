@@ -72,9 +72,9 @@ export const exported = (values: Json = {}): Json =>
   ({ kind: "hot_words", name: "Importiert", settings: SETTINGS, places: [{ overlay: "main", ...PLACE }], ...values });
 
 /** A page that can show widgets, and what it got about them since the last call: a marker sent last is waited for. */
-export async function openPage(channel: Channel): Promise<() => Promise<Json[]>> {
+export async function openPage(channel: Channel, caps = ["widgets"]): Promise<() => Promise<Json[]>> {
   const { socket, messages } = await openOverlay(channel);
-  socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, caps: ["widgets"] }));
+  socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080, caps }));
   await vi.waitFor(() => expect(messages.some((message) => message.t === "widgets")).toBe(true));
   messages.length = 0;
   return async () => {

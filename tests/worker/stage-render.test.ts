@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createOverlayReloadGuard, createOverlayTopfiExpectation, goalValueText, overlayAnimationStyle, overlayApplyTopfiConfig,
-  overlayApplyTopfiVisibility, overlayTopfiSource,
+  overlayApplyTopfiVisibility, overlayTopfiSource, overlayWebPagesAllowed,
   overlayCanvasFit, overlayCanFinish, overlayFlushTopfiConfig,
   overlayPlacement, overlayTiming,
   overlayCanReload, overlaySceneFit, readVideoTrim, topfiFrameSource, topfiScenePlacement,
@@ -19,6 +19,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("canvas.style.transform='translate('+placement.left+'px,'+placement.top+'px) scale('+placement.scale+')'");
     expect(rendered.body).toContain("position:absolute;left:0;top:0");
     expect(rendered.body).toContain("const overlayPlacement=" + overlayPlacement.toString());
+    expect(rendered.body).toContain("const overlayWebPagesAllowed=" + overlayWebPagesAllowed.toString());
     expect(rendered.body).toContain('layer.type === "text"');
     expect(rendered.body).toContain('layer.type === "video"');
     expect(rendered.body).toContain("scene.sound&&scene.sound.url");
@@ -26,7 +27,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("element.style.visibility='hidden'");
     expect(rendered.body).toContain("scene.visible_ms");
     expect(rendered.body).toContain("active===playing");
-    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',...(obsSettings?['obs']:[])]})");
+    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]})");
     expect(rendered.body).toContain("t:'started'");
     expect(rendered.body).toContain("t:'done'");
     expect(rendered.body).toContain("Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400)");
@@ -53,7 +54,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.contentSecurityPolicy).toContain("media-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("font-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("img-src 'self' data: https://static-cdn.jtvnw.net https://cdn.7tv.app;");
-    expect(rendered.contentSecurityPolicy).toContain("frame-src 'none'");
+    expect(rendered.contentSecurityPolicy).toContain("; frame-src https:; ");
     expect(rendered.body).not.toContain('id="topfi"');
   });
 
@@ -75,7 +76,33 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("data.type==='discarded'&&typeof data.sent_to_widget!=='boolean'");
     expect(rendered.body).toContain("createSocketClient(token,'overlay'");
     expect(rendered.body).toContain("value.t==='stage_expect'");
-    expect(rendered.contentSecurityPolicy).toContain("frame-src https://topfi.example");
+    expect(rendered.contentSecurityPolicy).toContain("; frame-src https: https://topfi.example; ");
+  });
+
+  it("fragt die Seitenberechtigungen von OBS vor allem anderen und antwortet genau einmal", () => {
+    vi.useFakeTimers();
+    try {
+      const ask = (obsstudio: unknown): boolean[] => {
+        const answers: boolean[] = [];
+        overlayWebPagesAllowed(obsstudio, (allowed) => { answers.push(allowed); });
+        return answers;
+      };
+      const levels = [0, 1, 2, 3, 4, 5, "1", null];
+      expect(ask(undefined)).toEqual([true]);
+      expect(levels.map((level) => ask({ getControlLevel: (answer: (level: unknown) => void) => { answer(level); answer(1); } })))
+        .toEqual([[true], [true], [false], [false], [false], [false], [false], [false]]);
+      expect([{}, null, { getControlLevel: () => { throw new Error("no"); } }].map(ask)).toEqual([[false], [false], [false]]);
+      expect(vi.getTimerCount()).toBe(0);
+      const silent = ask({ getControlLevel: () => undefined });
+      vi.advanceTimersByTime(1_999);
+      expect(silent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(silent).toEqual([false]);
+    } finally { vi.useRealTimers(); }
+    const { body } = renderOverlayHtml("test-overlay-token", "https://alertwerk.test");
+    const asked = body.indexOf("overlayWebPagesAllowed(globalThis.obsstudio");
+    expect(asked).toBeGreaterThan(-1);
+    expect(asked).toBeLessThan(body.indexOf("client=createSocketClient(token,'overlay'"));
   });
 
   it("applies owner Topfi config in place and defers CSP reloads until playback and OBS return work finish", () => {

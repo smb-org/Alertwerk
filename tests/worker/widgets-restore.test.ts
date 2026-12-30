@@ -224,6 +224,24 @@ describe("a change of a widget", () => {
   });
 });
 
+describe("a web page", () => {
+  it("with several changes comes back but for its address, whichever of them changed it", async () => {
+    const channel = await addChannel();
+    const created = await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: "https://widget.example/eins" });
+    const moved = await change(channel, created, { place: PLACE });
+    const addressed = await change(channel, moved, { address: "https://widget.example/zwei" });
+    const renamed = await change(channel, addressed, { name: "Neu" });
+    const seqs = [moved, addressed, renamed].map(({ seq }) => seq as number);
+    expect(element(await check(channel, seqs), created.record_id as string))
+      .toMatchObject({ status: "limited", issues: [{ code: "address_kept" }] });
+    await restore(channel, seqs);
+    expect((await widgets(channel))[0]).toMatchObject({ name: "Seite", place: created.place, address_host: "widget.example",
+      address_revision: addressed.address_revision });
+    // A selection without the change of the address says nothing about it.
+    expect(element(await check(channel, [renamed.seq as number]), created.record_id as string)).toMatchObject({ status: "full", issues: [] });
+  });
+});
+
 describe("a stored state that cannot be written again", () => {
   const cases: Array<[string, Json, string]> = [
     ["broken settings", { settings: "{" }, "corrupt"],

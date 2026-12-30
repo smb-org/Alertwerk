@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangesSection } from "../../src/dashboard/changes/ChangesSection";
-import { requestCheck, toastDeleted } from "../../src/dashboard/changes/restore";
+import { requestCheck, setOpenChanges, toastDeleted } from "../../src/dashboard/changes/restore";
 import { fieldValue, issueText } from "../../src/dashboard/changes/texts";
 import { keys } from "../../src/dashboard/data/keys";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
@@ -73,7 +73,7 @@ const click = (element: Element) => act(async () => { fireEvent.click(element); 
 describe("Gründe", () => {
   const codes: RestoreIssueCode[] = ["name_taken", "alert_missing", "list_missing", "webhook_missing", "media_missing",
     "counter_missing", "limit_reached", "fallback_exists", "state_lost", "old_format", "corrupt", "chat_slot_full",
-    "topfi_not_configured", "overlay_missing", "not_restorable"];
+    "topfi_not_configured", "overlay_missing", "not_restorable", "address_kept", "address_missing"];
 
   it("has its own sentence for every code", () => {
     const texts = codes.map((code) => issueText({ code, name: "X", free: 2 }, { new_name: "Neu" }));
@@ -577,6 +577,70 @@ describe("Widgets", () => {
     await waitFor(() => expect(rows(side)).toEqual([["Einträge",
       "1. „Folge“ mit Bild (Schrift Schibsted Grotesk, Größe Mittel, Farbe #f1f5ee, Hintergrund durchsichtig); 2. „Rabatt“; 3. Bild (Logo A)",
       "1. „Folge“ mit Bild (Schrift Commit Mono, Größe Groß, Farbe #ff0000, Hintergrund #182c2b); 2. „Rabatt“; 3. Bild (Bild Nr. 5)"]]));
+  });
+
+  const page = (change: Record<string, unknown> = {}) => ({ ...stored(), kind: "web_page", name: "Spendenziel",
+    settings: { v: 1, w: 800, h: 600 }, ...change });
+  const pageEntry = (action: "create" | "update" | "delete", summary: Record<string, unknown>) => entry(1, { action,
+    elements: [{ kind: "widget", key: "w-1", name: "Spendenziel", summary }] });
+
+  it.each([
+    ["die erste Adresse", null, "widget.example", ["Adresse", "keine", "widget.example"]],
+    ["einen neuen Host", "widget.example", "neu.widget.example", ["Adresse", "widget.example", "neu.widget.example"]],
+    ["denselben Host", "widget.example", "widget.example", ["Adresse", "widget.example", "widget.example, anderer Inhalt"]]
+  ])("zeigt für %s eine Zeile „Adresse“", async (_, before, after, row) => {
+    const side = await detail(pageEntry("update", { fields: ["address"], address_host: after, address_host_before: before }),
+      page(), page());
+    expect(rows(side)).toEqual([row]);
+  });
+
+  it("zeigt ohne Änderung der Adresse keine Zeile dafür und nennt die Größe als Breite und Höhe", async () => {
+    const side = await detail(pageEntry("update", { fields: ["name", "settings"] }), page(),
+      page({ name: "Ziel", settings: { v: 1, w: 1280, h: 720 } }));
+    expect(rows(side)).toEqual([["Name", "Spendenziel", "Ziel"], ["Breite", "800", "1280"], ["Höhe", "600", "720"]]);
+  });
+
+  it.each([
+    ["mit Adresse angelegt", { address_host: "widget.example", address_host_before: null }, [["Adresse", "widget.example"]]],
+    ["ohne Adresse angelegt", {}, []]
+  ])("nennt bei einer fremden Seite, %s, was da ist", async (_, summary, address) => {
+    const side = await detail(pageEntry("create", summary), null, page());
+    expect(facts(side)).toEqual([["Name", "Spendenziel"], ...address, ["Breite", "800"], ["Höhe", "600"],
+      ["Platz", "X 3 %, Y 5 %, Breite 29 %"]]);
+  });
+
+  const found = { ...element, kind: "widget" as const, key: "w-1", name: "Spendenziel" };
+
+  it.each([
+    ["impossible", "address_kept", "Die Adresse kommt nicht zurück. Es bleibt die heutige.", true],
+    ["limited", "address_kept", "Die Adresse kommt nicht zurück. Es bleibt die heutige.", false],
+    ["limited", "address_missing", "Die Adresse kommt nicht zurück. Trage sie danach neu ein.", false]
+  ] as const)("sagt beim Prüfen (%s, %s), dass die Adresse nicht zurückkommt", async (status, code, text, locked) => {
+    const check = plan({ elements: [{ ...found, status, issues: [{ code }] }], applicable: !locked,
+      counts: { full: 0, limited: locked ? 0 : 1, impossible: locked ? 1 : 0 } });
+    const calls = api((call) => standard(call, [widget("delete")], check));
+    open();
+    await click(await screen.findByRole("button", { name: "Zurückholen: Widget „Hot Words“ gelöscht" }));
+    const view = await screen.findByRole("complementary", { name: "Zurückholen prüfen" });
+    await waitFor(() => expect(view).toHaveTextContent(`Widget „Spendenziel“: ${text}`));
+    const button = within(view).getByRole("button", { name: /^\d zurückholen$/u });
+    if (locked) expect(button).toBeDisabled(); else expect(button).toBeEnabled();
+    expect(applied(calls)).toHaveLength(0);
+  });
+
+  it("öffnet nach „Rückgängig“ die Prüfung mit dem Hinweis", async () => {
+    const check = plan({ elements: [{ ...found, status: "limited", issues: [{ code: "address_missing" }] }],
+      counts: { full: 0, limited: 1, impossible: 0 } });
+    const calls = api((call) => standard(call, [widget("delete")], check));
+    setOpenChanges(() => true);
+    const view = open();
+    act(() => toastDeleted("1234", "Widget gelöscht.", { kind: "widget", key: "w-1" }));
+    await click(screen.getByRole("button", { name: "Rückgängig" }));
+    const side = await screen.findByRole("complementary", { name: "Zurückholen prüfen" });
+    await waitFor(() => expect(side).toHaveTextContent("Die Adresse kommt nicht zurück. Trage sie danach neu ein."));
+    expect(applied(calls)).toHaveLength(0);
+    setOpenChanges(null);
+    view.unmount();
   });
 
   it("says in the check view why a deleted widget does not come back as it was", async () => {

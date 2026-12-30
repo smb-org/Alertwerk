@@ -108,6 +108,27 @@ describe("Unterschrift", () => {
 });
 
 describe("Seite", () => {
+  it("lässt sich nirgends einbetten: Overlay, Szene, Ziel, Dashboard, Kanalübersicht und Fehlerseite der Anmeldung", async () => {
+    const channel = await addChannel();
+    const scene = await addOverlay(channel.id);
+    const shellEnv = { ...testEnv, ASSETS: { fetch: async () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }) } } as
+      unknown as WorkerEnvironment;
+    const pages: Array<[string, WorkerEnvironment, number]> = [[`/o/${channel.o}`, testEnv, 200], [`/s/${scene.token}`, testEnv, 200],
+      [`/goal/${channel.g}`, testEnv, 200], [`/goal/${channel.g}?counter=tode`, testEnv, 200], [`/settings/${channel.id}`, shellEnv, 200],
+      ["/channels", shellEnv, 200], ["/auth/login", { ...testEnv, TWITCH_CLIENT_ID: "" }, 503]];
+    for (const [path, environment, status] of pages) {
+      const response = await handleRequest(new Request(`https://alertwerk.test${path}`), environment);
+      await response.arrayBuffer();
+      expect(response.status, path).toBe(status);
+      expect(response.headers.get("content-type"), path).toContain("text/html");
+      const policy = response.headers.get("content-security-policy")!;
+      expect(policy, path).toContain("frame-ancestors 'none'");
+      // Rahmen kennt nur das Overlay, alle anderen haben dafür `default-src 'none'`.
+      expect(policy.includes("frame-src"), path).toBe(/^\/[os]\//u.test(path));
+      expect(policy, path).toContain("default-src 'none'");
+    }
+  });
+
   it("öffnet unter /s/ dieselbe Seite wie /o/, aber ohne Topfi", async () => {
     const channel = await addChannel();
     const scene = await addOverlay(channel.id);
@@ -119,8 +140,8 @@ describe("Seite", () => {
     const [main, further] = [await get(`/o/${channel.o}`), await get(`/s/${scene.token}`)];
     expect([main.status, further.status]).toEqual([200, 200]);
     const policy = (response: Response): string => response.headers.get("content-security-policy")!;
-    expect(policy(main)).toContain("frame-src https://topfi.example");
-    expect(policy(further)).toContain("frame-src 'none'");
+    expect(policy(main)).toContain("frame-src https: https://topfi.example;");
+    expect(policy(further)).toContain("frame-src https:;");
     expect(further.headers.get("cache-control")).toBe("no-store");
     expect(await main.text()).toContain("fixture-widget-key");
     const body = await further.text();

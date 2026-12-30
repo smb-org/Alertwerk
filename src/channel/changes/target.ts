@@ -469,6 +469,16 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const { row, current } = goal;
     const [widgetKind, text, settings] = [String(row.kind), String(row.name), String(row.settings)];
     const common = { key, source: goal.source, name: text, widgetKind, places: row.places as StoredWidgetPlace[] };
+    // Its address is in no state, so it neither comes back nor makes a difference to one.
+    // An entry without `fields` is a deletion or an import; one with none changed nothing and does not count.
+    const changedFields = changes.filter(isTaken).map(({ summary }) => Array.isArray(summary.fields) ? summary.fields : null)
+      .filter((fields) => fields?.length !== 0);
+    const isAddressChanged = changedFields.some((fields) => fields?.includes("address"));
+    // Changes of the address alone leave nothing to take back; all else that differs from their state came later.
+    const isAddressOnly = changedFields.length > 0 && changedFields.every((fields) => fields?.length === 1 && fields[0] === "address");
+    // A deleted widget does not come back for the address alone either.
+    if (isAddressOnly && !current) return this.refuse(changes, "not_restorable");
+    if (current && (goal.same ? isAddressChanged : isAddressOnly)) return this.refuse(changes, "address_kept");
     if (goal.same) return { ...common, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), settings };
     const info = widgetKindInfo(widgetKind);
     const stored = decodeWidgetSettings(settings);
@@ -483,6 +493,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const media = widgetMedia(widgetKind, checked.settings);
     const kept = this.askFor(`widget:${key}`, () => media.filter((id) => this.provideMedia(id) === "image"));
     const issues = media.filter((id) => !kept.includes(id)).map((id) => this.missingMedia(id));
+    if (widgetKind === "web_page" && !current) issues.push({ code: "address_missing" });
+    else if (isAddressChanged) issues.push({ code: "address_kept" });
     return { ...common, element: this.report(changes, issues, { name: text, overwrites: goal.overwrites }), op: current ? "update" : "insert",
       id: Number((current?.row ?? row).id),
       settings: encodeWidgetSettings(info, remapWidgetMedia(widgetKind, checked.settings, new Map(kept.map((id) => [id, id])))) };

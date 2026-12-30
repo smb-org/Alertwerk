@@ -17,7 +17,7 @@ const live = { shown_at: Date.UTC(2026, 0, 2, 20, 15), hide_at: Date.UTC(2026, 0
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return {
     id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Hot Words", settings: { ...defaultHotWordsSettings() },
-    place: DEFAULT_WIDGET_PLACE, live: null, chat: "ok", overlay_outdated: false, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch
+    place: DEFAULT_WIDGET_PLACE, live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch
   };
 }
 
@@ -204,6 +204,23 @@ describe("widgets on the desk", () => {
     await open();
     expect(row().getByText(/Obergrenze erreicht\. Nicht alle Stimmen zählen\./u)).toBeInTheDocument();
     expect(row().getByText(outdatedText)).toBeInTheDocument();
+  });
+
+  it("locks a foreign page without an address and names the reason", async () => {
+    stored = [widget({ kind: "web_page", name: "Seite", settings: { w: 800, h: 600 }, chat: "not_needed" })];
+    await open();
+    const button = row().getByRole("button", { name: "Einblenden: Seite" });
+    expect(button).toBeDisabled();
+    expect(document.getElementById(button.getAttribute("aria-describedby")!)).toHaveTextContent("Ausgeblendet · Adresse fehlt.");
+  });
+
+  it("still hides a shown foreign page and says why OBS shows nothing", async () => {
+    stored = [widget({ kind: "web_page", name: "Seite", settings: { w: 800, h: 600 }, chat: "not_needed", live, overlay_denied: true })];
+    await open();
+    expect(row().getByText(/^Seitenberechtigungen der Browserquelle zu hoch\./u)).toBeInTheDocument();
+    fireEvent.click(row().getByRole("button", { name: "Ausblenden: Seite" }));
+    await waitFor(() => expect(row().getByRole("button", { name: "Einblenden: Seite" })).toBeDisabled());
+    expect(sent).toEqual(["/widgets/7/hide"]);
   });
 
   it("stands last in the side column, below the stream", async () => {

@@ -210,6 +210,11 @@ export type RestoreIssueCode =
   | "topfi_not_configured"
   /** The scene Topfi was in is gone, so it stays in the one of today. */
   | "overlay_missing"
+  /**
+   * The address of a web page is in no state. `address_kept`: it was changed, and the one of today stays. `address_missing`:
+   * the widget comes back without one.
+   */
+  | "address_kept" | "address_missing"
   /** The history only tells that it happened, for example that something was created or a secret was set. */
   | "not_restorable" | "trim_exceeds_file";
 

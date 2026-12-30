@@ -242,9 +242,10 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const { kind, id } = error.data ?? {};
     const entries = kind === "alert" ? sent.alerts : kind === "widget" ? sent.widgets : {};
     const name = kind === "topfi" ? "Topfi" : Object.values(entries).find((entry) => entry.id === id)?.name;
+    const widgetKind = kind === "widget" ? live.current.saved.widgets?.find((widget) => widget.id === id)?.kind : undefined;
     // Am Auge soll stehen, warum es nicht geht.
     if (kind === "widget") void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
-    toast(saveRefusedText(error, name), "error");
+    toast(saveRefusedText(error, name, widgetKind), "error");
     go(OPEN, isAbandoned.current ? emptyDraft(live.current.key) : undefined);
   }, [channelId, go, queryClient, reload]);
 

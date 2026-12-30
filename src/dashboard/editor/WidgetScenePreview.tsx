@@ -8,7 +8,7 @@ import type { EditorMedia } from "./preview";
  * Ein Widget mit den Beispieldaten seiner Art, gezeichnet von derselben Funktion wie im Overlay. Die Schicht hat die Maße
  * der Art und wird als Ganzes auf die Breite des Rahmens skaliert: Ziehen und Größe ändern zeichnen nicht neu.
  * Ohne Zeitgeber: „Text und Bild“ zeigt den ersten Eintrag, mit seinem Bild aus `media`. Die anderen bekommt die
- * Zeichenfunktion nicht, sie lüde sonst auch deren Bilder.
+ * Zeichenfunktion nicht, sie lüde sonst auch deren Bilder. Eine fremde Seite lädt das Dashboard nie.
  */
 export const WidgetScenePreview = memo(function WidgetScenePreview({ id, kind, name, settings, media }:
   Pick<WidgetView, "id" | "kind" | "name" | "settings"> & { media: readonly EditorMedia[] }) {
@@ -26,7 +26,7 @@ export const WidgetScenePreview = memo(function WidgetScenePreview({ id, kind, n
     if (Array.isArray(shown.items)) shown.items = shown.items.slice(0, 1);
     renderWidgets(layer, info.size(settings), [{ id, kind, v: info.v, name, place: { x: 0, y: 0, sw: 100 },
       shown_at: 0, hide_at: 1, settings: shown, data }], 0,
-      { at: textImageAt, size: textImageSize });
+      { at: textImageAt, size: textImageSize }, null);
   }, [id, kind, name, settings, data]);
 
   const { w, h } = widgetKindInfo(kind)?.size(settings) ?? { w: 0, h: 0 };

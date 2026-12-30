@@ -3,6 +3,7 @@ import { TEXT_IMAGE_ITEMS_MAX, TEXT_IMAGE_TEXT_MAX, type TextImageFormat, type T
 import {
   WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetKindInfo, type WidgetView
 } from "../../shared/widgets";
+import { WEB_PAGE_ADDRESS_MAX } from "../../shared/web-page";
 import { ApiError, displayError } from "../data/api";
 import { sceneMessages } from "../sections/channel-errors";
 
@@ -27,6 +28,15 @@ export const formatLabels: Record<TextImageFormat, string> = {
 export const sizeLabels: Record<TextImageItem["size"], string> = { s: "Klein", m: "Mittel", l: "Groß" };
 export const scheduleText = ({ every_min, for_s }: TextImageSchedule): string =>
   `alle ${String(every_min)} Min. für ${String(for_s)} s`;
+
+/** Unter dem Formular einer fremden Seite. */
+export const webPageHint = "Blende das Widget vor dem Stream einmal ein und sieh in OBS nach: Ob die Seite erscheint, kann Alertwerk "
+  + "nicht erkennen. Jede offene Szene lädt sie einmal. Verschwindet sie beim Ausblenden nicht, ist die Verbindung weg: Blende die "
+  + "Quelle in OBS aus oder lade sie neu. Ihr Betreiber sieht die IP-Adresse deines Stream-Rechners.";
+export const addressSavedText = "Gespeichert. Blende das Widget einmal ein und sieh in OBS nach, solange du nicht sendest. "
+  + "Öffne den Link der Szene dafür nicht im Browser: Die jüngste Seite bekommt die Alerts.";
+export const overlayDeniedText = "Seitenberechtigungen der Browserquelle zu hoch. Wähle in OBS „Lesezugriff auf OBS-Statusinformation“. "
+  + "Steht das schon da, lade die Quelle neu; hilft das nicht, aktualisiere OBS.";
 
 export interface ChatStateText {
   text: string;
@@ -60,27 +70,29 @@ const time = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digi
 const dayAndTime = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 /** Ob es nichts zu zeigen gibt. Dann lehnt der Server das Einblenden ab. */
-export function isWidgetEmpty({ kind, settings }: Pick<WidgetView, "kind" | "settings">): boolean {
+export function isWidgetEmpty({ kind, settings, address_host }: Pick<WidgetView, "kind" | "settings" | "address_host">): boolean {
+  if (kind === "web_page") return !address_host;
   return kind === "text_image" && !(Array.isArray(settings.items) && settings.items.length > 0);
 }
 
-const emptyText = "Noch kein Eintrag.";
+/** Was einem leeren Widget fehlt. */
+const emptyText = (kind: string): string => kind === "web_page" ? "Adresse fehlt." : "Noch kein Eintrag.";
 
 /** Warum sich ein Widget gerade nicht einblenden lässt, sonst `null`. */
-export function showBlockedText(widget: Pick<WidgetView, "kind" | "settings" | "chat">): string | null {
+export function showBlockedText(widget: Pick<WidgetView, "kind" | "settings" | "chat" | "address_host">): string | null {
   const chat = chatStateText(widget.chat, true);
-  return chat.blocksShow ? chat.text : isWidgetEmpty(widget) ? emptyText : null;
+  return chat.blocksShow ? chat.text : isWidgetEmpty(widget) ? emptyText(widget.kind) : null;
 }
 
 /** Der Zustand in einer Zeile; `chat` ist der Text von `chatStateText`. */
-export function widgetStateText(widget: Pick<WidgetView, "kind" | "settings" | "live">, chat: string): string {
+export function widgetStateText(widget: Pick<WidgetView, "kind" | "settings" | "live" | "address_host">, chat: string): string {
   const { kind, settings, live } = widget;
   // Nur was länger als einen Tag stehen bleiben kann, braucht den Tag dazu.
   const isOld = live !== null && (widgetKindInfo(kind)?.safetyMs ?? 0) > DAY_MS && Date.now() - live.shown_at > DAY_MS;
   return [
     live === null ? "Ausgeblendet" : `Eingeblendet seit ${(isOld ? dayAndTime : time).format(live.shown_at)}`,
     chat,
-    isWidgetEmpty(widget) ? emptyText
+    isWidgetEmpty(widget) ? emptyText(kind)
       : kind === "text_image" && settings.schedule ? scheduleText(settings.schedule as TextImageSchedule) : "",
     live?.notice === "capped" ? "Obergrenze erreicht. Nicht alle Stimmen zählen." : ""
   ].filter(Boolean).join(" · ");
@@ -105,7 +117,7 @@ const errors: Record<string, string> = {
   chat_capacity: "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.",
   widget_kind_taken: kindFullText(widgetKindInfo("hot_words")!),
   widget_kind_limit: kindFullText(widgetKindInfo("text_image")!),
-  widget_empty: "Das Widget hat noch keinen Eintrag.",
+  widget_empty: "Das Widget hat noch nichts zu zeigen.",
   widget_limit: `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`,
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
@@ -116,8 +128,11 @@ const errors: Record<string, string> = {
   chat_unavailable: "Der Chat ist gerade nicht verbunden."
 };
 
-export function widgetErrorText(error: unknown): string {
+/** `kind` ist die Art, die gerade angelegt werden sollte: Die Antwort nennt sie nicht. */
+export function widgetErrorText(error: unknown, kind?: string): string {
   if (error instanceof ApiError) {
+    const info = kind === undefined ? null : widgetKindInfo(kind);
+    if (info && error.code === "widget_kind_limit") return kindFullText(info);
     if (Object.hasOwn(errors, error.code)) return errors[error.code]!;
     const field = error.code === "validation_failed" ? error.data?.fields?.[0] : undefined;
     if (field) {
@@ -128,6 +143,8 @@ export function widgetErrorText(error: unknown): string {
   }
   return displayError(error);
 }
+
+const sideText = "Eine ganze Zahl von 100 bis 1920.";
 
 const fieldTexts: Record<string, string> = {
   "name text": `Gib einen Namen mit 1 bis ${String(WIDGET_NAME_MAX)} Zeichen ein.`,
@@ -146,7 +163,14 @@ const fieldTexts: Record<string, string> = {
   "items.text required": "Gib einen Text ein oder wähle ein Bild.",
   "items.text text_length": `Höchstens ${String(TEXT_IMAGE_TEXT_MAX)} Zeichen.`,
   "items.media_id media_missing": "Das Bild gibt es nicht mehr. Wähle ein anderes.",
-  "place range": "Der Platz liegt außerhalb des erlaubten Bereichs."
+  "place range": "Der Platz liegt außerhalb des erlaubten Bereichs.",
+  "address url": "Gib eine Adresse ein, die mit https:// beginnt.",
+  "address length": `Höchstens ${String(WEB_PAGE_ADDRESS_MAX)} Zeichen.`,
+  "address credentials": "Adressen mit Benutzername oder Passwort gehen nicht.",
+  "address own_host": "Seiten von Alertwerk lassen sich nicht einbetten.",
+  "address topfi_origin": "Topfis Adresse geht hier nicht. Topfi richtest du unter „Topfi“ ein.",
+  "w range": sideText,
+  "h range": sideText
 };
 
 /** Bei einem Feld eines Eintrags (`items[2].text`) ohne dessen Nummer: Am Feld steht sie schon. */

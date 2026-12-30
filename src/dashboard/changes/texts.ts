@@ -173,6 +173,8 @@ export function issueText(issue: RestoreIssue, element: Pick<RestoreElement, "ne
     case "chat_slot_full": return "Kein Chat-Platz frei: Die Chat-Regel kommt ausgeschaltet zurück.";
     case "topfi_not_configured": return "Topfi ist nicht eingerichtet: Die Platzierung kommt zurück, der Schalter bleibt aus.";
     case "overlay_missing": return `${named("Die Szene")} gibt es nicht mehr. Topfi bleibt in seiner heutigen Szene.`;
+    case "address_kept": return "Die Adresse kommt nicht zurück. Es bleibt die heutige.";
+    case "address_missing": return "Die Adresse kommt nicht zurück. Trage sie danach neu ein.";
     case "not_restorable": return "Der Verlauf hält nur fest, dass es geschah; dafür gibt es keinen Rückweg.";
     default: return "Kommt nicht so zurück, wie es war.";
   }
@@ -195,7 +197,7 @@ const fieldLabels: Record<string, string> = {
   queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
   trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
   ...hotWordsLabels, ...textImageLabels, places: "Platz", settings: "Einstellungen",
-  overlay: "Szene", w: "Breite", h: "Höhe"
+  overlay: "Szene", w: "Breite", h: "Höhe", address: "Adresse"
 };
 
 export const fieldLabel = (field: string): string => fieldLabels[field] ?? (field.startsWith("doc.") ? field.slice(4) : field);
@@ -234,7 +236,7 @@ export function ruleSentence(state: ChangeState | null, refs: unknown): string |
 }
 
 /** Was ein Widget zeigt, in der Reihenfolge der Seite „Widgets“. `settings` steht nur, wenn es unlesbar ist. */
-export const widgetFields = ["name", ...Object.keys(hotWordsLabels), ...Object.keys(textImageLabels), "settings", "places"];
+export const widgetFields = ["name", "address", "w", "h", ...Object.keys(hotWordsLabels), ...Object.keys(textImageLabels), "settings", "places"];
 
 /** Der Stand eines Widgets mit seinen Einstellungen als eigenen Feldern, ohne deren internes `v`; sonst unverändert. */
 export function flatState(kind: string, state: ChangeState | null): ChangeState | null {
@@ -378,6 +380,11 @@ export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMa
     // Gleiche Worte für verschiedene Stände sagen nichts.
     ({ field, label, before: old, after: old === now ? `${now}, anderer Inhalt` : now });
   return listed.flatMap((field) => {
+    // Die Adresse steht in keinem Stand; der Eintrag selbst nennt nur ihren Host.
+    if (field === "address") {
+      const host = (value: unknown) => typeof value === "string" ? value : "keine";
+      return [row(field, fieldLabel(field), host(element.summary.address_host_before), host(element.summary.address_host))];
+    }
     // Lassen sich die Einstellungen nicht vergleichen, zählt der Stand, wie er ist.
     const plain = () => field === "settings"
       ? row(field, fieldLabel(field), side(field, element.before), side(field, element.after))

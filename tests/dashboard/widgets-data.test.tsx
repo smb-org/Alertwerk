@@ -88,7 +88,7 @@ describe("texts", () => {
     ["chat_capacity", "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat."],
     ["widget_kind_taken", "Hot Words gibt es in diesem Kanal schon."],
     ["widget_kind_limit", "Mehr als 10 Widgets „Text und Bild“ gehen nicht."],
-    ["widget_empty", "Das Widget hat noch keinen Eintrag."],
+    ["widget_empty", "Das Widget hat noch nichts zu zeigen."],
     ["widget_limit", "Mehr als 20 Widgets gehen nicht."],
     ["widget_kind_unknown", "Diese Art lässt sich hier nicht anlegen."],
     ["widget_kind_unavailable", "Diese Art lässt sich hier nicht anlegen."],

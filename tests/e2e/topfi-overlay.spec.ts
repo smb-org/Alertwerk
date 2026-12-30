@@ -55,7 +55,7 @@ test("an open overlay shows the widget only while the delegation is on", async (
   await expect(page.locator("[data-shell-status]")).toContainText("Overlay verbunden", { timeout: 20_000 });
   await expect(widget).toHaveCount(0);
 
-  // Die Adresse des Widgets steht in der CSP, deshalb lädt sich die Overlay-Seite genau einmal neu.
+  // Mit einer Herkunft von Topfi, mit der sie nicht ausgeliefert wurde, lädt sich die Overlay-Seite genau einmal neu.
   await setDelegation(true);
   await expect(widget).toHaveAttribute("src", /^https:\/\/topfi\.example\/widget#key=fixture-widget-key&/u, { timeout: 15_000 });
   await expect(overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();
@@ -66,7 +66,7 @@ test("an open overlay shows the widget only while the delegation is on", async (
   await setDelegation(true);
   await expect(overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();
   await expect(widget).toHaveCount(1);
-  // Dieselbe Adresse ist im geladenen Dokument schon erlaubt, die Seite bleibt stehen.
+  // Mit dieser Herkunft ist die Seite jetzt ausgeliefert, sie bleibt stehen.
   expect(loads).toBe(2);
   const placement = (target: Page) => target.locator("#topfi-canvas").evaluate((element) => {
     const { width, height, transform, zIndex } = getComputedStyle(element);

@@ -71,7 +71,7 @@ test("eine weitere Szene öffnet und verbindet sich unter ihrem eigenen Link", a
   const main = await openOverlay(context, links.overlay);
   const further = await openOverlay(context, scene.url);
   await expect(further.overlay.locator("#root")).toBeAttached();
-  expect(further.policy).toContain("frame-src 'none'");
+  expect(further.policy).toContain("frame-src https:;");
   expect(new URL(further.sockets[0]!.url()).search).toBe("?r=overlay");
   const connections = async () =>
     (await api<{ overlay_socket: { count: number } }>(page, "GET", "/status")).overlay_socket.count;
@@ -158,9 +158,9 @@ test("beim Verlegen von Topfi wandert das iframe von allen Seiten der alten Szen
     const further = await openOverlay(context, scene.url);
     const widgets = () => Promise.all([first, second, further].map(({ overlay }) => overlay.locator("iframe#topfi").count()));
     await expect.poll(widgets).toEqual([1, 1, 0]);
-    expect(further.policy).toContain("frame-src 'none'");
+    expect(further.policy).toContain("frame-src https:;");
 
-    // Die neue Seite lädt einmal neu, weil ihre CSP die Herkunft des Widgets noch nicht kennt.
+    // Die neue Seite lädt einmal neu, weil sie ohne die Herkunft des Widgets ausgeliefert wurde.
     await api(page, "PUT", "/topfi/overlay", { overlay: scene.key });
     await expect.poll(widgets, { timeout: 15_000 }).toEqual([0, 0, 1]);
     await expect(further.overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();

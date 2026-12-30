@@ -34,7 +34,7 @@ import {
   isRecord, parseJson, isTwitchId, numberInRange,
   getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
-  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson, send
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson, readHttpsOrigins, send
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, BLOCK_TERM_LIMIT, BLOCK_TERM_LENGTH, CONFIG_MAX_BYTES } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
@@ -51,6 +51,7 @@ import { planRestore, type RestoreContext } from "./changes/plan";
 import { readMediaUsage } from "./media-usage";
 import { createWidgetRuntime, tapChat } from "./widgets/chat-tap";
 import { moderateChat } from "./widgets/moderation";
+import { hostOfBaseUrl } from "./widgets/addresses";
 import type { WidgetContext } from "./widgets/context";
 import { sendWidgets, shownWidgets } from "./widgets/live";
 import { handleWidgetRoute } from "./widgets/routes";
@@ -1769,7 +1770,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       send, testMode: this.actionEnvironment().TEST_MODE === "1", isActivated: () => this.isActivated(),
       syncStatus: () => this.getEventSubSyncStatus(),
       enabledTypes: () => Object.values(this.getEventSubState().enabledTypesById ?? {}),
-      runtime: this.widgetRuntime, blockTerms: () => this.blockTerms() };
+      runtime: this.widgetRuntime, blockTerms: () => this.blockTerms(),
+      ownHost: () => hostOfBaseUrl(this.actionEnvironment().PUBLIC_BASE_URL),
+      blockedOrigins: () => readHttpsOrigins(this.actionEnvironment().TOPFI_ALLOWED_ORIGINS) };
   }
 
   protected tapChat(event: Record<string, unknown>, messageId: string, sentAt: number | null, now: number): void {

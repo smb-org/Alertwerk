@@ -568,7 +568,8 @@ describe("if the switch cannot be saved", () => {
       at(10_000);
       await write(channel, MOD, text);
       expect(await live(channel)).toEqual(rows);
-      expect(await runtimeOf(channel)).toEqual(runtime);
+      // `lastSince` is not part of the round: a time that was given out stays given out, saved or not.
+      expect({ ...await runtimeOf(channel), lastSince: 0 }).toEqual({ ...runtime, lastSince: 0 });
       expect(await news()).toEqual([]);
       await write(channel, MOD, "nein");
       expect(votesOf((await runtimeOf(channel)).round!)).toEqual({ [VIEWER]: ["ja"], [MOD]: ["nein"] });

@@ -107,7 +107,7 @@ Fällt 1 bis 4 anders aus als erwartet, wird der Abschnitt vor PR 3 neu entschie
 
 ## Topfi
 
-- Topfi liegt in **genau einer Szene (N)**, am Anfang in der ersten. Nur ihre Seite bekommt das iframe, die Adresse mit Schlüssel und die CSP dafür; alle anderen haben `frame-src 'none'`. Wer ihn überall braucht, legt eine Szene nur mit Topfi an und fügt diese eine Quelle in OBS in jede Szene ein.
+- Topfi liegt in **genau einer Szene (N)**, am Anfang in der ersten. Nur ihre Seite bekommt das iframe, die Adresse mit Schlüssel und Topfis Herkunft in der CSP; alle anderen bekommen davon nichts. Wer ihn überall braucht, legt eine Szene nur mit Topfi an und fügt diese eine Quelle in OBS in jede Szene ein. Die CSP jeder Overlay-Seite erlaubt für [fremde Seiten](html-widgets.md) `frame-src https:`.
 - Was heute der Besitzer für Topfi ist (`topfi_config`, `topfi_state`, Annahme von `topfi_msg`), ist künftig die Seite dieser Szene mit dem jüngsten `hello` **(F)**. Die Delegation selbst hängt nicht an einer Seite und bleibt unverändert. Der Ersatz-Alert ist ein gewöhnlicher Alert und spielt, wo er liegt.
 - **Verlegen (F)** geschieht im Szenen-Editor („Hierher legen“); der Platz im 1920-×-1080-Raster wandert mit. Der Vertrag:
   1. Solange ein Topfi-Auftrag läuft oder wartet, lehnt Verlegen mit `topfi_busy` ab: „Topfi spricht gerade. Versuch es gleich noch einmal.“ Eine Szene, in der Topfi liegt, lässt sich nicht löschen (`topfi_inside`), erst nach dem Verlegen.

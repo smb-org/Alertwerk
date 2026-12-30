@@ -63,6 +63,10 @@
 .wg-sentence{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-height:36px;font-size:14px}
 .mt-page .wg-sentence .wg-number{width:56px;height:32px;min-height:32px;padding:0 4px;border-width:0 0 1px;border-color:var(--color-line-ctl);border-radius:0;background:transparent;text-align:center;font-variant-numeric:tabular-nums}
 .mt-page .wg-sentence .wg-number[aria-invalid=true]{border-color:var(--color-danger)}
+/* Fremde Seite. Ein langer Host bricht um. */
+.wg-web-page{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
+.wg-host{overflow-wrap:anywhere}
+.mt-page .wg-note{max-width:72ch}
 /* Schachbrett wie in Galerie und Szene: Hier ist das Overlay durchsichtig. */
 .wg-preview{position:relative;width:100%;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px}
 .wg-items{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-width:0;min-height:36px}

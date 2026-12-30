@@ -1,8 +1,9 @@
 /** Vokabular der Widget-Arten für Server, Dashboard und Overlay. */
 import { defaultHotWordsSettings, HOT_WORDS_SAMPLE, validateHotWordsSettings } from "./hot-words";
 import { defaultTextImageSettings, TEXT_IMAGE_SAMPLE, textImageSize, validateTextImageSettings } from "./text-image";
+import { defaultWebPageSettings, validateWebPageSettings } from "./web-page";
 
-export type WidgetKind = "hot_words" | "text_image";
+export type WidgetKind = "hot_words" | "text_image" | "web_page";
 
 export const WIDGET_LIMIT = 20;
 export const WIDGET_NAME_MAX = 40;
@@ -73,7 +74,14 @@ export interface WidgetView {
   /** Der Lauf, gleich in welcher Szene. */
   live: { shown_at: number; hide_at: number; notice: string | null } | null;
   chat: WidgetChatState;
+  /** Eine Seite, in der es zu sehen sein soll, kennt diese Art nicht. */
   overlay_outdated: boolean;
+  /** Eine solche Seite zeigt keine fremden Seiten, weil sie in OBS zu viel darf. */
+  overlay_denied: boolean;
+  /** Von der Adresse einer fremden Seite nur der Host; `null` ohne Adresse und bei jeder anderen Art. */
+  address_host: string | null;
+  /** Revision, mit der die Adresse zuletzt geändert wurde: steigt auch, wenn der Host derselbe bleibt. */
+  address_revision: number | null;
 }
 
 const HOT_WORDS_SAFETY_MS = 6 * 60 * 60 * 1000;
@@ -97,8 +105,8 @@ const HOT_WORDS: WidgetKindInfo = {
   hideAfterMs: ({ auto_hide_min }) => typeof auto_hide_min === "number" ? auto_hide_min * 60 * 1000 : HOT_WORDS_SAFETY_MS
 };
 
-/** Zehn Jahre: Ein Banner bleibt, bis jemand es ausblendet. */
-const TEXT_IMAGE_SAFETY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+/** Zehn Jahre: Ein Banner oder eine fremde Seite bleibt, bis jemand sie ausblendet. */
+const UNTIL_HIDDEN_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 
 const TEXT_IMAGE: WidgetKindInfo = {
   kind: "text_image",
@@ -108,7 +116,7 @@ const TEXT_IMAGE: WidgetKindInfo = {
   needsChat: false,
   available: true,
   size: ({ format }) => textImageSize(format),
-  safetyMs: TEXT_IMAGE_SAFETY_MS,
+  safetyMs: UNTIL_HIDDEN_MS,
   sample: TEXT_IMAGE_SAMPLE,
   defaults: () => ({ ...defaultTextImageSettings() }),
   validate(raw) {
@@ -116,11 +124,30 @@ const TEXT_IMAGE: WidgetKindInfo = {
     return checked.ok ? { ok: true, settings: { ...checked.settings } } : checked;
   },
   display: ({ items, rotate_s, schedule, format }) => ({ items, rotate_s, schedule, format }),
-  hideAfterMs: () => TEXT_IMAGE_SAFETY_MS
+  hideAfterMs: () => UNTIL_HIDDEN_MS
+};
+
+const WEB_PAGE: WidgetKindInfo = {
+  kind: "web_page",
+  label: "Fremde Seite",
+  max: 10,
+  v: 1,
+  needsChat: false,
+  available: true,
+  size: ({ w, h }) => typeof w === "number" && typeof h === "number" ? { w, h } : defaultWebPageSettings(),
+  safetyMs: UNTIL_HIDDEN_MS,
+  sample: null,
+  defaults: () => ({ ...defaultWebPageSettings() }),
+  validate(raw) {
+    const checked = validateWebPageSettings(raw);
+    return checked.ok ? { ok: true, settings: { ...checked.settings } } : checked;
+  },
+  display: ({ w, h }) => ({ w, h }),
+  hideAfterMs: () => UNTIL_HIDDEN_MS
 };
 
 export function widgetKindInfo(kind: string): WidgetKindInfo | null {
-  return kind === HOT_WORDS.kind ? HOT_WORDS : kind === TEXT_IMAGE.kind ? TEXT_IMAGE : null;
+  return [HOT_WORDS, TEXT_IMAGE, WEB_PAGE].find((info) => info.kind === kind) ?? null;
 }
 
 /** Bereiche wie bei `frame` in `compose.ts`; liefert eine Kopie oder `null`. */

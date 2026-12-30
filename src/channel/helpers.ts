@@ -118,8 +118,12 @@ export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: stri
   if (typeof candidate !== "string" || !allowedOrigins) return null;
   const origin = normalizeHttpsOrigin(candidate);
   if (!origin) return null;
-  const allowed = allowedOrigins.split(",").map((value) => normalizeHttpsOrigin(value.trim())).filter(Boolean);
-  return allowed.includes(origin) ? origin : null;
+  return readHttpsOrigins(allowedOrigins).includes(origin) ? origin : null;
+}
+
+/** The valid origins of a list with commas, like `TOPFI_ALLOWED_ORIGINS`. */
+export function readHttpsOrigins(list: string | undefined): string[] {
+  return (list ?? "").split(",").map((value) => normalizeHttpsOrigin(value.trim())).filter((origin) => origin !== null);
 }
 
 export function topfiApiEndpoint(apiUrl: string, endpoint: "events" | "status"): URL {

@@ -4,7 +4,8 @@ import { readAttachment } from "./helpers";
 import { refreshSceneMediaCredentials } from "./scene-media";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
-export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image", "obs"] as const;
+export const KNOWN_OVERLAY_CAPS =
+  ["trim", "after_voice", "voice_parts", "widgets", "text_image", "web_page", "web_page_denied", "obs"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
 const MAX_CAPS = 8;
@@ -36,6 +37,14 @@ export function supportsVoiceParts(socket: WebSocket | null): boolean {
 
 export function supportsWidgets(socket: WebSocket | null): boolean {
   return supports(socket, "widgets");
+}
+
+/**
+ * Whether the page shows web pages and may do so, and with that whether it may get their addresses. A page names one of
+ * `web_page` and `web_page_denied`, the latter if OBS gives it too much control; should it name both, that one counts.
+ */
+export function supportsWebPages(socket: WebSocket | null): boolean {
+  return supportsWidgets(socket) && supports(socket, "web_page") && !supports(socket, "web_page_denied");
 }
 
 /** Whether the page can switch the scene in OBS: its address says how to reach it. */
@@ -75,10 +84,19 @@ export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): b
   ).toArray().length > 0;
 }
 
-/** A connected owner that cannot show a widget of this kind: without `widgets` none, and `text_image` came later. */
+/**
+ * A connected owner that cannot show a widget of this kind: without `widgets` none, and `text_image` and web pages came
+ * later. One that knows web pages but may not show them is not outdated, see `overlayWidgetDenied`.
+ */
 export function overlayWidgetOutdated(owner: WebSocket | null, kind: string): boolean {
   if (owner === null) return false;
-  return !supportsWidgets(owner) || kind === "text_image" && !supports(owner, "text_image");
+  return !supportsWidgets(owner) || kind === "text_image" && !supports(owner, "text_image") ||
+    kind === "web_page" && !supports(owner, "web_page") && !supports(owner, "web_page_denied");
+}
+
+/** A connected owner that knows web pages and may not show them. */
+export function overlayWidgetDenied(owner: WebSocket | null, kind: string): boolean {
+  return kind === "web_page" && supportsWidgets(owner) && supports(owner, "web_page_denied");
 }
 
 /**

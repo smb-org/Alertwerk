@@ -39,6 +39,7 @@ import { isValidCaps, knownCaps } from "./channel/overlay-caps";
 import { overlayStatus, type OverlayStatus } from "./channel/overlays/status";
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
+import { removeOrphanedAddresses } from "./channel/widgets/addresses";
 import { hideDueWidgets, nextWidgetDueAt, sendWidgets } from "./channel/widgets/live";
 import { dropUnusedSevenTv, nextSevenTvAt, refreshSevenTv } from "./channel/widgets/seventv";
 import { socketOverlay } from "./channel/delivery";
@@ -113,6 +114,7 @@ export class ChannelObject extends ChannelTestHooks {
       this.runMigrations();
       // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
       recordFallbackTrash(this.changeContext(), Date.now());
+      removeOrphanedAddresses(this.changeContext());
       if (this.appTokenOnly) return;
       await this.refreshOverlayTokens();
       // Before anything can be sent: the alarm for these may have been missed. Pages can still be connected from before.

@@ -12,20 +12,28 @@ import type { WidgetItem } from "./widgets";
 /** Was `text_image` rechnet, übergibt die Seite: Im Overlay-Skript heißen Modulfunktionen vielleicht anders. */
 export interface TextImageFunctions { at: typeof textImageAt; size: typeof textImageSize }
 
+/** Was das Overlay für fremde Seiten vorgibt: Die Herkunft von Topfi darf nie in einen solchen Rahmen. */
+export interface WebPageRules { blockedOrigin: string | null }
+
 /** Element eines Widgets. `renderWidgets` legt daran ab, wie es einen neuen Stand zeichnet und seinen Inhalt wechselt. */
 interface WidgetElement extends HTMLElement {
   drawWidgetData?: (data: unknown) => void;
   /** Zeigt, was zu dieser Zeit dran ist, und nennt die Zeit des nächsten Wechsels. */
   showWidgetAt?: (now: number) => number | null;
+  /** Woran eine fremde Seite wiedererkannt wird. */
+  webPage?: { address: string; since: number };
 }
 
 /**
- * Ersetzt den ganzen Inhalt der Schicht. Der Platz ist der, den ein Alert mit denselben Werten bekäme (`overlayPlacement`).
- * Es fehlt, was bei `now` abgelaufen ist und was diese Fassung nicht zeichnen kann. `data-hide-at` nennt je Element, wann
- * es verschwinden muss, `showWidgetAt` wechselt den Inhalt; um beides kümmert sich die Seite.
+ * Bringt die Schicht auf den Stand der Liste. Alles wird neu gebaut, nur eine fremde Seite mit gleicher `id`, Adresse und
+ * Einblendzeit bleibt, wo sie ist: Jedes Umhängen lüde sie neu. Die Reihenfolge kommt deshalb aus `z-index`. Der Platz
+ * ist der, den ein Alert mit denselben Werten bekäme (`overlayPlacement`). Es fehlt, was bei `now` abgelaufen ist und was
+ * diese Fassung nicht zeichnen kann. `data-hide-at` nennt je Element, wann es verschwinden muss, `showWidgetAt` wechselt
+ * den Inhalt; um beides kümmert sich die Seite. Ohne `webPage` entsteht kein Rahmen für fremde Seiten: im Dashboard nie,
+ * im Overlay nicht bei zu hohen Seitenberechtigungen in OBS.
  */
 export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number }, items: WidgetItem[], now: number,
-  textImage: TextImageFunctions): void {
+  textImage: TextImageFunctions, webPage: WebPageRules | null): void {
   const doc = layer.ownerDocument;
   let still = false;
   try { still = doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true; }
@@ -136,7 +144,7 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
     return { w: 560, h: 560 };
   };
 
-  // Die Schicht wird bei jeder Nachricht neu gebaut. Schon geladene Bilder ziehen um, sonst blitzte ein Widget dabei auf.
+  // „Text und Bild“ wird bei jeder Nachricht neu gebaut. Schon geladene Bilder ziehen um, sonst blitzte ein Widget dabei auf.
   const loaded = [...layer.querySelectorAll<HTMLImageElement>("img[data-widget-image]")];
   const imageFrom = (url: string): HTMLImageElement => {
     const index = loaded.findIndex((image) => image.getAttribute("src") === url);
@@ -209,25 +217,62 @@ export function renderWidgets(layer: HTMLElement, scene: { w: number; h: number 
     return { w, h };
   };
 
-  const elements: HTMLElement[] = [];
+  const isAllowedAddress = (address: string): boolean => {
+    // Ohne den Fehler weiterzureichen: Er enthielte die Adresse.
+    try {
+      const { protocol, origin } = new URL(address);
+      return protocol === "https:" && origin !== webPage?.blockedOrigin;
+    } catch { return false; }
+  };
+  const drawWebPage = (element: WidgetElement, item: WidgetItem): { w: number; h: number } | null => {
+    const { address, since } = (item.data ?? {}) as { address?: unknown; since?: unknown };
+    const { w, h } = item.settings;
+    if (!webPage || typeof address !== "string" || typeof since !== "number" || !isAllowedAddress(address)) return null;
+    if (typeof w !== "number" || typeof h !== "number" || !(w > 0) || !(h > 0)) return null;
+    if (element.webPage) return { w, h };
+    element.webPage = { address, since };
+    const frame = doc.createElement("iframe");
+    // Vor der Adresse und vor dem Einhängen, sonst gälten sie für die erste Seite nicht. Ohne `name` und `title`: Den
+    // Namen läse die fremde Seite mit.
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    frame.setAttribute("allow", "autoplay");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    Object.assign(frame.style, { display: "block", width: "100%", height: "100%", border: "0" });
+    frame.src = address;
+    element.appendChild(frame);
+    return { w, h };
+  };
+
+  const elements: WidgetElement[] = [];
+  /** Die fremde Seite, die für dieses Widget schon in der Schicht steht. */
+  const standingPage = (item: WidgetItem): WidgetElement | undefined => {
+    if (item.kind !== "web_page") return undefined;
+    const { address, since } = (item.data ?? {}) as { address?: unknown; since?: unknown };
+    return ([...layer.children] as WidgetElement[]).find((element) => element.webPage?.address === address &&
+      element.webPage?.since === since && element.dataset.widgetId === String(item.id) && !elements.includes(element));
+  };
   for (const item of items) {
-    const draw = item.kind === "hot_words" ? drawHotWords : item.kind === "text_image" ? drawTextImage : null;
+    const draw = item.kind === "hot_words" ? drawHotWords : item.kind === "text_image" ? drawTextImage
+      : item.kind === "web_page" ? drawWebPage : null;
     if (item.hide_at <= now || !draw || item.v > 1) continue;
-    const element: WidgetElement = doc.createElement("div");
+    const element: WidgetElement = standingPage(item) ?? doc.createElement("div");
     const size = draw(element, item);
+    if (!size) continue;
     element.dataset.widgetId = String(item.id);
     element.dataset.hideAt = String(item.hide_at);
     const left = item.place.x / 100 * scene.w;
     const top = item.place.y / 100 * scene.h;
     const scale = item.place.sw / 100 * scene.w / size.w;
     Object.assign(element.style, { position: "absolute", left: "0", top: "0", width: `${String(size.w)}px`,
-      height: `${String(size.h)}px`, transformOrigin: "0 0",
+      height: `${String(size.h)}px`, transformOrigin: "0 0", zIndex: String(elements.length),
       transform: `translate(${String(left)}px,${String(top)}px) scale(${String(scale)})` });
     element.drawWidgetData?.(item.data);
     element.showWidgetAt?.(now);
     elements.push(element);
   }
-  layer.replaceChildren(...elements);
+  // Kein `replaceChildren`: Es hängte auch die Seite um, die bleiben soll.
+  for (const child of [...layer.children] as WidgetElement[]) if (!elements.includes(child)) child.remove();
+  for (const element of elements) if (element.parentNode !== layer) layer.appendChild(element);
 }
 
 /** Ersetzt den Stand eines Widgets; ohne Wirkung, wenn es nicht in der Schicht steht oder seine Art keinen hat. */

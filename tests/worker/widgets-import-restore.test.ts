@@ -148,3 +148,64 @@ describe("taking back an import", () => {
     }
   });
 });
+
+describe("addresses of web pages", () => {
+  const ADDRESS = "https://widget.example/eins";
+  const page = (values: Json = {}): Json => exported({ kind: "web_page", name: "Seite", settings: { w: 400, h: 300 }, ...values });
+  const addresses = async (channel: Channel): Promise<unknown> =>
+    JSON.parse((await sql(channel, "SELECT value FROM kv WHERE key = 'widget_addresses'"))[0]?.value as string | undefined ?? "{}");
+  const oldPage = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "web_page", name: "Alt", address: ADDRESS });
+
+  it("are gone after an import, also one without this kind or of the own export", async () => {
+    const channel = await addChannel();
+    for (const list of [[], [exported()], [page()], null]) {
+      await oldPage(channel);
+      expect(await addresses(channel)).not.toEqual({});
+      await importWidgets(channel, ...list ?? (await exportOf(channel)).widgets as Json[]);
+      expect(await addresses(channel), JSON.stringify(list)).toEqual({});
+      for (const widget of await widgets(channel)) expect(widget).toMatchObject({ address_host: null, address_revision: null });
+    }
+  });
+
+  it("stay if the import is refused", async () => {
+    const channel = await addChannel();
+    const old = await oldPage(channel);
+    const { status } = await importInto(channel, { ...await exportOf(channel), widgets: [page({ settings: { w: 1, h: 300 } })] });
+    expect(status).toBe(400);
+    expect(await widgets(channel)).toEqual([old]);
+  });
+
+  it("keep an imported widget that got one since, like one of another size", async () => {
+    const channel = await addChannel();
+    const old = await oldPage(channel);
+    const seq = await importWidgets(channel, page({ name: "Alt" }));
+    const [imported] = await widgets(channel);
+    const early = await check(channel, [seq], without(seq));
+    const changed = await changeWidget(channel, imported!, { address: ADDRESS });
+    const addressSeq = await lastSeq(channel);
+    // The plan of before the address does not remove it either.
+    const stale = await send(channel, "POST", "/changes/restore", { seqs: [seq], ...without(seq), plan_id: early.plan_id });
+    expect(stale.status).toBe(409);
+    for (const seqs of [[seq], [seq, addressSeq]]) {
+      const plan = await check(channel, seqs, without(seq));
+      expect(plan.imported, JSON.stringify(seqs)).toMatchObject([{ seq, kept: [{ kind: "widget", name: "Alt", reason: "changed" }] }]);
+    }
+    const plan = await takeBack(channel, seq);
+    expect(element(plan, old.record_id as string)).toMatchObject({ status: "limited", issues: [{ code: "address_missing" }, { code: "name_taken" }] });
+    expect(await widgets(channel)).toMatchObject([
+      { record_id: changed.record_id, name: "Alt", address_host: "widget.example" },
+      { record_id: old.record_id, name: expect.not.stringMatching(/^Alt$/u), address_host: null }
+    ]);
+    expect(Object.keys(await addresses(channel) as Json)).toEqual([changed.record_id]);
+  });
+
+  it("do not come back with the old widget once the import is taken back", async () => {
+    const channel = await addChannel();
+    const old = await oldPage(channel);
+    const seq = await importWidgets(channel, page());
+    const plan = await takeBack(channel, seq);
+    expect(element(plan, old.record_id as string)).toMatchObject({ status: "limited", issues: [{ code: "address_missing" }] });
+    expect(await addresses(channel)).toEqual({});
+    expect(await widgets(channel)).toMatchObject([{ record_id: old.record_id, name: "Alt", address_host: null }]);
+  });
+});

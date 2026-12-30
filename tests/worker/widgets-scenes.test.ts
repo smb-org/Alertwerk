@@ -28,6 +28,7 @@ withoutReconciliation();
 const [ANNA, BEN, MOD] = [uniqueTwitchId(), uniqueTwitchId(), uniqueTwitchId()];
 /** Where `addPlace` puts a widget. */
 const PLACE = { x: 1, y: 2, sw: 3 };
+const PLACE_MOVED = { x: 20, y: 30, sw: 40 };
 const MAIN_SIZE = { w: 1920, h: 1080 };
 const IRL_SIZE = { w: 1080, h: 1920 };
 
@@ -87,11 +88,13 @@ async function setup(): Promise<Setup> {
 }
 
 const PAGE_CAPS = ["widgets", "text_image"];
+/** A page that also shows web pages. */
+const WEB_CAPS = [...PAGE_CAPS, "web_page"];
 /** A page of a scene past its `hello`. The function returns what it got about widgets since the last call. */
-async function pageOf(channel: Channel, scene: TestOverlay | "main"): Promise<() => Promise<Json[]>> {
+async function pageOf(channel: Channel, scene: TestOverlay | "main", caps = PAGE_CAPS): Promise<() => Promise<Json[]>> {
   const { overlay: generation } = await channel.rpc.getLinkGenerations!() as { overlay: number };
   const token = scene === "main" ? await signLink(testEnv.LINK_KEY!, channel.id, "o", generation) : scene.token;
-  const page = await openPage((request) => handleRequest(request, testEnv), token, { caps: PAGE_CAPS });
+  const page = await openPage((request) => handleRequest(request, testEnv), token, { caps });
   sockets.add(page.socket);
   await vi.waitFor(() => expect(page.messages.some(({ t }) => t === "widgets")).toBe(true));
   return async () => {
@@ -732,5 +735,121 @@ describe("über die API", () => {
     expect(await outdated()).toBe(true);
     await hideIn(channel, banner, irl.key);
     expect(await outdated()).toBe(false);
+  });
+});
+
+describe("eine fremde Seite", () => {
+  const ADDRESS = "https://widget.example/eins";
+
+  /** A web page in the first scene and in „IRL“, not shown yet. */
+  async function webSetup(): Promise<Setup> {
+    const channel = await addChannel();
+    const widget = await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS });
+    const irl = await addOverlay(channel.id, { name: "IRL", ...IRL_SIZE });
+    const gaming = await addOverlay(channel.id, { name: "Gaming" });
+    await addPlace(channel, widget, irl.key);
+    return { channel, irl, gaming, widget };
+  }
+  const webPages = async (channel: Channel, irl: TestOverlay): Promise<[() => Promise<Json[]>, () => Promise<Json[]>]> => {
+    const pages: [() => Promise<Json[]>, () => Promise<Json[]>] =
+      [await pageOf(channel, "main", WEB_CAPS), await pageOf(channel, irl, WEB_CAPS)];
+    for (const news of pages) await news();
+    return pages;
+  };
+  const dataOf = async (news: () => Promise<Json[]>): Promise<Json[]> => (await lastItems(news)).map(({ data }) => data as Json);
+  /** `since` in the first scene and in „IRL“, as new pages hear it. */
+  async function sinces(channel: Channel, irl: TestOverlay): Promise<Array<number | undefined>> {
+    const all = [];
+    for (const scene of ["main", irl] as const) {
+      const messages: Json[] = await within(channel, (ctx) => {
+        const sent: Json[] = [];
+        sendWidgets({ ...ctx, widgetSockets: () => [fakePage(scene === "main" ? "main" : scene.key)],
+          send: (_socket, message) => { sent.push(message as Json); } });
+        return sent;
+      });
+      all.push(((messages[0]!.items as Json[])[0]?.data as Json | undefined)?.since as number | undefined);
+    }
+    return all;
+  }
+  /** Only what `sendWidgets` asks a socket: what its page said, and of which scene it is. */
+  const fakePage = (overlay: string): WebSocket => ({ deserializeAttachment: () =>
+    ({ role: "overlay", caps: WEB_CAPS, ...(overlay === "main" ? {} : { overlay }) }) }) as unknown as WebSocket;
+
+  it("bekommen nur die Seiten der Szene, in der es zu sehen ist", async () => {
+    const { channel, irl, widget } = await webSetup();
+    const [main, other] = await webPages(channel, irl);
+    const { start, at } = clock();
+    await showIn(channel, widget, "main");
+    expect(await dataOf(main)).toEqual([{ address: ADDRESS, since: start }]);
+    const elsewhere = await other();
+    expect(elsewhere.every(({ items }) => (items as Json[]).length === 0)).toBe(true);
+    expect(JSON.stringify(elsewhere)).not.toContain(ADDRESS);
+
+    at(1_000);
+    await showIn(channel, widget, irl.key);
+    expect(await dataOf(other)).toEqual([{ address: ADDRESS, since: start + 1_000 }]);
+    at(2_000);
+    await hideIn(channel, widget, "main");
+    expect(await dataOf(main)).toEqual([]);
+    expect(await dataOf(other)).toEqual([{ address: ADDRESS, since: start + 1_000 }]);
+  });
+
+  it("nennt je Szene, seit wann es dort zu sehen ist; nur neues Einblenden ändert das", async () => {
+    const { channel, irl, widget } = await webSetup();
+    const { start, at } = clock();
+    await showIn(channel, widget, "main");
+    at(5_000);
+    await showIn(channel, widget, irl.key);
+    expect(await sinces(channel, irl)).toEqual([start, start + 5_000]);
+    at(6_000);
+    for (const overlay of [null, "main", irl.key]) await showIn(channel, widget, overlay);
+    expect(await sinces(channel, irl)).toEqual([start, start + 5_000]);
+    at(7_000);
+    await hideIn(channel, widget, "main");
+    await showIn(channel, widget, "main");
+    expect(await sinces(channel, irl)).toEqual([start + 7_000, start + 5_000]);
+    at(8_000);
+    await placeWidget(channel, (await widgets(channel))[0]!, irl.key, PLACE_MOVED);
+    expect(await sinces(channel, irl)).toEqual([start + 7_000, start + 5_000]);
+    // Without a row, as the version this one falls back to leaves it, the run counts.
+    await sql(channel, "DELETE FROM widget_live_overlay");
+    expect(await sinces(channel, irl)).toEqual([start, undefined]);
+  });
+
+  it("zählt auch bei stehender Uhr weiter, sobald es neu eingeblendet wird", async () => {
+    const { channel, irl, widget } = await webSetup();
+    clock();
+    await show(channel, widget);
+    const [main, other] = await sinces(channel, irl);
+    expect(main).toBeDefined();
+    expect(other).toBe(main);
+
+    await hideIn(channel, widget);
+    await showIn(channel, widget);
+    const [again, againOther] = await sinces(channel, irl);
+    expect(again).toBeGreaterThan(main!);
+    expect(againOther).toBe(again);
+
+    await hideIn(channel, widget, "main");
+    await showIn(channel, widget, "main");
+    const [alone, running] = await sinces(channel, irl);
+    expect(alone).toBeGreaterThan(again!);
+    expect(running).toBe(againOther);
+    // The run itself keeps the clock: the schedule of „Text und Bild“ goes by it.
+    expect((await live(channel))[0]!.shown_at).toBeLessThanOrEqual(againOther as number);
+  });
+
+  it("schickt eine neue Adresse sofort, Name und Platz lassen den Rahmen stehen", async () => {
+    const { channel, irl, widget } = await webSetup();
+    const { start, at } = clock();
+    await showIn(channel, widget, "main");
+    const [main] = await webPages(channel, irl);
+    at(1_000);
+    const changed = await changeWidget(channel, widget, { address: "https://widget.example/zwei" });
+    expect(await dataOf(main)).toEqual([{ address: "https://widget.example/zwei", since: start }]);
+    await changeWidget(channel, changed, { name: "Neu" });
+    expect(await dataOf(main)).toEqual([{ address: "https://widget.example/zwei", since: start }]);
+    await placeWidget(channel, (await widgets(channel))[0]!, "main", PLACE_MOVED);
+    expect(await dataOf(main)).toEqual([{ address: "https://widget.example/zwei", since: start }]);
   });
 });

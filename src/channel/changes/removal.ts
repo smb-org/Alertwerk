@@ -1,6 +1,7 @@
 import type { KeptImport } from "../../shared/changes";
 import { isCounterName } from "../../actions/counter";
 import { parseJson } from "../helpers";
+import { readAddresses } from "../widgets/addresses";
 import type { ChangeContext } from "./context";
 import { hasOtherValue, importsInForce, isCreation, isUntouchedSince, storedState, type HistoryContext,
   type HistoryElement } from "./history";
@@ -76,7 +77,9 @@ export function separateImported(ctx: HistoryContext, created: Groups, groups: G
       result.prints[id] = kind !== "counter" ? current.print : `${current.print}@${String(ctx.sql.exec<{ seq: number | null }>(
         "SELECT MAX(seq) AS seq FROM change_element WHERE element_kind = 'counter' AND element_key = ?", key).one().seq)}`;
       const isUnchanged = kind === "list" ? isListUntouchedSince(ctx, chain, current)
-        : isUntouchedSince(ctx, chain, current.print) && !(kind === "counter" && hasOtherValue(ctx, first, chain, inForce));
+        : isUntouchedSince(ctx, chain, current.print) && !(kind === "counter" && hasOtherValue(ctx, first, chain, inForce)) &&
+          // An import never brings an address and it is in no print, so one that is there was entered since.
+          !(kind === "widget" && readAddresses(ctx).has(key));
       if (!isUnchanged) {
         result.changed.push({ seq: last.seq, kind: element.kind, name: element.name, reason: "changed" });
         continue;
