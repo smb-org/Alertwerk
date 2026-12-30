@@ -164,6 +164,36 @@ describe("GET /events", () => {
     expect(await test.listed("two")).not.toHaveProperty("still_playing");
   });
 
+  it("nennt je Szene, an die der Alert ging, den Stand und sonst nichts", async () => {
+    const test = await channel();
+    const irl = await test.second();
+    const first = await test.connect();
+    const other = await test.connect(irl.key);
+    await test.enqueue("two");
+    expect(await test.listed("two")).not.toHaveProperty("overlays");
+    await test.deliver(first, other);
+    await test.report(first, "done", first.alerts()[0]!);
+    expect((await test.listed("two")).overlays).toEqual([{ key: "main", state: "done" }, { key: irl.key, state: "sent" }]);
+    await removeOverlay(test.channelId, irl.key);
+    expect((await test.listed("two")).overlays).toEqual([{ key: "main", state: "done" }, { key: irl.key, state: "sent" }]);
+  });
+
+  it("lässt overlays weg, wo die Angabe fehlt, und liest eine kaputte wie die Einzelansicht", async () => {
+    const test = await channel();
+    const page = await test.connect();
+    await test.enqueue("old");
+    await test.deliver(page);
+    const store = (render: string) => runInDurableObject(test.stub, (_object, state) => {
+      state.storage.sql.exec(`UPDATE event SET render = ${render} WHERE message_id = 'old'`);
+    });
+    await store("json_set(render, '$.overlays', json('{\"main\":\"anders\"}'))");
+    expect((await test.listed("old")).overlays).toEqual([{ key: "main", state: "sent" }]);
+    await store("json_remove(render, '$.overlays')");
+    expect(await test.listed("old")).not.toHaveProperty("overlays");
+    await store("'{kaputt'");
+    expect(await test.listed("old")).not.toHaveProperty("overlays");
+  });
+
   it("nennt still_playing nicht für delegated mit offener Frist", async () => {
     const test = await channel();
     await test.enqueue("topfi");

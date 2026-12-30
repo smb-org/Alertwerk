@@ -49,6 +49,11 @@ export function playbackOverlays(ctx: OverlayContext,
     place: key === MAIN_OVERLAY ? null : readPlace(places[key]) }));
 }
 
+/** The same scenes and states for a row of the event list, from the stored `render.overlays` alone; undefined without any. */
+export function listedOverlays(stored: unknown): Array<{ key: string; state: DeliveryState }> | undefined {
+  return isRecord(stored) ? Object.entries(deliveryStates({ overlays: stored })).map(([key, state]) => ({ key, state })) : undefined;
+}
+
 /** Whether an event counts as played while another scene still holds the stage with it. */
 export function isStillPlaying(row: { status: string; deadline_at: number | null }, now: number): boolean {
   return row.status === "done" && row.deadline_at !== null && row.deadline_at > now;
