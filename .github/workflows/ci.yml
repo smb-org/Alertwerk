@@ -11,6 +11,11 @@ permissions:
 
 jobs:
   test-worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Vitest verteilt die Dateien auf die Teile; zusammen laufen alle.
+        part: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -22,7 +27,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      - run: node scripts/run-tests.mjs worker
+      - run: node scripts/run-tests.mjs worker --shard=${{ matrix.part }}/2
 
   test-ui:
     runs-on: ubuntu-latest
