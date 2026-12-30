@@ -5,6 +5,7 @@ import type { AlertDocument, AlertFrame, CanvasSize, ScenePlace } from "../../sh
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { writesSettled } from "../data/writes";
 import type { EditorAlert } from "../editor/preview";
 import type { EditorStore } from "../editor/store";
 import { confirmLive } from "../shell/live-ask";
@@ -378,6 +379,9 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
     flushNudge();
     const earlier = widgetWrites();
     if (earlier.length > 0) await Promise.all(earlier);
+    // Auch auf Ein- und Ausblenden, hier oder im Pult: Sonst fehlte unten die Rückfrage. `sendWidget` stünde ohnehin dahinter an.
+    const writing = writesSettled(queryClient, channelId, "widgets");
+    if (writing) await writing;
     const source = queryClient.getQueryData<WidgetView[]>(keys.widgets(channelId))?.find(({ record_id }) => record_id === start.record_id);
     if (!source) { toast(widgetGoneText, "error"); return; }
     const { place: before, shown } = widgetInScene(source, scene);

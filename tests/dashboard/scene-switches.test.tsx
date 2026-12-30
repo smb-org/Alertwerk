@@ -1,6 +1,8 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
+import { useWidgetWrites } from "../../src/dashboard/widgets/widget-data";
 import { chatStateText } from "../../src/dashboard/widgets/widget-texts";
 import { DEFAULT_WIDGET_PLACE } from "../../src/shared/widgets";
 import { alertWith, drag, holdQuestion, irl, openScene, row, rowNames, scene, server, startServer, target, type, widget } from "./scene-editor-utils";
@@ -323,6 +325,59 @@ describe("Hinzufügen und Herausnehmen", () => {
     expect(vi.mocked(confirmLive).mock.calls).toEqual([["save"]]);
     expect(server.sent).toEqual([]);
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
+  });
+
+  it("fragt auch, wenn das Einblenden hier noch läuft", async () => {
+    server.widgets = [widget(inBoth), quote(inBoth)];
+    await openScene("irl");
+    const release = holdWrites();
+    fireEvent.click(eye("widget:7"));
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    fireEvent.click(row("widget:7")!);
+    vi.mocked(confirmLive).mockImplementation((kind) => kind !== "save");
+    fireEvent.click(button("Herausnehmen: Wortliste"));
+    await settle();
+    expect(vi.mocked(confirmLive).mock.calls).toEqual([["show"]]);
+    await release();
+    await settle();
+    expect(vi.mocked(confirmLive).mock.calls).toEqual([["show"], ["save"]]);
+    expect(server.sent.map(({ path }) => path)).toEqual(["/widgets/7/show"]);
+  });
+
+  it("wartet auch auf ein Einblenden, das im Pult begann", async () => {
+    server.widgets = [widget(inBoth), quote(inBoth)];
+    const { client } = await openScene("irl");
+    const desk = renderHook(() => useWidgetWrites("1234"),
+      { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+    const release = holdWrites();
+    act(() => { void desk.result.current.showWidget.run({ widget: server.widgets[0]! }, true); });
+    server.refuse = ({ path }) => {
+      if (path !== "/widgets/7/show") return null;
+      server.widgets = server.widgets.map((item) => item.id === 7 ? { ...item, shown_in: ["main", "irl"] } : item);
+      return new Response(null, { status: 204 });
+    };
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    fireEvent.click(row("widget:7")!);
+    fireEvent.click(button("Herausnehmen: Wortliste"));
+    await settle();
+    await release();
+    await waitFor(() => expect(server.sent).toHaveLength(2));
+    expect(vi.mocked(confirmLive).mock.calls).toEqual([["save"]]);
+  });
+
+  it("nimmt es auch heraus, wenn das Einblenden davor scheitert", async () => {
+    server.widgets = [widget(inBoth), quote(inBoth)];
+    await openScene("irl");
+    server.refuse = ({ path }) => path.endsWith("/show") ? Response.json({ error: "widget_empty" }, { status: 409 }) : null;
+    const release = holdWrites();
+    fireEvent.click(eye("widget:7"));
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    fireEvent.click(row("widget:7")!);
+    fireEvent.click(button("Herausnehmen: Wortliste"));
+    await release();
+    expect(await screen.findByText("Aus der Szene genommen.")).toBeInTheDocument();
+    expect(server.widgets[0]!.places).toEqual([inBoth[0]]);
+    expect(vi.mocked(confirmLive).mock.calls).toEqual([["show"]]);
   });
 
   it("nimmt mit einem Doppelklick nicht auch das nächste heraus", async () => {

@@ -41,6 +41,28 @@ export function clearConflictToast(section: string): void {
   if (conflict?.section === section) clearToastIf(conflict.toast);
 }
 
+const scopeOf = (channelId: string, resource: string): string => `${channelId}:${resource}`;
+
+/**
+ * Wartet, bis an dieser Ressource nichts mehr geschrieben wird oder ansteht, auch aus anderen Ansichten und egal, ob es
+ * gelingt; `null`, wenn nichts läuft. Danach steht im Speicher, was der Server hat. Nicht aus einem `fn` aufrufen: Es
+ * wartete auf sich selbst. Schreibvorgänge mit `parallel` zählen nicht.
+ */
+export function writesSettled(queryClient: QueryClient, channelId: string, resource: string): Promise<void> | null {
+  const cache = queryClient.getMutationCache();
+  const scope = scopeOf(channelId, resource);
+  const isIdle = (): boolean =>
+    cache.findAll({ status: "pending", predicate: ({ options }) => options.scope?.id === scope }).length === 0;
+  if (isIdle()) return null;
+  return new Promise((resolve) => {
+    const stop = cache.subscribe(() => {
+      if (!isIdle()) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
 export interface UseWriteOptions<TVariables, TData> {
   channelId: string;
   resource: string;
@@ -66,7 +88,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
   const mutation = useMutation<TData, unknown, TVariables, { cancelled: readonly string[] }>({
-    scope: parallel ? undefined : { id: `${channelId}:${resource}` },
+    scope: parallel ? undefined : { id: scopeOf(channelId, resource) },
     mutationFn: fn,
     onMutate: async () => {
       const cancelled = queryClient.getQueryCache().findAll({ queryKey: key, fetchStatus: "fetching" })
