@@ -312,6 +312,36 @@ describe("zurückholen", () => {
     expect(await lastSeq(channel)).toBe(seq);
   });
 
+  it("eines reinen Adress-Eintrags geht auch mit einem Eintrag nicht, der nichts geändert hat", async () => {
+    const channel = await addChannel();
+    const made = await create(channel);
+    const addressed = await changeWidget(channel, made, { address: ADDRESS });
+    const first = await lastSeq(channel);
+    const same = await changeWidget(channel, addressed, { address: ADDRESS });
+    const noop = await lastSeq(channel);
+    await changeWidget(channel, same, { name: "Neu" });
+    const found = await check(channel, [first, noop]);
+    const item = element(found, made.record_id as string);
+    expect([found.applicable, item.status, codes(item)]).toEqual([false, "impossible", ["address_kept"]]);
+  });
+
+  it("eines reinen Adress-Eintrags legt ein gelöschtes Widget nicht an, erst mit dem Löschen", async () => {
+    const channel = await addChannel();
+    const made = await create(channel);
+    await changeWidget(channel, made, { address: ADDRESS });
+    const addressed = await lastSeq(channel);
+    const deletion = await remove(channel, "/widgets", await listed(channel));
+    const alone = await check(channel, [addressed]);
+    const item = element(alone, made.record_id as string);
+    expect([alone.applicable, item.status, codes(item)]).toEqual([false, "impossible", ["not_restorable"]]);
+    expect(await answerOf(send(channel, "POST", "/changes/restore", { seqs: [addressed], plan_id: alone.plan_id })))
+      .toEqual([409, { error: "restore_not_applicable" }]);
+    expect(await widgets(channel)).toEqual([]);
+
+    const both = await check(channel, [addressed, deletion]);
+    expect([both.applicable, codes(element(both, made.record_id as string))]).toEqual([true, ["address_missing"]]);
+  });
+
   it("bringt die Größe zurück und lässt die heutige Adresse stehen", async () => {
     const channel = await addChannel();
     const made = await create(channel, { address: ADDRESS });
