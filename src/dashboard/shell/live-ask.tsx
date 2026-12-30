@@ -176,6 +176,8 @@ export function LiveAsk({ channelId, channelName }: { channelId: string; channel
 
   useEffect(() => {
     const element = dialog.current;
+    // Kam die Antwort, bevor dieser Effekt ihn öffnete, ging er erst nach dem `close` auf und stünde leer da.
+    if (!question) element?.close();
     if (!question || !element || element.open) return;
     element.showModal();
     // Nie auf der auslösenden Aktion beginnen: ein zweites Enter bricht ab.

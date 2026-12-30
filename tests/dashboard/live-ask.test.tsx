@@ -101,6 +101,29 @@ describe("Rückfrage bei laufendem Stream", () => {
     await expect(answer).resolves.toBe(true);
     expect(plain).not.toHaveBeenCalled();
   });
+
+  it("bleibt zu, wenn die Antwort kommt, bevor der Dialog aufgeht", async () => {
+    setup(Date.now());
+    // Ohne `act` läuft der Effekt, der den Dialog öffnet, erst nach dem Rendern: Dazwischen kommt hier die Antwort.
+    const scope = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    scope.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      const early = new Promise<boolean>((resolve) => {
+        const observer = new MutationObserver(() => {
+          const confirm = document.querySelector<HTMLButtonElement>("[data-live-confirm]");
+          if (!confirm) return;
+          observer.disconnect();
+          resolve(!document.querySelector("dialog")!.open);
+          confirm.click();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+      await expect(confirmLive("show")).resolves.toBe(true);
+      expect(await early).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(document.querySelector("dialog")!.open).toBe(false);
+    } finally { scope.IS_REACT_ACT_ENVIRONMENT = true; }
+  });
 });
 
 describe("Live-Status unbekannt oder noch nicht geladen", () => {
