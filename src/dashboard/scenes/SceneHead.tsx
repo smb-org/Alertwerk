@@ -21,7 +21,7 @@ export interface SceneHeadProps {
   sceneKey: string;
   /** Fehlt nur bei der ersten Szene, solange die Liste nicht geladen ist. */
   info?: OverlayInfo;
-  /** Owner und Admin: Nur sie dürfen eine neue Adresse geben und löschen. */
+  /** Owner und Admin: Nur sie dürfen eine neue Adresse geben. */
   isOwner: boolean;
   active: boolean;
   hasTopfi: boolean;
@@ -141,7 +141,7 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
         onClick={() => { void copy(); }}>URL kopieren</button>
       {isOwner && <button type="button" disabled={isLocked || rotateScene.isPending}
         onClick={() => { void rotate(); }}>Neue Adresse</button>}
-      {isOwner && !isMain && <>
+      {!isMain && <>
         <button type="button" className="scene-delete" disabled={!info || isLocked || hasTopfiInside || deleteScene.isPending}
           aria-describedby={hasTopfiInside ? "scene-delete-blocked" : undefined}
           onClick={() => { void remove(); }}>Szene löschen</button>

@@ -384,7 +384,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   private async handleOverlays(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
     const response = await handleOverlayRoute({ ...this.widgetContext(),
-      confirmOwner: (person) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), ["owner", "admin"]),
+      confirmRole: (person, roles) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), roles),
       refreshOverlayTokens: () => this.refreshOverlayTokens(),
       bumpTopfiVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
       notifyTopfi: (prepared) => { this.notifyTopfiOverlayConfigChanged(prepared); },

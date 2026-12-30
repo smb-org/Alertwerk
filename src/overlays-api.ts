@@ -39,7 +39,7 @@ export async function handleOverlaysApi(request: Request, channel: OverlaysChann
 
   if (path === "/topfi/overlay" && request.method === "PUT") return forward();
   if (content && request.method === "PUT") return forward();
-  if (overlay && request.method === "DELETE") return isOwner ? forward() : apiError("forbidden", 403);
+  if (overlay && request.method === "DELETE") return forward();
 
   if (rotate && request.method === "POST") {
     if (!isOwner) return apiError("forbidden", 403);

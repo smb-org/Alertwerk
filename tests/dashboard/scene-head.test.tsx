@@ -158,7 +158,8 @@ describe("Kopf der Szene", () => {
     expect(button("Umbenennen")).toBeInTheDocument();
     expect(button("URL kopieren")).toBeInTheDocument();
     expect(Boolean(button("Neue Adresse"))).toBe(owns);
-    expect(Boolean(button("Szene löschen"))).toBe(owns);
+    // Löschen dürfen alle drei.
+    expect(button("Szene löschen")).toBeEnabled();
   });
 
   it("hat in der ersten Szene kein Löschen und nennt ihren Namen", async () => {
@@ -533,6 +534,20 @@ describe("Löschen", () => {
     fireEvent.click(within(toasts()).getByRole("button", { name: "Rückgängig" }));
     await waitFor(() => expect(toasts()).toHaveTextContent(
       "Szene zurückgeholt. Sie hat eine neue Adresse: In OBS neu eintragen."));
+  });
+
+  it("löscht auch als Manager, holt zurück und lässt die neue Adresse kopieren", async () => {
+    role = "manager";
+    open("#szenen/irl");
+    await ready("IRL");
+    fireEvent.click(button("Szene löschen")!);
+    await waitFor(() => expect(toasts()).toHaveTextContent("Szene gelöscht."));
+    expect(write("/overlays/irl", "DELETE")).toBeDefined();
+    scenes = [main, { ...irl, url: "https://x.test/o/irl-neu" }, bar];
+    fireEvent.click(within(toasts()).getByRole("button", { name: "Rückgängig" }));
+    await waitFor(() => expect(toasts()).toHaveTextContent("Szene zurückgeholt."));
+    fireEvent.click(await within(panel()).findByRole("button", { name: "URL von IRL kopieren" }));
+    await waitFor(() => expect(copied).toEqual(["https://x.test/o/irl-neu"]));
   });
 
   it("nennt ohne geladene Alerts keine Zahl", async () => {

@@ -24,7 +24,7 @@ import type { SceneEdits } from "./use-scene-draft";
 
 export interface SceneEditorProps {
   channelId: string;
-  /** Rolle im Kanal: Neue Adresse und Löschen haben nur Owner und Admin. */
+  /** Rolle im Kanal: Eine neue Adresse geben nur Owner und Admin. */
   role: string;
   /** Die gezeigte Szene aus der Liste; fehlt nur bei der ersten, solange die Liste nicht geladen ist. */
   info?: OverlayInfo;

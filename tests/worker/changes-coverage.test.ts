@@ -451,7 +451,7 @@ const CALLS: Record<string, Call> = {
     const overlay = await newOverlay(channel);
     return { method: "PUT", path: `/overlays/${String(overlay.key)}`, body: { name: "Umbenannt", ...identity(overlay) } };
   } },
-  "Szene löschen": { action: "delete", kinds: ["overlay"], ownerOnly: true, write: async (channel) => {
+  "Szene löschen": { action: "delete", kinds: ["overlay"], write: async (channel) => {
     const overlay = await newOverlay(channel);
     return { method: "DELETE", path: `/overlays/${String(overlay.key)}`, body: identity(overlay) };
   } },

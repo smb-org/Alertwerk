@@ -180,7 +180,8 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 | `POST /overlays` | dieselben | Name, Größe, optional `copy_of`; Fehler `overlay_limit`, `validation_failed`, `overlay_not_found` |
 | `PUT /overlays/:key` | dieselben | nur Name |
 | `PUT /overlays/:key/content` | dieselben | alles Geänderte einer Szene, alles oder nichts; Vertrag in der Spec |
-| `POST /overlays/:key/rotate`, `DELETE /overlays/:key` | `owner`, `admin` **(N)** | neue Adresse; einziger Weg, eine Szene zu löschen; Fehler `topfi_inside`, `overlay_required` (erste Szene), `overlay_not_found` |
+| `POST /overlays/:key/rotate` | `owner`, `admin` **(N)** | neue Adresse |
+| `DELETE /overlays/:key` | `owner`, `manager`, `admin` **(N)** | einziger Weg, eine Szene zu löschen; Fehler `topfi_inside`, `overlay_required` (erste Szene), `overlay_not_found` |
 | `POST /alerts` | wie heute | optional `copy_of` (`record_id` des Originals) übernimmt Zustand und Plätze |
 | `PUT /widgets/:id` | wie heute | Name und Einstellungen |
 | `POST /widgets/:id/show`, `…/hide` | wie heute | alle Szenen, in denen das Widget liegt; optional `expected_record_id` |
@@ -189,7 +190,7 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 | `GET /alerts`, `GET /widgets` | wie heute | je Alert: Platz und Zustand je Szene; je Widget: Platz je Szene und `shown_in` |
 | `GET /status` | wie heute | `overlay_socket.connected` heißt: mindestens eine Szene ist verbunden; neu `scenes` je Szene |
 
-- **Verlauf:** neue Elementart `overlay` (Name, Größe; nie die Adresse), zurückholbar. Platz und Zustand eines Alerts je Szene gehören zu seinem Stand; beides zu ändern ist wie heute beim Platz eine Änderung am Alert. Das Kopieren einer Szene nennt Alerts und Widgets im Eintrag, erhöht ihre Revision aber nicht, denn es überschreibt nichts, woran jemand arbeiten könnte. Wo ein Widget eingeblendet ist, steht nicht im Verlauf. Einem alten Stand ohne diese Angabe lässt das Zurückholen die heutigen Szenen. Zurückholen und Zurücknehmen löschen nie eine Szene und ändern nie eine Adresse; das dürfen auch Manager, sonst wäre die Rollengrenze umgehbar. Ein zurückgenommener Import lässt eine angelegte Szene leer stehen. Der Eintrag zum Anlegen oder Kopieren einer Szene ist als Ganzes nicht zurücknehmbar. Die Szene von Topfi gehört zum Stand seiner Einstellungen: Zurückholen verlegt ihn mit, solange er nicht beschäftigt ist; gibt es die Szene nicht mehr, bleibt er, wo er ist (`overlay_missing`).
+- **Verlauf:** neue Elementart `overlay` (Name, Größe; nie die Adresse), zurückholbar. Platz und Zustand eines Alerts je Szene gehören zu seinem Stand; beides zu ändern ist wie heute beim Platz eine Änderung am Alert. Das Kopieren einer Szene nennt Alerts und Widgets im Eintrag, erhöht ihre Revision aber nicht, denn es überschreibt nichts, woran jemand arbeiten könnte. Wo ein Widget eingeblendet ist, steht nicht im Verlauf. Einem alten Stand ohne diese Angabe lässt das Zurückholen die heutigen Szenen. Zurückholen und Zurücknehmen löschen nie eine Szene und ändern nie eine Adresse; sie stehen auch Managern offen. Ein zurückgenommener Import lässt eine angelegte Szene leer stehen. Der Eintrag zum Anlegen oder Kopieren einer Szene ist als Ganzes nicht zurücknehmbar. Die Szene von Topfi gehört zum Stand seiner Einstellungen: Zurückholen verlegt ihn mit, solange er nicht beschäftigt ist; gibt es die Szene nicht mehr, bleibt er, wo er ist (`overlay_missing`).
 - **Export:** neuer Schlüssel `overlays` (Schlüssel, Name, Größe, nie Adresse), dazu je Alert Platz und Zustand je Szene, je Widget die Plätze. Gibt es zu Szenen nichts zu sagen (nur die erste ohne eigenen Namen, kein Alert aus, jedes Widget darin platziert), fehlen die neuen Schlüssel, und auch ein Stand ohne Szenen kann die Datei einspielen. Eingeblendetes wird wie heute nicht exportiert. `EXPORT_VERSION` bleibt 1.
 - **Import:** **Der Schlüssel `main` geht immer auf die erste Szene, wie sie auch heißt.** Nur weitere Szenen werden nach dem Namen zugeordnet: Eine gleichnamige behält ihre Adresse, eine fehlende wird angelegt, nicht genannte bleiben bestehen. Ein Export ohne Angabe zu Szenen (jeder alte) lässt alle Alerts in der ersten eingeschaltet und sonst aus. Über 20 Szenen lehnt er ab, bevor etwas geändert ist. Ein Widget braucht keinen Platz in der ersten Szene. Plätze in unbekannten Szenen und Widgets unbekannter Art entfallen und werden genannt.
 - Neue Routen und Methoden stehen in der Inventur (`tests/worker/changes-coverage.test.ts`).
@@ -226,7 +227,7 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 ◉ an in dieser Szene   ○ aus
 ```
 
-„Neue Adresse“ und „Szene löschen“ sehen nur Besitzer und Admins. Der Editor ist die heutige Ansicht „Szene“ (`SceneView.tsx`) mit einer Szene als Eingabe. In der Liste der Szenen zählt „Alerts“ die dort eingeschalteten.
+„Neue Adresse“ sehen nur Besitzer und Admins, „Szene löschen“ auch Manager. Der Editor ist die heutige Ansicht „Szene“ (`SceneView.tsx`) mit einer Szene als Eingabe. In der Liste der Szenen zählt „Alerts“ die dort eingeschalteten.
 
 ## Weitere Grenzfälle
 
