@@ -97,10 +97,12 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
     if (ok !== true && !(await ok)) return;
     try {
       await deleteScene.run({ scene: info, onDeleted: () => {
-        // Sofort, sonst fragte der Wechsel zur Liste nach dem Entwurf der gelöschten Szene.
-        flushSync(() => discardDraft("scene"));
-        // Wer inzwischen woanders ist, bleibt dort.
-        if (window.location.hash === hashOf("scene", sceneKey)) onOpenList();
+        // Wer inzwischen woanders ist, bleibt dort und behält seinen Entwurf.
+        if (window.location.hash === hashOf("scene", sceneKey)) {
+          // Sofort, sonst fragte der Wechsel zur Liste nach dem Entwurf der gelöschten Szene.
+          flushSync(() => discardDraft("scene"));
+          onOpenList();
+        }
         toastDeleted(channelId, "Szene gelöscht.", { kind: "overlay", key: sceneKey });
       } });
     } catch { /* Die Meldung steht schon. */ }

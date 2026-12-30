@@ -313,6 +313,27 @@ describe("Größe", () => {
     expect(writes[1]!.body).toMatchObject({ w: 1600, h: 400, expected_revision: 2 });
   });
 
+  it("lässt den Entwurf einer anderen Szene stehen, wenn das Speichern erst nach dem Wechsel endet", async () => {
+    let finish!: () => void;
+    gate = new Promise((resolve) => { finish = resolve; });
+    const { browser } = open("#szenen/irl");
+    await ready("IRL");
+    fireEvent.change(preset(), { target: { value: "1:1" } });
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await browser.type("#szenen/bar");
+    await ready("Leiste");
+    fireEvent.change(preset(), { target: { value: "9:16" } });
+    await act(async () => { finish(); });
+    await waitFor(() => expect(toasts()).toHaveTextContent("Szenengröße gespeichert."));
+    expect(preset()).toHaveValue("9:16");
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).toMatchObject({ path: "/overlays/bar", body: { w: 1080, h: 1920, expected_revision: 1 } });
+  });
+
   it("verwirft den Entwurf bei „Neu laden“ nach einem Konflikt", async () => {
     refusal = { status: 409, body: { error: "revision_conflict" } };
     open("#szenen/irl");
@@ -460,6 +481,24 @@ describe("Löschen", () => {
     expect(window.location.hash).toBe("#szenen");
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
   });
+
+  it.each([["einer weiteren", "bar", "Leiste"], ["der ersten", "main", "Gaming"]])(
+    "lässt den Entwurf %s Szene stehen, wenn man inzwischen dort ist", async (_, key, name) => {
+      let finish!: () => void;
+      gate = new Promise((resolve) => { finish = resolve; });
+      const { browser } = open("#szenen/irl");
+      await ready("IRL");
+      fireEvent.click(button("Szene löschen")!);
+      await waitFor(() => expect(write("/overlays/irl", "DELETE")).toBeDefined());
+      await browser.type(`#szenen/${key}`);
+      await ready(name);
+      fireEvent.change(preset(), { target: { value: "1:1" } });
+      await act(async () => { finish(); });
+      await waitFor(() => expect(toasts()).toHaveTextContent("Szene gelöscht."));
+      expect(window.location.hash).toBe(`#szenen/${key}`);
+      expect(preset()).toHaveValue("1:1");
+      expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
+    });
 
   it("schreibt eine ruhende Verschiebung zuerst; „Rückgängig“ bleibt stehen", async () => {
     open("#szenen/irl");

@@ -292,8 +292,9 @@ export function useSceneSize({ channelId, store, config, shown, info, active, on
       const scene = { key: draft.from.key, record_id: draft.from.record_id, revision: draft.revision };
       const next = await saveScene.run({ scene, w: draft.w, h: draft.h }, confirmed);
       if (!next) return;
-      // Was während des Speicherns gewählt wurde, bleibt als Entwurf stehen, nun vom gespeicherten Stand aus.
-      setKept((current) => !current || current === draft || current.from.key !== next.key ? null
+      // Was während des Speicherns gewählt wurde, bleibt als Entwurf stehen, nun vom gespeicherten Stand aus. Der Entwurf
+      // einer anderen Szene, zu der man inzwischen gewechselt ist, bleibt, wie er ist.
+      setKept((current) => !current || current === draft ? null : current.from.key !== next.key ? current
         : { ...current, from: next, revision: next.revision });
       setSaved({ key: draft.from.key, w: draft.w, h: draft.h });
       toast("Szenengröße gespeichert.");
