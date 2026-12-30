@@ -1343,7 +1343,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     try {
       // The last `await` before the transaction: the body has been read, nothing can take the role away unnoticed.
       confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
-        action === "purge" ? ["owner", "admin"] : ["owner", "manager", "admin"]);
+        ["owner", "manager", "admin"]);
     } catch (error) {
       if (error instanceof AuthorizationError) return apiError(error.code, error.status);
       throw error;

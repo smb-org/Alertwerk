@@ -99,7 +99,7 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 - Löschen setzt `pending_deletion = 1` und `trashed_at = now`. R2 wird dabei nicht berührt. Alle vorhandenen Filter greifen unverändert, das Medium zählt weiter zum Kontingent.
 - `pending_deletion = 1` **ohne** `trashed_at` heißt „wird endgültig gelöscht“. Das ist zugleich der Zustand heute abgebrochener Löschungen; das Aufräumen schließt sie mit ab.
 - Nach 30 Tagen **(N)** löscht das Aufräumen endgültig: zuerst `trashed_at` leeren (ab hier nicht mehr zurückholbar), dann das R2-Objekt, dann die Zeile. R2-Löschen ist wiederholbar, ein Abbruch wird beim nächsten Lauf fortgesetzt.
-- Vorzeitig endgültig löschen dürfen nur Besitzer und Super-Admin **(N)**, je Medium, mit Bestätigung und Eintrag. Der Aufruf nennt die Löschzeit (`trashed_at`), die der Person angezeigt wurde. Wurde das Medium seitdem zurückgeholt und erneut gelöscht, passt sie nicht mehr: `409 media_not_in_trash`, nichts ist geändert. Der Platz ist frei, sobald der nächste Alarm-Tick die Datei gelöscht hat, also nach Sekunden.
+- Vorzeitig endgültig löschen dürfen Besitzer, Manager und Super-Admin **(N)**, je Medium, mit Bestätigung und Eintrag. Der Aufruf nennt die Löschzeit (`trashed_at`), die der Person angezeigt wurde. Wurde das Medium seitdem zurückgeholt und erneut gelöscht, passt sie nicht mehr: `409 media_not_in_trash`, nichts ist geändert. Der Platz ist frei, sobald der nächste Alarm-Tick die Datei gelöscht hat, also nach Sekunden.
 - Die Mediathek zeigt den Papierkorb als eigene Liste. Besitzer und Manager holen dort einzelne Medien zurück. Dieser Weg kommt zusammen mit dem Papierkorb (Abschnitt 12, Schritt 1), sonst blockierte ein volles Kontingent Uploads ohne Ausweg.
 
 **Abruf (F)**
@@ -177,7 +177,7 @@ Das Dokument eines Alerts, eine Regel und die Sperrbegriffe sehen im Verlauf die
 
 **Zeitpunkt der Prüfung (F):** Zurückholen (auch aus der Mediathek), endgültiges Löschen, Hochladen und Ersetzen einer fehlenden Datei prüfen die Berechtigung ein zweites Mal: Das `ChannelObject` fragt `authorize()` beim `DirectoryObject` ab (Session-Epoche, Kanalstatus, Rolle), als letztes `await` vor seiner Transaktion, also nach dem Lesen des Bodys, dem Speichern der Datei und allen Reservierungen. Der Eintrag trägt die dabei gelieferte Rolle. Ohne Berechtigung kommt `403`, ohne Antwort `503`; geändert ist dann nichts. Beim Admin-Token entfällt die Abfrage, es hat keine Rolle. `POST /members` prüft im Worker nach der Abfrage bei Twitch Sitzung und Rolle erneut und antwortet dann wie am Anfang der Route (`401`, `404`, `403`).
 
-**Restfenster:** Zwei Durable Objects teilen keine Transaktion. Wird die Rolle genau zwischen der Antwort und dem Festschreiben entzogen, geht dieser eine Vorgang noch durch. Das Fenster ist kurz, aber nicht null. Löschen und Zurückholen bleiben danach umkehrbar, ein endgültiges Löschen nicht; dieses dürfen nur Besitzer und Super-Admin.
+**Restfenster:** Zwei Durable Objects teilen keine Transaktion. Wird die Rolle genau zwischen der Antwort und dem Festschreiben entzogen, geht dieser eine Vorgang noch durch. Das Fenster ist kurz, aber nicht null. Löschen und Zurückholen bleiben danach umkehrbar, ein endgültiges Löschen nicht.
 
 ## 6 Löschen und Zurückholen
 
@@ -374,7 +374,7 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `DELETE /alerts/<id>` | einen Alert löschen, mit `rules` samt Ersatz je Regel (6.1) |
 | `POST /changes/restore/plan` | Prüfen; Eingabe sind höchstens 200 Einträge, abgewählte Elemente und die Auswahl je Regel aus 6.3 |
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
-| `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
+| `POST /media/<id>/purge` | endgültig löschen; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
 
 `deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen; ein Zurückholen der ganzen Liste nennt sie selbst (`summary.removed_ids`). Wird ein Eintrag der ganzen Liste zusammen mit späteren Mitglieder-Einträgen zurückgeholt, gilt der Listenstand vor diesem Eintrag. Wer danach hinzukam und wieder entfernt wurde, bleibt unter „Gelöschtes“ und lässt sich einzeln zurückholen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
 
@@ -441,7 +441,7 @@ Nur „n zurückholen“ ist gefüllt in Bernstein. Danach Toast „82 Elemente 
 
 - Nach dem Löschen eines Alerts, einer Regel, Liste, eines Zählers oder Mediums trägt der Toast „Rückgängig“. Er wirkt wie „Zurückholen“ an diesem Eintrag.
 - Eine Chat-Regel ohne bestätigten Platz trägt in der Regelliste „Noch nicht aktiv: Chat-Platz wird bestätigt“, nach endgültigem Fehlschlag „Ausgeschaltet: kein Chat-Platz“.
-- Mediathek: Der Löschhinweis lautet „In den Papierkorb legen? 30 Tage zurückholbar“. Die Belegung nennt „12 davon im Papierkorb (140 MB)“ mit Sprung zur Karte „Papierkorb“ unter der Medienliste. Je Medium stehen dort Name, Größe, Person, Restzeit, Vorschau und „Zurückholen“, für Besitzer und Super-Admins auch „Endgültig löschen“. Die Karte gehört zum Seitenfluss und scrollt nicht für sich.
+- Mediathek: Der Löschhinweis lautet „In den Papierkorb legen? 30 Tage zurückholbar“. Die Belegung nennt „12 davon im Papierkorb (140 MB)“ mit Sprung zur Karte „Papierkorb“ unter der Medienliste. Je Medium stehen dort Name, Größe, Person, Restzeit, Vorschau und „Zurückholen“ und „Endgültig löschen“. Die Karte gehört zum Seitenfluss und scrollt nicht für sich.
 
 Bedienung per Tastatur, Fokus und Kontrast nach DESIGN.md. Beim Umsetzen DESIGN.md um beide Ansichten ergänzen und in alertwerk-spec.md die Abschnitte 3.1, 3.4, 8.2, 8.3 und 9 nachziehen.
 
@@ -474,7 +474,7 @@ Bedienung per Tastatur, Fokus und Kontrast nach DESIGN.md. Beim Umsetzen DESIGN.
 25. Medien im Papierkorb zählen zum Kontingent und erscheinen nicht in Mediathek, Editor oder Medienwahl. Ein R2-Fehler beim endgültigen Löschen wird später erfolgreich wiederholt.
 26. Über 100 MB verlieren nur gewöhnliche Änderungen ihren Stand, nie Löschungen oder Regelstände mit entfernten Varianten. Reicht der Platz nicht, wird das Löschen abgelehnt, nie aber die Rücknahme einer Chat-Regel.
 27. Bei 1519 × 739 px gibt es genau eine Bildlaufleiste, kein Element klebt zusätzlich, und Laden oder Fehler verschieben nichts.
-28. Bei vollem Kontingent: ein Medium löschen, endgültig löschen, danach gelingt ein Upload. Ein Manager kann zurückholen, aber nicht endgültig löschen.
+28. Bei vollem Kontingent: ein Medium löschen, endgültig löschen, danach gelingt ein Upload. Auch ein Manager kann zurückholen und endgültig löschen.
 29. **Import:** Ein Kanal mit Alerts, Regeln samt „Sonst“, Listen, Zählern, Widgets, Einstellungen und Stimme wird durch einen Import ersetzt. Es entsteht genau ein Eintrag. Wird er ganz zurückgeholt, ist die Konfiguration inhaltsgleich mit vorher, und nach dem Import Geändertes ist noch da. Passt die Sicherung nicht, ändert der Import nichts. Ein Editor von vor dem Import bekommt einen Konflikt.
 
 ## 12 Lieferschritte

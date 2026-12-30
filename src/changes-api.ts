@@ -57,8 +57,6 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
 
   const action = path.match(/^\/media\/[1-9][0-9]*\/(restore|purge)$/u);
   if (action && request.method === "POST") {
-    // Only the owner and super admins empty the trash.
-    if (action[1] === "purge" && caller.role === "manager") return failure("forbidden", 403);
     return channel.fetch(channelRequest(path, request, { actor: caller.actor, sessionEpoch: caller.epoch }));
   }
   return null;
