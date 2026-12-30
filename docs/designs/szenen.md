@@ -10,12 +10,22 @@ Gebaut wie unten beschrieben; wo dieser Text vom Code abweicht, gilt der Code. B
 
 - **Alerts haben kein „In dieser Szene“ als eigenen Zustand.** Jeder steht in jeder Szene in der Liste, an oder aus; „Nicht in dieser Szene“ gibt es nur für Widgets und Topfi.
 - **„Szenen“ beginnt immer auf der Liste**, auch mit nur einer Szene.
-- **„An Inhalt anpassen“ gibt es nur in der ersten Szene.** Ist der Alert auch in weiteren an, nennt eine Meldung, wo der Platz zu prüfen ist; deren Plätze bleiben stehen.
+- **„An Inhalt anpassen“ gibt es nur im Alert-Editor**, nicht unter „Szenen“: Es ändert Ebenen und Leinwand und damit den Alert in allen Szenen.
 - **Topfi erreicht in einer Hochkant-Szene den unteren Teil nicht**, weil seine Grenze im 1920×1080-Raster liegt. Bei den Zahlenfeldern steht, wie weit er reicht.
 - **Einen Knopf „Rahmen entfernen“ gibt es nicht.** Gemeint ist die Wahl „Vollbild (Szene)“ im Alert-Rahmen; sie heißt jetzt „Größe der ersten Szene“.
 - **Die Ansicht „Szene“ (`SceneView.tsx`) ist aufgeteilt**; der Editor liegt in `src/dashboard/scenes/`.
 - **Die Ereignisdetails nennen je Zielszene auch den Platz** (`playback.overlays[].place`), damit die Bühne im Pult jede Szene richtig zeigen kann.
 - **Die Kopfzeile zählt ab zwei Szenen** die verbundenen („1 von 3 Szenen verbunden“), eine einzelne fehlende warnt nicht.
+
+## Gesammelt speichern (#309)
+
+Der Szenen-Editor schreibt nicht mehr je Geste. Er hält einen Entwurf der gezeigten Szene, „Speichern“ schickt ihn mit einer Anfrage (`PUT /overlays/:key/content`), der Server schreibt alles in einer Transaktion oder nichts und schickt jeder betroffenen Overlay-Seite den fertigen Stand. So sieht der Stream beim Umbauen nur das Ergebnis, mit einer Live-Rückfrage.
+
+- **Im Entwurf:** Auge (Alerts und Widgets), Platz und Größe von Alerts, Widgets und Topfi, „Hinzufügen“, „Herausnehmen“, die Größe der Szene. **Sofort:** Anlegen, Umbenennen, neue Adresse, Löschen, „Hierher legen“, der Hintergrund (ohne Rückfrage, Zuschauer sehen ihn nie). Pult und „Widgets“ schalten weiter sofort.
+- **Vergleich über Werte statt Revisionen, je Feld:** Ein Konflikt ist nur, was inzwischen weder den alten noch den neuen Wert hat. Wer nebenan einen Alert umfärbt, hält einen Umbau nicht auf.
+- **Ein Eintrag im Verlauf** je Speichern für alles außer Ein- und Ausblenden.
+- **Grenzen:** Geht die Antwort verloren, war gespeichert, und schaltet das Pult bis zum Neuladen dasselbe Widget um, schaltet ein zweites „Speichern“ erneut. Spricht Topfi gerade, setzt seine eigene Seite den neuen Platz, das kann einen Augenblick nach den Widgets sein. Ein Alert, der schon spielt, bleibt bis zu seinem Ende am alten Platz. Ein Entwurf geht beim Neuladen der Seite verloren; der Browser warnt davor.
+- **Vertrag:** [alertwerk-spec.md](alertwerk-spec.md), `PUT /overlays/:key/content`.
 
 ## Ziel und Nicht-Ziele
 
@@ -23,7 +33,7 @@ Gebaut wie unten beschrieben; wo dieser Text vom Code abweicht, gilt der Code. B
 - Alerts und Widgets gibt es genau einmal; Szenen verweisen darauf. Eine Änderung wirkt überall, Platz und Größe gelten je Szene **(N)**.
 - Ein Alert spielt in jeder offenen Szene, in der er eingeschaltet ist, und in keiner anderen. Wechselt OBS mittendrin die Szene, läuft er dort schon **(N)**.
 - Der bestehende Overlay-Link wird zur ersten Szene und gilt Zeichen für Zeichen weiter **(N)**.
-- **Das Auge in der Liste einer Szene schaltet ein und aus, für genau diese Szene (N).** Bei einem Widget heißt das eingeblendet oder nicht, bei einem Alert: läuft hier oder nicht. Einen Schalter für alle Szenen zugleich gibt es nicht mehr.
+- **Das Auge in der Liste einer Szene schaltet ein und aus, für genau diese Szene (N).** Bei einem Widget heißt das eingeblendet oder nicht, bei einem Alert: läuft hier oder nicht. Einen Schalter für alle Szenen zugleich gibt es nicht mehr. Im Szenen-Editor gilt er mit „Speichern“.
 - Den Ton regelt OBS über den Haken „Audio über OBS steuern“; Alertwerk schaltet selbst nichts **(N)**. Topfi liegt in genau einer Szene **(N)**.
 
 Nicht-Ziele **(F)**: mehrere Alerts je Regel (Weg bleibt offen, siehe unten); Einstellungen eines Alerts oder Widgets je Szene; eine eigene Zählung von Hot Words je Szene; Ziel und Zähler in einer Szene (eigener Link bleibt **(N)**); ein Hintergrundbild je Szene im Editor; Einsteigen einer neu geladenen Seite in einen laufenden Alert; eine Anzeige, welche Szene in OBS gerade auf Sendung ist.
@@ -121,7 +131,7 @@ Fällt 1 bis 4 anders aus als erwartet, wird der Abschnitt vor PR 3 neu entschie
 
 ## Widgets je Szene ein- und ausblenden
 
-- **Das Auge in der Zeile eines Widgets blendet es in dieser Szene ein oder aus (N)**, sofort und auch im laufenden Stream. Die vorhandene Live-Rückfrage (`live-ask.tsx`) gilt dafür wie heute beim Einblenden.
+- **Das Auge in der Zeile eines Widgets blendet es in dieser Szene ein oder aus (N)**, auch im laufenden Stream, sobald gespeichert wird. Die Live-Rückfrage (`live-ask.tsx`) kommt beim Speichern. Pult und „Widgets“ schalten sofort.
 - **Ein Lauf je Widget bleibt (N).** `widget_live` behält seine eine Zeile je Widget mit `shown_at`, `hide_at` und Stand. Neu steht daneben nur, in welchen Szenen das Widget gerade zu sehen ist. Das erste Einblenden in irgendeiner Szene beginnt den Lauf wie heute. In einer weiteren Szene einzublenden setzt nichts zurück; sie zeigt denselben Stand. Ausblenden nimmt nur diese Szene heraus, mit der letzten endet der Lauf. Runde im Speicher, Zeitgeber und `shown_at` als Kennung bleiben damit, wie sie sind; ein Lauf je Szene bräuchte das alles mehrfach.
 - **Hot Words (N):** eine Zählung je Kanal, in jeder Szene derselbe Stand. Blendet es sich nach seiner Frist selbst aus, endet der Lauf in allen Szenen. Neu beginnt die Zählung erst, wenn das Widget in keiner Szene mehr zu sehen war, oder wie heute mit festen Antworten aus dem Chat. `!hotwords` und die festen Antworten blenden in allen Szenen ein und aus, in denen das Widget liegt.
 - **Text und Bild (F):** Wechsel und Zeitplan laufen gemeinsam ab dem ersten Einblenden. Eine später eingeschaltete Szene steigt mitten ein, alle Szenen zeigen zur selben Zeit dasselbe. Je Szene zu rechnen hieße eine eigene Startzeit je Szene in jeder Nachricht.
@@ -168,13 +178,13 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 |---|---|---|
 | `GET /overlays` | `owner`, `manager`, `admin` | je Szene: Schlüssel, Revision, Name, Größe, Adresse, Zahl der Alerts und Widgets, ob Topfi darin liegt, Zahl der verbundenen Seiten |
 | `POST /overlays` | dieselben | Name, Größe, optional `copy_of`; Fehler `overlay_limit`, `validation_failed`, `overlay_not_found` |
-| `PUT /overlays/:key` | dieselben | Name, Größe; für `main` nur der Name, die Größe bleibt bei den Einstellungen |
+| `PUT /overlays/:key` | dieselben | nur Name |
+| `PUT /overlays/:key/content` | dieselben | alles Geänderte einer Szene, alles oder nichts; Vertrag in der Spec |
 | `POST /overlays/:key/rotate`, `DELETE /overlays/:key` | `owner`, `admin` **(N)** | neue Adresse; einziger Weg, eine Szene zu löschen; Fehler `topfi_inside`, `overlay_required` (erste Szene), `overlay_not_found` |
-| `PUT /alerts/places` | wie Alerts | eine Szene und eine Liste von Alerts mit `on` und optional Platz, alle oder keiner; für `main` schreibt der Platz `frame`; Fehler `overlay_not_found`, sonst wie beim Ändern eines Alerts, mit der `id` |
 | `POST /alerts` | wie heute | optional `copy_of` (`record_id` des Originals) übernimmt Zustand und Plätze |
-| `PUT /widgets/:id` | wie heute | nennt zusätzlich die Szene, ohne Angabe `main`; `place: null` nimmt das Widget heraus und verlangt die Szene; Fehler `overlay_not_found`, `widget_place_limit` |
-| `POST /widgets/:id/show`, `…/hide` | wie heute | optional `overlay`; ohne Angabe alle Szenen, in denen das Widget liegt. Optional `expected_record_id`; ist es unter der Nummer inzwischen ein anderes Widget, `record_identity_conflict`. `show` für eine Szene, in der es schon zu sehen ist, ändert nichts; Fehler wie heute, dazu `overlay_not_found`; `show` und `hide` für eine Szene ohne Platz: `widget_not_placed` |
-| `PUT /topfi` | wie heute | mit `scene_place` optional `expected_overlay`; liegt Topfi inzwischen in einer anderen Szene, `revision_conflict` |
+| `PUT /widgets/:id` | wie heute | Name und Einstellungen |
+| `POST /widgets/:id/show`, `…/hide` | wie heute | alle Szenen, in denen das Widget liegt; optional `expected_record_id` |
+| `PUT /topfi` | wie heute | Einstellungen; den Platz ändert `…/content` |
 | `PUT /topfi/overlay` | wie Topfi-Einstellungen | verlegt Topfi; liegt er schon dort, geschieht nichts; Fehler `topfi_busy`, `overlay_not_found` |
 | `GET /alerts`, `GET /widgets` | wie heute | je Alert: Platz und Zustand je Szene; je Widget: Platz je Szene und `shown_in` |
 | `GET /status` | wie heute | `overlay_socket.connected` heißt: mindestens eine Szene ist verbunden; neu `scenes` je Szene |
@@ -188,7 +198,7 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 
 - **Leiste:** neuer Ort „Szenen“ zwischen „Widgets“ und „Material“ **(N)**, „Alerts › Szene“ entfällt, `#alerts/szene` führt zu `#szenen`. Mit acht Orten gelten bis 619 px Fensterhöhe eine Eintragshöhe von 44 px, 2 px Abstand und „Suchen“ 36 px als Symbol: 56 + 8 × 44 + 7 × 2 + 36 + 12 = 470 px. Darüber bleibt es bei 58 px (618 px mit „Suchen“).
 - **„Widgets“** bleibt die Liste aller Widgets **(N)** und nennt je Widget seine Szenen. **Kanal › Verbindung** verweist für Overlay-Links auf „Szenen“ und behält den Goal-Link.
-- **Das Auge (N)** ist in jeder Zeile des Szenen-Editors der echte Schalter für diese Szene: bei Widgets eingeblendet oder nicht, bei Alerts läuft hier oder nicht **(N)**. Einen zweiten Schalter gibt es in der Szene nicht. Ausgeschaltetes steht grau in der Liste und erscheint blass auf der Bühne, sobald es markiert ist; so lässt es sich platzieren, bevor es auf Sendung geht **(N)**.
+- **Das Auge (N)** ist in jeder Zeile des Szenen-Editors der Schalter für diese Szene: bei Widgets eingeblendet oder nicht, bei Alerts läuft hier oder nicht **(N)**; er gilt mit „Speichern“. Einen zweiten Schalter gibt es in der Szene nicht. Ausgeschaltetes steht grau in der Liste und erscheint blass auf der Bühne, sobald es markiert ist; so lässt es sich platzieren, bevor es auf Sendung geht **(N)**.
 - **Die Werkzeuge der Vorschau** heißen „Im Editor nur diesen zeigen“ und „Im Editor alle zeigen“ **(N)**. Sie ändern nichts am Stream; „Alle einblenden“ gibt es nicht mehr, damit niemand versehentlich alles auf Sendung schaltet.
 - **Kopfzeile:** „Overlay getrennt“ erscheint nur noch, wenn keine Szene verbunden ist, und heißt dann „Keine Szene verbunden“. Welche einzelne Szene fehlt, zeigt die Liste; eine Szene, die nie in OBS liegt, soll nicht dauernd warnen.
 - **Pult:** Die Bühne zeigt eine wählbare Szene, voreingestellt die erste.

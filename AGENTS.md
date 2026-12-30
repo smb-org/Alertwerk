@@ -31,11 +31,12 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `overlay-owner.ts`: freie Funktionen zur Wahl unter Sockets (offen, `hello`, frisches Lebenszeichen): Seite einer Szene (Aufrufer filtert nach Szene), Goal-Besitzer und die eine Seite für den OBS-Szenenwechsel.
   - `overlays/`: Szenen eines Kanals, freie Funktionen mit schmalem Kontext.
     - `read.ts`: Szenen lesen: `main` und die weiteren mit Schlüssel, Name, Größe und Link-Kennung; Szene zu einer Link-Kennung.
-    - `routes.ts`: Routen innerhalb des `ChannelObject` für Szenen, die Alerts darin und die Szene von Topfi, samt dem, was nach einer Änderung für Token, offene Seiten und Topfi zu tun ist; antwortet ohne Adresse und Link-Kennung.
-    - `store.ts`: Szenen anlegen (auch als Kopie), ändern, löschen und ihnen eine neue Adresse geben, je mit Eintrag im Verlauf; was danach noch zu tun ist, steht an jeder Funktion.
+    - `routes.ts`: Routen innerhalb des `ChannelObject` für Szenen, ihren Inhalt und die Szene von Topfi, samt dem, was nach einer Änderung für Token, offene Seiten und Topfi zu tun ist; antwortet ohne Adresse und Link-Kennung.
+    - `store.ts`: Szenen anlegen (auch als Kopie), umbenennen, löschen und ihnen eine neue Adresse geben, je mit Eintrag im Verlauf; Größe und Einstellungen der ersten Szene schreiben für `save-content.ts`; was danach noch zu tun ist, steht an jeder Funktion.
+    - `save-content.ts`: alles Geänderte einer Szene mit einer Anfrage speichern (Vergleich je Feld, eine Transaktion, ein Eintrag im Verlauf, je Seite eine Nachricht).
     - `tokens.ts`: Medien-Token der weiteren Szenen, nur im Speicher und passend zur gespeicherten Link-Kennung.
     - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` lesen und als Ganzes schreiben (Zurückholen, Duplikat); welche Alerts in einer Szene eingeschaltet sind; was die API je Alert darüber sagt (`places`).
-    - `place-alerts.ts`: Alerts in einer Szene ein- und ausschalten und verschieben, alle oder keiner mit einem Eintrag im Verlauf; in `main` schreibt der Platz `doc.frame`; Zeilen für ein Duplikat (`copy_of`).
+    - `place-alerts.ts`: Schalter und Platz eines Alerts in einer Szene lesen, vergleichen und schreiben (für `save-content.ts`; in `main` schreibt der Platz `doc.frame`); Zeilen für ein Duplikat (`copy_of`).
     - `transfer.ts`: Szenen und Plätze in Export und Import: ausgeben, prüfen, den Szenen des Kanals zuordnen, schreiben.
     - `move-topfi.ts`: Topfi in eine andere Szene legen (`moveTopfi`): Beschäftigt-Prüfung, Schreiben, Eintrag im Verlauf und neue Version in einer Transaktion.
     - `status.ts`: was `GET /status`, Ereignisliste und Ereignisdetail über Szenen sagen.
@@ -93,7 +94,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/changes-api.ts`: Routen des Kanals für Verlauf, Zurückholen (Prüfen, Anwenden mit Chat-Platz), Papierkorb und Vorschau gelöschter Medien.
 - `src/widgets-api.ts`: Routen des Kanals für Widgets (anlegen, ändern, löschen, ein- und ausblenden).
-- `src/overlays-api.ts`: Routen des Kanals für Szenen (lesen, anlegen, ändern, neue Adresse, löschen), für die Alerts darin (`PUT /alerts/places`) und die Szene von Topfi (`PUT /topfi/overlay`); nur hier bekommt eine Szene ihre Adresse, die Link-Kennung holt eine eigene Methode des `ChannelObject`.
+- `src/overlays-api.ts`: Routen des Kanals für Szenen (lesen, anlegen, ändern, neue Adresse, löschen), für ihren Inhalt (`PUT /overlays/:key/content`) und die Szene von Topfi (`PUT /topfi/overlay`); nur hier bekommt eine Szene ihre Adresse, die Link-Kennung holt eine eigene Methode des `ChannelObject`.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/auth-error-page.ts`: Fehlerseite der Anmelde-Routen, die der Browser direkt öffnet.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
@@ -107,9 +108,9 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `rules/`: Linienplan und Regel-Editor; Testzeile (`RuleTestPanel.tsx`) mit der Antwort, ob die Regel greift (`rule-check.ts` für Anfrage und Wortlaut, `use-rule-check.ts` für den Ablauf). `editor/`: Galerie und Alert-Editor, dazu die Bausteine der Vorschau, die auch die Szenen nutzen.
   - `scenes/`: Ort „Szenen“, die Liste und der Editor je Szene. Rechnungen ohne React stehen in eigenen Modulen.
     - Ort: `ScenesSection.tsx` (Liste, Editor oder der Grund, warum keiner zu sehen ist), `SceneForm.tsx` (Dialog „Szene hinzufügen“), `ObsHint.tsx` (Weg nach OBS), `use-shown-scene.ts` (welche Szene die Adresse meint und ob es sie gibt).
-    - Editor: `SceneEditor.tsx` (Auswahl, Pfeiltasten, Aufbau), `SceneHead.tsx` (Name, Adresse, Löschen), `SceneSize.tsx` (Format und Größe), `SceneUrl.tsx` (Adresse kopieren), `SceneStage.tsx` (Bühne und Ziehen), `SceneList.tsx` (was in der Szene liegt, mit Auge), `SceneValues.tsx` (Zahlenfelder und „An Inhalt anpassen“), `SceneGroup.tsx` (mehrere gewählte Alerts).
-    - Schreiben: `scene-data.ts` (Abfrage und Schreibwege der Szenen), `use-scene-placements.ts` (Plätze von Alerts, Widgets und Topfi), `use-scene-switches.ts` (Augen und „Hierher legen“), `use-scene-config.ts` (Größe und Hintergrund), `once-clicked.ts` (Doppelklick zählt einmal).
-    - Rein: `scene-places.ts` (was in welcher Szene liegt), `scene-geometry.ts` (Plätze, Grenzen, Formate), `scene-selection.ts` (Mehrfachauswahl und Gruppenzug), `scene-connection.ts` (ob für eine Szene eine Seite offen ist, samt Wortlaut), `scene-texts.ts` (Texte).
+    - Editor: `SceneEditor.tsx` (Auswahl, Pfeiltasten, Aufbau), `SceneHead.tsx` (Name, Adresse, Löschen), `SceneSize.tsx` (Format und Größe), `SceneUrl.tsx` (Adresse kopieren), `SceneStage.tsx` (Bühne und Ziehen), `SceneList.tsx` (was in der Szene liegt, mit Auge), `SceneValues.tsx` (Zahlenfelder), `SceneGroup.tsx` (mehrere gewählte Alerts).
+    - Schreiben: `scene-data.ts` (Abfrage und Schreibwege der Szenen), `use-scene-draft.ts` (Entwurf der gezeigten Szene zwischen Abfragen und Server: Speichern, Verwerfen, Abgleich), `use-scene-config.ts` (Hintergrund), `once-clicked.ts` (Doppelklick zählt einmal).
+    - Rein: `scene-draft.ts` (Entwurf ändern, über den gespeicherten Stand legen, abgleichen, Körper der Anfrage), `scene-places.ts` (was in welcher Szene liegt), `scene-geometry.ts` (Plätze, Grenzen, Formate), `scene-selection.ts` (Mehrfachauswahl und Gruppenzug), `scene-connection.ts` (ob für eine Szene eine Seite offen ist, samt Wortlaut), `scene-texts.ts` (Texte).
   - `widgets/`: Ansicht „Widgets“ (`WidgetsSection.tsx`), Liste plus Formular je Art (`HotWordsForm.tsx`, `TextImageForm.tsx`, gemeinsamer Entwurf in `widget-draft.ts`, Feld mit Fehlerzeile in `WidgetField.tsx`), Schalter zum Ein- und Ausblenden (auch im Pult), Abfrage und Schreibwege (`widget-data.ts`, auch für die Szene), was Seite und Pult über die Szenen eines Widgets sagen (`widget-scenes.ts`), Texte zu Zuständen und Fehlern (`widget-texts.ts`).
   - `sections/`: Medien, Zähler, Listen, Stimme, Verbindung, Topfi, Team.
   - `color/`: Farbfeld mit Farbwähler, für jede Farbe der Oberfläche; `editor/layer-colors.ts` bindet es an die Farben einer Ebene.
