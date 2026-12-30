@@ -299,7 +299,6 @@ describe("Szenenansicht", () => {
 
     await waitFor(() => expect(app.latestAlert.doc.frame).toMatchObject({ w: 800, h: 200 }));
     expect(app.latestAlert.doc.frame?.sw).toBeCloseTo(41.67, 1);
-    expect(screen.getByText("Szenengröße noch nicht gespeichert")).toBeVisible();
     expect(app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT")).toHaveLength(0);
   });
 
@@ -886,7 +885,7 @@ describe("Szenenansicht", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
     expect(document.querySelector("[data-scene-topfi]")).toHaveAttribute("aria-disabled", "true");
     expect(document.querySelector("[data-scene-topfi]")).toHaveClass("is-selected");
-    expect(screen.getByRole("heading", { name: "Szenen" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Erste Szene" })).toHaveFocus();
     app.finishConfigLoad();
   });
 
@@ -1012,13 +1011,14 @@ describe("Szenenansicht", () => {
     execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
-    renderSceneSection();
+    renderSceneSection(undefined, { sceneUrl: "https://overlay.example/o/demo" });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Overlay-URL kopieren" }));
+    fireEvent.click(await screen.findByRole("button", { name: "URL kopieren" }));
 
-    await waitFor(() => expect(screen.getByText("Die Overlay-URL konnte nicht kopiert werden.")).toBeVisible());
-    expect(screen.queryByText("Overlay-URL kopiert.")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Kopieren ging nicht. Markiere die Adresse und kopiere sie selbst.")).toBeVisible());
+    expect(screen.queryByText("Browserquellen-Adresse kopiert.")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "URL von Erste Szene" })).toHaveValue("https://overlay.example/o/demo");
     expect(document.querySelector("textarea[readonly]")).toBeNull();
   });
 

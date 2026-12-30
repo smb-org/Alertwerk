@@ -1077,9 +1077,6 @@ describe("composition editor regression behavior", () => {
     const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
     expect(stage.style.width).toBe("752px");
     expect(stage.style.height).toBe("423px");
-    const hint = query<HTMLElement>(window.document, "[data-scene-size-draft-hint]")!;
-    expect(hint.textContent).toContain("Szenengröße noch nicht gespeichert");
-    expect(hint.closest("[data-editor-notes]")).not.toBeNull();
     await window.happyDOM.abort();
   });
 
@@ -2090,9 +2087,10 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
-  it("copies the overlay URL from shared link data without showing it as a field", async () => {
-    const { window } = await initializeEditor((path) => path.endsWith("/links")
-      ? Response.json({ links: { overlay: "https://overlay.example/o/demo" } }) : Response.json({}));
+  it("copies the overlay URL of the shown scene without showing it as a field", async () => {
+    const { window } = await initializeEditor((path) => path.endsWith("/overlays")
+      ? Response.json({ overlays: [{ key: "main", record_id: null, revision: null, name: "Erste Szene", w: 1920, h: 1080,
+        url: "https://overlay.example/o/demo", alerts: 1, widgets: 0, topfi: false, connected: 0 }] }) : Response.json({}));
     const copied: string[] = [];
     vi.stubGlobal("navigator", window.navigator);
     Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: {

@@ -96,15 +96,16 @@ describe("Adresse einer Szene", () => {
     await shows("1920 / 1080");
   });
 
-  it("zeigt Größe und Adresse der ersten Szene nur bei ihr", async () => {
+  it("zeigt Größe und Adresse bei jeder Szene, jede mit ihren Werten", async () => {
     const { browser } = open("#szenen/main");
     await shows("1920 / 1080");
     expect(sizeField()).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Overlay-URL kopieren" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "URL kopieren" })).toBeInTheDocument();
+    expect(sizeField()).toHaveValue("16:9");
     await browser.type("#szenen/irl");
     await shows("1080 / 1920");
-    expect(sizeField()).toBeNull();
-    expect(screen.queryByRole("button", { name: "Overlay-URL kopieren" })).not.toBeInTheDocument();
+    expect(sizeField()).toHaveValue("9:16");
+    expect(screen.getByRole("button", { name: "URL kopieren" })).toBeInTheDocument();
   });
 
   it("beginnt jede Szene ohne Auswahl und „nur diesen zeigen“ der vorigen", async () => {
@@ -256,6 +257,23 @@ describe("Sprünge in die Szenen", () => {
     // Dort steht es unter „Nicht in dieser Szene“; auf der Zeile, nicht auf „Hinzufügen“.
     await waitFor(() => expect(document.querySelector('[data-away-id="widget:7"]')).toHaveFocus());
     expect(puts).toEqual([]);
+  });
+
+  it.each([
+    { what: "auf seinen Rahmen", places: [inScene("irl")], at: '[data-scene-stage] [data-scene-id="widget:7"]' },
+    { what: "auf seine Zeile", places: [], at: '[data-away-id="widget:7"]' }
+  ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, at }) => {
+    widgets = [widget(places)];
+    open("#szenen");
+    await screen.findByRole("link", { name: "IRL bearbeiten" });
+    openView("Widgets");
+    const button = await screen.findByRole("button", { name: "In der Szene platzieren" });
+    // Im Browser verliert der Knopf den Fokus, sobald seine Seite verschwindet.
+    button.blur();
+    fireEvent.click(button);
+    await waitFor(() => expect(document.querySelector(at)).toHaveFocus());
+    await pause(50);
+    expect(document.querySelector(at)).toHaveFocus();
   });
 
   it("führt Topfi in seine Szene, auch wenn die Liste erst noch lädt", async () => {

@@ -366,7 +366,7 @@ async function measureSceneToolbar(page: Page): Promise<{ intersections: string[
     const toolbarElement = document.querySelector<HTMLElement>('[data-panel="scene"] [data-scene-toolbar]')!;
     const tabsElement = document.querySelector<HTMLElement>(".channel-header")!;
     const selectors = ["[data-box-preset]", "[data-obs-size]", "[data-copy-size]", "[data-scene-bg]",
-      "[data-scene-bg-image]", "[data-copy-overlay-url]", "[data-scene-help] > summary"];
+      "[data-scene-bg-image]", "[data-scene-help] > summary"];
     const controls = selectors.flatMap((selector) => {
       const element = toolbarElement.querySelector<HTMLElement>(selector);
       if (!element) return [];
@@ -925,13 +925,13 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.getByRole("group", { name: "Hintergrund" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg-image]")).toHaveCount(0);
-  await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
+  await expect(page.locator("[data-scene-head]").getByRole("button", { name: "URL kopieren" })).toBeVisible();
   const help = toolbar.locator("[data-scene-help] > summary");
   await expect(help).toBeVisible();
   await expect(help).toHaveAttribute("aria-label", "Hilfe zur Szenenplatzierung");
 
   const row = await toolbar.evaluate((element) => {
-    const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-copy-overlay-url]", "[data-scene-help]"]
+    const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-scene-help]"]
       .map((selector) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect())
       .filter((bounds): bounds is DOMRect => Boolean(bounds));
     const centers = controls.map((bounds) => (bounds.top + bounds.bottom) / 2);
@@ -945,7 +945,7 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
   await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
   const [stageWithImage, imageRow] = await Promise.all([
     stage.boundingBox(), toolbar.evaluate((element) => {
-      const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-copy-overlay-url]", "[data-scene-help]"]
+      const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-scene-help]"]
         .map((selector) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect())
         .filter((bounds): bounds is DOMRect => Boolean(bounds));
       const centers = controls.map((bounds) => (bounds.top + bounds.bottom) / 2);
@@ -1105,7 +1105,8 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
   await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
+  const copyUrl = page.locator("[data-scene-head]").getByRole("button", { name: "URL kopieren" });
+  await expect(copyUrl).toBeVisible();
   const layout = await measureSceneToolbar(page);
   expect(layout, "toolbar controls stay separated and the toolbar card clears the section tabs").toEqual({
     intersections: [], toolbarIntersectsTabs: false
@@ -1146,7 +1147,7 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
   await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
+  await expect(copyUrl).toBeVisible();
   const rows = await page.evaluate(() => [".scene-toolbar-box-row", ".scene-toolbar-background-row", ".scene-toolbar-actions-row"]
     .map((selector) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect())
     .map((bounds) => ({ top: bounds.top, bottom: bounds.bottom })));
@@ -1155,7 +1156,8 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
     intersections: [], toolbarIntersectsTabs: false
   });
   expect(rows[1]!.top).toBeGreaterThan(rows[0]!.bottom);
-  expect(rows[2]!.top).toBeGreaterThan(rows[1]!.bottom);
+  // Die Hilfe allein bekommt keine eigene Zeile: Sie steht neben dem Hintergrund.
+  expect(rows[2]!.top).toBeLessThan(rows[1]!.bottom);
 });
 
 test("stacks scene labels when alert frames share a corner", async ({ page }) => {

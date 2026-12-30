@@ -8,7 +8,7 @@ import { createEditorStore, type EditorStore } from "../../src/dashboard/editor/
 import { useScenes } from "../../src/dashboard/scenes/scene-data";
 import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
 import type { SceneRequest } from "../../src/dashboard/scenes/scene-geometry";
-import { useSceneConfig, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
+import { useSceneConfig, useSceneSize, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
 import { useScenePlacements, type AlertsResponse, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-placements";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -161,10 +161,13 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const shown = list?.find(({ key }) => key === sceneKey);
   const placements = useScenePlacements({ channelId: "1234", store: ownStore, scenes: list, mainSize: config.size,
     hasMainSize: config.hasSize, hasSceneSize: shown !== undefined, alertsQuery, configQuery, topfiQuery, widgetsQuery });
+  const size = useSceneSize({ channelId: "1234", store: ownStore, config, info: shown, active: true, onChange: () => undefined,
+    shown: { key: sceneKey, state: shown ? "ready" : "loading", size: shown ?? null } });
   return <>
-    <SceneEditor store={ownStore} active request={jump} requestLoading={false} sceneKey={sceneKey} title="Szene" sceneSize={shown ?? mainSize} mainSize={config.size}
-      alerts={alertsQuery.data?.alerts ?? []} media={[]} overlayUrl="" topfiSubtitles config={config} placements={placements}
-      onSelect={() => undefined} onOpenAlert={() => undefined} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }} />
+    <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
+      sceneSize={shown ?? mainSize} mainSize={config.size} alerts={alertsQuery.data?.alerts ?? []} media={[]} topfiSubtitles
+      config={config} size={size} placements={placements} onSelect={() => undefined} onOpenList={() => undefined}
+      onOpenAlert={() => undefined} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }} />
     <Toasts />
   </>;
 }

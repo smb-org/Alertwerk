@@ -138,6 +138,8 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   failFirstAlerts?: boolean;
   failFirstConfig?: boolean;
   failFirstTopfi?: boolean;
+  /** Mit Adresse kennt `GET /overlays` die erste Szene. */
+  sceneUrl?: string;
 } = {}) {
   const calls: SceneTestHarness["calls"] = [];
   let latestAlert = structuredClone(alert);
@@ -214,6 +216,10 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         return holdResponse(releaseAlertsRefetch, () => Response.json({ alerts: staleAlerts }), init.signal);
       }
       return Response.json({ alerts: latestAlerts });
+    }
+    if (url.pathname.endsWith("/overlays") && options.sceneUrl) {
+      return Response.json({ overlays: [{ key: "main", record_id: null, revision: null, name: "Erste Szene", w: 1920, h: 1080,
+        url: options.sceneUrl, alerts: 1, widgets: 0, topfi: true, connected: 0 }] });
     }
     if (url.pathname.endsWith("/usage")) {
       const id = Number(url.pathname.split("/").at(-2));

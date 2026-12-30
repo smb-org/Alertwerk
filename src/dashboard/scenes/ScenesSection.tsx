@@ -8,15 +8,14 @@ import { hashOf } from "../shell/views";
 import "../styles/scene.css";
 import "../styles/scenes.css";
 import { ObsHint } from "./ObsHint";
-import { useSceneWrites } from "./scene-data";
 import { SceneForm } from "./SceneForm";
+import { SceneUrlField, useSceneUrlCopy } from "./SceneUrl";
 import { MAIN_SCENE } from "./scene-places";
 import { sceneErrorText } from "./scene-texts";
 import { SceneEditor, type SceneEditorProps } from "./SceneEditor";
 import type { ShownScene } from "./use-shown-scene";
 
-interface ScenesSectionProps extends Omit<SceneEditorProps, "sceneKey" | "sceneSize" | "title"> {
-  channelId: string;
+interface ScenesSectionProps extends Omit<SceneEditorProps, "sceneKey" | "sceneSize" | "info"> {
   scene: ShownScene;
   list: UseQueryResult<OverlayInfo[]>;
   /** Warum die Liste nicht geladen ist. */
@@ -28,16 +27,15 @@ interface ScenesSectionProps extends Omit<SceneEditorProps, "sceneKey" | "sceneS
 }
 
 /** Der Ort „Szenen“: die Liste, die Szene aus der Adresse oder, warum sie nicht zu sehen ist. */
-export function ScenesSection({ channelId, scene, list, listError, onReloadList, onOpenScene, onOpenList, onOpenMain,
-  ...editor }: ScenesSectionProps) {
-  const { active, mainSize } = editor;
+export function ScenesSection({ scene, list, listError, onReloadList, onOpenScene, onOpenMain, ...editor }: ScenesSectionProps) {
+  const { channelId, active, mainSize, onOpenList } = editor;
   const panelRef = useRef<HTMLElement>(null);
-  const wasList = useRef(false);
+  const wasList = useRef<boolean | null>(null);
   const isList = scene.state === "list";
 
-  // Mit der Liste verschwindet, was den Fokus hatte. Er geht auf die Überschrift der geöffneten Szene.
+  // Mit Liste oder Editor verschwindet, was den Fokus hatte. Er geht auf die Überschrift dessen, was nun zu sehen ist.
   useEffect(() => {
-    if (wasList.current && !isList && active && document.activeElement === document.body) {
+    if (wasList.current !== null && wasList.current !== isList && active && document.activeElement === document.body) {
       panelRef.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     }
     wasList.current = isList;
@@ -47,7 +45,7 @@ export function ScenesSection({ channelId, scene, list, listError, onReloadList,
     ref={panelRef}>
     {isList ? <SceneOverview channelId={channelId} active={active} list={list} onOpenScene={onOpenScene} onOpenMain={onOpenMain} />
       : scene.state === "ready" ? <SceneEditor {...editor} sceneKey={scene.key} sceneSize={scene.size ?? mainSize}
-        title={scene.key === MAIN_SCENE ? "Szenen" : scene.name ?? "Szene"} />
+        info={list.data?.find(({ key }) => key === scene.key)} />
       : scene.state === "gone" ? <NoScene key="gone" focused={active} message={sceneMessages.overlay_not_found}>
         <a className="scene-missing-link" href={hashOf("scene")} onClick={(event) => followView(event, onOpenList)}>Zu den Szenen</a>
       </NoScene>
@@ -132,20 +130,8 @@ function SceneRow({ channelId, scene, connection, onOpen }: {
   connection: Connection;
   onOpen: (key: string) => void;
 }) {
-  const { copySceneUrl } = useSceneWrites(channelId);
-  const [isCopying, setIsCopying] = useState(false);
-  /** Die Adresse zum Markieren, wenn der Browser das Kopieren abgelehnt hat. */
-  const [manual, setManual] = useState<string | null>(null);
   const { key, name, url } = scene;
-  // Nach einer neuen Adresse gilt die gezeigte nicht mehr.
-  if (manual && manual !== url) setManual(null);
-
-  async function copy(): Promise<void> {
-    setIsCopying(true);
-    const result = await copySceneUrl(key);
-    setIsCopying(false);
-    setManual(result && !result.copied ? result.url : null);
-  }
+  const { copy, isCopying, manual } = useSceneUrlCopy(channelId, key, url);
 
   return <li className="sc-row" data-scene-row={key}>
     <div className="sc-name"><a href={hashOf("scene", key)} title={name}
@@ -161,8 +147,7 @@ function SceneRow({ channelId, scene, connection, onOpen }: {
         onClick={(event) => followView(event, () => onOpen(key))}>Bearbeiten</a>
     </div>
     {!url && <p className="sc-note" id={`scene-url-${key}`}>Keine Adresse: Der Server kann gerade keine ausstellen.</p>}
-    {manual && <input className="sc-note sc-url" type="text" readOnly value={manual} aria-label={`URL von ${name}`}
-      onFocus={(event) => event.currentTarget.select()} />}
+    {manual && <SceneUrlField className="sc-note sc-url" name={name} url={manual} />}
   </li>;
 }
 

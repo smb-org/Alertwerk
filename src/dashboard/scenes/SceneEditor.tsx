@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { PositionedLayer } from "../../editor";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
+import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetPlace, WidgetView } from "../../shared/widgets";
-import { BoxSettings } from "../editor/BoxSettings";
 import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import { SceneBackgroundControl, type SceneBackground } from "../editor/SceneBackground";
-import type { EditorStore } from "../editor/store";
-import { copyText } from "../shell/clipboard";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
 import { toast } from "../shell/toast";
 import "../styles/scene.css";
@@ -18,36 +16,41 @@ import { MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { movePlaces, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
 import { inSceneText } from "./scene-texts";
 import { SceneGroup } from "./SceneGroup";
+import { SceneHead } from "./SceneHead";
 import { SceneList } from "./SceneList";
+import { SceneSize } from "./SceneSize";
 import { SceneStage, type DragPreview } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
-import type { SceneConfig } from "./use-scene-config";
+import type { SceneConfig, SceneSizeControl } from "./use-scene-config";
 import type { AlertMove, ScenePlacements } from "./use-scene-placements";
 import { isAlertOn, isSwitching, isWidgetOn } from "./use-scene-switches";
 
 export interface SceneEditorProps {
-  /** Hält den Entwurf der Szenengröße, den auch der Alert-Editor zeigt. */
-  store: EditorStore;
+  channelId: string;
+  /** Rolle im Kanal: Neue Adresse und Löschen haben nur Owner und Admin. */
+  role: string;
+  /** Die gezeigte Szene aus der Liste; fehlt nur bei der ersten, solange die Liste nicht geladen ist. */
+  info?: OverlayInfo;
   active: boolean;
   request?: SceneRequest;
   /** Ob noch offen ist, wann und ob das verlangte Ziel bereit wird. */
   requestLoading: boolean;
   /** Schlüssel der gezeigten Szene. */
   sceneKey: string;
-  title: string;
   /** Ihre Größe: Bühne und Höhe der Rahmen. */
   sceneSize: CanvasSize;
   /** Größe der ersten Szene: die Leinwand jedes Alerts ohne eigenen Rahmen, in jeder Szene. */
   mainSize: CanvasSize;
   alerts: readonly EditorAlert[];
   media: readonly EditorMedia[];
-  /** Adresse der ersten Szene. */
-  overlayUrl: string;
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
   config: SceneConfig;
+  /** Größe der gezeigten Szene samt Entwurf. */
+  size: SceneSizeControl;
   placements: ScenePlacements;
   onSelect: () => void;
+  onOpenList: () => void;
   onOpenAlert: (alert: EditorAlert) => void;
   /** Kanal › Topfi, wo er sich abschalten lässt. */
   onOpenTopfiSettings: () => void;
@@ -61,9 +64,10 @@ export function SceneEditor(props: SceneEditorProps) {
   return <OpenScene key={props.sceneKey} {...props} />;
 }
 
-/** Kopf mit Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
-function OpenScene({ store, active, request, requestLoading, sceneKey, title, sceneSize, mainSize, alerts, media, overlayUrl,
-  topfiSubtitles, topfiPreviewUrl, config, placements, onSelect, onOpenAlert, onOpenTopfiSettings }: SceneEditorProps) {
+/** Kopf, Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
+function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, sceneSize, mainSize, alerts, media,
+  topfiSubtitles, topfiPreviewUrl, config, size, placements, onSelect, onOpenList, onOpenAlert,
+  onOpenTopfiSettings }: SceneEditorProps) {
   const { widgets: allWidgets, topfiScene, scenes, settled, putWidget } = placements;
   const { wanted, moveTopfi } = placements.switches;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
@@ -175,25 +179,20 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
     });
   }
 
-  async function copyOverlayUrl(): Promise<void> {
-    if (!overlayUrl) return;
-    await copyText(overlayUrl, { success: "Overlay-URL kopiert.", failure: "Die Overlay-URL konnte nicht kopiert werden." });
-  }
-
   return <div className="scene-overview" data-scene-overview>
-    <h1 className="panel-title" data-panel-heading="scene" ref={headingRef} tabIndex={-1}>{title}</h1>
+    <SceneHead channelId={channelId} sceneKey={sceneKey} info={info} isOwner={role === "owner" || role === "admin"} active={active}
+      hasTopfi={hasTopfi} settle={placements.settle} headingRef={headingRef} onOpenList={onOpenList}
+      onRenamed={size.renamed} />
     {active && <div className="scene-toolbar" data-scene-toolbar>
-      {/* Größe und Adresse meinen beide die erste Szene. */}
-      {isMain && <div className="scene-toolbar-box-row">
-        <BoxSettings store={store} onReload={() => { void config.reload(); }} reloading={config.reloading} />
-      </div>}
+      <div className="scene-toolbar-box-row">
+        <SceneSize size={size} onReload={() => { void config.reload(); }} reloading={config.reloading} />
+      </div>
       <div className="scene-toolbar-background-row">
         <SceneBackgroundControl value={config.background ?? { kind: "checker" }} media={media}
+          label={isMain ? undefined : "Hintergrund (alle Szenen)"}
           disabled={config.backgroundPending} onChange={(value) => { void config.changeBackground(value); }} />
       </div>
       <div className="scene-toolbar-actions-row">
-        {isMain && <button type="button" className="btn-small" data-copy-overlay-url disabled={!overlayUrl}
-          onClick={() => { void copyOverlayUrl(); }}>Overlay-URL kopieren</button>}
         <details className="scene-help" data-scene-help onKeyDown={closeDetailsOnEscape}>
           <summary className="float-trigger" aria-label="Hilfe zur Szenenplatzierung">?</summary>
           <div className="scene-help-popover float">
@@ -209,7 +208,8 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
     </div>}
     <div className="scene-placement-status" role="status" aria-live="polite"
       data-scene-placement-ready={String(placements.ready)}>
-      {placements.message ?? <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
+      {placements.message ?? (size.obsSize ? <span data-scene-obs-note>Danach in OBS die Quelle auf {size.obsSize.w} × {size.obsSize.h} stellen.</span>
+        : <span className="sr-only">Alle Szenenplatzierungen geladen.</span>)}
       {placements.failed && <button type="button" className="btn-small" disabled={placements.retrying}
         onClick={() => { void placements.retry(); }}>Erneut laden</button>}
     </div>

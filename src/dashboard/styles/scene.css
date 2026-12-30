@@ -1,7 +1,27 @@
 /* Szene: Leinwand in der Mitte, Platzierungen daneben. */
 .scene-overview{--scene-height:calc(100dvh - 224px);position:relative;display:grid;grid-template-rows:auto auto 20px auto;align-content:start;gap:8px;min-width:0}
 @media(max-height:800px){.scene-overview{--scene-height:calc(100dvh - 211px)}}
-.scene-overview .panel-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Der Kopf ist 1px höher als die Überschrift allein; ohne das rollte die Seite um diesen Pixel. */
+@media(max-height:800px) and (min-width:900px){.scene-overview .scene-head{margin-bottom:-1px}}
+.scene-overview .panel-title{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Kopf: links der Weg zurück und der Name, rechts die Adresse und das Löschen. */
+.scene-head{position:relative;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-width:0;min-height:32px}
+.scene-head-name{display:flex;flex:1 1 0;align-items:center;gap:12px;min-width:min(100%,360px)}
+.scene-back{display:inline-flex;flex:none;align-items:center;height:32px;color:var(--color-muted);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:4px}
+.scene-back:hover{color:var(--color-ink)}
+.scene-head button{flex:none;height:32px;min-height:32px;padding:0 8px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-head button:hover:not(:disabled){background:var(--color-raised)}
+.scene-head button:disabled{color:var(--color-muted)}
+.scene-head .scene-delete:not(:disabled){color:var(--color-danger)}
+.scene-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-left:auto}
+.scene-head-reason{color:var(--color-muted);font-size:12px}
+.scene-rename{display:flex;flex:0 1 560px;align-items:center;gap:8px;min-width:0}
+.scene-rename input{box-sizing:border-box;flex:1 1 0;min-width:0;height:32px;min-height:32px;padding:0 10px;font-size:14px}
+.scene-rename input[aria-invalid=true]{border-color:var(--color-danger)}
+/* Die Adresse zum Markieren liegt über der Werkzeugleiste, statt sie zu schieben. */
+.scene-head-url{position:absolute;top:calc(100% + 4px);right:0;box-sizing:border-box;width:min(520px,100%);height:36px;padding:0 10px;font:13px var(--font-mono);box-shadow:var(--shadow)}
+@media(max-width:899px){.scene-back,.scene-head button,.scene-rename input,.scene-head-url{height:44px;min-height:44px}.scene-back{display:inline-flex}}
+@media(max-width:599px){.scene-head[data-renaming] .scene-back{display:none}.scene-head-name{gap:8px}.scene-head-actions{margin-left:-8px;gap:4px}.scene-head-reason{padding-left:8px}}
 /* Statt des Editors: Szene fehlt, lädt oder ließ sich nicht laden. */
 .scene-missing{display:grid;justify-items:start;gap:12px}
 .scene-missing p{margin:0}
@@ -22,13 +42,14 @@
 .scene-box-settings [data-custom-size] input{width:76px;height:32px}
 /* Der Konflikthinweis liegt über der Leinwand, statt sie zu verschieben. */
 .scene-box-settings .box-conflict-slot{position:absolute;top:calc(100% + 4px);left:0;z-index:25;width:min(560px,100%);height:auto;min-height:0;background:var(--color-raised);border-radius:8px}
-.scene-toolbar .scene-box-settings>[data-copy-size],.scene-toolbar [data-copy-overlay-url]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
+.scene-toolbar .scene-box-settings>[data-copy-size]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
 /* Format und Hintergrund als Segmente; reicht die Breite nicht, übernimmt die Auswahlliste. */
 .scene-toolbar{container-type:inline-size}
 .seg{display:none;align-items:center;gap:2px}
 .seg button{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
 .seg button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
-@container (min-width:1080px){.seg{display:flex}.scene-toolbar .seg-fallback{display:none}}
+.scene-bg-name{display:none;color:var(--color-muted);font-size:13px;white-space:nowrap}
+@container (min-width:1080px){.seg{display:flex}.scene-toolbar .seg-fallback{display:none}.scene-bg-name{display:inline}}
 .scene-help{position:relative;flex:0 0 32px;width:32px;height:32px}
 .scene-help>summary{display:grid;width:32px;height:32px;place-items:center;border-radius:50%;color:var(--color-muted);cursor:pointer;font-size:14px;font-weight:700;list-style:none}
 .scene-help>summary::-webkit-details-marker{display:none}
@@ -37,6 +58,7 @@
 .scene-help-popover p{margin:0}
 .scene-placement-status{display:flex;align-items:center;gap:8px;height:20px;overflow:hidden;color:var(--color-muted);font-size:12px}
 .scene-placement-status:empty{visibility:hidden}
+.scene-placement-status [data-scene-obs-note]{color:var(--color-ink);white-space:nowrap}
 
 .scene-view{min-width:0}
 .scene-view-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px;min-width:0}
@@ -152,8 +174,8 @@
 .scene-crop-warning-actions .btn-primary{height:32px;min-height:32px;padding:0 9px;font-size:11px}
 
 @media(max-width:1279px){
-  .scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{width:100%}
-  .scene-toolbar-actions-row{margin-left:0}
+  .scene-toolbar-box-row{width:100%}
+  .scene-toolbar-background-row{flex:1 1 240px}
 }
 @media(min-width:1800px){.scene-view-layout{grid-template-columns:minmax(0,1fr) 380px}}
 @media(max-width:899px),(max-height:559px){

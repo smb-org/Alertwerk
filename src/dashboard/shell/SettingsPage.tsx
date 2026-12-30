@@ -224,7 +224,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 active={activeSection === "alerts" || activeSection === "scene"}
                 editorActive={activeSection === "alerts"}
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
-                sceneKey={detail} sceneRequest={sceneRequest} jump={jump}
+                sceneKey={detail} role={channel.role} sceneRequest={sceneRequest} jump={jump}
                 onOpenScene={(target, scene) => openScene(target, scene)} onOpenScenes={() => selectSection("scene")}
                 canOpenAlerts={() => canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null })}
                 onOpenAlerts={() => show("alerts")}

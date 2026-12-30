@@ -144,7 +144,7 @@ export function previewTestFields(type: string, testValues: EditorSnapshot["prev
 }
 
 /**
- * Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft.
+ * Scene geometry always resolves against the persisted size; only SceneSize reads the editable draft.
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.

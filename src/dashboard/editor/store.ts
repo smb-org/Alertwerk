@@ -67,7 +67,6 @@ export interface EditorSnapshot {
   configConflictRevision: number | null;
   editorConflict: boolean;
   editorOpen: boolean;
-  overlayUrl: string;
 }
 
 interface EditorHistoryEntry {
@@ -113,7 +112,6 @@ export interface EditorStore {
     setPreviewTime: (milliseconds: number) => void;
     /** `null` vergisst eine Stimme, deren Datei sich nicht laden ließ. */
     setVoiceAudio: (key: string, audio: VoiceAudio | null) => void;
-    setOverlayUrl: (url: string) => void;
     setConflict: (kind: "box" | "editor", visible: boolean, revision?: number) => void;
     setEditorOpen: (open: boolean) => void;
     setInvalidLayer: (id: string, invalid: boolean) => void;
@@ -380,7 +378,6 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       if (audio) voiceAudios.set(key, audio); else voiceAudios.delete(key);
       update({ voiceAudios });
     },
-    setOverlayUrl(overlayUrl) { update({ overlayUrl }); },
     setConflict(kind, visible, revision) {
       if (kind === "box") {
         const conflictRevision = visible ? revision === undefined ? state.configConflictRevision
@@ -474,7 +471,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     preview: { playing: false, waiting: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     voiceAudios: new Map(),
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
-    configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false, overlayUrl: ""
+    configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false
   };
   state.dirty = isDirty(state);
   state.boxDirty = isBoxDirty(box);

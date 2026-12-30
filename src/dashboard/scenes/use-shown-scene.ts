@@ -11,8 +11,6 @@ export interface ShownScene {
    * nie beim Laden oder nach einem Fehler. Die erste Szene ist immer `ready`: Sie hängt nicht an der Liste.
    */
   state: "list" | "ready" | "loading" | "error" | "gone";
-  /** Fehlt, solange die Liste nicht geladen ist. */
-  name?: string;
   /** Größe einer weiteren Szene; die der ersten steht in den Einstellungen. */
   size: CanvasSize | null;
 }
@@ -40,5 +38,5 @@ export function useShownScene(query: UseQueryResult<OverlayInfo[]>, sceneKey: st
   const size = useMemo(() => width === undefined || height === undefined ? null : { w: width, h: height }, [height, width]);
   const state = isList ? "list" : key === MAIN_SCENE || info ? "ready" : isMissing && !isListOlder ? "gone"
     : isError && !isFetching ? "error" : "loading";
-  return { key, state, size, ...(info ? { name: info.name } : {}) };
+  return { key, state, size };
 }

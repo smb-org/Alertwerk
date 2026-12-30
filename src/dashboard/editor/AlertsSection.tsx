@@ -6,7 +6,7 @@ import type { AlertDocument, CompositionLayer } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, historyError, request } from "../data/api";
 import { keys } from "../data/keys";
-import { linksQueryOptions, refreshConnectionStatus } from "../sections/connection-data";
+import { refreshConnectionStatus } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { useJump, type Jump } from "../shell/jump";
@@ -29,7 +29,7 @@ import { useScenes } from "../scenes/scene-data";
 import { MAIN_SCENE } from "../scenes/scene-places";
 import { ScenesSection } from "../scenes/ScenesSection";
 import { useShownScene } from "../scenes/use-shown-scene";
-import { useSceneConfig, type ConfigResponse } from "../scenes/use-scene-config";
+import { useSceneConfig, useSceneSize, type ConfigResponse } from "../scenes/use-scene-config";
 import { useScenePlacements, type AlertsResponse, type TopfiResponse } from "../scenes/use-scene-placements";
 import { useWidgets } from "../widgets/widget-data";
 
@@ -53,7 +53,7 @@ const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
-export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
+export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, role = "manager", sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts", jump }: {
   channelId: string;
@@ -61,6 +61,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   editorActive?: boolean;
   /** Die Szene aus der Adresse, `null` für die Liste; ohne Angabe die erste. */
   sceneKey?: string | null;
+  /** Rolle im Kanal; ohne Angabe die mit den wenigsten Rechten. */
+  role?: string;
   sceneRequest?: SceneRequest;
   jump?: Jump;
   activeSection?: "inactive" | "alerts" | "scene";
@@ -132,7 +134,6 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryKey: keys.voices(channelId),
     queryFn: ({ signal }) => request<VoiceResponse>(`${api}/voices`, { signal }), enabled: active
   });
-  const linksQuery = useQuery({ ...linksQueryOptions(channelId), enabled: active });
   const rulesQuery = useQuery<RulesResponse>({
     queryKey: keys.rules(channelId),
     queryFn: ({ signal }) => request<RulesResponse>(`${api}/rules`, { signal }), enabled: active
@@ -149,7 +150,9 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const placements = useScenePlacements({ channelId, store, scenes: scenesQuery.data, mainSize: sceneConfig.size,
     hasMainSize: sceneConfig.hasSize, hasSceneSize: shownScene.key === MAIN_SCENE ? sceneConfig.hasSize : shownScene.size !== null, alertsQuery, configQuery, topfiQuery, widgetsQuery });
   const { flushNudge, isAlertBusy, placementsOf } = placements;
-  const sceneSizeDraft = snapshot.boxDirty;
+  // Wer die Größe ändert, wartet nicht mehr auf den angefragten Alert: Der Wechsel dorthin fragte sonst nicht.
+  const sceneSize = useSceneSize({ channelId, store, config: sceneConfig, shown: shownScene, active: activeSection === "scene",
+    info: scenesQuery.data?.find(({ key }) => key === shownScene.key), onChange: cancelOpen });
   const alertDraftDirty = Boolean(snapshot.doc && editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
 
   const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;
@@ -234,11 +237,6 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (first) store.actions.setDocument(first.doc, first.name, { id: first.id, recordId: first.record_id, revision: first.revision }, true);
     else store.actions.setDocument(newAlertDocument(voicesQuery.data?.voice), "Neuer Alert", {}, true);
   }, [alerts, alertsQuery.data, store, voicesQuery.data?.voice]);
-
-  useEffect(() => {
-    const overlay = linksQuery.data?.links?.overlay;
-    if (typeof overlay === "string") store.actions.setOverlayUrl(overlay);
-  }, [linksQuery.data?.links?.overlay, store]);
 
   useLayoutEffect(() => {
     const body = rootRef.current?.ownerDocument.body;
@@ -461,7 +459,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (closeReopenedDraft) store.actions.setEditorOpen(false);
   }, [alerts, clearEditorConflictToast, store, voicesQuery.data?.voice]);
 
-  const { save: saveScene, discard: discardScene } = sceneConfig;
+  const { dirty: sizeDirty, pending: sizePending, valid: sizeValid, save: saveSize, discard: discardSize } = sceneSize;
   useEffect(() => {
     const unregisterAlerts = registerDraft("alerts", {
       dirty: alertDraftDirty,
@@ -471,17 +469,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       discard
     });
     const unregisterScene = registerDraft("scene", {
-      dirty: snapshot.boxDirty,
-      // In einer weiteren Szene ist das Feld nicht zu sehen, von dem er handelt.
-      ...(shownScene.key === MAIN_SCENE ? {} : { subject: "Größe der ersten Szene" }),
-      pending: placements.pending || sceneConfig.pending,
-      valid: sceneConfig.valid,
-      save: saveScene,
-      discard: discardScene
+      dirty: sizeDirty,
+      pending: placements.pending || sizePending,
+      valid: sizeValid,
+      save: saveSize,
+      discard: discardSize
     });
     return () => { unregisterAlerts(); unregisterScene(); };
-  }, [alertDraftDirty, alertSaveWrite.isPending, deleteWrite.isPending, discard, discardScene, manualSavePending, placements.pending, save,
-    saveScene, sceneConfig.pending, sceneConfig.valid, shownScene.key, snapshot.boxDirty, snapshot.editorOpen]);
+  }, [alertDraftDirty, alertSaveWrite.isPending, deleteWrite.isPending, discard, discardSize, manualSavePending, placements.pending, save,
+    saveSize, sizeDirty, sizePending, sizeValid, snapshot.editorOpen]);
 
   function setPending(id: number, value: boolean): void {
     if (value) pendingIdsRef.current.add(id); else pendingIdsRef.current.delete(id);
@@ -630,7 +626,6 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   useEffect(() => { reloadAlertRef.current = reloadAlert; }, [reloadAlert]);
 
   const alertsWithUsage = useMemo(() => applyUsage(alerts, ruleRows), [alerts, ruleRows]);
-  const overlayUrl = linksQuery.data?.links?.overlay ?? snapshot.overlayUrl;
 
   async function sendEditorTest(type: string): Promise<void> {
     const current = store.getSnapshot();
@@ -679,16 +674,16 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void sceneConfig.reload(); }}
         alertReloading={alertReloading} configReloading={sceneConfig.reloading}
         testSending={alertTestWrite.isPending} onSendTest={(type) => { void sendEditorTest(type); }}
-        sceneBackground={sceneConfig.background} savedSceneSize={sceneConfig.size} sceneSizeDraft={sceneSizeDraft}
+        sceneBackground={sceneConfig.background} savedSceneSize={sceneConfig.size}
         backgroundPending={sceneConfig.backgroundPending} onBackgroundChange={(value) => { void sceneConfig.changeBackground(value); }} />
     </AlertOverview>
     <ScenesSection channelId={channelId} scene={shownScene} list={scenesQuery} listError={scenesQuery.error && loadError(scenesQuery.error)}
       onOpenScene={(key) => onOpenScene(undefined, key)}
       onReloadList={() => { void scenesQuery.refetch(); }} onOpenList={onOpenScenes} onOpenMain={() => onOpenScene(undefined, MAIN_SCENE)}
-      store={store} active={activeSection === "scene"} request={sceneRequest}
+      role={role} active={activeSection === "scene"} request={sceneRequest}
       requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
-      mainSize={sceneConfig.size} alerts={alertsWithUsage} media={media} overlayUrl={overlayUrl}
-      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} placements={placements}
+      mainSize={sceneConfig.size} alerts={alertsWithUsage} media={media}
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} size={sceneSize} placements={placements}
       onSelect={cancelOpen} onOpenTopfiSettings={onOpenTopfiSettings}
       onOpenAlert={(alert) => {
         if (!canOpenAlerts()) return;

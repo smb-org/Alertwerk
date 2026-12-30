@@ -86,6 +86,8 @@ export interface ScenePlacements extends PlacementCommits {
   /** Eine ruhende Verschiebung meldet, womit man sie sofort schreibt, danach `null`. */
   setNudge: (flush: (() => unknown) | null) => void;
   flushNudge: () => void;
+  /** Schreibt eine ruhende Verschiebung und wartet auf alles, was gerade geschrieben wird; `null`, wenn nichts läuft. */
+  settle: () => Promise<unknown> | null;
   /** Ob es die Szene noch gibt, nach dem letzten Stand der Liste; ohne Liste ja. */
   hasScene: (key: string) => boolean;
   /** Laufende Platzierungen eines Alerts, auch solche, die noch auf die Rückfrage warten. */
@@ -146,6 +148,10 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
     [...running.current].flatMap(([written, targets]) => targets.includes(id) ? [written] : []), []);
   const widgetWrites = useCallback((): Array<Promise<boolean>> =>
     [...running.current].flatMap(([written, targets]) => targets.some(isWidgetTarget) ? [written] : []), []);
+  const settle = useCallback((): Promise<unknown> | null => {
+    flushNudge();
+    return running.current.size > 0 ? Promise.all(running.current.keys()) : null;
+  }, [flushNudge]);
   const isAlertBusy = useCallback((id: number): boolean => busyAlertIdsRef.current.has(id), []);
   const updateAlertsBusy = useCallback((ids: readonly number[], busy: boolean): void => {
     for (const id of ids) if (busy) busyAlertIdsRef.current.add(id); else busyAlertIdsRef.current.delete(id);
@@ -421,7 +427,7 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
     topfiFrame: pendingTopfiFrame ?? { x: topfiPlace?.x ?? 64.84, y: topfiPlace?.y ?? 28.52, sw: topfiPlace?.sw ?? 26.56 },
     topfiScene: sceneOfTopfi(scenes),
     busyAlertIds, topfiBusy, widgetsBusy, pending: nudgePending || busyAlertIds.size > 0 || topfiBusy || widgetsBusy,
-    setNudge, flushNudge, hasScene, placementsOf, isAlertBusy,
+    setNudge, flushNudge, settle, hasScene, placementsOf, isAlertBusy,
     commitAlerts: (scene, moves) => track(moves.map(({ start }) => start.id), moveAlerts(scene, moves)),
     commitCrop: (start, cropped, confirmed) => track([start.id], writeCrop(start, cropped, confirmed)),
     commitTopfi: (scene, start, frame) => track(["topfi"], writeTopfi(scene, start, frame)),

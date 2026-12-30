@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import type { OverlayInfo } from "../../shared/overlays";
 import type { CanvasSize } from "../../shared/types";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { readSceneSize } from "../data/scene-size";
 import { useWrite } from "../data/writes";
 import type { SceneBackground } from "../editor/SceneBackground";
+import { useEditor } from "../editor/hooks";
 import type { EditorBoxState, EditorSnapshot, EditorStore } from "../editor/store";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
+import { useSceneWrites } from "./scene-data";
+import { SIZE_PRESETS } from "./scene-geometry";
+import { MAIN_SCENE } from "./scene-places";
+import type { ShownScene } from "./use-shown-scene";
 
 export interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -189,6 +195,119 @@ export function useSceneConfig({ channelId, store, query }: {
 
   return { size, hasSize: configSize !== null, background: query.data?.config?.scene_bg, backgroundPending, changeBackground,
     reload, reloading, save, discard, pending: backgroundPending || sizePending, valid: !configWrite.isPending && !sizePending };
+}
+
+export interface SceneSizeControl {
+  w: number;
+  h: number;
+  preset: string;
+  /** Was die Quelle in OBS braucht: solange die neue Größe ungespeichert oder gerade gespeichert ist. */
+  obsSize: CanvasSize | null;
+  /** Nur die erste Szene; bei weiteren meldet der Schreibweg den Konflikt. */
+  conflict: boolean;
+  change: (next: { preset: string; w?: number; h?: number }) => void;
+  /** Nach einem eigenen Umbenennen gilt dessen Revision auch für den Entwurf. */
+  renamed: (before: OverlayInfo, saved: OverlayInfo) => void;
+  /** Für den Entwurf `scene`. */
+  dirty: boolean;
+  pending: boolean;
+  valid: boolean;
+  save: (confirmed?: true) => Promise<void>;
+  discard: () => void;
+}
+
+/** Entwurf der Größe einer weiteren Szene. `from` ist der Stand, von dem er ausging. */
+interface SizeDraft { from: OverlayInfo; revision: number | null; w: number; h: number; preset: string }
+
+const isChanged = (draft: SizeDraft): boolean => draft.w !== draft.from.w || draft.h !== draft.from.h;
+
+const presetOf = (w: number, h: number): string =>
+  Object.entries(SIZE_PRESETS).find(([, size]) => size[0] === w && size[1] === h)?.[0] ?? "custom";
+
+/**
+ * Größe der gezeigten Szene: die der ersten steht in den Einstellungen und ihr Entwurf im Editor-Store, die der weiteren
+ * an der Szene. Ein Entwurf gehört zu genau einer Szene und wird nur auf sie gespeichert.
+ */
+export function useSceneSize({ channelId, store, config, shown, info, active, onChange }: {
+  channelId: string;
+  store: EditorStore;
+  config: SceneConfig;
+  shown: ShownScene;
+  info: OverlayInfo | undefined;
+  /** Ob der Editor zu sehen ist. */
+  active: boolean;
+  onChange: () => void;
+}): SceneSizeControl {
+  const { saveScene } = useSceneWrites(channelId);
+  const box = useEditor(store, (snapshot) => snapshot.box);
+  const boxDirty = useEditor(store, (snapshot) => snapshot.boxDirty);
+  const conflict = useEditor(store, (snapshot) => snapshot.configConflict);
+  const [kept, setKept] = useState<SizeDraft | null>(null);
+  const [saved, setSaved] = useState<{ key: string; w: number; h: number } | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const isMain = shown.key === MAIN_SCENE;
+  // Eine andere oder verschwundene Szene verwirft ihn, auch nach „Zurück“ im Browser.
+  if (kept && (kept.from.key !== shown.key || shown.state !== "ready")) setKept(null);
+  if (saved && (saved.key !== shown.key || !active)) setSaved(null);
+  const draft = kept && kept.from.key === shown.key && shown.state === "ready" && isChanged(kept) ? kept : null;
+
+  const w = isMain ? box.w : draft?.w ?? info?.w ?? config.size.w;
+  const h = isMain ? box.h : draft?.h ?? info?.h ?? config.size.h;
+  const preset = isMain ? box.preset : kept?.from.key === shown.key ? kept.preset : presetOf(w, h);
+  const dirty = isMain ? boxDirty : draft !== null && (draft.w !== info?.w || draft.h !== info.h);
+  const isResized = isMain ? box.w !== box.savedW || box.h !== box.savedH : dirty;
+  const justSaved = saved?.key === shown.key ? saved : null;
+  const obsSize = useMemo(() => isResized ? { w, h } : justSaved && { w: justSaved.w, h: justSaved.h }, [h, isResized, justSaved, w]);
+
+  const change = useCallback((next: { preset: string; w?: number; h?: number }): void => {
+    onChange();
+    setSaved(null);
+    if (isMain) {
+      store.actions.setBox(next);
+      return;
+    }
+    if (!info) return;
+    setKept((current) => ({ ...(current && current.from.key === info.key && isChanged(current) ? current
+      : { from: info, revision: info.revision, w: info.w, h: info.h }), ...next }));
+  }, [info, isMain, onChange, store]);
+
+  const renamed = useCallback((before: OverlayInfo, next: OverlayInfo): void => {
+    setKept((current) => current && current.from.key === before.key && current.revision === before.revision
+      ? { ...current, revision: next.revision } : current);
+  }, []);
+
+  const { save: saveMain, discard: discardMain } = config;
+  const save = useCallback(async (confirmed?: true): Promise<void> => {
+    if (isMain) {
+      const submitted = store.getSnapshot().box;
+      await saveMain(confirmed);
+      if (!store.getSnapshot().boxDirty && (submitted.w !== submitted.savedW || submitted.h !== submitted.savedH)) {
+        setSaved({ key: MAIN_SCENE, w: submitted.w, h: submitted.h });
+      }
+      return;
+    }
+    if (!draft) return;
+    setIsSaving(true);
+    try {
+      const scene = { key: draft.from.key, record_id: draft.from.record_id, revision: draft.revision };
+      const next = await saveScene.run({ scene, w: draft.w, h: draft.h }, confirmed);
+      if (!next) return;
+      // Was während des Speicherns gewählt wurde, bleibt als Entwurf stehen, nun vom gespeicherten Stand aus.
+      setKept((current) => !current || current === draft || current.from.key !== next.key ? null
+        : { ...current, from: next, revision: next.revision });
+      setSaved({ key: draft.from.key, w: draft.w, h: draft.h });
+      toast("Szenengröße gespeichert.");
+    } finally { setIsSaving(false); }
+  }, [draft, isMain, saveMain, saveScene, store]);
+
+  const discard = useCallback((): void => {
+    setSaved(null);
+    setKept(null);
+    discardMain();
+  }, [discardMain]);
+
+  return { w, h, preset, obsSize, conflict: isMain && conflict, change, renamed, dirty,
+    pending: config.pending || isSaving, valid: config.valid && !isSaving, save, discard };
 }
 
 function boxSignature(box: EditorBoxState): string {

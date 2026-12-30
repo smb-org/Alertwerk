@@ -508,7 +508,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
   });
 
   describe("„In der Szene platzieren“, solange die Szenengröße lädt", () => {
-    const heading = () => screen.getByRole("heading", { name: "Szenen" });
+    const heading = () => screen.getByRole("heading", { name: "Erste Szene" });
     let finish: () => void;
 
     beforeEach(async () => {

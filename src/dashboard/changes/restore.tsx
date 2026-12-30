@@ -111,7 +111,11 @@ async function undoDelete(client: QueryClient, channelId: string, target: UndoTa
       return;
     }
     if (!await confirmLive("restore")) return;
-    toast(resultText(await applyRestore(channelId, body, plan.plan_id), [entry.action], foreign));
+    const response = await applyRestore(channelId, body, plan.plan_id);
+    // Eine zurückgeholte Szene hat eine neue Adresse, das muss man in OBS wissen.
+    if (kind === "overlay") {
+      toast(`${foreign ? `In ${foreign}: ` : ""}Szene zurückgeholt. Sie hat eine neue Adresse: In OBS neu eintragen.`, "hint");
+    } else toast(resultText(response, [entry.action], foreign));
     await reloadChannel(client, channelId);
   } catch (error) {
     toast(displayError(error), "error");

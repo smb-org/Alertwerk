@@ -22,6 +22,8 @@ export type SceneIdentity = Pick<OverlayInfo, "key" | "record_id" | "revision">;
 export interface SceneCreate { name: string; w: number; h: number; copy_of?: string }
 /** Nur was sich ändert. Bei der ersten Szene zählt allein `name`: Ihre Größe steht in den Einstellungen. */
 export interface SceneSave { scene: SceneIdentity; name?: string; w?: number; h?: number }
+/** `onDeleted` läuft, sobald der Server gelöscht hat und bevor die Szene aus der Liste fällt. */
+export interface SceneDelete { scene: SceneIdentity; onDeleted?: () => void }
 
 const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
 
@@ -129,12 +131,13 @@ export function useSceneWrites(channelId: string) {
       return rotated;
     }
   });
-  const deleteScene = useWrite<{ scene: SceneIdentity }, null>({
+  const deleteScene = useWrite<SceneDelete, null>({
     ...shared,
     ask: false,
-    fn: async ({ scene }) => {
+    fn: async ({ scene, onDeleted }) => {
       await send(`/overlays/${encodeURIComponent(scene.key)}`, "DELETE",
         { expected_revision: scene.revision, expected_record_id: scene.record_id });
+      onDeleted?.();
       await patchScenes(queryClient, channelId, (scenes) => scenes.filter(({ key }) => key !== scene.key));
       return null;
     }

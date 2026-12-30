@@ -149,15 +149,16 @@ test("scenes have their own addresses, and staying keeps scene and address", asy
 
     await type(own);
     await expect(heading("Hochkant")).toBeVisible();
-    await expect(page.locator("[data-box-settings]")).toHaveCount(0);
+    // Jede Szene zeigt ihre eigene Größe.
+    await expect(page.locator("[data-box-preset]")).toHaveValue("9:16");
     await page.reload();
     await expect(heading("Hochkant")).toBeVisible();
     await type("#szenen/main");
-    await expect(heading("Szenen")).toBeVisible();
+    await expect(heading("Hauptszene")).toBeVisible();
     await page.goBack();
     await expect(heading("Hochkant")).toBeVisible();
     await page.goForward();
-    await expect(heading("Szenen")).toBeVisible();
+    await expect(heading("Hauptszene")).toBeVisible();
 
     const preset = page.locator("[data-box-preset]");
     await preset.selectOption("9:16", { force: true });
