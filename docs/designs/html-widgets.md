@@ -160,7 +160,7 @@ Schritt 1 verbaut nichts davon, denn er hält drei Dinge ein: Der Wert von `sand
 | Fremde Alert-Box als Widget | Sie kennt Alertwerks Warteschlange nicht und spielt gleichzeitig, unter dem Alert |
 | Das Widget braucht Klicks | Geht nicht; bedient wird es beim Dienst |
 | Die Seite setzt `color-scheme: dark` (oder umgekehrt) | Chromium kann ihr im Rahmen einen deckenden Grund geben, weil die Overlay-Seite hell ist. Dann bleibt sie eine eigene Browserquelle |
-| Der Server ist länger als etwa 20 s nur für den WebSocket weg | Die Overlay-Seite lädt sich neu und mit ihr jede fremde Seite |
+| Der Server ist länger als etwa 11 s nur für den WebSocket weg | Die Overlay-Seite lädt sich neu und mit ihr jede fremde Seite |
 | Die Antwort von OBS kommt nicht in 2 s | Die Art bleibt bis zum Neuladen der Quelle gesperrt |
 | Szene bekommt eine neue Adresse oder wird gelöscht, Kanal gesperrt | Die Seite leert sich wie heute, der Rahmen ist weg |
 | Rückfall auf eine Fassung ohne diese Art | Overlay, „Widgets“ und Szenen-Editor lassen das Widget weg. Das Pult zeigt es weiter als Zeile, und die Szenenliste zählt es mit; Ausblenden geht, Einblenden endet mit `widget_kind_unknown`. Nach der Rückkehr ist es samt Adresse wieder da. Wird dort eine Sicherung eingespielt, ist es weg, und die nächste neue Fassung entfernt die Adresse |
