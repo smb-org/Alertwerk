@@ -26,6 +26,9 @@ export function sceneErrorText(error: unknown): string {
   return channelError(error);
 }
 
+/** Warum eine Szene nicht gelöscht werden kann, solange Topfi in ihr liegt. */
+export const TOPFI_BLOCKS_DELETE_TEXT = "Topfi liegt hier. Lege Topfi erst in eine andere Szene.";
+
 /** „in Gaming“ für die Szene, die gerade zu sehen ist. */
 export const inSceneText = (key: string, scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">> | undefined): string =>
   `in ${scenes?.find((scene) => scene.key === key)?.name ?? "dieser Szene"}`;

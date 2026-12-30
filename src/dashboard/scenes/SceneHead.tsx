@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { OVERLAY_NAME_MAX, type OverlayInfo } from "../../shared/overlays";
-import { toastDeleted } from "../changes/restore";
 import { ApiError } from "../data/api";
 import { keys } from "../data/keys";
 import { discardDraft } from "../shell/drafts";
@@ -12,9 +11,10 @@ import { followView } from "../shell/Rail";
 import { toast } from "../shell/toast";
 import { hashOf } from "../shell/views";
 import { useSceneWrites } from "./scene-data";
-import { MAIN_SCENE, scenesOfAlert } from "./scene-places";
+import { MAIN_SCENE } from "./scene-places";
+import { TOPFI_BLOCKS_DELETE_TEXT } from "./scene-texts";
 import { SceneUrlField, useSceneUrlCopy } from "./SceneUrl";
-import type { AlertsResponse } from "./use-scene-draft";
+import { useDeleteScene } from "./use-delete-scene";
 
 export interface SceneHeadProps {
   channelId: string;
@@ -25,15 +25,18 @@ export interface SceneHeadProps {
   isOwner: boolean;
   active: boolean;
   hasTopfi: boolean;
+  /** Neben der ersten gibt es weitere Szenen. */
+  hasFurtherScenes: boolean;
   /** Die Szene wird gerade gespeichert oder neu geladen; ihre Revision hier ist dann vielleicht schon überholt. */
   isLocked: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onOpenList: () => void;
 }
 
-export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi, isLocked, headingRef, onOpenList }: SceneHeadProps) {
+export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi, hasFurtherScenes, isLocked, headingRef, onOpenList }: SceneHeadProps) {
   const queryClient = useQueryClient();
-  const { renameScene, rotateScene, deleteScene } = useSceneWrites(channelId);
+  const { renameScene, rotateScene } = useSceneWrites(channelId);
+  const { remove, isDeleting } = useDeleteScene(channelId);
   const { copy, isCopying, manual } = useSceneUrlCopy(channelId, sceneKey, info?.url);
   const isMain = sceneKey === MAIN_SCENE;
   const name = info?.name ?? "Erste Szene";
@@ -94,29 +97,15 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
     } catch { /* Die Meldung steht schon. */ }
   }
 
-  async function remove(): Promise<void> {
+  async function deleteShown(): Promise<void> {
     if (!info) return;
-    // Aus dem Speicher, weil sich gerade noch etwas geändert haben kann. Ohne geladene Alerts steht keine Zahl da.
-    const onlyHere = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts?.filter((alert) => {
-      const on = scenesOfAlert(alert);
-      return on.length === 1 && on[0] === sceneKey;
-    }).length ?? 0;
-    const lost = onlyHere === 0 ? "" : onlyHere === 1 ? "\n1 Alert läuft nur hier und ist dann nirgends zu sehen."
-      : `\n${String(onlyHere)} Alerts laufen nur hier und sind dann nirgends zu sehen.`;
-    const ok = confirmLive("delete",
-      `Szene „${name}“ löschen? Ihre Adresse gilt dann nicht mehr. Alerts und Widgets bleiben.${lost}`);
-    if (ok !== true && !(await ok)) return;
-    try {
-      await deleteScene.run({ scene: info, onDeleted: () => {
-        // Wer inzwischen woanders ist, bleibt dort und behält seinen Entwurf.
-        if (window.location.hash === hashOf("scene", sceneKey)) {
-          // Sofort, sonst fragte der Wechsel zur Liste nach dem Entwurf der gelöschten Szene.
-          flushSync(() => discardDraft("scene"));
-          onOpenList();
-        }
-        toastDeleted(channelId, "Szene gelöscht.", { kind: "overlay", key: sceneKey });
-      } });
-    } catch { /* Die Meldung steht schon. */ }
+    await remove(info, () => {
+      // Wer inzwischen woanders ist, bleibt dort und behält seinen Entwurf.
+      if (window.location.hash !== hashOf("scene", sceneKey)) return;
+      // Sofort, sonst fragte der Wechsel zur Liste nach dem Entwurf der gelöschten Szene.
+      flushSync(() => discardDraft("scene"));
+      onOpenList();
+    });
   }
 
   return <div className="scene-head" data-scene-head data-renaming={isRenaming ? "" : undefined}>
@@ -141,11 +130,11 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
         onClick={() => { void copy(); }}>URL kopieren</button>
       {isOwner && <button type="button" disabled={isLocked || rotateScene.isPending}
         onClick={() => { void rotate(); }}>Neue Adresse</button>}
-      {!isMain && <>
-        <button type="button" className="scene-delete" disabled={!info || isLocked || hasTopfiInside || deleteScene.isPending}
+      {isMain ? hasFurtherScenes && <span className="scene-head-reason">Die erste Szene lässt sich nicht löschen.</span> : <>
+        <button type="button" className="scene-delete" disabled={!info || isLocked || hasTopfiInside || isDeleting}
           aria-describedby={hasTopfiInside ? "scene-delete-blocked" : undefined}
-          onClick={() => { void remove(); }}>Szene löschen</button>
-        {hasTopfiInside && <span id="scene-delete-blocked" className="scene-head-reason">Topfi liegt hier. Lege Topfi erst in eine andere Szene.</span>}
+          onClick={() => { void deleteShown(); }}>Szene löschen</button>
+        {hasTopfiInside && <span id="scene-delete-blocked" className="scene-head-reason">{TOPFI_BLOCKS_DELETE_TEXT}</span>}
       </>}
       {manual && <SceneUrlField className="scene-head-url" name={name} url={manual} />}
     </div>}

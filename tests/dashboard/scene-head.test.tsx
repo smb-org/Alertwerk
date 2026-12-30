@@ -169,6 +169,21 @@ describe("Kopf der Szene", () => {
     expect(button("Szene löschen")).toBeNull();
   });
 
+  it.each(["owner", "manager"])("sagt %s in der ersten Szene, warum es dort kein Löschen gibt", async (as) => {
+    role = as;
+    open("#szenen/main");
+    await ready("Gaming");
+    expect(head()).toHaveTextContent("Die erste Szene lässt sich nicht löschen.");
+  });
+
+  it.each([["in einer weiteren", "irl", "IRL", 3], ["solange es nur eine gibt", "main", "Gaming", 1]] as const)(
+    "sagt das nicht %s", async (_, key, name, count) => {
+      scenes = scenes.slice(0, count);
+      open(`#szenen/${key}`);
+      await ready(name);
+      expect(head()).not.toHaveTextContent("lässt sich nicht löschen");
+    });
+
   it("nennt in der Hilfe, wie man mehrere Alerts wählt", async () => {
     open("#szenen/irl");
     await ready("IRL");

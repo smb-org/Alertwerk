@@ -188,7 +188,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   return <div className="scene-overview" data-scene-overview data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead channelId={channelId} sceneKey={sceneKey} info={info} isOwner={role === "owner" || role === "admin"} active={active}
-      hasTopfi={hasTopfi} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
+      hasTopfi={hasTopfi} hasFurtherScenes={(scenes?.length ?? 0) > 1} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
     {active && <div className="scene-toolbar" data-scene-toolbar>
       <div className="scene-toolbar-box-row">
         <SceneSize key={edits.discards} size={edits.sceneSize} isDisabled={isLocked || !edits.hasSize} onChange={edits.resize} />

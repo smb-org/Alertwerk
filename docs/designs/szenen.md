@@ -227,7 +227,7 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 ◉ an in dieser Szene   ○ aus
 ```
 
-„Neue Adresse“ sehen nur Besitzer und Admins, „Szene löschen“ auch Manager. Der Editor ist die heutige Ansicht „Szene“ (`SceneView.tsx`) mit einer Szene als Eingabe. In der Liste der Szenen zählt „Alerts“ die dort eingeschalteten.
+„Neue Adresse“ sehen nur Besitzer und Admins, „Szene löschen“ auch Manager. In der Liste hat jede weitere Szene „Löschen“ mit derselben Rückfrage und Sperre; die erste Szene sagt im Editor, dass sie sich nicht löschen lässt. Der Editor ist die heutige Ansicht „Szene“ (`SceneView.tsx`) mit einer Szene als Eingabe. In der Liste der Szenen zählt „Alerts“ die dort eingeschalteten.
 
 ## Weitere Grenzfälle
 

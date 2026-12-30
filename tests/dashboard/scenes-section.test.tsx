@@ -4,6 +4,7 @@ import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { fakeHistory } from "./fake-history";
+import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
@@ -18,6 +19,7 @@ let isListFailing: boolean;
 let posted: unknown[];
 let refusal: { status: number; body: unknown } | null;
 let copied: string[];
+let alerts: unknown[];
 
 beforeEach(() => {
   scenes = [main, irl];
@@ -27,6 +29,7 @@ beforeEach(() => {
   posted = [];
   refusal = null;
   copied = [];
+  alerts = [];
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(navigator, "clipboard", { configurable: true,
     value: { writeText: vi.fn(async (text: string) => { copied.push(text); }) } });
@@ -48,7 +51,7 @@ beforeEach(() => {
         return isListFailing ? Response.json({ error: "link_signing_unavailable" }, { status: 503 })
           : Response.json({ overlays: scenes });
       case "/status": return status === null ? Response.json({ error: "internal" }, { status: 500 }) : Response.json(status);
-      case "/alerts": return Response.json({ alerts: [] });
+      case "/alerts": return Response.json({ alerts });
       case "/widgets": return Response.json({ widgets: [] });
       case "/config": return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
       case "/rules": return Response.json({ rules: [] });
@@ -151,7 +154,90 @@ describe("Liste der Szenen", () => {
     expect(await addButton()).toBeEnabled();
     expect(within(item).getByRole("button", { name: "URL von IRL kopieren" })).toBeEnabled();
     expect(within(item).getByRole("link", { name: "IRL bearbeiten" })).toBeInTheDocument();
-    expect(within(panel()).queryByRole("button", { name: /Neue Adresse|Szene löschen/u })).toBeNull();
+    expect(within(panel()).queryByRole("button", { name: /Neue Adresse/u })).toBeNull();
+    // Löschen dürfen auch sie.
+    expect(within(item).getByRole("button", { name: "IRL löschen" })).toBeEnabled();
+  });
+
+  describe("„Löschen“", () => {
+    const bar: OverlayInfo = { ...irl, key: "bar", record_id: "rec-bar", name: "Leiste" };
+    const question = "Szene „IRL“ löschen? Ihre Adresse gilt dann nicht mehr. Alerts und Widgets bleiben.";
+    let asked: string[];
+    let answer: boolean;
+    beforeEach(() => {
+      asked = [];
+      answer = true;
+      scenes = [main, irl, bar];
+      vi.stubGlobal("confirm", vi.fn((text: string) => { asked.push(text); return answer; }));
+      const serve = fetch;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const match = String(input).match(/\/overlays\/([^/?]+)$/u);
+        if (!match || init.method !== "DELETE") return serve(input, init);
+        posted.push(JSON.parse(String(init.body)));
+        scenes = scenes.filter(({ key }) => key !== match[1]);
+        return new Response(null, { status: 204 });
+      }));
+    });
+    const remove = async (key: string, name: string) => {
+      const button = within(await row(key)).getByRole("button", { name: `${name} löschen` });
+      button.focus();
+      fireEvent.click(button);
+    };
+    const gone = (key: string) => waitFor(() => expect(panel().querySelector(`[data-scene-row="${key}"]`)).toBeNull());
+
+    it("steht bei jeder weiteren Szene, nicht bei der ersten, und ohne Hinweis je Zeile", async () => {
+      open();
+      expect(within(await row("irl")).getByRole("button", { name: "IRL löschen" })).toHaveTextContent("Löschen");
+      expect(within(await row("main")).queryByRole("button", { name: /löschen/u })).toBeNull();
+      expect(panel()).not.toHaveTextContent("lässt sich nicht löschen");
+    });
+
+    it("fragt wie im Editor, löscht, meldet es mit Zurückholen und gibt den Fokus der nächsten Zeile", async () => {
+      open();
+      await remove("irl", "IRL");
+      await gone("irl");
+      expect(asked).toEqual([question]);
+      expect(posted).toEqual([{ expected_revision: 1, expected_record_id: "rec-irl" }]);
+      const toasts = () => document.querySelector<HTMLElement>("[data-toast]")!;
+      await waitFor(() => expect(toasts()).toHaveTextContent("Szene gelöscht."));
+      expect(within(toasts()).getByRole("button", { name: "Rückgängig" })).toBeInTheDocument();
+      await waitFor(() => expect(within(panel()).getByRole("link", { name: "Leiste" })).toHaveFocus());
+      expect(window.location.hash).toBe("#szenen");
+    });
+
+    it("nennt, wie viele Alerts nur dort laufen", async () => {
+      answer = false;
+      alerts = [{ ...sceneAlert(), places: [{ overlay: "irl", on: true, place: null }] }];
+      open();
+      await waitFor(async () => {
+        await remove("irl", "IRL");
+        expect(asked.at(-1)).toBe(`${question}\n1 Alert läuft nur hier und ist dann nirgends zu sehen.`);
+      });
+    });
+
+    it("gibt den Fokus nach der letzten Zeile der Überschrift", async () => {
+      open();
+      await remove("bar", "Leiste");
+      await gone("bar");
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Szenen", level: 1 })).toHaveFocus());
+    });
+
+    it("lässt alles stehen, wenn man die Rückfrage abbricht", async () => {
+      answer = false;
+      open();
+      await remove("irl", "IRL");
+      expect(asked).toEqual([question]);
+      expect(posted).toEqual([]);
+      expect(await row("irl")).toBeInTheDocument();
+    });
+
+    it("ist gesperrt, solange Topfi dort liegt, und sagt warum", async () => {
+      scenes = [main, { ...irl, topfi: true }];
+      open();
+      const button = within(await row("irl")).getByRole("button", { name: "IRL löschen" });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription("Topfi liegt hier. Lege Topfi erst in eine andere Szene.");
+    });
   });
 
   it("lädt die Zählung neu, wenn man zur Liste zurückkommt", async () => {
