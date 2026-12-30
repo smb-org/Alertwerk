@@ -40,6 +40,30 @@ describe("widget kinds", () => {
   });
 });
 
+describe("web_page", () => {
+  const webPage = () => widgetKindInfo("web_page")!;
+  const tenYears = 10 * 365 * 24 * 60 * 60 * 1000;
+
+  it("describes web_page", () => {
+    expect(webPage()).toMatchObject({
+      kind: "web_page", label: "Fremde Seite", max: 10, v: 1, needsChat: false, available: false,
+      safetyMs: tenYears, sample: null
+    });
+    expect(webPage().defaults()).toEqual({ w: 800, h: 600 });
+    expect(webPage().hideAfterMs(webPage().defaults())).toBe(tenYears);
+    expect(webPage().safetyMs).toBe(widgetKindInfo("text_image")!.safetyMs);
+  });
+
+  it("takes its size from the settings, which are all the page needs", () => {
+    const settings = { w: 1920, h: 100 };
+    expect(webPage().size(settings)).toEqual(settings);
+    expect(webPage().size({})).toEqual({ w: 800, h: 600 });
+    expect(webPage().display(settings)).toEqual(settings);
+    expect(webPage().validate(settings)).toEqual({ ok: true, settings });
+    expect(webPage().validate({ w: 99, h: 100 })).toEqual({ ok: false, fields: [{ field: "w", code: "range" }] });
+  });
+});
+
 describe("widget place", () => {
   it("accepts the limits and the default", () => {
     for (const place of [{ x: -50, y: -50, sw: 1 }, { x: 150, y: 150, sw: 150 }, { x: 12.5, y: 0, sw: 33.3 }, DEFAULT_WIDGET_PLACE]) {

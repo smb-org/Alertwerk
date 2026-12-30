@@ -20,7 +20,7 @@ import "../styles/widgets.css";
 
 const noWidgets: WidgetView[] = [];
 /** Als `Record`, damit eine neue Art hier nicht vergessen wird. */
-const kinds = Object.keys({ hot_words: true, text_image: true } satisfies Record<WidgetKind, true>)
+const kinds = Object.keys({ hot_words: true, text_image: true, web_page: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
 export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene = () => undefined }: {
@@ -158,7 +158,8 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
 }
 
 function WidgetForm({ kind, ...props }: WidgetFormProps & { kind: string }) {
-  return kind === "hot_words" ? <HotWordsForm {...props} /> : <TextImageForm {...props} />;
+  // Die fremde Seite hat noch kein Formular.
+  return kind === "hot_words" ? <HotWordsForm {...props} /> : kind === "text_image" ? <TextImageForm {...props} /> : null;
 }
 
 /** Die Arten, die es gibt. Eine, von der schon so viele da sind, wie gehen, bleibt mit Grund gesperrt. */
