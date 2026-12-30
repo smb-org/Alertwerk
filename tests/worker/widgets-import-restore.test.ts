@@ -175,12 +175,34 @@ describe("addresses of web pages", () => {
     expect(await widgets(channel)).toEqual([old]);
   });
 
-  it("are gone once the import is taken back, both the new one and that of the old widget", async () => {
+  it("keep an imported widget that got one since, like one of another size", async () => {
+    const channel = await addChannel();
+    const old = await oldPage(channel);
+    const seq = await importWidgets(channel, page({ name: "Alt" }));
+    const [imported] = await widgets(channel);
+    const early = await check(channel, [seq], without(seq));
+    const changed = await changeWidget(channel, imported!, { address: ADDRESS });
+    const addressSeq = await lastSeq(channel);
+    // The plan of before the address does not remove it either.
+    const stale = await send(channel, "POST", "/changes/restore", { seqs: [seq], ...without(seq), plan_id: early.plan_id });
+    expect(stale.status).toBe(409);
+    for (const seqs of [[seq], [seq, addressSeq]]) {
+      const plan = await check(channel, seqs, without(seq));
+      expect(plan.imported, JSON.stringify(seqs)).toMatchObject([{ seq, kept: [{ kind: "widget", name: "Alt", reason: "changed" }] }]);
+    }
+    const plan = await takeBack(channel, seq);
+    expect(element(plan, old.record_id as string)).toMatchObject({ status: "limited", issues: [{ code: "address_missing" }, { code: "name_taken" }] });
+    expect(await widgets(channel)).toMatchObject([
+      { record_id: changed.record_id, name: "Alt", address_host: "widget.example" },
+      { record_id: old.record_id, name: expect.not.stringMatching(/^Alt$/u), address_host: null }
+    ]);
+    expect(Object.keys(await addresses(channel) as Json)).toEqual([changed.record_id]);
+  });
+
+  it("do not come back with the old widget once the import is taken back", async () => {
     const channel = await addChannel();
     const old = await oldPage(channel);
     const seq = await importWidgets(channel, page());
-    const [imported] = await widgets(channel);
-    await changeWidget(channel, imported!, { address: ADDRESS });
     const plan = await takeBack(channel, seq);
     expect(element(plan, old.record_id as string)).toMatchObject({ status: "limited", issues: [{ code: "address_missing" }] });
     expect(await addresses(channel)).toEqual({});
