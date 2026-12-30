@@ -5,6 +5,7 @@ import { hashOf, type ViewId } from "../shell/views";
 import { EventStream } from "./EventStream";
 import { LiveCounters } from "./LiveCounters";
 import { LiveWidgets } from "./LiveWidgets";
+import { widgetTarget } from "../scenes/scene-geometry";
 import { Stage } from "./Stage";
 import { TestDesk } from "./TestDesk";
 import { useWidgets } from "../widgets/widget-data";
@@ -21,7 +22,8 @@ export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, role = "m
   const { since, failed, status } = useLiveSince(channelId, false);
   // Abgefragt werden sie in `LiveWidgets`.
   const isWide = (useWidgets(channelId, { enabled: active }).data?.length ?? 0) > WIDGETS_BESIDE;
-  const widgets = <LiveWidgets channelId={channelId} active={active} canRetry={role === "owner" || role === "admin"} />;
+  const widgets = <LiveWidgets channelId={channelId} active={active} canRetry={role === "owner" || role === "admin"}
+    onPlaceInScene={(id) => onJump({ kind: "scene", target: widgetTarget({ id }) })} />;
   const openConnection = () => onOpenView("connection");
 
   return <div className="lv-root">

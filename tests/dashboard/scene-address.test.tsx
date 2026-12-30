@@ -234,15 +234,15 @@ describe("Ungespeicherte Größe der ersten Szene", () => {
 });
 
 describe("Sprünge in die Szenen", () => {
-  const place = async () => { fireEvent.click(await screen.findByRole("button", { name: "In der Szene platzieren" })); };
+  const place = async (name = "In der Szene platzieren") => { fireEvent.click(await screen.findByRole("button", { name })); };
 
   it.each([
-    { where: "in der zweiten", places: [inScene("irl")], hash: "#szenen/irl", size: "1080 / 1920" as const },
-    { where: "in beiden", places: [inScene("main"), inScene("irl")], hash: "#szenen/main", size: "1920 / 1080" as const }
-  ])("führt ein Widget $where in die erste, in der es liegt", async ({ places, hash, size }) => {
+    { where: "in der zweiten", places: [inScene("irl")], name: "IRL", hash: "#szenen/irl", size: "1080 / 1920" as const },
+    { where: "in beiden", places: [inScene("main"), inScene("irl")], name: "IRL", hash: "#szenen/irl", size: "1080 / 1920" as const }
+  ])("führt ein Widget $where in die gewählte Szene", async ({ places, name, hash, size }) => {
     widgets = [widget(places)];
     open("#widgets");
-    await place();
+    await place(`In ${name} platzieren`);
     expect(window.location.hash).toBe(hash);
     await shows(size);
     await waitFor(() => expect(target("widget:7")).toHaveFocus());
@@ -251,7 +251,7 @@ describe("Sprünge in die Szenen", () => {
   it("führt ein Widget ohne Platz in die erste Szene auf seine Zeile", async () => {
     widgets = [widget([])];
     open("#widgets");
-    await place();
+    fireEvent.click(await screen.findByRole("button", { name: "In einer Szene platzieren" }));
     expect(window.location.hash).toBe("#szenen/main");
     await shows("1920 / 1080");
     // Dort steht es unter „Nicht in dieser Szene“; auf der Zeile, nicht auf „Hinzufügen“.
@@ -260,14 +260,14 @@ describe("Sprünge in die Szenen", () => {
   });
 
   it.each([
-    { what: "auf seinen Rahmen", places: [inScene("irl")], at: '[data-scene-stage] [data-scene-id="widget:7"]' },
-    { what: "auf seine Zeile", places: [], at: '[data-away-id="widget:7"]' }
-  ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, at }) => {
+    { what: "auf seinen Rahmen", places: [inScene("irl")], name: "In IRL platzieren", at: '[data-scene-stage] [data-scene-id="widget:7"]' },
+    { what: "auf seine Zeile", places: [], name: "In einer Szene platzieren", at: '[data-away-id="widget:7"]' }
+  ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, name, at }) => {
     widgets = [widget(places)];
     open("#szenen");
     await screen.findByRole("link", { name: "IRL bearbeiten" });
     openView("Widgets");
-    const button = await screen.findByRole("button", { name: "In der Szene platzieren" });
+    const button = await screen.findByRole("button", { name });
     // Im Browser verliert der Knopf den Fokus, sobald seine Seite verschwindet.
     button.blur();
     fireEvent.click(button);
@@ -312,7 +312,7 @@ describe("Sprünge in die Szenen", () => {
 
   it("wählt das Ziel nicht noch einmal, wenn man später zurückkommt", async () => {
     const { browser } = open("#widgets");
-    await place();
+    await place("In Gaming platzieren");
     await waitFor(() => expect(target("widget:7")).toHaveFocus());
     await browser.type("#szenen/irl");
     await shows("1080 / 1920");

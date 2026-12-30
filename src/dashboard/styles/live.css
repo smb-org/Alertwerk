@@ -117,6 +117,12 @@
 .lv-widgets li{display:flex;flex-wrap:wrap;align-items:flex-start;gap:0 12px;padding-top:8px}
 .lv-widget-name{max-width:100%;overflow:hidden;font-size:14px;font-weight:700;line-height:36px;white-space:nowrap;text-overflow:ellipsis}
 .lv-widgets .wg-switch{flex:1 1 300px}
+/* Lange Szenennamen verschieben nichts: Die Zeile mit den Szenen wird gekürzt, der Rest steht darunter. */
+.lv-widgets .wg-state p:has(.wg-where){flex-basis:100%}
+.lv-widgets .wg-where{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}
+.lv-widgets .wg-sep{display:none}
+/* Schmal reicht eine Zeile schon für „1 von 2 Szenen“ nicht. */
+@media(max-width:599px){.lv-widgets .wg-where{-webkit-line-clamp:2}}
 /* Ab drei Widgets über die ganze Breite unter Bühne und Strom: Dann rollt die Seite, und der Strom behält seine Höhe. */
 .lv-root>.lv-widgets{margin-top:20px}
 .lv-root>.lv-widgets ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,560px),1fr));gap:0 24px}

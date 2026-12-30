@@ -25,6 +25,13 @@
 .wg-switch .wg-link:disabled{color:var(--color-muted)}
 .wg-outdated{display:flex;flex-basis:100%;align-items:center;gap:6px;color:var(--color-signal);font-size:13px}
 .wg-outdated svg{flex:none}
+.wg-where{overflow-wrap:anywhere}
+
+/* Szenen eines Widgets: eine Zeile mit den Sprüngen unter seinem Namen. */
+.wg-scenes{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px;min-width:0;margin-top:-8px}
+.wg-scenes ul{display:flex;flex-wrap:wrap;gap:0 16px;min-width:0;margin:0;padding:0;list-style:none}
+.wg-scenes li{display:flex;min-width:0;max-width:100%}
+.wg-scenes button{max-width:28ch;min-height:36px;overflow:hidden;padding:0 2px;border:0;background:transparent;color:var(--color-ink);font-size:13px;white-space:nowrap;text-overflow:ellipsis;text-decoration:underline;text-underline-offset:3px}
 
 /* Liste aller Widgets neben dem gewählten */
 .wg-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:20px 32px;align-items:start}
@@ -88,7 +95,7 @@
   .wg-switch .wg-toggle,.wg-input button,.mt-page .wg-input input{height:44px;min-height:44px}
   .wg-input select,.wg-style select,.wg-style .color-field-open,.mt-page :is(.wg-style .property-field input,.wg-sentence .wg-number){height:44px}
   .wg-background p{line-height:44px}
-  .wg-state,.wg-switch .wg-link{min-height:44px}
+  .wg-state,.wg-switch .wg-link,.wg-scenes button{min-height:44px}
   /* Der Grund an einem Listenfeld oder halb breiten Feld braucht hier zwei Zeilen. */
   :is(.wg-list,.wg-pair) .wg-help{min-height:40px}
   .wg-list .wg-help{scroll-margin-bottom:150px}

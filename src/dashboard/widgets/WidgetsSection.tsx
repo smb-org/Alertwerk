@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
 import { toastDeleted } from "../changes/restore";
 import { clearConflictToast } from "../data/writes";
+import { useScenes } from "../scenes/scene-data";
 import { revealStacked } from "../sections/stacked";
 import { closeDetailsOnEscape } from "../shell/close-details";
 import { discardDraft } from "../shell/drafts";
@@ -12,6 +13,7 @@ import { HotWordsForm } from "./HotWordsForm";
 import { TextImageForm } from "./TextImageForm";
 import { useWidgets, useWidgetWrites } from "./widget-data";
 import { noInput, type WidgetFormProps } from "./widget-draft";
+import { widgetScenes } from "./widget-scenes";
 import { kindFullText, widgetErrorText, widgetGoneText } from "./widget-texts";
 import { WidgetSwitch } from "./WidgetSwitch";
 import "../styles/widgets.css";
@@ -26,7 +28,7 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
   active: boolean;
   role: string;
   jump?: Jump;
-  onPlaceInScene?: (id: number) => void;
+  onPlaceInScene?: (id: number, scene?: string) => void;
 }) {
   const query = useWidgets(channelId, { enabled: active, poll: true });
   const { createWidget, deleteWidget } = useWidgetWrites(channelId);
@@ -42,6 +44,12 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
   const current = widget ?? (isDirty ? selected : widgets[0] ?? null);
   if (current !== selected) setSelected(current);
   if (current && addError) setAddError("");
+  // Nur für die Namen: Ohne sie bleibt alles bedienbar.
+  const scenes = useScenes(channelId, { enabled: active && widgets.length > 0 }).data;
+  const places = widget && widgetScenes(widget, scenes);
+  const isNowhere = places?.isNowhere === true && widget?.live === null;
+  /** Mit einer Szene steht der Sprung im Kopf, ab zwei in der Zeile darunter. */
+  const hasHeadJump = places?.isMulti === false && !isNowhere;
   const currentKey = current && `${current.kind}:${String(current.id)}`;
   useEffect(() => () => clearConflictToast("widgets"), [currentKey]);
   // Beim Anlegen und Löschen wird der Entwurf am Ende verworfen: Solange nimmt die Seite keine Eingabe an.
@@ -112,13 +120,25 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
         <div className="mt-title">
           <h2>{current.name}</h2>
           {widget && <>
-            <button type="button" className="mt-link mt-push" onClick={() => onPlaceInScene(widget.id)}>In der Szene platzieren</button>
-            <button type="button" className="mt-link mt-danger" disabled={deleteWidget.isPending}
+            {hasHeadJump && <button type="button" className="mt-link mt-push"
+              onClick={() => onPlaceInScene(widget.id)}>In der Szene platzieren</button>}
+            <button type="button" className={hasHeadJump ? "mt-link mt-danger" : "mt-link mt-danger mt-push"} disabled={deleteWidget.isPending}
               onClick={() => { void remove(widget); }}>Widget löschen</button>
           </>}
         </div>
+        {/* Liegt es nirgends, steht der Sprung neben dem gesperrten Schalter. */}
+        {widget && places?.isMulti && !isNowhere && <div className="wg-scenes">
+          {places.named.length > 0 ? <>
+            <span id="wg-scenes-label" className="wg-label">Platzieren in</span>
+            <ul aria-labelledby="wg-scenes-label">
+              {places.named.map(({ key, name }) => <li key={key}><button type="button" title={name}
+                aria-label={`In ${name} platzieren`} onClick={() => onPlaceInScene(widget.id, key)}>{name}</button></li>)}
+            </ul>
+          </> : <button type="button" onClick={() => onPlaceInScene(widget.id)}>In einer Szene platzieren</button>}
+        </div>}
         {widget
-          ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} />
+          ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} scenes={scenes}
+            onPlace={() => onPlaceInScene(widget.id)} />
           : <p className="wg-switch" role="status">{widgetGoneText}</p>}
         <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />
       </article>
