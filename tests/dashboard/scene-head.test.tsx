@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keys } from "../../src/dashboard/data/keys";
 import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import type { OverlayInfo } from "../../src/shared/overlays";
@@ -249,6 +250,69 @@ describe("Umbenennen", () => {
     await waitFor(() => expect(toasts()).toHaveTextContent("Eine andere Szene heißt schon so."));
     expect(within(head()).getByRole("textbox")).toHaveAttribute("aria-invalid", "true");
   });
+
+  it("überschreibt keinen Namen, der bei offenem Feld nachgeladen wurde, und geht danach vom neuen aus", async () => {
+    const { client } = open("#szenen/irl");
+    await ready("IRL");
+    const input = await rename("Meiner");
+    scenes = [main, { ...irl, name: "Fremder", revision: 2 }, bar];
+    await act(() => client.invalidateQueries({ queryKey: keys.overlays("1234") }));
+    await title("Fremder");
+    refusal = { status: 409, body: { error: "revision_conflict", revision: 2 } };
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(toasts()).toHaveTextContent("Konflikt: Szene wurde zwischenzeitlich geändert."));
+    expect(writes[0]!.body).toEqual({ name: "Meiner", expected_revision: 1, expected_record_id: "rec-irl" });
+    await waitFor(() => expect(within(head()).queryByRole("textbox")).toBeNull());
+    expect(screen.getByRole("heading", { name: "Fremder", level: 1 })).not.toHaveClass("sr-only");
+    refusal = null;
+    fireEvent.click(button("Umbenennen")!);
+    expect(within(head()).getByRole("textbox")).toHaveValue("Fremder");
+    fireEvent.change(within(head()).getByRole("textbox"), { target: { value: "Meiner" } });
+    fireEvent.submit(within(head()).getByRole("textbox").closest("form")!);
+    await title("Meiner");
+    expect(writes[1]!.body).toMatchObject({ name: "Meiner", expected_revision: 2 });
+  });
+
+  it("nennt nach einer neuen Szene unter demselben Schlüssel die record_id vom Öffnen", async () => {
+    const { client } = open("#szenen/irl");
+    await ready("IRL");
+    const input = await rename("Meiner");
+    scenes = [main, { ...irl, record_id: "rec-neu", revision: 5, w: 800 }, bar];
+    await act(() => client.invalidateQueries({ queryKey: keys.overlays("1234") }));
+    await waitFor(() => expect(panel().querySelector("[data-obs-size]")).toHaveTextContent("800 × 1920"));
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.body).toEqual({ name: "Meiner", expected_revision: 1, expected_record_id: "rec-irl" });
+  });
+
+  it("zeigt nach einem Konflikt den neuen Stand, auch wenn er hier noch nicht geladen war", async () => {
+    open("#szenen/irl");
+    await ready("IRL");
+    const input = await rename("Meiner");
+    scenes = [main, { ...irl, name: "Fremder", revision: 2 }, bar];
+    refusal = { status: 409, body: { error: "revision_conflict", revision: 2 } };
+    fireEvent.submit(input.closest("form")!);
+    expect(await title("Fremder")).not.toHaveClass("sr-only");
+    expect(toasts()).toHaveTextContent("Konflikt");
+    refusal = null;
+    fireEvent.submit((await rename("Meiner")).closest("form")!);
+    await title("Meiner");
+    expect(writes[1]!.body).toMatchObject({ expected_revision: 2 });
+  });
+
+  it("nimmt bei gleichem Namen die aktuelle Revision, etwa nach einer neuen Größe", async () => {
+    const { client } = open("#szenen/irl");
+    await ready("IRL");
+    const input = await rename("Unterwegs");
+    scenes = [main, { ...irl, w: 800, h: 600, revision: 2 }, bar];
+    await act(() => client.invalidateQueries({ queryKey: keys.overlays("1234") }));
+    await waitFor(() => expect(panel().querySelector("[data-obs-size]")).toHaveTextContent("800 × 600"));
+    fireEvent.submit(input.closest("form")!);
+    await title("Unterwegs");
+    expect(writes[0]!.body).toMatchObject({ expected_revision: 2 });
+  });
+});
+
 });
 
 describe("Größe", () => {

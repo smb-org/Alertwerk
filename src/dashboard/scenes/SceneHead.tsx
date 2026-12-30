@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { OVERLAY_NAME_MAX, type OverlayInfo } from "../../shared/overlays";
 import { toastDeleted } from "../changes/restore";
+import { ApiError } from "../data/api";
 import { keys } from "../data/keys";
 import { discardDraft } from "../shell/drafts";
 import { confirmLive } from "../shell/live-ask";
@@ -40,6 +41,8 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
   /** Der getippte Name, `null` ohne offenes Feld. */
   const [draft, setDraft] = useState<string | null>(null);
   const [isRefused, setIsRefused] = useState(false);
+  /** Die Szene, wie sie beim Öffnen des Felds war. */
+  const openedAs = useRef<OverlayInfo | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const renameRef = useRef<HTMLButtonElement>(null);
   const wasRenaming = useRef(false);
@@ -53,6 +56,11 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
     wasRenaming.current = isRenaming;
   }, [isRenaming]);
 
+  function openRename(): void {
+    openedAs.current = info ?? null;
+    setDraft(name);
+  }
+
   function closeRename(): void {
     setDraft(null);
     setIsRefused(false);
@@ -63,12 +71,22 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
     if (!info || draft === null || saveScene.isPending) return;
     const next = draft.trim();
     if (next === info.name) { closeRename(); return; }
+    // Hat inzwischen jemand anderes umbenannt, gilt der Stand vom Öffnen: Der Server meldet den Konflikt, statt dass der
+    // fremde Name verschwindet. Stieg nur die Revision, etwa durch eine neue Größe, ist es keiner.
+    const opened = openedAs.current;
+    const scene = opened && (opened.name !== info.name || opened.record_id !== info.record_id) ? opened : info;
     try {
-      const saved = await saveScene.run({ scene: info, name: next });
+      const saved = await saveScene.run({ scene, name: next });
       if (!saved) return;
-      onRenamed(info, saved);
+      onRenamed(scene, saved);
       closeRename();
-    } catch { setIsRefused(true); }
+    } catch (error) {
+      if (error instanceof ApiError && (error.code === "revision_conflict" || error.code === "record_identity_conflict")) {
+        // Das Feld verdeckt den Namen. Geschlossen steht der neue da, und das nächste Öffnen geht von ihm aus.
+        closeRename();
+        void queryClient.invalidateQueries({ queryKey: keys.overlays(channelId) });
+      } else setIsRefused(true);
+    }
   }
 
   async function rotate(): Promise<void> {
@@ -123,7 +141,7 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
           }} />
         <button type="submit" disabled={saveScene.isPending}>Speichern</button>
         <button type="button" onClick={closeRename}>Abbrechen</button>
-      </form> : active && <button ref={renameRef} type="button" disabled={!info} onClick={() => setDraft(name)}>Umbenennen</button>}
+      </form> : active && <button ref={renameRef} type="button" disabled={!info} onClick={openRename}>Umbenennen</button>}
     </div>
     {active && <div className="scene-head-actions">
       <button type="button" data-copy-overlay-url disabled={isCopying || (info !== undefined && !info.url)}
