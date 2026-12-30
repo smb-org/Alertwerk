@@ -193,9 +193,9 @@ describe("einblenden", () => {
     const channel = await addChannel();
     const made = await create(channel, { address: ADDRESS });
     await show(channel, made);
-    const news = await openPage(channel);
+    const news = await openPage(channel, ["widgets", "web_page"]);
     await changeWidget(channel, await listed(channel), { address: OTHER });
-    expect(await news()).toMatchObject([{ t: "widgets", items: [{ id: made.id, kind: "web_page" }] }]);
+    expect(await news()).toMatchObject([{ t: "widgets", items: [{ id: made.id, kind: "web_page", data: { address: OTHER } }] }]);
   });
 });
 

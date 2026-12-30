@@ -219,7 +219,8 @@ describe("the round of Hot Words beside it", () => {
     expect(before.unsavedSince).not.toBeNull();
     const news = await openPage(channel);
     const unchanged = async (): Promise<void> => {
-      expect({ ...await runtimeOf(channel), lastSent: null }).toEqual({ ...before, lastSent: null });
+      // Neither is part of the round.
+      expect({ ...await runtimeOf(channel), lastSent: null, lastSince: 0 }).toEqual({ ...before, lastSent: null, lastSince: 0 });
       expect((await news()).at(-1)!.items[0].data).toEqual({ persons: 1, rows: [{ label: "ja", emote_id: null, n: 1 }] });
     };
     await show(channel, banner);

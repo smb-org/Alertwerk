@@ -2,7 +2,9 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { signLink } from "../../src/crypto";
-import { KNOWN_OVERLAY_CAPS, overlayWidgetOutdated, supportsWidgets } from "../../src/channel/overlay-caps";
+import {
+  isValidCaps, KNOWN_OVERLAY_CAPS, knownCaps, overlayWidgetDenied, overlayWidgetOutdated, supportsWebPages, supportsWidgets
+} from "../../src/channel/overlay-caps";
 import type { WorkerEnvironment } from "../../src/index";
 import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
@@ -303,5 +305,32 @@ describe("overlay capability widgets", () => {
     expect(await outdated()).toEqual([false, false, false, true]);
     await evictDurableObject(stub);
     expect(await outdated()).toEqual([false, false, false, true]);
+  });
+});
+
+describe("overlay capabilities for web pages", () => {
+  const page = (...caps: string[]): WebSocket => ({ deserializeAttachment: () => ({ role: "overlay", caps }) }) as unknown as WebSocket;
+  /** Outdated, denied, gets the address. */
+  const verdict = (owner: WebSocket | null): boolean[] =>
+    [overlayWidgetOutdated(owner, "web_page"), overlayWidgetDenied(owner, "web_page"), supportsWebPages(owner)];
+
+  it("tells an old page from one that may not show them", () => {
+    expect(verdict(null)).toEqual([false, false, false]);
+    expect(verdict(page("widgets", "text_image"))).toEqual([true, false, false]);
+    expect(verdict(page("widgets", "web_page_denied"))).toEqual([false, true, false]);
+    expect(verdict(page("widgets", "web_page"))).toEqual([false, false, true]);
+    // Without `widgets` a page shows none at all, and „denied“ wins over a page that says both.
+    expect(verdict(page("web_page"))).toEqual([true, false, false]);
+    expect(verdict(page("widgets", "web_page", "web_page_denied"))).toEqual([false, true, false]);
+    expect(overlayWidgetDenied(page("widgets", "web_page_denied"), "hot_words")).toBe(false);
+  });
+
+  it("takes the seven that a page sends at most", () => {
+    const sent = KNOWN_OVERLAY_CAPS.filter((cap) => cap !== "web_page_denied");
+    expect(sent).toHaveLength(7);
+    for (const caps of [sent, KNOWN_OVERLAY_CAPS.filter((cap) => cap !== "web_page")]) {
+      expect(isValidCaps(caps)).toBe(true);
+      expect(knownCaps(caps)).toEqual(caps);
+    }
   });
 });

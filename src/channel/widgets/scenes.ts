@@ -74,10 +74,10 @@ export function settleRun(ctx: Sql, id: number, runAt: number): void {
     id, runAt, runAt, JSON.stringify(overlays));
 }
 
-/** Shows a settled run in further scenes from `now` on. */
-export function addToRun(ctx: Sql, id: number, runAt: number, overlays: readonly string[], now: number): void {
+/** Shows a settled run in further scenes from `since` on. */
+export function addToRun(ctx: Sql, id: number, runAt: number, overlays: readonly string[], since: number): void {
   for (const overlay of overlays) {
-    ctx.sql.exec("INSERT INTO widget_live_overlay (widget_id, overlay, run_at, shown_at) VALUES (?, ?, ?, ?)", id, overlay, runAt, now);
+    ctx.sql.exec("INSERT INTO widget_live_overlay (widget_id, overlay, run_at, shown_at) VALUES (?, ?, ?, ?)", id, overlay, runAt, since);
   }
 }
 

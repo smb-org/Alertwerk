@@ -3,9 +3,9 @@ import { widgetKindInfo, type WidgetItem } from "../../shared/widgets";
 import { storedSchemaVersion, type ChangeContext } from "../changes/context";
 import { socketOverlay } from "../delivery";
 import { parseJson } from "../helpers";
-import { supportsWidgets } from "../overlay-caps";
+import { supportsWebPages, supportsWidgets } from "../overlay-caps";
 import { overlayExists, readOverlay, readOverlays } from "../overlays/read";
-import { readAddresses } from "./addresses";
+import { readAddresses, shownAddress } from "./addresses";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
 import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
@@ -24,6 +24,8 @@ import { decodeWidgetSettings, placeOf, readWidgets } from "./store";
  * Every open page that can show widgets hears of those in its scene, not only the one that gets the alerts. Showing and
  * hiding by hand send the message themselves; whoever changes what is shown in any other way calls `sendWidgets` once it is
  * saved. New counts are sent and saved by the timer in `chat-tap.ts`.
+ *
+ * The address of a web page leaves the server only here, and only for pages that show web pages (`supportsWebPages`).
  *
  * The round of Hot Words that runs is in memory and newer than its row. Everything that reads it goes through
  * `roundInMemory`, so whoever removes a row needs to know nothing of the memory.
@@ -81,20 +83,23 @@ export function writeShown(ctx: WidgetContext, id: number, now: number,
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
   if (serverKind(row.kind).isEmpty(settings, readAddresses(ctx).has(row.record_id))) return { ok: false, error: "widget_empty", status: 409 };
 
+  // Later than any given out before, also within one millisecond: a page tells by it that the widget was hidden in between.
+  const since = Math.max(now, ctx.runtime.lastSince + 1);
+  ctx.runtime.lastSince = since;
   const shown = shownOverlays(ctx, id, now);
   const missing = wanted.filter((key) => !shown.includes(key));
   const runAt = shown.length === 0 ? null : readWidgetLive(ctx, id)!.shown_at;
   if (runAt !== null) {
     settleRun(ctx, id, runAt);
     if (!answers) {
-      addToRun(ctx, id, runAt, missing, now);
+      addToRun(ctx, id, runAt, missing, since);
       return { ok: true, change: missing.length > 0 ? "scenes" : null };
     }
     ctx.sql.exec("UPDATE widget_live_overlay SET run_at = ? WHERE widget_id = ?", now, id);
   } else ctx.sql.exec("DELETE FROM widget_live_overlay WHERE widget_id = ?", id);
   ctx.sql.exec("INSERT OR REPLACE INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, ?, ?, ?, ?)",
     id, now, now + info.hideAfterMs(settings), now, encodeData(answers ? startRound(answers) : serverKind(row.kind).start(settings)));
-  addToRun(ctx, id, now, missing, now);
+  addToRun(ctx, id, now, missing, since);
   return { ok: true, change: "run" };
 }
 
@@ -234,7 +239,8 @@ export function sendWidgets(ctx: WidgetContext, socket?: WebSocket): void {
     const items = shownItems(ctx, key, dataOf);
     // `now` is for the clock of the page. `shownWidgets` leaves it out, or every look would find a difference.
     const message = { t: "widgets", now: Date.now(), scene: { w: overlay.w, h: overlay.h }, items };
-    for (const receiver of sockets) ctx.send(receiver, message);
+    const withoutWebPages = { ...message, items: items.filter(({ kind }) => kind !== "web_page") };
+    for (const receiver of sockets) ctx.send(receiver, supportsWebPages(receiver) ? message : withoutWebPages);
     const shown = new Map(items.map(({ id, data }) => [id, JSON.stringify(data)]));
     const known = runtime.lastSent.get(key);
     // Another page did not get this. Where the two now differ, no text is right for both, and the next look has to send.
@@ -257,9 +263,11 @@ export function sendWidgetData(ctx: WidgetContext, id: number, onlyIfChanged = f
   for (const [key, sockets] of pages) {
     const row = readWidgets(ctx, id, key)[0];
     const info = row && widgetKindInfo(row.kind);
-    if (!row || !info || !row.is_here) continue;
+    // A web page has no state of its own, and this message goes to every page.
+    if (!row || !info || !row.is_here || row.kind === "web_page") continue;
     const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-    const data = serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms(), (media) => ctx.mediaUrl(media, key));
+    const data = serverKind(row.kind).view({ data: dataOf(row), settings, blockTerms: ctx.blockTerms(),
+      mediaUrl: (media) => ctx.mediaUrl(media, key), address: null, since: row.since! });
     const shown = JSON.stringify(data);
     // For each scene on its own: another one may have got the same text already.
     if (onlyIfChanged && lastSent.get(key)?.get(id) === shown) continue;
@@ -282,9 +290,10 @@ function pagesByOverlay(ctx: Pick<WidgetContext, "widgetSockets">): Map<string, 
 
 /**
  * What the pages show in all scenes, as a text to compare: only if it differs do they need a message. Null if no widget is
- * shown; a scene without one does not count, whatever its size.
+ * shown; a scene without one does not count, whatever its size. It holds the addresses of web pages: never store or log it.
  */
-export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "readKv" | "sceneSize" | "runtime" | "blockTerms" | "mediaUrl">): string | null {
+export function shownWidgets(
+  ctx: Pick<WidgetContext, "sql" | "readKv" | "sceneSize" | "runtime" | "blockTerms" | "mediaUrl" | "blockedOrigins">): string | null {
   const dataOf = currentData(ctx);
   const scenes = readOverlays(ctx).flatMap(({ key, w, h }) => {
     const items = shownItems(ctx, key, dataOf);
@@ -293,16 +302,22 @@ export function shownWidgets(ctx: Pick<WidgetContext, "sql" | "readKv" | "sceneS
   return scenes.length === 0 ? null : JSON.stringify(scenes);
 }
 
-/** What is shown in a scene, by id, without a kind that this version does not know. */
-function shownItems(ctx: Pick<WidgetContext, "sql" | "blockTerms" | "mediaUrl">, overlay: string,
+/**
+ * What is shown in a scene, by id, without a kind that this version does not know and without a web page whose address must
+ * not be given out. Web pages are among them: whoever sends this takes them out for pages that do not show them.
+ */
+function shownItems(ctx: Pick<WidgetContext, "sql" | "readKv" | "blockTerms" | "mediaUrl" | "blockedOrigins">, overlay: string,
   dataOf: ReturnType<typeof currentData>): WidgetItem[] {
   return readWidgets(ctx, null, overlay).flatMap((row): WidgetItem[] => {
     const info = widgetKindInfo(row.kind);
     if (!info || !row.is_here || row.shown_at === null || row.hide_at === null) return [];
+    const address = row.kind === "web_page" ? shownAddress(ctx, row.record_id) : null;
+    if (row.kind === "web_page" && address === null) return [];
     const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
     return [{ id: row.id, kind: row.kind, v: info.v, name: row.name, place: placeOf(row), shown_at: row.shown_at,
       hide_at: row.hide_at, settings: info.display(settings),
-      data: serverKind(row.kind).view(dataOf(row), settings, ctx.blockTerms(), (media) => ctx.mediaUrl(media, overlay)) }];
+      data: serverKind(row.kind).view({ data: dataOf(row), settings, blockTerms: ctx.blockTerms(),
+        mediaUrl: (media) => ctx.mediaUrl(media, overlay), address, since: row.since! }) }];
   });
 }
 

@@ -41,6 +41,8 @@ export interface WidgetRuntime {
   isUnsent: boolean;
   /** When the timer last looked after the pages, also if there was nothing to send. Not part of the round. */
   lastSentAt: number;
+  /** The latest time from which a widget was shown in a scene, so that the next one is later. Not part of the round. */
+  lastSince: number;
   /** What every open page of a scene shows of each widget, by the key of the scene: its view as a text. Without an entry nobody knows. */
   lastSent: Map<string, Map<number, string>>;
   /** Set exactly while something is unsent or unsaved. */
@@ -61,7 +63,8 @@ export interface WidgetRuntime {
 }
 
 export function createWidgetRuntime(timing: WidgetTiming = HOT_WORDS_TIMING): WidgetRuntime {
-  return { owner: null, round: null, loaded: false, unsavedSince: null, isUnsent: false, lastSentAt: 0, lastSent: new Map(),
+  return { owner: null, round: null, loaded: false, unsavedSince: null, isUnsent: false, lastSentAt: 0, lastSince: 0,
+    lastSent: new Map(),
     timer: null, filter: null, deletedMessages: new Set(), timeouts: new Map(), lastToggleAt: 0,
     sevenTv: null, sevenTvTriedAt: 0, timing };
 }

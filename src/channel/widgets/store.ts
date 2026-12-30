@@ -10,7 +10,7 @@ import { tableLookup, type ReferenceLookup } from "../changes/lookup";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
-import { overlayWidgetOutdated } from "../overlay-caps";
+import { overlayWidgetDenied, overlayWidgetOutdated } from "../overlay-caps";
 import { readOverlays } from "../overlays/read";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
 import { addressHost, checkAddress, readAddresses, removeAddress, setAddress } from "./addresses";
@@ -26,6 +26,8 @@ type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
   x: number | null; y: number | null; sw: number | null; shown_at: number | null; hide_at: number | null;
   data: string | null;
+  /** Since when it is shown in the scene it was read for; without a row there, since the run began. */
+  since: number | null;
   /** Whether the widget is shown in the scene it was read for. */
   is_here: number;
 };
@@ -165,6 +167,7 @@ export function readWidgets(ctx: Pick<ChangeContext, "sql">, id: number | null, 
   return ctx.sql.exec<WidgetRow>(
     `SELECT widget.id, widget.record_id, widget.kind, widget.name, widget.settings, widget.revision,
        place.x, place.y, place.sw, live.shown_at, live.hide_at, live.data,
+       COALESCE(here.shown_at, live.shown_at) AS since,
        place.overlay IS NOT NULL AND live.shown_at IS NOT NULL AND (here.overlay IS NOT NULL OR place.overlay = '${MAIN_OVERLAY}' AND
          NOT EXISTS (SELECT 1 FROM widget_live_overlay AS run WHERE run.widget_id = widget.id AND run.run_at = live.shown_at)) AS is_here
      FROM widget LEFT JOIN widget_place AS place ON place.widget_id = widget.id AND place.overlay = ?
@@ -201,7 +204,7 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
       live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
       chat: widgetChatState(ctx, kind),
       overlay_outdated: shownIn.some((overlay) => overlayWidgetOutdated(ownerOf(overlay), kind)),
-      overlay_denied: false,
+      overlay_denied: shownIn.some((overlay) => overlayWidgetDenied(ownerOf(overlay), kind)),
       address_host: address ? addressHost(address) : null, address_revision: address?.revision ?? null
     };
   };

@@ -60,6 +60,15 @@ export function removeOrphanedAddresses(ctx: KvContext): void {
   }
 }
 
+/**
+ * The address of a widget as the pages may get it, null without one. The origins of Topfi are asked again: the operator
+ * can add one after the address was saved.
+ */
+export function shownAddress(ctx: Pick<WidgetContext, "readKv" | "blockedOrigins">, recordId: string): string | null {
+  const address = readAddresses(ctx).get(recordId)?.address;
+  return address === undefined || isBlockedAddress(ctx, address) ? null : address;
+}
+
 /** Checks an address somebody entered. */
 export function checkAddress(ctx: Pick<WidgetContext, "ownHost" | "blockedOrigins">, raw: unknown):
   | { ok: true; address: string; host: string }
