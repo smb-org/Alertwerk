@@ -368,6 +368,76 @@ describe("Sprünge in die Szenen", () => {
     });
   });
 
+  describe("aus der Szene zu den Einstellungen eines Widgets", () => {
+    const second: WidgetView = { ...widget([]), id: 8, record_id: "record-b", name: "Banner", places: [] };
+    const nameField = () => document.querySelector<HTMLInputElement>('[data-panel="widgets"] [data-widget-name]');
+    const heading = () => document.querySelector('[data-panel="widgets"] .wg-widget h2');
+    const pencil = (name: string) => screen.findByRole("button", { name: `${name} bearbeiten` });
+    const frame = () => target("widget:7")!;
+    async function openScene7() {
+      widgets = [widget([inScene("main")]), second];
+      const opened = open("#szenen/main");
+      await shows("1920 / 1080");
+      await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+      return opened;
+    }
+
+    it.each([["in dieser Szene", "Wortliste"], ["nicht in dieser Szene", "Banner"]])(
+      "öffnet mit dem Stift eines Widgets %s seine Seite, und „Zurück“ führt in die Szene", async (_, name) => {
+        const { browser } = await openScene7();
+        const button = await pencil(name);
+        expect(button).toHaveAttribute("title", `${name} bearbeiten`);
+        fireEvent.click(button);
+        expect(window.location.hash).toBe("#widgets");
+        await waitFor(() => expect(heading()).toHaveTextContent(name));
+        expect(nameField()).toHaveValue(name);
+        await browser.go(-1);
+        expect(window.location.hash).toBe("#szenen/main");
+        await shows("1920 / 1080");
+      });
+
+    it("öffnet es mit Doppelklick auf der Bühne, nicht mit Umschalt", async () => {
+      await openScene7();
+      fireEvent.doubleClick(frame(), { shiftKey: true });
+      expect(window.location.hash).toBe("#szenen/main");
+      fireEvent.doubleClick(frame());
+      expect(window.location.hash).toBe("#widgets");
+      await waitFor(() => expect(nameField()).toHaveValue("Wortliste"));
+    });
+
+    it("bleibt stehen, wenn man die Rückfrage zum Entwurf der Szene abbricht", async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal("confirm", confirm);
+      await openScene7();
+      fireEvent.click(row("widget:7"));
+      fireEvent.keyDown(row("widget:7"), { key: "ArrowRight" });
+      fireEvent.click(await pencil("Wortliste"));
+      expect(confirm.mock.calls).toEqual([[question]]);
+      expect(window.location.hash).toBe("#szenen/main");
+      expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
+    });
+
+    it("wechselt ein Formular mit ungespeicherter Eingabe nur nach Rückfrage", async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal("confirm", confirm);
+      const { browser } = await openScene7();
+      fireEvent.click(await pencil("Banner"));
+      await waitFor(() => expect(nameField()).toHaveValue("Banner"));
+      fireEvent.change(nameField()!, { target: { value: "Getippt" } });
+      await browser.type("#szenen/main");
+      fireEvent.click(await pencil("Wortliste"));
+      await waitFor(() => expect(confirm.mock.calls).toEqual([["„Banner“ hat ungespeicherte Änderungen. Trotzdem das Widget wechseln?"]]));
+      expect(window.location.hash).toBe("#widgets");
+      expect(nameField()).toHaveValue("Getippt");
+      // Dasselbe Widget: keine Frage, die Eingabe steht noch.
+      await browser.type("#szenen/main");
+      fireEvent.click(await pencil("Banner"));
+      await pause(30);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(nameField()).toHaveValue("Getippt");
+    });
+  });
+
   it("führt Topfi in seine Szene, auch wenn die Liste erst noch lädt", async () => {
     scenes = [{ ...main, topfi: false }, { ...irl, topfi: true }];
     let finish!: () => void;

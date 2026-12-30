@@ -100,7 +100,7 @@ for (const { width, height } of viewports) {
       return { box, iconLeft: left(".scene-eye svg").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
         heading: document.querySelector(".scene-list-head h2")!.getBoundingClientRect().left };
     });
-    // Oben steht Topfi, er hat weder Auge noch Stift.
+    // Oben steht Topfi, er hat kein Auge.
     const second = rows.nth(1);
     const before = await measure(second);
     await second.click();

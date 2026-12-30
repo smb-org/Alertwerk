@@ -278,6 +278,7 @@ describe("Topfi", () => {
     expect(row("topfi")).toHaveTextContent("erscheint, wenn Topfi spricht");
     const link = screen.getByRole("link", { name: "Einstellung von Topfi" });
     expect(link).toHaveAttribute("href", expect.stringContaining("topfi"));
+    expect(link).toHaveAttribute("title", "Einstellung von Topfi");
     fireEvent.click(link);
     expect(server.topfiSettingsOpened).toBe(1);
     expect(row("topfi")).not.toHaveAttribute("aria-current");

@@ -150,7 +150,8 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
       alerts={edits.alerts} media={[]} topfiSubtitles config={config} edits={edits} onOpenList={() => undefined}
-      onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }} />
+      onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }}
+      onOpenWidget={() => undefined} />
     <SaveBar activeSection="scene" />
     <Toasts />
   </>;

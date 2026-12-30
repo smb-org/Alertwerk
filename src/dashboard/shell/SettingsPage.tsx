@@ -229,6 +229,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 canOpenAlerts={() => canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null })}
                 onOpenAlerts={() => show("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
+                onOpenWidget={(widgetId) => jumpTo({ kind: "widget", widgetId })}
                 onOpenMedia={() => { setMediaDetour(true); show("media"); }}
                 resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} />
               <EventLogSection channelId={channelId} active={activeSection === "event-log"} request={eventRequest}

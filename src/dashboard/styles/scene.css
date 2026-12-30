@@ -170,10 +170,11 @@
 .scene-list-action[data-done]{cursor:not-allowed;opacity:1;color:var(--color-muted)}
 .scene-open{display:inline-flex;flex:0 0 36px;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;padding:0;border-color:transparent;background:transparent}
 .scene-open svg{display:block;width:16px;height:16px}
+a.scene-open{box-sizing:border-box;border:1px solid transparent;border-radius:var(--r-ctl)}
+/* Die Stifte stehen immer da, ruhig, bis die Zeile oder der Stift gemeint ist. In der gewählten Zeile gilt deren Schrift. */
+.scene-open{color:var(--color-muted)}
+.scene-open:is(:hover,:focus-visible),.scene-list-row:is(:hover,:focus-within):not(.is-selected) .scene-open{color:var(--color-ink)}
 /* Der Stift erscheint beim gewählten Ziel, unter dem Zeiger und bei Fokus; sein Platz bleibt frei. */
-.scene-list-row button.scene-open{opacity:0}
-.scene-list-row:is(.is-selected,:hover,:focus-within) button.scene-open{opacity:1}
-@media(hover:none){.scene-list-row button.scene-open{opacity:1}}
 .scene-list-row>.ev-icon{width:16px}
 .scene-list-tools{display:flex;flex:none;align-items:center;gap:8px;min-width:0;padding-bottom:6px}
 .scene-list-tools input{box-sizing:border-box;flex:1;min-width:0;height:36px;padding:0 10px}

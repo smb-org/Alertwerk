@@ -450,6 +450,15 @@ test("„Hinzufügen zu“ puts a widget into the draft of a second scene, its p
   await saveScene(page);
   await expect(shown).toBeVisible();
   expect(await liesIn()).toEqual(["main", scene.key]);
+
+  // Aus der Szene zu seinen Einstellungen und zurück.
+  const name = page.locator('[data-panel="widgets"] [data-widget-name]');
+  await page.getByRole("button", { name: `${widget.name} bearbeiten`, exact: true }).click();
+  await expect(name).toHaveValue(widget.name);
+  await page.goBack();
+  await waitForPlacements(page);
+  await frame.dblclick();
+  await expect(name).toHaveValue(widget.name);
 });
 
 test("the desk stage shows the chosen scene, replay plays in every scene, and the event names them", async ({ page, context }) => {

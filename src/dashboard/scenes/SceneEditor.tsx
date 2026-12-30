@@ -43,6 +43,8 @@ export interface SceneEditorProps {
   edits: SceneEdits;
   onOpenList: () => void;
   onOpenAlert: (alert: EditorAlert) => void;
+  /** „Widgets“ mit diesem Widget. */
+  onOpenWidget: (id: number) => void;
   /** Kanal › Topfi, wo er sich abschalten lässt. */
   onOpenTopfiSettings: () => void;
 }
@@ -60,7 +62,8 @@ const addedRequests = new WeakSet<SceneRequest>();
 
 /** Kopf, Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
 function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts, media, topfiSubtitles,
-  topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenTopfiSettings }: SceneEditorProps) {
+  topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenWidget,
+  onOpenTopfiSettings }: SceneEditorProps) {
   const { widgets: allWidgets, topfiScene, scenes, settled, isLocked, obsSize, message, remedy } = edits;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
   const hasTopfi = topfiScene === sceneKey;
@@ -209,6 +212,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
             <p>Änderungen gelten erst nach „Speichern“.</p>
             <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
             <p>Doppelklick öffnet den Alert-Editor. „Öffnen“ tut dasselbe.</p>
+            <p>Doppelklick oder Stift öffnen die Einstellungen eines Widgets.</p>
             <p>Umschalt-Klick nimmt Alerts dazu oder heraus.</p>
             <p>Alt+Klick wechselt den Fokus zwischen überlappenden Zielen.</p>
             <p>Alt beim Ziehen deaktiviert das Einrasten.</p>
@@ -226,10 +230,10 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     <SceneWorkspace sceneKey={sceneKey} alerts={alerts} widgets={widgets}
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} edits={edits}
       selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} stageTargets={stageTargets}
-      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onTakeOut={takeOut}>
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget} onTakeOut={takeOut}>
       <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={alerts} widgets={allWidgets} topfiScene={topfiScene}
         selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} edits={edits}
-        onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert}
+        onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
         onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
         onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
     </SceneWorkspace>
@@ -277,6 +281,7 @@ interface SceneWorkspaceProps {
   onSelect: (target: SceneTarget) => void;
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
+  onOpenWidget: (id: number) => void;
   onTakeOut: (widget: WidgetView) => void;
   /** Die Liste unter den Zahlenfeldern. */
   children: ReactNode;
@@ -284,7 +289,7 @@ interface SceneWorkspaceProps {
 
 /** Bühne und Seitenspalte mit gemeinsamen Pfeiltasten. Eigene Komponente, damit eine Geste den Kopf nicht neu zeichnet. */
 function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background, active, edits, selectedId,
-  selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
+  selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onOpenWidget, onTakeOut, children }: SceneWorkspaceProps) {
   const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
 
@@ -331,7 +336,7 @@ function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background
       <div className="scene-stage-wrap">
         <SceneStage {...shared} mainSize={mainSize} active={active} selection={selection} picksSeveral={picksSeveral} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
           topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
-          onSelect={onSelect} onToggle={onToggle} onOpen={onOpen} />
+          onSelect={onSelect} onToggle={onToggle} onOpen={onOpen} onOpenWidget={onOpenWidget} />
       </div>
       <div className="scene-list" aria-label="Szenenplatzierungen" data-scene-list>
         {chosenAlerts.length > 1
