@@ -86,11 +86,24 @@ describe("Auge eines Widgets", () => {
     expect(eye("widget:7")).not.toHaveAttribute("aria-disabled");
     expect(row("widget:7")).toHaveTextContent("eingeblendet");
     fireEvent.click(eye("widget:7"));
-    // Wieder einblenden ginge nicht; „Verwerfen“ stellt es zurück.
-    expect(eye("widget:7")).toHaveAttribute("aria-disabled", "true");
-    expect(eye("widget:7")).toHaveAccessibleDescription(chatStateText("no_slot", true).text);
+    expect(row("widget:7")).toHaveTextContent(chatStateText("no_slot", true).text);
     await save();
     expect(server.widgets[0]!.shown_in).toEqual([]);
+    // Gespeichert ausgeblendet lässt es sich nicht mehr einblenden.
+    expect(eye("widget:7")).toHaveAttribute("aria-disabled", "true");
+    expect(eye("widget:7")).toHaveAccessibleDescription(chatStateText("no_slot", true).text);
+  });
+
+  it("nimmt ein nur im Entwurf ausgeblendetes Widget mit dem zweiten Klick zurück, auch ohne Chat", async () => {
+    server.widgets = [widget(inBoth, { chat: "no_slot" })];
+    await openScene("main");
+    fireEvent.click(eye("widget:7"));
+    expect(eye("widget:7")).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(eye("widget:7"));
+    expect(eye("widget:7")).toHaveAttribute("aria-pressed", "true");
+    expect(row("widget:7")).toHaveTextContent("eingeblendet");
+    expect(screen.queryByRole("button", { name: "Speichern" })).toBeNull();
+    expect(server.sent).toEqual([]);
   });
 });
 

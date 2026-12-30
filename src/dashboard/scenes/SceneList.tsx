@@ -56,6 +56,9 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   };
   const nameOf = (key: string) => scenes?.find((scene) => scene.key === key)?.name;
   const inScene = inSceneText(sceneKey, scenes);
+  /** Ob das Widget gespeichert hier eingeblendet ist. */
+  const isSavedShown = (widget: WidgetView) => edits.saved.widgets?.some((item) =>
+    item.record_id === widget.record_id && widgetInScene(item, sceneKey).shown) ?? false;
   const matches = (name: string) => name.toLocaleLowerCase("de").includes(query.trim().toLocaleLowerCase("de"));
 
   const found = widgets.filter(({ name }) => matches(name));
@@ -104,7 +107,8 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
         const state = change ?? (isOn ? "eingeblendet" : reason ?? "ausgeblendet");
         return <div key={target} {...row(target)} role="group"
           aria-label={`${widget.name}, ${state}${change && reason ? `, ${reason}` : ""}`}>
-          <WidgetEye widget={widget} isOn={isOn} isLocked={isLocked} inScene={inScene} change={change ?? undefined}
+          <WidgetEye widget={widget} isOn={isOn} isSavedOn={isSavedShown(widget)} isLocked={isLocked} inScene={inScene}
+            change={change ?? undefined}
             onSwitch={(on) => switchOn([target], on)} />
         </div>;
       })}
@@ -168,8 +172,8 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
 }
 
 /** Der Inhalt der Zeile eines Widgets. Lässt es sich nicht einblenden, steht dort, warum. */
-function WidgetEye({ widget, isOn, isLocked, inScene, change, onSwitch }: {
-  widget: WidgetView; isOn: boolean; isLocked: boolean; inScene: string;
+function WidgetEye({ widget, isOn, isSavedOn, isLocked, inScene, change, onSwitch }: {
+  widget: WidgetView; isOn: boolean; isSavedOn: boolean; isLocked: boolean; inScene: string;
   /** Was sich beim Speichern ändert. */
   change: string | undefined;
   onSwitch: (on: boolean) => void;
@@ -177,10 +181,10 @@ function WidgetEye({ widget, isOn, isLocked, inScene, change, onSwitch }: {
   const stateId = useId();
   const { name } = widget;
   const reason = showBlockedText(widget);
-  // Ausblenden geht immer.
-  const isBlocked = !isOn && reason !== null;
+  // Ausblenden geht immer, ebenso zurück zum gespeicherten Stand: Das schickt nichts.
+  const isBlocked = !isOn && !isSavedOn && reason !== null;
   return <>
-    <Eye isOn={isOn} isLocked={isLocked || isBlocked} describedBy={isBlocked ? stateId : undefined}
+    <Eye isOn={isOn} isLocked={isLocked || isBlocked} describedBy={!isOn && reason !== null ? stateId : undefined}
       label={`${name} ${inScene} ${isOn ? "ausblenden" : "einblenden"}`} onSwitch={onSwitch} />
     <div className="scene-list-title"><strong title={name}>{name}</strong>
       {/* Der Grund hält seinen Platz auch, solange es eingeblendet ist: Sonst spränge die Liste beim Ausblenden. */}
