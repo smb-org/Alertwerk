@@ -110,6 +110,7 @@
 .ch-team{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,340px);gap:32px;align-items:start}
 .ch-invite{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .ch-invite input{width:min(300px,100%)}
+.ch-invite-note{padding-bottom:12px}
 .ch-count{margin-left:auto;color:var(--color-muted);font-size:13px}
 .ch-members{margin:0;padding:0;list-style:none;border-top:1px solid var(--color-line)}
 .ch-members li{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1.4fr) 80px;align-items:center;justify-content:stretch;gap:4px 16px;min-height:64px;border-bottom:1px solid var(--color-line)}

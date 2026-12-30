@@ -1075,8 +1075,12 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   }
 
   if (channelPath === "/members" && request.method === "GET") {
-    if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
-    return Response.json({ members: await directory(env).membersFor(channelId) }, { headers: noStoreHeaders() });
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    const members = await directory(env).membersFor(channelId);
+    // A manager cannot change the team, so needs no ids.
+    return Response.json({ members: role === "manager"
+      ? members.map(({ login, role: memberRole, addedAt }) => ({ login, role: memberRole, addedAt }))
+      : members }, { headers: noStoreHeaders() });
   }
 
   if (channelPath === "/members" && request.method === "POST") {

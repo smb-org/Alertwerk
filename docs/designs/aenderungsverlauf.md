@@ -155,7 +155,7 @@ Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem 
 
 **Regel gegen Lücken (F):** Ein Test führt alle schreibenden Routen und RPC-Methoden in einer Liste mit „protokolliert“ oder „bewusst nicht“. Eine neue Route ohne Zuordnung lässt ihn scheitern.
 
-Das Dokument eines Alerts, eine Regel und die Sperrbegriffe sehen im Verlauf dieselben Personen, die sie auch im Dashboard sehen. Der Verlauf öffnet also keine neuen Inhalte, mit einer Ausnahme: Manager sehen Rollenänderungen, obwohl `GET /members` ihnen verschlossen ist. **(V: Manager sehen alles)**
+Das Dokument eines Alerts, eine Regel und die Sperrbegriffe sehen im Verlauf dieselben Personen, die sie auch im Dashboard sehen. Der Verlauf öffnet also keine neuen Inhalte; auch das Team sehen Manager über `GET /members`. **(V: Manager sehen alles)**
 
 ## 5 Wer war es?
 

@@ -1630,7 +1630,7 @@ describe("multichannel Worker routes", () => {
     expect(overlay.headers.get("content-security-policy")).toContain(`style-src 'nonce-${overlayNonce}'`);
   });
 
-  it("lets only channel owners add and remove managers through the injected Helix resolver", async () => {
+  it("lets managers read the team, and only channel owners add and remove managers", async () => {
     const { channelId, login } = await addActiveChannel();
     expect((await directory().allChannels()).find((channel) => channel.channelId === channelId)?.status).toBe("active");
     const managerId = nextNumericId();
@@ -1653,6 +1653,17 @@ describe("multichannel Worker routes", () => {
       headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
       body: JSON.stringify({ login: "another" })
     }), env, managerResolver);
+    const managerRemove = await handleRequest(sessionRequest(`/api/c/${channelId}/members/${managerId}`, managerCookie, {
+      method: "DELETE",
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" }
+    }), env);
+    const ownerList = await handleRequest(sessionRequest(`/api/c/${channelId}/members`, ownerCookie), env);
+    const other = await addActiveChannel();
+    const strangerId = nextNumericId();
+    await directory().touchUser(strangerId, "other_manager");
+    await directory().addMember(other.channelId, strangerId, "other_manager", "manager", other.channelId);
+    const strangerList = await handleRequest(sessionRequest(`/api/c/${channelId}/members`,
+      await sessionCookie(strangerId, "other_manager")), env);
     const removed = await handleRequest(sessionRequest(`/api/c/${channelId}/members/${managerId}`, ownerCookie, {
       method: "DELETE",
       headers: { origin: "https://alertwerk.test", "content-type": "application/json" }
@@ -1661,10 +1672,18 @@ describe("multichannel Worker routes", () => {
     expect(managerResolver).toHaveBeenCalledTimes(1);
     expect(added.status, await added.clone().text()).toBe(201);
     expect(await added.json()).toMatchObject({ user_id: managerId, login: "helper", role: "manager" });
-    expect(managerList.status).toBe(403);
+    // A manager reads login, role and time, no ids.
+    const addedAt = expect.any(Number);
+    expect(await managerList.json()).toEqual({ members: [
+      { login: "helper", role: "manager", addedAt }, { login, role: "owner", addedAt }] });
+    expect(await ownerList.json()).toEqual({ members: [
+      { userId: managerId, login: "helper", role: "manager", addedAt }, { userId: channelId, login, role: "owner", addedAt }] });
     expect(managerAdd.status).toBe(403);
+    expect(managerRemove.status).toBe(403);
+    expect(strangerList.status).toBe(404);
     expect(removed.status).toBe(204);
     expect(await directory().authorize(managerId, 0, channelId)).toBeNull();
+    expect((await handleRequest(sessionRequest(`/api/c/${channelId}/members`, managerCookie), env)).status).toBe(404);
   });
 
   it("uses manual redirects for Helix requests and reports a 302 as unavailable", async () => {

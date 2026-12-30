@@ -10,7 +10,7 @@ import type { ConnectionMember } from "./connection-data";
 
 type ManagerMutation = { kind: "invite"; login: string } | { kind: "remove"; userId: string };
 
-/** `role`: eigene Rolle im Kanal. Die Mitglieder sehen und ändern nur Besitzer und Super-Admin. */
+/** `role`: eigene Rolle im Kanal. Das Team sehen alle, einladen und entfernen nur Besitzer und Super-Admin. */
 export function TeamSection({ channelId, role }: { channelId: string; role: string }) {
   const api = `/api/c/${encodeURIComponent(channelId)}/members`;
   const manages = role === "owner" || role === "admin";
@@ -18,8 +18,7 @@ export function TeamSection({ channelId, role }: { channelId: string; role: stri
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
   const members = useQuery({
     queryKey: keys.members(channelId),
-    queryFn: ({ signal }) => request<{ members?: ConnectionMember[] }>(api, { signal }),
-    enabled: manages
+    queryFn: ({ signal }) => request<{ members?: ConnectionMember[] }>(api, { signal })
   });
   const write = useWrite<ManagerMutation, unknown>({
     ask: false,
@@ -57,18 +56,24 @@ export function TeamSection({ channelId, role }: { channelId: string; role: stri
   }
 
   const list = members.data?.members ?? [];
+  const count = <span className="ch-count">{members.data ? `${String(list.length)} im Team` : ""}</span>;
   return <div className="ch-page">
     <h1 className="sr-only" data-panel-heading="team">Team</h1>
-    {!manages ? <p className="ch-empty">Das Team sieht und ändert nur der Besitzer.</p> : <div className="ch-team">
+    <div className="ch-team">
       <div className="ch-team-main">
-        <form className="ch-invite" onSubmit={(event) => { void invite(event); }} noValidate>
-          <input data-manager-login aria-label="Login einladen" placeholder="Login einladen" autoComplete="off" value={login}
-            onChange={(event) => setLogin(event.currentTarget.value)} />
-          <button type="submit" className="ch-primary" data-manager-add disabled={write.isPending}>Einladen</button>
-          <span className="ch-count">{members.data ? `${String(list.length)} im Team` : ""}</span>
-        </form>
-        <p className="ch-line" data-manager-state role="status" aria-live="polite"
-          data-kind={feedback?.error ? "error" : "ok"}>{feedback?.text}</p>
+        {manages ? <>
+          <form className="ch-invite" onSubmit={(event) => { void invite(event); }} noValidate>
+            <input data-manager-login aria-label="Login einladen" placeholder="Login einladen" autoComplete="off" value={login}
+              onChange={(event) => setLogin(event.currentTarget.value)} />
+            <button type="submit" className="ch-primary" data-manager-add disabled={write.isPending}>Einladen</button>
+            {count}
+          </form>
+          <p className="ch-line" data-manager-state role="status" aria-live="polite"
+            data-kind={feedback?.error ? "error" : "ok"}>{feedback?.text}</p>
+        </> : <div className="ch-invite ch-invite-note">
+          <span>Einladen und Entfernen liegt beim Besitzer.</span>
+          {count}
+        </div>}
         {members.isError ? <p className="ch-empty" role="alert">{channelError(members.error)}{" "}
           <button type="button" className="ch-link" onClick={() => { void members.refetch(); }}>Erneut laden</button></p>
           : members.isPending ? <p className="ch-empty">Wird geladen …</p>
@@ -78,20 +83,21 @@ export function TeamSection({ channelId, role }: { channelId: string; role: stri
               <span className="ch-person"><strong className="member-login" title={`@${member.login}`}>@{member.login}</strong>
                 <span>{member.role === "owner" ? "Besitzer" : "Manager"}</span></span>
               <span className="ch-may">{member.role === "owner"
-                ? "Alles, auch Team und endgültiges Löschen" : "Alles einrichten und testen"}</span>
-              {member.role === "manager" ? <button type="button" className="ch-link" disabled={write.isPending}
+                ? "Alles, auch Team ändern" : "Alles einrichten und testen"}</span>
+              {manages && member.role === "manager" ? <button type="button" className="ch-link" disabled={write.isPending}
                 onClick={() => { void remove(member); }}>Entfernen</button> : <span />}
             </li>)}
           </ul>}
       </div>
       <aside className="ch-rights">
         <h2>Manager dürfen</h2>
-        <ul><li>Regeln, Alerts und Szenen einrichten</li><li>Medien, Zähler, Listen und Stimme pflegen</li>
-          <li>Test-Ereignisse senden</li></ul>
+        <ul><li>Regeln, Alerts und Szenen einrichten</li><li>Szenen löschen</li><li>Das Team ansehen</li>
+          <li>Medien, Zähler, Listen und Stimme pflegen</li><li>Medien endgültig löschen</li>
+          <li>Test-Ereignisse senden</li><li>Twitch-Ereignisse sehen und abgleichen</li></ul>
         <h2>Nur der Besitzer darf</h2>
-        <ul><li>Manager einladen und entfernen</li><li>Medien endgültig löschen</li>
-          <li>Browserquellen-Adressen erneuern</li><li>Twitch-Ereignisse sehen und abgleichen</li></ul>
+        <ul><li>Manager einladen und entfernen</li><li>Browserquellen-Adressen erneuern</li>
+          <li>Kanal bei Twitch autorisieren</li></ul>
       </aside>
-    </div>}
+    </div>
   </div>;
 }

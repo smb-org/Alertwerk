@@ -150,11 +150,17 @@ describe("team", () => {
     expect(input).toHaveValue("helper");
   });
 
-  it("does not ask for the team without the right to see it", () => {
-    const calls = stub(() => undefined);
+  it("shows a manager the team and the rights, without a way to change it", async () => {
+    stub((path) => path.endsWith("/members")
+      ? Response.json({ members: [{ login: "helper", role: "manager" }, { login: "caster", role: "owner" }] }) : undefined);
     renderDashboard(<TeamSection channelId="1" role="manager" />);
-    expect(screen.getByText("Das Team sieht und ändert nur der Besitzer.")).toBeInTheDocument();
-    expect(calls).toHaveLength(0);
+    expect(await screen.findByText("@helper")).toBeInTheDocument();
+    expect(screen.getByText("@caster")).toBeInTheDocument();
+    expect(screen.getByText("2 im Team")).toBeInTheDocument();
+    expect(screen.getByText("Einladen und Entfernen liegt beim Besitzer.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Manager dürfen" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Login einladen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });
 
