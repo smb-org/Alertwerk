@@ -615,6 +615,70 @@ describe("Topfi in Szenen zurückholen", () => {
   });
 });
 
+describe("Eine auf einmal gespeicherte Szene zurückholen", () => {
+  const EMBED = { x: 192, foot: 700, size: 300, subtitles: true };
+  const TOPFI = { overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret" };
+  const FRAME = { w: 800, h: 600, x: 10, y: 20, sw: 30 };
+  const [WIDE, SQUARE] = [{ w: 1_920, h: 1_080 }, { w: 1_080, h: 1_080 }];
+
+  /** Size, an alert, two widgets, of which one is new here and one leaves and was shown, and Topfi, all in one entry. */
+  async function saved(where: "main" | "irl") {
+    const channel = await addChannel();
+    await call(channel, "PUT", "/topfi/secrets", TOPFI);
+    await call(channel, "PUT", "/topfi", { enabled: true, embed: EMBED });
+    const irl = await add(channel, "IRL");
+    const key = where === "main" ? "main" : irl.key;
+    if (key !== "main") await call(channel, "PUT", "/topfi/overlay", { overlay: key });
+    const doc = (await call(channel, "GET", "/alerts")).alerts[0].doc as Json;
+    const alert = await call(channel, "POST", "/alerts", { name: "Tanz", doc: { ...doc, frame: FRAME }, expected_revision: 0 });
+    const words = await newWidget(channel);
+    const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner" });
+    await sql(channel, "DELETE FROM widget_place WHERE widget_id = ?", banner.id as number);
+    if (key !== "main") await addPlace(channel, words, key);
+    await show(channel, words);
+    const state = async (): Promise<Json> => ({
+      size: ((await call(channel, "GET", "/overlays")).overlays as Json[]).filter((item) => item.key === key).map(({ w, h }) => ({ w, h }))[0],
+      box: (await call(channel, "GET", "/config")).config.alert_box ?? null,
+      alert: (({ doc: { frame }, places }) => ({ frame, places }))(await call(channel, "GET", `/alerts/${String(alert.id)}`)),
+      widgets: ((await call(channel, "GET", "/widgets")).widgets as Json[]).map(({ id, places }) => ({ id, places })),
+      topfi: await kvOf(channel, "topfi") });
+    const before = await state();
+    await call(channel, "PUT", `/overlays/${key}/content`, {
+      size: { from: key === "main" ? WIDE : SIZE, to: SQUARE },
+      alerts: [{ id: alert.id, record_id: alert.record_id, on: key !== "main", x: { from: 10, to: 50 } }],
+      widgets: [{ id: words.id, record_id: words.record_id, placed: false }, { id: banner.id, record_id: banner.record_id, placed: true }],
+      topfi: { x: { from: 10, to: 20 } } });
+    return { channel, key, alert, words, banner, before, state, seq: await lastSeq(channel) };
+  }
+
+  it.each(["main", "irl"] as const)("der gemischte Eintrag kommt ganz zurück, Ausgeblendetes nicht (%s)", async (where) => {
+    const { channel, before, state, seq, words, key } = await saved(where);
+    const after = await state();
+    expect(after.size).toEqual(SQUARE);
+    const plan = await check(channel, [seq]);
+    expect(plan).toMatchObject({ applicable: true, counts: { full: 5 } });
+    const { seq: undone } = await restore(channel, [seq]);
+    // Without a size in the settings the first scene had the one that is stored now.
+    expect(await state()).toEqual({ ...before, ...(where === "main" ? { box: (await state()).box } : {}) });
+    const shownIn = ((await call(channel, "GET", "/widgets")).widgets as Json[]).find(({ id }) => id === words.id)!.shown_in as string[];
+    expect(shownIn).not.toContain(key);
+    await restore(channel, [undone as number]);
+    expect(await state()).toEqual(after);
+  });
+
+  it("fehlt der Stand eines Elements, nennt ihn die Vorschau, und der Rest kommt zurück", async () => {
+    const { channel, alert, before, state, seq } = await saved("irl");
+    const { alert: moved } = await state();
+    await sql(channel, "UPDATE change_element SET before = NULL, state_bytes = 0 WHERE seq = ? AND element_key = ?", seq, alert.record_id as string);
+    const plan = await check(channel, [seq]);
+    expect(plan).toMatchObject({ applicable: true, counts: { full: 4, impossible: 1 } });
+    expect(element(plan, alert.record_id as string)).toMatchObject({ status: "impossible", name: "Tanz" });
+    expect(codes(element(plan, alert.record_id as string))).toEqual(["state_lost"]);
+    await restore(channel, [seq]);
+    expect(await state()).toEqual({ ...before, alert: moved });
+  });
+});
+
 describe("Ruhende Plätze nach Ablauf der Frist", () => {
   const expire = async (channel: Channel, seq: number): Promise<void> => {
     await sql(channel, "UPDATE change_entry SET expires_at = 1 WHERE seq = ?", seq);

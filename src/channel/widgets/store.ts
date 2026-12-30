@@ -123,10 +123,7 @@ export function updateWidget(ctx: WidgetContext, id: number,
     ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
     if (place) writePlace(ctx, id, overlay, place);
-    if (takesOut) {
-      ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ? AND overlay = ?", id, overlay);
-      hasHidden = hideUnplacedWidgets(ctx, id);
-    }
+    if (takesOut) hasHidden = removePlace(ctx, id, overlay);
   }));
   return { ok: true, widget: readView(ctx, id), ...(hasHidden ? { hasHidden } : {}) };
 }
@@ -213,10 +210,22 @@ function readView(ctx: WidgetContext, id: number): WidgetView {
   return widgetViews(ctx, id)(readWidgets(ctx, id)[0]!);
 }
 
-function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, overlay: string, place: WidgetPlace): void {
+/** Only the place; the revision is raised by the caller, here and below. */
+export function writePlace(ctx: Pick<ChangeContext, "sql">, id: number, overlay: string, place: WidgetPlace): void {
   ctx.sql.exec(`INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (widget_id, overlay) DO UPDATE SET x = excluded.x, y = excluded.y, sw = excluded.sw`,
   id, overlay, place.x, place.y, place.sw);
+}
+
+/** Takes the widget out of a scene and hides it there. Returns whether it was shown there. */
+export function removePlace(ctx: Pick<ChangeContext, "sql">, id: number, overlay: string): boolean {
+  ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ? AND overlay = ?", id, overlay);
+  return hideUnplacedWidgets(ctx, id);
+}
+
+/** For a change of its places alone. */
+export function raiseWidgetRevision(ctx: Pick<ChangeContext, "sql">, id: number, now: number): void {
+  ctx.sql.exec("UPDATE widget SET updated_at = ?, revision = revision + 1 WHERE id = ?", now, id);
 }
 
 /** Taken names are asked for beforehand, so that no other error can look like one. */

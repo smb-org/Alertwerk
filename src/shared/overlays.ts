@@ -8,6 +8,18 @@ export const OVERLAY_NAME_MAX = 40;
 export const OVERLAY_SIZE_MIN = 200;
 export const OVERLAY_SIZE_MAX = 4_096;
 
+/** Die Formate, unter denen eine Größe zur Wahl steht: Breite und Höhe in Pixeln. */
+export const SIZE_PRESETS: Record<string, readonly [number, number]> = {
+  "16:9": [1920, 1080], "4:1": [1600, 400], "3:1": [1500, 500], "1:1": [1080, 1080], "9:16": [1080, 1920]
+};
+/** `preset` einer Größe, die kein Format ist. */
+export const CUSTOM_PRESET = "custom";
+
+/** Das Format zu einer Größe, wie es in `alert_box.preset` steht. */
+export function presetOf(w: number, h: number): string {
+  return Object.entries(SIZE_PRESETS).find(([, size]) => size[0] === w && size[1] === h)?.[0] ?? CUSTOM_PRESET;
+}
+
 /** Eine Szene, wie die Routen unter `/overlays` sie nennen. */
 export interface OverlayInfo {
   /** `main` für die erste Szene, die weder `record_id` noch `revision` hat. */
@@ -45,4 +57,41 @@ export interface PlacedAlertInfo {
   /** `doc.frame`, der Platz in der ersten Szene. */
   frame: AlertFrame | null;
   places: AlertPlaceInfo[];
+}
+
+/**
+ * Eine Zahl, die jemand geändert hat: was er dabei sah und was er will. Steht inzwischen weder das eine noch das andere
+ * da, hat jemand anders sie geändert, und die ganze Anfrage scheitert.
+ */
+export interface FieldChange { from: number; to: number }
+
+/** Nur die geänderten Felder eines Platzes, in Prozent der Szene. Die anderen bleiben, wie sie gespeichert sind. */
+export interface PlaceChange { x?: FieldChange; y?: FieldChange; sw?: FieldChange }
+
+/** Ein Alert in `SceneContent`. Ohne `on` bleibt sein Schalter, wie er ist. */
+export interface AlertContentChange extends PlaceChange { id: number; record_id: string; on?: boolean }
+
+/**
+ * Ein Widget in `SceneContent`. `placed`: ob es hier liegen soll. Ein neu hinzugefügtes liegt auf `DEFAULT_WIDGET_PLACE`,
+ * soweit kein Feld etwas anderes nennt; `from` zählt dann nicht. `shown`: ob es hier eingeblendet sein soll.
+ */
+export interface WidgetContentChange extends PlaceChange { id: number; record_id: string; placed?: boolean; shown?: boolean }
+
+/** Körper von `PUT /overlays/:key/content`: alle Änderungen an einer Szene, mindestens eine. Es gelten alle oder keine. */
+export interface SceneContent {
+  size?: { from: { w: number; h: number }; to: { w: number; h: number } };
+  alerts?: AlertContentChange[];
+  widgets?: WidgetContentChange[];
+  /** Nur, wenn Topfi in dieser Szene liegt. */
+  topfi?: PlaceChange;
+}
+
+/** Antwort von `PUT /overlays/:key/content`, wenn nichts gespeichert wurde. Mit `kind` geht es um dieses eine Element. */
+export interface SceneContentFailure {
+  error: string;
+  kind?: "alert" | "widget" | "topfi";
+  /** Nur für Alert und Widget. */
+  id?: number;
+  /** Nur bei `validation_failed`. */
+  fields?: Array<{ field: string; code: string }>;
 }

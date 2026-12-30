@@ -2,7 +2,8 @@
 import type { EventUse } from "../../shared/changes";
 import { topfiScenePlacement, type TopfiEmbed } from "../../stage";
 import { MAIN_OVERLAY } from "../constants";
-import { isRecord, parseJson } from "../helpers";
+import { isRecord, numberInRange, parseJson } from "../helpers";
+import type { OverlayPlace } from "./alert-places";
 import { overlayExists, readOverlay, type OverlayContext } from "./read";
 
 /** `overlay` of the Topfi settings; without it, and for a scene that is unknown, the first one. */
@@ -28,6 +29,41 @@ export function storedTopfi(content: Record<string, unknown>, overlay: unknown, 
     ...(overlay === MAIN_OVERLAY ? {} : { overlay })
   };
   return Object.keys(next).length === 0 ? "null" : JSON.stringify(next);
+}
+
+/** Topfi is placed in the pixels of a scene of this size, whatever size its own has. */
+const GRID = { w: 1_920, h: 1_080 };
+const SIZE_MIN = 100;
+/** What each field may be on its own; together they also have to fit into the picture, see `topfiEmbedAt`. */
+const PLACE_LIMITS: Record<keyof OverlayPlace, readonly [number, number]> = {
+  x: [0, 100], y: [(0 - GRID.w) / GRID.h * 100, (GRID.h - SIZE_MIN) / GRID.h * 100], sw: [SIZE_MIN / GRID.w * 100, 100]
+};
+
+export function isTopfiPlaceValue(field: keyof OverlayPlace, value: unknown): value is number {
+  return numberInRange(value, ...PLACE_LIMITS[field]);
+}
+
+/** The placement in the settings of Topfi, with the default for whatever is missing or cannot be. */
+export function topfiEmbed(settings: unknown): TopfiEmbed {
+  const stored = isRecord(settings) && isRecord(settings.embed) ? settings.embed : {};
+  const pixels = (value: unknown, min: number, max: number, otherwise: number): number =>
+    Number.isSafeInteger(value) && numberInRange(value, min, max) ? value : otherwise;
+  return {
+    x: pixels(stored.x, 0, GRID.w, 1_245), foot: pixels(stored.foot, 0, GRID.h, 818), size: pixels(stored.size, SIZE_MIN, GRID.w, 510),
+    subtitles: typeof stored.subtitles === "boolean" ? stored.subtitles : true
+  };
+}
+
+/** One field of a place in percent as whole pixels, the only thing that is stored of it. */
+export function topfiPixels(field: keyof OverlayPlace, value: number): number {
+  return Math.round(value / 100 * (field === "y" ? GRID.h : GRID.w));
+}
+
+/** A placement by its left, its top and its size in pixels; null if that does not fit into the picture. */
+export function topfiEmbedAt({ x, y, sw }: OverlayPlace, subtitles: boolean): TopfiEmbed | null {
+  const foot = y + sw;
+  return numberInRange(x, 0, GRID.w) && numberInRange(foot, 0, GRID.h) && numberInRange(sw, SIZE_MIN, GRID.w)
+    ? { x, foot, size: sw, subtitles } : null;
 }
 
 /** Whether Topfi may still take the event; afterwards its alert is only a fallback. */

@@ -127,7 +127,12 @@ export function widgetKindInfo(kind: string): WidgetKindInfo | null {
 export function validateWidgetPlace(raw: unknown): WidgetPlace | null {
   if (!isRecord(raw) || Object.keys(raw).length !== 3) return null;
   const { x, y, sw } = raw;
-  return inRange(x, -50, 150) && inRange(y, -50, 150) && inRange(sw, 1, 150) ? { x, y, sw } : null;
+  return isWidgetPlaceValue("x", x) && isWidgetPlaceValue("y", y) && isWidgetPlaceValue("sw", sw) ? { x, y, sw } : null;
+}
+
+/** Ein einzelnes Feld davon. */
+export function isWidgetPlaceValue(field: keyof WidgetPlace, value: unknown): value is number {
+  return inRange(value, field === "sw" ? 1 : -50, 150);
 }
 
 function inRange(value: unknown, min: number, max: number): value is number {

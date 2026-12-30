@@ -178,6 +178,74 @@ describe("Zustellung nach den Tabellen", () => {
     expect((await test.render("preparing")).overlays).toEqual({ [test.irl.key]: "sent", [test.gaming.key]: "sent" });
   });
 
+  describe("wird der Alert in der Vorbereitung verschoben,", () => {
+    const MOVED = { ...FRAME, x: 55, y: 5, sw: 33 };
+    const place = { x: MOVED.x, y: MOVED.y, sw: MOVED.sw };
+    const resize = (test: Awaited<ReturnType<typeof channel>>, w: number, h: number): Promise<void> => test.sql(`INSERT INTO kv (key, value)
+      VALUES ('config', ?) ON CONFLICT (key) DO UPDATE SET value = json_set(value, '$.alert_box', json(?))`,
+    JSON.stringify({ alert_box: { preset: "custom", w, h } }), JSON.stringify({ preset: "custom", w, h }));
+
+    it("gilt der neue Platz, auch wo er keinen eigenen hat", async () => {
+      const test = await channel();
+      await test.place(test.irl.key, { on: true });
+      await test.place(test.gaming.key, OTHER);
+      const pages = [await test.connect(), await test.connect(test.irl.key), await test.connect(test.gaming.key)];
+      const work = await test.prepare("moved");
+      await test.setFrame(MOVED);
+      await work.finish(...pages);
+      expect(test.places(...pages)).toEqual([{ scene: MAIN_SIZE, ...place }, { scene: size(test.irl), ...place }, { scene: size(test.gaming), ...OTHER }]);
+      expect((await test.render("moved")).overlay_places).toEqual({ [test.irl.key]: place, [test.gaming.key]: OTHER });
+    });
+
+    it("gilt mit ihm auch die neue Größe der Szene, und ohne ihn sie allein", async () => {
+      const test = await channel();
+      const main = await test.connect();
+      const work = await test.prepare("both");
+      await test.setFrame(MOVED);
+      await resize(test, 1_000, 500);
+      await work.finish(main);
+      expect(test.places(main)).toEqual([{ scene: { w: 1_000, h: 500 }, ...place }]);
+      await test.finish(main);
+      const next = await test.prepare("size");
+      await resize(test, 600, 600);
+      await next.finish(main);
+      expect(test.places(main)).toEqual([{ scene: { w: 600, h: 600 }, ...place }]);
+    });
+
+    it("bekommt einer ohne Platz den neuen, und einer verliert seinen", async () => {
+      const test = await channel();
+      const main = await test.connect();
+      await test.played("framed", main);
+      await test.setFrame(null);
+      const work = await test.prepare("gets");
+      await test.setFrame(MOVED);
+      await work.finish(main);
+      expect(test.places(main)).toEqual([{ scene: MAIN_SIZE, ...place }]);
+      await test.finish(main);
+      const next = await test.prepare("loses");
+      await test.setFrame(null);
+      await next.finish(main);
+      const { packets } = main;
+      await test.finish(main);
+      await test.played("whole", main);
+      const [lost, whole] = main.alerts().slice(-2);
+      expect(packets.length).toBeGreaterThan(0);
+      expect(lost!.scene).toEqual(whole!.scene);
+    });
+
+    it("aber seine Ebenen dazu, spielt er wie vorbereitet", async () => {
+      const test = await channel();
+      await test.place(test.irl.key, { on: true });
+      const [main, irl] = [await test.connect(), await test.connect(test.irl.key)];
+      const work = await test.prepare("edited");
+      await test.setFrame(MOVED);
+      await test.sql("UPDATE alert SET doc = json_set(doc, '$.layers[0].x', 77) WHERE id = ?", test.alertId);
+      await work.finish(main, irl);
+      const { x, y, sw } = FRAME;
+      expect(test.places(main, irl)).toEqual([MAIN_PLACE, { scene: size(test.irl), x, y, sw }]);
+    });
+  });
+
   it.each([["Ansage und Nachricht als Teile", undefined], ["ein Audio am Anfang", ["trim"]]])(
     "gibt der neuen Seite der ersten Szene nach einem neuen Link auch die Sprache mit dem neuen Token: %s", async (_name, caps) => {
       const test = await channel({ ordered: true });

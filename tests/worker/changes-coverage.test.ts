@@ -106,6 +106,7 @@ const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS,
 const OVERLAYS_ROUTES: Record<string, Coverage> = {
   "GET /overlays": READS, "POST /overlays": logged("Szene anlegen"), "PUT /overlays/*": logged("Szene ändern"),
   "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen"),
+  "PUT /overlays/*/content": logged("Szene speichern"),
   "PUT /alerts/places": logged("Alert platzieren", "Alert ausschalten"), "PUT /topfi/overlay": logged("Topfi verlegen")
 };
 const CHANNEL_OVERLAY_ROUTES: Record<string, Coverage> = { ...OVERLAYS_ROUTES, "POST /overlays/*/rotate": logged("Szenen-Link") };
@@ -463,6 +464,14 @@ const CALLS: Record<string, Call> = {
   "Alert ausschalten": { action: "update", kinds: ["alert"], write: async (channel) => {
     const alert = await newAlert(channel);
     return { method: "PUT", path: "/alerts/places", body: { overlay: "main", alerts: [{ id: alert.id, ...identity(alert), on: false }] } };
+  } },
+  "Szene speichern": { action: "update", kinds: ["alert", "overlay", "settings", "widget"], write: async (channel) => {
+    const [overlay, alert, widget] = [await newOverlay(channel), await newAlert(channel), await newWidget(channel)];
+    await call(channel, "PUT", "/topfi/overlay", { overlay: overlay.key });
+    const { scene_place: place } = await call(channel, "PUT", "/topfi", { embed: { x: 0 } });
+    return { method: "PUT", path: `/overlays/${String(overlay.key)}/content`, body: {
+      size: { from: { w: 1080, h: 1920 }, to: { w: 720, h: 1280 } }, alerts: [{ id: alert.id, record_id: alert.record_id, on: true }],
+      widgets: [{ id: widget.id, record_id: widget.record_id, placed: true, shown: false }], topfi: { x: { from: place.x, to: 10 } } } };
   } },
   "Szenen-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async (channel) =>
     ({ method: "POST", path: `/overlays/${String((await newOverlay(channel)).key)}/rotate` }) },

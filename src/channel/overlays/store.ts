@@ -1,10 +1,11 @@
 import type { ChangeActor } from "../../shared/changes";
-import { OVERLAY_LIMIT, OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN } from "../../shared/overlays";
+import { OVERLAY_LIMIT, OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, presetOf } from "../../shared/overlays";
 import { createLinkId } from "../../crypto";
 import { runsOnNewerSchema, type ChangeContext } from "../changes/context";
 import { changeElement, changeElements, recordNamed } from "../changes/element";
 import { raiseRevisionHighWater } from "../changes/revision";
 import { MAIN_OVERLAY } from "../constants";
+import { isRecord, parseJson } from "../helpers";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
 import { hideUnplacedWidgets } from "../widgets/scenes";
 import { alertsIn } from "./alert-places";
@@ -107,6 +108,23 @@ export function updateOverlay(ctx: OverlayStoreContext, key: string,
     if (resized && topfiOverlay(ctx) === key) bumpTopfiVersion?.();
   });
   return { ok: true, overlay: readStored(ctx, key)!, resized };
+}
+
+/**
+ * Only writes the size of a scene and raises the revision it is protected by: that of the settings for the first scene. For
+ * the transaction of the caller, who has checked everything; see `updateOverlay` for what else there is to do.
+ */
+export function writeOverlaySize(ctx: OverlayStoreContext, key: string, { w, h }: { w: number; h: number }, now: number): void {
+  if (key === MAIN_OVERLAY) {
+    const config = parseJson(ctx.readKv("config"));
+    writeConfig(ctx, { ...(isRecord(config) ? config : {}), alert_box: { preset: presetOf(w, h), w, h } });
+  } else ctx.sql.exec("UPDATE overlay SET w = ?, h = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?", w, h, now, key);
+}
+
+/** Replaces the settings in `config` and raises their revision. */
+export function writeConfig({ readKv, writeKv }: Pick<ChangeContext, "readKv" | "writeKv">, config: Record<string, unknown>): void {
+  writeKv("config", JSON.stringify(config));
+  writeKv("settings_revision", String(Number(readKv("settings_revision") ?? 1) + 1));
 }
 
 /**

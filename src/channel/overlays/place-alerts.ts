@@ -16,10 +16,10 @@ type PlaceAlertsContext = ChangeContext & OverlayContext;
 /** One item of the request; `place` is null if it names none. */
 interface WantedAlert extends ExpectedIdentity { id: number; on: boolean; place: OverlayPlace | null }
 
-type AlertRow = { id: number; record_id: string; revision: number; doc: string;
+export type AlertRow = { id: number; record_id: string; revision: number; doc: string;
   x: number | null; y: number | null; sw: number | null; on: number | null };
 
-interface AlertChange { row: AlertRow; on: boolean; place: OverlayPlace; doc: string; frame: AlertFrame | null }
+export interface AlertChange { row: AlertRow; on: boolean; place: OverlayPlace; doc: string; frame: AlertFrame | null }
 
 const ITEM_KEYS = ["id", "expected_revision", "expected_record_id", "on", "x", "y", "sw"];
 
@@ -39,19 +39,14 @@ export function placeAlerts(ctx: PlaceAlertsContext, input: { overlay: unknown; 
   const { overlay } = input;
   if (typeof overlay !== "string" || !overlayExists(ctx, overlay)) return failure("overlay_not_found", 404);
 
-  // One parameter for all ids: a query takes at most 100.
-  const rows = new Map(ctx.sql.exec<AlertRow>(
-    `SELECT alert.id, alert.record_id, alert.revision, alert.doc, place.x, place.y, place.sw, place."on"
-     FROM alert LEFT JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id AND place.overlay = ?
-     WHERE alert.id IN (SELECT value FROM json_each(?))`, overlay, JSON.stringify(wanted.map(({ id }) => id))
-  ).toArray().map((row) => [row.id, row]));
+  const rows = readAlertRows(ctx, overlay, wanted.map(({ id }) => id));
   const changes: AlertChange[] = [];
   for (const [index, item] of wanted.entries()) {
     const row = rows.get(item.id);
     if (!row) return { ...failure("alert_not_found", 404), id: item.id };
     const conflict = identityConflict(row, item);
     if (conflict) return { ...conflict, id: item.id };
-    const change = changeOf(ctx, overlay, row, item);
+    const change = alertChange(overlay, row, item, ctx.sceneSize());
     if (typeof change === "string") return invalid([{ field: `alerts[${String(index)}].doc`, code: change }]);
     if (change) changes.push(change);
   }
@@ -59,7 +54,7 @@ export function placeAlerts(ctx: PlaceAlertsContext, input: { overlay: unknown; 
 
   ctx.transaction(() => changeElements(ctx, { elements: changes.map(({ row }) => ({ kind: "alert" as const, key: row.record_id })),
     action: "update", actor, now }, () => {
-    for (const change of changes) write(ctx, overlay, change, now);
+    for (const change of changes) writeAlertChange(ctx, overlay, change, now);
   }));
   const placesOf = alertPlaceViews(ctx);
   return { ok: true, alerts: changes.map(({ row: { id, record_id, revision }, frame }) =>
@@ -72,28 +67,45 @@ export function placesToCopy(ctx: OverlayContext, recordId: unknown): StoredAler
   return readAlertPlaces(ctx, recordId).filter(([overlay]) => overlayExists(ctx, overlay));
 }
 
-/**
- * What has to be written, null if nothing, or why the document cannot be: a place in the first scene needs one that can be
- * read and is not too large with its `frame`.
- */
-function changeOf(ctx: OverlayContext, overlay: string, row: AlertRow, wanted: WantedAlert): AlertChange | "object_required" | "document_too_large" | null {
-  const isMain = overlay === MAIN_OVERLAY;
+/** The alerts with these ids that exist, each with its row in the scene. */
+export function readAlertRows({ sql }: Pick<OverlayContext, "sql">, overlay: string, ids: readonly number[]): Map<number, AlertRow> {
+  // One parameter for all ids: a query takes at most 100.
+  return new Map(sql.exec<AlertRow>(
+    `SELECT alert.id, alert.record_id, alert.revision, alert.doc, place.x, place.y, place.sw, place."on"
+     FROM alert LEFT JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id AND place.overlay = ?
+     WHERE alert.id IN (SELECT value FROM json_each(?))`, overlay, JSON.stringify(ids)
+  ).toArray().map((row) => [row.id, row]));
+}
+
+/** The document, the frame in it, and the switch and place the alert has in the scene now. */
+export function alertState(overlay: string, row: AlertRow): { doc: unknown; frame: AlertFrame | null; on: boolean; place: OverlayPlace } {
   const doc = parseJson(row.doc);
   const frame = isRecord(doc) && isRecord(doc.frame) ? doc.frame as unknown as AlertFrame : null;
-  const today = currentPlace(overlay, row, frame);
+  return { doc, frame, on: overlay === MAIN_OVERLAY ? row.on !== 0 : row.on === 1, place: currentPlace(overlay, row, frame) };
+}
+
+/**
+ * What has to be written, null if nothing, or why the document cannot be: a place in the first scene needs one that can be
+ * read and is not too large with its `frame`. `mainSize` is the size of the first scene.
+ */
+export function alertChange(overlay: string, row: AlertRow, wanted: { on: boolean; place: OverlayPlace | null },
+  mainSize: { w: number; h: number }): AlertChange | "object_required" | "document_too_large" | null {
+  const isMain = overlay === MAIN_OVERLAY;
+  const { doc, frame, on, place: today } = alertState(overlay, row);
   const place = wanted.place ?? today;
   const isMoved = place.x !== today.x || place.y !== today.y || place.sw !== today.sw;
-  if (!isMoved && wanted.on === (isMain ? row.on !== 0 : row.on === 1)) return null;
+  if (!isMoved && wanted.on === on) return null;
   const change = { row, on: wanted.on, place, doc: row.doc, frame };
   if (!isMain || !isMoved) return change;
   if (!isRecord(doc)) return "object_required";
   // Without a frame the alert fills the first scene, so that is the size of its canvas.
-  const moved = { ...(frame ?? ctx.sceneSize()), ...place };
+  const moved = { ...(frame ?? mainSize), ...place };
   const json = JSON.stringify({ ...doc, frame: moved });
   return isDocumentTooLarge(json) ? "document_too_large" : { ...change, doc: json, frame: moved };
 }
 
-function write({ sql }: PlaceAlertsContext, overlay: string, { row, on, place, doc }: AlertChange, now: number): void {
+/** In the transaction of the caller. */
+export function writeAlertChange({ sql }: PlaceAlertsContext, overlay: string, { row, on, place, doc }: AlertChange, now: number): void {
   if (overlay === MAIN_OVERLAY && on) sql.exec("DELETE FROM overlay_alert WHERE overlay = ? AND alert_record_id = ?", overlay, row.record_id);
   else {
     const { x, y, sw } = overlay === MAIN_OVERLAY ? { x: null, y: null, sw: null } : place;

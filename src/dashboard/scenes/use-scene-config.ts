@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { OverlayInfo } from "../../shared/overlays";
+import { presetOf, type OverlayInfo } from "../../shared/overlays";
 import type { CanvasSize } from "../../shared/types";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -12,7 +12,6 @@ import type { EditorBoxState, EditorSnapshot, EditorStore } from "../editor/stor
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { useSceneWrites } from "./scene-data";
-import { SIZE_PRESETS } from "./scene-geometry";
 import { MAIN_SCENE } from "./scene-places";
 import type { ShownScene } from "./use-shown-scene";
 
@@ -220,9 +219,6 @@ export interface SceneSizeControl {
 interface SizeDraft { from: OverlayInfo; revision: number | null; w: number; h: number; preset: string }
 
 const isChanged = (draft: SizeDraft): boolean => draft.w !== draft.from.w || draft.h !== draft.from.h;
-
-const presetOf = (w: number, h: number): string =>
-  Object.entries(SIZE_PRESETS).find(([, size]) => size[0] === w && size[1] === h)?.[0] ?? "custom";
 
 /**
  * Größe der gezeigten Szene: die der ersten steht in den Einstellungen und ihr Entwurf im Editor-Store, die der weiteren

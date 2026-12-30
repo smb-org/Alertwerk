@@ -7,8 +7,9 @@ export interface StoreFailure {
   /** Of the record as it is now, for a conflict. */
   revision?: number;
   record_id?: string;
-  /** Which record of the request it is about, if that names several. */
+  /** Which record of the request it is about, if that names several; `kind` if they are of several kinds. */
   id?: number;
+  kind?: "alert" | "widget" | "topfi";
 }
 
 export interface ExpectedIdentity { expected_revision: unknown; expected_record_id: unknown }

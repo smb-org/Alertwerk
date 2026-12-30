@@ -33,10 +33,12 @@ export async function handleOverlaysApi(request: Request, channel: OverlaysChann
   const { role, actor, epoch, linkConfig, channelStatus } = caller;
   const isOwner = role === "owner" || role === "admin";
   const overlay = path.match(/^\/overlays\/[A-Za-z0-9_-]{1,40}$/u);
+  const content = path.match(/^\/overlays\/[A-Za-z0-9_-]{1,40}\/content$/u);
   const rotate = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})\/rotate$/u);
   const forward = (): Promise<Response> => channel.fetch(channelRequest(path, request, { actor, sessionEpoch: epoch }));
 
   if ((path === "/alerts/places" || path === "/topfi/overlay") && request.method === "PUT") return forward();
+  if (content && request.method === "PUT") return forward();
   if (overlay && request.method === "DELETE") return isOwner ? forward() : apiError("forbidden", 403);
 
   if (rotate && request.method === "POST") {

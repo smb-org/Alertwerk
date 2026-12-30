@@ -34,10 +34,10 @@ type RoundContext = Pick<WidgetContext, "sql" | "runtime">;
 /** The version that brought the tables for widgets. */
 export const WIDGET_SCHEMA_VERSION = 18;
 
-interface SwitchFailure { ok: false; error: string; status: number }
+export interface SwitchFailure { ok: false; error: string; status: number }
 type SwitchResult = { ok: true } | SwitchFailure;
 /** `run`: the run began anew or ended; `scenes`: it goes on, but in other scenes than before; null: all is as it was. */
-type SwitchChange = "run" | "scenes" | null;
+export type SwitchChange = "run" | "scenes" | null;
 
 const OVERLAY_NOT_FOUND: SwitchFailure = { ok: false, error: "overlay_not_found", status: 404 };
 
@@ -121,7 +121,12 @@ export function writeHidden(ctx: Sql, id: number, overlay: string | null = null)
  * goes on, with the counts that are not saved yet. It also goes on if only the scenes have changed.
  */
 export function announceSwitch(ctx: WidgetContext, id: number, change: SwitchChange): void {
-  if (change === "run") forgetRound(ctx.runtime, id);
+  announceSwitches(ctx, change === "run" ? [id] : []);
+}
+
+/** `announceSwitch` for several widgets, with one message. `runs`: those whose run began anew or ended. */
+export function announceSwitches(ctx: WidgetContext, runs: readonly number[]): void {
+  for (const id of runs) forgetRound(ctx.runtime, id);
   sendWidgets(ctx);
 }
 

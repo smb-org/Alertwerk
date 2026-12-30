@@ -44,6 +44,9 @@ type TopfiSecretInput =
   | { overlay_url: string; api_url: string; api_key: string }
   | { origin: string; apiKey: string; widgetKey: string };
 
+/** The decrypted credentials, with the text they were read from: only while that is still stored do they count. */
+export interface PreparedTopfi { stored: string; secret: TopfiSecret }
+
 interface TopfiConfiguration {
   secret: TopfiSecret;
   version: number;
@@ -179,8 +182,11 @@ export abstract class ChannelTopfi extends ChannelBase {
    * widget, so the pages of other scenes have to drop it, and once there is none to show, all of them. The widget that
    * speaks the current job may be in any page of its scene: the stage state comes first, so each keeps its widget until
    * the job is over, at the latest until the deadline of the stage.
+   *
+   * With `prepared` the page gets its config before this returns. Without, or if the credentials are others by now, they
+   * are decrypted first, and it comes a moment later.
    */
-  protected notifyTopfiOverlayConfigChanged(): void {
+  protected notifyTopfiOverlayConfigChanged(prepared: PreparedTopfi | null = null): void {
     const hasWidget = this.topfiDelegationEnabled() && hasStoredTopfiSecret(this.readKv("topfi_secret"));
     const overlay = this.topfiOverlay();
     for (const socket of this.openOverlays()) {
@@ -192,8 +198,22 @@ export abstract class ChannelTopfi extends ChannelBase {
     }
     if (!hasWidget) return;
     const previousPage = this.observedTopfiPage;
-    const page = this.getOwner("overlay");
-    if (page && page === previousPage) this.trackBackgroundWork(this.sendTopfiConfig(page));
+    const isReady = prepared !== null && prepared.stored === this.readKv("topfi_secret");
+    const page = this.getOwner("overlay", !isReady);
+    if (isReady && page) {
+      if (page !== previousPage) this.sendTopfiState(page);
+      this.sendComposedTopfiConfig(page, this.composeTopfiConfig(this.linkedOverlay(page), prepared.secret));
+    } else if (page && page === previousPage) this.trackBackgroundWork(this.sendTopfiConfig(page));
+  }
+
+  /** What `notifyTopfiOverlayConfigChanged` needs to answer at once; null if there are no credentials or none to read. */
+  protected async prepareTopfi(): Promise<PreparedTopfi | null> {
+    const stored = this.readKv("topfi_secret");
+    if (!stored) return null;
+    try {
+      const secret = await this.readTopfiSecret(true);
+      return secret && { stored, secret };
+    } catch { return null; }
   }
 
   private sendEmptyTopfiConfig(socket: WebSocket): void {
@@ -232,15 +252,25 @@ export abstract class ChannelTopfi extends ChannelBase {
     if (!this.isOwner(socket, "overlay")) return;
     for (let attempt = 0; attempt < 3; attempt++) {
       const version = this.topfiOverlayConfigVersion();
-      const overlay = readOverlay(this.alertPlaceContext(), socketOverlay(socket));
-      const config = overlay?.linkId ? await this.sceneOverlayConfig(overlay.linkId)
-        : await this.overlayConfig(this.readLinkGenerations().overlay);
+      const config = await this.readTopfiOverlayConfig(this.linkedOverlay(socket));
       if (!this.isOwner(socket, "overlay")) return;
       if (version !== this.topfiOverlayConfigVersion()) continue;
-      send(socket, { t: "topfi_config", version, src: config ? topfiFrameSource(config) : null,
-        scene: this.topfiSceneSize() });
+      this.sendComposedTopfiConfig(socket, config);
       return;
     }
+  }
+
+  private sendComposedTopfiConfig(socket: WebSocket, config: TopfiOverlayConfig | null): void {
+    send(socket, { t: "topfi_config", version: this.topfiOverlayConfigVersion(), src: config ? topfiFrameSource(config) : null,
+      scene: this.topfiSceneSize() });
+  }
+
+  /** The link behind an open page, as `readTopfiOverlayConfig` takes it. */
+  private linkedOverlay(socket: WebSocket): (channelId: string) => string | null {
+    const linkId = readOverlay(this.alertPlaceContext(), socketOverlay(socket))?.linkId;
+    if (linkId) return (channelId) => this.checkSceneLink(channelId, linkId);
+    const generation = this.readLinkGenerations().overlay;
+    return (channelId) => this.checkLink(channelId, "o", generation) ? MAIN_OVERLAY : null;
   }
 
   /** Topfi for the page behind the overlay link. Its address holds a key: null for every scene but the one it is in. */
@@ -255,19 +285,28 @@ export abstract class ChannelTopfi extends ChannelBase {
 
   /** `linkedOverlay`: the scene the link opens now, or null. */
   private async readTopfiOverlayConfig(linkedOverlay: (channelId: string) => string | null): Promise<TopfiOverlayConfig | null> {
-    const channelId = this.readKv("channel_id");
-    if (!channelId || linkedOverlay(channelId) !== this.topfiOverlay() || !this.topfiDelegationEnabled()) return null;
+    if (!this.showsTopfi(linkedOverlay)) return null;
     const configVersion = this.topfiOverlayConfigVersion();
     const secret = await this.readTopfiSecret();
-    if (!secret || linkedOverlay(channelId) !== this.topfiOverlay() ||
-        configVersion !== this.topfiOverlayConfigVersion()) return null;
+    return secret && configVersion === this.topfiOverlayConfigVersion() ? this.composeTopfiConfig(linkedOverlay, secret) : null;
+  }
+
+  private showsTopfi(linkedOverlay: (channelId: string) => string | null): boolean {
+    const channelId = this.readKv("channel_id");
+    return Boolean(channelId) && linkedOverlay(channelId!) === this.topfiOverlay() && this.topfiDelegationEnabled();
+  }
+
+  /** The part of `readTopfiOverlayConfig` that waits for nothing: all settings as they are now. */
+  private composeTopfiConfig(linkedOverlay: (channelId: string) => string | null, secret: TopfiSecret): TopfiOverlayConfig | null {
+    if (!this.showsTopfi(linkedOverlay)) return null;
     const topfi = parseJson(this.readKv("topfi")) as Record<string, unknown> | null;
     const embed = isRecord(topfi?.embed) ? topfi.embed : {};
     const x = numberInRange(embed.x, -4_000, 6_000) ? embed.x : 1_245;
     const foot = numberInRange(embed.foot, -4_000, 6_000) ? embed.foot : 818;
     const size = numberInRange(embed.size, 20, 6_000) ? embed.size : 510;
     const subtitles = typeof embed.subtitles === "boolean" ? embed.subtitles : true;
-    return { overlayUrl: secret.overlayUrl, embed: { x, foot, size, subtitles }, scene: this.topfiSceneSize(), configVersion };
+    return { overlayUrl: secret.overlayUrl, embed: { x, foot, size, subtitles }, scene: this.topfiSceneSize(),
+      configVersion: this.topfiOverlayConfigVersion() };
   }
 
   async topfiStatus(): Promise<{ status: number; body: TopfiStatusBody }> {

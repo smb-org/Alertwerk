@@ -1,9 +1,8 @@
 /** Format, Breite und Höhe der gezeigten Szene im Kopf des Editors. */
 import { useState } from "react";
-import { OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN } from "../../shared/overlays";
+import { OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, SIZE_PRESETS } from "../../shared/overlays";
 import { copyText } from "../shell/clipboard";
 import { toast } from "../shell/toast";
-import { SIZE_PRESETS } from "./scene-geometry";
 import type { SceneSizeControl } from "./use-scene-config";
 
 const isSize = (value: number): boolean =>

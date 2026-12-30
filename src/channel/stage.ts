@@ -32,7 +32,7 @@ import { selectObsPage } from "./overlay-owner";
 import {
   composeAlertScene, overlayMediaUrl, readSceneMedia, refreshSceneMediaCredentials, type AlertScene, type AlertSceneInput
 } from "./scene-media";
-import { noteDeliveredAlert, placedAlert, readReplayAlert, sceneOfReplay, type PlacedAlert } from "./overlays/alert-places";
+import { movedFrame, noteDeliveredAlert, placedAlert, readReplayAlert, sceneOfReplay, type PlacedAlert } from "./overlays/alert-places";
 import { readOverlays } from "./overlays/read";
 import { isForTopfi } from "./overlays/topfi";
 import { systemActor } from "./changes/actor";
@@ -42,6 +42,8 @@ import { ChannelTopfi } from "./topfi";
 /** Result of `prepareAlertScene`: the scene input, its alert and what the event log keeps about text and speech. */
 interface PreparedAlert {
   alert: PlacedAlert;
+  /** Its document as it was stored then. */
+  savedDoc: string;
   input: AlertSceneInput;
   speech: AlertSpeech;
   aiOrigin: "claude" | "template" | "neutral";
@@ -623,7 +625,7 @@ export abstract class ChannelStage extends ChannelTopfi {
    * The one way an alert reaches the overlay: queue, Topfi fallback and replay. Preparation may wait on the network
    * and reads no media lengths and no trim. `targets` are the pages it was reserved for. If none of them is a target
    * any more, or a page of now has no `voice_parts` while speech parts were prepared, the event returns to the queue;
-   * otherwise it goes to all targets of now. After that check one synchronous section reads capabilities and media,
+   * otherwise it goes to all targets of now, at the place and in the size of now (`withPlaceOfNow`). After that check one synchronous section reads capabilities and media,
    * builds the scene once, adapts it to each target, stores it and sends it; a trim saved before that section counts
    * here, one saved after it counts for the next delivery.
    */
@@ -666,6 +668,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     // One synchronous section from here to the last `send`: no await may come in between.
+    if (prepared) prepared = this.withPlaceOfNow(prepared);
     const live = current ? this.alertTargets(current, true, prepared?.alert) : [];
     const voiceParts = allTargetsSupport(live, supportsVoiceParts);
     // Der Text der Teile passt nur zu Seiten mit `voice_parts`; der nächste Versuch liest die Fähigkeit neu.
@@ -744,6 +747,22 @@ export abstract class ChannelStage extends ChannelTopfi {
     this.prefetchIfDue();
   }
 
+  /** Moved or the scene resized during the preparation: plays where it is now. Everything else stays as prepared. */
+  private withPlaceOfNow(prepared: PreparedAlert): PreparedAlert {
+    const { alert, input, savedDoc } = prepared;
+    const canvas = this.sceneSize();
+    const moved = movedFrame({ sql: this.ctx.storage.sql }, alert.recordId, savedDoc);
+    if (!moved) return { ...prepared, input: { ...input, canvas } };
+    const at = (doc: AlertDocument): AlertDocument => {
+      const next = { ...doc };
+      if (moved.frame) next.frame = moved.frame;
+      else delete next.frame;
+      return next;
+    };
+    return { ...prepared, alert: placedAlert(alert.recordId, moved.frame),
+      input: { ...input, storedDoc: at(input.storedDoc), doc: at(input.doc), canvas } };
+  }
+
   /**
    * Network part of a new scene: avatar, raid category, AI text and speech. Reads no media lengths and no trim.
    * `voiceParts`: whether all targets can play `tts.order`; read before the synthesis, because it decides on the text.
@@ -815,7 +834,7 @@ export abstract class ChannelStage extends ChannelTopfi {
           blocked: row.blocked === 1, isAnonymous },
         canvas, ttsUrl: speech.ttsUrl, ttsMs: speech.ttsMs, voice: speech.voice, textOverride: planTextOverride, aiText
       },
-      alert: placedAlert(alertRow.record_id, alertDoc.frame),
+      alert: placedAlert(alertRow.record_id, alertDoc.frame), savedDoc: alertRow.doc,
       speech, linkToken, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template"
     };
   }
