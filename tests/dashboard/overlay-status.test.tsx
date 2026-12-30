@@ -91,7 +91,9 @@ describe("overlay state", () => {
   it.each([
     ["failed request", { connected: true, count: 1, ready: true }, true, "unknown"],
     ["ready true", { connected: true, count: 1, ready: true }, false, "ready"],
-    ["ready false", { connected: true, count: 1, ready: false }, false, "disconnected"],
+    ["ready false", { connected: true, count: 1, ready: false }, false, "unready"],
+    ["ready false, count missing", { connected: true, ready: false }, false, "unready"],
+    ["ready false, no socket", { connected: false, count: 0, ready: false }, false, "disconnected"],
     ["ready missing, socket open", { connected: true, count: 1 }, false, "unknown"],
     ["ready not a boolean, socket open", { connected: true, ready: "yes" as unknown as boolean }, false, "unknown"],
     ["ready missing, no socket", { connected: false, count: 0 }, false, "disconnected"],
@@ -184,12 +186,22 @@ describe("header overlay status with scenes", () => {
 });
 
 describe("header overlay status", () => {
-  it("warns when a socket is open but no overlay can play", async () => {
+  it.each([["one scene", scenesWith(true)], ["several scenes", scenesWith(true, false)]])(
+    "warns when a socket is open but no overlay can play, and says what helps: %s", async (_name, scenes) => {
+    statusScenes = scenes;
     statusSocket = { connected: true, count: 1, ready: false };
     mount();
     await advance(0);
-    expect(chip()).toHaveTextContent("Keine Szene verbunden");
+    expect(chip()).toHaveTextContent(/^Overlay nicht bereit$/u);
     expect(chip()).toHaveAttribute("data-state", "error");
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(popover).toHaveAccessibleName("Overlay nicht bereit");
+    expect(popover).toHaveTextContent("Lade die Browserquelle in OBS neu.");
+    // Die Adresse stimmt schon: kein Weg, sie noch einmal einzutragen.
+    expect(within(popover).queryByRole("button", { name: /Overlay-URL/u })).toBeNull();
+    expect(within(popover).queryByRole("link", { name: "Zu den Szenen" })).toBeNull();
+    expect(within(popover).getByRole("link", { name: "Verbindung und Status" })).toBeInTheDocument();
   });
 
   it("calls a connected overlay outdated only when the worker says so", async () => {
@@ -213,7 +225,7 @@ describe("header overlay status", () => {
     expect(chip()).toHaveTextContent("Overlay verbunden · 1");
     statusSocket = { connected: true, count: 1, ready: false, trim_outdated: true };
     await advance(15_100);
-    expect(chip()).toHaveTextContent("Keine Szene verbunden");
+    expect(chip()).toHaveTextContent("Overlay nicht bereit");
     expect(chip()).toHaveAttribute("data-state", "error");
   });
 
@@ -258,7 +270,7 @@ describe("header overlay status", () => {
     expect(chip()).toHaveTextContent("Overlay verbunden · 1");
     statusSocket = { connected: true, count: 1, ready: false };
     await advance(15_100);
-    expect(chip()).toHaveTextContent("Keine Szene verbunden");
+    expect(chip()).toHaveTextContent("Overlay nicht bereit");
   });
 
   it("shows the status as unavailable after a failed refresh", async () => {
@@ -684,7 +696,7 @@ describe("overlay popover", () => {
     await connect();
     statusSocket = { connected: true, count: 1, ready: false };
     await advance(15_100);
-    expect(chip()).toHaveTextContent("Keine Szene verbunden");
+    expect(chip()).toHaveTextContent("Overlay nicht bereit");
     expect(chip()).toHaveAttribute("aria-expanded", "false");
     expect(popover()).toBeNull();
   });

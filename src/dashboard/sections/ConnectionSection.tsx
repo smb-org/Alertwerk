@@ -22,7 +22,7 @@ import { channelError } from "./channel-errors";
 import { confirmLive } from "../shell/live-ask";
 import { Station, type StationState } from "./Station";
 import {
-  overlayOutdatedHints, type ConnectionLinks, useConnectionLinks, useConnectionStatus, useSessionChannels, useSubscriptions
+  overlayOutdatedHints, overlayState, type ConnectionLinks, useConnectionLinks, useConnectionStatus, useSessionChannels, useSubscriptions
 } from "./connection-data";
 
 interface LimitsDraft {
@@ -144,6 +144,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
   const eventTypeCount = genericTestTypes.length;
   const socket = state?.overlay_socket;
   const overlayDown = socket?.connected === false;
+  const overlayUnready = overlayState(socket, status.isError) === "unready";
   const outdatedHints = overlayOutdatedHints(socket, status.isError);
   const outdated = outdatedHints.length > 0;
   const linksByKind = links.data?.links ?? {};
@@ -202,7 +203,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
       {neverAuthorized ? "Mit Twitch verbinden" : "Neu autorisieren"}</a>;
 
   // Nur was wirklich bekannt ist, zählt als offen.
-  const open = [authBroken, syncBroken, missing.length > 0, overlayDown || outdated].filter(Boolean).length;
+  const open = [authBroken, syncBroken, missing.length > 0, overlayDown || overlayUnready || outdated].filter(Boolean).length;
   const known = status.data !== undefined && (!manages || subscriptions.data !== undefined);
 
   const detailLines: Array<{ title: string; detail: string; state?: "ok" | "error" | "warning" }> = [
@@ -252,7 +253,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
   const twitchState: StationState = authBroken ? "broken" : owner?.oauth?.status === "authorized" ? "ok" : "unknown";
   const eventsState: StationState = syncBroken ? "broken" : manages && sync === "ok" ? "ok" : "unknown";
   const alertwerkState: StationState = missing.length ? "broken" : status.data ? "ok" : "unknown";
-  const obsState: StationState = overlayDown || outdated ? "broken" : socket?.connected ? "ok" : "unknown";
+  const obsState: StationState = overlayDown || overlayUnready || outdated ? "broken" : socket?.connected ? "ok" : "unknown";
 
   return <div className="ch-page">
     <h1 className="sr-only" data-panel-heading="connection">Verbindung und Status</h1>
@@ -282,7 +283,8 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
         <a className="ch-link" href="#kanal/topfi">{delegating ? "Übergabe an Topfi aktiv" : "Topfi"}</a>
       </Station>
       <Station label="OBS" state={obsState}>
-        <span>{outdated ? "Overlay veraltet: Browserquelle neu laden" : overlayDown
+        <span>{outdated ? "Overlay veraltet: Browserquelle neu laden" : overlayUnready
+          ? "Overlay nicht bereit: Browserquelle neu laden" : overlayDown
           ? "Keine Szene verbunden: Adresse in OBS eintragen" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
         {overlayDown && scenesLink(authBroken || syncBroken ? "ch-button" : "ch-primary")}
       </Station>

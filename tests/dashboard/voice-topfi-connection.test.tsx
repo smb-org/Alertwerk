@@ -975,6 +975,15 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     }
   });
 
+  it("says in the station when a page is open but cannot play", async () => {
+    const status = statusOf([true, false, false]);
+    await setup({ overlays: threeScenes, status: { ...status, overlay_socket: { ...status.overlay_socket, ready: false } } });
+    openConnection();
+    const station = () => document.querySelectorAll<HTMLElement>(".ch-track li")[3]!;
+    await waitFor(() => expect(station()).toHaveTextContent("Overlay nicht bereit: Browserquelle neu laden"));
+    expect(document.querySelector("[data-connection-summary]")).toHaveTextContent("1 Punkt offen");
+  });
+
   it("calls the state of a scene unknown when the status failed", async () => {
     await setup({ overlays: [threeScenes[0]!], status: { error: "forbidden" }, statusCode: 403 });
     openConnection();

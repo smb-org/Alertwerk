@@ -3,7 +3,7 @@ import { useSavedSceneSize } from "../data/scene-size";
 import { followView } from "./Rail";
 import { hashOf } from "./views";
 import { CloseButton } from "./close-details";
-import { overlayOutdated, overlayOutdatedHints, overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
+import { OVERLAY_UNREADY_HINT, overlayOutdated, overlayOutdatedHints, overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
 import { copyText } from "./clipboard";
 import { Icon } from "./icons";
 
@@ -15,6 +15,8 @@ interface OverlayWarningProps {
   onOpenScenes: () => boolean;
   /** Zahl der Szenen; ab zwei hat jede ihre eigene Adresse. */
   sceneCount?: number;
+  /** Eine Seite ist offen, kann aber nicht abspielen. */
+  unready?: boolean;
   /** Overlay verbunden, aber veraltet: je Grund ein Text, Warnzustand statt Fehler. */
   outdatedHints?: string[];
 }
@@ -33,14 +35,15 @@ export function HeaderOverlayStatus({ channelId, onOpenConnection, onOpenScenes 
   const sceneCount = scenes?.length ?? 1;
   const isMany = sceneCount > 1;
   const connectedCount = scenes?.filter((scene) => scene.connected).length ?? 0;
+  const warns = overlay === "disconnected" || overlay === "unready" || outdated;
   const text = overlay === "ready"
     ? isMany ? `${String(connectedCount)} von ${String(sceneCount)} Szenen verbunden`
       : `Overlay verbunden${count === null ? "" : ` · ${String(count)}`}`
-    : overlay === "disconnected" ? "Keine Szene verbunden" : "Overlay-Status nicht verfügbar";
-  const state = overlay === "ready" ? "ok" : overlay === "disconnected" ? "error" : "muted";
-  return (overlay === "disconnected" || outdated) && !checking
+    : "Overlay-Status nicht verfügbar";
+  const state = overlay === "ready" ? "ok" : "muted";
+  return warns && !checking
     ? <OverlayWarning channelId={channelId} onOpenConnection={onOpenConnection} onOpenScenes={onOpenScenes} sceneCount={sceneCount}
-      outdatedHints={overlayOutdatedHints(socket, failed)} />
+      unready={overlay === "unready"} outdatedHints={overlayOutdatedHints(socket, failed)} />
     : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status
       data-long={isMany && overlay === "ready" && !checking ? "" : undefined}>
       <Icon name={checking ? "clock" : overlay === "ready" ? "obs" : "unknown"} size={18} />
@@ -48,9 +51,12 @@ export function HeaderOverlayStatus({ channelId, onOpenConnection, onOpenScenes 
     </span>;
 }
 
-/** Nur eingehängt, solange das Overlay getrennt oder veraltet ist. Danach ist das Popover deshalb immer wieder zu. */
-function OverlayWarning({ channelId, onOpenConnection, onOpenScenes, sceneCount = 1, outdatedHints = [] }: OverlayWarningProps) {
+/** Nur eingehängt, solange das Overlay getrennt, nicht bereit oder veraltet ist. Danach ist das Popover deshalb immer wieder zu. */
+function OverlayWarning({ channelId, onOpenConnection, onOpenScenes, sceneCount = 1, unready = false, outdatedHints = [] }: OverlayWarningProps) {
   const outdated = outdatedHints.length > 0;
+  // Die Adresse in OBS stimmt in beiden Fällen: Dann hilft nur ein Neuladen.
+  const problem = unready ? "Overlay nicht bereit" : outdated ? "Overlay veraltet" : null;
+  const hints = unready ? [OVERLAY_UNREADY_HINT] : outdatedHints;
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -119,12 +125,12 @@ function OverlayWarning({ channelId, onOpenConnection, onOpenScenes, sceneCount 
     <button ref={chipRef} type="button" className="status-chip float-trigger" data-state={outdated ? "warning" : "error"} data-shell-status
       data-overlay-warning data-long={outdated ? undefined : ""} aria-expanded={open} aria-controls={popoverId}
       onClick={() => setOpen(!open)}>
-      <Icon name="warning" size={18} /><span className="status-text">{outdated ? "Overlay veraltet" : "Keine Szene verbunden"}</span></button>
+      <Icon name="warning" size={18} /><span className="status-text">{problem ?? "Keine Szene verbunden"}</span></button>
     {open && <div ref={popoverRef} id={popoverId} className="overlay-popover float" role="group"
-      aria-label={outdated ? "Overlay veraltet" : "Szene in OBS verbinden"} data-overlay-popover tabIndex={-1}>
+      aria-label={problem ?? "Szene in OBS verbinden"} data-overlay-popover tabIndex={-1}>
       <CloseButton onClose={() => { setOpen(false); chipRef.current?.focus({ preventScroll: true }); }} />
-      <h3 className="float-title">{outdated ? "Overlay veraltet" : "Szene in OBS verbinden"}</h3>
-      {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : sceneCount > 1 ? <>
+      <h3 className="float-title">{problem ?? "Szene in OBS verbinden"}</h3>
+      {problem ? hints.map((hint) => <p key={hint}>{hint}</p>) : sceneCount > 1 ? <>
         <p>Jede Szene hat ihre eigene Adresse.</p>
         <a className="overlay-scenes" href={hashOf("scene")} onClick={(event) => followView(event, () => {
           if (onOpenScenes()) setOpen(false);

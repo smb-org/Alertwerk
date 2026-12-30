@@ -46,15 +46,18 @@ export const STATUS_POLL_MS = 15_000;
 const STATUS_ATTEMPT_TIMEOUT_MS = 10_000;
 const STATUS_RETRY_DELAY_MS = 1_000;
 
-export type OverlayState = "ready" | "disconnected" | "unknown";
+/** `unready`: Eine Seite ist offen, kann aber nicht abspielen, etwa weil sie sich nicht mehr meldet. */
+export type OverlayState = "ready" | "unready" | "disconnected" | "unknown";
 
 /** `ready` fehlt bei einem älteren Worker: Mit offenem Socket ist dann nichts belegt, ohne Socket ist nie ein Overlay bereit. */
 export function overlayState(socket: ConnectionStatus["overlay_socket"], failed: boolean): OverlayState {
   if (failed) return "unknown";
-  if (typeof socket?.ready === "boolean") return socket.ready ? "ready" : "disconnected";
+  if (typeof socket?.ready === "boolean") return socket.ready ? "ready" : socket.connected ? "unready" : "disconnected";
   return socket?.connected === false ? "disconnected" : "unknown";
 }
 
+export const OVERLAY_UNREADY_HINT =
+  "Eine Overlay-Seite ist geöffnet, kann aber gerade nichts abspielen. Lade die Browserquelle in OBS neu.";
 const TRIM_OUTDATED_HINT =
   "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
 const ORDER_OUTDATED_HINT =

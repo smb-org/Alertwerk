@@ -110,8 +110,9 @@ export function Stage({ channelId, active, onOpenConnection }: {
 
   // Liest nur mit: abgefragt wird der Status vom Kopf.
   const status = useConnectionStatus(channelId, { enabled: false });
-  const disconnected = status.data !== undefined && overlayState(status.data.overlay_socket, status.isError) === "disconnected";
-  const closed = !disconnected && !status.isError &&
+  const overlay = status.data && overlayState(status.data.overlay_socket, status.isError);
+  const offline = overlay === "disconnected" ? "Keine Szene verbunden" : overlay === "unready" ? "Overlay nicht bereit" : null;
+  const closed = offline === null && !status.isError &&
     status.data?.scenes?.find((scene) => scene.key === sceneKey)?.connected === false;
   const reachId = useId();
 
@@ -170,8 +171,8 @@ export function Stage({ channelId, active, onOpenConnection }: {
           <span>{who(current.item)}, {eventClockTime(current.item.received_at)}{current.item.is_test ? " · Test" : ""}</span>
         </span>
       </p>}
-      {disconnected && <div className="lv-offline" role="status">
-        <strong>Keine Szene verbunden</strong>
+      {offline && <div className="lv-offline" role="status">
+        <strong>{offline}</strong>
         <button type="button" className="lv-link" onClick={onOpenConnection}>Zur Verbindung</button>
       </div>}
     </div>
