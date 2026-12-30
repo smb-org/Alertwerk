@@ -1,7 +1,7 @@
 import type { ChangeActor } from "../../shared/changes";
 import type { TextImageSettings } from "../../shared/text-image";
 import {
-  DEFAULT_WIDGET_PLACE, validateWidgetPlace, WIDGET_LIMIT, WIDGET_NAME_MAX, WIDGET_PLACE_LIMIT, widgetKindInfo,
+  DEFAULT_WIDGET_PLACE, WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo,
   type WidgetKindInfo, type WidgetPlace, type WidgetView
 } from "../../shared/widgets";
 import type { ChangeContext } from "../changes/context";
@@ -11,16 +11,15 @@ import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revisio
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetOutdated } from "../overlay-caps";
-import { overlayExists, readOverlays } from "../overlays/read";
+import { readOverlays } from "../overlays/read";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
 import { currentData, writeHidden } from "./live";
-import { hideUnplacedWidgets, placedOverlays, readWidgetScenes } from "./scenes";
+import { hideUnplacedWidgets, readWidgetScenes } from "./scenes";
 
-/** `hasHidden`: the change took the widget out of a scene that showed it, so the pages need to hear of it. */
-export type WidgetResult = { ok: true; widget: WidgetView; hasHidden?: boolean } | StoreFailure;
+export type WidgetResult = { ok: true; widget: WidgetView } | StoreFailure;
 
 type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
@@ -84,18 +83,13 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
   return { ok: true, widget: readView(ctx, id) };
 }
 
-/**
- * Changes only what `patch` names. Settings are replaced as a whole. `place` is the place in the scene `overlay`, without
- * one in the first. Null takes the widget out of that scene, which has to be named: without `overlay` it is refused.
- */
+/** Changes only what `patch` names. Settings are replaced as a whole. */
 export function updateWidget(ctx: WidgetContext, id: number,
-  patch: { name?: string; settings?: unknown; place?: unknown; overlay?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
+  patch: { name?: string; settings?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number): WidgetResult {
   const row = readWidgets(ctx, id)[0];
   if (!row) return failure("widget_not_found", 404);
   const conflict = identityConflict(row, patch);
   if (conflict) return conflict;
-  const overlay = patch.overlay === undefined ? MAIN_OVERLAY : typeof patch.overlay === "string" ? patch.overlay : "";
-  if (!overlayExists(ctx, overlay)) return failure("overlay_not_found", 404);
   const name = patch.name === undefined ? row.name : patch.name.trim();
   const nameIssue = patch.name === undefined ? null : nameProblem(ctx, name, id);
   if (nameIssue) return nameIssue;
@@ -109,23 +103,12 @@ export function updateWidget(ctx: WidgetContext, id: number,
     if (missing.length > 0) return invalid(missing);
     settings = encodeWidgetSettings(info, checked.settings);
   }
-  const takesOut = patch.place === null && patch.overlay !== undefined;
-  const place = patch.place === undefined || takesOut ? null : validateWidgetPlace(patch.place);
-  if (patch.place !== undefined && !takesOut && place === null) return invalid([{ field: "place", code: "range" }]);
-  if (place) {
-    const placed = placedOverlays(ctx, id);
-    if (!placed.includes(overlay) && placed.length >= WIDGET_PLACE_LIMIT) return failure("widget_place_limit", 409);
-  }
-
-  let hasHidden = false;
 
   ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now }, () => {
     ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
       WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
-    if (place) writePlace(ctx, id, overlay, place);
-    if (takesOut) hasHidden = removePlace(ctx, id, overlay);
   }));
-  return { ok: true, widget: readView(ctx, id), ...(hasHidden ? { hasHidden } : {}) };
+  return { ok: true, widget: readView(ctx, id) };
 }
 
 /** Returns the widget as it was. */

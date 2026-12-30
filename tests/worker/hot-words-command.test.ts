@@ -9,8 +9,7 @@ import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, call, chat, manageChannels, newRule, sql, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
-  alarmAt, changeWidget, newWidget, openPage, PLACE, planAlarms, SETTINGS, show, unplace, votesOf, widgets, withoutReconciliation,
-  withoutWidgetTimer
+  alarmAt, changeWidget, newWidget, openPage, PLACE, planAlarms, SETTINGS, show, unplace, votesOf, widgets, withoutReconciliation, withoutWidgetTimer, placeWidget
 } from "./widget-fixtures";
 
 // `!hotwords` in the chat, the way Twitch delivers it.
@@ -285,7 +284,7 @@ describe("without a place in main", () => {
       expect(await seen(channel)).toEqual([]);
       if (isRunning) expect(await labelsOf(channel)).toEqual([["vielleicht", 1]]);
 
-      await changeWidget(channel, (await widgets(channel))[0]!, { place: PLACE });
+      await placeWidget(channel, (await widgets(channel))[0]!, "main", PLACE);
       await write(channel, MOD, text, "befehl");
       expect(await seen(channel)).toEqual(["w:befehl"]);
       expect(await isShown(channel)).toBe(name === "answers" || name === "toggle" && !isRunning);

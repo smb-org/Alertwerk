@@ -208,40 +208,22 @@ describe("Szene kopieren", () => {
 });
 
 describe("Szene ändern", () => {
-  it("speichert Name und Größe mit einem Eintrag, ohne Adresse und Plätze anzufassen", async () => {
+  it("speichert den Namen mit einem Eintrag, ohne Größe, Adresse und Plätze anzufassen", async () => {
     await inChannel((ctx) => {
       const irl = added(ctx);
       addAlert(ctx, "tanz");
       switchAlert(ctx, irl.key, "tanz", 1, [5, 6, 7]);
       forgetEntries(ctx);
       const places = placesOf(ctx, irl.key);
-      const changed = updateOverlay(ctx, irl.key, { name: "Unterwegs", w: 720, h: 1_920, ...identity(irl) }, testActor, NOW + 1);
-      expect(changed).toEqual({ ok: true, overlay: { ...irl, name: "Unterwegs", w: 720, revision: 2 }, resized: true });
+      const changed = updateOverlay(ctx, irl.key, { name: "Unterwegs", ...identity(irl) }, testActor, NOW + 1);
+      expect(changed).toEqual({ ok: true, overlay: { ...irl, name: "Unterwegs", revision: 2 } });
       expect(placesOf(ctx, irl.key)).toEqual(places);
       expect(entries(ctx)).toEqual([{ action: "update", actor_id: testActor.id, elements: [{ kind: "overlay", key: irl.key, name: "IRL",
-        summary: { fields: ["name", "w"], name: "Unterwegs" }, after_print: expect.any(String),
+        summary: { fields: ["name"], name: "Unterwegs" }, after_print: expect.any(String),
         before: { id: 1, record_id: irl.key, name: "IRL", ...SIZE, revision: 1, updated_at: NOW } }] }]);
-      // Its own name is not taken, and without a new size no page has to be told.
+      // Its own name is not taken.
       expect(updateOverlay(ctx, irl.key, { name: "Unterwegs", expected_revision: 2, expected_record_id: irl.key }, testActor, NOW))
-        .toMatchObject({ ok: true, resized: false, overlay: { w: 720, revision: 3 } });
-    });
-  });
-
-  it("ruft für eine neue Größe der Szene von Topfi in der Transaktion zurück, sonst nicht", async () => {
-    await inChannel((ctx) => {
-      const [irl, gaming] = [added(ctx), added(ctx, "Gaming")];
-      ctx.writeKv("topfi", JSON.stringify({ overlay: irl.key }));
-      let calls = 0;
-      const bump = (): void => { calls += 1; };
-      const before = snapshot(ctx);
-      expect(() => updateOverlay(ctx, irl.key, { w: 720, ...identity(irl) }, testActor, NOW, () => { throw new Error("nein"); }))
-        .toThrow("nein");
-      expect(snapshot(ctx)).toEqual(before);
-      updateOverlay(ctx, gaming.key, { w: 720, ...identity(gaming) }, testActor, NOW, bump);
-      updateOverlay(ctx, irl.key, { name: "Unterwegs", ...identity(irl) }, testActor, NOW, bump);
-      expect(calls).toBe(0);
-      updateOverlay(ctx, irl.key, { w: 720, expected_revision: 2, expected_record_id: irl.key }, testActor, NOW, bump);
-      expect(calls).toBe(1);
+        .toMatchObject({ ok: true, overlay: { revision: 3 } });
     });
   });
 
@@ -257,7 +239,7 @@ describe("Szene ändern", () => {
       expect(update({ expected_record_id: "anders" }))
         .toEqual({ ok: false, error: "record_identity_conflict", status: 409, revision: 1, record_id: irl.key });
       expect(update({ name: "Gaming" })).toEqual(invalid(["name", "duplicate"]));
-      expect(update({ name: "Hauptszene", h: 5 })).toEqual(invalid(["name", "duplicate"], ["h", "range"]));
+      expect(update({ name: "Hauptszene" })).toEqual(invalid(["name", "duplicate"]));
       expect(snapshot(ctx)).toEqual(before);
     });
   });
@@ -269,9 +251,8 @@ describe("Szene ändern", () => {
       const rename = (patch: Record<string, unknown>) =>
         updateOverlay(ctx, "main", { expected_revision: undefined, expected_record_id: undefined, ...patch }, testActor, NOW);
       expect(rename({ name: "IRL" })).toEqual(invalid(["name", "duplicate"]));
-      expect(rename({ name: "Stream", w: 800 })).toEqual(invalid(["w", "unknown_key"]));
       expect(entries(ctx)).toEqual([]);
-      expect(rename({ name: " Stream " })).toEqual({ ok: true, resized: false,
+      expect(rename({ name: " Stream " })).toEqual({ ok: true,
         overlay: { key: "main", name: "Stream", w: 1_920, h: 1_080, linkId: null, revision: null } });
       expect(ctx.readKv("overlay_main_name")).toBe("Stream");
       expect(entries(ctx)).toEqual([{ action: "update", actor_id: testActor.id, elements: [{ kind: "overlay", key: "main",

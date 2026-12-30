@@ -2,11 +2,13 @@ import { env, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { handleRequest } from "../../src/index";
-import { openPage } from "./overlays-fixtures";
+import { openPage, putAlertsInScene } from "./overlays-fixtures";
 import { addChannel, call, check, element, identity, lastSeq, manageChannels, newAlert, newRule, openOverlay, play,
   remove, sockets, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 import { leaveSchema19, raiseToSchema19 } from "./schema-19";
-import { changeWidget, LOCAL_CHAT, newWidget, show, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  LOCAL_CHAT, newWidget, show, widgets, withoutReconciliation, placeWidget
+} from "./widget-fixtures";
 
 // The way back to an earlier state as one run: first only with schema 19, then with real scenes, down to v0.11.0 and up again.
 
@@ -142,8 +144,8 @@ const scene = (channel: Channel, name: string): Promise<Json> => call(channel, "
 const alertNow = (channel: Channel, { id }: Json): Promise<Json> => call(channel, "GET", `/alerts/${String(id)}`);
 const placeIn = async (channel: Channel, overlay: Json | "main", alert: Json, on: boolean, place: Json = {}): Promise<void> => {
   const now = await alertNow(channel, alert);
-  await call(channel, "PUT", "/alerts/places", { overlay: overlay === "main" ? overlay : overlay.key,
-    alerts: [{ id: now.id, ...identity(now), on, ...place }] });
+  expect(await putAlertsInScene(channel, overlay === "main" ? overlay : overlay.key,
+    [{ id: now.id, record_id: now.record_id, on, ...place }])).toEqual({ status: 204, body: null });
 };
 const restore = async (channel: Channel, seq: number): Promise<void> => {
   const { plan_id } = await check(channel, [seq]);
@@ -176,10 +178,10 @@ describe("Rückfall auf v0.11.0 mit Szenen", () => {
 
     // A widget that is shown in two scenes, and one that will be deleted by v0.11.0.
     const words = await newWidget(channel);
-    await changeWidget(channel, words, { overlay: irl.key, place: { x: 1, y: 2, sw: 30 } });
+    await placeWidget(channel, words, irl.key, { x: 1, y: 2, sw: 30 });
     await show(channel, words);
     const image = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Sponsoren" });
-    await changeWidget(channel, image, { overlay: gaming.key, place: { x: 3, y: 4, sw: 20 } });
+    await placeWidget(channel, image, gaming.key, { x: 3, y: 4, sw: 20 });
 
     // Topfi lies in „Gaming“.
     await call(channel, "PUT", "/topfi", { embed: { subtitles: false } });

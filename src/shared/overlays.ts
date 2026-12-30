@@ -49,16 +49,6 @@ export interface AlertPlaceInfo {
   place: Pick<AlertFrame, "x" | "y" | "sw"> | null;
 }
 
-/** Ein geänderter Alert in der Antwort von `PUT /alerts/places`: was sich an ihm geändert haben kann. */
-export interface PlacedAlertInfo {
-  id: number;
-  record_id: string;
-  revision: number;
-  /** `doc.frame`, der Platz in der ersten Szene. */
-  frame: AlertFrame | null;
-  places: AlertPlaceInfo[];
-}
-
 /**
  * Eine Zahl, die jemand geändert hat: was er dabei sah und was er will. Steht inzwischen weder das eine noch das andere
  * da, hat jemand anders sie geändert, und die ganze Anfrage scheitert.

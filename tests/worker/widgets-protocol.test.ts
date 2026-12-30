@@ -8,7 +8,7 @@ import { readWidgetLive, sendWidgetData, sendWidgets, shownWidgets, writeWidgetL
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { SETTINGS, STORED_SETTINGS, unplace, withoutReconciliation } from "./widget-fixtures";
+import { placeWidget, SETTINGS, STORED_SETTINGS, unplace, withoutReconciliation } from "./widget-fixtures";
 
 manageChannels();
 withoutReconciliation();
@@ -23,8 +23,10 @@ const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
   call(channel, "POST", "/widgets", { kind: "hot_words", name });
 const show = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/show`);
 const hide = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
-const change = (channel: Channel, widget: Json, patch: Json): Promise<Json> =>
-  call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
+/** A place in the first scene is saved as content of that scene, name and settings are a change of the widget. */
+const change = (channel: Channel, widget: Json, { place, ...patch }: Json): Promise<Json> => place
+  ? placeWidget(channel, widget, "main", place as Json)
+  : call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
 const listed = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/widgets")).widgets as Json[];
 
 async function restore(channel: Channel, ...seqs: number[]): Promise<void> {
@@ -192,7 +194,8 @@ describe("every open page hears of", () => {
 
   it("nothing that happens to a hidden widget", async () => {
     const { channel, widget, pages } = await setup();
-    await change(channel, await change(channel, widget, { name: "Runde", settings: SETTINGS }), { place: PLACE });
+    const renamed = await change(channel, widget, { name: "Runde", settings: SETTINGS });
+    await change(channel, renamed, { place: PLACE });
     await restore(channel, await lastSeq(channel));
     const [current] = await listed(channel);
     expect(current).toMatchObject({ name: "Runde", place: DEFAULT_WIDGET_PLACE, live: null });
@@ -229,9 +232,12 @@ describe("every open page hears of", () => {
   it("a restored widget, once for the whole restore", async () => {
     const { channel, widget, pages } = await setup();
     await show(channel, widget);
-    await change(channel, widget, { name: "Runde", place: PLACE });
+    const renamed = await change(channel, widget, { name: "Runde" });
+    const seqs = [await lastSeq(channel)];
+    await change(channel, renamed, { place: PLACE });
+    seqs.push(await lastSeq(channel));
     await news(channel, ...pages);
-    await restore(channel, await lastSeq(channel));
+    await restore(channel, ...seqs);
     const received = await news(channel, ...pages);
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({ t: "widgets", items: [{ id: widget.id, name: "Wörter", place: DEFAULT_WIDGET_PLACE }] });

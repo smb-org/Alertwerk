@@ -42,27 +42,22 @@ export type SwitchChange = "run" | "scenes" | null;
 const OVERLAY_NOT_FOUND: SwitchFailure = { ok: false, error: "overlay_not_found", status: 404 };
 
 /**
- * Shows the widget in a scene, or without `overlay` in all it is in. A run goes on as it is: only scenes that do not show it
- * yet are added, with the state it has. One that needs the chat is only shown while it hears it.
+ * Shows the widget in all scenes it is in. A run goes on as it is: only scenes that do not show it yet are added, with the
+ * state it has. One that needs the chat is only shown while it hears it.
  */
-export function showWidget(ctx: WidgetContext, id: number, now: number, overlay: string | null = null): SwitchResult {
+export function showWidget(ctx: WidgetContext, id: number, now: number): SwitchResult {
   let result = OVERLAY_NOT_FOUND as ReturnType<typeof writeShown>;
-  ctx.transaction(() => { result = writeShown(ctx, id, now, { overlay }); });
+  ctx.transaction(() => { result = writeShown(ctx, id, now); });
   if (!result.ok) return result;
   announceSwitch(ctx, id, result.change);
   return { ok: true };
 }
 
-/**
- * Hides the widget in a scene, or without `overlay` everywhere; with the last scene the run ends. Works in every state of the
- * channel, and for a widget that is not shown.
- */
-export function hideWidget(ctx: WidgetContext, id: number, overlay: string | null = null): SwitchResult {
-  if (overlay !== null && !overlayExists(ctx, overlay)) return OVERLAY_NOT_FOUND;
+/** Hides the widget everywhere and ends its run. Works in every state of the channel, and for a widget that is not shown. */
+export function hideWidget(ctx: WidgetContext, id: number): void {
   let change = null as SwitchChange;
-  ctx.transaction(() => { change = writeHidden(ctx, id, overlay); });
+  ctx.transaction(() => { change = writeHidden(ctx, id); });
   if (change) announceSwitch(ctx, id, change);
-  return { ok: true };
 }
 
 /**

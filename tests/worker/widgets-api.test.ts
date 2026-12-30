@@ -78,6 +78,13 @@ const count = (channelId: string): Promise<number> =>
 
 const identity = (widget: Json): Json => ({ expected_revision: widget.revision, expected_record_id: widget.record_id });
 
+/** A widget as content of a scene that moves it to `place`, from where it is in the scene `from`. */
+function moved(widget: Json, from: string, place: Record<string, number>): Json {
+  const now = (widget.places as Json[]).find(({ overlay }) => overlay === from)!.place as Record<string, number>;
+  return { id: widget.id, record_id: widget.record_id,
+    ...Object.fromEntries(Object.entries(place).map(([field, to]) => [field, { from: now[field], to }])) };
+}
+
 describe("routes for widgets", () => {
   for (const role of ["owner", "manager", "admin"] as const) {
     it(`answer the ${role}`, async () => {
@@ -92,12 +99,16 @@ describe("routes for widgets", () => {
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [made.body] } });
 
       const place = { x: 1, y: 2, sw: 30 };
-      const changed = await send(channel.id, channel[role], "PUT", "/widgets/1", { name: "Neu", settings: SETTINGS, place,
+      const renamed = await send(channel.id, channel[role], "PUT", "/widgets/1", { name: "Neu", settings: SETTINGS,
         ...identity(made.body!) });
-      expect(changed).toEqual({ status: 200, body: { ...made.body, name: "Neu", place,
-        places: [{ overlay: "main", place }], revision: made.body!.revision + 1 } });
+      expect(renamed).toEqual({ status: 200, body: { ...made.body, name: "Neu", revision: made.body!.revision + 1 } });
+      expect(await send(channel.id, channel[role], "PUT", "/overlays/main/content",
+        { widgets: [moved(made.body!, "main", place)] })).toEqual({ status: 204, body: null });
+      const changed = (await send(channel.id, channel[role], "GET", "/widgets")).body!.widgets[0] as Json;
+      expect(changed).toEqual({ ...renamed.body, place, places: [{ overlay: "main", place }],
+        revision: made.body!.revision + 2 });
 
-      expect(await send(channel.id, channel[role], "DELETE", "/widgets/1", identity(changed.body!))).toEqual({ status: 204, body: null });
+      expect(await send(channel.id, channel[role], "DELETE", "/widgets/1", identity(changed))).toEqual({ status: 204, body: null });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [] } });
     });
   }
@@ -131,12 +142,24 @@ describe("routes for widgets", () => {
     const { body: scene } = await send(channel.id, channel.owner, "POST", "/overlays", { name: "IRL", w: 1080, h: 1920 });
     const { body: widget } = await send(channel.id, channel.manager, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
     const place = { x: 1, y: 2, sw: 30 };
-    const placed = await send(channel.id, channel.manager, "PUT", "/widgets/1", { overlay: scene!.key, place, ...identity(widget!) });
-    expect(placed).toMatchObject({ status: 200, body: { place: DEFAULT_WIDGET_PLACE,
-      places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }, { overlay: scene!.key, place }] } });
-    const removed = await send(channel.id, channel.manager, "PUT", "/widgets/1",
-      { overlay: scene!.key, place: null, ...identity(placed.body!) });
-    expect(removed).toMatchObject({ status: 200, body: { places: [{ overlay: "main" }] } });
+    const save = (wanted: Json) => send(channel.id, channel.manager, "PUT", `/overlays/${String(scene!.key)}/content`,
+      { widgets: [{ id: widget!.id, record_id: widget!.record_id, ...wanted }] });
+    const listed = async (): Promise<Json> => (await send(channel.id, channel.manager, "GET", "/widgets")).body!.widgets[0] as Json;
+    expect(await save({ placed: true, ...moved(widget!, "main", place) })).toEqual({ status: 204, body: null });
+    expect(await listed()).toMatchObject({ place: DEFAULT_WIDGET_PLACE,
+      places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }, { overlay: scene!.key, place }] });
+    expect(await save({ placed: false })).toEqual({ status: 204, body: null });
+    expect(await listed()).toMatchObject({ places: [{ overlay: "main" }] });
+  });
+
+  it("take no place with a change of a widget any more", async () => {
+    const channel = await addChannel();
+    const { body: widget } = await send(channel.id, channel.owner, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
+    for (const [field, value] of [["place", { x: 1, y: 2, sw: 30 }], ["place", null], ["overlay", "main"]] as const) {
+      expect(await send(channel.id, channel.owner, "PUT", "/widgets/1", { name: "Neu", [field]: value, ...identity(widget!) }))
+        .toEqual({ status: 400, body: { error: "validation_failed", fields: [{ field, code: "unknown_key" }] } });
+    }
+    expect(await send(channel.id, channel.owner, "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [widget] } });
   });
 
   it("pass on why something was refused", async () => {
@@ -187,15 +210,18 @@ describe("routes for widgets", () => {
   it("show the change in the history, with settings and places before and after", async () => {
     const channel = await addChannel();
     const { body: widget } = await send(channel.id, channel.manager, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
-    const { body: moved } = await send(channel.id, channel.manager, "PUT", "/widgets/1", { place: { x: 1, y: 2, sw: 30 }, ...identity(widget!) });
+    await send(channel.id, channel.manager, "PUT", "/overlays/main/content",
+      { widgets: [moved(widget!, "main", { x: 1, y: 2, sw: 30 })] });
     const list = async (query: string): Promise<Json> => (await send(channel.id, channel.owner, "GET", `/changes${query}`)).body!;
     const { entries } = await list("?kind=widget");
-    expect(entries).toMatchObject([{ action: "update", elements: [{ kind: "widget", key: widget!.record_id, name: "Wörter" }] },
+    expect(entries).toMatchObject([{ action: "update", elements: [{ kind: "widget", key: widget!.record_id, name: "Wörter",
+      summary: { fields: ["places"] } }] },
       { action: "create" }]);
     expect((await list(`/${String(entries[0].seq)}`)).elements).toMatchObject([{ available: true,
       before: { settings: { ...SETTINGS, v: 1 }, places: [["main", 3, 5, 29]] }, after: { settings: { ...SETTINGS, v: 1 }, places: [["main", 1, 2, 30]] } }]);
 
-    await send(channel.id, channel.manager, "DELETE", "/widgets/1", identity(moved!));
+    const [current] = (await send(channel.id, channel.manager, "GET", "/widgets")).body!.widgets as Json[];
+    await send(channel.id, channel.manager, "DELETE", "/widgets/1", identity(current!));
     expect(await list("?kind=widget&deleted=1")).toMatchObject({ deleted_count: 1, entries: [{ action: "delete" }] });
   });
 });

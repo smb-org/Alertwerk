@@ -65,6 +65,8 @@ const create = async (channel: Channel, input: Json = {}): Promise<OverlayInfo> 
   expect(status, JSON.stringify(body)).toBe(201);
   return body as unknown as OverlayInfo;
 };
+const resize = (channel: Channel, { key, w, h }: Pick<OverlayInfo, "key" | "w" | "h">, to: { w: number; h: number }) =>
+  ask(channel, "PUT", `/overlays/${key}/content`, { size: { from: { w, h }, to } });
 const tokenOf = ({ url }: Pick<OverlayInfo, "url">): string => url!.split("/").at(-1)!;
 const invalid = (field: string, code: string): unknown =>
   ({ status: 400, body: { error: "validation_failed", fields: [{ field, code }] } });
@@ -284,6 +286,16 @@ describe("Ändern", () => {
     expect((await list(channel)).slice(1)).toEqual([irl, gaming]);
   });
 
+  it("eine Größe nimmt die Route nicht mehr an, sie ist ein unbekannter Schlüssel", async () => {
+    const channel = await addChannel();
+    const irl = await create(channel);
+    const before = await snapshot(channel);
+    for (const field of ["w", "h"]) {
+      expect(await ask(channel, "PUT", `/overlays/${irl.key}`, { [field]: 500, ...identity(irl) })).toEqual(invalid(field, "unknown_key"));
+    }
+    expect(await snapshot(channel)).toEqual(before);
+  });
+
   it("an der ersten Szene nur den Namen, ohne Revision", async () => {
     const channel = await addChannel();
     const [main] = await list(channel);
@@ -296,12 +308,12 @@ describe("Ändern", () => {
     const channel = await addChannel();
     const irl = await create(channel, { copy_of: "main" });
     const page = await open(channel, irl);
-    const renamed = await ask(channel, "PUT", `/overlays/${irl.key}`, { name: "Neu", ...identity(irl) });
+    await ask(channel, "PUT", `/overlays/${irl.key}`, { name: "Neu", ...identity(irl) });
     expect(await news(channel, page)).toEqual([]);
     const version = "SELECT value FROM kv WHERE key = 'topfi_overlay_config_version'";
     const before = await sql(channel, version);
-    const resized = await ask(channel, "PUT", `/overlays/${irl.key}`, { w: 1_280, h: 720, ...identity(renamed.body!) });
-    expect(resized.body).toMatchObject({ name: "Neu", w: 1_280, h: 720, connected: 1 });
+    expect(await resize(channel, irl, { w: 1_280, h: 720 })).toEqual({ status: 204, body: null });
+    expect(await scene(channel, irl.key)).toMatchObject({ name: "Neu", w: 1_280, h: 720, connected: 1 });
     expect(await news(channel, page)).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1_280, h: 720 }, items: [] }]);
     expect(await sql(channel, version), "Topfi is in another scene").toEqual(before);
   });
@@ -320,9 +332,9 @@ describe("Ändern", () => {
     const version = async (): Promise<number> =>
       Number((await sql(channel, "SELECT value FROM kv WHERE key = 'topfi_overlay_config_version'"))[0]!.value);
     const before = await version();
-    const renamed = await ask(channel, "PUT", `/overlays/${irl.key}`, { name: "Neu", ...identity(irl) });
+    await ask(channel, "PUT", `/overlays/${irl.key}`, { name: "Neu", ...identity(irl) });
     expect(await version(), "a new name is no new version").toBe(before);
-    await ask(channel, "PUT", `/overlays/${irl.key}`, { w: 1_280, h: 720, ...identity(renamed.body!) });
+    await resize(channel, irl, { w: 1_280, h: 720 });
     expect(await version()).toBe(before + 1);
     await vi.waitFor(() => expect(page.messages.filter(({ t }) => t === "topfi_config")).toEqual([
       { t: "topfi_config", version: before + 1, src: expect.stringContaining("https://topfi.example/"), scene: { w: 1_280, h: 720 } }]));
@@ -436,10 +448,11 @@ describe("Nichts geht halb", () => {
     const irl = await create(channel);
     const page = await open(channel, irl);
     await sql(channel, "CREATE TRIGGER no_history BEFORE INSERT ON change_element BEGIN SELECT RAISE(ABORT, 'no'); END");
-    for (const [method, path, body] of [["POST", "", { ...IRL, name: "Neu" }], ["PUT", `/${irl.key}`, { w: 500, ...identity(irl) }],
+    for (const [method, path, body] of [["POST", "", { ...IRL, name: "Neu" }], ["PUT", `/${irl.key}`, { name: "Neu", ...identity(irl) }],
       ["PUT", "/main", { name: "Neu" }], ["POST", `/${irl.key}/rotate`], ["DELETE", `/${irl.key}`, identity(irl)]] as const) {
       expect(await ask(channel, method, `/overlays${path}`, body), `${method} ${path}`).toEqual(refused(500, "change_log_failed"));
     }
+    expect(await resize(channel, irl, { w: 500, h: irl.h })).toEqual(refused(500, "change_log_failed"));
     expect(await news(channel, page)).toEqual([]);
     expect(page.closed).toEqual([]);
     expect((await list(channel)).slice(1)).toEqual([{ ...irl, connected: 1 }]);
@@ -502,7 +515,7 @@ describe("Wiedergabe", () => {
     await test.report(page, "started", first!);
     const before = await test.row("first");
 
-    await ask(test.channel, "PUT", `/overlays/${test.irl.key}`, { w: 1_000, h: 2_000, ...identity(test.irl) });
+    await resize(test.channel, test.irl, { w: 1_000, h: 2_000 });
     await test.deliver(page);
     expect(await test.row("first")).toEqual(before);
     expect(page.messages.filter(({ t }) => t === "alert" || t === "stop")).toEqual([first]);

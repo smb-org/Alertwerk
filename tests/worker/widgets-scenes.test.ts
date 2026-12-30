@@ -16,8 +16,8 @@ import {
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
-  addPlace, changeWidget, exportOf, importInto, LOCAL_CHAT, newWidget, SETTINGS, show, votesOf, widgets, withoutReconciliation,
-  withoutWidgetTimer
+  addPlace, changeWidget, exportOf, importInto, LOCAL_CHAT, newWidget, placeWidget, putWidgetInScene, SETTINGS, show, votesOf,
+  widgets, withoutReconciliation, withoutWidgetTimer
 } from "./widget-fixtures";
 
 // One run of a widget in several scenes: where it is shown, what the pages of each scene get, and when the run ends.
@@ -39,10 +39,19 @@ const rows = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM 
 const both = async (channel: Channel): Promise<[Json[], Json[]]> => [await live(channel), await rows(channel)];
 const shownIn = (channel: Channel, widget: Json): Promise<string[]> =>
   within(channel, (ctx) => shownOverlays(ctx, widget.id as number, Date.now()).sort());
+/** In one scene through the route that saves a scene, without one in all as the desk does. */
+async function switchIn(channel: Channel, widget: Json, overlay: string | null, shown: boolean): Promise<unknown> {
+  if (overlay === null) {
+    return within(channel, (ctx) => shown ? showWidget(ctx, widget.id as number, Date.now())
+      : (hideWidget(ctx, widget.id as number), { ok: true }));
+  }
+  const { status, body } = await putWidgetInScene(channel, widget, overlay, { shown });
+  return status === 204 ? { ok: true } : { ok: false, error: body!.error, status };
+}
 const showIn = (channel: Channel, widget: Json, overlay: string | null = null): Promise<unknown> =>
-  within(channel, (ctx) => showWidget(ctx, widget.id as number, Date.now(), overlay));
+  switchIn(channel, widget, overlay, true);
 const hideIn = (channel: Channel, widget: Json, overlay: string | null = null): Promise<unknown> =>
-  within(channel, (ctx) => hideWidget(ctx, widget.id as number, overlay));
+  switchIn(channel, widget, overlay, false);
 /** The words that each person has been counted for, in the round in memory. */
 const votes = (channel: Channel): Promise<unknown> => within(channel, ({ runtime }) => runtime.round && votesOf(runtime.round));
 
@@ -197,7 +206,7 @@ describe("ein Lauf in mehreren Szenen", () => {
     await write(channel, ANNA, "ja");
     const before = await both(channel);
     await sql(channel, "CREATE TRIGGER abbruch BEFORE INSERT ON widget_live_overlay BEGIN SELECT RAISE(ABORT, 'abbruch'); END");
-    await within(channel, (ctx) => { expect(() => showWidget(ctx, widget.id as number, Date.now(), irl.key)).toThrow(); });
+    await expect(showIn(channel, widget, irl.key)).rejects.toThrow();
     expect(await both(channel)).toEqual(before);
     await sql(channel, "DELETE FROM widget_live");
     await sql(channel, "DELETE FROM widget_live_overlay");
@@ -233,7 +242,7 @@ describe("Fehler", () => {
     const before = await both(channel);
     expect(await hideIn(channel, widget, "gibt-es-nicht")).toEqual(refused("overlay_not_found", 404));
     for (const { key } of [irl, gaming]) expect(await hideIn(channel, widget, key)).toEqual({ ok: true });
-    expect(await hideIn(channel, { id: 99 }, "main")).toEqual({ ok: true });
+    expect(await hideIn(channel, { id: 99 }, "main")).toEqual(refused("widget_not_found", 404));
     expect(await both(channel)).toEqual(before);
   });
 });
@@ -579,32 +588,29 @@ describe("über die API", () => {
   it("nennt je Widget die Plätze in bekannten Szenen, der Reihe nach, und wo es zu sehen ist", async () => {
     const { channel, irl, gaming, widget } = await setup();
     await addPlace(channel, widget, "unbekannt");
-    await changeWidget(channel, await listed(channel), { overlay: gaming.key, place: { x: 9, y: 8, sw: 7 } });
+    await placeWidget(channel, widget, gaming.key, { x: 9, y: 8, sw: 7 });
     const main = { overlay: "main", place: DEFAULT_WIDGET_PLACE };
     expect(await listed(channel)).toMatchObject({ place: DEFAULT_WIDGET_PLACE, live: null, shown_in: [],
       places: [main, { overlay: irl.key, place: PLACE }, { overlay: gaming.key, place: { x: 9, y: 8, sw: 7 } }] });
     await show(channel, widget);
-    await call(channel, "POST", path(widget, "/hide"), { overlay: irl.key });
+    await hideIn(channel, widget, irl.key);
     expect((await listed(channel)).shown_in).toEqual(["main", gaming.key]);
   });
 
   it("legt, verschiebt und nimmt heraus, in der genannten Szene, je mit genau einem Eintrag", async () => {
     const { channel, irl, gaming, widget } = await setup();
     const before = await entryCount(channel);
-    const added = await changeWidget(channel, widget, { overlay: gaming.key, place: { x: 9, y: 8, sw: 7 } });
+    const added = await placeWidget(channel, widget, gaming.key, { x: 9, y: 8, sw: 7 });
     expect(added).toMatchObject({ revision: widget.revision + 1, place: DEFAULT_WIDGET_PLACE });
     expect(await entryCount(channel)).toBe(before + 1);
-    const moved = await changeWidget(channel, added, { overlay: irl.key, place: { x: 4, y: 5, sw: 6 } });
+    const moved = await placeWidget(channel, added, irl.key, { x: 4, y: 5, sw: 6 });
     expect(await places(channel)).toEqual(expect.arrayContaining([
       { overlay: "main", ...DEFAULT_WIDGET_PLACE }, { overlay: irl.key, x: 4, y: 5, sw: 6 }, { overlay: gaming.key, x: 9, y: 8, sw: 7 }]));
-    const removed = await changeWidget(channel, moved, { overlay: irl.key, place: null });
+    const removed = await placeWidget(channel, moved, irl.key, null);
     expect(removed.places.map(({ overlay }: Json) => overlay)).toEqual(["main", gaming.key]);
     expect(await entryCount(channel)).toBe(before + 3);
-    // The first scene has to be named, too: without one `place: null` is refused as it was. `place` then is where a new one
-    // would be.
-    expect(await answer(channel, "PUT", path(widget), { place: null, ...identity(removed) }))
-      .toEqual([400, { error: "validation_failed", fields: [{ field: "place", code: "range" }] }]);
-    const gone = await changeWidget(channel, removed, { overlay: "main", place: null });
+    // `place` then is where a new one would be.
+    const gone = await placeWidget(channel, removed, "main", null);
     expect(gone).toMatchObject({ place: DEFAULT_WIDGET_PLACE, places: [{ overlay: gaming.key }] });
     expect(await places(channel)).toEqual([{ overlay: gaming.key, x: 9, y: 8, sw: 7 }]);
   });
@@ -612,15 +618,10 @@ describe("über die API", () => {
   it("lehnt eine unbekannte Szene ab und ändert nichts", async () => {
     const { channel, widget } = await setup();
     const before = [await places(channel), await entryCount(channel)];
-    const refused = [404, { error: "overlay_not_found" }];
-    for (const overlay of ["unbekannt", "", null, 5]) {
-      for (const place of [PLACE, null, undefined]) {
-        expect(await answer(channel, "PUT", path(widget), { overlay, place, name: "Neu", ...identity(widget) })).toEqual(refused);
-      }
-      for (const to of ["/show", "/hide"]) expect(await answer(channel, "POST", path(widget, to), { overlay })).toEqual(refused);
+    for (const wanted of [{ placed: true }, { placed: false }, { x: { from: 1, to: 2 } }, { shown: true }, { shown: false }]) {
+      expect(await putWidgetInScene(channel, widget, "unbekannt", wanted)).toEqual({ status: 404, body: { error: "overlay_not_found" } });
     }
     expect([await places(channel), await entryCount(channel)]).toEqual(before);
-    expect((await listed(channel)).name).toBe(widget.name);
   });
 
   it("nimmt höchstens so viele Plätze an, wie ein Widget haben darf; ruhende zählen nicht", async () => {
@@ -630,10 +631,10 @@ describe("über die API", () => {
     while (scenes.length < WIDGET_PLACE_LIMIT) scenes.push(await addOverlay(channel.id, { name: `Szene ${String(scenes.length)}` }));
     for (const { key } of scenes.slice(1, WIDGET_PLACE_LIMIT - 1)) await addPlace(channel, widget, key);
     const last = scenes.at(-1)!;
-    expect(await answer(channel, "PUT", path(widget), { overlay: last.key, place: PLACE, ...identity(widget) }))
-      .toEqual([409, { error: "widget_place_limit" }]);
+    expect(await putWidgetInScene(channel, widget, last.key, { placed: true }))
+      .toEqual({ status: 409, body: { error: "widget_place_limit", kind: "widget", id: widget.id } });
     // Moving one that is there needs no room.
-    expect(await changeWidget(channel, widget, { overlay: irl.key, place: PLACE })).toMatchObject({ id: widget.id });
+    expect(await placeWidget(channel, widget, irl.key, { x: 4 })).toMatchObject({ id: widget.id });
   });
 
   it("blendet je Szene ein und aus, ohne Eintrag, und nennt eine Szene ohne Platz", async () => {
@@ -641,22 +642,21 @@ describe("über die API", () => {
     const before = await entryCount(channel);
     const pages = [await pageOf(channel, "main"), await pageOf(channel, irl)];
     for (const news of pages) await news();
-    expect(await answer(channel, "POST", path(widget, "/show"), { overlay: irl.key })).toEqual([204, null]);
+    expect(await showIn(channel, widget, irl.key)).toEqual({ ok: true });
     expect((await listed(channel)).shown_in).toEqual([irl.key]);
     expect(await lastItems(pages[1]!)).toMatchObject([{ id: widget.id }]);
-    for (const to of ["/show", "/hide"]) {
-      expect(await answer(channel, "POST", path(widget, to), { overlay: gaming.key })).toEqual([409, { error: "widget_not_placed" }]);
-    }
+    expect(await putWidgetInScene(channel, widget, gaming.key, { shown: true }))
+      .toEqual({ status: 409, body: { error: "widget_not_placed", kind: "widget", id: widget.id } });
     expect(await answer(channel, "POST", path(widget, "/show"))).toEqual([204, null]);
     expect((await listed(channel)).shown_in).toEqual(["main", irl.key]);
-    expect(await answer(channel, "POST", path(widget, "/hide"), { overlay: "main" })).toEqual([204, null]);
+    expect(await hideIn(channel, widget, "main")).toEqual({ ok: true });
     expect(await listed(channel)).toMatchObject({ shown_in: [irl.key], live: { notice: null } });
     expect(await answer(channel, "POST", path(widget, "/hide"), {})).toEqual([204, null]);
     expect(await listed(channel)).toMatchObject({ shown_in: [], live: null });
     expect(await entryCount(channel)).toBe(before);
   });
 
-  it("nimmt beim Ein- und Ausblenden auch gar keinen Körper, und nur die Szene darin", async () => {
+  it("nimmt beim Ein- und Ausblenden auch gar keinen Körper, und darin keine Szene", async () => {
     const { channel, widget } = await setup();
     const bare = (to: string, body?: string): Promise<Response> => handleRequest(new Request(
       `https://alertwerk.test/api/c/${channel.id}${path(widget, to)}`, { method: "POST", ...(body === undefined ? {} : { body }),
@@ -667,8 +667,12 @@ describe("über die API", () => {
       expect((await bare("/hide", body)).status).toBe(204);
       expect((await listed(channel)).live).toBeNull();
     }
-    expect(await answer(channel, "POST", path(widget, "/show"), { szene: "main" }))
-      .toEqual([400, { error: "validation_failed", fields: [{ field: "szene", code: "unknown_key" }] }]);
+    for (const to of ["/show", "/hide"]) {
+      for (const key of ["szene", "overlay"]) {
+        expect(await answer(channel, "POST", path(widget, to), { [key]: "main" }))
+          .toEqual([400, { error: "validation_failed", fields: [{ field: key, code: "unknown_key" }] }]);
+      }
+    }
     expect((await bare("/show", "[1]")).status).toBe(400);
     expect((await listed(channel)).live).toBeNull();
   });
@@ -676,15 +680,15 @@ describe("über die API", () => {
   it("schaltet mit der passenden Kennung und lehnt eine Kennung in falscher Form ab", async () => {
     const { channel, irl, widget } = await setup();
     const meant = { expected_record_id: widget.record_id };
-    expect(await answer(channel, "POST", path(widget, "/show"), { overlay: irl.key, ...meant })).toEqual([204, null]);
-    expect((await listed(channel)).shown_in).toEqual([irl.key]);
+    expect(await answer(channel, "POST", path(widget, "/show"), meant)).toEqual([204, null]);
+    expect((await listed(channel)).shown_in).toEqual(["main", irl.key]);
     for (const expected_record_id of [null, 5, "", "x".repeat(65)]) {
       for (const to of ["/show", "/hide"]) {
         expect(await answer(channel, "POST", path(widget, to), { expected_record_id }))
           .toEqual([400, { error: "validation_failed", fields: [{ field: "expected_record_id", code: "shape" }] }]);
       }
     }
-    expect((await listed(channel)).shown_in).toEqual([irl.key]);
+    expect((await listed(channel)).shown_in).toEqual(["main", irl.key]);
     expect(await answer(channel, "POST", path(widget, "/hide"), meant)).toEqual([204, null]);
     expect((await listed(channel)).live).toBeNull();
   });
@@ -696,12 +700,12 @@ describe("über die API", () => {
     const run = await live(channel);
     const pages = [await pageOf(channel, "main"), await pageOf(channel, irl)];
     for (const news of pages) await news();
-    const without = await changeWidget(channel, widget, { overlay: "main", place: null });
+    const without = await placeWidget(channel, widget, "main", null);
     expect(without).toMatchObject({ shown_in: [irl.key], live: { notice: null } });
     expect(await lastItems(pages[0]!)).toEqual([]);
     expect(await live(channel)).toEqual(run);
     expect(await votes(channel)).toEqual({ [ANNA]: ["ja"] });
-    const nowhere = await changeWidget(channel, without, { overlay: irl.key, place: null });
+    const nowhere = await placeWidget(channel, without, irl.key, null);
     expect(nowhere).toMatchObject({ places: [], shown_in: [], live: null, place: DEFAULT_WIDGET_PLACE });
     expect(await lastItems(pages[1]!)).toEqual([]);
     expect(await both(channel)).toEqual([[], []]);
@@ -712,21 +716,21 @@ describe("über die API", () => {
     const { channel, irl } = await setup();
     const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
       settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
-    const placed = await changeWidget(channel, banner, { overlay: irl.key, place: PLACE });
+    const placed = await placeWidget(channel, banner, irl.key, PLACE);
     const outdated = async (): Promise<unknown> => (await widgets(channel)).find(({ id }) => id === banner.id)!.overlay_outdated;
     await pageOf(channel, "main");
     const old = await openPage((request) => handleRequest(request, testEnv), irl.token, { caps: ["widgets"] });
     sockets.add(old.socket);
     await old.settle();
     expect(await outdated()).toBe(false);
-    await call(channel, "POST", path(banner, "/show"), { overlay: "main" });
+    await showIn(channel, banner, "main");
     expect(await outdated()).toBe(false);
-    await call(channel, "POST", path(banner, "/show"), { overlay: irl.key });
+    await showIn(channel, banner, irl.key);
     expect(await outdated()).toBe(true);
     // Also only there, without a place in the first scene.
-    await changeWidget(channel, placed, { overlay: "main", place: null });
+    await placeWidget(channel, placed, "main", null);
     expect(await outdated()).toBe(true);
-    await call(channel, "POST", path(banner, "/hide"), { overlay: irl.key });
+    await hideIn(channel, banner, irl.key);
     expect(await outdated()).toBe(false);
   });
 });

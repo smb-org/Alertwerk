@@ -285,9 +285,8 @@ describe("Topfi in einer weiteren Szene", () => {
     expect(await read()).toMatchObject({ scene_place: topfiScenePlacement(EMBED, IRL_SIZE) });
     await test.setOverlay(test.gaming.key);
     const { x, y, sw } = topfiScenePlacement(EMBED, MAIN_SIZE);
-    const saved = await test.request("/topfi", "PUT", { scene_place: { x: 50 }, expected_scene_place: { x, y, sw } }, 200);
-    expect(saved).toMatchObject({ scene_place: { scene: { w: 1000, h: 2000 }, x: 50, y, sw } });
-    expect(await read()).toMatchObject(saved);
+    await test.request(`/overlays/${test.gaming.key}/content`, "PUT", { topfi: { x: { from: x, to: 50 } } }, 204);
+    expect(await read()).toMatchObject({ scene_place: { scene: { w: 1000, h: 2000 }, x: 50, y, sw } });
     expect(JSON.parse((await test.readKv("topfi"))!)).toMatchObject({ overlay: test.gaming.key });
   });
 });
@@ -296,22 +295,23 @@ describe("Platz von Topfi mit der gemeinten Szene", () => {
   it("wird abgelehnt, wenn Topfi inzwischen in einer anderen Szene liegt, auch bei gleichen Koordinaten", async () => {
     const test = await channel("main");
     const { x, y, sw } = topfiScenePlacement(EMBED, MAIN_SIZE);
-    const gesture = (expected_overlay: string): Record<string, unknown> =>
-      ({ scene_place: { x: 50 }, expected_scene_place: { x, y, sw }, expected_overlay });
+    const gesture = { topfi: { x: { from: x, to: 50 } } };
     await test.move(test.irl.key);
     // The other scene has the same format, so the coordinates alone do not tell.
     expect(topfiScenePlacement(EMBED, IRL_SIZE)).toMatchObject({ x, y, sw });
     const before = await test.stored();
-    expect(await test.request("/topfi", "PUT", gesture("main"), 409)).toEqual({ error: "revision_conflict" });
+    expect(await test.request("/overlays/main/content", "PUT", gesture, 409)).toEqual({ error: "revision_conflict", kind: "topfi" });
     expect(await test.stored()).toEqual(before);
-    expect(await test.request("/topfi", "PUT", gesture(test.irl.key), 200)).toMatchObject({ scene_place: { x: 50, y, sw } });
+    await test.request(`/overlays/${test.irl.key}/content`, "PUT", gesture, 204);
+    expect(await test.request("/topfi", "GET", undefined, 200)).toMatchObject({ scene_place: { x: 50, y, sw } });
   });
 
-  it("nimmt die Szene nur als Text und nur zusammen mit einem Platz", async () => {
+  it("nimmt die Route für die Einstellungen keinen Platz und keine Szene mehr an", async () => {
     const test = await channel("main");
     const before = await test.stored();
-    for (const body of [{ expected_overlay: "main" }, { enabled: true, expected_overlay: "main" },
-      ...[null, 5, ""].map((expected_overlay) => ({ scene_place: { x: 50 }, expected_overlay }))]) {
+    const place = { x: 50, y: 10, sw: 20 };
+    for (const body of [{ scene_place: { x: 50 } }, { expected_scene_place: place }, { expected_overlay: "main" },
+      { enabled: true, expected_overlay: "main" }]) {
       expect(await test.request("/topfi", "PUT", body, 400))
         .toEqual({ error: "validation_failed", fields: [{ field: "topfi", code: "shape" }] });
     }

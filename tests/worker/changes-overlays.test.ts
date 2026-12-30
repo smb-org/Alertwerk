@@ -5,7 +5,7 @@ import { readElementState } from "../../src/channel/changes/state";
 import { upgradeState } from "../../src/channel/changes/upgrade";
 import { readOverlayLinks } from "../../src/channel/overlays/read";
 import {
-  createOverlay, deleteOverlay, rotateOverlayLink, updateOverlay, type OverlayStoreContext, type StoredOverlay
+  createOverlay, deleteOverlay, listOverlays, rotateOverlayLink, updateOverlay, type OverlayStoreContext, type StoredOverlay
 } from "../../src/channel/overlays/store";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { signLink, signSceneLink } from "../../src/crypto";
@@ -36,8 +36,21 @@ function done<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
 const add = (channel: Channel, name: string, copyOf?: string): Promise<StoredOverlay> => store(channel, (ctx) =>
   done(createOverlay(ctx, { name, ...SIZE, ...(copyOf ? { copy_of: copyOf } : {}) }, testActor, Date.now())).overlay);
 const identity = ({ key, revision }: StoredOverlay) => ({ expected_revision: revision, expected_record_id: key });
-const update = (channel: Channel, overlay: StoredOverlay, patch: Json): Promise<StoredOverlay> => store(channel, (ctx) =>
-  done(updateOverlay(ctx, overlay.key, { ...patch, ...identity(overlay) }, testActor, Date.now())).overlay);
+const stored = (channel: Channel, key: string): Promise<StoredOverlay> => store(channel, (ctx) =>
+  listOverlays(ctx).find((overlay) => overlay.key === key)!);
+/** A new size is saved as content of the scene, a new name by itself, each with its own entry: the size first. */
+async function update(channel: Channel, overlay: StoredOverlay, { name, w, h }: { name?: string; w?: number; h?: number }):
+Promise<StoredOverlay> {
+  if (w !== undefined || h !== undefined) {
+    await call(channel, "PUT", `/overlays/${overlay.key}/content`,
+      { size: { from: { w: overlay.w, h: overlay.h }, to: { w: w ?? overlay.w, h: h ?? overlay.h } } });
+  }
+  if (name !== undefined) {
+    const current = await stored(channel, overlay.key);
+    await store(channel, (ctx) => done(updateOverlay(ctx, overlay.key, { name, ...identity(current) }, testActor, Date.now())));
+  }
+  return stored(channel, overlay.key);
+}
 const removeScene = async (channel: Channel, overlay: StoredOverlay): Promise<number> => {
   await store(channel, (ctx) => done(deleteOverlay(ctx, overlay.key, identity(overlay), testActor, Date.now())));
   return lastSeq(channel);
@@ -54,15 +67,19 @@ describe("Szenen im Verlauf", () => {
     const row = { record_id: created.key, name: "IRL", ...SIZE, revision: 1 };
     // Nothing came after it, so this is compared with the scene of today.
     expect(await detail(channel, creation)).toMatchObject([{ kind: "overlay", before: null, after: row, available: true }]);
-    const renamed = await update(channel, created, { name: "Unterwegs", w: 720 });
+    const resized = await update(channel, created, { w: 720 });
+    const resizing = await lastSeq(channel);
+    const renamed = await update(channel, resized, { name: "Unterwegs" });
     const change = await lastSeq(channel);
     expect(await detail(channel, creation)).toMatchObject([{ after: row, available: true }]);
-    expect(await detail(channel, change)).toMatchObject([{ name: "IRL", summary: { fields: ["name", "w"], name: "Unterwegs" },
-      before: row, after: { ...row, name: "Unterwegs", w: 720, revision: 2 }, available: true }]);
+    expect(await detail(channel, resizing)).toMatchObject([{ name: "IRL", summary: { fields: ["w"] },
+      before: row, after: { ...row, w: 720, revision: 2 }, available: true }]);
+    expect(await detail(channel, change)).toMatchObject([{ name: "IRL", summary: { fields: ["name"], name: "Unterwegs" },
+      before: { ...row, w: 720, revision: 2 }, after: { ...row, name: "Unterwegs", w: 720, revision: 3 }, available: true }]);
     const deletion = await removeScene(channel, renamed);
     expect(await detail(channel, deletion)).toMatchObject([{ before: { name: "Unterwegs" }, after: null, available: true }]);
     expect((await changes(channel, "?kind=overlay")).entries.map((entry: Json) => [entry.seq, entry.action]))
-      .toEqual([[deletion, "delete"], [change, "update"], [creation, "create"]]);
+      .toEqual([[deletion, "delete"], [change, "update"], [resizing, "update"], [creation, "create"]]);
   });
 
   it("der Name der ersten Szene ist einer von ihnen, ihre Größe nicht", async () => {
@@ -291,13 +308,15 @@ describe("Szenen zurückholen", () => {
   it("eine geänderte Szene bekommt Name und Größe zurück und behält ihre Adresse", async () => {
     const channel = await addChannel();
     const irl = await add(channel, "IRL");
-    const renamed = await update(channel, irl, { name: "Unterwegs", w: 720 });
-    const seq = await lastSeq(channel);
-    expect((await check(channel, [seq])).elements[0]).not.toHaveProperty("overwrites");
+    const resized = await update(channel, irl, { w: 720 });
+    const resizing = await lastSeq(channel);
+    const renamed = await update(channel, resized, { name: "Unterwegs" });
+    const seqs = [resizing, await lastSeq(channel)];
+    expect((await check(channel, seqs)).elements[0]).not.toHaveProperty("overwrites");
     await update(channel, renamed, { h: 900 });
-    expect((await check(channel, [seq])).elements[0]).toMatchObject({ status: "full", overwrites: { actor: { kind: "user" } } });
-    const { seq: undone } = await restore(channel, [seq]);
-    expect(await sceneOf(channel, irl.key)).toMatchObject({ name: "IRL", ...SIZE, link_id: irl.linkId, revision: 4 });
+    expect((await check(channel, seqs)).elements[0]).toMatchObject({ status: "full", overwrites: { actor: { kind: "user" } } });
+    const { seq: undone } = await restore(channel, seqs);
+    expect(await sceneOf(channel, irl.key)).toMatchObject({ name: "IRL", ...SIZE, link_id: irl.linkId, revision: 5 });
     // The restore itself can be taken back.
     await restore(channel, [undone as number]);
     expect(await sceneOf(channel, irl.key)).toMatchObject({ name: "Unterwegs", w: 720, h: 900, link_id: irl.linkId });

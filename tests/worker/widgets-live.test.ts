@@ -16,7 +16,9 @@ import {
   type Channel, type Json
 } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
-import { LOCAL_CHAT, unplace, withoutReconciliation } from "./widget-fixtures";
+import {
+  LOCAL_CHAT, unplace, withoutReconciliation, placeWidget
+} from "./widget-fixtures";
 
 manageChannels();
 withoutReconciliation();
@@ -108,7 +110,7 @@ describe("showing and hiding", () => {
     const refused = await send(channel, "POST", `/widgets/${String(widget.id)}/show`);
     expect([refused.status, await refused.json()]).toEqual([409, { error: "widget_not_placed" }]);
     expect(await live(channel)).toEqual([]);
-    await call(channel, "PUT", `/widgets/${String(widget.id)}`, { place: DEFAULT_WIDGET_PLACE, ...identity(widget) });
+    await placeWidget(channel, widget, "main", DEFAULT_WIDGET_PLACE);
     await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
     expect(await live(channel)).toHaveLength(1);
   });

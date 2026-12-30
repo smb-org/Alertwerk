@@ -447,12 +447,12 @@ describe("Topfi scene of a later version", () => {
           Record<string, unknown>);
     const put = (body: Record<string, unknown>): Promise<Response> => instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) }));
-    expect((await put({ scene_place: { x: 5 } })).status).toBe(200);
+    expect((await put({ embed: { x: 96 } })).status).toBe(200);
     expect(await stored()).not.toHaveProperty("overlay");
     await runInDurableObject(env.CHANNEL.getByName(channel), (_instance: unknown, state: DurableObjectState) => {
       state.storage.sql.exec("UPDATE kv SET value = json_set(value, '$.overlay', 'zweite-szene') WHERE key = 'topfi'");
     });
-    for (const body of [{ scene_place: { x: 10 } }, { enabled: false }]) {
+    for (const body of [{ embed: { x: 192 } }, { enabled: false }]) {
       const response = await put(body);
       expect(response.status).toBe(200);
       expect(await response.json()).not.toHaveProperty("overlay");
@@ -631,10 +631,6 @@ describe("Topfi alarm delivery", () => {
       method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: false })
     }));
     expect(disable.status).toBe(200);
-    const settingsResponse = await instance.fetch(new Request("https://channel.internal/topfi"));
-    const settings = await settingsResponse.json() as { scene_place: { x: number; y: number; sw: number } };
-    const expectedScenePlace = { x: settings.scene_place.x, y: settings.scene_place.y, sw: settings.scene_place.sw };
-
     await instance.deferTopfiConfigurationSecretReadForTest();
     const enabling = instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
@@ -643,7 +639,7 @@ describe("Topfi alarm delivery", () => {
 
     const moved = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ scene_place: { x: 50 }, expected_scene_place: expectedScenePlace })
+      body: JSON.stringify({ embed: { x: 960 } })
     }));
     expect(moved.status).toBe(200);
     await instance.resumeTopfiConfigurationSecretReadForTest();

@@ -5586,18 +5586,19 @@ describe("scene configuration and frame-aware alerts", () => {
       x: 1245 / 1920 * 100, y: (818 - 510) / 1080 * 100, sw: 510 / 1920 * 100
     } });
 
-    const update = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ ...topfi, scene_place: { x: 50, y: 25, sw: 25 } })
-    }));
-    expect(update.status, await update.clone().text()).toBe(200);
-    const updated = await update.json() as { embed: Record<string, unknown>; scene_place: Record<string, unknown> };
+    const move = (body: unknown): Promise<Response> => instance.fetch(new Request("https://channel.internal/overlays/main/content", {
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const from = (topfi as unknown as { scene_place: { x: number; y: number; sw: number } }).scene_place;
+    const update = await move({ topfi: { x: { from: from.x, to: 50 }, y: { from: from.y, to: 25 }, sw: { from: from.sw, to: 25 } } });
+    expect(update.status, await update.clone().text()).toBe(204);
+    const updated = await (await instance.fetch(new Request("https://channel.internal/topfi"))).json() as
+      { embed: Record<string, unknown>; scene_place: Record<string, unknown> };
     expect(updated).toMatchObject({ embed: { x: 960, foot: 750, size: 480 },
       scene_place: { x: 50, y: 25, sw: 25 } });
 
     const previewUpdate = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ enabled: false, embed: updated.embed, scene_place: { x: 50, y: 25, sw: 25 }, preview_media_id: 1 })
+      body: JSON.stringify({ enabled: false, embed: updated.embed, preview_media_id: 1 })
     }));
     expect(previewUpdate.status, await previewUpdate.clone().text()).toBe(200);
     expect(await previewUpdate.json()).toMatchObject({ preview_media_id: 1 });
@@ -5609,10 +5610,7 @@ describe("scene configuration and frame-aware alerts", () => {
     }));
     expect(invalidPreview.status).toBe(400);
 
-    const removal = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ ...topfi, scene_place: null })
-    }));
+    const removal = await move({ topfi: null });
     expect(removal.status).toBe(400);
   });
 
@@ -5620,24 +5618,19 @@ describe("scene configuration and frame-aware alerts", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
-    const current = await instance.fetch(new Request("https://channel.internal/topfi"));
-    const initial = await current.json() as { scene_place: { x: number; y: number; sw: number } };
-    const expected = { x: initial.scene_place.x, y: initial.scene_place.y, sw: initial.scene_place.sw };
-    const partial = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ scene_place: { x: 40 }, expected_scene_place: expected })
-    }));
-    expect(partial.status, await partial.clone().text()).toBe(200);
-    expect(await partial.json()).toMatchObject({ scene_place: { x: 40, y: expected.y, sw: expected.sw } });
+    const read = async (): Promise<{ scene_place: { x: number; y: number; sw: number } }> =>
+      (await instance.fetch(new Request("https://channel.internal/topfi"))).json();
+    const move = (topfi: unknown): Promise<Response> => instance.fetch(new Request("https://channel.internal/overlays/main/content", {
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ topfi }) }));
+    const { x, y, sw } = (await read()).scene_place;
+    const partial = await move({ x: { from: x, to: 40 } });
+    expect(partial.status, await partial.clone().text()).toBe(204);
+    expect(await read()).toMatchObject({ scene_place: { x: 40, y, sw } });
 
-    const stale = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ scene_place: { y: 45 }, expected_scene_place: expected })
-    }));
+    const stale = await move({ x: { from: x, to: 45 } });
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ error: "revision_conflict" });
-    const after = await instance.fetch(new Request("https://channel.internal/topfi"));
-    expect(await after.json()).toMatchObject({ scene_place: { x: 40, y: expected.y, sw: expected.sw } });
+    expect(await read()).toMatchObject({ scene_place: { x: 40, y, sw } });
   });
 
   it("round-trips legacy Topfi pixel boundary placements through scene coordinates", async () => {
@@ -5660,13 +5653,17 @@ describe("scene configuration and frame-aware alerts", () => {
         scene: { w: number; h: number }; x: number; y: number; sw: number
       } };
       const { x: placeX, y: placeY, sw } = value.scene_place;
-      const sceneWrite = await instance.fetch(new Request("https://channel.internal/topfi", {
+      // Away from there first, so that the way through scene coordinates really writes.
+      await instance.fetch(new Request("https://channel.internal/topfi", {
         method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
-        body: JSON.stringify({ enabled: false, embed: value.embed,
-          scene_place: { x: placeX, y: placeY, sw } })
+        body: JSON.stringify({ embed: { x: 700, foot: 700, size: 400 } })
       }));
-      expect(sceneWrite.status, await sceneWrite.clone().text()).toBe(200);
-      expect(await sceneWrite.json()).toMatchObject({ embed });
+      const away = (await (await instance.fetch(new Request("https://channel.internal/topfi"))).json() as typeof value).scene_place;
+      const sceneWrite = await instance.fetch(new Request("https://channel.internal/overlays/main/content", {
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
+        body: JSON.stringify({ topfi: { x: { from: away.x, to: placeX }, y: { from: away.y, to: placeY }, sw: { from: away.sw, to: sw } } })
+      }));
+      expect(sceneWrite.status, await sceneWrite.clone().text()).toBe(204);
       const stored = await instance.fetch(new Request("https://channel.internal/topfi"));
       expect(await stored.json()).toMatchObject({ embed });
     }

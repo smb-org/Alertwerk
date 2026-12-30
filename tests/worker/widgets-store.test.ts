@@ -115,26 +115,20 @@ describe("history", () => {
     });
   });
 
-  const place = { x: 10, y: -20.5, sw: 40 };
-  for (const [what, patch, field] of [
-    ["renaming", { name: "Neu" }, "name"], ["moving", { place }, "places"]
-  ] as const) {
-    it(`${what} writes one entry with the state before`, async () => {
-      await inChannel((ctx) => {
-        const widget = created(ctx);
-        const seq = lastSeq(ctx);
-        const result = updateWidget(ctx, widget.id, { ...patch, ...identity(widget) }, testActor, NOW + 1);
-        expect(result).toEqual({ ok: true, widget: { ...widget, ...patch,
-          places: [{ overlay: "main", place: "place" in patch ? patch.place : DEFAULT_WIDGET_PLACE }], revision: widget.revision + 1 } });
-        expect(entriesAfter(ctx, seq)).toEqual([{ action: "update", actor_id: testActor.id, element_kind: "widget",
-          element_key: widget.record_id, element_name: "Wörter", after_print: expect.any(String),
-          summary: { fields: [field], ...("name" in patch ? { name: "Neu" } : {}) },
-          before: { id: widget.id, record_id: widget.record_id, kind: "hot_words", name: "Wörter", settings: STORED_SETTINGS,
-            revision: widget.revision, updated_at: NOW,
-            places: [["main", DEFAULT_WIDGET_PLACE.x, DEFAULT_WIDGET_PLACE.y, DEFAULT_WIDGET_PLACE.sw]] } }]);
-      });
+  it("renaming writes one entry with the state before", async () => {
+    await inChannel((ctx) => {
+      const widget = created(ctx);
+      const seq = lastSeq(ctx);
+      const result = updateWidget(ctx, widget.id, { name: "Neu", ...identity(widget) }, testActor, NOW + 1);
+      expect(result).toEqual({ ok: true, widget: { ...widget, name: "Neu", revision: widget.revision + 1 } });
+      expect(entriesAfter(ctx, seq)).toEqual([{ action: "update", actor_id: testActor.id, element_kind: "widget",
+        element_key: widget.record_id, element_name: "Wörter", after_print: expect.any(String),
+        summary: { fields: ["name"], name: "Neu" },
+        before: { id: widget.id, record_id: widget.record_id, kind: "hot_words", name: "Wörter", settings: STORED_SETTINGS,
+          revision: widget.revision, updated_at: NOW,
+          places: [["main", DEFAULT_WIDGET_PLACE.x, DEFAULT_WIDGET_PLACE.y, DEFAULT_WIDGET_PLACE.sw]] } }]);
     });
-  }
+  });
 
   it("changing the settings writes one entry that names them", async () => {
     await inChannel((ctx) => {
@@ -156,12 +150,12 @@ describe("history", () => {
       }
       show(ctx, widget.id);
       const seq = lastSeq(ctx);
-      expect(updateWidget(ctx, widget.id, { place, ...identity(widget) }, testActor, NOW).ok).toBe(true);
+      expect(updateWidget(ctx, widget.id, { name: "Neu", ...identity(widget) }, testActor, NOW).ok).toBe(true);
       const [entry] = entriesAfter(ctx, seq) as Array<{ before: Record<string, unknown> }>;
       expect((entry!.before.places as unknown[][]).map(([overlay]) => overlay)).toEqual(["alt", "main", "zweites"]);
       expect(JSON.stringify(entry)).not.toContain("secret");
       expect(rows(ctx, "SELECT overlay, x FROM widget_place ORDER BY overlay"))
-        .toEqual([{ overlay: "alt", x: 1 }, { overlay: "main", x: 10 }, { overlay: "zweites", x: 1 }]);
+        .toEqual([{ overlay: "alt", x: 1 }, { overlay: "main", x: 3 }, { overlay: "zweites", x: 1 }]);
     });
   });
 
@@ -189,7 +183,7 @@ describe("history", () => {
       const before = state();
       for (const write of [
         () => createWidget(ctx, { kind: "hot_words", name: "Neu" }, testActor, NOW),
-        () => updateWidget(ctx, 1, { name: "Neu", place, ...expected }, testActor, NOW),
+        () => updateWidget(ctx, 1, { name: "Neu", ...expected }, testActor, NOW),
         () => deleteWidget(ctx, 1, expected, testActor, NOW)
       ]) {
         expect(write).toThrow("change_log_failed");
@@ -262,15 +256,12 @@ describe("refused input", () => {
       const widget = created(ctx);
       insertOther(ctx, "Vergeben");
       const before = snapshot(ctx);
-      const update = (patch: { name?: string; settings?: unknown; place?: unknown }) =>
+      const update = (patch: { name?: string; settings?: unknown }) =>
         updateWidget(ctx, widget.id, { ...patch, ...identity(widget) }, testActor, NOW);
       expect(update({ name: "" })).toEqual(invalid("name", "text"));
       expect(update({ name: "x".repeat(41) })).toEqual(invalid("name", "text"));
       expect(update({ name: "Vergeben" })).toEqual(invalid("name", "duplicate"));
       expect(update({ settings: { ...SETTINGS, farbe: "rot" } })).toEqual(invalid("farbe", "unknown"));
-      for (const place of [null, { x: 1, y: 2 }, { x: 1, y: 2, sw: 0 }, { x: 151, y: 2, sw: 10 }]) {
-        expect(update({ name: "Neu", place })).toEqual(invalid("place", "range"));
-      }
       expect(snapshot(ctx)).toEqual(before);
       // Its own name is no duplicate.
       expect(update({ name: "Wörter" }).ok).toBe(true);

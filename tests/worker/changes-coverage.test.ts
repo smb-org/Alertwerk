@@ -106,8 +106,7 @@ const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS,
 const OVERLAYS_ROUTES: Record<string, Coverage> = {
   "GET /overlays": READS, "POST /overlays": logged("Szene anlegen"), "PUT /overlays/*": logged("Szene ändern"),
   "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen"),
-  "PUT /overlays/*/content": logged("Szene speichern"),
-  "PUT /alerts/places": logged("Alert platzieren", "Alert ausschalten"), "PUT /topfi/overlay": logged("Topfi verlegen")
+  "PUT /overlays/*/content": logged("Szene speichern", "Alert platzieren", "Alert ausschalten"), "PUT /topfi/overlay": logged("Topfi verlegen")
 };
 const CHANNEL_OVERLAY_ROUTES: Record<string, Coverage> = { ...OVERLAYS_ROUTES, "POST /overlays/*/rotate": logged("Szenen-Link") };
 
@@ -458,12 +457,12 @@ const CALLS: Record<string, Call> = {
   } },
   "Alert platzieren": { action: "update", kinds: ["alert"], write: async (channel) => {
     const [overlay, alert] = [await newOverlay(channel), await newAlert(channel)];
-    return { method: "PUT", path: "/alerts/places", body: { overlay: overlay.key,
-      alerts: [{ id: alert.id, ...identity(alert), on: true, x: 10, y: 20, sw: 30 }] } };
+    return { method: "PUT", path: `/overlays/${String(overlay.key)}/content`, body: { alerts: [{ id: alert.id,
+      record_id: alert.record_id, on: true, x: { from: 0, to: 10 }, y: { from: 0, to: 20 }, sw: { from: 100, to: 30 } }] } };
   } },
   "Alert ausschalten": { action: "update", kinds: ["alert"], write: async (channel) => {
     const alert = await newAlert(channel);
-    return { method: "PUT", path: "/alerts/places", body: { overlay: "main", alerts: [{ id: alert.id, ...identity(alert), on: false }] } };
+    return { method: "PUT", path: "/overlays/main/content", body: { alerts: [{ id: alert.id, record_id: alert.record_id, on: false }] } };
   } },
   "Szene speichern": { action: "update", kinds: ["alert", "overlay", "settings", "widget"], write: async (channel) => {
     const [overlay, alert, widget] = [await newOverlay(channel), await newAlert(channel), await newWidget(channel)];

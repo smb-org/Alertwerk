@@ -145,7 +145,7 @@ describe("alles in einem", () => {
     else await sql(channel, "DELETE FROM widget_place WHERE widget_id = ? AND overlay = ?", first.id as number, irl.key);
     const other = where === "main" ? second : await banner(channel, "Drei");
     if (where === "irl") await addPlace(channel, other, irl.key);
-    await call(channel, "POST", `/widgets/${String(other.id)}/show`, { overlay: key });
+    await save(channel, key, { widgets: [meant(other, { shown: true })] });
     const [size, wordsAt] = where === "main" ? [MAIN_SIZE, DEFAULT_WIDGET_PLACE] : [{ w: irl.w, h: irl.h }, PLACED];
     const [mainPage, irlPage] = [await pageOf(channel, "main"), await pageOf(channel, irl)];
     const seq = await lastSeq(channel);
@@ -202,7 +202,7 @@ describe("Topfis Geheimnis", () => {
   it("lässt auf sich warten: bis dahin gilt überall der alte Stand, danach beides", async () => {
     const { channel, first } = await stage();
     await withTopfi(channel, "main");
-    await call(channel, "POST", `/widgets/${String(first.id)}/show`, { overlay: "main" });
+    await save(channel, "main", { widgets: [meant(first, { shown: true })] });
     const news = await pageOf(channel, "main");
     const before = await everything(channel);
     await defer(channel);
@@ -251,7 +251,7 @@ describe("Topfis Geheimnis", () => {
 describe("ganz oder gar nicht", () => {
   it("ein Widget ohne Chat unter fünf Änderungen hält alles auf", async () => {
     const { channel, irl, one, words, first, second } = await stage();
-    await call(channel, "POST", `/widgets/${String(first.id)}/show`, { overlay: "main" });
+    await save(channel, "main", { widgets: [meant(first, { shown: true })] });
     const news = await pageOf(channel, "main");
     await channel.rpc.setEventSubSyncStatus!({ status: "failed" });
     const before = await everything(channel);
@@ -266,7 +266,7 @@ describe("ganz oder gar nicht", () => {
   it("eine laufende Runde zählt nach einer Ablehnung weiter", async () => {
     const { channel, words, second } = await stage();
     const empty = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Leer" });
-    await call(channel, "POST", `/widgets/${String(words.id)}/show`, { overlay: "main" });
+    await save(channel, "main", { widgets: [meant(words, { shown: true })] });
     await write(channel, ANNA, "ja");
     expect(await put(channel, "main", { widgets: [meant(words, { shown: false }), meant(second, { shown: true }), meant(empty, { shown: true })] }))
       .toEqual(refused(409, "widget_empty", { kind: "widget", id: empty.id }));
@@ -287,7 +287,7 @@ describe("ganz oder gar nicht", () => {
 describe("Widgets", () => {
   it("nur verschoben: Eingeblendetes bleibt, auch ohne Chat, Ausgeblendetes bleibt aus, die Runde läuft weiter", async () => {
     const { channel, words, first } = await stage();
-    await call(channel, "POST", `/widgets/${String(words.id)}/show`, { overlay: "main" });
+    await save(channel, "main", { widgets: [meant(words, { shown: true })] });
     await write(channel, ANNA, "ja");
     const before = await live(channel);
     const news = await pageOf(channel, "main");
@@ -361,7 +361,7 @@ describe("Widgets", () => {
 
   it("läuft es schon in einer anderen Szene, kommt diese zum Lauf dazu", async () => {
     const { channel, irl, words } = await stage();
-    await call(channel, "POST", `/widgets/${String(words.id)}/show`, { overlay: irl.key });
+    await save(channel, irl.key, { widgets: [meant(words, { shown: true })] });
     await write(channel, ANNA, "ja");
     const run = await live(channel);
     await save(channel, "main", { widgets: [meant(words, { shown: true })] });
@@ -581,6 +581,45 @@ describe("Alerts", () => {
     await save(channel, irl.key, { alerts: [meant(await alertOf(channel, { id: test.alertId }), { on: false })] });
     expect(await alarmAt(channel)).toBeLessThanOrEqual(Date.now());
     await channel.rpc.suppressAlarmsForTest!(true);
+  });
+});
+
+describe("Größe einer weiteren Szene", () => {
+  it("steht mit dem alten Stand in einem Eintrag und lässt Adresse und Plätze, wie sie sind", async () => {
+    const { channel, irl, one } = await stage();
+    await placeAlert(channel.id, irl.key, one.id as number, { x: 5, y: 6, sw: 7 });
+    const stored = async (): Promise<Json> => (await sql(channel, "SELECT * FROM overlay WHERE record_id = ?", irl.key))[0]!;
+    const places = async (): Promise<Json[]> => [...await sql(channel, "SELECT * FROM overlay_alert"), ...await sql(channel, "SELECT * FROM widget_place")];
+    const [before, placed, seq] = [await stored(), await places(), await lastSeq(channel)];
+    await save(channel, irl.key, { size: { from: { w: irl.w, h: irl.h }, to: { w: 720, h: irl.h } } });
+    expect(await stored()).toEqual({ ...before, w: 720, revision: (before.revision as number) + 1, updated_at: expect.any(Number) });
+    expect(await places()).toEqual(placed);
+    expect(await entriesAfter(channel, seq)).toMatchObject([{ action: "update", kind: "overlay", key: irl.key }]);
+    const [{ summary, state }] = await sql(channel, "SELECT summary, before AS state FROM change_element WHERE seq > ?", seq) as [Json];
+    expect(JSON.parse(summary as string)).toEqual({ fields: ["w"] });
+    // The link id is no part of a state.
+    const kept = Object.fromEntries(Object.entries(before).filter(([column]) => column !== "link_id"));
+    expect(JSON.parse(state as string)).toEqual(kept);
+  });
+
+  it("gibt Topfi nur in seiner Szene eine neue Fassung, in derselben Transaktion", async () => {
+    const { channel, irl } = await stage();
+    const gaming = await addOverlay(channel.id, { name: "Gaming" });
+    await withTopfi(channel, irl.key);
+    const version = async (): Promise<number> =>
+      Number((await sql(channel, "SELECT value FROM kv WHERE key = 'topfi_overlay_config_version'"))[0]!.value);
+    const resize = (scene: TestOverlay): Json => ({ size: { from: { w: scene.w, h: scene.h }, to: { w: 720, h: scene.h } } });
+    const before = await version();
+    await sql(channel, `CREATE TRIGGER abbruch BEFORE INSERT ON kv WHEN NEW.key = 'topfi_overlay_config_version'
+      BEGIN SELECT RAISE(ABORT, 'abbruch'); END`);
+    const unchanged = await everything(channel);
+    await expect(put(channel, irl.key, resize(irl))).rejects.toThrow();
+    expect(await everything(channel)).toEqual(unchanged);
+    await sql(channel, "DROP TRIGGER abbruch");
+    await save(channel, gaming.key, resize(gaming));
+    expect(await version()).toBe(before);
+    await save(channel, irl.key, resize(irl));
+    expect(await version()).toBe(before + 1);
   });
 });
 
