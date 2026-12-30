@@ -90,6 +90,10 @@
 .scene-widget{cursor:move}
 .scene-widget::after{position:absolute;inset:0;border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);pointer-events:none;content:""}
 .scene-widget-name{display:grid;place-items:center;height:100%;padding:0 8px;background:var(--color-scrim);font-size:12px;font-weight:700;line-height:1.2;text-align:center;overflow-wrap:anywhere}
+/* Name und Host je in einer Zeile, gekürzt statt umbrochen; der Tooltip nennt sie ganz. */
+.scene-widget-page{grid-template-columns:minmax(0,1fr);align-content:center;justify-items:stretch}
+.scene-widget-page>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-widget-page>span+span{color:var(--color-muted);font-weight:400}
 .scene-widget.is-selected{outline:none}
 .scene-widget.is-selected::after{border:2px solid var(--color-signal)}
 /* Hier ausgeschaltet und nur zu sehen, solange gewählt: Der Inhalt ist blass, Schild und Anfasser nicht. */

@@ -129,7 +129,10 @@ function ElementBody({ channelId, element, showPreview, sceneNames }: {
   });
   const rows = changedRows(element, new Map((media.data?.media ?? []).map((item) => [item.id, item.name])),
     sceneNames);
-  const facts = !changed && element.kind in factFields ? flatState(element.kind, before ?? after) : null;
+  const stored = !changed && element.kind in factFields ? flatState(element.kind, before ?? after) : null;
+  // Den Host einer beim Anlegen eingetragenen Adresse nennt nur der Eintrag.
+  const host = element.summary.address_host;
+  const facts = stored !== null && typeof stored === "object" && typeof host === "string" ? { ...stored, address: host } : stored;
   const sentences = element.kind === "rule" && !changed
     ? [before !== null ? ["Vorher", ruleSentence(before, refs)] : null, after !== null ? ["Nachher", ruleSentence(after, refs)] : null]
       .filter((item): item is [string, string | null] => item !== null) : [];

@@ -250,3 +250,20 @@ describe("channel admin while the target stream runs", () => {
     expect(dialog).toHaveTextContent("Ungespeicherte Änderungen in offenen Fenstern dieses Kanals lassen sich danach nicht mehr speichern.");
   });
 });
+
+describe("Import dialog", () => {
+  it("nennt schon vor der Wahl der Datei, dass Adressen fremder Seiten verloren gehen", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user_id: "2222", super_admin: true,
+      channels: [channel({ role: "admin" })] })));
+    renderDashboard(<ChannelsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Verwaltung für Fixture Channel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Konfiguration importieren" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Adressen fremder Seiten gehen dabei verloren. Sie stehen weder in der Datei noch im " +
+      "Änderungsverlauf. Trage sie danach neu ein.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Bleibt:").parentElement)
+      .toHaveTextContent("Medien, Zugangsdaten, Team, Links der Szenen, Ereignisse und Szenen");
+    expect(dialog.querySelector("[data-import-run]")).toBeDisabled();
+  });
+});

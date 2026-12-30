@@ -282,9 +282,11 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
         style={{ left: `${String(dragGeometry?.x ?? place.x)}%`, top: `${String(dragGeometry?.y ?? place.y)}%`,
           width: `${String(dragGeometry?.w ?? place.sw)}%`, aspectRatio: String(aspectOfWidget(widget)), zIndex: selected ? 10 : 0 }}
         onClick={(event) => click(event, target)} onKeyDown={(event) => onKey(event, target)}>
-        {isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>
+        {widget.kind === "web_page" ? <WebPagePlaceholder name={widget.name} host={widget.address_host} />
+          : isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>
           : active && <WidgetScenePreview id={widget.id} kind={widget.kind} name={widget.name} settings={widget.settings} media={media} />}
-        {!isOn && !isWidgetEmpty(widget) && <span className="scene-frame-name">{widget.name} · ausgeblendet</span>}
+        {/* Ein Kasten mit dem Namen trägt kein Schild: Es läge in einer kleinen Szene auf der Schrift. */}
+        {!isOn && !isWidgetEmpty(widget) && widget.kind !== "web_page" && <span className="scene-frame-name">{widget.name} · ausgeblendet</span>}
         {selected && <CornerHandles name={widget.name} disabled={disabled} />}
       </div>;
     })}
@@ -304,6 +306,13 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
     })()}
     <div className="scene-guides" data-scene-guides aria-hidden="true" />
   </div>;
+}
+
+/** Eine fremde Seite lädt nie im Dashboard. Von ihrer Adresse steht hier nur der Host. */
+function WebPagePlaceholder({ name, host }: { name: string; host: string | null }) {
+  return <span className="scene-widget-name scene-widget-page">
+    <span title={name}>{name}</span><span title={host ?? undefined}>{host ?? "Adresse fehlt"}</span>
+  </span>;
 }
 
 /** Was ein Alert zeigt. Eigene Komponente, damit ein Zug an vielen ihren Inhalt nicht jedes Mal neu rechnet. */

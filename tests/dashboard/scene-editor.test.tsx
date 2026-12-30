@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as editorPreview from "../../src/dashboard/editor/preview";
 import { alertWith, contents, drag, irl, mainSize, openScene, pointer, row, rowNames, save, saveState, scene, server, startServer, target,
   type, widget } from "./scene-editor-utils";
+import type { WidgetView } from "../../src/shared/widgets";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -197,5 +198,51 @@ describe("Wechsel der Szene", () => {
     fireEvent.blur(input);
     await act(() => new Promise((done) => setTimeout(done, 20)));
     expect(server.sent).toEqual([]);
+  });
+});
+
+describe("Fremde Seite in der Szene", () => {
+  const page = (patch: Partial<WidgetView> = {}) => widget([{ overlay: "main", place: { x: 10, y: 20, sw: 25 } }], {
+    kind: "web_page", name: "Spendenziel", settings: { v: 1, w: 800, h: 600 } as WidgetView["settings"], chat: "not_needed",
+    address_host: "widget.example", address_revision: 3, live: { shown_at: 1, hide_at: 2, notice: null }, ...patch });
+  const texts = () => [...target("widget:7")!.querySelectorAll(".scene-widget-page > span")].map((line) => line.textContent);
+
+  it("steht als Platzhalter mit Name und Host da, auch eingeblendet, ohne Rahmen", async () => {
+    server.widgets = [page()];
+    await openScene("main");
+    const box = target("widget:7")!;
+    expect(box).toHaveStyle({ left: "10%", top: "20%", width: "25%" });
+    expect(Number.parseFloat(box.style.aspectRatio)).toBeCloseTo(800 / 600, 5);
+    expect(texts()).toEqual(["Spendenziel", "widget.example"]);
+    expect([...box.querySelectorAll(".scene-widget-page > span")].map((line) => line.getAttribute("title")))
+      .toEqual(["Spendenziel", "widget.example"]);
+    expect(box.querySelector(".scene-frame-name")).toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("sagt ohne Adresse, dass sie fehlt", async () => {
+    server.widgets = [page({ address_host: null, address_revision: null, live: null, shown_in: [] })];
+    await openScene("main");
+    fireEvent.click(row("widget:7")!);
+    expect(texts()).toEqual(["Spendenziel", "Adresse fehlt"]);
+    expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("trägt auch ausgeblendet nur Name und Host, ohne Schild darüber", async () => {
+    server.widgets = [page({ live: null, shown_in: [] })];
+    await openScene("main");
+    fireEvent.click(row("widget:7")!);
+    expect(texts()).toEqual(["Spendenziel", "widget.example"]);
+    expect(target("widget:7")).toHaveClass("is-off");
+    expect(target("widget:7")!.querySelector(".scene-frame-name")).toBeNull();
+  });
+
+  it("lässt sich wie jedes Widget ziehen und speichern", async () => {
+    server.widgets = [page()];
+    await openScene("main");
+    drag("widget:7", [50, 0]);
+    await save();
+    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", x: { from: 10, to: 15 } }] }]);
+    expect(texts()).toEqual(["Spendenziel", "widget.example"]);
   });
 });

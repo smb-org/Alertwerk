@@ -212,6 +212,8 @@ describe("Meldungen", () => {
       .toBe("Speichern geht mit dieser Version von Alertwerk nicht. Dein Entwurf bleibt hier, bis du die Seite neu lädst.");
     expect(saveRefusedText(new ApiError(409, "widget_empty", { kind: "widget", id: 7 }), "Hot Words"))
       .toMatch(/^„Hot Words“ lässt sich nicht einblenden: .+ Nichts ist gespeichert\.$/u);
+    expect(saveRefusedText(new ApiError(409, "widget_empty", { kind: "widget", id: 7 }), "Spendenziel", "web_page"))
+      .toBe("„Spendenziel“ lässt sich nicht einblenden: Adresse fehlt. Nichts ist gespeichert.");
   });
 
   it("lässt lange Fehlertexte länger stehen als kurze", () => {

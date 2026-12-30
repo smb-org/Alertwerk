@@ -120,8 +120,11 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
     <h2 id="ch-import-title">Konfiguration in {name} importieren</h2>
     <p><strong>Ersetzt:</strong> alle Regeln, Alerts, Listen, Zähler, Widgets und die Einstellungen (Grenzen,
       Zeitzone, Follow-Welle, Szene, Sperrbegriffe, Stimme).</p>
-    <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen, Ereignisse und Szenen, die nicht in der
-      Datei stehen. Weitere Szenen werden nach dem Namen zugeordnet: Eine umbenannte wird neu angelegt und bekommt
+    {/* Fest statt nach dem Inhalt der Datei: So fehlt der Hinweis nie. */}
+    <p>Adressen fremder Seiten gehen dabei verloren. Sie stehen weder in der Datei noch im Änderungsverlauf. Trage sie
+      danach neu ein.</p>
+    <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Links der Szenen, Ereignisse und Szenen, die nicht
+      in der Datei stehen. Weitere Szenen werden nach dem Namen zugeordnet: Eine umbenannte wird neu angelegt und bekommt
       eine neue Adresse. Nimmst du den Import zurück, bleiben neu angelegte Szenen stehen.</p>
     <p>Der ersetzte Stand wird im Änderungsverlauf gesichert. Ungespeicherte Änderungen in offenen Fenstern dieses
       Kanals lassen sich danach nicht mehr speichern.</p>

@@ -83,8 +83,11 @@ export function conflictText({ draft, removed, changed }: Reconciled): string {
 /** Codes, mit denen der Server das Einblenden eines Widgets ablehnt. */
 const showRefused = new Set(["chat_unavailable", "widget_empty", "channel_suspended"]);
 
-/** Der Server hat das Speichern einer Szene aus eigenem Grund abgelehnt. `name` ist das Element, das er meint. */
-export function saveRefusedText(error: ApiError, name: string | undefined): string {
+/**
+ * Der Server hat das Speichern einer Szene aus eigenem Grund abgelehnt. `name` ist das Element, das er meint,
+ * `widgetKind` seine Art, wenn es ein Widget ist.
+ */
+export function saveRefusedText(error: ApiError, name: string | undefined, widgetKind?: string): string {
   const { code, data } = error;
   if (code === "not_found") {
     return "Speichern geht mit dieser Version von Alertwerk nicht. Dein Entwurf bleibt hier, bis du die Seite neu lädst.";
@@ -92,7 +95,9 @@ export function saveRefusedText(error: ApiError, name: string | undefined): stri
   if (code === "body_too_large") return `Das sind zu viele Änderungen auf einmal. ${NOT_SAVED}`;
   if (name === undefined) return sceneErrorText(error);
   if (data?.kind === "widget" && showRefused.has(code)) {
-    return `„${name}“ lässt sich nicht einblenden: ${widgetErrorText(error)} ${NOT_SAVED}`;
+    // Einer fremden Seite kann nur die Adresse fehlen.
+    const reason = code === "widget_empty" && widgetKind === "web_page" ? "Adresse fehlt." : widgetErrorText(error);
+    return `„${name}“ lässt sich nicht einblenden: ${reason} ${NOT_SAVED}`;
   }
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
 }

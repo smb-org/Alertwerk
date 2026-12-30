@@ -334,6 +334,17 @@ describe("Jemand anderes war schneller", () => {
     expect(isOn("widget:7")).toBe(true);
     await waitFor(() => expect(saveButton()).toBeEnabled());
   });
+
+  it("nennt bei einer fremden Seite, deren Adresse inzwischen weg ist, den Grund", async () => {
+    server.widgets = [{ ...server.widgets[0]!, kind: "web_page", name: "Spendenziel", address_host: "widget.example",
+      address_revision: 3 }];
+    await openScene("irl");
+    fireEvent.click(eye("widget:7"));
+    server.refuse = () => Response.json({ error: "widget_empty", kind: "widget", id: 7 }, { status: 409 });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("„Spendenziel“ lässt sich nicht einblenden: Adresse fehlt. Nichts ist gespeichert."))
+      .toBeInTheDocument();
+  });
 });
 
 describe("Gespeichert, aber nicht geladen", () => {
