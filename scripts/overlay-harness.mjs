@@ -2,8 +2,8 @@
  * Test stand for the overlay page: bundles `stage.ts`, runs the generated browser script in a happy-dom window with a
  * clock the test controls, and replaces sockets and media elements by fakes. `entry` may point to the `stage.ts` of
  * another checkout, so two versions of the page can be compared by their `log`. `clientClockSkewMs` sets `Date.now()` of the
- * page wrong by that much. `fetch` answers the requests of the page; without it they fail. `session` is what its
- * `sessionStorage` holds when it loads.
+ * page wrong by that much. `obsstudio` is `window.obsstudio` of the page; without it the page is not in OBS. `fetch` answers
+ * the requests of the page; without it they fail. `session` is what its `sessionStorage` holds when it loads.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -60,7 +60,7 @@ async function bundleClientScript(entry) {
  * A rejected `play()` reaches the page in a microtask: `advanceTo` to the current time delivers it.
  */
 export async function createOverlayHarness({ entry = fileURLToPath(new URL("../src/stage.ts", import.meta.url)),
-  clientClockSkewMs = 0, fetch, session = {} } = {}) {
+  clientClockSkewMs = 0, fetch, session = {}, obsstudio } = {}) {
   const script = await overlayClientScript(entry);
   let currentTime = 0;
   const log = [];
@@ -115,7 +115,9 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     }
   }
 
-  const browserWindow = new Window();
+  const browserWindow = new Window({ settings: { disableIframePageLoading: true },
+    // Without the report about every frame that happy-dom does not load.
+    console: { ...console, error: (...values) => { if (values[0]?.name !== "NotSupportedError") console.error(...values); } } });
   const document = browserWindow.document;
   document.body.innerHTML = '<div id="widgets"></div><div id="root"><div id="canvas"></div></div>';
   const canvas = document.getElementById("canvas");
@@ -276,7 +278,8 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     Number,
     Array,
     Promise,
-    ...(fetch ? { fetch } : {})
+    ...(fetch ? { fetch } : {}),
+    ...(obsstudio === undefined ? {} : { obsstudio })
   };
   runInNewContext(script, browserContext);
   const [link] = sockets;

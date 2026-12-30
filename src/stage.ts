@@ -71,7 +71,8 @@ export function renderOverlayHtml(token: string, workerOrigin: string, topfi: To
   const topfiFrameSrc = topfi ? topfiFrameSource(topfi) : null;
   const topfiRuntime = topfi && topfiFrameSrc
     ? { expectedOrigin: new URL(topfiFrameSrc).origin, scene: topfi.scene, version: topfi.configVersion ?? 0 } : null;
-  const frameDirective = topfiFrameSrc ? `frame-src ${new URL(topfiFrameSrc).origin}` : "frame-src 'none'";
+  // Fremde Seiten kommen von beliebigen Hosts. Topfis Herkunft steht trotzdem da: Mit ihr ist die Seite ausgeliefert.
+  const frameDirective = `frame-src https:${topfiFrameSrc ? ` ${new URL(topfiFrameSrc).origin}` : ""}`;
   const baseBody = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}#canvas{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}#widgets{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;z-index:1;pointer-events:none}#root{z-index:2}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="widgets"></div><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token, topfiRuntime, Date.now())}</script></body></html>`;
   const topfiStyles = topfi && topfiFrameSrc
     ? `<style nonce="${nonce}">#root{pointer-events:none}#topfi-canvas{position:absolute;left:50%;top:50%;width:${topfi.scene.w}px;height:${topfi.scene.h}px;overflow:hidden;transform-origin:center center;z-index:0;transform:translate(-50%,-50%) scale(1)}#topfi{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}</style>`
@@ -1397,6 +1398,28 @@ export function overlayFlushTopfiConfig(state: OverlayTopfiRuntimeState): void {
   if (state.frame.src !== nextSrc) state.frame.src = nextSrc;
 }
 
+/**
+ * Ob die Seite fremde Seiten einbetten darf. OBS gibt jedem Rahmen `window.obsstudio` und prüft dessen Aufrufe nur gegen
+ * die Seitenberechtigungen der Browserquelle: Über Stufe 1, „Lesezugriff auf OBS-Statusinformation“, könnte eine fremde
+ * Seite mehr als lesen. `decide` läuft genau einmal, ohne OBS noch im selben Schritt; ohne Antwort in 2 s heißt es nein.
+ */
+export function overlayWebPagesAllowed(obsstudio: unknown, decide: (allowed: boolean) => void): void {
+  if (obsstudio === undefined) {
+    decide(true);
+    return;
+  }
+  let decided = false;
+  const settle = (level: unknown): void => {
+    if (decided) return;
+    decided = true;
+    clearTimeout(timer);
+    decide(level === 0 || level === 1);
+  };
+  const timer = setTimeout(() => settle(null), 2_000);
+  try { (obsstudio as { getControlLevel: (answer: (level: unknown) => void) => void }).getControlLevel(settle); }
+  catch { settle(null); }
+}
+
 function socketClientRuntime(): string {
   return `const createSocketClient=(token,route,handlers)=>{
     let socket=null,retry=0,failures=0,stopped=false,reloadRequested=false,reconnectTimer=null,heartbeatTimer=null,watchdogTimer=null,stableTimer=null;
@@ -1513,8 +1536,12 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const renderWidgets=${renderWidgets.toString()};
     const renderWidgetData=${renderWidgetData.toString()};
     const clearWidgets=${clearWidgets.toString()};
+    const overlayWebPagesAllowed=${overlayWebPagesAllowed.toString()};
     const textImageAt=${textImageAt.toString()};
     const textImageSize=${textImageSize.toString()};
+    // Einmal gefragt, bevor es einen fremden Rahmen gibt; null, solange die Antwort aussteht. So lange wartet das erste hello.
+    let webPages=null,waitingHello=null;
+    overlayWebPagesAllowed(globalThis.obsstudio,allowed=>{webPages=allowed;const hello=waitingHello;waitingHello=null;if(hello)hello();});
     const root=document.getElementById('root');
     const canvas=document.getElementById('canvas');
     const topfiState=JSON.parse(${topfiConfig});
@@ -1628,7 +1655,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       if(!scene||!(scene.w>0)||!(scene.h>0)||!Array.isArray(items))return;
       widgetScene={w:scene.w,h:scene.h};sizeWidgets();
       if(Number.isFinite(now))clockAhead+=Math.max(0,now-serverNow());
-      renderWidgets(widgetLayer,widgetScene,items,serverNow(),{at:textImageAt,size:textImageSize});hideDueWidgets();
+      renderWidgets(widgetLayer,widgetScene,items,serverNow(),{at:textImageAt,size:textImageSize},
+        webPages?{blockedOrigin:topfiState.cspOrigin||null}:null);hideDueWidgets();
     };
     const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
     const dropEntrance=(playing,state)=>{
@@ -2090,10 +2118,13 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     let heldPrefetch=[];
     const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
-      onOpen:(socket,sendSocket)=>{
-        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',...(obsSettings?['obs']:[])]});
-        if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
-        if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
+      onOpen:(_socket,sendSocket)=>{
+        const hello=()=>{
+          sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]});
+          if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
+          if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
+        };
+        if(webPages===null)waitingHello=hello;else hello();
       },
       onMessage:(event)=>{
         let value;try{value=JSON.parse(event.data)}catch{return}if(!value||typeof value!=='object')return;
@@ -2107,7 +2138,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         else if(value.t==='widgets')showWidgets(value.scene,value.items,value.now);
         else if(value.t==='widget_data')renderWidgetData(widgetLayer,value.id,value.data);
       },
-      onClose:(_event,ended)=>{if(active&&active.waiting)discard(active);if(ended)dropWidgets();},
+      onClose:(_event,ended)=>{waitingHello=null;if(active&&active.waiting)discard(active);if(ended)dropWidgets();},
       onGone:()=>dropWidgets(),
       beforeReload:requestSafeReload
     });
@@ -2127,7 +2158,7 @@ export function renderGoalHtml(token: string, workerOrigin: string, counter: str
   const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Ziel</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;color:#fff;font:700 8vh system-ui}#goal{position:fixed;left:8%;right:8%;bottom:8%;height:18vh;box-sizing:border-box;display:grid;grid-template-rows:1fr 22%;gap:1.2vh;align-items:center;text-shadow:0 2px 8px #0008}#goal-label{min-height:1.1em;max-height:1.2em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:7vh}#goal-track{height:100%;position:relative;overflow:hidden;border-radius:999px;background:#ffffff55}#goal-fill{position:absolute;inset:0 auto 0 0;width:100%;transform:scaleX(0);transform-origin:left center;border-radius:inherit;background:#e9a23b;transition:transform 250ms ease}#goal-value{position:absolute;right:0;bottom:calc(22% + 1.2vh);font-size:4vh;font-variant-numeric:tabular-nums}#goal-track[hidden]{visibility:hidden}</style></head><body><section id="goal" aria-live="polite"><div id="goal-label"></div><div id="goal-track" role="progressbar" aria-valuemin="0" aria-valuenow="0"><div id="goal-fill"></div></div><div id="goal-value"></div></section>${counterScript ? `<script nonce="${nonce}">${counterScript}</script>` : ""}</body></html>`;
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
 }
 

@@ -380,7 +380,7 @@ describe("Zeichnung", () => {
       return [line.children[1]!.textContent, line.lastElementChild!.textContent, bar.style.width, bar.style.minWidth];
     });
     widgetRender.renderWidgets(stage, { w: 1920, h: 1080 }, [{ ...item, data: { persons: 0, fixed: true, rows: rows(...Array<number>(10).fill(0)) } }], 1,
-      { at: textImageAt, size: textImageSize });
+      { at: textImageAt, size: textImageSize }, null);
     expect(shown()).toEqual(rows(...Array<number>(10).fill(0)).map(({ label }) => [label, "0", "0%", "0"]));
     draw({ persons: 2, fixed: true, rows: rows(4, 1, 0) });
     expect(shown()).toEqual([["Antwort 1", "4", "100%", "4px"], ["Antwort 2", "1", "25%", "4px"], ["Antwort 3", "0", "0%", "0"]]);

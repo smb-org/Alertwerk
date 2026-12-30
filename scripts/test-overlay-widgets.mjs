@@ -91,9 +91,150 @@ async function check(name, run) {
 
 await check("hello names all capabilities", async () => {
   const page = await open();
-  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "obs"]);
+  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "web_page", "obs"]);
   await page.close();
 });
+
+// Fremde Seiten (docs/designs/html-widgets.md): Die Seitenberechtigungen der Browserquelle entscheiden, ob es sie gibt.
+const ADDRESS = "https://widget.example/overlay?k=geheim";
+const webPage = (values) => ({ id: 7, kind: "web_page", hide: YEARS, settings: { w: 800, h: 600 },
+  data: { address: ADDRESS, since: 5 }, ...values });
+const framesOf = (page) => [...page.layer.querySelectorAll("iframe")];
+const messagesOf = (socket) => socket.sent.map((text) => JSON.parse(text));
+const webPageCapOf = (socket) => messagesOf(socket).filter(({ t }) => t === "hello")
+  .map(({ caps }) => caps.filter((cap) => cap.startsWith("web_page")).join());
+const channelSockets = (page) => page.sockets.filter(({ url }) => url.includes("/ws?r="));
+/** OBS, das die Frage nach der Stufe festhält; der Test antwortet selbst. */
+const holdingObs = () => {
+  const asked = [];
+  return { asked, obsstudio: { getControlLevel: (answer) => { asked.push(answer); } } };
+};
+
+await check("outside of OBS hello goes out at once, and a web page is shown", async () => {
+  const page = await open();
+  assert.deepEqual(webPageCapOf(page.link), ["web_page"]);
+  assert.equal(page.sent[0].at, 0);
+  assert.equal(page.openTimers().some(({ delay }) => delay === 2_000), false);
+  page.show([webPage()]);
+  assert.deepEqual(framesOf(page).map((frame) => frame.getAttribute("src")), [ADDRESS]);
+  await page.close();
+});
+
+for (const [level, cap] of [[0, "web_page"], [1, "web_page"], ...[2, 3, 4, 5, -1, 0.5, Number.NaN, "1", null, undefined].map((other) => [other, "web_page_denied"])]) {
+  await check(`OBS answers the level ${JSON.stringify(level) ?? "undefined"}`, async () => {
+    const { asked, obsstudio } = holdingObs();
+    const page = await open({ obsstudio });
+    await page.advanceTo(13);
+    assert.deepEqual(page.link.sent, [], "hello waits for the answer");
+    page.show([webPage()]);
+    assert.deepEqual(framesOf(page), [], "no frame before the answer");
+    asked[0](level);
+    assert.deepEqual(webPageCapOf(page.link), [cap]);
+    assert.equal(page.sent[0].at, 13);
+    page.show([webPage(), { id: 2 }]);
+    assert.equal(framesOf(page).length, cap === "web_page" ? 1 : 0);
+    assert.ok(page.shown().includes(2), "the other widgets stay");
+    await page.advanceTo(5_000);
+    assert.equal(asked.length, 1);
+    assert.equal(messagesOf(page.link).length, 1);
+    await page.close();
+  });
+}
+
+for (const [name, obsstudio] of [["without the function", {}], ["the function throws", { getControlLevel() { throw new Error("nein"); } }],
+  ["not an object", null]]) {
+  await check(`OBS cannot tell its level: ${name}`, async () => {
+    const page = await open({ obsstudio });
+    assert.deepEqual(webPageCapOf(page.link), ["web_page_denied"]);
+    assert.equal(page.sent[0].at, 0, "without waiting");
+    page.show([webPage()]);
+    assert.deepEqual(framesOf(page), []);
+    await page.close();
+  });
+}
+
+await check("OBS does not answer for two seconds, and an answer after that changes nothing", async () => {
+  const { asked, obsstudio } = holdingObs();
+  const page = await open({ obsstudio });
+  await page.advanceTo(1_999);
+  assert.deepEqual(page.link.sent, []);
+  await page.advanceTo(2_000);
+  assert.deepEqual(webPageCapOf(page.link), ["web_page_denied"]);
+  asked[0](1);
+  page.show([webPage()]);
+  assert.deepEqual(framesOf(page), []);
+  assert.equal(messagesOf(page.link).length, 1, "one hello");
+  page.send(alertOf("played"));
+  await page.advanceTo(8_000);
+  assert.deepEqual(page.sent.filter(({ t }) => t !== "hello").map(({ t, id }) => [t, id]), [["started", "played"], ["done", "played"]]);
+  await page.close();
+});
+
+await check("the connection breaks while the page waits for OBS: one hello per socket, one question", async () => {
+  const { asked, obsstudio } = holdingObs();
+  const page = await open({ obsstudio });
+  page.link.dispatch("close", { code: 1006, reason: "" });
+  await page.advanceTo(1_500);
+  const second = channelSockets(page).at(-1);
+  assert.notEqual(second, page.link);
+  second.dispatch("open");
+  assert.deepEqual(second.sent, []);
+  asked[0](1);
+  assert.deepEqual(channelSockets(page).map(webPageCapOf), [[], ["web_page"]]);
+  second.dispatch("close", { code: 1006, reason: "" });
+  await page.advanceTo(10_000);
+  const third = channelSockets(page).at(-1);
+  third.dispatch("open");
+  assert.deepEqual(channelSockets(page).map(webPageCapOf), [[], ["web_page"], ["web_page"]], "known from now on");
+  assert.equal(asked.length, 1);
+  await page.close();
+});
+
+await check("OBS answers while the page is not connected", async () => {
+  const { asked, obsstudio } = holdingObs();
+  const page = await open({ obsstudio });
+  page.link.dispatch("close", { code: 1006, reason: "" });
+  asked[0](4);
+  await page.advanceTo(1_500);
+  const second = channelSockets(page).at(-1);
+  second.dispatch("open");
+  assert.deepEqual(channelSockets(page).map(webPageCapOf), [[], ["web_page_denied"]]);
+  await page.close();
+});
+
+await check("a web page keeps its frame while others come and go and without a connection", async () => {
+  const page = await open();
+  page.show([webPage()]);
+  const [frame] = framesOf(page);
+  const touched = [];
+  new page.window.MutationObserver((records) => touched.push(...records.flatMap((record) => [...record.addedNodes, ...record.removedNodes])))
+    .observe(page.layer, { childList: true });
+  page.show([{ id: 1 }, webPage({ name: "Neu", place: { x: 0, y: 0, sw: 100 } }), textImage([{ text: "a" }], { id: 3 })]);
+  page.link.dispatch("close", { code: 1006, reason: "" });
+  await page.advanceTo(1_500);
+  assert.deepEqual(framesOf(page), [frame]);
+  const second = channelSockets(page).at(-1);
+  second.dispatch("open");
+  page.show([webPage()], SCENE, second);
+  await page.advanceTo(page.now());
+  assert.deepEqual(framesOf(page), [frame]);
+  assert.ok(touched.length > 0 && !touched.includes(page.widget(7)), "never taken out or put in again");
+  page.show([webPage({ data: { address: ADDRESS, since: 6 } })], SCENE, second);
+  assert.equal(framesOf(page).length, 1);
+  assert.notEqual(framesOf(page)[0], frame, "hidden and shown again in between");
+  assert.equal(JSON.stringify([page.log, page.sockets.map(({ sent }) => sent)]).includes("widget.example"), false, "the address goes nowhere");
+  await page.close();
+});
+
+for (const reason of ["channel_suspended", "link_rotated"]) {
+  await check(`closing with ${reason} removes a web page`, async () => {
+    const page = await open();
+    page.show([webPage()]);
+    page.link.dispatch("close", { code: 1008, reason });
+    assert.deepEqual(framesOf(page), []);
+    await page.close();
+  });
+}
 
 await check("order of the layers", () => {
   const topfi = { overlayUrl: "https://topfi.example/widget#key=k", embed: { x: 1200, foot: 800, size: 500, subtitles: false },
