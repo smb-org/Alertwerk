@@ -79,10 +79,10 @@ async function adoptShown(queryClient: QueryClient, channelId: string, recordId:
  * Melden und `keys.widgets` neu laden muss dann der Aufrufer; `run` wirft weiterhin.
  *
  * `queueSwitches`: Ein Aufruf von `showWidget` oder `hideWidget`, während einer läuft, wartet, statt auszufallen. Für
- * Aufrufer mit vielen Widgets, die einen zweiten Klick auf dasselbe selbst abfangen.
+ * Aufrufer mit vielen Widgets, die einen zweiten Klick auf dasselbe selbst abfangen. `queueSaves`: ebenso für `saveWidget`.
  */
-export function useWidgetWrites(channelId: string, { onSaveError, queueSwitches = false }: {
-  onSaveError?: (error: unknown, variables: WidgetSave) => void; queueSwitches?: boolean } = {}) {
+export function useWidgetWrites(channelId: string, { onSaveError, queueSwitches = false, queueSaves = false }: {
+  onSaveError?: (error: unknown, variables: WidgetSave) => void; queueSwitches?: boolean; queueSaves?: boolean } = {}) {
   const queryClient = useQueryClient();
   const api = channelApi(channelId);
   const shared = { channelId, resource: "widgets", errorText: widgetErrorText };
@@ -112,6 +112,7 @@ export function useWidgetWrites(channelId: string, { onSaveError, queueSwitches 
   const saveWidget = useWrite<WidgetSave, WidgetView>({
     ...shared,
     onError: onSaveError,
+    queue: queueSaves,
     onSaved: (saved) => adoptSavedWidget(queryClient, channelId, saved),
     fn: ({ id, ...body }) => send(`/${String(id)}`, "PUT", body)
   });

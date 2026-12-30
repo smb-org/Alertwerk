@@ -27,8 +27,12 @@ export interface TopfiResponse {
   scene_place: ScenePlace;
 }
 
-/** `commitWidget` meldet selbst; ohne diese Angabe böte `useWrite` an, den Entwurf der Seite „Widgets“ zu verwerfen. */
-const handledByCaller = { onSaveError: () => undefined };
+/**
+ * `commitWidget` meldet selbst; ohne diese Angabe böte `useWrite` an, den Entwurf der Seite „Widgets“ zu verwerfen.
+ * `putWidget` wartet erst und schreibt dann mit dem `run` vom Klick: Ohne `queueSaves` gälte dort der Schreibvorgang von
+ * damals noch als laufend, und der Klick ginge still verloren.
+ */
+const placementWrites = { onSaveError: () => undefined, queueSaves: true };
 const CONFLICT = "Diese Platzierung wurde inzwischen geändert – neu geladen.";
 const RELOAD_FAILED = "Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.";
 
@@ -116,7 +120,7 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
   widgetsQuery: UseQueryResult<WidgetView[]>;
 }): ScenePlacements {
   const queryClient = useQueryClient();
-  const { saveWidget } = useWidgetWrites(channelId, handledByCaller);
+  const { saveWidget } = useWidgetWrites(channelId, placementWrites);
   const [busyAlertIds, setBusyAlertIds] = useState<ReadonlySet<number>>(() => new Set());
   const [pendingFrames, setPendingFrames] = useState<readonly PendingFrame[]>([]);
   const [topfiBusy, setTopfiBusy] = useState(false);

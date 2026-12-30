@@ -327,6 +327,67 @@ describe("Hinzufügen und Herausnehmen", () => {
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
   });
 
+  it("legt schnell nacheinander Hinzugefügtes alles in die Szene", async () => {
+    server.widgets = [widget([]), quote([]), widget([], { id: 9, record_id: "record-c", name: "Uhr" })];
+    await openScene("irl");
+    const release = holdWrites();
+    fireEvent.click(button("Hinzufügen: Wortliste"));
+    // Die nächsten beiden Klicks fallen in ein Bild, in dem schon geschrieben wird.
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    await settle();
+    fireEvent.click(button("Hinzufügen: Zitat"));
+    fireEvent.click(button("Hinzufügen: Uhr"));
+    await settle();
+    expect(server.sent.map(({ path }) => path)).toEqual(["/widgets/7"]);
+    await release();
+    await waitFor(() => expect(server.widgets.map(({ places }) => places.map(({ overlay }) => overlay))).toEqual([["irl"], ["irl"], ["irl"]]));
+    expect(server.sent.map(({ path }) => path)).toEqual(["/widgets/7", "/widgets/8", "/widgets/9"]);
+    await waitFor(() => expect(row("widget:9")).not.toBeNull());
+  });
+
+  it("nimmt schnell nacheinander alles Verlangte heraus, einen Doppelklick zählt es einmal", async () => {
+    server.widgets = [widget(inBoth), quote(inBoth)];
+    await openScene("irl");
+    const release = holdWrites();
+    fireEvent.click(row("widget:7")!);
+    fireEvent.click(button("Herausnehmen: Wortliste"));
+    await settle();
+    fireEvent.click(button("Herausnehmen: Wortliste"));
+    fireEvent.click(row("widget:8")!);
+    fireEvent.click(button("Herausnehmen: Zitat"));
+    await release();
+    await waitFor(() => expect(server.widgets.map(({ places }) => places)).toEqual([[inBoth[0]], [inBoth[0]]]));
+    await settle();
+    expect(server.sent.map(({ path }) => path)).toEqual(["/widgets/7", "/widgets/8"]);
+  });
+
+  it("nimmt ein Widget auch heraus, während sein getippter Platz noch geschrieben wird", async () => {
+    server.widgets = [widget(inBoth), quote(inBoth)];
+    await openScene("irl");
+    const release = holdWrites();
+    await type("widget:7", "Wortliste X %", "12");
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    await settle();
+    fireEvent.click(button("Herausnehmen: Wortliste"));
+    await release();
+    expect(await screen.findByText("Aus der Szene genommen.")).toBeInTheDocument();
+    expect(server.sent.map(({ body }) => body)).toMatchObject([{ place: { x: 12 }, expected_revision: 3 }, { place: null, expected_revision: 4 }]);
+  });
+
+  it("meldet, was beim schnellen Hinzufügen scheitert, und legt das nächste trotzdem hinein", async () => {
+    server.widgets = [widget([]), quote([])];
+    await openScene("irl");
+    server.refuse = ({ path }) => path === "/widgets/7" ? Response.json({ error: "internal" }, { status: 500 }) : null;
+    const release = holdWrites();
+    fireEvent.click(button("Hinzufügen: Wortliste"));
+    await settle();
+    fireEvent.click(button("Hinzufügen: Zitat"));
+    await release();
+    await waitFor(() => expect(server.widgets[1]!.places).toHaveLength(1));
+    expect(server.widgets[0]!.places).toEqual([]);
+    expect(document.querySelector("[data-toast]")).not.toBeEmptyDOMElement();
+  });
+
   it("fragt auch, wenn das Einblenden hier noch läuft", async () => {
     server.widgets = [widget(inBoth), quote(inBoth)];
     await openScene("irl");
