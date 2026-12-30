@@ -1,5 +1,4 @@
 import { openLine, openView } from "./navigation";
-import { pickFormat } from "./scene-controls";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
@@ -247,38 +246,35 @@ async function expectHintClearOfToolbar(page: Page) {
       };
     });
   });
-  expect(result.map((r) => r.text)).toEqual(["Szenengröße noch nicht gespeichert", "Gespielt wird die gespeicherte Fassung"]);
+  expect(result.map((r) => r.text)).toEqual(["Gespielt wird die gespeicherte Fassung"]);
   for (const r of result) expect(r, r.text ?? "").toMatchObject({ overlaps: [], inViewport: true, onTop: true, clipped: false, textFits: true });
 }
 
+/** Öffnet den ersten Alert und ändert seinen Namen, damit der Hinweis zum Test erscheint. */
+async function openChangedAlert(page: Page): Promise<void> {
+  await openView(page, "alerts");
+  await page.locator("[data-alert-list] [data-alert-open]").first().click();
+  await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
+  await page.locator("[data-alert-name]").fill("Standard 2");
+  await expect(page.locator("[data-editor-test-hint]")).toBeVisible();
+}
+
 for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739], [390, 600]] as const) {
-  test(`scene size hint covers no toolbar button in the alert editor at ${width} × ${height} px`, async ({ page }) => {
+  test(`the editor hint covers no toolbar button in the alert editor at ${width} × ${height} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await open(page, { name: LONG_NAME });
-    await openView(page, "scene");
-    await pickFormat(page, "9:16");
-    page.once("dialog", (dialog) => dialog.accept());
-    await page.locator("[data-scene-open]").first().click();
-    await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
-    await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
-    await page.locator("[data-alert-name]").fill("Standard 2");
-    await expect(page.locator("[data-editor-test-hint]")).toBeVisible();
+    await openChangedAlert(page);
     await expectHintClearOfToolbar(page);
     if (width >= 900) expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
   });
 }
 
 for (const [width, height] of [[390, 844], [1024, 768]] as const) {
-  test(`toast and scene size hint stay clear of the band in the alert editor at ${width} px`, async ({ page }) => {
+  test(`toast and editor hint stay clear of the band in the alert editor at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await open(page, { foreign: true, name: LONG_NAME });
-    await openView(page, "scene");
-    await pickFormat(page, "9:16");
-    page.once("dialog", (dialog) => dialog.accept());
-    await page.locator("[data-scene-open]").first().click();
-    await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
-    await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
-    const [hint, nav] = await edges(page, "[data-scene-size-draft-hint]", ".rail");
+    await openChangedAlert(page);
+    const [hint, nav] = await edges(page, "[data-editor-test-hint]", ".rail");
     expect(width < 900 ? hint!.bottom <= nav!.top : hint!.left >= nav!.right).toBe(true);
 
     await page.route("**/api/c/4567/test", (route) => route.fulfill({ json: {} }));

@@ -8,7 +8,7 @@ import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings, textImageAt, textImageSize } from "../../src/shared/text-image";
 import * as widgetRender from "../../src/shared/widget-render";
 import type { WidgetView } from "../../src/shared/widgets";
-import { openView } from "./navigation";
+import { openScene as openEditor, openView } from "./navigation";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
@@ -132,7 +132,7 @@ async function type(label: string, value: string): Promise<void> {
 }
 
 async function openScene() {
-  window.history.replaceState(null, "", "#szenen");
+  window.history.replaceState(null, "", "#szenen/main");
   const view = renderDashboard(<SettingsPage channelId="1234" />);
   await waitFor(() => expect(target("41")).toHaveAttribute("aria-disabled", "false"));
   return view;
@@ -277,7 +277,7 @@ describe("Platzieren", () => {
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await screen.findByRole("textbox", { name: "Einträge" }), { target: { value: "7" } });
-    openView("Szenen");
+    openEditor();
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     fireEvent.change(document.querySelector("[data-scene-toolbar] .scene-box-settings select")!, { target: { value: "9:16" } });
     expect([...getDraftSnapshot()].filter(([, { dirty }]) => dirty).map(([name]) => name).sort()).toEqual(["scene", "widgets"]);
@@ -452,7 +452,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await nameField(), { target: { value: "Wörter" } });
-    openView("Szenen");
+    openEditor();
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     drag(frame(), [50, 0]);
     await waitFor(() => expect(stored[0]!.revision).toBe(4));

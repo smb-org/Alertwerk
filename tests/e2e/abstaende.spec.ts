@@ -1,4 +1,4 @@
-import { openLine, openView } from "./navigation";
+import { openLine, openScene, openView } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -88,7 +88,7 @@ for (const { width, height } of viewports) {
 
   test(`the selected placement reaches beyond its content on all sides without shifting it${at}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    await openSection(page, "scene");
+    await openScene(page);
     await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
     const rows = page.locator(".scene-list-row[data-target-id]");
     await expect(rows.first()).toBeVisible();

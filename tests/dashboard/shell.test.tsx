@@ -1,4 +1,4 @@
-import { openView, openViewWhenReady, viewLink, channelMenuLink } from "./navigation";
+import { openView, openViewWhenReady, viewLink, channelMenuLink, openSceneWhenReady } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -166,7 +166,7 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     fireEvent.click(await screen.findByRole("button", { name: "Öffnen" }));
 
     await waitFor(() => expect(viewLink("Alerts")).toHaveAttribute("aria-current", "page"));
@@ -178,7 +178,7 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     await screen.findByLabelText("Raid X %");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     const confirm = vi.fn().mockReturnValue(false);

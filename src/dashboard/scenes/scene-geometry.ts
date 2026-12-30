@@ -103,3 +103,8 @@ export function stackLabels(labels: ReadonlyArray<{ id: string; x: number; y: nu
   }
   return positions;
 }
+
+/** Die Formate, unter denen eine Größe zur Wahl steht: Breite und Höhe in Pixeln. */
+export const SIZE_PRESETS: Record<string, readonly [number, number]> = {
+  "16:9": [1920, 1080], "4:1": [1600, 400], "3:1": [1500, 500], "1:1": [1080, 1080], "9:16": [1080, 1920]
+};

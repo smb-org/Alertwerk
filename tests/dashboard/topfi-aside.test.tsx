@@ -1,4 +1,4 @@
-import { openView, viewLink } from "./navigation";
+import { openView, viewLink, openScene } from "./navigation";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
@@ -578,7 +578,7 @@ describe("Topfi-Seite: Vorschau", () => {
 
   it("opens the scene for Topfi twice in a row", async () => {
     await setup();
-    openView("Szenen");
+    openScene();
     const sceneBox = () => find("[data-scene-topfi]");
     await waitFor(() => expect(sceneBox()).toHaveAttribute("aria-disabled", "false"));
     openTopfi();

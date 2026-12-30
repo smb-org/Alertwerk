@@ -53,13 +53,13 @@ const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
-export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = null, sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
+export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts", jump }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
-  /** Die Szene aus der Adresse; ohne sie die erste. */
+  /** Die Szene aus der Adresse, `null` für die Liste; ohne Angabe die erste. */
   sceneKey?: string | null;
   sceneRequest?: SceneRequest;
   jump?: Jump;
@@ -682,7 +682,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         sceneBackground={sceneConfig.background} savedSceneSize={sceneConfig.size} sceneSizeDraft={sceneSizeDraft}
         backgroundPending={sceneConfig.backgroundPending} onBackgroundChange={(value) => { void sceneConfig.changeBackground(value); }} />
     </AlertOverview>
-    <ScenesSection scene={shownScene} listError={scenesQuery.error && loadError(scenesQuery.error)}
+    <ScenesSection channelId={channelId} scene={shownScene} list={scenesQuery} listError={scenesQuery.error && loadError(scenesQuery.error)}
+      onOpenScene={(key) => onOpenScene(undefined, key)}
       onReloadList={() => { void scenesQuery.refetch(); }} onOpenList={onOpenScenes} onOpenMain={() => onOpenScene(undefined, MAIN_SCENE)}
       store={store} active={activeSection === "scene"} request={sceneRequest}
       requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}

@@ -1,4 +1,4 @@
-import { openView, openViewWhenReady, viewLink } from "./navigation";
+import { openView, openViewWhenReady, viewLink, openSceneWhenReady } from "./navigation";
 import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -309,7 +309,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(subtitles);
 
     openView("Alerts");
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     const topfiX = await screen.findByLabelText("Topfi X %");
     fireEvent.change(topfiX, { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
@@ -325,7 +325,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 50 });
 
     openView("Alerts");
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     expect(await screen.findByLabelText("Topfi X %")).toHaveValue(50);
   });
 
@@ -335,7 +335,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
     openView("Alerts");
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
@@ -352,7 +352,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
     openView("Alerts");
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
@@ -385,7 +385,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("omits scene placement guards when only Topfi subtitles are edited", async () => {
     const app = await setup();
     openView("Alerts");
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
@@ -400,7 +400,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("omits scene placement guards when only the Topfi preview image is edited", async () => {
     const app = await setup();
     openView("Alerts");
-    await openViewWhenReady("Szenen");
+    await openSceneWhenReady();
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 

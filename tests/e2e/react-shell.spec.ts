@@ -1,4 +1,4 @@
-import { openLine, openView } from "./navigation";
+import { openLine, openView, openScene } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -172,14 +172,14 @@ test("scenes have their own addresses, and staying keeps scene and address", asy
     await page.goBack();
     await expect(heading("Hochkant")).toBeVisible();
     expect(await hash()).toBe(own);
-    await expect(page.locator("[data-page-save-state]")).toHaveText("Ungespeichert: Größe der ersten Szene");
-    await page.locator("[data-page-discard]").click();
+    // Die bestätigte Rückfrage hat die Größe verworfen.
+    await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 
     await type("#szenen/gibtesnicht");
     await expect(page.getByText("Diese Szene gibt es nicht mehr.")).toBeVisible();
     await expect(heading("Szenen")).toBeFocused();
     await page.getByRole("link", { name: "Zu den Szenen" }).click();
-    await expect(page.locator("[data-scene-stage]")).toBeVisible();
+    await expect(page.locator('[data-scene-row="main"]')).toBeVisible();
     expect(await hash()).toBe("#szenen");
   } finally {
     await page.evaluate(async ({ key, record_id, revision }) => {
@@ -439,9 +439,15 @@ test.describe("save bar on phones", () => {
     await openView(page, section as ViewId);
     await expect(page.locator(`[data-section="${section}"]`)).toHaveAttribute("aria-current", "page");
   };
-  // A changed scene format makes a draft that is unsaved, but belongs to another section once Listen is open.
+  // A changed Topfi setting stays as a draft of another section once Listen is open.
+  const otherDraft = async (page: PageT) => {
+    await openView(page, "topfi");
+    await page.getByLabel("Untertitel").click();
+    await expect(page.locator("[data-page-save]")).toBeEnabled();
+  };
+  // A changed scene format is a draft only while its editor is open.
   const sceneDraft = async (page: PageT) => {
-    await openSection(page, "scene");
+    await openScene(page);
     const preset = page.locator("[data-box-preset]");
     const current = await preset.inputValue();
     const other = await preset.locator("option").evaluateAll((options, value) =>
@@ -466,7 +472,7 @@ test.describe("save bar on phones", () => {
   for (const width of [360, 320]) {
     test(`save bar is 56 px high on phones at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 740 });
-      await sceneDraft(page);
+      await otherDraft(page);
       await openSection(page, "lists");
       const bar = await box(page.locator(".savebar"));
       expect(bar.height).toBe(56);
@@ -491,7 +497,7 @@ test.describe("save bar on phones", () => {
 
   test("save bar keeps its long text above 600 px", async ({ page }) => {
     await page.setViewportSize({ width: 601, height: 740 });
-    await sceneDraft(page);
+    await otherDraft(page);
     await openSection(page, "lists");
     const bar = await box(page.locator(".savebar"));
     expect(bar.height).toBe(56);
@@ -560,7 +566,7 @@ test.describe("save bar on phones", () => {
 
   test("save bar grows with larger text", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 740 });
-    await sceneDraft(page);
+    await otherDraft(page);
     await openSection(page, "lists");
     const scale = (value: boolean) => page.evaluate((large) => {
       for (const element of document.querySelectorAll<HTMLElement>(".savebar button, .savebar [data-page-save-state], .savebar [data-page-save-short]")) {
@@ -1234,7 +1240,8 @@ test.describe("long lists", () => {
       for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
         { section: "scene", root: ".scene-list" }, { section: "lists", root: ".mt-member-list" },
         { section: "team", root: "[data-manager-list]" }]) {
-        await openView(page, section as ViewId);
+        if (section === "scene") await openScene(page);
+        else await openView(page, section as ViewId);
         // Schmal steht die Werkbank erst nach der Wahl einer Regel da.
         if (root === "#rule-form" && !await page.locator(root).isVisible()) await page.locator("#rules .rule-info").first().click();
         const controls = page.locator(root).locator(
@@ -1659,7 +1666,7 @@ test("every floating window closes on a click beside it and nothing jumps", asyn
   await check("overlay", () => page.locator("[data-overlay-warning]").click(), page.locator("[data-overlay-popover]"));
   await check("rail", () => page.locator('.rail [data-place="live"]').hover(), page.locator(".rail-menu"));
 
-  await openView(page, "scene");
+  await openScene(page);
   await check("scene help", () => page.locator("[data-scene-help]>summary").click(), page.locator(".scene-help-popover"));
 
   await openView(page, "event-log");

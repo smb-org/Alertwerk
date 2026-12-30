@@ -1,4 +1,4 @@
-import { openViewWhenReady, viewLink } from "./navigation";
+import { openViewWhenReady, viewLink, openSceneWhenReady } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -715,7 +715,7 @@ describe("overlay popover on the settings page", () => {
 
   it("does not show an unsaved scene size", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
-    await openTab("Szenen");
+    await openSceneWhenReady();
     await screen.findByLabelText("Raid X %");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     expect(document.querySelector("[data-obs-size]")).toHaveTextContent("1080 × 1920");

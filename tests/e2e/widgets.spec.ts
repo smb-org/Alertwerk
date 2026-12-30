@@ -3,7 +3,7 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
-import { openView } from "./navigation";
+import { openView, openScene } from "./navigation";
 import { call, registerZuschnittHooks, uploadMedia } from "./zuschnitt-helpers";
 
 /* Widgets im Dashboard: anlegen, in der Szene platzieren, im Pult ein- und ausblenden. */
@@ -236,7 +236,7 @@ for (const loads of [true, false]) {
       });
     });
     await page.reload();
-    await openView(page, "scene");
+    await openScene(page);
     const frame = frameOf(page, widget);
     await expect(frame).toContainText("vielleicht");
     const emote = frame.locator("img");
@@ -372,7 +372,7 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
       await route.fulfill({ response, json: { ...data, alerts: [...data.alerts, ...copies] } });
     });
     await page.reload();
-    await openView(page, "scene");
+    await openScene(page);
     const frame = frameOf(page, widget);
     await expect(frame).toContainText("vielleicht");
     // Noch nicht gewählt: Sonst ist der gelbe Rahmen der Auswahl zugleich der des Fokus, wie bei den Alerts.
@@ -473,7 +473,7 @@ for (const [width, height] of [[1280, 470], [1280, 610], [1280, 620], [1519, 739
           bottom: boxes.at(-1)!.bottom, gap: boxes.at(-1)!.top - boxes.at(-2)!.bottom };
       })));
     }
-    await openView(page, "scene");
+    await openScene(page);
     await shot(page, `leiste-${String(width)}x${String(height)}`);
   });
 }

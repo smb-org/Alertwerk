@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SIZE_PRESETS } from "../scenes/scene-geometry";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
@@ -8,10 +9,6 @@ interface BoxSettingsProps {
   onReload: () => void;
   reloading?: boolean;
 }
-
-const presets: Record<string, [number, number]> = {
-  "16:9": [1920, 1080], "4:1": [1600, 400], "3:1": [1500, 500], "1:1": [1080, 1080], "9:16": [1080, 1920]
-};
 
 export function BoxSettings({ store, onReload, reloading = false }: BoxSettingsProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -28,7 +25,7 @@ export function BoxSettings({ store, onReload, reloading = false }: BoxSettingsP
   }, [conflict]);
 
   function setPreset(preset: string): void {
-    const size = presets[preset];
+    const size = SIZE_PRESETS[preset];
     if (size) store.actions.setBox({ preset, w: size[0], h: size[1] });
     else store.actions.setBox({ preset: "custom" });
   }
@@ -60,7 +57,7 @@ export function BoxSettings({ store, onReload, reloading = false }: BoxSettingsP
 
   return <div ref={rootRef} className="box-settings scene-box-settings" data-box-settings>
     <div className="seg" role="group" aria-label="Format">
-      {[...Object.keys(presets), "custom"].map((preset) => <button key={preset} type="button" data-box-segment={preset}
+      {[...Object.keys(SIZE_PRESETS), "custom"].map((preset) => <button key={preset} type="button" data-box-segment={preset}
         aria-pressed={box.preset === preset} onClick={() => setPreset(preset)}>{preset === "custom" ? "Eigene" : preset}</button>)}
     </div>
     <label className="seg-fallback">Format<select data-box-preset value={box.preset} onChange={(event) => setPreset(event.currentTarget.value)}>

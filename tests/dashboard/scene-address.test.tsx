@@ -96,7 +96,7 @@ describe("Adresse einer Szene", () => {
   });
 
   it("zeigt Größe und Adresse der ersten Szene nur bei ihr", async () => {
-    const { browser } = open("#szenen");
+    const { browser } = open("#szenen/main");
     await shows("1920 / 1080");
     expect(sizeField()).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Overlay-URL kopieren" })).toBeInTheDocument();
@@ -134,12 +134,13 @@ describe("Eine Szene, die es nicht gibt", () => {
     expect(listReads).toBe(1);
     fireEvent.click(screen.getByRole("link", { name: "Zu den Szenen" }));
     expect(window.location.hash).toBe("#szenen");
-    await shows("1920 / 1080");
+    await screen.findByRole("list", { name: "Alle Szenen" });
+    expect(stage()).toBeNull();
   });
 
   it("lädt nach, bevor sie eine Szene für verschwunden hält, die die Liste noch nicht kennt", async () => {
     scenes = [main];
-    const { browser } = open("#szenen");
+    const { browser } = open("#szenen/main");
     await shows("1920 / 1080");
     await waitFor(() => expect(listReads).toBe(1));
     scenes = [main, irl];
@@ -195,7 +196,7 @@ describe("Eine Szene, die es nicht gibt", () => {
 describe("Ungespeicherte Größe der ersten Szene", () => {
   it("fragt beim Wechsel zu einer Szene oder zur Liste, und „Bleiben“ behält Szene und Adresse", async () => {
     const { browser } = open("#szenen");
-    await shows("1920 / 1080");
+    await screen.findByRole("list", { name: "Alle Szenen" });
     await browser.type("#szenen/irl");
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
@@ -220,8 +221,12 @@ describe("Ungespeicherte Größe der ersten Szene", () => {
     confirm.mockReturnValue(true);
     await browser.type("#szenen/irl");
     await shows("1080 / 1920");
-    // Der Entwurf bleibt wie bei jedem Wechsel; hier sagt er, wovon er handelt.
-    expect(screen.getByText("Ungespeichert: Größe der ersten Szene")).toBeInTheDocument();
+    // Die bestätigte Rückfrage verwirft den Entwurf; der nächste Wechsel fragt nicht noch einmal.
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
+    await browser.type("#szenen/main");
+    await shows("1920 / 1080");
+    expect(sizeField()).toHaveValue("16:9");
+    expect(confirm).toHaveBeenCalledTimes(5);
   });
 });
 

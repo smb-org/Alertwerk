@@ -13,7 +13,7 @@ import { NotFound } from "./NotFound";
 import { AlertsSection } from "../editor/AlertsSection";
 import { RulesSection } from "../rules/RulesSection";
 import { SaveBar } from "./SaveBar";
-import { getDraftSnapshot, hasDirtyDrafts } from "./drafts";
+import { discardDraft, getDraftSnapshot, hasDirtyDrafts } from "./drafts";
 import { LiveAsk } from "./live-ask";
 import { LiveBlock } from "./LiveBlock";
 import { PlaceHead, Rail } from "./Rail";
@@ -253,13 +253,15 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
 /**
  * Alerts und Szenen verlieren ungespeicherte Änderungen nur nach Rückfrage, egal über welchen Weg gewechselt wird. Das
- * gilt auch von einer Szene zur nächsten und zur Liste.
+ * gilt auch von einer Szene zur nächsten und zur Liste. Wer bei der Szene bestätigt, verwirft ihren Entwurf; sonst
+ * fragte jeder weitere Wechsel noch einmal.
  */
 function canLeaveView(from: ViewAddress, to: ViewAddress): boolean {
   if ((from.view !== "alerts" && from.view !== "scene") || isSameAddress(from, to) || !getDraftSnapshot().get(from.view)?.dirty) return true;
-  return window.confirm(from.view === "scene"
-    ? "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?"
-    : "Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
+  if (from.view === "alerts") return window.confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
+  if (!window.confirm("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?")) return false;
+  discardDraft("scene");
+  return true;
 }
 
 function useEventSubResult(channelId: string): void {

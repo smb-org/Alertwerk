@@ -1,0 +1,59 @@
+/* Liste der Szenen und der Dialog „Szene hinzufügen“. */
+.mt-page.sc-page{max-width:1600px}
+.sc-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-height:44px}
+.sc-head .panel-title{margin-right:auto}
+/* Der Grund für die Sperre steht vor dem Knopf, den er betrifft. */
+.sc-head>button{order:1}
+
+.sc-list,.sc-loading{display:grid;margin:0;border-top:1px solid var(--color-line)}
+.mt-page .sc-list{padding:0}
+.sc-row{display:grid;grid-template-columns:minmax(0,1.4fr) 100px minmax(0,1.2fr) 130px auto;grid-template-areas:"name size content state actions";align-items:center;gap:4px 16px;min-height:60px;padding:8px 0;border-bottom:1px solid var(--color-line);font-variant-numeric:tabular-nums}
+.sc-loading .mt-skeleton{grid-column:1/-1}
+/* Der Name belegt eine Zeile; bei Tastaturfokus legt er sich ganz über die Nachbarn, ohne etwas zu schieben. */
+.sc-name{grid-area:name;position:relative;height:36px;min-width:0}
+.mt-page .sc-name a{display:block;overflow:hidden;font-size:16px;font-weight:700;line-height:36px;text-decoration:none;text-overflow:ellipsis;white-space:nowrap}
+.mt-page .sc-name a:hover{text-decoration:underline}
+.mt-page .sc-name a:focus-visible{position:absolute;z-index:1;top:0;right:0;left:0;background:var(--color-deck);line-height:24px;padding-block:6px;white-space:normal;overflow-wrap:anywhere}
+.sc-size-text{grid-area:size}
+.sc-content{grid-area:content;color:var(--color-muted)}
+.sc-state{grid-area:state;display:flex;align-items:center;gap:8px;color:var(--color-muted)}
+.sc-state i{width:8px;height:8px;flex:none;border:1.5px solid currentColor;border-radius:50%}
+.sc-state[data-state=connected]{color:var(--color-ink)}
+.sc-state[data-state=connected] i{border-color:var(--color-ev-points);background:var(--color-ev-points)}
+.sc-state[data-state=unknown] i{border-style:dashed}
+.sc-actions{grid-area:actions;display:flex;justify-content:flex-end;gap:8px}
+.sc-actions button,.mt-page a.sc-edit{display:inline-flex;align-items:center;justify-content:center;height:36px;min-height:36px;padding:0 14px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.sc-actions button:disabled{background:transparent;color:var(--color-muted)}
+.mt-page a.sc-edit:hover{border-color:var(--color-line-ctl)}
+.sc-note{grid-column:1/-1;margin:0;color:var(--color-muted);font-size:13px}
+.mt-page input.sc-url{width:100%;max-width:640px;font-family:var(--font-mono)}
+
+.sc-obs{display:grid;gap:4px;max-width:78ch;color:var(--color-muted);font-size:13px}
+.sc-obs summary{width:fit-content;display:flex;align-items:center;gap:6px;min-height:36px;color:var(--color-ink);font-weight:600;cursor:pointer}
+.sc-obs summary::after{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-2px) rotate(45deg)}
+.sc-obs details[open] summary::after{transform:translateY(1px) rotate(225deg)}
+
+.sc-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px);margin:auto;padding:20px;overflow:auto;overscroll-behavior:contain;border-radius:var(--r-panel);background:var(--color-deck);color:var(--color-ink);text-align:left}
+.sc-dialog::backdrop{background:var(--color-scrim)}
+.sc-dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.sc-dialog h2{margin:0 0 12px;font-size:18px}
+.sc-dialog .wg-input :is(input,select){flex:1 1 0;width:100%;max-width:none;height:36px}
+.sc-size{display:grid;grid-template-columns:minmax(0,1.2fr) repeat(2,minmax(0,1fr));gap:0 12px}
+.sc-size .wg-help{display:none}
+.sc-dialog .sc-error{min-height:20px;margin:0 0 4px;color:var(--color-danger);font-size:13px}
+.sc-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.sc-dialog-actions button{height:36px;min-height:36px;padding:0 14px;font-size:14px}
+
+/* Schmal zwei Zeilen: Name und Zustand, darunter Größe, Inhalt und die Aktionen. Auf dem Handy eigene Zeile für diese. */
+@media(max-width:899px){
+  .sc-row{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"name name state" "size content actions";padding:10px 0}
+  .sc-actions button,.mt-page a.sc-edit{height:44px;min-height:44px}
+  .sc-obs summary{min-height:44px}
+  .sc-dialog .wg-input :is(input,select),.sc-dialog-actions button{height:44px;min-height:44px}
+}
+@media(max-width:599px){
+  .sc-row{grid-template-areas:"name name state" "size content content" "actions actions actions";row-gap:8px}
+  .sc-actions{justify-content:flex-start}
+  .sc-head>span{order:2;flex-basis:100%}
+  .sc-dialog .sc-error{min-height:38px}
+}
