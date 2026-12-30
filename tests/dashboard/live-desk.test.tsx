@@ -211,14 +211,22 @@ describe("Bühne je Szene", () => {
   const three = [info("main", "Gaming"), info("irl", "IRL", 1000, 1000), info("hoch", "Hochkant", 1080, 1920)];
   const event = (seq: number, user: string) => ({ seq, type: "channel.follow", user_name: user, received_at: 0,
     is_test: false, status: "done" });
-  const sentTo = (key: string, place: object | null = null) => ({ key, name: key, state: "done", place });
+  type SentTo = { key: string; name: string; state: string; place: object | null };
+  const sentTo = (key: string, place: object | null = null, state = "done"): SentTo => ({ key, name: key, state, place });
+  const anywhere = { x: 0, y: 0, sw: 50 };
 
-  /** `details`: je Ereignis die Angabe `playback.overlays`; `undefined` lässt sie weg. */
-  function stageApi({ overlays = three, details = {}, connected = ["main", "irl", "hoch"], events }: {
-    overlays?: unknown[] | "fail"; details?: Record<number, unknown>; connected?: string[]; events?: unknown[];
+  /**
+   * `details`: je Ereignis die Angabe `playback.overlays`; `undefined` lässt sie weg. Die Liste nennt daraus Szene und
+   * Stand, außer bei `listed: false` (älterer Worker). `patch` ändert einzelne Einträge der Liste.
+   */
+  function stageApi({ overlays = three, details = {}, connected = ["main", "irl", "hoch"], listed = true, patch = {}, ready, statusScenes }: {
+    overlays?: unknown[] | "fail"; details?: Record<number, SentTo[] | undefined>; connected?: string[]; listed?: boolean;
+    patch?: Record<number, object>; ready?: boolean; statusScenes?: unknown[] | null;
   }) {
     const calls: Call[] = [];
-    const list = events ?? Object.keys(details).map(Number).sort((a, b) => b - a).map((seq) => event(seq, `Person${seq}`));
+    const list = Object.keys(details).map(Number).sort((a, b) => b - a).map((seq) => ({ ...event(seq, `Person${seq}`),
+      ...(listed && details[seq]?.length ? { overlays: details[seq].map(({ key, state }) => ({ key, state })) } : {}),
+      ...patch[seq] }));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       calls.push({ path: url.pathname, search: url.search, method: init.method ?? "GET" });
@@ -237,8 +245,8 @@ describe("Bühne je Szene", () => {
     const client = testClient();
     client.setDefaultOptions({ queries: { retry: false }, mutations: { retry: false } });
     client.setQueryData(keys.status("1234"), {
-      overlay_socket: { connected: connected.length > 0, count: connected.length, ready: connected.length > 0 },
-      scenes: (overlays === "fail" ? [] : overlays as Array<{ key: string; name: string }>)
+      overlay_socket: { connected: connected.length > 0, count: connected.length, ready: ready ?? connected.length > 0 },
+      scenes: statusScenes === null ? undefined : statusScenes ?? (overlays === "fail" ? [] : overlays as Array<{ key: string; name: string }>)
         .map(({ key, name }) => ({ key, name, connected: connected.includes(key), count: 1 }))
     });
     const view = renderDashboard(<><LiveAsk channelId="1234" channelName="Beispielkanal" />{desk()}</>, client);
@@ -293,6 +301,49 @@ describe("Bühne je Szene", () => {
     await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
   });
 
+  const detailSeqs = (calls: Call[]) => calls.map((call) => /\/events\/(\d+)$/u.exec(call.path)?.[1]).filter(Boolean).map(Number);
+
+  it("findet das letzte Ereignis einer Szene auch hinter vielen aus einer anderen, ohne diese abzufragen", async () => {
+    const { calls } = stageApi({ details: { 1: [sentTo("irl", anywhere)],
+      ...Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9].map((seq) => [seq, [sentTo("main")]])) } });
+    await waitFor(() => expect(stage()).toHaveTextContent("Person9"));
+    await choose("irl");
+    await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+    expect(stage()).not.toHaveTextContent("In dieser Szene lief zuletzt nichts.");
+    expect(within(stage()).getByRole("button", { name: "Nochmal abspielen" })).toBeEnabled();
+    expect(detailSeqs(calls)).toEqual([9, 1]);
+  });
+
+  it("fragt ohne Angabe in der Liste höchstens sechs Ereignisse einzeln ab", async () => {
+    const { calls } = stageApi({ listed: false,
+      details: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((seq) => [seq, [sentTo("irl", anywhere)]])) });
+    await within(stage()).findByText("In dieser Szene lief zuletzt nichts.");
+    expect(detailSeqs(calls)).toEqual([8, 7, 6, 5, 4, 3]);
+  });
+
+  it.each([["fertig", "done"], ["gescheitert", "failed"]])(
+    "zählt eine Szene nicht, deren Seite vor dem Start ausfiel, wenn das Ereignis %s ist", async (_name, status) => {
+      stageApi({ details: { 2: [sentTo("main"), sentTo("irl", anywhere, "sent")], 1: [sentTo("irl", anywhere, "started")] },
+        patch: { 2: { status } } });
+      await waitFor(() => expect(stage()).toHaveTextContent("Person2"));
+      await choose("irl");
+      await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+      expect(stage()).not.toHaveTextContent("Person2");
+    });
+
+  it("zählt sie ohne Angabe in der Liste nach den Einzelheiten nicht", async () => {
+    stageApi({ listed: false, details: { 2: [sentTo("main", null, "sent"), sentTo("irl", anywhere)], 1: [sentTo("main")] } });
+    await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+  });
+
+  it.each([["spielt", { status: "playing", phase: "sent" }], ["anderswo noch spielt", { still_playing: true }]])(
+    "zählt jedes Ziel, solange das Ereignis %s", async (_name, running) => {
+      stageApi({ details: { 2: [sentTo("main"), sentTo("irl", anywhere, "sent")], 1: [sentTo("irl", anywhere)] },
+        patch: { 2: running } });
+      await choose("irl");
+      await waitFor(() => expect(stage()).toHaveTextContent("Spielt: Neuer FollowerNeuer Follower von Person2"));
+    });
+
   it("zeichnet ohne lesbaren Platz nichts, nennt aber das Ereignis", async () => {
     stageApi({ details: { 1: [sentTo("irl", null)] } });
     await choose("irl");
@@ -307,8 +358,26 @@ describe("Bühne je Szene", () => {
     await choose("irl");
     expect(within(stage()).getByText("Diese Szene ist nicht geöffnet.")).toBeInTheDocument();
     expect(within(stage()).queryByText("Keine Szene verbunden")).not.toBeInTheDocument();
+    // Ein Bild verbirgt seinen Inhalt vor Vorlesern: Die Meldung steht daneben.
+    expect(within(stage()).getByRole("status")).toHaveTextContent("Diese Szene ist nicht geöffnet.");
+    expect(within(stage()).getByRole("status").closest("[role=img]")).toBeNull();
     await choose("main");
     expect(within(stage()).queryByText("Diese Szene ist nicht geöffnet.")).not.toBeInTheDocument();
+  });
+
+  it("legt die Meldung neben die gezeichnete Vorschau", async () => {
+    stageApi({ details: { 1: [sentTo("irl", anywhere)] }, connected: ["main"] });
+    await choose("irl");
+    const image = await within(stage()).findByRole("img", { name: "Alert-Vorschau: Neuer Follower von Person1" });
+    expect(image).toContainElement(canvas());
+    expect(image).not.toContainElement(within(stage()).getByText("Diese Szene ist nicht geöffnet."));
+  });
+
+  it("nennt eine offene Seite, die nicht abspielen kann, nicht „nicht verbunden“", async () => {
+    stageApi({ details: { 1: [sentTo("main")] }, ready: false });
+    expect(await within(stage()).findByText("Overlay nicht bereit")).toBeInTheDocument();
+    expect(within(stage()).getByRole("button", { name: "Zur Verbindung" })).toBeInTheDocument();
+    expect(within(stage()).queryByText("Keine Szene verbunden")).not.toBeInTheDocument();
   });
 
   it("sagt „Keine Szene verbunden“, wenn keine offen ist", async () => {
@@ -339,5 +408,18 @@ describe("Bühne je Szene", () => {
     expect(await screen.findByText(/^Die Wiedergabe spielt in allen Szenen des Alerts und erscheint sofort/u))
       .toBeInTheDocument();
     expect(calls.some((call) => call.path.endsWith("/replay"))).toBe(false);
+  });
+
+  it.each([
+    ["mehrere Szenen aus dem Status", three, /^Die Wiedergabe spielt in allen Szenen des Alerts/u],
+    ["nichts über Szenen", null, /^Die Wiedergabe spielt in allen Szenen des Alerts/u],
+    ["nur eine Szene aus dem Status", [three[0]], /^Der Test erscheint sofort/u]
+  ])("fragt bei gescheiterter Liste nach dem, was bekannt ist: %s", async (_name, statusScenes, question) => {
+    const { client } = stageApi({ overlays: "fail", statusScenes, details: { 1: [sentTo("main")] } });
+    client.setQueryData(keys.status("1234"), { ...client.getQueryData<object>(keys.status("1234")), live_since: Date.now() });
+    const button = await within(stage()).findByRole("button", { name: "Nochmal abspielen" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByText(question)).toBeInTheDocument();
   });
 });

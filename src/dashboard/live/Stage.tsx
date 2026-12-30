@@ -7,22 +7,29 @@ import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { eventClockTime, eventTypeLabel, replayErrorMessage } from "../event-log/codes";
 import { eventLine, Glyph } from "../event-log/icons";
-import { useScenes } from "../scenes/scene-data";
+import { replayQuestion, useScenes } from "../scenes/scene-data";
 import { MAIN_SCENE } from "../scenes/scene-places";
 import { useStaticScene } from "../sections/AlertPreview";
 import { overlayState, useConnectionStatus } from "../sections/connection-data";
 import { toast } from "../shell/toast";
 import { RECENT_LIMIT, useRecentEvents, type EventItem } from "./events";
 
-/** So viele Ereignisse werden höchstens nach einer gespeicherten Szene durchsucht. */
+/** So viele Ereignisse werden höchstens einzeln nach einer gespeicherten Szene durchsucht. */
 const SCENE_CANDIDATES = 6;
 
-interface Target { key: string; place?: Pick<ScenePlace, "x" | "y" | "sw"> | null }
+interface Target { key: string; state?: string; place?: Pick<ScenePlace, "x" | "y" | "sw"> | null }
 interface EventDetail { playback?: { scene?: ResolvedScene | null; tts_text?: string | null; overlays?: Target[] } }
 
-/** Alte Ereignisse nennen keine Szenen (der Server liefert dann eine leere Liste): Sie zählen zur ersten. */
-const ranIn = (targets: Target[] | undefined, scene: string): boolean =>
-  targets?.length ? targets.some((target) => target.key === scene) : scene === MAIN_SCENE;
+/**
+ * Ob ein Ereignis in einer Szene lief. Ist es vorbei, zählt ein Ziel nicht, das nur `sent` ist: Dort begann es nie.
+ * Alte Ereignisse nennen keine Szenen (in den Einzelheiten eine leere Liste): Sie zählen zur ersten.
+ */
+const ranIn = (item: EventItem, targets: Target[] | undefined, scene: string): boolean => targets?.length
+  ? targets.some(({ key, state }) => key === scene && (isRunning(item) || state !== "sent")) : scene === MAIN_SCENE;
+/** Aus der Liste; ein älterer Worker und alte Ereignisse nennen dort nichts. */
+const listedTargets = (item: EventItem): Target[] | undefined => item.overlays as Target[] | undefined;
+/** `still_playing`: fertig, aber eine andere Szene hält die Bühne noch. */
+const isRunning = (item: EventItem): boolean => item.status === "playing" || item.still_playing === true;
 
 /** Die Wahl gilt für diesen Tab je Kanal. */
 function useStageScene(channelId: string): [string, (scene: string) => void] {
@@ -61,11 +68,10 @@ export function Stage({ channelId, active, onOpenConnection }: {
   const queryClient = useQueryClient();
   const events = useRecentEvents(channelId, active);
   const list = events.data?.events ?? [];
-  // `still_playing`: fertig, aber eine andere Szene hält die Bühne noch.
-  const playing = list.find((item) => item.status === "playing" || item.still_playing === true);
+  const playing = list.find(isRunning);
   const queued = list.filter((item) => item.status === "queued").reverse();
-  const candidates = [...(playing ? [playing] : []),
-    ...list.filter((item) => item !== playing && (item.status === "done" || item.status === "failed"))].slice(0, SCENE_CANDIDATES);
+  const played = [...(playing ? [playing] : []),
+    ...list.filter((item) => item !== playing && (item.status === "done" || item.status === "failed"))];
 
   // Scheitert die Liste der Szenen, verhält sich das Pult wie mit einer.
   const scenesQuery = useScenes(channelId, { enabled: active });
@@ -74,6 +80,9 @@ export function Stage({ channelId, active, onOpenConnection }: {
   const [stored, choose] = useStageScene(channelId);
   const chosen = many ? scenes.find((scene) => scene.key === stored) ?? scenes[0]! : null;
   const sceneKey = chosen?.key ?? null;
+  // Erst die Szene, dann die Grenze: Sonst verdeckten viele Ereignisse einer Szene das letzte einer anderen.
+  const candidates = played.filter((item) => sceneKey === null || ranIn(item, listedTargets(item), sceneKey))
+    .slice(0, SCENE_CANDIDATES);
 
   // Die Liste sagt nicht, welches Ereignis einen Alert hatte: erst die Einzelheiten haben die Szene.
   const shown = useQuery({
@@ -92,7 +101,7 @@ export function Stage({ channelId, active, onOpenConnection }: {
           staleTime: (query) => query.state.data?.playback?.scene ? 30_000 : 0
         });
         const { scene, overlays, tts_text: text } = detail.playback ?? {};
-        if (scene && (sceneKey === null || ranIn(overlays, sceneKey))) {
+        if (scene && (sceneKey === null || ranIn(item, listedTargets(item) ?? overlays, sceneKey))) {
           return { scene: sceneKey, hit: { item, scene, targets: overlays, speaks: Boolean(text) } };
         }
       }
@@ -117,7 +126,7 @@ export function Stage({ channelId, active, onOpenConnection }: {
   const reachId = useId();
 
   const replayWrite = useWrite<number, unknown>({
-    ask: () => many ? "replayAll" : "test",
+    ask: () => replayQuestion(scenesQuery.data, status.data),
     channelId,
     resource: "event-replay",
     fn: (seq) => request(`/api/c/${encodeURIComponent(channelId)}/events/${String(seq)}/replay`, { method: "POST", body: {} }),
@@ -146,9 +155,10 @@ export function Stage({ channelId, active, onOpenConnection }: {
   return <section className="lv-stage" aria-label="Bühne">
     <div className="lv-screen">
       {/* Immer 16:9 wie die Szene, sonst läge der Alert falsch. */}
-      <div className="lv-frame"
-        {...(current && drawn ? { role: "img", "aria-label": `Alert-Vorschau: ${who(current.item)}` } : {})}>
+      <div className="lv-frame">
+        {/* Nur die Fläche ist das Bild: Was in einem Bild steht, lesen Vorleser nicht vor. */}
         <div className="lv-area" style={chosen ? areaStyle(chosen) : undefined}
+          {...(current && drawn ? { role: "img", "aria-label": `Alert-Vorschau: ${who(current.item)}` } : {})}
           data-outline={chosen && Math.abs(chosen.w / chosen.h - 16 / 9) > .01 ? true : undefined}>
           <div className="lv-canvas" ref={canvasRef} />
         </div>
@@ -158,7 +168,7 @@ export function Stage({ channelId, active, onOpenConnection }: {
             <button type="button" className="lv-link" onClick={() => { void events.refetch(); void shown.refetch(); }}>Neu laden</button>
           </> : <p>{loading ? "Bühne wird geladen …"
             : current ? "Wo der Alert in dieser Szene lag, ist nicht mehr lesbar."
-              : sceneKey !== null && candidates.length > 0 ? "In dieser Szene lief zuletzt nichts."
+              : sceneKey !== null && played.length > 0 ? "In dieser Szene lief zuletzt nichts."
                 : "Noch nichts gespielt. Sende unten einen Test."}</p>}
         </div>}
         {closed && <p className="lv-closed" role="status">Diese Szene ist nicht geöffnet.</p>}
@@ -166,7 +176,7 @@ export function Stage({ channelId, active, onOpenConnection }: {
       {current && <p className="lv-last" data-ev={eventLine(current.item.type)}>
         <Glyph name={eventLine(current.item.type)} />
         <span>
-          <strong>{current.item.status === "playing" || current.item.still_playing === true ? "Spielt" : "Zuletzt"}: {current.item.rule_name
+          <strong>{isRunning(current.item) ? "Spielt" : "Zuletzt"}: {current.item.rule_name
             ? String(current.item.rule_name) : eventTypeLabel(current.item.type)}</strong>
           <span>{who(current.item)}, {eventClockTime(current.item.received_at)}{current.item.is_test ? " · Test" : ""}</span>
         </span>

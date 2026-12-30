@@ -6,7 +6,7 @@ import type { EditorAlert } from "../editor/preview";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
-import { useConnectionStatus, type ConnectionLinks } from "../sections/connection-data";
+import { useConnectionStatus, type ConnectionLinks, type ConnectionStatus } from "../sections/connection-data";
 import { sceneMessages } from "../sections/channel-errors";
 import { copyLoadedText } from "../shell/clipboard";
 import { toast } from "../shell/toast";
@@ -59,6 +59,12 @@ export function useScenes(channelId: string, { enabled }: { enabled: boolean }) 
     }
   }, [enabled, data, reported, isFetching, isPlaceholderData, refetch]);
   return query;
+}
+
+/** Hat der Kanal sicher nur eine Szene, fragt eine Wiedergabe wie ein Test nach, sonst nennt die Frage ihre Reichweite. */
+export function replayQuestion(scenes: OverlayInfo[] | undefined, status: ConnectionStatus | undefined): "test" | "replayAll" {
+  const count = (scenes ?? status?.scenes)?.length;
+  return count !== undefined && count < 2 ? "test" : "replayAll";
 }
 
 /** Ändert die Liste im Cache; eine laufende Abfrage hätte noch den Stand davor. Ohne Liste bleibt es dabei. */
