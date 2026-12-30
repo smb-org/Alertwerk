@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   addChannel, addManager, call, check, codes, element, identity, lastSeq, manageChannels, remove, send, sql, type Channel, type Json
 } from "./restore-fixtures";
-import { changeWidget, exported, exportOf, importInto, newWidget, openPage, putWidgetInScene, show, widgets } from "./widget-fixtures";
+import { changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, placeWidget, putWidgetInScene, show, widgets } from "./widget-fixtures";
 
 // Die Adresse einer fremden Seite: speichern, ohne sie zu verraten.
 
@@ -286,6 +286,29 @@ describe("zurückholen", () => {
     expect(found).toMatchObject({ applicable: false, status: "impossible", codes: ["address_kept"] });
     expect(await answerOf(send(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: found.id }))).toEqual([409, { error: "restore_not_applicable" }]);
     expect(await widgets(channel)).toEqual([changed]);
+    expect(await lastSeq(channel)).toBe(seq);
+  });
+
+  it("eines reinen Adress-Eintrags nimmt nichts zurück, was seither geändert wurde", async () => {
+    const channel = await addChannel();
+    const made = await create(channel);
+    const addressed = await changeWidget(channel, made, { address: ADDRESS });
+    const first = await lastSeq(channel);
+    const readdressed = await changeWidget(channel, addressed, { address: OTHER });
+    const second = await lastSeq(channel);
+    const renamed = await changeWidget(channel, readdressed, { name: "Neu", settings: { w: 300, h: 200 } });
+    await placeWidget(channel, renamed, "main", PLACE);
+    const before = await widgets(channel);
+    const seq = await lastSeq(channel);
+    // Ein Eintrag allein und beide Adress-Einträge zusammen.
+    for (const seqs of [[first], [second], [first, second]]) {
+      const found = await check(channel, seqs);
+      const item = element(found, made.record_id as string);
+      expect([found.applicable, item.status, codes(item)], JSON.stringify(seqs)).toEqual([false, "impossible", ["address_kept"]]);
+      expect(await answerOf(send(channel, "POST", "/changes/restore", { seqs, plan_id: found.plan_id })))
+        .toEqual([409, { error: "restore_not_applicable" }]);
+    }
+    expect(await widgets(channel)).toEqual(before);
     expect(await lastSeq(channel)).toBe(seq);
   });
 
