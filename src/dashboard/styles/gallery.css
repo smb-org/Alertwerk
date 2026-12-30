@@ -17,7 +17,7 @@ body[data-editor-open=true] .alert-overview{display:none}
 .overview-alert-conflict-label-short{display:none}
 .overview-alert-conflict button{flex:none;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--color-signal);font:inherit;text-decoration:underline;white-space:nowrap}
 
-.alert-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:16px;align-items:start}
+.alert-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:16px}
 .alert-tile{display:flex;flex-direction:column;min-width:0;overflow:hidden;background:var(--color-deck);border-radius:12px}
 .alert-tile-open{display:block;width:100%;min-height:0;aspect-ratio:16/9;padding:0;border:0;border-radius:0;background:transparent;text-align:left}
 .alert-tile-open:hover:not(:disabled){background:transparent}
@@ -26,7 +26,7 @@ body[data-editor-open=true] .alert-overview{display:none}
 .alert-tile-open:hover:not(:disabled) .alert-preview{filter:brightness(1.08)}
 /* Feste 16:9-Fläche; die Leinwand des Alerts wird darin eingepasst. */
 .alert-tile-open>.alert-preview{width:100%;height:100%}
-.alert-tile-footer{display:grid;grid-template-rows:40px 44px;height:84px;overflow:hidden}
+.alert-tile-footer{display:grid;grid-template-rows:40px minmax(44px,auto);overflow:hidden}
 .alert-tile-heading{position:relative;display:flex;align-items:center;min-width:0;padding:6px 12px 0}
 .alert-tile-name{min-width:0;margin:0;overflow:hidden;font-size:16px;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
 /* Die Aktionen liegen über dem Ende des Namens und erscheinen erst bei Zeiger oder Fokus; die Zeile bleibt gleich hoch. */
@@ -43,6 +43,14 @@ body[data-editor-open=true] .alert-overview{display:none}
 .alert-used-by{display:flex;align-items:center;gap:6px;min-width:0;margin:4px 0 0;color:var(--color-muted);font-size:13px;line-height:18px}
 .alert-used-by>.ev-icon+span,.alert-used-by>span:first-child:not(.ev-icon){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .alert-used-more{flex:none}
+/* Die Zeile der Szenen passt in den Fuß; nur die Warnung macht die Kachel höher, die Reihe zieht mit. */
+.alert-tile-body:has(>.alert-scenes)>.alert-used-by{margin-top:0}
+.alert-scenes{margin:0;overflow:hidden;color:var(--color-muted);font-size:13px;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
+.alert-nowhere{display:flex;align-items:flex-start;gap:6px;overflow:visible;color:var(--color-ink);white-space:normal}
+.alert-nowhere>.icon{flex:none;margin-top:1px;color:var(--color-signal)}
+.alert-nowhere button{position:relative;display:inline;min-height:0;height:auto;padding:0;border:0;border-radius:0;background:transparent;color:var(--color-signal);font:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.alert-nowhere button:hover:not(:disabled){background:transparent}
+.alert-nowhere button::after{position:absolute;inset:-9px 0;content:""}
 .alert-used-by.topfi-tile-description{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:18px 18px;gap:0 8px;margin:0;font-size:12px}
 .topfi-tile-tagline{grid-column:1/-1}
 .topfi-tile-tagline,.topfi-tile-hint{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -80,6 +88,8 @@ body[data-editor-open=true] .alert-overview{display:none}
 .alert-delete-note{min-height:36px;margin:0;padding:8px 20px 0;color:var(--color-danger);font-size:13px;line-height:18px}
 .alert-delete footer{display:flex;justify-content:flex-end;gap:8px;padding:8px 20px 16px}
 .alert-delete footer button{height:36px;min-height:36px;padding:0 16px}
+
+@media(max-width:899px){.alert-nowhere button::after{inset:-13px 0}}
 
 @media(max-width:600px){
   .gallery-search{flex:1 1 120px;width:auto}

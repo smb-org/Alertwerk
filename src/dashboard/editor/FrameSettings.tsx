@@ -12,13 +12,14 @@ const framePresets: Record<string, { w: number; h: number }> = {
   banner: { w: 800, h: 200 }, card: { w: 600, h: 400 }
 };
 
-export function FrameSettings({ store, media, savedSceneSize, background, backgroundPending, onBackgroundChange }: {
+export function FrameSettings({ store, media, savedSceneSize, background, backgroundPending, onBackgroundChange, cropNotice }: {
   store: EditorStore;
   media: readonly EditorMedia[];
   savedSceneSize: CanvasSize;
   background?: SceneBackground;
   backgroundPending: boolean;
   onBackgroundChange: (background: SceneBackground) => void;
+  cropNotice?: string;
 }) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const frame = doc?.frame;
@@ -58,6 +59,7 @@ export function FrameSettings({ store, media, savedSceneSize, background, backgr
       setCropStatus("Einige Werte wurden auf den zulässigen Bereich begrenzt.");
       toast("Einige Werte wurden auf den zulässigen Bereich begrenzt.", "hint");
     } else setCropStatus(result.doc === doc ? "Keine Änderung möglich: Prüfe die Ebenen." : "Rahmen an den Inhalt angepasst.");
+    if (cropNotice && result.doc !== doc) toast(cropNotice);
   }
 
   return <details className="frame-settings" data-frame-settings onKeyDown={closeDetailsOnEscape}>
@@ -66,7 +68,7 @@ export function FrameSettings({ store, media, savedSceneSize, background, backgr
       <CloseButton />
       <h3 className="float-title">Alert-Rahmen</h3>
       <label>Format<select data-frame-preset value={preset} onChange={(event) => setPreset(event.currentTarget.value)}>
-        <option value="fullscreen">Vollbild (Szene)</option><option value="banner">Banner 800 × 200</option>
+        <option value="fullscreen">Größe der ersten Szene</option><option value="banner">Banner 800 × 200</option>
         <option value="card">Karte 600 × 400</option><option value="custom">Benutzerdefiniert</option>
       </select></label>
       <div className="frame-size-fields">

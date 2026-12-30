@@ -1,6 +1,8 @@
 import { useRef } from "react";
 import type { CSSProperties, Dispatch, PointerEvent, SetStateAction } from "react";
 import type { Rule, RuleAction, RuleEventType } from "../../shared/types";
+import { scenesOfAlert } from "../scenes/scene-places";
+import { ALERT_NOWHERE_TEXT } from "../scenes/scene-texts";
 import { ControlSelect } from "./ControlSelect";
 import { SideEffectAddLink, SideEffectRow } from "./SideEffectRow";
 import { hasPersonalTable } from "./personal-media-draft";
@@ -174,6 +176,8 @@ export function OutcomesSection({ draft, eventType, sample, ruleId, supportsTopf
         const personalNotes = !hasPersonalTable(draft) || playback.type === "ignore" ? []
           : [...(isTopfi ? [{ text: PERSONAL_MEDIA_HINTS.topfi, warning: false }] : []),
             ...personalAlertNotes(alerts.find((alert) => alert.id === alertId), mediaLibrary)];
+        const chosen = playback.type === "ignore" ? undefined : alerts.find((alert) => alert.id === alertId);
+        const nowhere = chosen !== undefined && scenesOfAlert(chosen).length === 0;
         const playbackTypes = ["alert", ...(supportsTopfi ? ["topfi"] : []), "ignore"];
         return <div className="satz-choice" data-choice-row key={(ruleId ?? "new") + ":" + eventType + ":choice:" + choiceIndex}>
           <span className="satz-choice-swatch" aria-hidden="true"
@@ -221,13 +225,15 @@ export function OutcomesSection({ draft, eventType, sample, ruleId, supportsTopf
                 </ControlSelect>
               </>}
             </div>
-            {(isTopfi || playback.type === "ignore" || personalNotes.length > 0) && <div className="satz-choice-hint" aria-live="polite">
+            {(isTopfi || playback.type === "ignore" || nowhere || personalNotes.length > 0) && <div className="satz-choice-hint" aria-live="polite">
               {isTopfi ? "Ist Topfi nicht bereit, spielt der Ersatz-Alert."
                 : playback.type !== "ignore" ? null : hasVariantSideEffects
                   ? "In diesem Anteil wird nichts abgespielt. Die Zusatzaktionen dieser Variante" +
                     (draft.always_actions.length > 0 ? " und „Zusätzlich jedes Mal“" : "") + " laufen mit."
                   : draft.always_actions.length > 0 ? "In diesem Anteil läuft nur „Zusätzlich jedes Mal“."
                     : "In diesem Anteil wird nichts abgespielt."}
+              {nowhere && <div className="personal-warning" data-scene-note>
+                <Icon name="warning" size={16} /><span>{ALERT_NOWHERE_TEXT}</span></div>}
               {personalNotes.map((note) => <div key={note.text} className={note.warning ? "personal-warning" : undefined} data-personal-note>
                 {note.warning && <Icon name="warning" size={16} />}<span>{note.text}</span></div>)}
             </div>}

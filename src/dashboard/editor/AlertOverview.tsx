@@ -1,5 +1,9 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
+import type { OverlayInfo } from "../../shared/overlays";
 import type { CanvasSize } from "../../shared/types";
+import { scenesOfAlert } from "../scenes/scene-places";
+import { ALERT_NOWHERE_TEXT, sceneNamesText } from "../scenes/scene-texts";
+import { Icon as ShellIcon } from "../shell/icons";
 import { ScenePreview } from "./ScenePreview";
 import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 import { resolveEditorScene, tilePreviewType, type EditorAlert, type EditorMedia } from "./preview";
@@ -16,6 +20,8 @@ interface AlertOverviewProps {
   /** Der Alert-Editor. */
   children?: ReactNode;
   alerts: readonly EditorAlert[];
+  /** Fehlt, solange die Liste nicht geladen ist. */
+  scenes: readonly OverlayInfo[] | undefined;
   media: readonly EditorMedia[];
   savedSceneSize: CanvasSize;
   pendingIds: ReadonlySet<number>;
@@ -36,12 +42,14 @@ interface AlertOverviewProps {
   onRetryAlerts: () => void;
   onPlaceTopfi: () => void;
   onOpenTopfiSettings: () => void;
+  /** Zur ersten Szene, dort mit diesem Alert markiert. */
+  onShowInScene: (alert: EditorAlert) => void;
 }
 
 /** Die Galerie der Alerts, dazu der offene Alert-Editor. */
 export function AlertOverview({ store, active, children, alerts, media, savedSceneSize, pendingIds, placingIds, deletePending, alertsLoadError,
   alertsLoading, topfiSubtitles, topfiPreviewUrl, topfiWidgetStatus, alertReloading, onCreate, onOpen, onDuplicate, onDelete, onReloadAlert,
-  onRetryAlerts, onPlaceTopfi, onOpenTopfiSettings }: AlertOverviewProps) {
+  onRetryAlerts, onPlaceTopfi, onOpenTopfiSettings, scenes, onShowInScene }: AlertOverviewProps) {
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const [query, setQuery] = useState("");
   const [eventFilter, setEventFilter] = useState("");
@@ -57,6 +65,9 @@ export function AlertOverview({ store, active, children, alerts, media, savedSce
     (!activeFilter || usageOf(alert).some((entry) => entry.event === activeFilter)));
   const showTopfi = !activeFilter && matches("Topfi");
   const editorConflict = useEditor(store, (snapshot) => snapshot.editorConflict);
+  // Wo etwas liegt, ist erst ab zwei Szenen eine Frage.
+  const several = scenes && scenes.length > 1 ? scenes : undefined;
+  const topfiScene = several?.find(({ topfi }) => topfi)?.name;
   return <section className="panel alerts-route-panel" id="panel-alerts" aria-label="Alerts"
     data-panel="alerts" hidden={!active}>
     <div className="alert-overview" data-alert-overview hidden={editorOpen}>
@@ -83,9 +94,10 @@ export function AlertOverview({ store, active, children, alerts, media, savedSce
       <div className="alert-tiles" data-alert-list aria-label="Alerts" role="list">
         {shownAlerts.map((alert) => <AlertTile key={alert.id} alert={alert} media={media} savedSceneSize={savedSceneSize} pending={pendingIds.has(alert.id)}
           deletePending={deletePending} active={!editorOpen && active} placementBusy={placingIds.has(alert.id)}
+          scenes={several} onShowInScene={() => onShowInScene(alert)}
           onOpen={() => onOpen(alert)} onDuplicate={() => onDuplicate(alert)} onDelete={() => onDelete(alert)} />)}
         {showTopfi && <TopfiTile savedSceneSize={savedSceneSize} widgetStatus={topfiWidgetStatus} previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles}
-          onOpenScene={onPlaceTopfi} onOpenSettings={onOpenTopfiSettings} />}
+          sceneName={topfiScene} onOpenScene={onPlaceTopfi} onOpenSettings={onOpenTopfiSettings} />}
         {alerts.length === 0 && (alertsLoadError
           ? <p className="muted gallery-empty" role="alert">Alerts konnten nicht geladen werden. <button type="button" className="btn-small" onClick={onRetryAlerts}>Erneut laden</button></p>
           : <p className="muted gallery-empty">{alertsLoading ? "Alerts werden geladen …" : "Noch keine Alerts. Lege einen Alert an."}</p>)}
@@ -101,6 +113,8 @@ interface TopfiTileProps {
   widgetStatus: TopfiWidgetStatus;
   previewUrl?: string;
   subtitles: boolean;
+  /** Erst ab zwei Szenen. */
+  sceneName?: string;
   onOpenScene: () => void;
   onOpenSettings: () => void;
 }
@@ -122,7 +136,8 @@ function watch(tile: HTMLElement, on: boolean): void {
   }
 }
 
-function TopfiTile({ savedSceneSize, widgetStatus, previewUrl, subtitles, onOpenScene, onOpenSettings }: TopfiTileProps) {
+function TopfiTile({ savedSceneSize, widgetStatus, previewUrl, subtitles, sceneName, onOpenScene, onOpenSettings }: TopfiTileProps) {
+  const lies = sceneName === undefined ? undefined : `Feste Box · liegt in „${sceneName}“`;
   return <article className="alert-tile topfi-tile" data-topfi-tile role="listitem">
     <button type="button" className="alert-tile-open" data-topfi-tile-open aria-label="Topfi in der Szene platzieren"
       title="Topfi in der Szene platzieren" onClick={onOpenScene}>
@@ -135,7 +150,7 @@ function TopfiTile({ savedSceneSize, widgetStatus, previewUrl, subtitles, onOpen
         <span className="alert-tile-action-space" /><span className="alert-tile-action-space" />
       </div></div>
       <div className="alert-tile-body"><p className="alert-used-by topfi-tile-description">
-        <span className="topfi-tile-tagline">Feste Box · in der Szene platzierbar</span>
+        <span className="topfi-tile-tagline" title={lies}>{lies ?? "Feste Box · in der Szene platzierbar"}</span>
         <span className="topfi-tile-hint">{topfiWidgetStatusLabel(widgetStatus)}</span>
         <a href="#topfi" onClick={(event) => { event.preventDefault(); onOpenSettings(); }}>Einstellungen</a>
       </p></div>
@@ -147,6 +162,9 @@ interface AlertTileProps {
   alert: EditorAlert;
   media: readonly EditorMedia[];
   savedSceneSize: CanvasSize;
+  /** Erst ab zwei Szenen. */
+  scenes: readonly OverlayInfo[] | undefined;
+  onShowInScene: () => void;
   pending: boolean;
   placementBusy: boolean;
   deletePending: boolean;
@@ -156,11 +174,14 @@ interface AlertTileProps {
   onDelete: () => void;
 }
 
-const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, pending, placementBusy, deletePending, active, onOpen, onDuplicate, onDelete }: AlertTileProps) {
+const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, scenes, pending, placementBusy, deletePending, active, onOpen, onDuplicate, onDelete,
+  onShowInScene }: AlertTileProps) {
   const scene = useMemo(() => resolveEditorScene(alert.doc, media, savedSceneSize, tilePreviewType(alert), "normal"),
     [alert, media, savedSceneSize]);
   const usedBy = usageOf(alert);
   const first = usedBy[0];
+  const on = scenesOfAlert(alert);
+  const names = scenes && sceneNamesText(on, scenes);
   return <article className="alert-tile" data-alert-id={alert.id} role="listitem"
     onPointerEnter={(event) => watch(event.currentTarget, true)}
     onPointerLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) watch(event.currentTarget, false); }}
@@ -182,7 +203,14 @@ const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, pendin
       <div className="alert-tile-body"><p className="alert-used-by" title={usedBy.map((entry) => entry.name).join(", ") || undefined}>
         {first ? <><EventIcon type={first.event} /><span>{first.name}</span>
           {usedBy.length > 1 && <span className="alert-used-more">+{usedBy.length - 1}</span>}</> : "In keiner Regel"}
-      </p></div>
+      </p>
+      {on.length === 0 ? <p className="alert-scenes alert-nowhere" data-alert-scenes>
+        <ShellIcon name="warning" size={16} />
+        <span>{ALERT_NOWHERE_TEXT} <button type="button" aria-label={`Zu den Szenen: ${alert.name}`}
+          onClick={onShowInScene}>Zu den Szenen</button></span>
+      </p> : names && <p className="alert-scenes" data-alert-scenes title={names}>
+        {on.length > 2 ? `in ${String(on.length)} Szenen` : names}
+      </p>}</div>
     </div>
   </article>;
 });

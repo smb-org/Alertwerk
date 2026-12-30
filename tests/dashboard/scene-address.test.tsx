@@ -330,7 +330,7 @@ describe("Sprünge in die Szenen", () => {
     await waitFor(() => expect(window.location.hash).toBe("#szenen/irl"));
     openView("Alerts");
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
-    fireEvent.click(await screen.findByText("In Szene ändern"));
+    fireEvent.click(await screen.findByText("Größe ändern"));
     expect(window.location.hash).toBe("#szenen/main");
   });
 
