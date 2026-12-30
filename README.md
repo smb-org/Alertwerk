@@ -4,7 +4,7 @@ Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro 
 
 ## Dashboard
 
-Das Dashboard unter `/settings/<channel_id>` hat acht Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Editor), **Widgets** (Hot Words, Text und Bild), **Szenen** (was wo im Stream liegt), **Material** (Medien, Zähler, Listen, Stimme), **Kanal** (Verbindung, Topfi, Team) und **Änderungen** (wer was geändert hat, Papierkorb, Zurückholen). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
+Das Dashboard unter `/settings/<channel_id>` hat acht Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Editor), **Widgets** (Hot Words, Text und Bild, Fremde Seite), **Szenen** (was wo im Stream liegt), **Material** (Medien, Zähler, Listen, Stimme), **Kanal** (Verbindung, Topfi, Team) und **Änderungen** (wer was geändert hat, Papierkorb, Zurückholen). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
 
 ![Live-Pult mit Bühne, Testpult, Zählern und Ereignisstrom](docs/designs/screenshots/stellwerk/01-live.jpg)
 ![Linienplan: je Ereignis eine Linie mit ihren Regeln](docs/designs/screenshots/stellwerk/03-linienplan.jpg)
@@ -103,6 +103,8 @@ Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medie
 Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts dort laufen, welche Widgets dort liegen und wo alles steht; Topfi liegt in genau einer. Die Adresse steht in der Liste und im Kopf der Szene unter „URL kopieren“.
 
 Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, herausnehmen, Größe) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt alles zurück. Im Pult schaltet ein Widget weiter sofort.
+
+**Fremde Seite:** Unter **Widgets** wird die `https`-Adresse eines Dienstes zum Widget, das du je Szene platzierst, ein- und ausblendest. Die Adresse zeigt Alertwerk nach dem Speichern nicht mehr, und sie steht weder im Export noch im Verlauf. In OBS darf die Browserquelle dafür keine höheren Seitenberechtigungen haben als „Lesezugriff auf OBS-Statusinformation“ (die Voreinstellung).
 
 In OBS bekommt jede Szene eine eigene Browserquelle in ihrer Größe, mit „Audio über OBS steuern“. Ohne den Haken ist der Ton je offener Szene einmal zu hören; mit ihm hörst du Alerts selbst nur über „Erweiterte Audioeigenschaften“ › „Monitor und Ausgabe“. Liegen zwei Szenen mit demselben Alert übereinander, siehst und hörst du ihn doppelt. „Neue Adresse“ (Besitzer und Super-Admins) macht die alte sofort ungültig.
 

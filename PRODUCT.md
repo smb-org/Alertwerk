@@ -47,6 +47,7 @@ Das Ziel: Im Stream kommt zuverlässig der richtige Alert zur richtigen Zeit, oh
 - Medien: bis 50 MB je Datei, 100 Dateien und 500 MB je Kanal.
 - Das Repo ist öffentlich. Echte Kanalnamen, Twitch-IDs und Personendaten gehören weder in Beispiele noch in Fixtures oder Screenshots.
 - Die Oberfläche ist komplett deutsch, Bezeichner im Code sind englisch.
+- Fremde Widgets lassen sich als „Fremde Seite“ über ihre Adresse in eine Szene legen.
 - **Offen, ausdrücklich erwünscht:** eigene HTML-/CSS-Widgets als spätere Ergänzung zum Szenen-Editor.
 
 ## Brand Commitments
