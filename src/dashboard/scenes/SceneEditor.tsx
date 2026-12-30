@@ -55,6 +55,9 @@ export function SceneEditor(props: SceneEditorProps) {
   return <OpenScene key={props.sceneKey} {...props} />;
 }
 
+/** Schon ausgeführte „Hinzufügen zu“. Außerhalb der Komponente: Ein neu aufgebauter Editor wiederholt keines. */
+const addedRequests = new WeakSet<SceneRequest>();
+
 /** Kopf, Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
 function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts, media, topfiSubtitles,
   topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenTopfiSettings }: SceneEditorProps) {
@@ -90,7 +93,8 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   if (seenTargets !== targets) setSeenTargets(targets);
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
-    setComing(null);
+    // Ein hinzuzufügendes Widget wird gewählt, sobald es in der Szene liegt.
+    setComing(request.add ? request.target : null);
     setPicksSeveral(false);
     setSelected([request.target]);
   } else if (coming !== null && targets.includes(coming)) {
@@ -110,6 +114,18 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...(isSolo ? [] : onTargets), ...selection]),
     [isSolo, onTargets, selection]);
 
+  /** Das verlangte Widget liegt noch nicht in der Szene, kommt aber dazu. */
+  const isAwaitingAdd = request?.add === true && !targets.includes(request.target);
+  const { isReady, putWidget } = edits;
+  useEffect(() => {
+    if (!active || !request?.add || request.scene !== sceneKey || addedRequests.has(request) || !isReady(request.target)) return;
+    const widget = allWidgets.find((item) => widgetTarget(item) === request.target);
+    if (!widget) return;
+    addedRequests.add(request);
+    // Liegt es inzwischen doch hier, ändert das nichts.
+    putWidget(widget, true);
+  }, [active, allWidgets, isReady, putWidget, request, sceneKey]);
+
   const focusedRequestId = useRef<number | undefined>(undefined);
   const waitingRequestId = useRef<number | undefined>(undefined);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -118,9 +134,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (!active || !request || typeof request.target === "number" || focusedRequestId.current === request.id) return;
     // Solange das Ziel lädt, hält die Überschrift den Fokus. Steht er danach woanders, bleibt er dort.
     const isTaken = waitingRequestId.current === request.id && document.activeElement !== headingRef.current;
-    if (requestLoading) waitingRequestId.current = request.id;
-    if (!requestLoading || isTaken) focusedRequestId.current = request.id;
+    const isWaiting = requestLoading || isAwaitingAdd;
+    if (isWaiting) waitingRequestId.current = request.id;
+    if (!isWaiting || isTaken) focusedRequestId.current = request.id;
     if (isTaken) return;
+    // Nicht auf die Zeile unter „Nicht in dieser Szene“: Von dort verschwindet es gleich.
+    if (isAwaitingAdd) { headingRef.current?.focus({ preventScroll: true }); return; }
     const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${request.target}"]`);
     const away = frame ? null : document.querySelector<HTMLElement>(`[data-away-id="${request.target}"]`);
     if (away) {
@@ -133,7 +152,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (stage) scrollToStage(stage);
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
     (locked ? headingRef.current : frame)?.focus({ preventScroll: true });
-  }, [active, request, requestLoading]);
+  }, [active, isAwaitingAdd, request, requestLoading]);
 
   useEffect(() => {
     if (landing === 0) return;

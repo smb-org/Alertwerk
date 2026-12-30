@@ -133,7 +133,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   }
 
   /** Öffnet den Editor einer Szene, mit `target` ist es dort gewählt. */
-  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false): void {
+  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false, add = false): void {
     if (scene === null) {
       const from = window.location.href;
       void queryClient.fetchQuery(scenesQueryOptions(channelId)).catch(() => undefined).then((scenes) => {
@@ -144,7 +144,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     }
     if (!selectSection("scene", focus, scene) || target === undefined) return;
     sceneRequests.current += 1;
-    setSceneRequest({ id: sceneRequests.current, target, scene });
+    setSceneRequest({ id: sceneRequests.current, target, scene, add });
   }
 
   function openEvent(seq: number): void {
@@ -186,7 +186,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
       canPurge={channel.role !== "manager"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
     widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} role={channel.role} jump={jump}
-      onPlaceInScene={(id, scene) => openScene(`widget:${id}`, scene)} />,
+      onPlaceInScene={(id, scene, add) => openScene(`widget:${id}`, scene, false, add)} />,
   };
 
   const views = places.flatMap((place) => [...place.views]);

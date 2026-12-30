@@ -10,10 +10,11 @@ import "../styles/widgets.css";
 /**
  * Zustand eines Widgets in Worten, Ein- und Ausblenden, „Erneut versuchen“; für Seite und Pult. Den Namen des Widgets
  * zeigt der Aufrufer. `canRetry`: Den Abgleich dürfen nur Besitzer und Admin anstoßen. Geschaltet wird in allen Szenen,
- * in denen das Widget liegt. `scenes` fehlt, solange die Liste nicht gelesen ist; `onPlace` führt in den Editor.
+ * in denen das Widget liegt. `scenes` fehlt, solange die Liste nicht gelesen ist; `onPlace` führt in den Editor und fehlt,
+ * wo der Aufrufer die Szenen selbst zur Wahl stellt.
  */
 export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
-  channelId: string; widget: WidgetView; canRetry: boolean; scenes?: OverlayInfo[]; onPlace: () => void;
+  channelId: string; widget: WidgetView; canRetry: boolean; scenes?: OverlayInfo[]; onPlace?: () => void;
 }) {
   const { showWidget, hideWidget, retryChat } = useWidgetWrites(channelId);
   const stateId = useId();
@@ -61,7 +62,7 @@ export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
       {places.isPartial && <button ref={everywhereRef} type="button" className="wg-link" aria-label={`Überall einblenden: ${widget.name}`}
         aria-describedby={stateId} disabled={blocksShow}
         onClick={() => { void showEverywhere(); }}>Überall einblenden</button>}
-      {isNowhere && <button type="button" className="wg-link" onClick={onPlace}>In einer Szene platzieren</button>}
+      {isNowhere && onPlace && <button type="button" className="wg-link" onClick={onPlace}>In einer Szene platzieren</button>}
       {chat.action === "retry" && <button type="button" className="wg-link" aria-label={`Erneut versuchen: ${widget.name}`}
         disabled={retryChat.isPending} onClick={() => { void retryChat.run().catch(() => undefined); }}>Erneut versuchen</button>}
       {isShown && widget.overlay_outdated && <p className="wg-outdated"><Icon name="warning" size={16} />

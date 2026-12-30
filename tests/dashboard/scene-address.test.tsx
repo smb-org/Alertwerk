@@ -30,6 +30,8 @@ let isListFailing: boolean;
 let listGate: Promise<void> | null;
 let listReads: number;
 let puts: string[];
+/** Hält die Antwort auf einen Schreibzugriff auf. */
+let writeGate: Promise<void> | null;
 
 beforeEach(() => {
   scenes = [main, irl];
@@ -38,11 +40,13 @@ beforeEach(() => {
   listGate = null;
   listReads = 0;
   puts = [];
+  writeGate = null;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = new URL(String(input), "https://alertwerk.test").pathname.replace(/^\/api\/c\/1234/u, "");
     if ((init.method ?? "GET") !== "GET") {
       puts.push(path);
+      await writeGate;
       return Response.json({ error: "internal" }, { status: 500 });
     }
     switch (path) {
@@ -266,7 +270,7 @@ describe("Sprünge in die Szenen", () => {
 
   it("führt ein Widget ohne Platz in die erste Szene auf seine Zeile", async () => {
     widgets = [widget([])];
-    open("#widgets");
+    open("#live");
     fireEvent.click(await screen.findByRole("button", { name: "In einer Szene platzieren" }));
     expect(window.location.hash).toBe("#szenen/main");
     await shows("1920 / 1080");
@@ -276,13 +280,13 @@ describe("Sprünge in die Szenen", () => {
   });
 
   it.each([
-    { what: "auf seinen Rahmen", places: [inScene("irl")], name: "In IRL platzieren", at: '[data-scene-stage] [data-scene-id="widget:7"]' },
-    { what: "auf seine Zeile", places: [], name: "In einer Szene platzieren", at: '[data-away-id="widget:7"]' }
-  ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, name, at }) => {
+    { what: "auf seinen Rahmen", places: [inScene("irl")], from: "Widgets", name: "In IRL platzieren", at: '[data-scene-stage] [data-scene-id="widget:7"]' },
+    { what: "auf seine Zeile", places: [], from: "Pult", name: "In einer Szene platzieren", at: '[data-away-id="widget:7"]' }
+  ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, from, name, at }) => {
     widgets = [widget(places)];
     open("#szenen");
     await screen.findByRole("link", { name: "IRL bearbeiten" });
-    openView("Widgets");
+    openView(from);
     const button = await screen.findByRole("button", { name });
     // Im Browser verliert der Knopf den Fokus, sobald seine Seite verschwindet.
     button.blur();
@@ -290,6 +294,78 @@ describe("Sprünge in die Szenen", () => {
     await waitFor(() => expect(document.querySelector(at)).toHaveFocus());
     await pause(50);
     expect(document.querySelector(at)).toHaveFocus();
+  });
+
+  describe("„Hinzufügen zu“", () => {
+    const add = async (name: string) => { fireEvent.click(await screen.findByRole("button", { name: `Zu ${name} hinzufügen` })); };
+    const added = async () => {
+      await shows("1080 / 1920");
+      await waitFor(() => expect(target("widget:7")).toHaveFocus());
+      expect(row("widget:7")).toHaveAttribute("aria-current", "true");
+    };
+    const isDirty = () => getDraftSnapshot().get("scene")?.dirty;
+
+    it("legt das Widget im Entwurf in die Szene, wählt es und speichert nichts", async () => {
+      widgets = [widget([inScene("main")])];
+      open("#widgets");
+      await add("IRL");
+      expect(window.location.hash).toBe("#szenen/irl");
+      await added();
+      expect(isDirty()).toBe(true);
+      expect(puts).toEqual([]);
+    });
+
+    it("tut das einmal je Klick: nicht nach „Verwerfen“ und nicht beim Zurückkommen", async () => {
+      widgets = [widget([inScene("main")])];
+      const { browser } = open("#widgets");
+      await add("IRL");
+      await added();
+      act(() => getDraftSnapshot().get("scene")!.discard());
+      await pause(30);
+      expect(isDirty()).toBe(false);
+      expect(target("widget:7")).toBeNull();
+      await browser.type("#szenen/main");
+      await browser.go(-1);
+      await shows("1080 / 1920");
+      await pause(30);
+      expect(target("widget:7")).toBeNull();
+      // Ein neuer Klick wirkt wieder.
+      openView("Widgets");
+      await add("IRL");
+      await added();
+      expect(isDirty()).toBe(true);
+    });
+
+    it("wartet, solange der Editor gesperrt ist", async () => {
+      widgets = [widget([])];
+      vi.stubGlobal("confirm", vi.fn(() => true));
+      open("#widgets");
+      await add("IRL");
+      await added();
+      let finish!: () => void;
+      writeGate = new Promise((resolve) => { finish = resolve; });
+      await act(async () => { fireEvent.click(document.querySelector("[data-page-save]")!); });
+      await waitFor(() => expect(puts).toHaveLength(1));
+      // Solange gespeichert wird, ist der Editor gesperrt; das Hinzufügen folgt danach.
+      openView("Widgets");
+      await add("Gaming");
+      await pause(30);
+      expect(target("widget:7")).toBeNull();
+      await act(async () => { finish(); });
+      await shows("1920 / 1080");
+      await waitFor(() => expect(target("widget:7")).toHaveFocus());
+      expect(isDirty()).toBe(true);
+    });
+
+    it("wählt nur, wenn das Widget inzwischen doch dort liegt", async () => {
+      widgets = [widget([inScene("main")])];
+      open("#widgets");
+      const button = await screen.findByRole("button", { name: "Zu IRL hinzufügen" });
+      widgets = [widget([inScene("main"), inScene("irl")])];
+      fireEvent.click(button);
+      await added();
+      await waitFor(() => expect(isDirty()).toBe(false));
+    });
   });
 
   it("führt Topfi in seine Szene, auch wenn die Liste erst noch lädt", async () => {

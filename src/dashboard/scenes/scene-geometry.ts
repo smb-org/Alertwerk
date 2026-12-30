@@ -12,6 +12,8 @@ export interface SceneRequest {
   target: SceneTarget;
   /** Schlüssel der Szene, für die es gilt; ohne Angabe die gezeigte. */
   scene?: string;
+  /** „Hinzufügen zu“: Das Widget kommt im Entwurf in die Szene, sobald sie bereit ist; einmal je Klick. */
+  add?: boolean;
 }
 
 /** Topfis Platz in Prozent der Szene; seine Box ist immer quadratisch. */
