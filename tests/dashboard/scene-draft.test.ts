@@ -275,6 +275,16 @@ describe("reconciling", () => {
     expect(Object.keys(result.draft.widgets)).toEqual(["w", "v"]);
   });
 
+  it("follows a record to its new number", () => {
+    const saved = data();
+    const draft = setWidgetShown(setAlertOn(main(), saved, "a", false), saved, "w", true);
+    const restored = freeze(data({ alerts: [alert(11, "a"), alert(1, "other")], widgets: [widget(17, "w")] }));
+    const left = reconcileDraft(freeze(draft), restored);
+    expect(left).toMatchObject({ removed: [], changed: [], draft: { alerts: { a: { id: 11 } }, widgets: { w: { id: 17 } } } });
+    expect(requestBody(draft, restored)).toEqual({ alerts: [{ id: 11, record_id: "a", on: false }],
+      widgets: [{ id: 17, record_id: "w", shown: true }] });
+  });
+
   it("keeps a widget the draft adds", () => {
     let draft = setWidgetPlaced(emptyDraft("irl"), saved, "w", true);
     draft = placeWidget(draft, saved, "w", { x: 50 });

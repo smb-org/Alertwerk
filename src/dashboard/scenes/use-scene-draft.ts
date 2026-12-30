@@ -138,8 +138,10 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const [isRetrying, setIsRetrying] = useState(false);
   /** Schlüssel der Szene, deren gespeicherter Stand gerade gezeigt wird. */
   const [peek, setPeek] = useState<string | null>(null);
-  /** Wurde während des Speicherns verworfen: Scheitert es, bleibt nichts übrig. */
+  /** Wurde seit dem Speichern verworfen: Scheitert es, bleibt nichts übrig, und das Neuladen meldet nichts dazu. */
   const isAbandoned = useRef(false);
+  /** Die Alerts vor dem Speichern, bis der neue Stand geladen ist. */
+  const alertsBefore = useRef<readonly EditorAlert[] | undefined>(undefined);
 
   const { data: alertsData } = alertsQuery;
   const { data: widgetsData } = widgetsQuery;
@@ -160,6 +162,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (left !== kept) setKept(left);
     if (removed.length > 0) setNotice({ text: removedText(removed) });
   }
+  // Auch wer die Szene verlässt, hat den Entwurf verworfen.
+  useEffect(() => { isAbandoned.current = true; }, [key]);
   if (resized && (resized.key !== key || !active)) setResized(null);
   useEffect(() => { if (notice) toast(notice.text, "error"); }, [notice]);
 
@@ -190,7 +194,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const reload = useCallback(async (after: Outcome): Promise<void> => {
     go({ kind: "loading", after });
     const cached = () => queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts;
-    const earlier = cached();
+    const atStart = cached();
     try { await loadSceneContent(queryClient, channelId); }
     catch {
       go({ kind: "failed", after }, isAbandoned.current && after !== "saved" ? emptyDraft(live.current.key) : undefined);
@@ -198,15 +202,16 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     }
     // Der Alert-Editor kann inzwischen offen sein: Was dort liegt, soll sich weiter speichern lassen.
     const { alert: opened, dirty } = store.getSnapshot();
-    const find = (list: readonly EditorAlert[] | undefined) =>
+    const find = (list: readonly EditorAlert[] | undefined): EditorAlert | undefined =>
       list?.find(({ id, record_id }) => id === opened.id && record_id === opened.recordId);
-    const before = find(earlier);
+    // Der Stand, auf dem er beruht; die Alerts können seit dem Speichern schon einmal neu geladen sein.
+    const before = [alertsBefore.current, atStart].map(find).find((alert) => alert?.revision === opened.revision);
     const now = find(cached());
     if (now && now.revision !== opened.revision) {
       const identity = { id: now.id, recordId: now.record_id, revision: now.revision };
       // Nur Platz oder Auge haben sich geändert: Er behält auch Auswahl und Rückgängig.
       if (before && editorSnapshotOf(now.doc, now.name) === editorSnapshotOf(before.doc, before.name)) {
-        store.actions.adoptRevision(identity, before.revision);
+        store.actions.adoptRevision(identity, opened.revision);
       } else if (!dirty) store.actions.setDocument(now.doc, now.name, identity, true);
       // Sonst meldet sein Speichern den Konflikt.
     }
@@ -247,6 +252,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const body = kind === "open" ? requestBody(sent, stand) : null;
     if (!body) return;
     isAbandoned.current = false;
+    alertsBefore.current = stand.alerts;
     setPeek(null);
     go({ kind: "saving" });
     try { await saveSceneContent(channelId, sent.scene, body); }
@@ -261,7 +267,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
 
   const discard = useCallback((): void => {
     const { phase: { kind }, key: shownKey } = live.current;
-    if (kind === "saving" || kind === "loading") { isAbandoned.current = true; return; }
+    isAbandoned.current = kind !== "open";
+    if (kind === "saving" || kind === "loading") return;
     go(live.current.phase, emptyDraft(shownKey));
     setPeek(null);
     setResized(null);
@@ -272,8 +279,9 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const isBusy = phase.kind !== "open";
   const isLocked = isBusy || isPeeking;
   const subject = scenesData?.find((scene) => scene.key === key)?.name;
-  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: !isBusy, subject, save, discard }),
-    [discard, isBusy, isDirty, isPending, save, subject]);
+  // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
+  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: !isBusy && !backgroundPending, subject, save, discard }),
+    [backgroundPending, discard, isBusy, isDirty, isPending, save, subject]);
 
   const hasMainSize = saved.mainSize !== undefined;
   const sizeOf = (stand: SceneData): CanvasSize | undefined =>

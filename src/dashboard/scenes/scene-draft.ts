@@ -135,6 +135,8 @@ function sweep(draft: SceneDraft, saved: SceneData, refresh: boolean): Reconcile
     }
     const { on, place } = alertInScene(alert, draft.scene);
     const { entry: next, isStale } = sweepPlace(entry, place, refresh);
+    // Zurückgeholt kann derselbe Datensatz eine andere Nummer haben.
+    next.id = alert.id;
     if (next.on === on) delete next.on;
     if (isStale) changed.push({ kind: "alert", record_id, name: alert.name });
     if (next.on !== undefined || hasPlace(next)) alerts[record_id] = next;
@@ -153,6 +155,7 @@ function sweep(draft: SceneDraft, saved: SceneData, refresh: boolean): Reconcile
       continue;
     }
     const { entry: next, isStale } = sweepPlace(entry, state!.place ?? DEFAULT_WIDGET_PLACE, refresh);
+    next.id = widget.id;
     if (next.placed === isHere) delete next.placed;
     if (next.shown === state!.shown) delete next.shown;
     if (isStale) changed.push({ kind: "widget", record_id, name: widget.name });

@@ -207,6 +207,19 @@ describe("Jemand anderes war schneller", () => {
     clean();
   });
 
+  it("speichert unter der neuen Nummer, wenn etwas gelöscht und mit einer anderen zurückgeholt wurde", async () => {
+    await openScene("main");
+    drag("41", [50, 0]);
+    fireEvent.click(eye("widget:7"));
+    server.alerts = [{ ...server.alerts[0]!, id: 51 }];
+    server.widgets = [{ ...server.widgets[0]!, id: 17 }];
+    await save();
+    await save();
+    expect(contents()[1]).toEqual({ alerts: [{ id: 51, record_id: "scene-alert-record", x: { from: 10, to: 15 } }],
+      widgets: [{ id: 17, record_id: "record-a", shown: false }] });
+    clean();
+  });
+
   it("sagt es auch ohne Speicherversuch, wenn ein Abruf das Element nicht mehr bringt", async () => {
     const { client } = await openScene("main");
     drag("widget:7", [50, 0]);
@@ -301,6 +314,56 @@ describe("Keine Antwort", () => {
   });
 });
 
+describe("Verworfen, bevor neu geladen ist", () => {
+  const noConnection = () => { failReads(); throw new TypeError("Failed to fetch"); };
+  const conflict = () => { failReads(); return Response.json({ error: "revision_conflict", kind: "alert", id: 41 }, { status: 409 }); };
+
+  /** „Speichern“ und das Laden danach scheitern, dann geht beides wieder. */
+  async function fail(refuse: () => Response): Promise<void> {
+    fireEvent.click(eye("41"));
+    server.refuse = refuse;
+    fireEvent.click(saveButton());
+    await screen.findByText("Keine Verbindung. Dein Entwurf bleibt hier.");
+    server.misread = null;
+    server.refuse = null;
+  }
+  async function reloadSilently(): Promise<void> {
+    fireEvent.click(button("Neu laden"));
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect(document.querySelector("[data-toast]")?.textContent ?? "").toBe("");
+    clean();
+    expect(isOn("41")).toBe(true);
+    expect(contents()).toHaveLength(1);
+  }
+
+  it.each([["ohne Antwort", noConnection], ["nach einem Konflikt", conflict]])("meldet „Neu laden“ %s nichts mehr", async (_, refuse) => {
+    await openScene("main");
+    await fail(refuse);
+    discard();
+    await reloadSilently();
+  });
+
+  it("meldet auch nach einem Wechsel hin und zurück nichts", async () => {
+    const { show } = await openScene("main");
+    await fail(noConnection);
+    show("irl");
+    await waitFor(clean);
+    show("main");
+    await reloadSilently();
+  });
+
+  it("speichert danach wieder wie sonst", async () => {
+    await openScene("main");
+    await fail(noConnection);
+    discard();
+    await reloadSilently();
+    fireEvent.click(eye("41"));
+    await save();
+    expect(screen.getByText("Szene gespeichert.")).toBeInTheDocument();
+    expect(isOn("41")).toBe(false);
+  });
+});
+
 describe("Unbekanntes Ziel", () => {
   it("behält den Entwurf, wenn der Server die Route nicht kennt", async () => {
     await openScene("main");
@@ -340,6 +403,19 @@ describe("Was sofort gilt", () => {
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 10, to: 15 } }] }]);
     clean();
+  });
+
+  it("lässt erst speichern, wenn der Hintergrund geschrieben ist", async () => {
+    await openScene("main");
+    fireEvent.click(eye("41"));
+    const release = holdWrites();
+    fireEvent.click(button("Schwarz"));
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+    await release();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    expect(isOn("41")).toBe(false);
+    await save();
+    expect(server.sent.map(({ path }) => path)).toEqual(["/config", "/overlays/main/content"]);
   });
 
   it("verwirft den Entwurf, wenn die Szene verschwindet oder gewechselt wird", async () => {
@@ -385,6 +461,36 @@ describe("Offener Entwurf im Alert-Editor", () => {
     await save();
     expect(store.getSnapshot().alert.revision).toBe(4);
     expect(store.getSnapshot()).toMatchObject({ name: "Entwurf", dirty: true, editorConflict: false });
+  });
+
+  it("zieht auch nach, wenn die Alerts schon vor „Neu laden“ neu geladen sind", async () => {
+    const { client, store } = await openDraft();
+    fireEvent.click(eye("41"));
+    server.refuse = () => { failReads(); return null; };
+    fireEvent.click(saveButton());
+    await screen.findByText("Gespeichert. Der neue Stand ließ sich nicht laden.");
+    server.misread = null;
+    await act(() => client.invalidateQueries({ queryKey: keys.alerts("1234") }));
+    fireEvent.click(button("Neu laden"));
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect(store.getSnapshot().alert.revision).toBe(4);
+    expect(store.getSnapshot()).toMatchObject({ name: "Entwurf", dirty: true });
+  });
+
+  it("zieht nach, wenn der Alert erst nach dem Speichern geöffnet und dann nur sein Auge geändert wurde", async () => {
+    const { client, store } = await openScene("main");
+    fireEvent.click(eye("41"));
+    server.refuse = () => { failReads(); return null; };
+    fireEvent.click(saveButton());
+    await screen.findByText("Gespeichert. Der neue Stand ließ sich nicht laden.");
+    server.misread = null;
+    await act(() => client.invalidateQueries({ queryKey: keys.alerts("1234") }));
+    const { doc, name, id, record_id: recordId, revision } = server.alerts[0]!;
+    act(() => { store.actions.setDocument(doc, name, { id, recordId, revision }, true); store.actions.setName("Entwurf"); });
+    server.alerts = [{ ...server.alerts[0]!, revision: 5 }];
+    fireEvent.click(button("Neu laden"));
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect(store.getSnapshot().alert.revision).toBe(5);
   });
 
   it("bekommt den neuen Stand, wenn der Alert ohne Entwurf offen ist, auch erst während des Speicherns geöffnet", async () => {
