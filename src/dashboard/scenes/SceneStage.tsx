@@ -29,7 +29,10 @@ interface SceneStageProps extends PlacementCommits {
   background?: SceneBackground;
   active: boolean;
   selectedId: SceneTarget | null;
-  hiddenTargets: ReadonlySet<SceneTarget>;
+  /** Was in dieser Szene an ist; anderes ist blass. */
+  onTargets: ReadonlySet<SceneTarget>;
+  /** Was zu sehen ist. */
+  stageTargets: ReadonlySet<SceneTarget>;
   /** Flächen aller sichtbaren Ziele, ohne die laufende Geste. */
   positions: readonly PositionedLayer[];
   frameOf: (alert: EditorAlert) => AlertFrame;
@@ -68,7 +71,7 @@ interface ActiveDrag {
 }
 
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
-export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, hiddenTargets,
+export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, onTargets, stageTargets,
   positions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isBusy, dragPreview, onDragPreview, onSelect, onOpen,
   commitAlert, commitTopfi, commitWidget }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -256,17 +259,17 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
   const topfiDisabled = !isReady("topfi") || isBusy("topfi");
   const topfiDrag = dragPreview?.id === "topfi" ? dragPreview.geometry : null;
   return <div ref={stageRef} className="scene-stage" data-scene-stage data-bg={image.dataBg}
-    aria-label="Konfigurierte Szene" data-crowded={alerts.length - [...hiddenTargets].filter((target) => !isWidgetTarget(target)).length > 12 ? "" : undefined}
+    aria-label="Konfigurierte Szene" data-crowded={alerts.filter(({ id }) => stageTargets.has(id)).length > 12 ? "" : undefined}
     onPointerDownCapture={commitFocusedNumber} style={{ aspectRatio: `${String(sceneSize.w)} / ${String(sceneSize.h)}`,
       "--scene-ratio": String(sceneSize.w / sceneSize.h), ...image.style } as CSSProperties}>
     {alerts.map((alert) => {
-      if (hiddenTargets.has(alert.id)) return null;
+      if (!stageTargets.has(alert.id)) return null;
       const frame = frameOf(alert);
       const dragGeometry = dragPreview?.id === String(alert.id) ? dragPreview.geometry : null;
       const geometry = alertGeometry(frame, sceneSize);
       const selected = selectedId === alert.id;
       const frameDisabled = !isReady(alert.id) || isBusy(alert.id);
-      return <div key={alert.id} className={`scene-frame${selected ? " is-selected" : " is-outline"}`} data-scene-id={alert.id}
+      return <div key={alert.id} className={`scene-frame${selected ? " is-selected" : " is-outline"}${onTargets.has(alert.id) ? "" : " is-off"}`} data-scene-id={alert.id}
         data-scene-alert={alert.id} role="group" aria-label={`${alert.name} in der Szene`}
         aria-disabled={frameDisabled} tabIndex={frameDisabled ? -1 : 0}
         style={{ left: `${String(dragGeometry?.x ?? frame.x)}%`, top: `${String(dragGeometry?.y ?? frame.y)}%`,
@@ -281,7 +284,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
         <span className="sr-only" data-scene-frame-geometry>{geometry.x},{geometry.y},{geometry.w},{geometry.h}</span>
       </div>;
     })}
-    {hasTopfi && !hiddenTargets.has("topfi") && <div className={`scene-topfi${selectedId === "topfi" ? " is-selected" : " is-outline"}`} data-scene-id="topfi" data-scene-topfi
+    {hasTopfi && stageTargets.has("topfi") && <div className={`scene-topfi${selectedId === "topfi" ? " is-selected" : " is-outline"}`} data-scene-id="topfi" data-scene-topfi
       role="group" aria-label="Topfi in der Szene" title="Topfi · festes Widget" aria-disabled={topfiDisabled}
       tabIndex={topfiDisabled ? -1 : 0}
       style={{ left: `${String(topfiDrag?.x ?? topfiFrame.x)}%`, top: `${String(topfiDrag?.y ?? topfiFrame.y)}%`,
@@ -290,33 +293,35 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
       {selectedId === "topfi" && active && <TopfiWidgetPreview previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles} />}
       {selectedId === "topfi" && <CornerHandles name="Topfi" disabled={topfiDisabled} />}
     </div>}
-    {/* Unter den Alerts wie im Overlay. Seinen Namen trägt nur eines, das noch nichts zeigt: Sonst wäre es nicht zu finden. */}
+    {/* Unter den Alerts wie im Overlay. Seinen Namen trägt nur eines, das hier aus ist oder noch nichts zeigt. */}
     {widgets.map((widget) => {
       const target = widgetTarget(widget);
-      if (hiddenTargets.has(target)) return null;
+      if (!stageTargets.has(target)) return null;
+      const isOn = onTargets.has(target);
       const place = placeOf(widget);
       const dragGeometry = dragPreview?.id === target ? dragPreview.geometry : null;
       const selected = selectedId === target;
       const disabled = !isReady(target) || isBusy(target);
-      return <div key={target} className={`scene-widget${selected ? " is-selected" : " is-outline"}`} data-scene-id={target}
+      return <div key={target} className={`scene-widget${selected ? " is-selected" : " is-outline"}${isOn ? "" : " is-off"}`} data-scene-id={target}
         role="group" aria-label={`${widget.name} in der Szene`} aria-disabled={disabled} tabIndex={disabled ? -1 : 0}
         style={{ left: `${String(dragGeometry?.x ?? place.x)}%`, top: `${String(dragGeometry?.y ?? place.y)}%`,
           width: `${String(dragGeometry?.w ?? place.sw)}%`, aspectRatio: String(aspectOfWidget(widget)), zIndex: selected ? 10 : 0 }}
         onClick={(event) => click(event, target)} onKeyDown={(event) => selectOnKey(event, () => onSelect(target))}>
         {isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>
           : active && <WidgetScenePreview id={widget.id} kind={widget.kind} name={widget.name} settings={widget.settings} media={media} />}
+        {!isOn && !isWidgetEmpty(widget) && <span className="scene-frame-name">{widget.name} · ausgeblendet</span>}
         {selected && <CornerHandles name={widget.name} disabled={disabled} />}
       </div>;
     })}
     {alerts.map((alert) => {
-      if (hiddenTargets.has(alert.id)) return null;
+      if (!stageTargets.has(alert.id)) return null;
       const label = labelPositions.get(String(alert.id));
       if (!label) return null;
       return <span key={`scene-label-${String(alert.id)}`} className={`scene-frame-name${selectedId === alert.id ? " is-selected" : ""}`} data-scene-label={alert.id}
         style={{ left: `${String(label.x)}%`, top: `calc(${String(label.y)}% + ${String(3 + label.stackIndex * 19)}px)`,
-          zIndex: selectedId === alert.id ? 11 : 9 }}>{alert.name}</span>;
+          zIndex: selectedId === alert.id ? 11 : 9 }}>{alert.name}{onTargets.has(alert.id) ? "" : " · aus"}</span>;
     })}
-    {hasTopfi && !hiddenTargets.has("topfi") && (() => {
+    {hasTopfi && stageTargets.has("topfi") && (() => {
       const label = labelPositions.get("topfi");
       return label && <span className="scene-frame-name" data-scene-label="topfi"
         style={{ left: `${String(label.x)}%`, top: `calc(${String(label.y)}% + ${String(3 + label.stackIndex * 19)}px)`,

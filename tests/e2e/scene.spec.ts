@@ -462,7 +462,18 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   expect(savedData.alertFrame).toMatchObject({ x: 18, sw: 70 });
   expect(savedData.topfi).toMatchObject({ x: 50 });
 
-  await page.getByRole("button", { name: `${alert!.name} in der Szene ausblenden` }).click();
+  // Das Auge schaltet im Stream, der Platz bleibt.
+  const eye = alertRow.locator("button[aria-pressed]");
+  await eye.click();
+  await expect(eye).toHaveAccessibleName(new RegExp(`^${alert!.name} in .+ einschalten$`, "u"));
+  await expect(eye).not.toHaveAttribute("aria-disabled");
+  const isOn = () => page.evaluate(async (id) => {
+    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
+    const { places } = await response.json() as { places: Array<{ overlay: string; on: boolean }> };
+    return places.find(({ overlay }) => overlay === "main")?.on;
+  }, alert!.id);
+  expect(await isOn()).toBe(false);
+  await topfiRow.click();
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(alert!.id)}"]`)).toHaveCount(0);
   const hiddenEditorData = await page.evaluate(async (id) => {
     const [alertResponse, topfiResponse] = await Promise.all([
@@ -473,6 +484,8 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
     return { alertFrame: savedAlert.doc?.frame, topfi: topfi.scene_place };
   }, alert!.id);
   expect(hiddenEditorData).toEqual(savedData);
+  await eye.click();
+  await expect.poll(isOn).toBe(true);
 
   const links = await prepareRaid(page, alert!.id);
   const overlay = await page.context().newPage();
@@ -602,8 +615,13 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await gammaFrame.click({ position: stackPoint, modifiers: ["Alt"] });
   await expect(betaRow).toHaveAttribute("aria-current", "true");
 
-  await betaRow.getByRole("button", { name: `${names[1]} in der Szene ausblenden` }).click();
-  await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`)).toHaveCount(0);
+  await betaRow.locator("button[aria-pressed=true]").click();
+  const betaFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`);
+  // Ausgeschaltet bleibt er gewählt und auf der Bühne, bis ein anderer gewählt ist.
+  await expect(betaFrame).toHaveClass(/is-off/u);
+  await expect(betaRow).toHaveAttribute("aria-current", "true");
+  await gammaRow.click();
+  await expect(betaFrame).toHaveCount(0);
   await expect(gammaRow).toHaveAttribute("aria-current", "true");
 
   await page.getByRole("button", { name: `An Inhalt anpassen: ${names[2]}` }).click();
@@ -645,7 +663,9 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await openView(page, "alerts");
   await openScene(page);
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(alpha)}"]`)).toBeVisible();
-  await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`)).toBeVisible();
+  // Ausgeschaltet ist gespeichert, nicht nur im Editor ausgeblendet.
+  await expect(betaRow.locator("button[aria-pressed]")).toHaveAttribute("aria-pressed", "false");
+  await expect(betaFrame).toHaveCount(0);
   await gammaRow.click();
   await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(gamma)}"]`))
     .toHaveValue(String(Number(draggedFrame!.x.toFixed(2))));

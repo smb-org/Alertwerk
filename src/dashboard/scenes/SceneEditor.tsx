@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { Geometry, PositionedLayer } from "../../editor";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import type { WidgetPlace, WidgetView } from "../../shared/widgets";
@@ -8,16 +8,18 @@ import { SceneBackgroundControl, type SceneBackground } from "../editor/SceneBac
 import type { EditorStore } from "../editor/store";
 import { copyText } from "../shell/clipboard";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
+import { toast } from "../shell/toast";
 import "../styles/scene.css";
 import { clampWidgetPlace } from "../widgets/widget-data";
 import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, clampSceneAlert, clampSceneTopfi, widgetTarget,
   type SceneRequest, type SceneTarget, type TopfiFrame } from "./scene-geometry";
-import { MAIN_SCENE, widgetInScene } from "./scene-places";
+import { MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { SceneList } from "./SceneList";
 import { SceneStage, type DragPreview } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
 import type { SceneConfig } from "./use-scene-config";
 import type { ScenePlacements } from "./use-scene-placements";
+import { isAlertOn, isWidgetOn } from "./use-scene-switches";
 
 export interface SceneEditorProps {
   /** Hält den Entwurf der Szenengröße, den auch der Alert-Editor zeigt. */
@@ -43,82 +45,70 @@ export interface SceneEditorProps {
   placements: ScenePlacements;
   onSelect: () => void;
   onOpenAlert: (alert: EditorAlert) => void;
+  /** Kanal › Topfi, wo er sich abschalten lässt. */
+  onOpenTopfiSettings: () => void;
 }
 
-const topfiVisibilityKey = "system:topfi";
-
 /**
- * Der Editor einer Szene. Jede hat ihre eigene Instanz: Gesten, getippte Zahlen, Auswahl und Ausgeblendetes enden mit ihr.
- * Bliebe das Ausgeblendete, fehlte in der nächsten Szene etwas, das dort niemand ausgeblendet hat.
+ * Der Editor einer Szene. Jede hat ihre eigene Instanz: Gesten, getippte Zahlen, Auswahl und „nur diesen zeigen“ enden
+ * mit ihr.
  */
 export function SceneEditor(props: SceneEditorProps) {
   return <OpenScene key={props.sceneKey} {...props} />;
 }
 
-/** Kopf mit Größe und Hintergrund, dazu Bühne und Liste; hält Auswahl und Sichtbarkeit im Editor. */
+/** Kopf mit Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
 function OpenScene({ store, active, request, requestLoading, sceneKey, title, sceneSize, mainSize, alerts, media, overlayUrl,
-  topfiSubtitles, topfiPreviewUrl, config, placements, onSelect, onOpenAlert }: SceneEditorProps) {
-  const { widgets: allWidgets, topfiScene } = placements;
+  topfiSubtitles, topfiPreviewUrl, config, placements, onSelect, onOpenAlert, onOpenTopfiSettings }: SceneEditorProps) {
+  const { widgets: allWidgets, topfiScene, scenes, settled, putWidget } = placements;
+  const { wanted, moveTopfi } = placements.switches;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
   const hasTopfi = topfiScene === sceneKey;
   const isMain = sceneKey === MAIN_SCENE;
-  const [selectedSceneId, setSelectedSceneId] = useState<SceneTarget | null>(null);
-  const [visibilityState, setVisibilityState] = useState<{ alerts: readonly EditorAlert[]; widgets: readonly WidgetView[];
-    hasTopfi: boolean; hiddenKeys: ReadonlySet<string> }>(() => ({ alerts, widgets, hasTopfi, hiddenKeys: new Set() }));
-  /** Jedes Ziel in der Reihenfolge der Liste mit dem Schlüssel, unter dem es ausgeblendet ist. */
-  const visibilityKeys = useMemo(() => new Map<SceneTarget, string>([
-    ...alerts.map((alert) => [alert.id, `alert:${alert.record_id}`] as const),
-    ...(hasTopfi ? [["topfi", topfiVisibilityKey] as const] : []),
-    ...widgets.map((widget) => [widgetTarget(widget), `widget:${widget.record_id}`] as const)
-  ]), [alerts, hasTopfi, widgets]);
-  if (visibilityState.alerts !== alerts || visibilityState.widgets !== widgets || visibilityState.hasTopfi !== hasTopfi) {
-    const keys = [...visibilityKeys.values()];
-    let hiddenKeys = visibilityState.hiddenKeys;
-    if (keys.length > 0 && keys.every((key) => hiddenKeys.has(key))) {
-      const next = new Set(hiddenKeys);
-      next.delete(keys[0]!);
-      hiddenKeys = next;
-    }
-    setVisibilityState({ alerts, widgets, hasTopfi, hiddenKeys });
-  }
+  /** Jedes Ziel in der Reihenfolge der Liste. */
+  const targets = useMemo<readonly SceneTarget[]>(() => [...widgets.map(widgetTarget), ...(hasTopfi ? ["topfi" as const] : []),
+    ...alerts.map(({ id }) => id)], [alerts, hasTopfi, widgets]);
+  /** Was in dieser Szene an ist. Topfi hat keinen Schalter. */
+  const onTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set<SceneTarget>([
+    ...alerts.filter((alert) => isAlertOn(wanted, sceneKey, alert)).map(({ id }) => id),
+    ...(hasTopfi ? ["topfi" as const] : []),
+    ...widgets.filter((widget) => isWidgetOn(wanted, sceneKey, widget)).map(widgetTarget)
+  ]), [alerts, hasTopfi, sceneKey, wanted, widgets]);
+
+  const [selected, setSelected] = useState<SceneTarget | null>(null);
+  /** Wird gewählt, sobald es in der Szene liegt. */
+  const [coming, setComing] = useState<SceneTarget | null>(null);
+  /** Zählt hoch, wenn der Fokus auf die gewählte Zeile soll. */
+  const [landing, setLanding] = useState(0);
+  const [isSolo, setIsSolo] = useState(false);
   const [shownRequestId, setShownRequestId] = useState<number | undefined>();
+  const [seenTargets, setSeenTargets] = useState(targets);
+  const isHere = selected !== null && targets.includes(selected);
+  // Ohne Auswahl der erste Alert, der hier läuft, dann Topfi, dann ein Widget. Ist alles aus: das Erste.
+  const byPriority = [...alerts.map(({ id }) => id), ...(hasTopfi ? ["topfi" as const] : []), ...widgets.map(widgetTarget)];
+  const first = byPriority.find((target) => onTargets.has(target)) ?? byPriority[0] ?? null;
+  const selectedId = isHere ? selected : first;
+  if (seenTargets !== targets) setSeenTargets(targets);
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
-    setSelectedSceneId(request.target);
-    if (typeof request.target !== "number") {
-      const shownKey = visibilityKeys.get(request.target);
-      setVisibilityState((current) => ({ ...current,
-        hiddenKeys: new Set([...current.hiddenKeys].filter((key) => key !== shownKey)) }));
-    }
+    setComing(null);
+    setSelected(request.target);
+  } else if (coming !== null && targets.includes(coming)) {
+    setComing(null);
+    setSelected(coming);
+    setLanding((count) => count + 1);
+  } else if (!isHere && settled) {
+    // Einmal gewählt bleibt gewählt: Sonst spränge die Auswahl, sobald irgendwo geschaltet wird.
+    const next = (selected === null ? null : neighbourOf(seenTargets, selected, targets)) ?? first;
+    if (next !== null) setSelected(next);
   }
-  const hiddenVisibilityKeys = visibilityState.hiddenKeys;
-  const hiddenTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...visibilityKeys]
-    .filter(([, key]) => hiddenVisibilityKeys.has(key)).map(([target]) => target)), [hiddenVisibilityKeys, visibilityKeys]);
+  /** Eingeschaltetes und das Gewählte; mit „nur diesen“ allein das Gewählte. Beides ändert nichts am Stream. */
+  const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...(isSolo ? [] : onTargets),
+    ...(selectedId === null ? [] : [selectedId])]), [isSolo, onTargets, selectedId]);
+
   const focusedRequestId = useRef<number | undefined>(undefined);
   const waitingRequestId = useRef<number | undefined>(undefined);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const sceneTargets = useMemo(() => [...visibilityKeys.keys()], [visibilityKeys]);
-  const visibleTargets = useMemo(() => sceneTargets.filter((target) => !hiddenTargets.has(target)), [hiddenTargets, sceneTargets]);
-  const focusedTarget = selectedSceneId !== null && visibleTargets.includes(selectedSceneId)
-    ? selectedSceneId : visibleTargets[0] ?? null;
-
-  function toggleVisibility(target: SceneTarget): void {
-    const visibilityKey = visibilityKeys.get(target);
-    if (!visibilityKey) return;
-    if (hiddenVisibilityKeys.has(visibilityKey)) {
-      setVisibilityState((current) => ({ ...current,
-        hiddenKeys: new Set([...current.hiddenKeys].filter((item) => item !== visibilityKey)) }));
-      return;
-    }
-    if (visibleTargets.length <= 1) return;
-    setVisibilityState((current) => ({ ...current, hiddenKeys: new Set([...current.hiddenKeys, visibilityKey]) }));
-    if (focusedTarget === target) {
-      const start = sceneTargets.indexOf(target);
-      const next = [...sceneTargets.slice(start + 1), ...sceneTargets.slice(0, start)]
-        .find((item) => item !== target && !hiddenTargets.has(item));
-      if (next !== undefined) setSelectedSceneId(next);
-    }
-  }
 
   useEffect(() => {
     if (!active || !request || typeof request.target === "number" || focusedRequestId.current === request.id) return;
@@ -128,11 +118,46 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
     if (!requestLoading || isTaken) focusedRequestId.current = request.id;
     if (isTaken) return;
     const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${request.target}"]`);
+    const away = frame ? null : document.querySelector<HTMLElement>(`[data-away-id="${request.target}"]`);
+    if (away) {
+      // Es liegt nicht in dieser Szene: Der Fokus geht auf seine Zeile, nicht auf ihren Knopf.
+      away.scrollIntoView({ block: "center" });
+      away.focus({ preventScroll: true });
+      return;
+    }
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
     if (stage) scrollToStage(stage);
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
     (locked ? headingRef.current : frame)?.focus({ preventScroll: true });
   }, [active, request, requestLoading]);
+
+  useEffect(() => {
+    if (landing === 0) return;
+    // Nur, wenn der gedrückte Knopf weg ist oder jetzt einem anderen Widget gilt; sonst ist der Fokus schon weiter.
+    const at = document.activeElement;
+    if (at && at !== document.body && !at.matches("[data-scene-take-out]")) return;
+    const list = document.querySelector<HTMLElement>("[data-scene-list]");
+    (list?.querySelector<HTMLElement>(".scene-list-row[aria-current]") ?? list?.querySelector<HTMLElement>("input[type=search]"))?.focus();
+  }, [landing]);
+
+  function select(target: SceneTarget): void {
+    onSelect();
+    setComing(null);
+    setSelected(target);
+  }
+
+  function addWidget(widget: WidgetView): void {
+    // `place` ist der Platz in der ersten Szene, ohne einen dort der Standardplatz.
+    void putWidget(sceneKey, widget, widget.place).then((isAdded) => { if (isAdded) setComing(widgetTarget(widget)); });
+  }
+
+  function takeOut(widget: WidgetView): void {
+    void putWidget(sceneKey, widget, null).then((isOut) => {
+      if (!isOut) return;
+      toast("Aus der Szene genommen.");
+      setLanding((count) => count + 1);
+    });
+  }
 
   async function copyOverlayUrl(): Promise<void> {
     if (!overlayUrl) return;
@@ -174,16 +199,13 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
     </div>
     <SceneWorkspace sceneKey={sceneKey} sceneSize={sceneSize} mainSize={mainSize} alerts={alerts} widgets={widgets}
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} placements={placements}
-      selectedId={focusedTarget} hiddenTargets={hiddenTargets} visibleTargetCount={visibleTargets.length}
-      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
-      onSelect={(target) => {
-        onSelect();
-        if (!hiddenTargets.has(target)) setSelectedSceneId(target);
-      }} onToggleVisibility={toggleVisibility}
-      onShowAll={() => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set() }))}
-      onShowOnly={(only) => setVisibilityState((current) => ({ ...current, hiddenKeys: new Set([...visibilityKeys]
-        .filter(([target]) => target !== only).map(([, key]) => key)) }))}
-      onOpen={onOpenAlert} />
+      selectedId={selectedId} onTargets={onTargets} stageTargets={stageTargets}
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onOpen={onOpenAlert} onTakeOut={takeOut}>
+      <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={alerts} widgets={allWidgets} topfiScene={topfiScene}
+        selectedId={selectedId} onTargets={onTargets} isSolo={isSolo} placements={placements} onSelect={select} onOpen={onOpenAlert}
+        onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
+        onMoveTopfi={() => { void moveTopfi(sceneKey).then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
+    </SceneWorkspace>
   </div>;
 }
 
@@ -218,15 +240,17 @@ interface SceneWorkspaceProps {
   active: boolean;
   placements: ScenePlacements;
   selectedId: SceneTarget | null;
-  hiddenTargets: ReadonlySet<SceneTarget>;
-  visibleTargetCount: number;
+  /** Was in dieser Szene an ist. */
+  onTargets: ReadonlySet<SceneTarget>;
+  /** Was die Bühne zeigt, immer samt dem Gewählten. */
+  stageTargets: ReadonlySet<SceneTarget>;
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
   onSelect: (target: SceneTarget) => void;
-  onToggleVisibility: (target: SceneTarget) => void;
-  onShowAll: () => void;
-  onShowOnly: (target: SceneTarget) => void;
   onOpen: (alert: EditorAlert) => void;
+  onTakeOut: (widget: WidgetView) => void;
+  /** Die Liste unter den Zahlenfeldern. */
+  children: ReactNode;
 }
 
 /** So lange müssen die Pfeiltasten ruhen, bis eine Verschiebung geschrieben wird. */
@@ -234,8 +258,7 @@ const NUDGE_REST_MS = 600;
 
 /** Bühne und Seitenspalte mit gemeinsamen Pfeiltasten. Eigene Komponente, damit eine Geste den Kopf nicht neu zeichnet. */
 function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTopfi, media, background, active, placements, selectedId,
-  hiddenTargets, visibleTargetCount, topfiSubtitles, topfiPreviewUrl, onSelect, onToggleVisibility, onShowAll, onShowOnly,
-  onOpen }: SceneWorkspaceProps) {
+  onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
   const { topfiFrame, pendingFrames, pendingWidgetPlace, ready, topfiReady, widgetsReady, busyAlertIds, topfiBusy, widgetsBusy,
     setNudge, hasScene, commitAlert, commitTopfi, commitWidget } = placements;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
@@ -251,12 +274,12 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
   const isBusy = useCallback((target: SceneTarget): boolean => target === "topfi" ? topfiBusy
     : typeof target === "number" ? busyAlertIds.has(target) : widgetsBusy, [busyAlertIds, topfiBusy, widgetsBusy]);
   const positions = useMemo((): PositionedLayer[] => [
-    ...alerts.filter((alert) => !hiddenTargets.has(alert.id))
+    ...alerts.filter((alert) => stageTargets.has(alert.id))
       .map((alert) => ({ id: String(alert.id), ...alertGeometry(frameOf(alert), sceneSize) })),
-    ...(hasTopfi && !hiddenTargets.has("topfi") ? [{ id: "topfi", ...boxGeometry(topfiFrame, 1, sceneSize) }] : []),
-    ...widgets.filter((widget) => !hiddenTargets.has(widgetTarget(widget)))
+    ...(hasTopfi && stageTargets.has("topfi") ? [{ id: "topfi", ...boxGeometry(topfiFrame, 1, sceneSize) }] : []),
+    ...widgets.filter((widget) => stageTargets.has(widgetTarget(widget)))
       .map((widget) => ({ id: widgetTarget(widget), ...boxGeometry(placeOf(widget), aspectOfWidget(widget), sceneSize) }))
-  ], [alerts, frameOf, hasTopfi, hiddenTargets, placeOf, sceneSize, topfiFrame, widgets]);
+  ], [alerts, frameOf, hasTopfi, placeOf, sceneSize, stageTargets, topfiFrame, widgets]);
 
   const nudge = useRef<{ id: SceneTarget; alert?: { alert: EditorAlert; frame: AlertFrame }; topfi?: TopfiFrame;
     widget?: { widget: WidgetView; place: WidgetPlace }; next: { x: number; y: number }; commit: () => unknown; timer: number } | null>(null);
@@ -286,7 +309,7 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
     const alert = alerts.find((item) => item.id === selectedId);
     const widget = widgets.find((item) => widgetTarget(item) === selectedId);
     if (!isReady(selectedId) || isBusy(selectedId)) return;
-    if (selectedId !== "topfi" && ((!alert && !widget) || hiddenTargets.has(selectedId))) return;
+    if (selectedId !== "topfi" && !alert && !widget) return;
     event.preventDefault();
 
     // Eine Tastenfolge ist eine Verschiebung: geschrieben (und gefragt) wird erst nach einer kurzen Ruhe.
@@ -326,15 +349,13 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
   return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleNudge}>
     <div className="scene-view-layout">
       <div className="scene-stage-wrap">
-        <SceneStage {...shared} hasTopfi={hasTopfi} media={media} background={background} hiddenTargets={hiddenTargets} positions={positions}
+        <SceneStage {...shared} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
           topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
           onSelect={onSelect} onOpen={onOpen} />
       </div>
-      <div className="scene-list" aria-label="Szenenplatzierungen">
-        <SceneValues {...shared} commitCrop={placements.commitCrop} />
-        <SceneList alerts={alerts} hasTopfi={hasTopfi} widgets={widgets} selectedId={selectedId} hiddenTargets={hiddenTargets}
-          visibleTargetCount={visibleTargetCount} isReady={isReady} isBusy={isBusy} onSelect={onSelect} onOpen={onOpen}
-          onToggleVisibility={onToggleVisibility} onShowAll={onShowAll} onShowOnly={onShowOnly} />
+      <div className="scene-list" aria-label="Szenenplatzierungen" data-scene-list>
+        <SceneValues {...shared} commitCrop={placements.commitCrop} onTakeOut={onTakeOut} />
+        {children}
       </div>
     </div>
   </section>;

@@ -9,6 +9,7 @@ import { toast } from "../shell/toast";
 import { clampWidgetPlace } from "../widgets/widget-data";
 import { clampSceneAlert, clampSceneTopfi, lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE } from "./scene-places";
+import { onceClicked } from "./once-clicked";
 import type { PlacementCommits, ScenePlacements } from "./use-scene-placements";
 
 interface SceneValuesProps extends PlacementCommits {
@@ -26,6 +27,8 @@ interface SceneValuesProps extends PlacementCommits {
   isReady: (target: SceneTarget) => boolean;
   isBusy: (target: SceneTarget) => boolean;
   commitCrop: ScenePlacements["commitCrop"];
+  /** Nimmt ein Widget aus der Szene. */
+  onTakeOut: (widget: WidgetView) => void;
 }
 
 interface CropWarning {
@@ -47,7 +50,7 @@ export function commitFocusedNumber(): void {
 
 /** Zahlenfelder für das gewählte Ziel: eine feste Fläche über der Liste, damit beim Wählen nichts springt. */
 export function SceneValues({ sceneKey, sceneSize, mainSize, alerts, widgets, active, selectedId, frameOf, placeOf, topfiFrame, isReady,
-  isBusy, commitAlert, commitCrop, commitTopfi, commitWidget }: SceneValuesProps) {
+  isBusy, commitAlert, commitCrop, commitTopfi, commitWidget, onTakeOut }: SceneValuesProps) {
   const cropWarningRef = useRef<HTMLDivElement>(null);
   // Die Rückfrage gehört zum gewählten Ziel: Wechselt es oder verlässt man die Szene, verfällt sie.
   const [cropState, setCropState] = useState<{ active: boolean; target: SceneTarget | null; warning: CropWarning | null }>(
@@ -138,6 +141,9 @@ export function SceneValues({ sceneKey, sceneSize, mainSize, alerts, widgets, ac
       </div>
       {chosen.kind === "topfi" && <span className="scene-values-note">{lowestY === null ? "Festes Widget, immer quadratisch."
         : `In dieser Szene reicht Topfi höchstens bis Y ${lowestY.toLocaleString("de", { maximumFractionDigits: 1 })}.`}</span>}
+      {/* Nie gesperrt: Der Klick kann auf ein eben getipptes Feld folgen, dessen Platz noch geschrieben wird. */}
+      {chosen.kind === "widget" && <button type="button" className="scene-crop" data-scene-take-out aria-label={`Herausnehmen: ${name}`}
+        {...onceClicked(() => onTakeOut(chosen.widget))}>Herausnehmen</button>}
       {/* Es ändert die Leinwand und damit den Alert in jeder Szene; deshalb nur dort, wo sein Rahmen steht. */}
       {chosen.kind === "alert" && sceneKey === MAIN_SCENE && <button type="button" className="scene-crop float-trigger" data-scene-crop={chosen.alert.id}
         aria-expanded={cropWarning?.alert.id === chosen.alert.id} disabled={disabled} aria-label={`An Inhalt anpassen: ${name}`}

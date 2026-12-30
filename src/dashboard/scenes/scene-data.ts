@@ -141,7 +141,11 @@ export function useSceneWrites(channelId: string) {
   });
   const moveTopfi = useWrite<{ overlay: string }, { overlay: string }>({
     ...shared,
-    fn: (body) => send("/topfi/overlay", "PUT", body)
+    fn: async (body) => {
+      const moved = await send<{ overlay: string }>("/topfi/overlay", "PUT", body);
+      await patchScenes(queryClient, channelId, (scenes) => scenes.map((scene) => ({ ...scene, topfi: scene.key === moved.overlay })));
+      return moved;
+    }
   });
 
   /**

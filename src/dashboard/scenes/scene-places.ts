@@ -37,3 +37,10 @@ export function widgetInScene(widget: Pick<WidgetView, "places" | "shown_in">,
   key: string): { place: WidgetPlace | null; shown: boolean } {
   return { place: widget.places.find((item) => item.overlay === key)?.place ?? null, shown: widget.shown_in.includes(key) };
 }
+
+/** Womit es weitergeht, wenn ein gewählter Eintrag wegfällt: der nächste danach, den es noch gibt, sonst der davor. */
+export function neighbourOf<T>(before: readonly T[], gone: T, now: readonly T[]): T | null {
+  const at = before.indexOf(gone);
+  if (at < 0) return null;
+  return [...before.slice(at + 1), ...before.slice(0, at).reverse()].find((item) => now.includes(item)) ?? null;
+}

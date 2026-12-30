@@ -19,7 +19,8 @@ const irl: OverlayInfo = { ...main, key: "irl", record_id: "rec-irl", revision: 
   url: "https://x.test/o/irl", topfi: false };
 const inScene = (overlay: string, place: WidgetPlace = { x: 10, y: 20, sw: 20 }) => ({ overlay, place });
 const widget = (places: WidgetView["places"]): WidgetView => ({ id: 7, record_id: "record-a", revision: 3, kind: "hot_words",
-  name: "Wortliste", settings: { ...defaultHotWordsSettings() }, place: { x: 10, y: 20, sw: 20 }, places, shown_in: [], live: null,
+  name: "Wortliste", settings: { ...defaultHotWordsSettings() }, place: { x: 10, y: 20, sw: 20 }, places,
+  shown_in: places.some(({ overlay }) => overlay === "main") ? ["main"] : [], live: null,
   chat: "ok", overlay_outdated: false });
 
 /** Der Kanal, wie ihn der Server kennt. */
@@ -106,15 +107,16 @@ describe("Adresse einer Szene", () => {
     expect(screen.queryByRole("button", { name: "Overlay-URL kopieren" })).not.toBeInTheDocument();
   });
 
-  it("beginnt jede Szene ohne Auswahl und Ausgeblendetes der vorigen", async () => {
+  it("beginnt jede Szene ohne Auswahl und „nur diesen zeigen“ der vorigen", async () => {
     const { browser } = open("#szenen/main");
     await shows("1920 / 1080");
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Raid in der Szene ausblenden" }));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
     expect(target("41")).toBeNull();
     await browser.type("#szenen/irl");
     await shows("1080 / 1920");
     expect(row("41")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" })).toBeInTheDocument();
   });
 });
 
@@ -179,7 +181,7 @@ describe("Eine Szene, die es nicht gibt", () => {
   it.each(["41", "widget:7"])("nimmt eine ruhende Verschiebung von %s mit, wenn sie verschwindet", async (id) => {
     const { client } = open("#szenen/irl");
     await shows("1080 / 1920");
-    await waitFor(() => expect(target(id)).toHaveAttribute("aria-disabled", "false"));
+    await waitFor(() => expect(row(id)).toBeInTheDocument());
     fireEvent.click(row(id));
     fireEvent.keyDown(target(id)!, { key: "ArrowRight", shiftKey: true });
     expect(getDraftSnapshot().get("scene")?.pending).toBe(true);
@@ -245,13 +247,15 @@ describe("Sprünge in die Szenen", () => {
     await waitFor(() => expect(target("widget:7")).toHaveFocus());
   });
 
-  it("führt ein Widget ohne Platz in die erste Szene", async () => {
+  it("führt ein Widget ohne Platz in die erste Szene auf seine Zeile", async () => {
     widgets = [widget([])];
     open("#widgets");
     await place();
     expect(window.location.hash).toBe("#szenen/main");
     await shows("1920 / 1080");
-    expect(screen.getByRole("heading", { name: "Szenen" })).toHaveFocus();
+    // Dort steht es unter „Nicht in dieser Szene“; auf der Zeile, nicht auf „Hinzufügen“.
+    await waitFor(() => expect(document.querySelector('[data-away-id="widget:7"]')).toHaveFocus());
+    expect(puts).toEqual([]);
   });
 
   it("führt Topfi in seine Szene, auch wenn die Liste erst noch lädt", async () => {

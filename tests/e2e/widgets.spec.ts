@@ -51,6 +51,8 @@ async function newWidget(page: Page, name: string, settings: Record<string, unkn
 const frameOf = (page: Page, { id }: WidgetView): Locator =>
   page.locator(`[data-scene-stage] [data-scene-id="widget:${String(id)}"]`);
 
+const rowOf = (page: Page, { id }: WidgetView): Locator => page.locator(`.scene-list-row[data-target-id="widget:${String(id)}"]`);
+
 /** Bildschirmfoto nur mit `SHOT_DIR`. */
 async function shot(page: Page, name: string): Promise<void> {
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
@@ -238,6 +240,8 @@ for (const loads of [true, false]) {
     await page.reload();
     await openScene(page);
     const frame = frameOf(page, widget);
+    // Ausgeblendet steht es erst auf der Bühne, wenn es gewählt ist.
+    await rowOf(page, widget).click();
     await expect(frame).toContainText("vielleicht");
     const emote = frame.locator("img");
     if (loads) {
@@ -362,6 +366,8 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
   test(`the scene with a widget scrolls in one place ${at}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const widget = await newWidget(page, "Hot Words");
+    const { status } = await call(page, "POST", `/widgets/${String(widget.id)}/show`, { expected_record_id: widget.record_id, overlay: "main" });
+    expect(status).toBe(204);
     // So viele Platzierungen, dass die Liste länger ist als das Fenster; nur in der Antwort, im Testkanal bleibt nichts zurück.
     await page.route("**/api/c/4567/alerts", async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
@@ -379,7 +385,7 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     await expect(frame).toHaveAttribute("aria-disabled", "false");
     expect(await focusFaults(page, frame)).toEqual([]);
     await shot(page, `t6-${String(width)}-szene-fokus`);
-    const row = page.locator(`.scene-list-row[data-target-id="widget:${String(widget.id)}"]`);
+    const row = rowOf(page, widget);
     await row.click();
     await expect(frame).toHaveClass(/is-selected/);
     expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: ["Seite"], sticking: [] });

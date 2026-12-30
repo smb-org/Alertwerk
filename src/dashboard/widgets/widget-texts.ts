@@ -64,6 +64,14 @@ export function isWidgetEmpty({ kind, settings }: Pick<WidgetView, "kind" | "set
   return kind === "text_image" && !(Array.isArray(settings.items) && settings.items.length > 0);
 }
 
+const emptyText = "Noch kein Eintrag.";
+
+/** Warum sich ein Widget gerade nicht einblenden lässt, sonst `null`. */
+export function showBlockedText(widget: Pick<WidgetView, "kind" | "settings" | "chat">): string | null {
+  const chat = chatStateText(widget.chat, true);
+  return chat.blocksShow ? chat.text : isWidgetEmpty(widget) ? emptyText : null;
+}
+
 /** Der Zustand in einer Zeile; `chat` ist der Text von `chatStateText`. */
 export function widgetStateText(widget: Pick<WidgetView, "kind" | "settings" | "live">, chat: string): string {
   const { kind, settings, live } = widget;
@@ -72,7 +80,7 @@ export function widgetStateText(widget: Pick<WidgetView, "kind" | "settings" | "
   return [
     live === null ? "Ausgeblendet" : `Eingeblendet seit ${(isOld ? dayAndTime : time).format(live.shown_at)}`,
     chat,
-    isWidgetEmpty(widget) ? "Noch kein Eintrag."
+    isWidgetEmpty(widget) ? emptyText
       : kind === "text_image" && settings.schedule ? scheduleText(settings.schedule as TextImageSchedule) : "",
     live?.notice === "capped" ? "Obergrenze erreicht. Nicht alle Stimmen zählen." : ""
   ].filter(Boolean).join(" · ");

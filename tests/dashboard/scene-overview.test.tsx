@@ -219,19 +219,19 @@ describe("Szenenansicht", () => {
       .toMatchObject({ expected_revision: 2, alert_box: { preset: "4:1", w: 1600, h: 400 } });
   });
 
-  it("uses an accessible eye and eye-off icon for placement visibility", async () => {
+  it("uses an accessible eye and eye-off icon for the switch", async () => {
     renderSceneSection();
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
 
-    const hide = await screen.findByRole("button", { name: "Raid in der Szene ausblenden" });
-    expect(hide).toHaveAttribute("aria-pressed", "false");
-    expect(hide.querySelector("svg")).toBeInTheDocument();
-    const eye = hide.querySelector("svg path")?.getAttribute("d");
-    fireEvent.click(hide);
+    // `aria-pressed` heißt an.
+    const off = await screen.findByRole("button", { name: "Raid in dieser Szene ausschalten" });
+    expect(off).toHaveAttribute("aria-pressed", "true");
+    const eye = off.querySelector("svg path")?.getAttribute("d");
+    fireEvent.click(off);
 
-    const show = await screen.findByRole("button", { name: "Raid in der Szene einblenden" });
-    expect(show).toHaveAttribute("aria-pressed", "true");
-    expect(show.querySelector("svg path")?.getAttribute("d")).not.toBe(eye);
+    const on = await screen.findByRole("button", { name: "Raid in dieser Szene einschalten" });
+    expect(on).toHaveAttribute("aria-pressed", "false");
+    expect(on.querySelector("svg path")?.getAttribute("d")).not.toBe(eye);
   });
 
   it("zeigt nur den Fokus vollständig und die anderen Platzierungen als Umrisse", async () => {
@@ -260,18 +260,20 @@ describe("Szenenansicht", () => {
     expect(document.querySelector('.scene-list-row[data-target-id="42"]')).toHaveAttribute("aria-current", "true");
   });
 
-  it("übernimmt die Sichtbarkeit nicht auf einen Alert mit wiederverwendeter ID", async () => {
-    const app = renderSceneSection();
+  it("übernimmt ein laufendes Schalten nicht auf einen Alert mit wiederverwendeter ID", async () => {
+    const app = renderSceneSection(undefined, { deferAlertPlacementWrite: true });
     await screen.findByRole("button", { name: "Raid öffnen" });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Raid in der Szene ausblenden" }));
-    expect(document.querySelector('.scene-frame[data-scene-id="41"]')).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Raid in dieser Szene ausschalten" }));
+    expect(screen.getByRole("button", { name: "Raid in dieser Szene einschalten" })).toHaveAttribute("aria-disabled", "true");
 
     act(() => app.removeAlert(41));
     await waitFor(() => expect(document.querySelector('[data-target-id="41"]')).toBeNull());
     act(() => app.addAlert(sceneAlert({ id: 41, record_id: "replacement-record", name: "Ersatz" })));
 
-    expect(await screen.findByRole("button", { name: "Ersatz in der Szene ausblenden" })).toHaveAttribute("aria-pressed", "false");
+    const eye = await screen.findByRole("button", { name: "Ersatz in dieser Szene ausschalten" });
+    expect(eye).toHaveAttribute("aria-pressed", "true");
+    expect(eye).not.toHaveAttribute("aria-disabled");
     expect(document.querySelector('[data-scene-id="41"]')).toBeInTheDocument();
   });
 
@@ -484,29 +486,30 @@ describe("Szenenansicht", () => {
     expect(app.calls.filter((call) => call.method === "PUT")).toHaveLength(0);
   });
 
-  it("blendet Platzierungen aus und ein und verschiebt den Fokus auf ein sichtbares Ziel", async () => {
+  it("zeigt Ausgeschaltetes nur, solange es gewählt ist, und behält beim Schalten die Auswahl", async () => {
     const app = renderSceneSection();
     await screen.findByRole("button", { name: "Raid öffnen" });
     app.addAlert(sceneAlert({ id: 42, record_id: "other-record", name: "Other" }));
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     await waitFor(() => expect(document.querySelector('[data-target-id="42"]')).not.toBeNull());
-    const hideRaid = await screen.findByRole("button", { name: "Raid in der Szene ausblenden" });
-    fireEvent.click(hideRaid);
+    const onStage = () => document.querySelector('[data-scene-stage] [data-scene-id="41"]');
+    fireEvent.click(await screen.findByRole("button", { name: "Raid in dieser Szene ausschalten" }));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
 
-    expect(hideRaid).toHaveAttribute("aria-pressed", "true");
-    expect(document.querySelector('[data-scene-stage] [data-scene-id="41"]')).toBeNull();
-    expect(document.querySelector('.scene-list-row[data-target-id="42"]')).toHaveAttribute("aria-current", "true");
-    expect(screen.getByRole("button", { name: "Raid in der Szene einblenden" })).toBeInTheDocument();
+    expect(document.querySelector('.scene-list-row[data-target-id="41"]')).toHaveAttribute("aria-current", "true");
+    expect(onStage()).toHaveClass("is-off");
+    fireEvent.click(document.querySelector('.scene-list-row[data-target-id="42"]')!);
+    expect(onStage()).toBeNull();
+    // Ein Alt-Klick geht nur durch das, was auf der Bühne steht.
     fireEvent.click(document.querySelector<HTMLElement>('[data-scene-id="42"]')!, { altKey: true, clientX: 500, clientY: 250 });
     expect(document.querySelector('.scene-list-row[data-target-id="41"]')).not.toHaveAttribute("aria-current", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "Raid in der Szene einblenden" }));
-    expect(document.querySelector('[data-scene-stage] [data-scene-id="41"]')).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "Raid in der Szene ausblenden" }));
-    fireEvent.click(screen.getByRole("button", { name: "Alle einblenden" }));
-    expect(document.querySelector('[data-scene-stage] [data-scene-id="41"]')).toBeInTheDocument();
-    expect(document.querySelector('[data-scene-stage] [data-scene-id="42"]')).toBeInTheDocument();
-    expect(app.calls.filter((call) => call.method === "PUT")).toHaveLength(0);
+    const on = screen.getByRole("button", { name: "Raid in dieser Szene einschalten" });
+    await waitFor(() => expect(on).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(on);
+    expect(onStage()).toBeInTheDocument();
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(2));
+    expect(placed(app, 41).map(({ on: isOn }) => isOn)).toEqual([false, true]);
   });
 
   it("speichert das zugeschnittene Alert-Dokument mit der aktuellen Revision", async () => {
@@ -750,14 +753,14 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(placed(app, 42)[0]).toMatchObject({ x: 20 }));
   });
 
-  it("hält Augen-Zustand aus den gespeicherten Alert- und Topfi-Platzierungsdaten heraus", async () => {
+  it("schaltet mit dem Auge, ohne einen Platz zu schreiben", async () => {
     const app = renderSceneSection();
-    await screen.findByRole("button", { name: "Raid öffnen" });
-    app.addAlert(sceneAlert({ id: 42, record_id: "other-record", name: "Other" }));
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Raid in der Szene ausblenden" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Raid in dieser Szene ausschalten" }));
 
-    expect(app.calls.filter((call) => call.method === "PUT")).toHaveLength(0);
+    await waitFor(() => expect(app.calls.filter((call) => call.method === "PUT")).toHaveLength(1));
+    expect(placed(app, 41)[0]).toMatchObject({ on: false });
+    for (const field of ["x", "y", "sw"]) expect(placed(app, 41)[0]).not.toHaveProperty(field);
     expect(app.latestAlert.doc.frame).toBeUndefined();
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 64.84, y: 28.52, sw: 26.56 });
   });
@@ -775,8 +778,7 @@ describe("Szenenansicht", () => {
     const all = frames();
     fireEvent.click(solo);
     expect(frames()).toBe(1);
-    expect(solo).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Alle einblenden" }));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor alle zeigen" }));
     expect(frames()).toBe(all);
     fireEvent.change(screen.getByRole("searchbox", { name: "Platzierungen suchen" }), { target: { value: "topfi" } });
     expect(rows()).toBe(1);
@@ -852,18 +854,17 @@ describe("Szenenansicht", () => {
     expect(document.activeElement).toBe(topfi);
   });
 
-  it("reveals a hidden Topfi placement when opening Szene from its tile", async () => {
+  it("shows Topfi when opening Szene from its tile, even if the stage shows only another target", async () => {
     renderSceneSection();
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene ausblenden" }));
+    await waitFor(() => expect(document.querySelector("[data-scene-solo]")).toBeEnabled());
+    fireEvent.click(document.querySelector("[data-scene-solo]")!);
     expect(document.querySelector("[data-scene-topfi]")).toBeNull();
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
     fireEvent.click(screen.getByRole("button", { name: "Topfi in der Szene platzieren" }));
 
-    const topfi = await screen.findByLabelText("Topfi in der Szene");
-    expect(topfi).toHaveClass("is-selected");
-    expect(screen.getByRole("button", { name: "Topfi in der Szene ausblenden" })).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByLabelText("Topfi in der Szene")).toHaveClass("is-selected");
   });
 
   it("opens the scene for Topfi twice in a row", async () => {
@@ -877,8 +878,6 @@ describe("Szenenansicht", () => {
       expect(topfi).toHaveFocus();
       fireEvent.click(document.querySelector('.scene-list-row[data-target-id="41"]')!);
       expect(topfi).not.toHaveClass("is-selected");
-      fireEvent.click(screen.getByRole("button", { name: "Topfi in der Szene ausblenden" }));
-      expect(document.querySelector("[data-scene-topfi]")).toBeNull();
     }
   });
 
@@ -1680,14 +1679,15 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(topfi!.querySelector(".topfi-tile-hint")).toHaveTextContent("Topfi ist nicht eingerichtet"));
   });
 
-  it("restores a visible scene target when deleting the last visible alert", async () => {
+  it("selects the neighbour when the selected alert is deleted, even if it is switched off", async () => {
     const app = renderSceneSection();
     vi.stubGlobal("confirm", vi.fn(() => true));
     await screen.findByRole("button", { name: "Raid öffnen" });
     app.addAlert(sceneAlert({ id: 42, record_id: "other-record", name: "Other" }));
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene ausblenden" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Raid in der Szene ausblenden" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Raid in dieser Szene ausschalten" }));
+    await waitFor(() => expect(placed(app, 41)).toHaveLength(1));
+    fireEvent.click(document.querySelector('.scene-list-row[data-target-id="42"]')!);
     expect(document.querySelector('[data-scene-stage] [data-scene-id="41"]')).toBeNull();
 
     fireEvent.click(await screen.findByRole("tab", { name: "Alerts" }));
@@ -1698,9 +1698,9 @@ describe("Szenenansicht", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
 
     const remaining = await screen.findByLabelText("Raid in der Szene");
-    expect(remaining).toBeInTheDocument();
     expect(remaining.querySelector(".scene-frame-preview")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Raid in der Szene ausblenden" })).toHaveAttribute("aria-pressed", "false");
+    expect(remaining).toHaveClass("is-off");
+    expect(screen.getByRole("button", { name: "Raid in dieser Szene einschalten" })).toHaveAttribute("aria-pressed", "false");
   });
 
   it("explains when an unframed full-screen alert cannot be cropped to a valid smaller frame", async () => {

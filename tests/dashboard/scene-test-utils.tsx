@@ -236,7 +236,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     }
     if (url.pathname.endsWith("/alerts/places") && method === "PUT") {
       const [wanted] = body?.alerts as Array<{ id: number; expected_revision: number; expected_record_id: string;
-        on: boolean; x: number; y: number; sw: number }>;
+        on: boolean; x?: number; y?: number; sw?: number }>;
       const placeAlert = (): Response => {
         const found = latestAlerts.find((item) => item.id === wanted!.id);
         if (!found) return Response.json({ error: "alert_not_found", id: wanted!.id }, { status: 404 });
@@ -245,12 +245,15 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         const { x, y, sw, on } = wanted!;
         // Ohne Rahmen füllt der Alert die Szene; deren Größe wird dann seine Leinwand.
         const box = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
-        const frame = { ...(found.doc.frame ?? { w: box.w, h: box.h }), x, y, sw };
-        const saved = { ...found, doc: { ...found.doc, frame }, revision: found.revision + 1 };
+        // Ohne Platz wird nur geschaltet, der Rahmen bleibt.
+        const place = x === undefined || y === undefined || sw === undefined ? null : { x, y, sw };
+        const frame = place ? { ...(found.doc.frame ?? { w: box.w, h: box.h }), ...place } : found.doc.frame;
+        const places = [{ overlay: "main", on, place }];
+        const saved = { ...found, doc: frame ? { ...found.doc, frame } : found.doc, revision: found.revision + 1, places };
         latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
         if (saved.id === latestAlert.id) latestAlert = saved;
-        return Response.json({ alerts: [{ id: saved.id, record_id: saved.record_id, revision: saved.revision, frame,
-          places: [{ overlay: "main", on, place: { x, y, sw } }] }] });
+        return Response.json({ alerts: [{ id: saved.id, record_id: saved.record_id, revision: saved.revision,
+          frame: frame ?? null, places }] });
       };
       if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
         deferredAlertPlacementWrite = true;

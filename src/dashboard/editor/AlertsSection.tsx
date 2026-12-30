@@ -142,7 +142,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal })
   });
   const topfiStatusQuery = useQuery(topfiStatusQueryOptions(channelId));
-  const widgetsQuery = useWidgets(channelId, { enabled: activeSection === "scene" });
+  const widgetsQuery = useWidgets(channelId, { enabled: activeSection === "scene", poll: true });
   // Auch die Galerie: Ihre Kachel führt zu Topfi in dessen Szene.
   const scenesQuery = useScenes(channelId, { enabled: activeSection !== "inactive" });
   const shownScene = useShownScene(scenesQuery, sceneKey, activeSection === "scene");
@@ -689,7 +689,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
       mainSize={sceneConfig.size} alerts={alertsWithUsage} media={media} overlayUrl={overlayUrl}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} placements={placements}
-      onSelect={cancelOpen}
+      onSelect={cancelOpen} onOpenTopfiSettings={onOpenTopfiSettings}
       onOpenAlert={(alert) => {
         if (!canOpenAlerts()) return;
         void open(alert, onOpenAlerts);

@@ -20,7 +20,7 @@ const conflictText = "Diese Platzierung wurde inzwischen geändert – neu gelad
 
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Wortliste",
-    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: inMain(patch.place ?? place), shown_in: [], ...patch };
+    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: inMain(patch.place ?? place), shown_in: ["main"], ...patch };
 }
 
 interface Sent { method: string; path: string; body: Record<string, unknown> }
@@ -144,9 +144,9 @@ async function openWithWidget() {
 }
 
 describe("Widgets in der Szene", () => {
-  it("stehen in der Liste nach Alerts und Topfi und auf der Bühne unter den Alerts", async () => {
+  it("stehen in der Liste vor Topfi und den Alerts und auf der Bühne unter den Alerts", async () => {
     await openWithWidget();
-    expect(rowNames()).toEqual(["Raid", "Topfi", "Wortliste"]);
+    expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]);
     expect(row("41")).toHaveAttribute("aria-current", "true");
     expect(frame()).toHaveAccessibleName("Wortliste in der Szene");
     expect(frame()).toHaveStyle({ left: "10%", top: "20%", width: "20%", zIndex: "0" });
@@ -158,7 +158,7 @@ describe("Widgets in der Szene", () => {
   it("ändern ohne Widget nichts", async () => {
     stored = [];
     await openScene();
-    expect(rowNames()).toEqual(["Raid", "Topfi"]);
+    expect(rowNames()).toEqual(["Topfi", "Raid"]);
     expect(document.querySelector(".scene-widget")).toBeNull();
     expect(document.querySelector(".scene-placement-status")).toHaveTextContent("Alle Szenenplatzierungen geladen.");
   });
@@ -166,7 +166,7 @@ describe("Widgets in der Szene", () => {
   it("lassen eine Art weg, die diese Fassung nicht kennt", async () => {
     stored = [widget({ id: 8, record_id: "record-b", kind: "later", name: "Später" }), widget()];
     await openWithWidget();
-    expect(rowNames()).toEqual(["Raid", "Topfi", "Wortliste"]);
+    expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]);
   });
 
   it("sperren Alerts und Topfi nicht, wenn nur ihre Abfrage scheitert", async () => {
@@ -303,7 +303,7 @@ describe("Platzieren", () => {
     drag(frame(), [50, 0]);
     expect(await screen.findByText("Das Widget gibt es nicht mehr.")).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector(".scene-widget")).toBeNull());
-    expect(rowNames()).toEqual(["Raid", "Topfi"]);
+    expect(rowNames()).toEqual(["Topfi", "Raid"]);
   });
 
   it("springt bei einem anderen Fehler zurück", async () => {
@@ -330,24 +330,38 @@ describe("Auswahl und Sichtbarkeit", () => {
     expect(row("topfi")).toHaveAttribute("aria-current", "true");
   });
 
-  it("blendet ein Widget aus, zeigt nur dieses und wieder alle", async () => {
+  it("zeigt nur dieses und wieder alle, ohne etwas zu schalten", async () => {
     await openWithWidget();
-    fireEvent.click(screen.getByRole("button", { name: "Wortliste in der Szene ausblenden" }));
-    expect(document.querySelector(".scene-widget")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Alle einblenden" }));
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
     expect([target("41"), target("topfi")]).toEqual([null, null]);
     expect(frame()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor alle zeigen" }));
+    expect(target("41")).toBeInTheDocument();
+    expect(target("topfi")).toBeInTheDocument();
+    expect(sent).toEqual([]);
   });
 
-  it("zeigt wieder ein Ziel, wenn das einzige sichtbare Widget verschwindet", async () => {
+  it("steht ausgeblendet erst auf der Bühne, wenn es gewählt ist", async () => {
+    stored = [widget({ shown_in: [] })];
+    await openScene();
+    await waitFor(() => expect(row("widget:7")).toBeInTheDocument());
+    expect(target("widget:7")).toBeNull();
+    fireEvent.click(row("widget:7"));
+    expect(frame()).toHaveClass("is-off");
+    expect(frame()).toHaveTextContent("Wortliste · ausgeblendet");
+    drag(frame(), [50, 0]);
+    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
+  });
+
+  it("zeigt die nächste Zeile, wenn das einzige gezeigte Widget verschwindet", async () => {
     await openWithWidget();
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
     stored = [];
     drag(frame(), [50, 0]);
-    await waitFor(() => expect(target("41")).toBeInTheDocument());
+    await waitFor(() => expect(target("topfi")).toBeInTheDocument());
+    expect(row("topfi")).toHaveAttribute("aria-current", "true");
   });
 });
 
@@ -475,9 +489,10 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     await waitFor(() => expect(stored[0]).toMatchObject({ name: "Wörter", revision: 5, place: { x: 10.5, y: 20, sw: 20 } }));
   });
 
-  it("öffnet „In der Szene platzieren“ das Widget gewählt und fokussiert, auch wenn es dort ausgeblendet war", async () => {
-    await openWithWidget();
-    fireEvent.click(screen.getByRole("button", { name: "Wortliste in der Szene ausblenden" }));
+  it("öffnet „In der Szene platzieren“ das Widget gewählt und fokussiert, auch wenn es dort ausgeblendet ist", async () => {
+    stored = [widget({ shown_in: [] })];
+    await openScene();
+    await waitFor(() => expect(row("widget:7")).toBeInTheDocument());
     openView("Widgets");
     const button = () => screen.findByRole("button", { name: "In der Szene platzieren" });
     fireEvent.click(await button());

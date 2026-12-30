@@ -96,10 +96,11 @@ for (const { width, height } of viewports) {
       const box = element.getBoundingClientRect();
       const left = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
       const title = left(".scene-list-title strong");
-      const actions = left(".scene-list-title-actions");
-      return { box, iconLeft: left(":scope > .ev-icon").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
+      const actions = left(".scene-open");
+      return { box, iconLeft: left(".scene-eye svg").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
         heading: document.querySelector(".scene-list-head h2")!.getBoundingClientRect().left };
     });
+    // Oben steht Topfi, er hat weder Auge noch Stift.
     const second = rows.nth(1);
     const before = await measure(second);
     await second.click();

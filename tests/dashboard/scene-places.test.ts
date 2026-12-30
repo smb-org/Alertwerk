@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, displayError } from "../../src/dashboard/data/api";
-import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, widgetInScene } from "../../src/dashboard/scenes/scene-places";
+import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, widgetInScene, neighbourOf } from "../../src/dashboard/scenes/scene-places";
 import { sceneErrorText, sceneNamesText } from "../../src/dashboard/scenes/scene-texts";
 
 const doc = (frame?: object) => ({ layers: [], ...(frame ? { frame } : {}) }) as never;
@@ -92,4 +92,14 @@ describe("the scene of Topfi", () => {
     expect(sceneOfTopfi([])).toBe(MAIN_SCENE);
     expect(sceneOfTopfi(undefined)).toBe(MAIN_SCENE);
   });
+});
+
+describe("neighbourOf", () => {
+  it.each([
+    ["der nächste danach", ["a", "b", "c"], "b", ["a", "c"], "c"],
+    ["sonst der davor", ["a", "b", "c"], "c", ["a", "b"], "b"],
+    ["auch über Weggefallene hinweg", ["a", "b", "c", "d"], "b", ["a", "d"], "d"],
+    ["nichts, wenn keiner bleibt", ["a"], "a", [], null],
+    ["nichts, wenn er nie da war", ["a"], "x", ["a"], null]
+  ])("%s", (_, before, gone, now, wanted) => { expect(neighbourOf<string>(before, gone, now)).toBe(wanted); });
 });
