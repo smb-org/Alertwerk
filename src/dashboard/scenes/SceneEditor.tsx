@@ -97,9 +97,10 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing(null);
     setSelected([coming]);
     setLanding((count) => count + 1);
-  } else if (settled && here.length > 0 && here.length < selected.length) {
+  } else if (!edits.isPeeking && settled && here.length > 0 && here.length < selected.length) {
     setSelected(here);
-  } else if (settled && here.length === 0) {
+    // Der gespeicherte Stand ist nur ein Blick: Die Auswahl des Entwurfs bleibt dabei stehen.
+  } else if (!edits.isPeeking && settled && here.length === 0) {
     // Einmal gewählt bleibt gewählt: Sonst spränge die Auswahl, sobald irgendwo geschaltet wird.
     const last = selected.at(-1);
     const next = (last === undefined ? null : neighbourOf(seenTargets, last, targets)) ?? first;
@@ -163,9 +164,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setLanding((count) => count + 1);
   }
 
-  return <div className="scene-overview" data-scene-overview>
+  const note = message ?? (edits.isPeeking ? "Das ist der gespeicherte Stand."
+    : edits.isDirty ? "Noch nicht gespeichert: Im Stream gilt der alte Stand." : undefined);
+
+  return <div className="scene-overview" data-scene-overview data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead channelId={channelId} sceneKey={sceneKey} info={info} isOwner={role === "owner" || role === "admin"} active={active}
-      hasTopfi={hasTopfi} isLocked={isLocked} headingRef={headingRef} onOpenList={onOpenList} />
+      hasTopfi={hasTopfi} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
     {active && <div className="scene-toolbar" data-scene-toolbar>
       <div className="scene-toolbar-box-row">
         <SceneSize key={edits.discards} size={edits.sceneSize} isDisabled={isLocked || !edits.hasSize} onChange={edits.resize} />
@@ -173,14 +177,17 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       <div className="scene-toolbar-background-row">
         <SceneBackgroundControl value={config.background ?? { kind: "checker" }} media={media}
           label={isMain ? undefined : "Hintergrund (alle Szenen)"}
-          disabled={isLocked || config.backgroundPending} onChange={(value) => { void config.changeBackground(value); }} />
+          disabled={edits.isBusy || config.backgroundPending} onChange={(value) => { void config.changeBackground(value); }} />
       </div>
       <div className="scene-toolbar-actions-row">
+        <button type="button" className="scene-show-saved" data-scene-show-saved aria-pressed={edits.isPeeking} disabled={!edits.isDirty}
+          onClick={() => edits.showSaved(!edits.isPeeking)}>Gespeicherten Stand zeigen</button>
         <details className="scene-help" data-scene-help onKeyDown={closeDetailsOnEscape}>
           <summary className="float-trigger" aria-label="Hilfe zur Szenenplatzierung">?</summary>
           <div className="scene-help-popover float">
             <CloseButton />
             <h3 className="float-title">Platzieren</h3>
+            <p>Änderungen gelten erst nach „Speichern“.</p>
             <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
             <p>Doppelklick öffnet den Alert-Editor. „Öffnen“ tut dasselbe.</p>
             <p>Umschalt-Klick nimmt Alerts dazu oder heraus.</p>
@@ -192,8 +199,9 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     </div>}
     <div className="scene-placement-status" role="status" aria-live="polite"
       data-scene-placement-ready={String(edits.ready && !isLocked)}>
-      {message ?? (obsSize ? <span data-scene-obs-note>Danach in OBS die Quelle auf {obsSize.w} × {obsSize.h} stellen.</span>
-        : <span className="sr-only">Alle Szenenplatzierungen geladen.</span>)}
+      {note}
+      {!message && obsSize && <span data-scene-obs-note>Danach in OBS die Quelle auf {obsSize.w} × {obsSize.h} stellen.</span>}
+      {!note && !obsSize && <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
       {remedy && <button type="button" className="btn-small" disabled={remedy.isRunning} onClick={remedy.run}>{remedy.label}</button>}
     </div>
     <SceneWorkspace sceneKey={sceneKey} alerts={alerts} widgets={widgets}

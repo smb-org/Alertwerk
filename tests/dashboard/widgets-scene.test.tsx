@@ -190,7 +190,7 @@ describe("Widgets in der Szene", () => {
     isListFailing = false;
     fireEvent.click(within(status).getByRole("button", { name: "Erneut laden" }));
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
-    expect(status).toHaveTextContent("Alle Szenenplatzierungen geladen.");
+    expect(status).toHaveTextContent("Noch nicht gespeichert: Im Stream gilt der alte Stand.");
     // Der Entwurf hat das überlebt.
     expect(await saveScene()).toMatchObject({ alerts: [{ id: 41, x: { from: 0, to: 10 } }], topfi: { x: { from: 60, to: 65 } } });
   });

@@ -3,7 +3,7 @@ import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo 
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
 import { widgetErrorText } from "../widgets/widget-texts";
-import { isEmptyDraft, type Reconciled, type RemovedElement } from "./scene-draft";
+import { isEmptyDraft, type Reconciled, type RemovedElement, type RowChange } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
 
@@ -44,6 +44,24 @@ export function cropElsewhereText(further: readonly string[], scenes: Parameters
   const where = scenes ? sceneNamesText(further, scenes) : "in weiteren Szenen";
   return `Rahmen angepasst. Nach dem Speichern hat der Alert ${where} eine andere Höhe: Prüfe dort den Platz.`;
 }
+
+const rowChangeTexts: Record<RowChange, string> = {
+  switched_on: "wird eingeschaltet",
+  switched_off: "wird ausgeschaltet",
+  shown: "wird eingeblendet",
+  hidden: "wird ausgeblendet",
+  added: "kommt dazu",
+  added_shown: "kommt dazu, wird eingeblendet",
+  taken_out: "wird herausgenommen",
+  moved_on: "läuft hier, neuer Platz",
+  moved_off: "aus, neuer Platz",
+  moved_shown: "eingeblendet, neuer Platz",
+  moved_hidden: "ausgeblendet, neuer Platz",
+  moved: "neuer Platz"
+};
+
+/** Was sich an einer Zeile der Liste beim Speichern ändert. */
+export const rowChangeText = (change: RowChange): string => rowChangeTexts[change];
 
 const NOT_SAVED = "Nichts ist gespeichert.";
 

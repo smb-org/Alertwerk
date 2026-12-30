@@ -32,6 +32,11 @@ export interface TopfiResponse {
 export interface SceneMove { target: SceneTarget; patch: Partial<WidgetPlace> }
 
 export interface SceneEdits {
+  /** Ob Ungespeichertes in der Szene liegt. */
+  isDirty: boolean;
+  /** „Gespeicherten Stand zeigen“ ist gedrückt: Alles ab `alerts` ist der gespeicherte Stand. Der Entwurf bleibt. */
+  isPeeking: boolean;
+  showSaved: (isShown: boolean) => void;
   /** Der Entwurf der gezeigten Szene und der gespeicherte Stand, für den er gilt. */
   draft: SceneDraft;
   saved: SceneData;
@@ -59,7 +64,9 @@ export interface SceneEdits {
   ready: boolean;
   /** Ob sich das Ziel jetzt verschieben lässt: geladen und nicht gesperrt. */
   isReady: (target: SceneTarget) => boolean;
-  /** Von „Speichern“ an, bis der neue Stand geladen ist: Nichts lässt sich ändern. */
+  /** Von „Speichern“ an, bis der neue Stand geladen ist. */
+  isBusy: boolean;
+  /** Nichts lässt sich ändern: `isBusy` oder `isPeeking`. */
   isLocked: boolean;
   /** Warum etwas gesperrt ist, und was dagegen hilft. */
   message: string | undefined;
@@ -129,6 +136,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const [discards, setDiscards] = useState(0);
   const [notice, setNotice] = useState<{ text: string } | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
+  /** Schlüssel der Szene, deren gespeicherter Stand gerade gezeigt wird. */
+  const [peek, setPeek] = useState<string | null>(null);
   /** Wurde während des Speicherns verworfen: Scheitert es, bleibt nichts übrig. */
   const isAbandoned = useRef(false);
 
@@ -156,18 +165,25 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
 
   const draft = useMemo(() => isShown ? kept : emptyDraft(key), [isShown, kept, key]);
   const applied = useMemo(() => applyDraft(draft, saved), [draft, saved]);
+  const isSaved = phase.kind !== "open" && phase.kind !== "saving" && phase.after === "saved";
+  const isDirty = !isSaved && !isEmptyDraft(draft);
+  const isPeeking = peek === key && isDirty;
+  // Ohne Entwurf gibt es nichts zu vergleichen; der nächste soll wieder zu sehen sein.
+  if (peek !== null && !isPeeking) setPeek(null);
+  /** Was Bühne, Liste und Zahlen zeigen. */
+  const view = isPeeking ? saved : applied;
 
   /** Der neueste Stand für Gesten, die schneller aufeinander folgen als das Zeichnen. */
-  const live = useRef({ key, draft: kept, saved, phase });
-  useLayoutEffect(() => { live.current = { key, draft: kept, saved, phase }; }, [kept, key, phase, saved]);
+  const live = useRef({ key, draft: kept, saved, phase, isPeeking });
+  useLayoutEffect(() => { live.current = { key, draft: kept, saved, phase, isPeeking }; }, [isPeeking, kept, key, phase, saved]);
   const go = useCallback((next: Phase, nextDraft = live.current.draft): void => {
     live.current = { ...live.current, phase: next, draft: nextDraft };
     setPhase(next);
     setKept(nextDraft);
   }, []);
   const edit = useCallback((change: (current: SceneDraft, stand: SceneData) => SceneDraft): void => {
-    const { phase: { kind }, draft: current, saved: stand } = live.current;
-    if (kind === "open") go(OPEN, change(current, stand));
+    const { phase: { kind }, draft: current, saved: stand, isPeeking: isFrozen } = live.current;
+    if (kind === "open" && !isFrozen) go(OPEN, change(current, stand));
   }, [go]);
 
   /** Lädt alles neu und gleicht den Entwurf damit ab. Danach ist der Editor wieder offen, oder „Neu laden“ steht da. */
@@ -231,6 +247,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const body = kind === "open" ? requestBody(sent, stand) : null;
     if (!body) return;
     isAbandoned.current = false;
+    setPeek(null);
     go({ kind: "saving" });
     try { await saveSceneContent(channelId, sent.scene, body); }
     catch (error) {
@@ -246,25 +263,25 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const { phase: { kind }, key: shownKey } = live.current;
     if (kind === "saving" || kind === "loading") { isAbandoned.current = true; return; }
     go(live.current.phase, emptyDraft(shownKey));
+    setPeek(null);
     setResized(null);
     setDiscards((count) => count + 1);
   }, [go]);
 
-  const isSaved = phase.kind !== "open" && phase.kind !== "saving" && phase.after === "saved";
-  const isDirty = !isSaved && !isEmptyDraft(draft);
   const isPending = backgroundPending || phase.kind === "saving" || (phase.kind === "loading" && !isSaved);
-  const isLocked = phase.kind !== "open";
+  const isBusy = phase.kind !== "open";
+  const isLocked = isBusy || isPeeking;
   const subject = scenesData?.find((scene) => scene.key === key)?.name;
-  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: !isLocked, subject, save, discard }),
-    [discard, isDirty, isLocked, isPending, save, subject]);
+  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: !isBusy, subject, save, discard }),
+    [discard, isBusy, isDirty, isPending, save, subject]);
 
   const hasMainSize = saved.mainSize !== undefined;
   const sizeOf = (stand: SceneData): CanvasSize | undefined =>
     key === MAIN_SCENE ? stand.mainSize : stand.scenes?.find((scene) => scene.key === key);
   const hasSize = sizeOf(saved) !== undefined;
-  const mainW = applied.mainSize?.w ?? 1920;
-  const mainH = applied.mainSize?.h ?? 1080;
-  const { w = mainW, h = mainH } = sizeOf(applied) ?? {};
+  const mainW = view.mainSize?.w ?? 1920;
+  const mainH = view.mainSize?.h ?? 1080;
+  const { w = mainW, h = mainH } = sizeOf(view) ?? {};
   const mainSize = useMemo(() => ({ w: mainW, h: mainH }), [mainH, mainW]);
   const sceneSize = useMemo(() => ({ w, h }), [h, w]);
 
@@ -321,17 +338,23 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   }, current)), [edit]);
   const putWidget = useCallback((widget: WidgetView, isPlaced: boolean): void =>
     edit((current, stand) => setWidgetPlaced(current, stand, widget.record_id, isPlaced)), [edit]);
+  const showSaved = useCallback((isShown: boolean): void => {
+    // Getipptes kommt vorher in den Entwurf; gesperrte Felder nähmen es nicht mehr an.
+    commitFocusedNumber();
+    setPeek(isShown ? live.current.key : null);
+  }, []);
   const resize = useCallback((size: CanvasSize): void => {
     setResized(null);
     edit((current, stand) => resizeScene(current, stand, size));
   }, [edit]);
 
   return {
-    draft, saved, alerts: applied.alerts ?? [], widgets: applied.widgets ?? [], scenes: applied.scenes, mainSize, sceneSize, hasSize,
-    topfiFrame: applied.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(saved.scenes),
-    obsSize: draft.size?.to ?? resized?.size ?? null, discards,
+    isDirty, isPeeking, showSaved, draft, saved,
+    alerts: view.alerts ?? [], widgets: view.widgets ?? [], scenes: view.scenes, mainSize, sceneSize, hasSize,
+    topfiFrame: view.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(saved.scenes),
+    obsSize: isPeeking ? null : draft.size?.to ?? resized?.size ?? null, discards,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
-    ready, isReady, isLocked, message, remedy, place, switchOn, putWidget, resize,
+    ready, isReady, isBusy, isLocked, message, remedy, place, switchOn, putWidget, resize,
     moveTopfi: async () => {
       try { return (await moveTopfi.run({ overlay: key }))?.overlay === key; }
       catch { return false; }

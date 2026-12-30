@@ -12,7 +12,7 @@ import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const goneText = "Diese Szene gibt es nicht mehr.";
-const question = "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?";
+const question = "„Gaming“ hat ungespeicherte Änderungen. Verwerfen und wechseln?";
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
   url: "https://x.test/o/main", alerts: 1, widgets: 1, topfi: true, connected: 0 };
 const irl: OverlayInfo = { ...main, key: "irl", record_id: "rec-irl", revision: 1, name: "IRL", w: 1080, h: 1920,
@@ -230,6 +230,22 @@ describe("Ungespeicherte Größe der ersten Szene", () => {
     await shows("1920 / 1080");
     expect(sizeField()).toHaveValue("16:9");
     expect(confirm).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("Frage beim Verlassen", () => {
+  it.each([["beim Öffnen eines Alerts", () => fireEvent.click(document.querySelector('[data-scene-open="41"]')!)],
+    ["beim Wechsel an einen anderen Ort", () => openView("Regeln")]])("nennt die Szene %s", async (_name, leave) => {
+    open("#szenen/main");
+    await shows("1920 / 1080");
+    fireEvent.click(row("41"));
+    fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    leave();
+    expect(confirm.mock.calls).toEqual([[question]]);
+    expect(window.location.hash).toBe("#szenen/main");
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
   });
 });
 

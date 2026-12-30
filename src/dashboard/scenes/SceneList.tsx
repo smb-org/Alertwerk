@@ -11,7 +11,8 @@ import { onceClicked } from "./once-clicked";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { widgetInScene } from "./scene-places";
 import type { SceneSelection } from "./scene-selection";
-import { inSceneText } from "./scene-texts";
+import { rowChange, type ElementRef } from "./scene-draft";
+import { inSceneText, rowChangeText } from "./scene-texts";
 import { selectOnKey } from "./SceneStage";
 import type { SceneEdits } from "./use-scene-draft";
 
@@ -48,6 +49,11 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   onSelect, onToggle, onPicksSeveral, onOpen, onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
   const [query, setQuery] = useState("");
   const { isReady, isLocked, switchOn, topfiMoving } = edits;
+  /** Was sich an einer Zeile beim Speichern ändert, in Worten; der gespeicherte Stand trägt nichts davon. */
+  const changeOf = (ref: ElementRef) => {
+    const change = edits.isPeeking ? null : rowChange(edits.draft, edits.saved, ref);
+    return change && rowChangeText(change);
+  };
   const nameOf = (key: string) => scenes?.find((scene) => scene.key === key)?.name;
   const inScene = inSceneText(sceneKey, scenes);
   const matches = (name: string) => name.toLocaleLowerCase("de").includes(query.trim().toLocaleLowerCase("de"));
@@ -57,6 +63,8 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   const away = found.filter((widget) => widgetInScene(widget, sceneKey).place === null);
   const foundAlerts = alerts.filter(({ name }) => matches(name));
   const isTopfiHere = topfiScene === sceneKey;
+  const topfiChange = changeOf({ kind: "topfi" });
+  const topfiText = topfiChange ?? "erscheint, wenn Topfi spricht";
   const showsTopfi = matches("Topfi");
   const isAwayEmpty = away.length === 0 && (isTopfiHere || !showsTopfi);
   const isEmpty = here.length === 0 && foundAlerts.length === 0 && !(isTopfiHere && showsTopfi);
@@ -90,14 +98,20 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
       {here.length > 0 && <h3>Widgets</h3>}
       {here.map((widget) => {
         const target = widgetTarget(widget);
-        return <div key={target} {...row(target)}>
-          <WidgetEye widget={widget} isOn={onTargets.has(target)} isLocked={isLocked} inScene={inScene}
+        const isOn = onTargets.has(target);
+        const change = changeOf({ kind: "widget", record_id: widget.record_id });
+        const reason = isOn ? null : showBlockedText(widget);
+        const state = change ?? (isOn ? "eingeblendet" : reason ?? "ausgeblendet");
+        return <div key={target} {...row(target)} role="group"
+          aria-label={`${widget.name}, ${state}${change && reason ? `, ${reason}` : ""}`}>
+          <WidgetEye widget={widget} isOn={isOn} isLocked={isLocked} inScene={inScene} change={change ?? undefined}
             onSwitch={(on) => switchOn([target], on)} />
         </div>;
       })}
-      {isTopfiHere && showsTopfi && <div {...row("topfi")}>
+      {isTopfiHere && showsTopfi && <div {...row("topfi")} role="group" aria-label={`Topfi, ${topfiText}`}>
         <span className="scene-eye-space" />
-        <div className="scene-list-title"><strong>Topfi</strong><span className="scene-list-sub">erscheint, wenn Topfi spricht</span></div>
+        <div className="scene-list-title"><strong>Topfi</strong><span className="scene-list-sub">
+          {topfiChange ? <Mark text={topfiText} /> : topfiText}</span></div>
         <a className="scene-list-action" href={hashOf("topfi")} aria-label="Einstellung von Topfi" onClick={(event) => {
           event.stopPropagation();
           followView(event, onOpenTopfiSettings);
@@ -109,14 +123,17 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
         const isOn = onTargets.has(id);
         const rule = alert.used_by?.[0] as { name: string; event?: string } | undefined;
         const onText = isOn ? "läuft hier" : "aus";
-        const state = `${onText} · ${rule?.name ?? "in keiner Regel"}`;
+        const change = changeOf({ kind: "alert", record_id: alert.record_id });
+        const status = change ?? onText;
+        const ruleText = rule?.name ?? "in keiner Regel";
         const isMarked = selection.includes(id) && (picksSeveral || selection.length > 1);
-        return <div key={id} {...row(id)} role="group" aria-label={`${name}, ${onText}${isMarked ? ", gewählt" : ""}`}>
+        return <div key={id} {...row(id)} role="group" aria-label={`${name}, ${status}${isMarked ? ", gewählt" : ""}`}>
           <Eye isOn={isOn} isLocked={isLocked} label={`${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`}
             onSwitch={(on) => switchOn([id], on)} />
           {rule ? <EventIcon type={rule.event} /> : <span className="ev-icon" aria-hidden="true" />}
           <div className="scene-list-title"><strong title={name}>{name}</strong>
-            <span className="scene-list-sub" title={state}>{state}</span></div>
+            <span className="scene-list-sub" title={`${status} · ${ruleText}`}>
+              {change ? <Mark text={status} /> : status}{` · ${ruleText}`}</span></div>
           <button type="button" className="scene-open" data-scene-open={id} aria-label="Öffnen" title="Öffnen" aria-disabled={isLocked || undefined}
             onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(alert); }}><EditIcon /></button>
         </div>;
@@ -127,12 +144,16 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
     {(!isAwayEmpty || (query.trim() === "" && (scenes?.length ?? 1) > 1)) && <>
       <div className="scene-list-head"><h2>Nicht in dieser Szene</h2></div>
       <div className="scene-list-rows">
-        {away.map((widget) => <div key={widget.id} className="scene-away-row" data-away-id={widgetTarget(widget)} role="group"
-          aria-label={`${widget.name}, nicht in dieser Szene`} tabIndex={-1}>
-          <div className="scene-list-title"><strong title={widget.name}>{widget.name}</strong><span className="scene-list-sub">Widget</span></div>
-          <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${widget.name}`} aria-disabled={isLocked || undefined}
-            {...onceClicked(() => { if (!isLocked) onAddWidget(widget); })}>Hinzufügen</button>
-        </div>)}
+        {away.map((widget) => {
+          const change = changeOf({ kind: "widget", record_id: widget.record_id });
+          return <div key={widget.id} className="scene-away-row" data-away-id={widgetTarget(widget)} role="group"
+            aria-label={`${widget.name}, nicht in dieser Szene${change ? `, ${change}` : ""}`} tabIndex={-1}>
+            <div className="scene-list-title"><strong title={widget.name}>{widget.name}</strong>
+              <span className="scene-list-sub">{change ? <Mark text={change} /> : "Widget"}</span></div>
+            <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${widget.name}`} aria-disabled={isLocked || undefined}
+              {...onceClicked(() => { if (!isLocked) onAddWidget(widget); })}>Hinzufügen</button>
+          </div>;
+        })}
         {!isTopfiHere && showsTopfi && <div className="scene-away-row" data-away-id="topfi" role="group" aria-label="Topfi, nicht in dieser Szene"
           tabIndex={-1}>
           <div className="scene-list-title"><strong>Topfi</strong>
@@ -147,8 +168,11 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
 }
 
 /** Der Inhalt der Zeile eines Widgets. Lässt es sich nicht einblenden, steht dort, warum. */
-function WidgetEye({ widget, isOn, isLocked, inScene, onSwitch }: {
-  widget: WidgetView; isOn: boolean; isLocked: boolean; inScene: string; onSwitch: (on: boolean) => void;
+function WidgetEye({ widget, isOn, isLocked, inScene, change, onSwitch }: {
+  widget: WidgetView; isOn: boolean; isLocked: boolean; inScene: string;
+  /** Was sich beim Speichern ändert. */
+  change: string | undefined;
+  onSwitch: (on: boolean) => void;
 }) {
   const stateId = useId();
   const { name } = widget;
@@ -160,9 +184,15 @@ function WidgetEye({ widget, isOn, isLocked, inScene, onSwitch }: {
       label={`${name} ${inScene} ${isOn ? "ausblenden" : "einblenden"}`} onSwitch={onSwitch} />
     <div className="scene-list-title"><strong title={name}>{name}</strong>
       {/* Der Grund hält seinen Platz auch, solange es eingeblendet ist: Sonst spränge die Liste beim Ausblenden. */}
-      <span className="scene-list-sub scene-list-state" data-reserve={reason ?? undefined}><span id={stateId} aria-live="polite">
-        {isOn ? "eingeblendet" : reason ?? "ausgeblendet"}</span></span></div>
+      <span className="scene-list-sub scene-list-state" data-reserve={reason ?? undefined}><span aria-live="polite">
+        {change ? <><Mark text={change} />{!isOn && reason !== null && <> · <span id={stateId}>{reason}</span></>}</>
+          : <span id={stateId}>{isOn ? "eingeblendet" : reason ?? "ausgeblendet"}</span>}</span></span></div>
   </>;
+}
+
+/** Wie „Entwurf“ bei Regeln: ein Kästchen um die Worte, nicht nur eine Farbe. */
+function Mark({ text }: { text: string }) {
+  return <span className="draft-mark">{text}</span>;
 }
 
 /** Der Schalter für diese Szene, `aria-pressed` heißt an. Gesperrt bleibt er fokussierbar, damit sein Grund zu hören ist. */

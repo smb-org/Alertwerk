@@ -29,8 +29,9 @@ describe("Auge eines Alerts", () => {
     fireEvent.click(eye("41"));
     expect(eye("41")).toHaveAccessibleName("Raid in IRL ausschalten");
     expect(eye("41")).toHaveAttribute("aria-pressed", "true");
-    expect(row("41")).toHaveTextContent("läuft hier");
+    expect(row("41")).toHaveTextContent("wird eingeschaltet");
     await save();
+    expect(row("41")).toHaveTextContent("läuft hier");
     fireEvent.click(eye("41"));
     await save();
     expect(contents()).toEqual([{ alerts: [{ ...raid, on: true }] }, { alerts: [{ ...raid, on: false }] }]);
@@ -169,7 +170,7 @@ describe("Hinzufügen und Herausnehmen", () => {
     expect(row("widget:7")).toBeNull();
     fireEvent.click(button("Hinzufügen: Wortliste"));
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
-    expect(row("widget:7")).toHaveTextContent("ausgeblendet");
+    expect(row("widget:7")).toHaveTextContent("kommt dazu");
     expect(target("widget:7")).toHaveClass("is-off");
     expect(away("widget:7")).toBeNull();
     await waitFor(() => expect(row("widget:7")).toHaveFocus());

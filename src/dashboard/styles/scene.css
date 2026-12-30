@@ -32,6 +32,12 @@
 .scene-toolbar{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-width:0}
 .scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{display:flex;align-items:center;gap:8px;min-width:0}
 .scene-toolbar-actions-row{margin-left:auto}
+.scene-show-saved{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-show-saved[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
+.scene-show-saved:disabled{color:var(--color-muted)}
+/* Der gespeicherte Stand lässt sich nur ansehen; Zeiger und Zeilen sollen weder ziehen noch warten versprechen. */
+.scene-overview[data-peek] :is(.scene-frame,.scene-topfi,.scene-widget){cursor:default}
+.scene-overview[data-peek] .scene-list-row{cursor:pointer}
 .scene-box-settings{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:auto;padding:0;border:0;background:transparent}
 .scene-box-settings>label:first-child{display:flex;align-items:center;gap:8px;height:36px;color:var(--color-muted);white-space:nowrap}
 .scene-box-settings>label:first-child select{width:100px;height:32px}
@@ -57,6 +63,11 @@
 .scene-placement-status{display:flex;align-items:center;gap:8px;height:20px;overflow:hidden;color:var(--color-muted);font-size:12px}
 .scene-placement-status:empty{visibility:hidden}
 .scene-placement-status [data-scene-obs-note]{color:var(--color-ink);white-space:nowrap}
+/* Schmal passt der Weg nach OBS nicht neben „Noch nicht gespeichert“. Die Zeile ist dort immer zweizeilig, damit nichts springt. */
+@media(max-width:699px){
+  .scene-overview{grid-template-rows:auto auto 32px auto}
+  .scene-placement-status{flex-wrap:wrap;align-content:center;height:32px;gap:0 8px;line-height:16px}
+}
 
 .scene-view{min-width:0}
 .scene-view-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px;min-width:0}
@@ -177,6 +188,7 @@
   .scene-stage,.scene-frame,.scene-topfi,.scene-widget{pointer-events:auto;touch-action:pan-y}
 }
 @media(max-width:899px){
+  .scene-show-saved{height:44px;min-height:44px}
   .scene-values{grid-template-rows:20px 62px 44px}
   .scene-number input,.scene-values .scene-take-out{height:44px;min-height:44px}
   .scene-list{--row-bleed:12px}
