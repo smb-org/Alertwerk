@@ -72,8 +72,8 @@ const onJump = vi.fn();
 const onPlace = vi.fn();
 
 const places = [
-  { place: "desk", view: () => <LiveDesk channelId="1234" active role="owner" onOpenEvent={vi.fn()} onOpenView={vi.fn()} onJump={onJump} /> },
-  { place: "page", view: () => <WidgetsSection channelId="1234" active role="owner" onPlaceInScene={onPlace} /> }
+  { place: "desk", view: () => <LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={vi.fn()} onJump={onJump} /> },
+  { place: "page", view: () => <WidgetsSection channelId="1234" active onPlaceInScene={onPlace} /> }
 ];
 
 describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
@@ -242,7 +242,7 @@ describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
 describe("scenes of a widget: the jumps of the page", () => {
   beforeEach(() => { onPlace.mockClear(); });
   const open = async () => {
-    renderDashboard(<WidgetsSection channelId="1234" active role="owner" onPlaceInScene={onPlace} />);
+    renderDashboard(<WidgetsSection channelId="1234" active onPlaceInScene={onPlace} />);
     await screen.findByRole("button", { name: /platzieren/u });
     await waitFor(() => expect(sceneReads).toBe(1));
     await flush();

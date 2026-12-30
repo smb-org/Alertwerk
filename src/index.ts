@@ -1194,7 +1194,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   }
 
   if (channelPath === "/subscriptions" && request.method === "GET") {
-    if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     const channel = env.CHANNEL.getByName(channelId);
     return Response.json({ subscriptions: await channel.getEventSubState(), sync: await channel.getEventSubSyncStatus() }, {
       headers: noStoreHeaders()
@@ -1202,7 +1202,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   }
 
   if (channelPath === "/subscriptions/reconcile" && request.method === "POST") {
-    if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     const base = publicBaseUrl(env);
     if (!base || !env.TWITCH_CLIENT_ID || !isValidEventSubSecret(env.EVENTSUB_SECRET) ||

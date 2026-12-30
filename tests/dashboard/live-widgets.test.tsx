@@ -3,14 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { LiveDesk } from "../../src/dashboard/live/LiveDesk";
 import { LiveAsk } from "../../src/dashboard/shell/live-ask";
-import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
 import { renderDashboard } from "./test-utils";
 
-const retryNote = "Erneut versuchen kann nur der Besitzer.";
 const outdatedText = "Die Overlay-Seite in OBS kennt Widgets noch nicht. Lade die Browserquelle in OBS neu.";
 const live = { shown_at: Date.UTC(2026, 0, 2, 20, 15), hide_at: Date.UTC(2026, 0, 3), notice: null };
 
@@ -87,7 +85,7 @@ const reason = () => document.getElementById(show().getAttribute("aria-described
 async function open({ active = true } = {}) {
   const view = renderDashboard(<>
     <Toasts /><LiveAsk channelId="1234" channelName="Fixture Channel" />
-    <LiveDesk channelId="1234" active={active} role={role} onOpenEvent={vi.fn()} onOpenView={vi.fn()} />
+    <LiveDesk channelId="1234" active={active} onOpenEvent={vi.fn()} onOpenView={vi.fn()} />
   </>);
   if (active) await waitFor(() => expect(reads).toBeGreaterThan(0));
   await flush();
@@ -177,12 +175,11 @@ describe("widgets on the desk", () => {
     expect(reason()).toHaveTextContent("Ausgeblendet · Chat verbunden");
   });
 
-  it.each(["no_slot", "error"] as const)("tells a manager at %s who can retry", async (chat) => {
+  it.each(["no_slot", "error"] as const)("lets a manager at %s retry", async (chat) => {
     role = "manager";
     stored = [widget({ chat })];
     await open();
-    expect(reason()).toHaveTextContent(retryNote);
-    expect(row().queryByRole("button", { name: /Erneut versuchen/u })).not.toBeInTheDocument();
+    expect(row().getByRole("button", { name: "Erneut versuchen: Hot Words" })).toBeEnabled();
   });
 
   it("stays off and names the reason when the chat is gone while showing", async () => {
@@ -299,15 +296,5 @@ describe("widgets on the desk", () => {
     await open({ active: false });
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(reads).toBe(0);
-  });
-
-  it.each([["owner", true], ["manager", false]])("gets the role %s from the channel page", async (as, canRetry) => {
-    role = as;
-    stored = [widget({ chat: "no_slot" })];
-    window.history.replaceState(null, "", "#live");
-    renderDashboard(<SettingsPage channelId="1234" />);
-    await screen.findByRole("region", { name: "Widgets" });
-    expect(row().queryByRole("button", { name: "Erneut versuchen: Hot Words" }) !== null).toBe(canRetry);
-    expect(row().queryByText(new RegExp(retryNote, "u")) === null).toBe(canRetry);
   });
 });

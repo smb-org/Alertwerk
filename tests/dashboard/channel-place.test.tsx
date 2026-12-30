@@ -159,13 +159,16 @@ describe("team", () => {
 });
 
 describe("connection", () => {
-  it("offers reconcile and new addresses only to the owner", async () => {
-    const calls = stub(() => undefined);
+  it("lets a manager see and reconcile the Twitch events, but not create new addresses", async () => {
+    const calls = stub((path) => path.endsWith("/subscriptions")
+      ? Response.json({ subscriptions: { ids: [] }, sync: { status: "ok" } })
+      : path.endsWith("/links") ? Response.json({ links: { goal: "https://alertwerk.test/goal/fixture" } }) : undefined);
     renderDashboard(<ConnectionSection channelId="1" role="manager" />);
-    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/status"))).toBe(true));
-    expect(document.querySelector("[data-reconcile]")).toBeNull();
+    expect(await screen.findByText("Kommen an")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Goal-Browserquellen-URL" })).toBeInTheDocument();
+    expect(document.querySelector("[data-reconcile]")).toBeEnabled();
     expect(document.querySelector("[data-rotate]")).toBeNull();
-    expect(calls.some((call) => call.path.includes("/subscriptions"))).toBe(false);
+    expect(calls.some((call) => call.path.endsWith("/subscriptions"))).toBe(true);
   });
 
   const oauth = () => Response.json({ user_id: "1", channels: [

@@ -24,10 +24,9 @@ const noWidgets: WidgetView[] = [];
 const kinds = Object.keys({ hot_words: true, text_image: true, web_page: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
-export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene = () => undefined }: {
+export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () => undefined }: {
   channelId: string;
   active: boolean;
-  role: string;
   jump?: Jump;
   onPlaceInScene?: (id: number, scene?: string) => void;
 }) {
@@ -138,7 +137,7 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
           </> : <button type="button" onClick={() => onPlaceInScene(widget.id)}>In einer Szene platzieren</button>}
         </div>}
         {widget
-          ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} scenes={scenes}
+          ? <WidgetSwitch channelId={channelId} widget={widget} scenes={scenes}
             onPlace={() => onPlaceInScene(widget.id)} />
           : <p className="wg-switch" role="status">{widgetGoneText}</p>}
         <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />

@@ -12,7 +12,6 @@ import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets"
 import { openView } from "./navigation";
 import { renderDashboard } from "./test-utils";
 
-const retryNote = "Erneut versuchen kann nur der Besitzer.";
 const capacityText = "Hot Words liest den Chat mit. Dafür ist gerade kein Chat-Platz frei: Höchstens zwei Kanäle nutzen den Chat.";
 const fillerText = "Nur ein einzelnes Wort bis 25 Zeichen, kein Link und kein Smiley. Etwas anderes zählt im Chat nie.";
 
@@ -120,7 +119,7 @@ async function open({ page = false } = {}) {
   window.history.replaceState(null, "", "#widgets");
   const view = renderDashboard(page ? <SettingsPage channelId="1234" /> : <>
     <Toasts /><LiveAsk channelId="1234" channelName="Fixture Channel" /><SaveBar activeSection="widgets" />
-    <section data-panel="widgets"><WidgetsSection channelId="1234" active role={role} /></section>
+    <section data-panel="widgets"><WidgetsSection channelId="1234" active /></section>
   </>);
   await waitFor(() => expect(reads).toBeGreaterThan(0));
   /** Fragt neu ab wie alle 5 s und wartet, bis der neue Stand in der Seite steht. */
@@ -589,12 +588,11 @@ describe("showing and hiding", () => {
     expect(show()).toBeEnabled();
   });
 
-  it("tells a manager who can retry", async () => {
+  it("lets a manager retry", async () => {
     role = "manager";
     stored = [widget({ chat: "no_slot" })];
     await openForm({ page: true });
-    expect(panel().getByText(new RegExp(retryNote, "u"))).toBeInTheDocument();
-    expect(panel().queryByRole("button", { name: /Erneut versuchen/u })).not.toBeInTheDocument();
+    expect(panel().getByRole("button", { name: "Erneut versuchen: Hot Words" })).toBeEnabled();
   });
 
   it("names the limit of a round and an outdated overlay page while shown", async () => {

@@ -55,12 +55,11 @@ const chatStates: Record<WidgetChatState, { text: string; retry?: true; blocksSh
   error: { text: "Chat-Abo fehlgeschlagen. Einzelheiten unter „Verbindung“.", retry: true, blocksShow: true }
 };
 
-/** `canRetry`: Den Abgleich dürfen nur Besitzer und Admin anstoßen. */
-export function chatStateText(state: WidgetChatState, canRetry: boolean): ChatStateText {
+export function chatStateText(state: WidgetChatState): ChatStateText {
   const { text, retry = false, blocksShow = false } = chatStates[state];
   return {
-    text: retry && !canRetry ? `${text} Erneut versuchen kann nur der Besitzer.` : text,
-    action: retry && canRetry ? "retry" : null,
+    text,
+    action: retry ? "retry" : null,
     blocksShow
   };
 }
@@ -80,7 +79,7 @@ const emptyText = (kind: string): string => kind === "web_page" ? "Adresse fehlt
 
 /** Warum sich ein Widget gerade nicht einblenden lässt, sonst `null`. */
 export function showBlockedText(widget: Pick<WidgetView, "kind" | "settings" | "chat" | "address_host">): string | null {
-  const chat = chatStateText(widget.chat, true);
+  const chat = chatStateText(widget.chat);
   return chat.blocksShow ? chat.text : isWidgetEmpty(widget) ? emptyText(widget.kind) : null;
 }
 

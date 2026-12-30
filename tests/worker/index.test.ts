@@ -35,6 +35,7 @@ interface DirectoryFixtureRpc {
   addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
     addedAt?: number): Promise<boolean>;
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
   sessionIsCurrent(userId: string, epoch: number): Promise<boolean>;
   authorize(userId: string, epoch: number, channelId: string): Promise<string | null>;
   claimChatSlot(channelId: string): Promise<boolean>;
@@ -967,7 +968,7 @@ describe("multichannel Worker routes", () => {
     expect(mediaGet).toHaveBeenCalledOnce();
   });
 
-  it("lists and owner-reconciles EventSub subscriptions through the channel API", async () => {
+  it("lets owners and managers list and reconcile EventSub subscriptions, nobody else", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
     const managerId = nextNumericId();
@@ -990,9 +991,20 @@ describe("multichannel Worker routes", () => {
       method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
     }), env);
     const listed = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, cookie), env);
-    const managerAttempt = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, managerCookie, {
-      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
-    }), env);
+    const post = { method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: "{}" };
+    const attempt = async (cookie: string) => [
+      (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, cookie), env)).status,
+      (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, post), env)).status
+    ];
+    const byManager = await attempt(managerCookie);
+    const other = await addActiveChannel();
+    const strangerId = nextNumericId();
+    await directory().touchUser(strangerId, "other_manager");
+    await directory().addMember(other.channelId, strangerId, "other_manager", "manager", other.channelId);
+    const byStranger = await attempt(await sessionCookie(strangerId, "other_manager"));
+    expect(await directory().removeMember(channelId, managerId)).toBe(managerLogin);
+    const byRemoved = await attempt(managerCookie);
 
     expect(reconciled.status).toBe(200);
     expect(await reconciled.json()).toMatchObject({ ok: true, created: 15, subscriptionCount: 15 });
@@ -1000,7 +1012,10 @@ describe("multichannel Worker routes", () => {
       subscriptions: { ids: Array.from({ length: 15 }, (_, index) => `fixture-sub-${index + 1}`) },
       sync: { status: "ok" }
     });
-    expect(managerAttempt.status).toBe(403);
+    expect(byManager).toEqual([200, 200]);
+    // Without a role in this channel, the channel does not exist for them.
+    expect(byStranger).toEqual([404, 404]);
+    expect(byRemoved).toEqual([404, 404]);
   });
 
   it("refreshes persisted EventSub coverage after verification-pending subscriptions are enabled", async () => {
