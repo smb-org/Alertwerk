@@ -189,7 +189,7 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 
 **Key Characteristics:**
 
-- Acht Orte: Live, Regeln, Alerts, Widgets, Szenen, Material, Kanal, Änderungen. Jeder hat eine Adresse, ebenso jede Szene.
+- Acht Orte: Live, Regeln, Szenen, Alerts, Widgets, Material, Kanal, Änderungen. Jeder hat eine Adresse, ebenso jede Szene.
 - Gefüllt ist nur, was gewählt ist, und die eine Hauptaktion. Alles andere trennen Text, Linie und Abstand.
 - Die Farbe eines Ereignisses ist überall dieselbe und steht nie allein: Name oder Icon stehen dabei.
 - Zwei Radien: 8px für Bedienelemente, 12px für Flächen.
