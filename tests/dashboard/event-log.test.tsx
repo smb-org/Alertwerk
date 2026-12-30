@@ -52,6 +52,38 @@ describe("Event-Log", () => {
     });
   }
 
+  const open = async () => {
+    await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(1));
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByRole("heading", { name: "Abspielen" });
+  };
+  const row = () => screen.queryByText("Szenen", { selector: "dt" })?.nextElementSibling?.textContent ?? null;
+  const sceneList = [{ key: "main", name: "Gaming" }, { key: "irl", name: "IRL" }];
+
+  it.each([
+    ["mehreren Szenen", sceneList, [{ key: "main", name: "Gaming", state: "done" }, { key: "irl", name: "IRL", state: "started" },
+      { key: "weg", name: null, state: "sent" }, { key: "neu", name: "Pause", state: "anders" }],
+      "Gaming (beendet), IRL (gestartet), gelöschte Szene (gesendet), Pause"],
+    ["einer Szene und gelöschter Szene", sceneList.slice(0, 1), [{ key: "weg", name: null, state: "done" }],
+      "gelöschte Szene (beendet)"],
+    ["einer Szene", sceneList.slice(0, 1), [{ key: "main", name: "Gaming", state: "done" }], null],
+    ["ohne Angabe", sceneList, undefined, null],
+    ["leerer Angabe", sceneList, [], null]
+  ])("nennt bei %s die Szenen unter „Abspielen“", async (_name, list, overlays, text) => {
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json({ event, playback: { scene: {}, overlays },
+        trace: { rules: [] }, history: [], actions: [] });
+      if (call.url.pathname.endsWith("/overlays")) return Response.json({ overlays: list });
+      return Response.json({});
+    });
+    await open();
+    await waitFor(() => expect(row()).toBe(text));
+    const reach = /„Erneut abspielen“ spielt in allen Szenen des Alerts\./u;
+    if (list.length > 1) expect(await screen.findByText(reach)).toBeInTheDocument();
+    else expect(screen.queryByText(reach)).not.toBeInTheDocument();
+  });
+
   it("hides the selected rule for an alert test", async () => {
     openDetail({ reason: "alert_test", rules: [] }, { scene: {} }, { rule_id: null });
     await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(1));

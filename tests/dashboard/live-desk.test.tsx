@@ -1,9 +1,11 @@
 import { summaryExtra } from "../../src/dashboard/event-log/codes";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { keys } from "../../src/dashboard/data/keys";
 import { LiveDesk } from "../../src/dashboard/live/LiveDesk";
+import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { testBodyFields, testFields } from "../../src/dashboard/live/test-values";
-import { renderDashboard } from "./test-utils";
+import { renderDashboard, testClient } from "./test-utils";
 
 type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
 
@@ -198,5 +200,144 @@ describe("summaryExtra", () => {
     expect(summaryExtra("channel.subscription.gift", "5 Subs")).toBe("5");
     expect(summaryExtra("channel.raid", "24 Zuschauer")).toBe("24 Zuschauer");
     expect(summaryExtra("channel.subscribe", "hat abonniert (Stufe 1)")).toBe("Stufe 1");
+  });
+});
+
+describe("Bühne je Szene", () => {
+  const scene = { canvas: { w: 1920, h: 1080 }, place: { scene: { w: 1920, h: 1080 }, x: 10, y: 20, sw: 50 },
+    layers: [], visual_ms: 1, visible_ms: 1, volume: 1, sound: null, tts: null, state: "normal" };
+  const info = (key: string, name: string, w = 1920, h = 1080) => ({ key, name, w, h, record_id: null, revision: null,
+    url: null, alerts: 0, widgets: 0, topfi: false, connected: 1 });
+  const three = [info("main", "Gaming"), info("irl", "IRL", 1000, 1000), info("hoch", "Hochkant", 1080, 1920)];
+  const event = (seq: number, user: string) => ({ seq, type: "channel.follow", user_name: user, received_at: 0,
+    is_test: false, status: "done" });
+  const sentTo = (key: string, place: object | null = null) => ({ key, name: key, state: "done", place });
+
+  /** `details`: je Ereignis die Angabe `playback.overlays`; `undefined` lässt sie weg. */
+  function stageApi({ overlays = three, details = {}, connected = ["main", "irl", "hoch"], events }: {
+    overlays?: unknown[] | "fail"; details?: Record<number, unknown>; connected?: string[]; events?: unknown[];
+  }) {
+    const calls: Call[] = [];
+    const list = events ?? Object.keys(details).map(Number).sort((a, b) => b - a).map((seq) => event(seq, `Person${seq}`));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      calls.push({ path: url.pathname, search: url.search, method: init.method ?? "GET" });
+      if (url.pathname.endsWith("/events")) return Response.json({ events: list });
+      const detail = /\/events\/(\d+)$/u.exec(url.pathname);
+      if (detail) return Response.json({ playback: { scene, overlays: details[Number(detail[1])] } });
+      if (url.pathname.endsWith("/overlays")) {
+        return overlays === "fail" ? Response.json({ error: "x" }, { status: 500 }) : Response.json({ overlays });
+      }
+      if (url.pathname.endsWith("/replay")) return Response.json({ seq: 99 });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+      return Response.json({});
+    }));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1600);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(900);
+    const client = testClient();
+    client.setDefaultOptions({ queries: { retry: false }, mutations: { retry: false } });
+    client.setQueryData(keys.status("1234"), {
+      overlay_socket: { connected: connected.length > 0, count: connected.length, ready: connected.length > 0 },
+      scenes: (overlays === "fail" ? [] : overlays as Array<{ key: string; name: string }>)
+        .map(({ key, name }) => ({ key, name, connected: connected.includes(key), count: 1 }))
+    });
+    const view = renderDashboard(<><LiveAsk channelId="1234" channelName="Beispielkanal" />{desk()}</>, client);
+    return { calls, view, client };
+  }
+
+  const stage = () => screen.getByRole("region", { name: "Bühne" });
+  const canvas = () => stage().querySelector<HTMLElement>(".lv-canvas")!;
+  const picker = () => within(stage()).findByRole("combobox", { name: "Szene auf der Bühne" });
+  const choose = async (key: string) => fireEvent.change(await picker(), { target: { value: key } });
+
+  afterEach(() => { sessionStorage.clear(); });
+
+  it("zeigt je Szene deren neuestes Ereignis an deren Platz und merkt sich die Wahl im Tab", async () => {
+    const { view, client } = stageApi({ details: {
+      3: [sentTo("main")], 2: [sentTo("main"), sentTo("irl", { x: 50, y: 0, sw: 25 })], 1: [sentTo("irl", { x: 0, y: 0, sw: 100 })]
+    } });
+    await waitFor(() => expect(stage()).toHaveTextContent("Person3"));
+    expect(await picker()).toHaveValue("main");
+    // Die gespeicherte Szene: x 10 %, y 20 % von 1600 × 900.
+    await waitFor(() => expect(canvas().style.left).toBe("160px"));
+    await choose("irl");
+    await waitFor(() => expect(stage()).toHaveTextContent("Person2"));
+    // Quadratische Szene mittig im Rahmen (der Test misst jedes Element mit 1600 × 900): 350 px Rand plus halbe Breite.
+    await waitFor(() => expect(canvas().style.left).toBe("800px"));
+    expect(stage().querySelector<HTMLElement>(".lv-area")!.style.width).toBe("56.25%");
+    expect(sessionStorage.getItem("alertwerk.deskScene.1234")).toBe("irl");
+    view.unmount();
+    renderDashboard(desk(), client);
+    expect(await picker()).toHaveValue("irl");
+  });
+
+  it("nimmt die erste Szene, wenn die gemerkte fehlt", async () => {
+    sessionStorage.setItem("alertwerk.deskScene.1234", "weg");
+    stageApi({ details: { 1: [sentTo("main")] } });
+    expect(await picker()).toHaveValue("main");
+    await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+  });
+
+  it.each([["leer", []], ["ganz fehlend", undefined]])(
+    "zählt ein altes Ereignis mit %er Angabe zur ersten Szene", async (_name, details) => {
+      stageApi({ details: { 1: details } });
+      await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+      await choose("irl");
+      await within(stage()).findByText("In dieser Szene lief zuletzt nichts.");
+      expect(stage()).not.toHaveTextContent("Person1");
+      expect(within(stage()).getByRole("button", { name: "Nochmal abspielen" })).toBeDisabled();
+    });
+
+  it("zählt ein Ereignis, das nur an andere Szenen ging, nicht zur ersten", async () => {
+    stageApi({ details: { 2: [sentTo("irl", { x: 0, y: 0, sw: 50 })], 1: [sentTo("main")] } });
+    await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+  });
+
+  it("zeichnet ohne lesbaren Platz nichts, nennt aber das Ereignis", async () => {
+    stageApi({ details: { 1: [sentTo("irl", null)] } });
+    await choose("irl");
+    await within(stage()).findByText("Wo der Alert in dieser Szene lag, ist nicht mehr lesbar.");
+    expect(stage()).toHaveTextContent("Person1");
+    expect(canvas().childElementCount).toBe(0);
+    expect(canvas().style.left).toBe("");
+  });
+
+  it("sagt ruhig, wenn nur die gewählte Szene nicht geöffnet ist", async () => {
+    stageApi({ details: { 1: [sentTo("main")] }, connected: ["main"] });
+    await choose("irl");
+    expect(within(stage()).getByText("Diese Szene ist nicht geöffnet.")).toBeInTheDocument();
+    expect(within(stage()).queryByText("Keine Szene verbunden")).not.toBeInTheDocument();
+    await choose("main");
+    expect(within(stage()).queryByText("Diese Szene ist nicht geöffnet.")).not.toBeInTheDocument();
+  });
+
+  it("sagt „Keine Szene verbunden“, wenn keine offen ist", async () => {
+    stageApi({ details: { 1: [sentTo("main")] }, connected: [] });
+    expect(await within(stage()).findByText("Keine Szene verbunden")).toBeInTheDocument();
+    await choose("irl");
+    expect(within(stage()).queryByText("Diese Szene ist nicht geöffnet.")).not.toBeInTheDocument();
+  });
+
+  it.each([["einer Szene", [three[0]]], ["gescheiterter Szenenliste", "fail" as const]])(
+    "bleibt bei %s ohne Auswahl und Zusatz", async (_name, overlays) => {
+      stageApi({ overlays, details: { 1: [sentTo("irl", { x: 0, y: 0, sw: 50 })] } });
+      await waitFor(() => expect(stage()).toHaveTextContent("Person1"));
+      expect(within(stage()).queryByRole("combobox")).not.toBeInTheDocument();
+      expect(stage()).not.toHaveTextContent("spielt in allen Szenen");
+      expect(stage().querySelector("[data-outline]")).toBeNull();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+  it("nennt ab zwei Szenen die Reichweite beim Knopf und in der Rückfrage", async () => {
+    const { calls, client } = stageApi({ details: { 1: [sentTo("main")] } });
+    client.setQueryData(keys.status("1234"), { ...client.getQueryData<object>(keys.status("1234")), live_since: Date.now() });
+    await picker();
+    const button = within(stage()).getByRole("button", { name: "Nochmal abspielen" });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(button).toHaveAccessibleDescription("spielt in allen Szenen des Alerts");
+    fireEvent.click(button);
+    expect(await screen.findByText(/^Die Wiedergabe spielt in allen Szenen des Alerts und erscheint sofort/u))
+      .toBeInTheDocument();
+    expect(calls.some((call) => call.path.endsWith("/replay"))).toBe(false);
   });
 });

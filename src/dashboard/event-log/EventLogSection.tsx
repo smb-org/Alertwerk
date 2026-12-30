@@ -7,8 +7,10 @@ import { conditionField, expectedText } from "./condition-text";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
 import { actionLabels, actionStateLabels, outcomeLabels, statusLabels } from "../labels";
-import { eventClockTime, eventStatusLabel, eventTypeLabel, loadError, phaseTexts, reasonText, replayErrorMessage, summaryExtra } from "./codes";
+import { eventClockTime, eventStatusLabel, eventTypeLabel, loadError, phaseTexts, reasonText, replayErrorMessage, sceneStatesText, summaryExtra } from "./codes";
 import { useWrite } from "../data/writes";
+import { useScenes } from "../scenes/scene-data";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import { toast } from "../shell/toast";
 import { eventLine, Glyph, type GlyphName } from "./icons";
 import { EventTimeline, type Slice } from "./EventTimeline";
@@ -85,8 +87,12 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     staleTime: 30_000
   });
 
+  // Nur für die Reichweite von „Erneut abspielen“ und die Zeile „Szenen“; scheitert die Liste, gilt eine Szene.
+  const scenes = useScenes(channelId, { enabled: active && selectedSeq !== null }).data;
+  const manyScenes = (scenes?.length ?? 0) > 1;
+
   const replayWrite = useWrite<number, { seq?: number }>({
-    ask: "test",
+    ask: () => manyScenes ? "replayAll" : "test",
     channelId,
     resource: "event-replay",
     fn: (seq) => request<{ seq?: number }>(`/api/c/${encodeURIComponent(channelId)}/events/${String(seq)}/replay`, {
@@ -368,6 +374,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
                 <p>Ereignisdetails konnten nicht geladen werden. {loadError(detailQuery.error)}</p>
                 <button type="button" className="btn-small" onClick={() => { void detailQuery.refetch(); }}>Neu laden</button>
               </div> : <EventDetail key={selectedSeq} data={detail} channelId={channelId}
+                manyScenes={manyScenes}
                 links={onJump && <RuleLinks channelId={channelId} type={asRecord(detail.event).type}
                   event={asRecord(detail.event)} admin={admin} className="btn-small" onJump={onJump} />} />}
         </div>
@@ -404,13 +411,18 @@ function EventRowView({ entry, selected, buttonRef, onSelect }: {
   </tr>;
 }
 
-function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: string; links?: ReactNode }) {
+function EventDetail({ data, channelId, manyScenes, links }: {
+  data: JsonRecord; channelId: string; manyScenes: boolean; links?: ReactNode;
+}) {
   const event = asRecord(data.event);
   const trace = asRecord(data.trace);
   const playback = asRecord(data.playback);
   const mediaChoice = playback.media_choice ? asRecord(playback.media_choice) : null;
   const personalIssue = personalIssueTexts[String(playback.personal_media_issue)];
   const rules = asRecords(trace.rules);
+  // Mit nur der ersten Szene sagt die Zeile nichts.
+  const targets = asRecords(playback.overlays);
+  const sceneStates = manyScenes || targets.some((target) => target.key !== MAIN_SCENE) ? sceneStatesText(targets) : null;
   const history = asRecords(data.history);
   const actions = asRecords(data.actions);
   const selectedRule = rules.find((rule) => rule.id === event.rule_id);
@@ -438,7 +450,8 @@ function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: 
       <strong>{[event.user_name ?? event.user_login, eventTypeLabel(event.type)].filter(Boolean).join(" · ")}</strong>
       <span>{eventTime(event.received_at)}, {event.is_test ? "Test" : "Echt"}</span>
     </p>
-    <p className="replay-note">Nur Overlay: Chat, Webhook, OBS und Zähler laufen nicht erneut.</p>
+    <p className="replay-note">Nur Overlay: Chat, Webhook, OBS und Zähler laufen nicht erneut.{manyScenes &&
+      " „Erneut abspielen“ spielt in allen Szenen des Alerts."}</p>
     {links && <div className="event-log-rule-links">{links}</div>}
     <DetailSection title="So wurde entschieden">
       <Pairs pairs={[["Weil", decisionText(trace, rules)], ...(trace.reason === "alert_test" ? [] : [["Ausgewählte Regel", ruleName] as [string, unknown]]),
@@ -493,6 +506,7 @@ function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: 
     </DetailSection>
     <DetailSection title="Abspielen">
       <Pairs pairs={[["Status", `${eventStatusLabel(event.status)}${event.phase ? ` · ${eventPhaseLabel(event.phase)}` : ""}`],
+        ...(sceneStates ? [["Szenen", sceneStates] as [string, unknown]] : []),
         ...(mediaChoice ? [mediaPair(mediaChoice)] : []),
         ["Abgespielt um", terminalHistory?.at ? eventTime(terminalHistory.at) : null], ["Abspiel-ID", playback.delivery_id],
         ["KI-Ursprung", ({ template: "Vorlage", claude: "Claude", cache: "Zwischenspeicher" } as Record<string, string>)[String(playback.ai_origin)] ?? "Automatisch"],

@@ -22,6 +22,13 @@
 .lv-screen{position:relative;display:flex;flex-direction:column;align-items:center;overflow:hidden;border-radius:var(--r-panel);background:var(--color-deck)}
 /* Schachbrett wie in Galerie und Szene: Hier ist das Overlay durchsichtig. */
 .lv-frame{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:var(--r-panel);background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:32px 32px;background-position:0 0,16px 16px}
+.lv-area{position:absolute;left:50%;top:50%;width:100%;height:100%;overflow:hidden;transform:translate(-50%,-50%)}
+/* Passt die Szene nicht in 16:9, gehört nur ihre Fläche zum Overlay: Schachbrett und Kontur zeigen sie. */
+.lv-frame:has(>[data-outline]){background-image:none}
+.lv-area[data-outline]{background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:32px 32px;background-position:0 0,16px 16px}
+.lv-area[data-outline]::after{content:"";position:absolute;inset:0;border:1px solid var(--color-line-ctl);pointer-events:none}
+/* Unten rechts, über dem Bild: Die Zeile schiebt nichts. */
+.lv-root .lv-closed{position:absolute;right:10px;bottom:10px;max-width:calc(100% - 20px);box-sizing:border-box;padding:4px 10px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-ground);color:var(--color-muted);font-size:13px}
 .lv-canvas{position:absolute;overflow:hidden;transform-origin:0 0}
 /* Ohne absolute Lage stapeln sich die Ebenen der Szene untereinander. */
 .lv-canvas .aw-layer{position:absolute;box-sizing:border-box}
@@ -41,6 +48,11 @@
 .lv-state strong[data-playing=true]{color:var(--color-ink)}
 .lv-queued{flex:none}
 .lv-waiting{min-width:0;overflow:hidden;color:var(--color-muted);text-overflow:ellipsis}
+/* Ab zwei Szenen: links die Wahl, rechts unter „Nochmal abspielen“ dessen Reichweite. */
+.lv-scene{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px}
+.lv-scene label{display:flex;flex:0 1 280px;align-items:center;gap:8px;min-width:0;margin:0}
+.lv-scene select{flex:1;box-sizing:border-box;width:auto;min-width:0;height:36px;min-height:36px;text-overflow:ellipsis}
+.lv-scene>span{min-width:0;color:var(--color-muted);text-align:right}
 
 .lv-desk{display:flex;flex:1;flex-direction:column;gap:6px;min-height:0}
 .lv-desk>h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -115,6 +127,15 @@
 }
 .lv-widgets-failed{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:44px;padding-top:8px;color:var(--color-muted)}
 
+/* Die Zeile der Szene nimmt ihre Höhe dem Bild, nicht dem Testpult: Die Spalte bleibt so breit, sonst brächen dort Wörter. */
+@media(min-width:1100px){.lv-grid:has(.lv-scene) .lv-frame{width:min(100%,max(520px,(var(--lv-height) - 248px) * 16 / 9))}}
+@media(min-height:801px) and (min-width:1100px){.lv-grid:has(.lv-scene) .lv-frame{width:min(100%,max(520px,(var(--lv-height) - 356px) * 16 / 9))}}
+/* Am Handy steht die Reichweite direkt unter ihrem Knopf und die Wahl darunter über die ganze Breite. */
+@media(max-width:599px){
+  .lv-scene{flex-wrap:wrap;gap:4px}
+  .lv-scene label{flex:1 0 100%}
+  .lv-scene>span{order:-1;flex:1 0 100%}
+}
 @media(max-width:1099px){
   .lv-grid{grid-template-columns:minmax(0,1fr);height:auto}
   .lv-desk{flex:none}
@@ -135,6 +156,7 @@
   .lv-widget-name{line-height:44px}
   .lv-stream header select{order:1;flex-basis:100%;max-width:none}
   .lv-send select,.lv-send .btn-primary{height:44px;min-height:44px}
+  .lv-scene select{height:44px;min-height:44px}
   .lv-last{position:static;align-self:stretch;height:54px;max-width:none;border-width:0;border-radius:0;background:none}
   /* Hält den Platz der Karte frei, bis sie geladen ist. */
   .lv-screen:not(:has(.lv-last))::after{content:"";height:54px}
