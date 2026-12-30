@@ -50,7 +50,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const workspace = (store: ReturnType<typeof createEditorStore>, items: EditorMedia[]) => <AlertEditor store={store} media={items}
   voices={[]} onClose={() => undefined} onOpenScene={() => undefined} onPreviewTypeChange={() => undefined}
   onReloadAlert={() => undefined} onReloadConfig={() => undefined} alertReloading={false} configReloading={false}
-  testSending={false} onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false}
+  testSending={false} onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }}
   backgroundPending={false} onBackgroundChange={() => undefined} />;
 
 function editor(doc: AlertDocument = alertDoc()) {

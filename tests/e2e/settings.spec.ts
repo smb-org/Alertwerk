@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openView, openScene } from "./navigation";
 import { pickFormat } from "./scene-controls";
 import { Buffer } from "node:buffer";
 import type { Page } from "@playwright/test";
@@ -134,7 +134,7 @@ test.afterEach(async ({ page }) => {
 
 test("settings navigation, media, lists, alert-box sizing, and fixed save controls", async ({ page }) => {
   await expect(page.getByRole("navigation", { name: "Einstellungsbereiche" }).locator("[data-place]"))
-    .toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
+    .toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
   const savebar = page.locator(".savebar");
   const saveBefore = await savebar.boundingBox();
 
@@ -168,7 +168,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
 
   await openView(page, "alerts");
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
-  await openView(page, "scene");
+  await openScene(page);
   const pageScrollBeforePreset = await page.evaluate(() => window.scrollY);
   await expect(page.locator('[data-add-layer="image"]')).toBeEnabled();
   const initialWidth = Number(await page.locator("[data-box-width]").inputValue());

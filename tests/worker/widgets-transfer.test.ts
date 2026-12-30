@@ -107,6 +107,24 @@ describe("an import", () => {
     expect(await news()).toEqual([{ t: "widgets", now: expect.any(Number), scene: { w: 1920, h: 1080 }, items: [] }]);
   });
 
+  it.each(["show", "hide"])("lets %s from before it not switch the widget that has its number now", async (to) => {
+    const channel = await addChannel();
+    const before = await newWidget(channel);
+    await accepted(importWidgets(channel, [exported()]));
+    const [after] = await widgets(channel);
+    expect(after).toMatchObject({ id: before.id, name: "Importiert" });
+    if (to === "hide") await show(channel, after!);
+    const news = await openPage(channel);
+    const state = await stored(channel);
+
+    const response = await send(channel, "POST", `/widgets/${String(before.id)}/${to}`,
+      { expected_record_id: before.record_id });
+    expect([response.status, await response.json()]).toEqual([409,
+      { error: "record_identity_conflict", revision: after!.revision, record_id: after!.record_id }]);
+    expect(await stored(channel)).toEqual(state);
+    expect(await news()).toEqual([]);
+  });
+
   it("does not show the widget that takes the id of a shown one", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);

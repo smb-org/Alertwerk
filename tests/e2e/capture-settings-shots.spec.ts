@@ -445,6 +445,7 @@ async function captureAndCompare(page: Page, output: string, name: string,
   expect(buffer).toMatchSnapshot(name, { maxDiffPixelRatio: 0.002 });
 }
 
+/** Ein Alert ist gewählt, ein anderer ausgeschaltet. Das Auge schaltet wirklich, am Ende steht es wieder auf an. */
 async function captureFocusedHiddenScene(page: Page, output: string, name: string): Promise<void> {
   const rows = page.locator('.scene-list-row[data-target-id]:not([data-target-id="topfi"])');
   expect(await rows.count(), "the scene screenshot needs two alert placements").toBeGreaterThanOrEqual(2);
@@ -452,13 +453,18 @@ async function captureFocusedHiddenScene(page: Page, output: string, name: strin
   const hidden = rows.nth(1);
   await focused.click();
   await expect(focused).toHaveAttribute("aria-current", "true");
-  await hidden.getByRole("button", { name: /in der Szene ausblenden$/u }).click();
-  await expect(hidden.getByRole("button", { name: /in der Szene einblenden$/u })).toHaveAttribute("aria-pressed", "true");
+  const eye = hidden.locator("button[aria-pressed]");
+  await eye.click();
+  await expect(eye).toHaveAttribute("aria-pressed", "false");
+  await expect(eye).not.toHaveAttribute("aria-disabled");
   const stage = page.locator("[data-scene-stage]");
   await expect(stage.locator(`[data-scene-alert="${await hidden.getAttribute("data-target-id")}"]`)).toHaveCount(0);
   await stage.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
   await page.mouse.move(0, 0);
   await takeScreenshot(page, { path: resolve(output, name) });
+  await eye.click();
+  await expect(eye).toHaveAttribute("aria-pressed", "true");
+  await expect(eye).not.toHaveAttribute("aria-disabled");
 }
 test("captures rules loading without moving the new-rule editor", async ({ page }) => {
   const response = await page.context().request.post("/__test/session", {
@@ -763,7 +769,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     });
     await openView(capturePage, "rules");
     await capturePage.evaluate(async () => { await document.fonts.ready; });
-    const sections = [["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["media", "Medien"], ["counters", "Zähler"],
+    const sections = [["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szenen"], ["media", "Medien"], ["counters", "Zähler"],
       ["lists", "Listen"], ["voice", "Stimme"], ["connection", "Verbindung"], ["topfi", "Topfi"], ["event-log", "Ereignisse"]]
       .map(([key, label]) => ({ key: key!, label: label! }));
     for (const section of sections.filter((item) =>

@@ -16,6 +16,7 @@ export const keys = {
   // Sortiert: Dieselben Personen in anderer Reihenfolge sind dieselbe Abfrage.
   userLookup: (channelId: string, ids: readonly string[]) => ["c", channelId, "users", "lookup", [...ids].sort()] as const,
   counters: (channelId: string) => ["c", channelId, "counters"] as const,
+  overlays: (channelId: string) => ["c", channelId, "overlays"] as const,
   widgets: (channelId: string) => ["c", channelId, "widgets"] as const,
   listMembers: (channelId: string, listId: number | string, filters: { q?: string; cursor?: string }) =>
     ["c", channelId, "lists", listId, "members", filters] as const,

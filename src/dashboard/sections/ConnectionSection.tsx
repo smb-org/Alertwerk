@@ -6,6 +6,8 @@ import { keys } from "../data/keys";
 import { useSavedSceneSize } from "../data/scene-size";
 import { useWrite } from "../data/writes";
 import { useTopfiStatus, delegationOff } from "../editor/topfi-status";
+import { adoptSceneUrl } from "../scenes/scene-data";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import { eventLabels } from "../labels";
 import { copyText } from "../shell/clipboard";
 import { useDraft } from "../shell/drafts";
@@ -176,7 +178,12 @@ export function ConnectionSection({ channelId, role, neverAuthorized = false, fo
       await queryClient.cancelQueries({ queryKey: keys.links(channelId) });
       if (url) queryClient.setQueryData<ConnectionLinks>(keys.links(channelId),
         (current) => ({ ...current, links: { ...current?.links, [kind]: url } }));
-      await queryClient.invalidateQueries({ queryKey: keys.links(channelId) });
+      // „Szenen“ kennt dieselbe Adresse der ersten Szene.
+      if (url && kind === "overlay") await adoptSceneUrl(queryClient, channelId, MAIN_SCENE, url);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.links(channelId) }),
+        ...(kind === "overlay" ? [queryClient.invalidateQueries({ queryKey: keys.overlays(channelId) })] : [])
+      ]);
       toast(`Neue ${label}-Adresse erzeugt. Trage sie in OBS ein.`);
     } catch (error) {
       toast(`Die Adresse wurde nicht geändert: ${channelError(error)}`, "error");

@@ -44,7 +44,6 @@ interface AlertEditorProps {
   onSendTest: (type: string) => void;
   sceneBackground?: SceneBackground;
   savedSceneSize: CanvasSize;
-  sceneSizeDraft: boolean;
   backgroundPending: boolean;
   onBackgroundChange: (background: SceneBackground) => void;
 }
@@ -53,7 +52,7 @@ const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
 export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
-  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange, usedBy }: AlertEditorProps) {
+  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const openCount = useEditor(store, (snapshot) => snapshot.openCount);
@@ -141,7 +140,6 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen (Strg+Umschalt+Z oder Strg+Y)" aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z" disabled={!canRedo}
         onClick={() => store.actions.redo()}><EditorIcon name="redo" /></button>
         <div className="editor-notes" data-editor-notes>
-          {sceneSizeDraft && <span className="editor-canvas-note" data-scene-size-draft-hint role="status">Szenengröße noch nicht gespeichert</span>}
           {emptyClip && <span className="editor-canvas-note" data-editor-clip-hint role="status">{EMPTY_CLIP_HINT}</span>}
           {alertId !== null && unsavedChanges && <span className="editor-canvas-note editor-test-hint" id="editor-test-hint"
             data-editor-test-hint role="status">Gespielt wird die gespeicherte Fassung</span>}

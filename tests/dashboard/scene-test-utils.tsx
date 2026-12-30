@@ -8,7 +8,7 @@ import { keys } from "../../src/dashboard/data/keys";
 import type { Jump } from "../../src/dashboard/shell/jump";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import type { SceneRequest, SceneTarget } from "../../src/dashboard/editor/SceneView";
+import type { SceneRequest, SceneTarget } from "../../src/dashboard/scenes/scene-geometry";
 import type { AlertDocument } from "../../src/shared/types";
 
 const pendingResponseReleases = new Set<() => void>();
@@ -138,6 +138,8 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   failFirstAlerts?: boolean;
   failFirstConfig?: boolean;
   failFirstTopfi?: boolean;
+  /** Mit Adresse kennt `GET /overlays` die erste Szene. */
+  sceneUrl?: string;
 } = {}) {
   const calls: SceneTestHarness["calls"] = [];
   let latestAlert = structuredClone(alert);
@@ -190,6 +192,13 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   const releaseAll = (resolvers: Array<() => void>): void => {
     for (const release of resolvers.splice(0)) release();
   };
+  /** Jemand anderes war schneller; der Alert steht danach woanders. */
+  const conflictAt = (alertRecord: SceneTestAlert): Response => {
+    latestAlert = { ...latestAlert, revision: Math.max(latestAlert.revision, alertRecord.revision) + 1,
+      doc: { ...latestAlert.doc, frame: { w: 1920, h: 1080, x: 4, y: 7, sw: 80 } } };
+    latestAlerts = latestAlerts.map((item) => item.id === latestAlert.id ? latestAlert : item);
+    return Response.json({ error: "revision_conflict" }, { status: 409 });
+  };
   const fetcher = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
@@ -207,6 +216,10 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         return holdResponse(releaseAlertsRefetch, () => Response.json({ alerts: staleAlerts }), init.signal);
       }
       return Response.json({ alerts: latestAlerts });
+    }
+    if (url.pathname.endsWith("/overlays") && options.sceneUrl) {
+      return Response.json({ overlays: [{ key: "main", record_id: null, revision: null, name: "Erste Szene", w: 1920, h: 1080,
+        url: options.sceneUrl, alerts: 1, widgets: 0, topfi: true, connected: 0 }] });
     }
     if (url.pathname.endsWith("/usage")) {
       const id = Number(url.pathname.split("/").at(-2));
@@ -227,14 +240,40 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       }
       return Response.json(alertRecord);
     }
+    if (url.pathname.endsWith("/alerts/places") && method === "PUT") {
+      const wanted = body?.alerts as Array<{ id: number; expected_revision: number; expected_record_id: string;
+        on: boolean; x?: number; y?: number; sw?: number }>;
+      // Alle oder keiner.
+      const placeAlert = (): Response => {
+        for (const { id, expected_revision, expected_record_id } of wanted) {
+          const found = latestAlerts.find((item) => item.id === id);
+          if (!found) return Response.json({ error: "alert_not_found", id }, { status: 404 });
+          if (options.sceneAlertConflict || expected_revision !== found.revision) return conflictAt(found);
+          if (expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict", id }, { status: 409 });
+        }
+        return Response.json({ alerts: wanted.map(({ id, on, x, y, sw }) => {
+          const found = latestAlerts.find((item) => item.id === id)!;
+          // Ohne Rahmen füllt der Alert die Szene; deren Größe wird dann seine Leinwand.
+          const box = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
+          // Ohne Platz wird nur geschaltet, der Rahmen bleibt.
+          const place = x === undefined || y === undefined || sw === undefined ? null : { x, y, sw };
+          const frame = place ? { ...(found.doc.frame ?? { w: box.w, h: box.h }), ...place } : found.doc.frame;
+          const places = [{ overlay: "main", on, place }];
+          const saved = { ...found, doc: frame ? { ...found.doc, frame } : found.doc, revision: found.revision + 1, places };
+          latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
+          if (saved.id === latestAlert.id) latestAlert = saved;
+          return { id: saved.id, record_id: saved.record_id, revision: saved.revision, frame: frame ?? null, places };
+        }) });
+      };
+      if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
+        deferredAlertPlacementWrite = true;
+        return holdResponse(releaseAlertPlacementWrite, placeAlert, init.signal);
+      }
+      return placeAlert();
+    }
     if (url.pathname.includes("/alerts/") && method === "PUT" && alertRecord) {
       const saveAlert = (): Response => {
-        if (options.sceneAlertConflict || body?.expected_revision !== alertRecord.revision) {
-          latestAlert = { ...latestAlert, revision: Math.max(latestAlert.revision, alertRecord.revision) + 1,
-            doc: { ...latestAlert.doc, frame: { w: 1920, h: 1080, x: 4, y: 7, sw: 80 } } };
-          latestAlerts = latestAlerts.map((item) => item.id === latestAlert.id ? latestAlert : item);
-          return Response.json({ error: "revision_conflict" }, { status: 409 });
-        }
+        if (options.sceneAlertConflict || body?.expected_revision !== alertRecord.revision) return conflictAt(alertRecord);
         if (body?.expected_record_id !== alertRecord.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
         const saved = { ...alertRecord, name: String(body?.name ?? alertRecord.name),
           doc: (body?.doc as AlertDocument | undefined) ?? alertRecord.doc, revision: alertRecord.revision + 1 };
@@ -242,10 +281,6 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         if (saved.id === latestAlert.id) latestAlert = saved;
         return Response.json(saved);
       };
-      if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
-        deferredAlertPlacementWrite = true;
-        return holdResponse(releaseAlertPlacementWrite, saveAlert, init.signal);
-      }
       if (options.deferEditorAlertSave && !deferredEditorAlertSave) {
         deferredEditorAlertSave = true;
         return holdResponse(releaseEditorAlertSave, saveAlert, init.signal);

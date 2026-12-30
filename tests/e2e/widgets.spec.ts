@@ -3,7 +3,8 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
-import { openView } from "./navigation";
+import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
+import { openView, openScene } from "./navigation";
 import { call, registerZuschnittHooks, uploadMedia } from "./zuschnitt-helpers";
 
 /* Widgets im Dashboard: anlegen, in der Szene platzieren, im Pult ein- und ausblenden. */
@@ -50,6 +51,8 @@ async function newWidget(page: Page, name: string, settings: Record<string, unkn
 
 const frameOf = (page: Page, { id }: WidgetView): Locator =>
   page.locator(`[data-scene-stage] [data-scene-id="widget:${String(id)}"]`);
+
+const rowOf = (page: Page, { id }: WidgetView): Locator => page.locator(`.scene-list-row[data-target-id="widget:${String(id)}"]`);
 
 /** Bildschirmfoto nur mit `SHOT_DIR`. */
 async function shot(page: Page, name: string): Promise<void> {
@@ -236,8 +239,10 @@ for (const loads of [true, false]) {
       });
     });
     await page.reload();
-    await openView(page, "scene");
+    await openScene(page);
     const frame = frameOf(page, widget);
+    // Ausgeblendet steht es erst auf der Bühne, wenn es gewählt ist.
+    await rowOf(page, widget).click();
     await expect(frame).toContainText("vielleicht");
     const emote = frame.locator("img");
     if (loads) {
@@ -255,85 +260,6 @@ for (const loads of [true, false]) {
 }
 
 /** Was quer oder senkrecht rollt und was im Inhalt beim Rollen stehen bliebe. */
-function layoutOf(page: Page) {
-  return page.evaluate(() => {
-    const root = document.documentElement;
-    const name = (node: Element): string => node === root ? "Seite" : `${node.tagName.toLowerCase()}.${node.className}`;
-    const scrolls = (value: string): boolean => value === "auto" || value === "scroll";
-    const shown = [...document.querySelectorAll<HTMLElement>("body *")].filter((node) => node.clientWidth > 0 && node.clientHeight > 0);
-    return {
-      sideways: [...(root.scrollWidth > root.clientWidth ? [root] : []), ...shown.filter((node) =>
-        scrolls(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1)].map(name),
-      scrollers: [...(root.scrollHeight > root.clientHeight ? [root] : []), ...shown.filter((node) =>
-        scrolls(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1)].map(name),
-      sticking: shown.filter((node) => node.closest(".workspace-main") &&
-        ["sticky", "fixed"].includes(getComputedStyle(node).position)).map(name)
-    };
-  });
-}
-
-/** Abstand jedes Elements zur linken und rechten Kante des Inhalts, in ganzen Pixeln. */
-function edgesOf(page: Page, selectors: string[]) {
-  return page.evaluate((selectors) => {
-    const main = document.querySelector(".workspace-main")!;
-    const [outer, style] = [main.getBoundingClientRect(), getComputedStyle(main)];
-    const [left, right] = [outer.left + Number.parseFloat(style.paddingLeft), outer.right - Number.parseFloat(style.paddingRight)];
-    return Object.fromEntries(selectors.map((selector) => {
-      const box = document.querySelector(selector)!.getBoundingClientRect();
-      return [selector, { left: Math.round(box.left - left) + 0, right: Math.round(right - box.right) + 0 }];
-    }));
-  }, selectors);
-}
-
-/** Fokussiert per Tastatur, damit der Rahmen wie beim Bedienen erscheint, und nennt, was ihn abschneidet oder verdeckt. */
-async function focusFaults(page: Page, control: Locator): Promise<string[]> {
-  await control.focus();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Tab");
-  await expect(control).toBeFocused();
-  return control.evaluate((element) => {
-    const style = getComputedStyle(element);
-    if (style.outlineStyle === "none") return ["kein Fokusrahmen"];
-    const ring = Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
-    const box = element.getBoundingClientRect();
-    const outer = { left: box.left - ring, top: box.top - ring, right: box.right + ring, bottom: box.bottom + ring };
-    const faults: string[] = [];
-    const within = (label: string, left: number, top: number, right: number, bottom: number): void => {
-      if (outer.left < left - 0.5 || outer.top < top - 0.5 || outer.right > right + 0.5 || outer.bottom > bottom + 0.5) faults.push(label);
-    };
-    within("Fenster", 0, 0, document.documentElement.clientWidth, document.documentElement.clientHeight);
-    for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
-      if (getComputedStyle(node).overflow === "visible") continue;
-      const clip = node.getBoundingClientRect();
-      const [left, top] = [clip.left + node.clientLeft, clip.top + node.clientTop];
-      within(`${node.tagName.toLowerCase()}.${node.className}`, left, top, left + node.clientWidth, top + node.clientHeight);
-    }
-    for (const selector of [".channel-header", ".rail", ".savebar"]) {
-      const cover = document.querySelector(selector)?.getBoundingClientRect();
-      if (cover && cover.width > 0 && outer.left < cover.right && outer.right > cover.left && outer.top < cover.bottom && outer.bottom > cover.top) {
-        faults.push(selector);
-      }
-    }
-    return faults.map((fault) => `${element.getAttribute("aria-label") ?? (element.id || element.textContent)}: ${fault}`);
-  });
-}
-
-/** Jedes Bedienelement darin; von einer langen Reihe Chips genügen der erste und der letzte. */
-async function expectFocusVisible(page: Page, scope: Locator): Promise<void> {
-  const controls = scope.locator(":is(a[href],button,input,select,summary,[tabindex='0'])" +
-    ":not(.term-chip:nth-child(n+2):nth-last-child(n+2) *):visible:enabled");
-  const count = await controls.count();
-  expect(count).toBeGreaterThan(0);
-  const faults: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const control = controls.nth(index);
-    // In einer Gruppe von Optionen hält Tab nur bei der gewählten.
-    if (await control.evaluate((element) => element instanceof HTMLInputElement && element.type === "radio" && !element.checked)) continue;
-    faults.push(...await focusFaults(page, control));
-  }
-  expect(faults).toEqual([]);
-}
-
 /** Genug, dass die Seite „Widgets“ auch im breiten Fenster rollt. */
 const manyFillers = Array.from({ length: 80 }, (_, index) =>
   `wort${"abcdefghij"[Math.floor(index / 10)]!}${"abcdefghij"[index % 10]!}`);
@@ -362,6 +288,8 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
   test(`the scene with a widget scrolls in one place ${at}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const widget = await newWidget(page, "Hot Words");
+    const { status } = await call(page, "POST", `/widgets/${String(widget.id)}/show`, { expected_record_id: widget.record_id, overlay: "main" });
+    expect(status).toBe(204);
     // So viele Platzierungen, dass die Liste länger ist als das Fenster; nur in der Antwort, im Testkanal bleibt nichts zurück.
     await page.route("**/api/c/4567/alerts", async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
@@ -372,14 +300,14 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
       await route.fulfill({ response, json: { ...data, alerts: [...data.alerts, ...copies] } });
     });
     await page.reload();
-    await openView(page, "scene");
+    await openScene(page);
     const frame = frameOf(page, widget);
     await expect(frame).toContainText("vielleicht");
     // Noch nicht gewählt: Sonst ist der gelbe Rahmen der Auswahl zugleich der des Fokus, wie bei den Alerts.
     await expect(frame).toHaveAttribute("aria-disabled", "false");
     expect(await focusFaults(page, frame)).toEqual([]);
     await shot(page, `t6-${String(width)}-szene-fokus`);
-    const row = page.locator(`.scene-list-row[data-target-id="widget:${String(widget.id)}"]`);
+    const row = rowOf(page, widget);
     await row.click();
     await expect(frame).toHaveClass(/is-selected/);
     expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: ["Seite"], sticking: [] });
@@ -420,15 +348,60 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
   });
 }
 
-test("the rail holds seven places and the whole search at 1280 x 560", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 560 });
-  const rail = page.locator(".rail");
-  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
-  const search = rail.getByRole("button", { name: "Schnellsuche öffnen" });
-  await expect(search).toBeInViewport({ ratio: 1 });
-  await search.click({ trial: true });
-  const [last, button] = [(await rail.locator("[data-place]").last().boundingBox())!, (await search.boundingBox())!];
-  expect(last.y + last.height, "„Suchen“ liegt unter dem letzten Ort").toBeLessThanOrEqual(button.y);
-  expect(await rail.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
-  await shot(page, "t6-1280-leiste");
-});
+for (const [width, height] of [[1280, 470], [1280, 610], [1280, 620], [1519, 739], [899, 740], [360, 740]] as const) {
+  test(`the rail holds eight places and the search at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const isWide = width >= 900;
+    const rail = page.locator(".rail");
+    await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
+    // Schmal liegen „Änderungen“ und „Suchen“ im Kopf.
+    const places = rail.locator("[data-place]:visible");
+    await expect(places).toHaveCount(isWide ? 8 : 7);
+    const header = page.locator(".channel-header");
+    const others = isWide ? [rail.getByRole("button", { name: "Schnellsuche öffnen" })]
+      : [header.getByRole("button", { name: "Änderungen", exact: true }), header.getByRole("button", { name: "Schnellsuche öffnen" })];
+    for (const other of others) {
+      await expect(other).toBeInViewport({ ratio: 1 });
+      await other.click({ trial: true });
+    }
+    await page.evaluate(async () => { await document.fonts.ready; });
+    // Gewählt ist das Wort fetter und damit breiter.
+    for (const place of await places.all()) {
+      await place.click();
+      await expect(place).toHaveAttribute("aria-current", "page");
+      const items = await places.evaluateAll((links) => links.map((link) => {
+        const box = link.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(link.querySelector("span")!);
+        const word = text.getBoundingClientRect();
+        const icon = link.querySelector("svg")!.getBoundingClientRect();
+        return { name: link.textContent, left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height,
+          fits: word.left >= box.left && word.right <= box.right && icon.top >= box.top && word.top >= icon.bottom && word.bottom <= box.bottom };
+      }));
+      for (const [index, item] of items.entries()) {
+        expect(item.fits, `${item.name}: Zeichen und Wort ganz im Feld`).toBe(true);
+        expect(Math.min(item.width, item.height), item.name).toBeGreaterThanOrEqual(isWide ? 36 : 44);
+        expect(item.bottom, item.name).toBeLessThanOrEqual(height);
+        expect(item.right, item.name).toBeLessThanOrEqual(width);
+        const before = items[index - 1];
+        if (before) expect(isWide ? item.top >= before.bottom : item.left >= before.right, `${item.name} überdeckt nichts`).toBe(true);
+      }
+      if (isWide) {
+        const search = (await others[0]!.boundingBox())!;
+        expect(search.height).toBeGreaterThanOrEqual(36);
+        expect(search.y, "„Suchen“ liegt unter dem letzten Ort").toBeGreaterThanOrEqual(items.at(-1)!.bottom);
+      }
+      expect(await rail.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(0);
+    }
+    if (process.env.SHOT_DIR) {
+      console.log(width, height, JSON.stringify(await rail.evaluate((element) => {
+        const boxes = [...element.querySelectorAll("[data-place],.rail-search")].map((item) => item.getBoundingClientRect())
+          .filter((box) => box.height > 0);
+        return { places: [boxes[0]!.width, boxes[0]!.height], last: [boxes.at(-1)!.width, boxes.at(-1)!.height],
+          bottom: boxes.at(-1)!.bottom, gap: boxes.at(-1)!.top - boxes.at(-2)!.bottom };
+      })));
+    }
+    await openScene(page);
+    await shot(page, `leiste-${String(width)}x${String(height)}`);
+  });
+}

@@ -1,4 +1,4 @@
-import { openView } from "./navigation";
+import { openView, openScene } from "./navigation";
 import { pickBackground, pickFormat } from "./scene-controls";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -175,7 +175,7 @@ test.afterEach(async ({ page }) => { await restoreSceneState(page); });
 test("saves scene size after background autosave advances the config revision", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await startSession(page);
-  await openView(page, "scene");
+  await openScene(page);
   const initialConfig = await page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
     config: { alert_box: { preset?: string }; scene_bg?: { kind?: string } };
   }>);
@@ -285,7 +285,7 @@ test("disables the overview tile open button while scene placement saves", async
   expect(alert).toBeTruthy();
   const alertId = alert!.id;
   const newFrameX = (alert!.doc.frame as { x?: number } | undefined)?.x === 10 ? 11 : 10;
-  const url = `**/api/c/4567/alerts/${String(alertId)}`;
+  const url = "**/api/c/4567/alerts/places";
   let releasePlacement!: () => void;
   let markStarted!: () => void;
   let released = false;
@@ -293,16 +293,19 @@ test("disables the overview tile open button while scene placement saves", async
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
   await page.route(url, async (route) => {
     if (route.request().method() !== "PUT") { await route.continue(); return; }
-    const body = route.request().postDataJSON() as { name: string; doc: Record<string, unknown> };
+    const body = route.request().postDataJSON() as { overlay: string; alerts: Array<{ on: boolean; x: number; y: number; sw: number }> };
+    const { on, x, y, sw } = body.alerts[0]!;
     markStarted();
     await gate;
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-      ...alert, name: body.name, doc: body.doc, revision: alert!.revision + 1
-    }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ alerts: [{
+      id: alertId, record_id: alert!.record_id, revision: alert!.revision + 1,
+      frame: { w: 1920, h: 1080, ...alert!.doc.frame as object | undefined, x, y, sw },
+      places: [{ overlay: body.overlay, on, place: { x, y, sw } }]
+    }] }) });
   });
 
   try {
-    await openView(page, "scene");
+    await openScene(page);
     const field = page.locator(`[data-scene-field="x"][data-scene-id="${String(alertId)}"]`);
     await field.fill(String(newFrameX));
     await field.press("Tab");
@@ -363,7 +366,7 @@ async function measureSceneToolbar(page: Page): Promise<{ intersections: string[
     const toolbarElement = document.querySelector<HTMLElement>('[data-panel="scene"] [data-scene-toolbar]')!;
     const tabsElement = document.querySelector<HTMLElement>(".channel-header")!;
     const selectors = ["[data-box-preset]", "[data-obs-size]", "[data-copy-size]", "[data-scene-bg]",
-      "[data-scene-bg-image]", "[data-copy-overlay-url]", "[data-scene-help] > summary"];
+      "[data-scene-bg-image]", "[data-scene-help] > summary"];
     const controls = selectors.flatMap((selector) => {
       const element = toolbarElement.querySelector<HTMLElement>(selector);
       if (!element) return [];
@@ -392,7 +395,7 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   const alert = alerts.alerts.find((item) => item.name === "Raid") ?? alerts.alerts[0];
   expect(alert).toBeTruthy();
 
-  await openView(page, "scene");
+  await openScene(page);
   await expect(page.locator(`[data-scene-alert="${String(alert!.id)}"]`)).toBeVisible();
   const alertX = page.locator(`[data-scene-field="x"][data-scene-id="${String(alert!.id)}"]`);
   const alertWidth = page.locator(`[data-scene-field="width"][data-scene-id="${String(alert!.id)}"]`);
@@ -425,7 +428,7 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
 
   await page.reload();
   await openView(page, "alerts");
-  await openView(page, "scene");
+  await openScene(page);
   const savedAlertX = page.locator(`[data-scene-field="x"][data-scene-id="${String(alert!.id)}"]`);
   const savedAlertWidth = page.locator(`[data-scene-field="width"][data-scene-id="${String(alert!.id)}"]`);
   const savedTopfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
@@ -459,7 +462,18 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   expect(savedData.alertFrame).toMatchObject({ x: 18, sw: 70 });
   expect(savedData.topfi).toMatchObject({ x: 50 });
 
-  await page.getByRole("button", { name: `${alert!.name} in der Szene ausblenden` }).click();
+  // Das Auge schaltet im Stream, der Platz bleibt.
+  const eye = alertRow.locator("button[aria-pressed]");
+  await eye.click();
+  await expect(eye).toHaveAccessibleName(new RegExp(`^${alert!.name} in .+ einschalten$`, "u"));
+  await expect(eye).not.toHaveAttribute("aria-disabled");
+  const isOn = () => page.evaluate(async (id) => {
+    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
+    const { places } = await response.json() as { places: Array<{ overlay: string; on: boolean }> };
+    return places.find(({ overlay }) => overlay === "main")?.on;
+  }, alert!.id);
+  expect(await isOn()).toBe(false);
+  await topfiRow.click();
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(alert!.id)}"]`)).toHaveCount(0);
   const hiddenEditorData = await page.evaluate(async (id) => {
     const [alertResponse, topfiResponse] = await Promise.all([
@@ -470,6 +484,8 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
     return { alertFrame: savedAlert.doc?.frame, topfi: topfi.scene_place };
   }, alert!.id);
   expect(hiddenEditorData).toEqual(savedData);
+  await eye.click();
+  await expect.poll(isOn).toBe(true);
 
   const links = await prepareRaid(page, alert!.id);
   const overlay = await page.context().newPage();
@@ -532,7 +548,7 @@ test("shows the recipient of a single gifted sub in the alert overlay", async ({
 test("focuses stacked full-frame alerts, hides and crops one, then persists a selected drag", async ({ page }) => {
   await startSession(page);
   await openView(page, "alerts");
-  await openView(page, "scene");
+  await openScene(page);
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
   await page.locator('.scene-list-row[data-target-id="topfi"]').click();
   await topfiX.fill("0");
@@ -579,7 +595,7 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
 
   await page.reload();
   await openView(page, "alerts");
-  await openView(page, "scene");
+  await openScene(page);
   await expect(page.locator(`[data-target-id="${String(ids[0])}"]`)).toBeVisible();
   const [alpha, beta, gamma] = ids;
   const alphaRow = page.locator(`[data-target-id="${String(alpha)}"]`);
@@ -599,8 +615,13 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await gammaFrame.click({ position: stackPoint, modifiers: ["Alt"] });
   await expect(betaRow).toHaveAttribute("aria-current", "true");
 
-  await betaRow.getByRole("button", { name: `${names[1]} in der Szene ausblenden` }).click();
-  await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`)).toHaveCount(0);
+  await betaRow.locator("button[aria-pressed=true]").click();
+  const betaFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`);
+  // Ausgeschaltet bleibt er gewählt und auf der Bühne, bis ein anderer gewählt ist.
+  await expect(betaFrame).toHaveClass(/is-off/u);
+  await expect(betaRow).toHaveAttribute("aria-current", "true");
+  await gammaRow.click();
+  await expect(betaFrame).toHaveCount(0);
   await expect(gammaRow).toHaveAttribute("aria-current", "true");
 
   await page.getByRole("button", { name: `An Inhalt anpassen: ${names[2]}` }).click();
@@ -640,9 +661,11 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
 
   await page.reload();
   await openView(page, "alerts");
-  await openView(page, "scene");
+  await openScene(page);
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(alpha)}"]`)).toBeVisible();
-  await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`)).toBeVisible();
+  // Ausgeschaltet ist gespeichert, nicht nur im Editor ausgeblendet.
+  await expect(betaRow.locator("button[aria-pressed]")).toHaveAttribute("aria-pressed", "false");
+  await expect(betaFrame).toHaveCount(0);
   await gammaRow.click();
   await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(gamma)}"]`))
     .toHaveValue(String(Number(draggedFrame!.x.toFixed(2))));
@@ -773,7 +796,7 @@ test("Alt-dragging an unselected scene frame selects and moves it without snappi
 
   await page.reload();
   await openView(page, "alerts");
-  await openView(page, "scene");
+  await openScene(page);
   const row = page.locator(`[data-target-id="${String(targetId)}"]`);
   const frame = page.locator(`[data-scene-stage] [data-scene-alert="${String(targetId)}"]`);
   await expect(row).toBeVisible();
@@ -857,7 +880,7 @@ test("mobile scene frames allow vertical page scrolling and tap selection", asyn
     });
 
     await page.reload();
-    await openView(page, "scene");
+    await openScene(page);
     const fullFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(targetIds.fullScene)}"]`);
     const tapFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(targetIds.tapTarget)}"]`);
     const tapRow = page.locator(`[data-target-id="${String(targetIds.tapTarget)}"]`);
@@ -893,7 +916,7 @@ test("mobile scene frames allow vertical page scrolling and tap selection", asyn
 test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openView(page, "scene");
+  await openScene(page);
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
   await expect(toolbar).toBeVisible();
@@ -902,13 +925,13 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.getByRole("group", { name: "Hintergrund" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg-image]")).toHaveCount(0);
-  await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
+  await expect(page.locator("[data-scene-head]").getByRole("button", { name: "URL kopieren" })).toBeVisible();
   const help = toolbar.locator("[data-scene-help] > summary");
   await expect(help).toBeVisible();
   await expect(help).toHaveAttribute("aria-label", "Hilfe zur Szenenplatzierung");
 
   const row = await toolbar.evaluate((element) => {
-    const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-copy-overlay-url]", "[data-scene-help]"]
+    const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-scene-help]"]
       .map((selector) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect())
       .filter((bounds): bounds is DOMRect => Boolean(bounds));
     const centers = controls.map((bounds) => (bounds.top + bounds.bottom) / 2);
@@ -922,7 +945,7 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
   await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
   const [stageWithImage, imageRow] = await Promise.all([
     stage.boundingBox(), toolbar.evaluate((element) => {
-      const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-copy-overlay-url]", "[data-scene-help]"]
+      const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-scene-help]"]
         .map((selector) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect())
         .filter((bounds): bounds is DOMRect => Boolean(bounds));
       const centers = controls.map((bounds) => (bounds.top + bounds.bottom) / 2);
@@ -942,7 +965,7 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
 test("wraps the custom scene toolbar without overlapping controls at 1280 pixels", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openView(page, "scene");
+  await openScene(page);
   await waitForSceneLayout(page);
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
@@ -977,7 +1000,7 @@ test("wraps the custom scene toolbar without overlapping controls at 1280 pixels
 test("keeps scene placement controls reachable by page scrolling in a short window", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 1024, height: 400 });
-  await openView(page, "scene");
+  await openScene(page);
   await waitForSceneLayout(page);
 
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
@@ -1008,7 +1031,7 @@ test("a short placement list ends with its last entry and leaves the stage heigh
   });
   await startSession(page);
   sceneStateByPage.delete(page);
-  await openView(page, "scene");
+  await openScene(page);
   await waitForSceneLayout(page);
   await expect(page.locator(".scene-list-row")).toHaveCount(2);
   const layout = await page.evaluate(() => {
@@ -1018,7 +1041,7 @@ test("a short placement list ends with its last entry and leaves the stage heigh
   });
   expect(layout.list.bottom - layout.lastRow, "kein leerer Rest unter der letzten Platzierung").toBeLessThanOrEqual(12);
   expect(Math.abs(layout.list.top - layout.wrap.top), "Oberkanten bündig").toBeLessThanOrEqual(1);
-  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 232, 0);
+  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 211, 0);
 });
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
@@ -1036,7 +1059,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560
     await startSession(page);
     // Die Kopien gibt es auf dem Server nicht, zurückzusetzen ist hier nichts.
     sceneStateByPage.delete(page);
-    await openView(page, "scene");
+    await openScene(page);
     await waitForSceneLayout(page);
     await expect(page.locator(".scene-list-row").filter({ hasText: "Kopie 12" })).toBeVisible();
     const layout = () => page.evaluate(() => {
@@ -1052,7 +1075,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560
     const start = await layout();
     expect(start.scrollers, "kein eigener Scrollbereich").toBe(0);
     expect(start.lastRow).toBeLessThanOrEqual(start.list.bottom);
-    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 232, 0);
+    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 211, 0);
     expect(start.stage.width / start.stage.height).toBeCloseTo(16 / 9, 2);
 
     await page.evaluate(() => { window.scrollTo(0, 200); });
@@ -1074,7 +1097,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560
 test("keeps scene toolbar controls clear of each other and the section tabs at 360 pixels", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 360, height: 740 });
-  await openView(page, "scene");
+  await openScene(page);
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
   await expect(toolbar).toBeVisible();
@@ -1082,7 +1105,8 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
   await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
+  const copyUrl = page.locator("[data-scene-head]").getByRole("button", { name: "URL kopieren" });
+  await expect(copyUrl).toBeVisible();
   const layout = await measureSceneToolbar(page);
   expect(layout, "toolbar controls stay separated and the toolbar card clears the section tabs").toEqual({
     intersections: [], toolbarIntersectsTabs: false
@@ -1123,7 +1147,7 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
   await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
+  await expect(copyUrl).toBeVisible();
   const rows = await page.evaluate(() => [".scene-toolbar-box-row", ".scene-toolbar-background-row", ".scene-toolbar-actions-row"]
     .map((selector) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect())
     .map((bounds) => ({ top: bounds.top, bottom: bounds.bottom })));
@@ -1132,7 +1156,8 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
     intersections: [], toolbarIntersectsTabs: false
   });
   expect(rows[1]!.top).toBeGreaterThan(rows[0]!.bottom);
-  expect(rows[2]!.top).toBeGreaterThan(rows[1]!.bottom);
+  // Die Hilfe allein bekommt keine eigene Zeile: Sie steht neben dem Hintergrund.
+  expect(rows[2]!.top).toBeLessThan(rows[1]!.bottom);
 });
 
 test("stacks scene labels when alert frames share a corner", async ({ page }) => {
@@ -1161,7 +1186,7 @@ test("stacks scene labels when alert frames share a corner", async ({ page }) =>
   });
 
   await page.reload();
-  await openView(page, "scene");
+  await openScene(page);
   const labels = ids.map((id) => page.locator(`[data-scene-label="${String(id)}"]`));
   for (const label of labels) await expect(label).toBeVisible();
   const boxes = await Promise.all(labels.map((label) => label.boundingBox()));
@@ -1178,7 +1203,7 @@ test("stacks scene labels when alert frames share a corner", async ({ page }) =>
 
 test("keeps the Topfi coordinate input focused when its placement row becomes selected", async ({ page }) => {
   await startSession(page);
-  await openView(page, "scene");
+  await openScene(page);
 
   const alertRow = page.locator('.scene-list-row[data-target-id]:not([data-target-id="topfi"])').first();
   const alertId = await alertRow.getAttribute("data-target-id");
@@ -1202,10 +1227,10 @@ test("an arrow key sequence is one write and one question; cancelling snaps back
     queue_size: 0, overlay_socket: { connected: true, count: 1, ready: true }, live_since: Date.now() - 60_000 } }));
   const session = await startSession(page);
   let writes = 0;
-  page.on("request", (request) => { if (request.method() === "PUT" && /\/alerts\/\d+$/u.test(request.url())) writes += 1; });
+  page.on("request", (request) => { if (request.method() === "PUT" && /\/alerts\/places$/u.test(request.url())) writes += 1; });
   await page.goto(settingsPath(session));
   await openView(page, "alerts");
-  await openView(page, "scene");
+  await openScene(page);
   const row = page.locator("[data-scene-values], .scene-list-row[data-target-id]:not([data-target-id=topfi])").last();
   await row.focus();
   await row.press("Enter");

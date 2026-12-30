@@ -99,6 +99,13 @@ describe("Schnellsuche", () => {
     other.remove();
   });
 
+  it("führt mit „Szenen“ zur Liste und mit der Szenengröße in die erste Szene", () => {
+    const targets = Object.fromEntries(buildEntries({}, false).map(({ key, label, hint, target }) => [key, { label, hint, target }]));
+    expect(targets["view:scene"]).toEqual({ label: "Szenen", hint: undefined, target: { kind: "view", view: "scene" } });
+    expect(targets["set:Szenengröße und Hintergrund"]).toMatchObject({ hint: "Szenen", target: { kind: "scene", scene: "main" } });
+    expect(findEntries(buildEntries({}, false), "szene").hits.map(({ key }) => key)).toContain("view:scene");
+  });
+
   it("zeigt die Testlinie und ihre Regeln nur dem Admin und begrenzt volle Gruppen", () => {
     const rules = [rule(9, "Nur Test", "alertwerk.test")] as never;
     const keys = (admin: boolean) => buildEntries({ rules }, admin).map((entry) => entry.key);

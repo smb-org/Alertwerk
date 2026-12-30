@@ -24,6 +24,7 @@ function widget(patch: Partial<WidgetView> = {}): WidgetView {
 /** Der Kanal, wie ihn der Server kennt. */
 let stored: WidgetView[];
 let sent: string[];
+let bodies: unknown[];
 let reads: number;
 let isListFailing: boolean;
 /** Hält das Lesen der Widgets auf, solange es offen ist. */
@@ -37,6 +38,7 @@ let answer: ((path: string) => Response | null) | null;
 beforeEach(() => {
   stored = [widget()];
   sent = [];
+  bodies = [];
   reads = 0;
   isListFailing = false;
   listGate = null;
@@ -64,6 +66,7 @@ beforeEach(() => {
     if (method === "GET" && path === "/rules") return Response.json({ rules: [] });
     if (method === "GET") return Response.json({});
     sent.push(path);
+    if (init.body) bodies.push(JSON.parse(String(init.body)));
     const special = answer?.(path);
     if (special) return special;
     const [, id, action] = /^\/widgets\/(\d+)\/(show|hide)$/u.exec(path) ?? [];
@@ -128,31 +131,13 @@ describe("widgets on the desk", () => {
     expect(sent).toEqual(["/widgets/7/show", "/widgets/7/hide"]);
   });
 
-  it.each([["before the click", null], ["while the question is open", Date.now() - 60_000]])(
-    "leaves a round alone that the chat started %s", async (_, since) => {
-    liveSince = since;
+  it("sends the record id with showing and hiding", async () => {
     await open();
-    const startInChat = () => { stored = [widget({ live })]; };
-    if (since === null) startInChat();
     fireEvent.click(show());
-    if (since !== null) {
-      const confirm = await screen.findByRole("button", { name: "Trotzdem einblenden" });
-      startInChat();
-      fireEvent.click(confirm);
-    }
-
     await waitFor(() => expect(hide()).toBeEnabled());
-    expect(sent).toEqual([]);
-  });
-
-  it("does not show without knowing whether a round is running", async () => {
-    await open();
-    isListFailing = true;
-    fireEvent.click(show());
-
-    expect(await screen.findByText("Die Änderung konnte nicht gespeichert werden.")).toBeInTheDocument();
-    expect(sent).toEqual([]);
-    expect(show()).toBeEnabled();
+    fireEvent.click(hide());
+    await waitFor(() => expect(show()).toBeEnabled());
+    expect(bodies).toEqual([{ expected_record_id: "record-a" }, { expected_record_id: "record-a" }]);
   });
 
   const blocking: Array<[WidgetView["chat"], string]> = [

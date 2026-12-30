@@ -8,18 +8,19 @@ import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings, textImageAt, textImageSize } from "../../src/shared/text-image";
 import * as widgetRender from "../../src/shared/widget-render";
 import type { WidgetView } from "../../src/shared/widgets";
-import { openView } from "./navigation";
+import { openScene as openEditor, openView } from "./navigation";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 vi.mock("../../src/shared/widget-render", { spy: true });
 
 const place = { x: 10, y: 20, sw: 20 };
+const inMain = (wanted: WidgetView["place"]) => [{ overlay: "main", place: wanted }];
 const conflictText = "Diese Platzierung wurde inzwischen geändert – neu geladen.";
 
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Wortliste",
-    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: [], shown_in: [], ...patch };
+    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: inMain(patch.place ?? place), shown_in: ["main"], ...patch };
 }
 
 interface Sent { method: string; path: string; body: Record<string, unknown> }
@@ -44,16 +45,19 @@ function answerWrite({ path, body }: Sent): Response {
     topfi = { ...topfi, scene_place: { ...topfi.scene_place, ...body.scene_place as object } };
     return Response.json(topfi);
   }
-  if (path === "/alerts/41") {
-    alert = { ...alert, doc: body.doc as typeof alert.doc, revision: alert.revision + 1 };
-    return Response.json(alert);
+  if (path === "/alerts/places") {
+    const [{ x, y, sw }] = body.alerts as [WidgetView["place"]];
+    const frame = { w: 1920, h: 1080, x, y, sw };
+    alert = { ...alert, doc: { ...alert.doc, frame }, revision: alert.revision + 1 };
+    return Response.json({ alerts: [{ id: alert.id, record_id: alert.record_id, revision: alert.revision, frame,
+      places: [{ overlay: "main", on: true, place: { x, y, sw } }] }] });
   }
   const found = stored.find(({ id }) => path === `/widgets/${String(id)}`);
   if (!found) return Response.json({ error: "widget_not_found" }, { status: 404 });
   if (body.expected_revision !== found.revision) return Response.json({ error: "revision_conflict" }, { status: 409 });
   if (body.expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
   const { name = found.name, settings = found.settings, place: wanted = found.place } = body as Partial<WidgetView>;
-  const saved = { ...found, name, settings, place: wanted, revision: found.revision + 1 };
+  const saved = { ...found, name, settings, place: wanted, places: inMain(wanted), revision: found.revision + 1 };
   stored = stored.map((item) => item === found ? saved : item);
   return Response.json(saved);
 }
@@ -106,7 +110,7 @@ const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row
 const rowNames = () => [...document.querySelectorAll(".scene-list-row strong")].map((name) => name.textContent);
 const puts = () => sent.filter(({ method }) => method === "PUT");
 const toSend = (wanted: object, expected = {}) => ({ method: "PUT", path: "/widgets/7",
-  body: { place: wanted, expected_revision: 3, expected_record_id: "record-a", ...expected } });
+  body: { overlay: "main", place: wanted, expected_revision: 3, expected_record_id: "record-a", ...expected } });
 
 function pointer(type: string, element: HTMLElement, clientX: number, clientY: number, altKey = false): void {
   const event = new window.Event(type, { bubbles: true });
@@ -128,7 +132,7 @@ async function type(label: string, value: string): Promise<void> {
 }
 
 async function openScene() {
-  window.history.replaceState(null, "", "#alerts/szene");
+  window.history.replaceState(null, "", "#szenen/main");
   const view = renderDashboard(<SettingsPage channelId="1234" />);
   await waitFor(() => expect(target("41")).toHaveAttribute("aria-disabled", "false"));
   return view;
@@ -140,9 +144,9 @@ async function openWithWidget() {
 }
 
 describe("Widgets in der Szene", () => {
-  it("stehen in der Liste nach Alerts und Topfi und auf der Bühne unter den Alerts", async () => {
+  it("stehen in der Liste vor Topfi und den Alerts und auf der Bühne unter den Alerts", async () => {
     await openWithWidget();
-    expect(rowNames()).toEqual(["Raid", "Topfi", "Wortliste"]);
+    expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]);
     expect(row("41")).toHaveAttribute("aria-current", "true");
     expect(frame()).toHaveAccessibleName("Wortliste in der Szene");
     expect(frame()).toHaveStyle({ left: "10%", top: "20%", width: "20%", zIndex: "0" });
@@ -154,7 +158,7 @@ describe("Widgets in der Szene", () => {
   it("ändern ohne Widget nichts", async () => {
     stored = [];
     await openScene();
-    expect(rowNames()).toEqual(["Raid", "Topfi"]);
+    expect(rowNames()).toEqual(["Topfi", "Raid"]);
     expect(document.querySelector(".scene-widget")).toBeNull();
     expect(document.querySelector(".scene-placement-status")).toHaveTextContent("Alle Szenenplatzierungen geladen.");
   });
@@ -162,7 +166,7 @@ describe("Widgets in der Szene", () => {
   it("lassen eine Art weg, die diese Fassung nicht kennt", async () => {
     stored = [widget({ id: 8, record_id: "record-b", kind: "later", name: "Später" }), widget()];
     await openWithWidget();
-    expect(rowNames()).toEqual(["Raid", "Topfi", "Wortliste"]);
+    expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]);
   });
 
   it("sperren Alerts und Topfi nicht, wenn nur ihre Abfrage scheitert", async () => {
@@ -171,9 +175,9 @@ describe("Widgets in der Szene", () => {
     const status = document.querySelector<HTMLElement>(".scene-placement-status")!;
     await waitFor(() => expect(status).toHaveTextContent("Widgets konnten nicht geladen werden."));
     drag(target("41")!, [100, 0]);
-    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/41"]));
+    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/places"]));
     drag(target("topfi")!, [50, 0]);
-    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/41", "/topfi"]));
+    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/places", "/topfi"]));
 
     isListFailing = false;
     fireEvent.click(within(status).getByRole("button", { name: "Erneut laden" }));
@@ -273,7 +277,7 @@ describe("Platzieren", () => {
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await screen.findByRole("textbox", { name: "Einträge" }), { target: { value: "7" } });
-    openView("Szene");
+    openEditor();
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     fireEvent.change(document.querySelector("[data-scene-toolbar] .scene-box-settings select")!, { target: { value: "9:16" } });
     expect([...getDraftSnapshot()].filter(([, { dirty }]) => dirty).map(([name]) => name).sort()).toEqual(["scene", "widgets"]);
@@ -299,7 +303,7 @@ describe("Platzieren", () => {
     drag(frame(), [50, 0]);
     expect(await screen.findByText("Das Widget gibt es nicht mehr.")).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector(".scene-widget")).toBeNull());
-    expect(rowNames()).toEqual(["Raid", "Topfi"]);
+    expect(rowNames()).toEqual(["Topfi", "Raid"]);
   });
 
   it("springt bei einem anderen Fehler zurück", async () => {
@@ -326,24 +330,38 @@ describe("Auswahl und Sichtbarkeit", () => {
     expect(row("topfi")).toHaveAttribute("aria-current", "true");
   });
 
-  it("blendet ein Widget aus, zeigt nur dieses und wieder alle", async () => {
+  it("zeigt nur dieses und wieder alle, ohne etwas zu schalten", async () => {
     await openWithWidget();
-    fireEvent.click(screen.getByRole("button", { name: "Wortliste in der Szene ausblenden" }));
-    expect(document.querySelector(".scene-widget")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Alle einblenden" }));
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
     expect([target("41"), target("topfi")]).toEqual([null, null]);
     expect(frame()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor alle zeigen" }));
+    expect(target("41")).toBeInTheDocument();
+    expect(target("topfi")).toBeInTheDocument();
+    expect(sent).toEqual([]);
   });
 
-  it("zeigt wieder ein Ziel, wenn das einzige sichtbare Widget verschwindet", async () => {
+  it("steht ausgeblendet erst auf der Bühne, wenn es gewählt ist", async () => {
+    stored = [widget({ shown_in: [] })];
+    await openScene();
+    await waitFor(() => expect(row("widget:7")).toBeInTheDocument());
+    expect(target("widget:7")).toBeNull();
+    fireEvent.click(row("widget:7"));
+    expect(frame()).toHaveClass("is-off");
+    expect(frame()).toHaveTextContent("Wortliste · ausgeblendet");
+    drag(frame(), [50, 0]);
+    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
+  });
+
+  it("zeigt die nächste Zeile, wenn das einzige gezeigte Widget verschwindet", async () => {
     await openWithWidget();
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
     stored = [];
     drag(frame(), [50, 0]);
-    await waitFor(() => expect(target("41")).toBeInTheDocument());
+    await waitFor(() => expect(target("topfi")).toBeInTheDocument());
+    expect(row("topfi")).toHaveAttribute("aria-current", "true");
   });
 });
 
@@ -448,7 +466,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await nameField(), { target: { value: "Wörter" } });
-    openView("Szene");
+    openEditor();
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     drag(frame(), [50, 0]);
     await waitFor(() => expect(stored[0]!.revision).toBe(4));
@@ -471,13 +489,14 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     await waitFor(() => expect(stored[0]).toMatchObject({ name: "Wörter", revision: 5, place: { x: 10.5, y: 20, sw: 20 } }));
   });
 
-  it("öffnet „In der Szene platzieren“ das Widget gewählt und fokussiert, auch wenn es dort ausgeblendet war", async () => {
-    await openWithWidget();
-    fireEvent.click(screen.getByRole("button", { name: "Wortliste in der Szene ausblenden" }));
+  it("öffnet „In der Szene platzieren“ das Widget gewählt und fokussiert, auch wenn es dort ausgeblendet ist", async () => {
+    stored = [widget({ shown_in: [] })];
+    await openScene();
+    await waitFor(() => expect(row("widget:7")).toBeInTheDocument());
     openView("Widgets");
     const button = () => screen.findByRole("button", { name: "In der Szene platzieren" });
     fireEvent.click(await button());
-    expect(window.location.hash).toBe("#alerts/szene");
+    expect(window.location.hash).toBe("#szenen/main");
     await waitFor(() => expect(frame()).toHaveFocus());
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
 
@@ -489,7 +508,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
   });
 
   describe("„In der Szene platzieren“, solange die Szenengröße lädt", () => {
-    const heading = () => screen.getByRole("heading", { name: "Szene" });
+    const heading = () => screen.getByRole("heading", { name: "Erste Szene" });
     let finish: () => void;
 
     beforeEach(async () => {

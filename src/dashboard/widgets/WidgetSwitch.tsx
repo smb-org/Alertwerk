@@ -16,7 +16,7 @@ export function WidgetSwitch({ channelId, widget, canRetry }: { channelId: strin
   const isShown = widget.live !== null;
   const label = isShown ? "Ausblenden" : "Einblenden";
   // Einen Fehler hat der Schreibweg schon gemeldet. Einen zweiten Klick, während einer läuft, lässt er aus.
-  const toggle = () => { void (isShown ? hideWidget : showWidget).run({ id: widget.id }).catch(() => undefined); };
+  const toggle = () => { void (isShown ? hideWidget : showWidget).run({ widget }).catch(() => undefined); };
 
   return <div className="wg-switch">
     <button type="button" className="wg-toggle" aria-label={`${label}: ${widget.name}`} aria-describedby={stateId}

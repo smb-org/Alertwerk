@@ -4,12 +4,14 @@ import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
+import { toast } from "../shell/toast";
 import { channelError } from "../sections/channel-errors";
-import { widgetErrorText } from "./widget-texts";
+import { widgetErrorText, widgetReplacedText } from "./widget-texts";
 
 const POLL_MS = 5_000;
 /** Bei diesen Codes stimmt der gezeigte Stand nicht mehr. */
-const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind_taken", "widget_kind_limit", "widget_empty"]);
+const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind_taken", "widget_kind_limit", "widget_empty",
+  "widget_not_placed", "overlay_not_found"]);
 
 /** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. */
 export interface WidgetIdentity {
@@ -18,7 +20,15 @@ export interface WidgetIdentity {
   expected_record_id: string;
 }
 
-export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown>; place?: WidgetPlace };
+/** `overlay`: die Szene von `place`, ohne Angabe die erste. Herausnehmen (`place: null`) nennt sie immer. */
+export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown> } &
+  ({ overlay?: string; place?: WidgetPlace } | { overlay: string; place: null });
+
+/** Was Einblenden und Ausblenden schalten: ohne `overlay` in allen Szenen, in denen das Widget liegt. */
+export interface WidgetSwitchTarget {
+  widget: Pick<WidgetView, "id" | "record_id">;
+  overlay?: string;
+}
 
 const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
 
@@ -49,6 +59,17 @@ export function adoptSavedWidget(queryClient: QueryClient, channelId: string, sa
     item.record_id === saved.record_id && item.revision < saved.revision ? saved : item));
 }
 
+/** Was in einer Szene geschaltet wurde, gilt dort auch, wenn das Nachladen danach scheitert. */
+async function adoptShown(queryClient: QueryClient, channelId: string, recordId: string, overlay: string, isShown: boolean): Promise<void> {
+  // Eine laufende Abfrage hat noch den Stand davor.
+  await queryClient.cancelQueries({ queryKey: keys.widgets(channelId) });
+  queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) => current?.map((item) => {
+    if (item.record_id !== recordId) return item;
+    const others = item.shown_in.filter((key) => key !== overlay);
+    return { ...item, shown_in: isShown ? [...others, overlay] : others };
+  }));
+}
+
 /**
  * Jedes `run` liefert `undefined`, wenn die Rückfrage abgelehnt wurde oder derselbe Schreibvorgang schon läuft, und wirft,
  * wenn der Server ablehnt. Vor dem Wurf meldet `useWrite` den Fehler, bei einem Konflikt mit „Neu laden“, das den Entwurf
@@ -56,8 +77,12 @@ export function adoptSavedWidget(queryClient: QueryClient, channelId: string, sa
  *
  * `onSaveError` ersetzt diese Behandlung für `saveWidget` ganz: keine Meldung, kein „Neu laden“, kein verworfener Entwurf.
  * Melden und `keys.widgets` neu laden muss dann der Aufrufer; `run` wirft weiterhin.
+ *
+ * `queueSwitches`: Ein Aufruf von `showWidget` oder `hideWidget`, während einer läuft, wartet, statt auszufallen. Für
+ * Aufrufer mit vielen Widgets, die einen zweiten Klick auf dasselbe selbst abfangen. `queueSaves`: ebenso für `saveWidget`.
  */
-export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveError?: (error: unknown, variables: WidgetSave) => void } = {}) {
+export function useWidgetWrites(channelId: string, { onSaveError, queueSwitches = false, queueSaves = false }: {
+  onSaveError?: (error: unknown, variables: WidgetSave) => void; queueSwitches?: boolean; queueSaves?: boolean } = {}) {
   const queryClient = useQueryClient();
   const api = channelApi(channelId);
   const shared = { channelId, resource: "widgets", errorText: widgetErrorText };
@@ -87,6 +112,7 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
   const saveWidget = useWrite<WidgetSave, WidgetView>({
     ...shared,
     onError: onSaveError,
+    queue: queueSaves,
     onSaved: (saved) => adoptSavedWidget(queryClient, channelId, saved),
     fn: ({ id, ...body }) => send(`/${String(id)}`, "PUT", body)
   });
@@ -95,22 +121,20 @@ export function useWidgetWrites(channelId: string, { onSaveError }: { onSaveErro
     ask: "delete",
     fn: ({ id, ...body }) => send(`/${String(id)}`, "DELETE", body)
   });
-  const showWidget = useWrite<{ id: number }, null>({
-    ...shared,
-    ask: "show",
-    fn: async ({ id }) => {
-      // `show` beginnt immer neu. Hat inzwischen `!hotwords` im Chat eingeblendet, liefe die Runde sonst wieder bei null
-      // los. Ohne `fetchQuery`, damit kein `cancelQueries` das Nachsehen abbricht.
-      const widgets = await readWidgets(channelId);
-      if (widgets.some((widget) => widget.id === id && widget.live !== null)) return null;
-      return send(`/${String(id)}/show`, "POST", {});
-    }
-  });
-  const hideWidget = useWrite<{ id: number }, null>({
-    ...shared,
-    ask: false,
-    fn: ({ id }) => send(`/${String(id)}/hide`, "POST", {})
-  });
+  // Die Kennung geht immer mit: Ein Import vergibt Nummern neu.
+  const switchWidget = (action: "show" | "hide") => async ({ widget, overlay }: WidgetSwitchTarget): Promise<null> => {
+    await send(`/${String(widget.id)}/${action}`, "POST", { expected_record_id: widget.record_id, overlay });
+    if (overlay !== undefined) await adoptShown(queryClient, channelId, widget.record_id, overlay, action === "show");
+    return null;
+  };
+  const onSwitchError = (error: unknown) => {
+    if (error instanceof ApiError && error.code === "record_identity_conflict") {
+      void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
+      toast(widgetReplacedText, "error");
+    } else toast(widgetErrorText(error), "error");
+  };
+  const showWidget = useWrite<WidgetSwitchTarget, null>({ ...shared, ask: "show", onError: onSwitchError, queue: queueSwitches, fn: switchWidget("show") });
+  const hideWidget = useWrite<WidgetSwitchTarget, null>({ ...shared, ask: false, onError: onSwitchError, queue: queueSwitches, fn: switchWidget("hide") });
   // Derselbe Abgleich wie unter „Verbindung“. Er wartet auf Twitch, „Ausblenden“ darf dahinter nicht anstehen.
   const retryChat = useWrite<void, unknown>({
     ...shared,

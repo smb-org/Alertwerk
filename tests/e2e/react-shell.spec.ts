@@ -1,4 +1,4 @@
-import { openLine, openView } from "./navigation";
+import { openLine, openView, openScene } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -72,14 +72,14 @@ test.beforeEach(async ({ page }) => {
 test("SPA shell keeps its frame and head in place while views change", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const sections = [
-    { id: "rules", name: "Regeln" }, { id: "alerts", name: "Galerie" }, { id: "scene", name: "Szene" },
+    { id: "rules", name: "Regeln" }, { id: "alerts", name: "Alerts" }, { id: "scene", name: "Szenen" },
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
     { id: "team", name: "Team" }, { id: "widgets", name: "Widgets" },
     { id: "desk", name: "Pult" }, { id: "event-log", name: "Ereignisse" }, { id: "changes", name: "Änderungen" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
-  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
+  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
   await expect(page.locator("[data-panel]")).toHaveCount(sections.length);
   const frame = async () => ({ rail: await rail.boundingBox(), header: await page.locator(".channel-header").boundingBox(),
     live: await page.locator("[data-live-status]").boundingBox(), overlay: await page.locator("[data-shell-status]").boundingBox() });
@@ -119,6 +119,75 @@ test("every view has an address that survives reload, back and forward", async (
   await expect(page.locator('[data-panel="topfi"]')).toBeVisible();
   await page.goto(page.url().replace(/#.*$/u, "#nirgends"));
   await expect(page.locator('[data-panel="desk"]')).toBeVisible();
+});
+
+test("scenes have their own addresses, and staying keeps scene and address", async ({ page }) => {
+  const scene = await page.evaluate(async () => {
+    const response = await fetch("/api/c/4567/overlays", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Hochkant", w: 1080, h: 1920 }) });
+    if (!response.ok) throw new Error(`scene: ${response.status}`);
+    return await response.json() as { key: string; record_id: string; revision: number };
+  });
+  const own = `#szenen/${scene.key}`;
+  const heading = (name: string) => page.locator('[data-panel="scene"]').getByRole("heading", { name, exact: true, level: 1 });
+  const hash = () => page.evaluate(() => window.location.hash);
+  // Wie in der Adresszeile: Der Browser legt den Eintrag selbst an.
+  const type = (address: string) => page.evaluate((value) => { window.location.hash = value; }, address);
+  const answers: boolean[] = [];
+  page.on("dialog", (dialog) => { void (answers.shift() ? dialog.accept() : dialog.dismiss()); });
+  try {
+    await openView(page, "counters");
+    // Die frühere Adresse hinterlässt nur einen Eintrag, von dem „Zurück“ nicht wieder nach vorn führt.
+    await type("#alerts/szene");
+    await expect(heading("Szenen")).toBeVisible();
+    await expect.poll(hash).toBe("#szenen");
+    await page.goBack();
+    await expect(page.locator('[data-panel="counters"]')).toBeVisible();
+    expect(await hash()).toBe("#material/zaehler");
+    await page.goForward();
+    await expect(heading("Szenen")).toBeVisible();
+
+    await type(own);
+    await expect(heading("Hochkant")).toBeVisible();
+    // Jede Szene zeigt ihre eigene Größe.
+    await expect(page.locator("[data-box-preset]")).toHaveValue("9:16");
+    await page.reload();
+    await expect(heading("Hochkant")).toBeVisible();
+    await type("#szenen/main");
+    await expect(heading("Hauptszene")).toBeVisible();
+    await page.goBack();
+    await expect(heading("Hochkant")).toBeVisible();
+    await page.goForward();
+    await expect(heading("Hauptszene")).toBeVisible();
+
+    const preset = page.locator("[data-box-preset]");
+    await preset.selectOption("9:16", { force: true });
+    for (const leave of [() => page.evaluate(() => { window.history.back(); }), () => page.evaluate(() => { window.history.go(-2); }),
+      () => type(own), () => page.locator('.rail [data-place="scenes"]').click()]) {
+      answers.push(false);
+      await Promise.all([page.waitForEvent("dialog"), leave()]);
+      await expect.poll(hash).toBe("#szenen/main");
+      await expect(preset).toHaveValue("9:16");
+    }
+    answers.push(true);
+    await page.goBack();
+    await expect(heading("Hochkant")).toBeVisible();
+    expect(await hash()).toBe(own);
+    // Die bestätigte Rückfrage hat die Größe verworfen.
+    await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+
+    await type("#szenen/gibtesnicht");
+    await expect(page.getByText("Diese Szene gibt es nicht mehr.")).toBeVisible();
+    await expect(heading("Szenen")).toBeFocused();
+    await page.getByRole("link", { name: "Zu den Szenen" }).click();
+    await expect(page.locator('[data-scene-row="main"]')).toBeVisible();
+    expect(await hash()).toBe("#szenen");
+  } finally {
+    await page.evaluate(async ({ key, record_id, revision }) => {
+      await fetch(`/api/c/4567/overlays/${key}`, { method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, expected_record_id: record_id }) });
+    }, scene);
+  }
 });
 
 test.describe("overlay warning", () => {
@@ -371,9 +440,15 @@ test.describe("save bar on phones", () => {
     await openView(page, section as ViewId);
     await expect(page.locator(`[data-section="${section}"]`)).toHaveAttribute("aria-current", "page");
   };
-  // A changed scene format makes a draft that is unsaved, but belongs to another section once Listen is open.
+  // A changed Topfi setting stays as a draft of another section once Listen is open.
+  const otherDraft = async (page: PageT) => {
+    await openView(page, "topfi");
+    await page.getByLabel("Untertitel").click();
+    await expect(page.locator("[data-page-save]")).toBeEnabled();
+  };
+  // A changed scene format is a draft only while its editor is open.
   const sceneDraft = async (page: PageT) => {
-    await openSection(page, "scene");
+    await openScene(page);
     const preset = page.locator("[data-box-preset]");
     const current = await preset.inputValue();
     const other = await preset.locator("option").evaluateAll((options, value) =>
@@ -398,7 +473,7 @@ test.describe("save bar on phones", () => {
   for (const width of [360, 320]) {
     test(`save bar is 56 px high on phones at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 740 });
-      await sceneDraft(page);
+      await otherDraft(page);
       await openSection(page, "lists");
       const bar = await box(page.locator(".savebar"));
       expect(bar.height).toBe(56);
@@ -423,7 +498,7 @@ test.describe("save bar on phones", () => {
 
   test("save bar keeps its long text above 600 px", async ({ page }) => {
     await page.setViewportSize({ width: 601, height: 740 });
-    await sceneDraft(page);
+    await otherDraft(page);
     await openSection(page, "lists");
     const bar = await box(page.locator(".savebar"));
     expect(bar.height).toBe(56);
@@ -492,7 +567,7 @@ test.describe("save bar on phones", () => {
 
   test("save bar grows with larger text", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 740 });
-    await sceneDraft(page);
+    await otherDraft(page);
     await openSection(page, "lists");
     const scale = (value: boolean) => page.evaluate((large) => {
       for (const element of document.querySelectorAll<HTMLElement>(".savebar button, .savebar [data-page-save-state], .savebar [data-page-save-short]")) {
@@ -1166,7 +1241,8 @@ test.describe("long lists", () => {
       for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
         { section: "scene", root: ".scene-list" }, { section: "lists", root: ".mt-member-list" },
         { section: "team", root: "[data-manager-list]" }]) {
-        await openView(page, section as ViewId);
+        if (section === "scene") await openScene(page);
+        else await openView(page, section as ViewId);
         // Schmal steht die Werkbank erst nach der Wahl einer Regel da.
         if (root === "#rule-form" && !await page.locator(root).isVisible()) await page.locator("#rules .rule-info").first().click();
         const controls = page.locator(root).locator(
@@ -1591,7 +1667,7 @@ test("every floating window closes on a click beside it and nothing jumps", asyn
   await check("overlay", () => page.locator("[data-overlay-warning]").click(), page.locator("[data-overlay-popover]"));
   await check("rail", () => page.locator('.rail [data-place="live"]').hover(), page.locator(".rail-menu"));
 
-  await openView(page, "scene");
+  await openScene(page);
   await check("scene help", () => page.locator("[data-scene-help]>summary").click(), page.locator(".scene-help-popover"));
 
   await openView(page, "event-log");

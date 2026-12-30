@@ -1,4 +1,4 @@
-import { openView, openViewWhenReady, viewLink, channelMenuLink } from "./navigation";
+import { openView, openViewWhenReady, viewLink, channelMenuLink, openSceneWhenReady } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -110,9 +110,9 @@ describe("settings shell", () => {
     expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
     expectLogo(screen.getByRole("navigation", { name: "Einstellungsbereiche" }).querySelector(".rail-brand"));
     const rail = within(screen.getByRole("navigation", { name: "Einstellungsbereiche" }));
-    expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
+    expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
     expect(rail.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
-    for (const [place, names] of [["Live", ["Pult", "Ereignisse"]], ["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
+    for (const [place, names] of [["Live", ["Pult", "Ereignisse"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
       ["Kanal", ["Verbindung", "Topfi", "Team"]]] as const) {
       fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "ArrowRight" });
       const menu = within(within(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).getByRole("group", { name: place }));
@@ -166,7 +166,7 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    await openViewWhenReady("Szene");
+    await openSceneWhenReady();
     fireEvent.click(await screen.findByRole("button", { name: "Öffnen" }));
 
     await waitFor(() => expect(viewLink("Alerts")).toHaveAttribute("aria-current", "page"));
@@ -174,11 +174,11 @@ describe("settings shell", () => {
     expect(document.querySelector("[data-editor-workspace]")).not.toHaveAttribute("hidden");
   }, 20_000);
 
-  it("keeps Szene active when opening an alert is cancelled for unsaved scene changes", async () => {
+  it("keeps Szenen active when opening an alert is cancelled for unsaved scene changes", async () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    await openViewWhenReady("Szene");
+    await openSceneWhenReady();
     await screen.findByLabelText("Raid X %");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     const confirm = vi.fn().mockReturnValue(false);
@@ -187,7 +187,7 @@ describe("settings shell", () => {
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
 
     expect(confirm).toHaveBeenCalledWith("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
-    expect(viewLink("Szene")).toHaveAttribute("aria-current", "page");
+    expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
     expect(viewLink("Alerts")).not.toHaveAttribute("aria-current");
     expect(document.querySelector("[data-box-preset]")).toHaveValue("9:16");
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
@@ -203,7 +203,7 @@ describe("settings shell", () => {
     fireEvent.click(play);
     expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Stoppen");
 
-    openView("Szene");
+    openView("Szenen");
 
     await waitFor(() => expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Abspielen"));
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
@@ -427,7 +427,7 @@ describe("EventSub result toast", () => {
 
     expect((await screen.findByText(/einige EventSub-Abos/)).closest("[data-toast]")).toHaveAttribute("data-kind", "error");
     expect(document.querySelector("[data-toast]")).toHaveAttribute("aria-live", "assertive");
-    expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/1234?keep=1");
+    expect(replaceState).toHaveBeenCalledWith({ view: 0 }, "", "/settings/1234?keep=1");
     expect(window.location.search).toBe("?keep=1");
   });
 
@@ -443,7 +443,7 @@ describe("EventSub result toast", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden"));
-    expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/1234?keep=1");
+    expect(replaceState).toHaveBeenCalledWith({ view: 0 }, "", "/settings/1234?keep=1");
     expect(window.location.search).toBe("?keep=1");
   });
 
@@ -458,15 +458,12 @@ describe("EventSub result toast", () => {
 
   it("ignores unknown EventSub result values", async () => {
     window.history.replaceState(null, "", "/settings?eventsub=constructor");
-    const replaceState = vi.spyOn(window.history, "replaceState");
-    replaceState.mockClear();
     vi.stubGlobal("fetch", settingsApi({ status: "ok", updatedAt: Date.now() }));
 
     renderDashboard(<SettingsPage channelId="1234" />);
 
     await waitFor(() => expect(screen.getByRole("heading", { name: "Pult" })).toBeInTheDocument());
     expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
-    expect(replaceState).not.toHaveBeenCalled();
     expect(window.location.search).toBe("?eventsub=constructor");
   });
 });

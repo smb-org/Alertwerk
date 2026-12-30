@@ -19,6 +19,12 @@ export async function openView(page: Page, view: ViewId, options: { timeout?: nu
   if (view !== placeOf(view).views[0].id) await direct.click(options);
 }
 
+/** „Szenen“ beginnt auf der Liste; öffnet den Editor einer Szene, ohne Angabe den der ersten. */
+export async function openScene(page: Page, key = "main"): Promise<void> {
+  await openView(page, "scene");
+  await page.locator(`[data-scene-row="${key}"]`).getByRole("link", { name: /bearbeiten$/u }).click();
+}
+
 /** „Regeln“ beginnt auf dem Linienplan; öffnet die Linie eines Ereignisses. */
 export async function openLine(page: Page, type = "channel.raid"): Promise<void> {
   await page.locator(`[data-open-line="${type}"]`).click();

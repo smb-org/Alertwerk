@@ -6,6 +6,8 @@ export interface ConnectionStatus {
   configured?: Record<string, boolean>;
   unconfigured?: string[];
   overlay_socket?: { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean };
+  /** Je Szene; fehlt bei einem älteren Worker. */
+  scenes?: Array<{ key: string; name: string; connected: boolean; count: number }>;
   live_since?: number;
   queue_size?: number;
   last_alert?: string | { at?: number; type?: string };

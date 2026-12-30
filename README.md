@@ -4,7 +4,7 @@ Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro 
 
 ## Dashboard
 
-Das Dashboard unter `/settings/<channel_id>` hat sieben Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Szene), **Widgets** (Hot Words, Text und Bild), **Material** (Medien, Zähler, Listen, Stimme), **Kanal** (Verbindung, Topfi, Team) und **Änderungen** (wer was geändert hat, Papierkorb, Zurückholen). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
+Das Dashboard unter `/settings/<channel_id>` hat acht Orte: **Live** (Pult, Ereignisse), **Regeln**, **Alerts** (Galerie, Editor), **Widgets** (Hot Words, Text und Bild), **Szenen** (was wo im Stream liegt), **Material** (Medien, Zähler, Listen, Stimme), **Kanal** (Verbindung, Topfi, Team) und **Änderungen** (wer was geändert hat, Papierkorb, Zurückholen). Strg+K oder Cmd+K öffnet die Schnellsuche. Wirkt eine Aktion sofort in einen laufenden Stream, fragt Alertwerk vorher nach. Die Bilder zeigen erfundene Beispieldaten.
 
 ![Live-Pult mit Bühne, Testpult, Zählern und Ereignisstrom](docs/designs/screenshots/stellwerk/01-live.jpg)
 ![Linienplan: je Ereignis eine Linie mit ihren Regeln](docs/designs/screenshots/stellwerk/03-linienplan.jpg)
@@ -19,7 +19,7 @@ Der Weg eines Twitch-Events bis ins Overlay:
 2. **Entscheidung** (`src/channel/ingest.ts`, `src/channel/evaluation.ts`, `src/events.ts`, `src/rules.ts`): `ingest()` verwirft Events unbekannter Abos und Wiederholungen, wertet die Regeln aus und speichert Event und Ergebnis in einer Transaktion. Fehlen dafür Twitch-Daten, wartet das Event als `pending_eval` auf Schritt 3. Chat-Nachrichten ohne passende Regel werden nicht gespeichert. Netzwerkaufrufe gibt es in diesem Schritt nicht.
 3. **Verarbeitung** (`src/channel.ts`, `src/channel/`): `alarm()` holt fehlende Twitch-Daten nach, schließt offene Auswertungen ab und führt Aktionen aus (`src/actions/`). Ein lokaler Alert startet, wenn die Bühne frei und ein Overlay verbunden ist. Ein Auftrag an Topfi (`src/topfi.ts`) braucht nur die freie Bühne; lehnt Topfi ihn ab, kann ein lokaler Alert einspringen.
 4. **Szene** (`src/shared/compose.ts`, `src/greet.ts`, `src/voice.ts`): Für einen lokalen Alert entsteht aus Vorlage, Avatar, optionalem Claude-Text und TTS eine fertige Szene. Das Objekt schickt sie per WebSocket an das Overlay.
-5. **Wiedergabe** (`src/stage.ts`): Das Overlay unter `/o/<token>` spielt die Szene ab und meldet `started` und `done`. Danach ist die Bühne frei für das nächste Event.
+5. **Wiedergabe** (`src/stage.ts`): Das Overlay unter `/o/<token>` (weitere Szenen unter `/s/<token>`) spielt die Szene ab und meldet `started` und `done`. Danach ist die Bühne frei für das nächste Event.
 
 Das Dashboard (`src/dashboard/`) spricht mit `/api/c/<channel_id>/…`. Der Worker prüft Sitzung und Rolle über das `DirectoryObject` und reicht den Aufruf an das `ChannelObject` weiter.
 
@@ -56,7 +56,7 @@ Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und
 | 22174 | Für den Twitch-Mock reserviert |
 | 22175 | Playwright-E2E-Worker |
 
-Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Der jeweils neueste Overlay-Socket übernimmt die Wiedergabe; ein zusätzlicher Tab verschiebt sie ab dem nächsten Alert vorübergehend von OBS in den Tab. Ein laufender Alert bleibt, wo er begonnen hat.
+Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Je Szene übernimmt der neueste Overlay-Socket die Wiedergabe; ein zusätzlicher Tab verschiebt sie ab dem nächsten Alert vorübergehend von OBS in den Tab. Ein laufender Alert bleibt, wo er begonnen hat.
 
 ## Test-Alert senden
 
@@ -86,7 +86,7 @@ Entfernte Bedingungen wie Kontoalter, Rollen, aktuelle Kategorie und Spielvergle
 
 ## Einstellungen, Medien und Kompositions-Editor
 
-Listen, Zähler, Medien und Stimme liegen unter **Material**, Verbindung, Topfi und Team unter **Kanal**. Die Alert-Box-Einstellungen zeigen die passende OBS-Quellgröße. Der Editor legt Alerts aus Bild-, Video-, Text-, Avatar-, Form- und Sprechanzeige-Ebenen an. Ebenen lassen sich auf der Vorschau ziehen, skalieren, einrasten, sortieren, ausblenden und sperren; mehrere lassen sich zusammen verschieben, duplizieren, löschen und als Gruppe zusammenfassen; Eigenschaften und Ein-/Ausgangszeiten können in den Seitenleisten bearbeitet werden. Der Editor hat Rückgängig und Wiederholen; gespeichert wird im Kopf. Bei einem Revisionskonflikt zeigt der Editor einen Hinweis mit „Neu laden“.
+Listen, Zähler, Medien und Stimme liegen unter **Material**, Verbindung, Topfi und Team unter **Kanal**. Der Editor legt Alerts aus Bild-, Video-, Text-, Avatar-, Form- und Sprechanzeige-Ebenen an. Ebenen lassen sich auf der Vorschau ziehen, skalieren, einrasten, sortieren, ausblenden und sperren; mehrere lassen sich zusammen verschieben, duplizieren, löschen und als Gruppe zusammenfassen; Eigenschaften und Ein-/Ausgangszeiten können in den Seitenleisten bearbeitet werden. Der Editor hat Rückgängig und Wiederholen; gespeichert wird im Kopf. Bei einem Revisionskonflikt zeigt der Editor einen Hinweis mit „Neu laden“.
 
 Medien werden unter **Material › Medien** hochgeladen, umbenannt und gelöscht. Unterstützt werden PNG, JPEG, WebP, GIF, WebM, MP4, MP3, Ogg und WAV bis 50 MB je Datei. Pro Kanal sind bis zu 100 eigene Medien mit zusammen 500 MB erlaubt; gemeinsame Standardmedien zählen nicht zum Kontingent. Der Bereich zeigt, wie viel davon belegt und frei ist. Gelöschte Medien liegen 30 Tage im Papierkorb und zählen so lange weiter mit; bis dahin lassen sie sich zurückholen. Besitzer und Super-Admins können sie vorher endgültig löschen. Verwendete Medien zeigen ihre Referenzen und lassen sich erst nach dem Entfernen dieser Referenzen löschen, auch wenn sie nur in der Medienliste eines Alerts stehen.
 
@@ -97,6 +97,12 @@ Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medie
 ## Browser-E2E
 
 `pnpm e2e` startet Wrangler lokal auf `127.0.0.1:22175` im `TEST_MODE` und führt die Playwright-Flows für Einstellungen und Kompositions-Editor aus. Der Start bricht ab, wenn der Port bereits belegt ist. Chromium einmalig installieren mit `pnpm exec playwright install chromium`.
+
+## Szenen und OBS
+
+Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts dort laufen, welche Widgets dort liegen und wo alles steht; Topfi liegt in genau einer. Die Adresse steht in der Liste und im Kopf der Szene unter „URL kopieren“.
+
+In OBS bekommt jede Szene eine eigene Browserquelle in ihrer Größe, mit „Audio über OBS steuern“. Ohne den Haken ist der Ton je offener Szene einmal zu hören; mit ihm hörst du Alerts selbst nur über „Erweiterte Audioeigenschaften“ › „Monitor und Ausgabe“. Liegen zwei Szenen mit demselben Alert übereinander, siehst und hörst du ihn doppelt. „Neue Adresse“ (Besitzer und Super-Admins) macht die alte sofort ungültig.
 
 ## Aktionen, Zielleiste und OBS
 

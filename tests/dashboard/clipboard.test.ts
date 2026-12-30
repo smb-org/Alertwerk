@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyText } from "../../src/dashboard/shell/clipboard";
+import { copyLoadedText, copyText } from "../../src/dashboard/shell/clipboard";
 import { clearToast, getToastSnapshot } from "../../src/dashboard/shell/toast";
 
 const messages = { success: "Kopiert.", failure: "Nicht kopiert." };
@@ -85,5 +85,36 @@ describe("copyText", () => {
     expect(document.activeElement).toBe(button);
     expect(document.querySelector("textarea")).toBeNull();
     expect(getToastSnapshot()).toMatchObject({ content: "Kopiert.", kind: "status" });
+  });
+});
+
+describe("copyLoadedText", () => {
+  function stubClipboard(write: (items: unknown[]) => Promise<void>) {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write, writeText } });
+    return writeText;
+  }
+
+  it("falls back when the browser accepts no promise as data", async () => {
+    vi.stubGlobal("ClipboardItem", class { constructor() { throw new TypeError("not a Blob"); } });
+    const write = vi.fn(async () => undefined);
+    const writeText = stubClipboard(write);
+
+    await expect(copyLoadedText(Promise.resolve("x"), messages)).resolves.toBe(true);
+
+    expect(write).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("x");
+    expect(getToastSnapshot()).toMatchObject({ content: "Kopiert.", kind: "status" });
+  });
+
+  it("stays silent and copies nothing when the text does not load", async () => {
+    // Ein Browser, der das Scheitern gar nicht beachtet: Auch dann bleibt keine Ablehnung unbehandelt.
+    vi.stubGlobal("ClipboardItem", class {});
+    const writeText = stubClipboard(async () => { await new Promise(() => undefined); });
+
+    await expect(copyLoadedText(Promise.reject(new Error("offline")), messages)).resolves.toBeNull();
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toBeNull();
   });
 });

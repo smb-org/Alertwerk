@@ -377,7 +377,7 @@ describe("Editor", () => {
     renderDashboard(<AlertEditor store={store} media={[]} voices={[]} onClose={() => undefined} onOpenScene={() => undefined}
       onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined} onReloadConfig={() => undefined}
       alertReloading={false} configReloading={false} testSending={false} onSendTest={() => undefined}
-      savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false} onBackgroundChange={() => undefined} />);
+      savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false} onBackgroundChange={() => undefined} />);
     return store;
   }
   const row = (id: string): HTMLElement => document.querySelector<HTMLElement>(`[data-layer-list] [data-layer-id="${id}"] .layer-select`)!;

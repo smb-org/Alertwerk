@@ -1,8 +1,8 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { hashOf, type ViewId } from "../../src/dashboard/shell/views";
 
 const ids: Record<string, ViewId> = {
-  "Regeln": "rules", "Widgets": "widgets", "Alerts": "alerts", "Szene": "scene", "Listen": "lists", "Zähler": "counters", "Medien": "media",
+  "Regeln": "rules", "Widgets": "widgets", "Alerts": "alerts", "Szenen": "scene", "Listen": "lists", "Zähler": "counters", "Medien": "media",
   "Stimme": "voice", "Topfi": "topfi", "Verbindung und Status": "connection", "Team": "team", "Ereignisse": "event-log", "Pult": "desk"
 };
 
@@ -30,6 +30,19 @@ export function openView(name: string): void {
 export async function openViewWhenReady(name: string): Promise<void> {
   await screen.findByRole("navigation", { name: "Einstellungsbereiche" });
   openView(name);
+}
+
+/** Der Editor einer Szene, wie über die Adresszeile: „Szenen“ selbst zeigt nur die Liste. */
+export function openScene(key = "main"): void {
+  act(() => {
+    window.history.pushState(null, "", hashOf("scene", key));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+}
+
+export async function openSceneWhenReady(): Promise<void> {
+  await screen.findByRole("navigation", { name: "Einstellungsbereiche" });
+  openScene();
 }
 
 /** Kanalübersicht und Abmelden liegen im Kanalmenü. */

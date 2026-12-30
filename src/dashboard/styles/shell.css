@@ -30,7 +30,14 @@ body[data-editor-open=true] .app-shell .workspace-main{height:auto;padding:0;mar
 .rail-link[aria-current=page]{background:var(--color-signal);color:var(--color-ground);font-weight:800}
 .rail-link[aria-current=page] .tone{opacity:.25}
 .rail-link[aria-current=page]:focus-visible{outline-color:var(--color-ink)}
-@media(max-height:800px){.rail-brand{margin-bottom:0}.rail ul{gap:4px}.rail-link{min-height:58px}}
+/* Feste Höhe: Der zweizeilige Kopf eines fremden Kanals nähme den Orten sonst ihren Platz. */
+@media(max-height:800px){.rail-brand{height:56px;margin-bottom:0}.rail ul{gap:4px}.rail-link{min-height:58px}}
+/* Acht Orte und „Suchen“ brauchen so 618px. Darunter rückt alles zusammen und passt ab 470px. */
+@media(max-height:619px) and (min-width:900px){
+  .rail ul{gap:2px}
+  .rail-link{gap:2px;min-height:44px;line-height:1.2}
+  .rail-link .icon{width:20px;height:20px}
+}
 .rail-menu{position:absolute;left:calc(100% + 8px);top:0;display:grid;gap:2px;min-width:176px}
 .rail-menu a{display:flex;align-items:center;min-height:36px;padding:0 10px;border-radius:var(--r-ctl);color:var(--color-ink);font-size:14px;font-weight:600;text-decoration:none}
 .rail-menu a:hover{background:var(--color-raised)}
@@ -42,6 +49,8 @@ body[data-editor-open=true] .app-shell .workspace-main{height:auto;padding:0;mar
   .rail li{flex:1;display:grid}
   .rail-link{min-height:0}
 }
+/* Sieben Orte nebeneinander: „Material“ und „Widgets“ passen erst so in ihr Feld. */
+@media(max-width:479px){.rail-link{font-size:11px;letter-spacing:-.01em}}
 [data-foreign] .rail{border-top-color:var(--color-foreign)}
 @media(max-width:899px){[data-foreign] .rail{border-top-width:3px}}
 

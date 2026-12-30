@@ -1,5 +1,17 @@
 import { ApiError, displayError } from "../data/api";
 
+/** Codes der Szenen; auch die Widgets nennen die, die sie betreffen. */
+export const sceneMessages = {
+  overlay_limit: "Ein Kanal kann höchstens 20 Szenen haben. Nichts wurde geändert.",
+  overlay_not_found: "Diese Szene gibt es nicht mehr.",
+  overlay_required: "Die erste Szene lässt sich nicht löschen.",
+  topfi_inside: "Topfi liegt in dieser Szene. Lege Topfi zuerst in eine andere.",
+  topfi_busy: "Topfi spricht gerade. Versuch es gleich noch einmal.",
+  widget_not_placed: "Das Widget liegt nicht in dieser Szene.",
+  widget_place_limit: "Ein Widget kann höchstens in 20 Szenen liegen.",
+  document_too_large: "Dieser Alert ist zu groß, um ihn zu verschieben. Entferne im Editor Ebenen."
+};
+
 // Fehlercodes der Routen für Verbindung, Topfi, Team und Verwaltung; alle übrigen kennt `displayError`.
 const messages: Record<string, string> = {
   invalid_request: "Die Anfrage wurde abgelehnt. Lade die Seite neu und versuche es erneut.",
@@ -41,7 +53,7 @@ const messages: Record<string, string> = {
   invalid_suspended_state: "Die Anfrage zum Sperren war ungültig.",
   channel_exists: "Der Kanal ist schon angelegt.",
   channel_busy: "Gerade laufen oder warten Alerts. Nichts wurde geändert. Versuche es, sobald die Warteschlange leer ist.",
-  overlay_limit: "Ein Kanal kann höchstens 20 Szenen haben. Nichts wurde geändert.",
+  ...sceneMessages,
   invalid_export: "Die Datei ist kein Alertwerk-Export.",
   unsupported_format: "Die Datei ist kein Alertwerk-Export.",
   unsupported_version: "Die Datei stammt aus einer Version, die dieser Server nicht lesen kann."

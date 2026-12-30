@@ -160,7 +160,8 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 | `PUT /alerts/places` | wie Alerts | eine Szene und eine Liste von Alerts mit `on` und optional Platz, alle oder keiner; für `main` schreibt der Platz `frame`; Fehler `overlay_not_found`, sonst wie beim Ändern eines Alerts, mit der `id` |
 | `POST /alerts` | wie heute | optional `copy_of` (`record_id` des Originals) übernimmt Zustand und Plätze |
 | `PUT /widgets/:id` | wie heute | nennt zusätzlich die Szene, ohne Angabe `main`; `place: null` nimmt das Widget heraus und verlangt die Szene; Fehler `overlay_not_found`, `widget_place_limit` |
-| `POST /widgets/:id/show`, `…/hide` | wie heute | optional `overlay`; ohne Angabe alle Szenen, in denen das Widget liegt. `show` für eine Szene, in der es schon zu sehen ist, ändert nichts; Fehler wie heute, dazu `overlay_not_found`; `show` und `hide` für eine Szene ohne Platz: `widget_not_placed` |
+| `POST /widgets/:id/show`, `…/hide` | wie heute | optional `overlay`; ohne Angabe alle Szenen, in denen das Widget liegt. Optional `expected_record_id`; ist es unter der Nummer inzwischen ein anderes Widget, `record_identity_conflict`. `show` für eine Szene, in der es schon zu sehen ist, ändert nichts; Fehler wie heute, dazu `overlay_not_found`; `show` und `hide` für eine Szene ohne Platz: `widget_not_placed` |
+| `PUT /topfi` | wie heute | mit `scene_place` optional `expected_overlay`; liegt Topfi inzwischen in einer anderen Szene, `revision_conflict` |
 | `PUT /topfi/overlay` | wie Topfi-Einstellungen | verlegt Topfi; liegt er schon dort, geschieht nichts; Fehler `topfi_busy`, `overlay_not_found` |
 | `GET /alerts`, `GET /widgets` | wie heute | je Alert: Platz und Zustand je Szene; je Widget: Platz je Szene und `shown_in` |
 | `GET /status` | wie heute | `overlay_socket.connected` heißt: mindestens eine Szene ist verbunden; neu `scenes` je Szene |
@@ -172,7 +173,7 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 
 ## Oberfläche (F)
 
-- **Leiste:** neuer Ort „Szenen“ zwischen „Widgets“ und „Material“ **(N)**, „Alerts › Szene“ entfällt, `#alerts/szene` führt zu `#szenen`. Mit acht Orten gilt unter 600 px Fensterhöhe eine Eintragshöhe von 44 px und 2 px Abstand: 56 + 8 × 44 + 7 × 2 + 12 = 434 px, das passt in 470. Darüber bleibt es bei 58 px (560 px bei acht Orten).
+- **Leiste:** neuer Ort „Szenen“ zwischen „Widgets“ und „Material“ **(N)**, „Alerts › Szene“ entfällt, `#alerts/szene` führt zu `#szenen`. Mit acht Orten gelten bis 619 px Fensterhöhe eine Eintragshöhe von 44 px, 2 px Abstand und „Suchen“ 36 px als Symbol: 56 + 8 × 44 + 7 × 2 + 36 + 12 = 470 px. Darüber bleibt es bei 58 px (618 px mit „Suchen“).
 - **„Widgets“** bleibt die Liste aller Widgets **(N)** und nennt je Widget seine Szenen. **Kanal › Verbindung** verweist für Overlay-Links auf „Szenen“ und behält den Goal-Link.
 - **Das Auge (N)** ist in jeder Zeile des Szenen-Editors der echte Schalter für diese Szene: bei Widgets eingeblendet oder nicht, bei Alerts läuft hier oder nicht **(N)**. Einen zweiten Schalter gibt es in der Szene nicht. Ausgeschaltetes steht grau in der Liste und erscheint blass auf der Bühne, sobald es markiert ist; so lässt es sich platzieren, bevor es auf Sendung geht **(N)**.
 - **Die Werkzeuge der Vorschau** heißen „Im Editor nur diesen zeigen“ und „Im Editor alle zeigen“ **(N)**. Sie ändern nichts am Stream; „Alle einblenden“ gibt es nicht mehr, damit niemand versehentlich alles auf Sendung schaltet.

@@ -50,3 +50,9 @@ export function eventLine(type: unknown): GlyphName {
     default: return "unknown";
   }
 }
+
+/** Zeichen in der Farbe der Ereignislinie; der Text daneben bleibt ink bzw. muted. */
+export function EventIcon({ type }: { type: string | undefined }) {
+  const line = eventLine(type);
+  return <span className="ev-icon" data-event-kind={line === "live" ? "stream" : line}><Glyph name={line} size={16} /></span>;
+}

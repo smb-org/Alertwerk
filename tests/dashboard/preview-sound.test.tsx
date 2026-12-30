@@ -57,7 +57,7 @@ describe("Vorschau: Ton und Videos", () => {
     const view = renderDashboard(<AlertEditor store={store} media={media} voices={[]} onClose={() => undefined}
       onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
       onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
-      onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false}
+      onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false}
       onBackgroundChange={() => undefined} />);
     const layer = (id: string): HTMLElement => document.querySelector<HTMLElement>(`[data-canvas] [data-layer-id="${id}"]`)!;
     return {
@@ -244,7 +244,7 @@ describe("Vorschau: Ton und Videos", () => {
     renderDashboard(<AlertEditor store={store} media={trimmed} voices={[]} onClose={() => undefined}
       onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
       onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
-      onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false}
+      onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false}
       onBackgroundChange={() => undefined} />);
     act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
     // Nur das späte Video ist geschnitten: Die Uhr läuft sofort.

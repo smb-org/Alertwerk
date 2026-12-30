@@ -2,6 +2,7 @@ import type { ChangeActor } from "../../shared/changes";
 import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "../changes/chat-activation";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
 import { overlayExists } from "../overlays/read";
+import { identityConflict } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { hideWidget, sendWidgets, showWidget } from "./live";
@@ -48,16 +49,22 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
   }
   const shown = path.match(/^\/widgets\/([1-9][0-9]*)\/show$/u);
   if (shown && request.method === "POST") {
-    const overlay = await readOverlayChoice(request);
-    if (overlay instanceof Response) return overlay;
-    const result = showWidget(ctx, Number(shown[1]), Date.now(), overlay);
+    const choice = await readSwitchChoice(request);
+    if (choice instanceof Response) return choice;
+    const id = Number(shown[1]);
+    const conflict = meantWidget(ctx, id, choice.expectedRecordId);
+    if (conflict) return conflict;
+    const result = showWidget(ctx, id, Date.now(), choice.overlay);
     return result.ok ? done() : apiError(result.error, result.status);
   }
   const hidden = path.match(/^\/widgets\/([1-9][0-9]*)\/hide$/u);
   if (hidden && request.method === "POST") {
-    const overlay = await readOverlayChoice(request);
-    if (overlay instanceof Response) return overlay;
+    const choice = await readSwitchChoice(request);
+    if (choice instanceof Response) return choice;
     const id = Number(hidden[1]);
+    const conflict = meantWidget(ctx, id, choice.expectedRecordId);
+    if (conflict) return conflict;
+    const { overlay } = choice;
     // Only the route refuses this: for everything else hiding is done where there is nothing to hide.
     if (overlay !== null && overlayExists(ctx, overlay) && readWidgets(ctx, id).length > 0 &&
         !placedOverlays(ctx, id).includes(overlay)) return apiError("widget_not_placed", 409);
@@ -78,11 +85,31 @@ function followingNeeds(ctx: WidgetRouteContext, change: () => WidgetResult): Wi
   return result;
 }
 
-/** The scene that `show` or `hide` names; null without a body or without one in it, which means all of them. */
-async function readOverlayChoice(request: Request): Promise<string | null | Response> {
-  const body = await readBody(request, ["overlay"], { allowEmpty: true });
+/**
+ * What `show` or `hide` names, each null without a body or without it in one: the scene, where none means all of them, and
+ * the widget that is meant, where none means whichever has the number.
+ */
+async function readSwitchChoice(request: Request):
+  Promise<{ overlay: string | null; expectedRecordId: string | null } | Response> {
+  const body = await readBody(request, ["overlay", "expected_record_id"], { allowEmpty: true });
   if (body instanceof Response) return body;
-  return body.overlay === undefined ? null : text(body.overlay);
+  const expected = body.expected_record_id;
+  if (expected !== undefined && (typeof expected !== "string" || expected.length === 0 || expected.length > 64)) {
+    return apiValidation([{ field: "expected_record_id", code: "shape" }]);
+  }
+  return { overlay: body.overlay === undefined ? null : text(body.overlay), expectedRecordId: expected ?? null };
+}
+
+/**
+ * Refuses to switch a widget other than the meant one: an import gives the numbers out anew. No `await` may come between
+ * this and the switching.
+ */
+function meantWidget(ctx: WidgetContext, id: number, expectedRecordId: string | null): Response | null {
+  const row = expectedRecordId === null ? undefined : readWidgets(ctx, id)[0];
+  if (!row) return null;
+  // Switching changes no settings, so only the identity counts, not the revision.
+  const conflict = identityConflict(row, { expected_revision: row.revision, expected_record_id: expectedRecordId });
+  return conflict ? answer(conflict, 200) : null;
 }
 
 async function readBody(request: Request, allowed: readonly string[],

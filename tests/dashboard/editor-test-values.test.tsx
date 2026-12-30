@@ -93,7 +93,7 @@ describe("Testwerte-Fenster im Alert-Editor", () => {
     renderDashboard(<AlertEditor store={store} media={[]} voices={[]} channelId="fixture" onClose={() => undefined}
       onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
       onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
-      onSendTest={() => undefined} savedSceneSize={size} sceneSizeDraft={false} backgroundPending={false}
+      onSendTest={() => undefined} savedSceneSize={size} backgroundPending={false}
       onBackgroundChange={() => undefined} />);
     return store;
   }

@@ -64,7 +64,7 @@ export const usePendingCheck = () => useSyncExternalStore(
   (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => pendingCheck);
 
 export type UndoTarget =
-  | { kind: "alert" | "rule" | "list" | "counter" | "widget"; key: string }
+  | { kind: "alert" | "rule" | "list" | "counter" | "widget" | "overlay"; key: string }
   | { kind: "media"; key: string; id: number };
 
 const undoing = new Set<string>();
@@ -76,7 +76,7 @@ export function setOpenChanges(open: (() => boolean) | null): void {
 }
 
 /**
- * Sicher bestimmt: Alert, Regel, Liste und Widget haben eine `record_id`, die nie wiederkehrt; beim Zähler zählt die
+ * Sicher bestimmt: Alert, Regel, Liste, Widget und Szene haben eine `record_id`, die nie wiederkehrt; beim Zähler zählt die
  * neueste Löschung seines Namens, die eben entstandene. Ein Medium wird über seine Id geholt und braucht keinen Eintrag.
  */
 async function undoDelete(client: QueryClient, channelId: string, target: UndoTarget): Promise<void> {
@@ -111,7 +111,11 @@ async function undoDelete(client: QueryClient, channelId: string, target: UndoTa
       return;
     }
     if (!await confirmLive("restore")) return;
-    toast(resultText(await applyRestore(channelId, body, plan.plan_id), [entry.action], foreign));
+    const response = await applyRestore(channelId, body, plan.plan_id);
+    // Eine zurückgeholte Szene hat eine neue Adresse, das muss man in OBS wissen.
+    if (kind === "overlay") {
+      toast(`${foreign ? `In ${foreign}: ` : ""}Szene zurückgeholt. Sie hat eine neue Adresse: In OBS neu eintragen.`, "hint");
+    } else toast(resultText(response, [entry.action], foreign));
     await reloadChannel(client, channelId);
   } catch (error) {
     toast(displayError(error), "error");

@@ -1,0 +1,351 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keys } from "../../src/dashboard/data/keys";
+import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
+import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { defaultHotWordsSettings } from "../../src/shared/hot-words";
+import type { OverlayInfo } from "../../src/shared/overlays";
+import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
+import { fakeHistory } from "./fake-history";
+import { openView, openViewWhenReady, viewLink } from "./navigation";
+import { sceneAlert } from "./scene-test-utils";
+import { renderDashboard } from "./test-utils";
+
+const goneText = "Diese Szene gibt es nicht mehr.";
+const question = "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?";
+const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
+  url: "https://x.test/o/main", alerts: 1, widgets: 1, topfi: true, connected: 0 };
+const irl: OverlayInfo = { ...main, key: "irl", record_id: "rec-irl", revision: 1, name: "IRL", w: 1080, h: 1920,
+  url: "https://x.test/o/irl", topfi: false };
+const inScene = (overlay: string, place: WidgetPlace = { x: 10, y: 20, sw: 20 }) => ({ overlay, place });
+const widget = (places: WidgetView["places"]): WidgetView => ({ id: 7, record_id: "record-a", revision: 3, kind: "hot_words",
+  name: "Wortliste", settings: { ...defaultHotWordsSettings() }, place: { x: 10, y: 20, sw: 20 }, places,
+  shown_in: places.some(({ overlay }) => overlay === "main") ? ["main"] : [], live: null,
+  chat: "ok", overlay_outdated: false });
+
+/** Der Kanal, wie ihn der Server kennt. */
+let scenes: OverlayInfo[];
+let widgets: WidgetView[];
+let isListFailing: boolean;
+let listGate: Promise<void> | null;
+let listReads: number;
+let puts: string[];
+
+beforeEach(() => {
+  scenes = [main, irl];
+  widgets = [widget([inScene("main"), inScene("irl")])];
+  isListFailing = false;
+  listGate = null;
+  listReads = 0;
+  puts = [];
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname.replace(/^\/api\/c\/1234/u, "");
+    if ((init.method ?? "GET") !== "GET") {
+      puts.push(path);
+      return Response.json({ error: "internal" }, { status: 500 });
+    }
+    switch (path) {
+      case "/api/channels": return Response.json({ user_id: "1234", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }] });
+      case "/overlays":
+        listReads += 1;
+        await listGate;
+        return isListFailing ? Response.json({ error: "internal" }, { status: 503 }) : Response.json({ overlays: scenes });
+      case "/widgets": return Response.json({ widgets });
+      case "/alerts": return Response.json({ alerts: [{ ...sceneAlert(),
+        places: [{ overlay: "main", on: true, place: null }, { overlay: "irl", on: true, place: null }] }] });
+      case "/config": return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
+      case "/topfi": return Response.json({ enabled: false, embed: { x: 0, foot: 0, size: 0, subtitles: true },
+        scene_place: { x: 60, y: 30, sw: 20 } });
+      case "/links": return Response.json({ links: { overlay: main.url } });
+      case "/rules": return Response.json({ rules: [] });
+      case "/media": return Response.json({ media: [] });
+      default: return Response.json({});
+    }
+  }));
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const stage = () => document.querySelector<HTMLElement>("[data-scene-stage]");
+const target = (id: string) => document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${id}"]`);
+const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row[data-target-id="${id}"]`)!;
+const sizeField = () => document.querySelector<HTMLElement>("[data-box-preset]");
+const shows = (size: "1920 / 1080" | "1080 / 1920") => waitFor(() => {
+  expect(stage()?.style.aspectRatio).toBe(size);
+  expect(target("41")).toHaveAttribute("aria-disabled", "false");
+});
+const pause = (ms: number) => act(() => new Promise((done) => { setTimeout(done, ms); }));
+
+function open(address: string) {
+  const browser = fakeHistory(address);
+  return { browser, ...renderDashboard(<SettingsPage channelId="1234" />) };
+}
+
+describe("Adresse einer Szene", () => {
+  it("öffnet diese Szene in ihrer Größe, mit Zurück und Vorwärts", async () => {
+    const { browser } = open("#szenen/irl");
+    await shows("1080 / 1920");
+    expect(screen.getByRole("heading", { name: "IRL" })).toBeInTheDocument();
+    expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
+    await browser.type("#szenen/main");
+    await shows("1920 / 1080");
+    await browser.go(-1);
+    await shows("1080 / 1920");
+    await browser.go(1);
+    await shows("1920 / 1080");
+  });
+
+  it("zeigt Größe und Adresse bei jeder Szene, jede mit ihren Werten", async () => {
+    const { browser } = open("#szenen/main");
+    await shows("1920 / 1080");
+    expect(sizeField()).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "URL kopieren" })).toBeInTheDocument();
+    expect(sizeField()).toHaveValue("16:9");
+    await browser.type("#szenen/irl");
+    await shows("1080 / 1920");
+    expect(sizeField()).toHaveValue("9:16");
+    expect(screen.getByRole("button", { name: "URL kopieren" })).toBeInTheDocument();
+  });
+
+  it("beginnt jede Szene ohne Auswahl und „nur diesen zeigen“ der vorigen", async () => {
+    const { browser } = open("#szenen/main");
+    await shows("1920 / 1080");
+    fireEvent.click(row("widget:7"));
+    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
+    expect(target("41")).toBeNull();
+    await browser.type("#szenen/irl");
+    await shows("1080 / 1920");
+    expect(row("41")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" })).toBeInTheDocument();
+  });
+});
+
+describe("Eine Szene, die es nicht gibt", () => {
+  it("heißt erst nach geladener Liste so und führt zurück", async () => {
+    let finish!: () => void;
+    listGate = new Promise((resolve) => { finish = resolve; });
+    open("#szenen/weg");
+    await screen.findByText("Szene wird geladen …");
+    await pause(30);
+    expect(screen.queryByText(goneText)).not.toBeInTheDocument();
+    expect(stage()).toBeNull();
+    await act(async () => { finish(); });
+    await screen.findByText(goneText);
+    expect(screen.getByRole("heading", { name: "Szenen" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Szenen" })).toHaveAccessibleDescription(goneText);
+    expect(listReads).toBe(1);
+    fireEvent.click(screen.getByRole("link", { name: "Zu den Szenen" }));
+    expect(window.location.hash).toBe("#szenen");
+    await screen.findByRole("list", { name: "Alle Szenen" });
+    expect(stage()).toBeNull();
+  });
+
+  it("lädt nach, bevor sie eine Szene für verschwunden hält, die die Liste noch nicht kennt", async () => {
+    scenes = [main];
+    const { browser } = open("#szenen/main");
+    await shows("1920 / 1080");
+    await waitFor(() => expect(listReads).toBe(1));
+    scenes = [main, irl];
+    const seen: Array<string | null> = [];
+    const watch = new MutationObserver(() => { seen.push(document.querySelector('[data-panel="scene"]')!.textContent); });
+    watch.observe(document.body, { childList: true, subtree: true });
+    await browser.type("#szenen/irl");
+    await shows("1080 / 1920");
+    watch.disconnect();
+    expect(seen.join()).not.toContain(goneText);
+    expect(listReads).toBe(2);
+  });
+
+  it("nennt bei einem Fehler den Grund statt des Endes und bietet beide Wege an", async () => {
+    isListFailing = true;
+    open("#szenen/irl");
+    await screen.findByText("Die Szene konnte nicht geladen werden.");
+    expect(screen.queryByText(goneText)).not.toBeInTheDocument();
+    expect(screen.getByText("Bitte erneut laden.")).toBeInTheDocument();
+    isListFailing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Neu laden" }));
+    await shows("1080 / 1920");
+  });
+
+  it("lässt die erste Szene auch bei einem Fehler der Liste bearbeiten", async () => {
+    isListFailing = true;
+    open("#szenen/irl");
+    fireEvent.click(await screen.findByRole("link", { name: "Erste Szene bearbeiten" }));
+    expect(window.location.hash).toBe("#szenen/main");
+    await shows("1920 / 1080");
+    fireEvent.click(row("41"));
+    fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
+    await waitFor(() => expect(puts).toEqual(["/alerts/places"]));
+  });
+
+  it.each(["41", "widget:7"])("nimmt eine ruhende Verschiebung von %s mit, wenn sie verschwindet", async (id) => {
+    const { client } = open("#szenen/irl");
+    await shows("1080 / 1920");
+    await waitFor(() => expect(row(id)).toBeInTheDocument());
+    fireEvent.click(row(id));
+    fireEvent.keyDown(target(id)!, { key: "ArrowRight", shiftKey: true });
+    expect(getDraftSnapshot().get("scene")?.pending).toBe(true);
+    scenes = [main];
+    await act(async () => { await client.invalidateQueries({ queryKey: keys.overlays("1234") }); });
+    await screen.findByText(goneText);
+    expect(screen.getByRole("heading", { name: "Szenen" })).toHaveFocus();
+    await pause(700);
+    expect(puts).toEqual([]);
+    expect(getDraftSnapshot().get("scene")?.pending).toBe(false);
+  });
+});
+
+describe("Ungespeicherte Größe der ersten Szene", () => {
+  it("fragt beim Wechsel zu einer Szene oder zur Liste, und „Bleiben“ behält Szene und Adresse", async () => {
+    const { browser } = open("#szenen");
+    await screen.findByRole("list", { name: "Alle Szenen" });
+    await browser.type("#szenen/irl");
+    await browser.type("#szenen/main");
+    await shows("1920 / 1080");
+    fireEvent.change(sizeField()!, { target: { value: "9:16" } });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const stays = () => {
+      expect(confirm).toHaveBeenLastCalledWith(question);
+      expect(window.location.hash).toBe("#szenen/main");
+      expect(sizeField()).toHaveValue("9:16");
+    };
+    await browser.go(-1);
+    stays();
+    await browser.go(-2);
+    stays();
+    await browser.type("#szenen/irl");
+    stays();
+    openView("Szenen");
+    stays();
+    expect(confirm).toHaveBeenCalledTimes(4);
+
+    confirm.mockReturnValue(true);
+    await browser.type("#szenen/irl");
+    await shows("1080 / 1920");
+    // Die bestätigte Rückfrage verwirft den Entwurf; der nächste Wechsel fragt nicht noch einmal.
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
+    await browser.type("#szenen/main");
+    await shows("1920 / 1080");
+    expect(sizeField()).toHaveValue("16:9");
+    expect(confirm).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("Sprünge in die Szenen", () => {
+  const place = async () => { fireEvent.click(await screen.findByRole("button", { name: "In der Szene platzieren" })); };
+
+  it.each([
+    { where: "in der zweiten", places: [inScene("irl")], hash: "#szenen/irl", size: "1080 / 1920" as const },
+    { where: "in beiden", places: [inScene("main"), inScene("irl")], hash: "#szenen/main", size: "1920 / 1080" as const }
+  ])("führt ein Widget $where in die erste, in der es liegt", async ({ places, hash, size }) => {
+    widgets = [widget(places)];
+    open("#widgets");
+    await place();
+    expect(window.location.hash).toBe(hash);
+    await shows(size);
+    await waitFor(() => expect(target("widget:7")).toHaveFocus());
+  });
+
+  it("führt ein Widget ohne Platz in die erste Szene auf seine Zeile", async () => {
+    widgets = [widget([])];
+    open("#widgets");
+    await place();
+    expect(window.location.hash).toBe("#szenen/main");
+    await shows("1920 / 1080");
+    // Dort steht es unter „Nicht in dieser Szene“; auf der Zeile, nicht auf „Hinzufügen“.
+    await waitFor(() => expect(document.querySelector('[data-away-id="widget:7"]')).toHaveFocus());
+    expect(puts).toEqual([]);
+  });
+
+  it.each([
+    { what: "auf seinen Rahmen", places: [inScene("irl")], at: '[data-scene-stage] [data-scene-id="widget:7"]' },
+    { what: "auf seine Zeile", places: [], at: '[data-away-id="widget:7"]' }
+  ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, at }) => {
+    widgets = [widget(places)];
+    open("#szenen");
+    await screen.findByRole("link", { name: "IRL bearbeiten" });
+    openView("Widgets");
+    const button = await screen.findByRole("button", { name: "In der Szene platzieren" });
+    // Im Browser verliert der Knopf den Fokus, sobald seine Seite verschwindet.
+    button.blur();
+    fireEvent.click(button);
+    await waitFor(() => expect(document.querySelector(at)).toHaveFocus());
+    await pause(50);
+    expect(document.querySelector(at)).toHaveFocus();
+  });
+
+  it("führt Topfi in seine Szene, auch wenn die Liste erst noch lädt", async () => {
+    scenes = [{ ...main, topfi: false }, { ...irl, topfi: true }];
+    let finish!: () => void;
+    listGate = new Promise((resolve) => { finish = resolve; });
+    open("#kanal/topfi");
+    await place();
+    expect(window.location.hash).toBe("#kanal/topfi");
+    await act(async () => { finish(); });
+    await waitFor(() => expect(window.location.hash).toBe("#szenen/irl"));
+    await shows("1080 / 1920");
+    await waitFor(() => expect(target("topfi")).toHaveFocus());
+  });
+
+  it("folgt dem nicht mehr, wenn man inzwischen woanders ist", async () => {
+    let finish!: () => void;
+    listGate = new Promise((resolve) => { finish = resolve; });
+    open("#kanal/topfi");
+    await place();
+    openView("Listen");
+    await act(async () => { finish(); });
+    await pause(20);
+    expect(window.location.hash).toBe("#material/listen");
+  });
+
+  it("führt Topfi ohne Liste in die erste Szene", async () => {
+    isListFailing = true;
+    open("#kanal/topfi");
+    await screen.findByRole("button", { name: "In der Szene platzieren" });
+    await waitFor(() => expect(listReads).toBe(1));
+    await pause(20);
+    await place();
+    await waitFor(() => expect(window.location.hash).toBe("#szenen/main"));
+  });
+
+  it("wählt das Ziel nicht noch einmal, wenn man später zurückkommt", async () => {
+    const { browser } = open("#widgets");
+    await place();
+    await waitFor(() => expect(target("widget:7")).toHaveFocus());
+    await browser.type("#szenen/irl");
+    await shows("1080 / 1920");
+    await browser.go(-1);
+    await shows("1920 / 1080");
+    expect(row("41")).toHaveAttribute("aria-current", "true");
+    expect(target("widget:7")).not.toHaveFocus();
+  });
+
+  it("führt aus der Galerie zu Topfi in dessen Szene und mit der Szenengröße in die erste", async () => {
+    scenes = [{ ...main, topfi: false }, { ...irl, topfi: true }];
+    open("#alerts");
+    await waitFor(() => expect(listReads).toBe(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
+    await waitFor(() => expect(window.location.hash).toBe("#szenen/irl"));
+    openView("Alerts");
+    fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
+    fireEvent.click(await screen.findByText("In Szene ändern"));
+    expect(window.location.hash).toBe("#szenen/main");
+  });
+
+  it("öffnet aus der Schnellsuche Liste und erste Szene", async () => {
+    open("#live");
+    await openViewWhenReady("Pult");
+    const pick = async (query: string, name: RegExp) => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Schnellsuche öffnen" })[0]!);
+      fireEvent.change(screen.getByRole("combobox", { name: /suchen/u }), { target: { value: query } });
+      fireEvent.click(await screen.findByRole("option", { name }));
+    };
+    await pick("Szenengröße", /^Szenengröße/u);
+    expect(window.location.hash).toBe("#szenen/main");
+    openView("Pult");
+    await pick("Szenen Seiten", /^Szenen$/u);
+    expect(window.location.hash).toBe("#szenen");
+  });
+});

@@ -1,6 +1,6 @@
 ---
 name: Alertwerk
-description: Dashboard „Stellwerk" für selbst betriebene Twitch-Alerts. Sieben Orte, Linienplan, ruhige Flächen.
+description: Dashboard „Stellwerk" für selbst betriebene Twitch-Alerts. Acht Orte, Linienplan, ruhige Flächen.
 colors:
   ground: "#10201f"
   deck: "#182c2b"
@@ -189,7 +189,7 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 
 **Key Characteristics:**
 
-- Sieben Orte: Live, Regeln, Alerts, Widgets, Material, Kanal, Änderungen. Jeder hat eine Adresse.
+- Acht Orte: Live, Regeln, Alerts, Widgets, Szenen, Material, Kanal, Änderungen. Jeder hat eine Adresse, ebenso jede Szene.
 - Gefüllt ist nur, was gewählt ist, und die eine Hauptaktion. Alles andere trennen Text, Linie und Abstand.
 - Die Farbe eines Ereignisses ist überall dieselbe und steht nie allein: Name oder Icon stehen dabei.
 - Zwei Radien: 8px für Bedienelemente, 12px für Flächen.
@@ -430,7 +430,7 @@ Reihenfolge: Kanal, Live-Block, im fremden Kanal „Zu deinem Kanal", dann Speic
 
 ### Navigation
 
-- **Leiste:** Icon und Wort je Ort, 66px (flach 58px). Aktiver Ort: `signal` mit `ground`, 800.
+- **Leiste:** Icon und Wort je Ort, 66px (flach 58px). Ab 900px Breite und bis 619px Fensterhöhe rücken die Einträge auf 44px zusammen, und „Suchen“ ist 36px hoch und nur ein Symbol: So passt alles ab 470px Höhe. Aktiver Ort: `signal` mit `ground`, 800.
 - **Hover-Menü:** öffnet bei Hover und Fokus neben der Leiste mit den Unterzielen des Orts; Pfeiltasten wandern, es schließt 250ms nach Verlassen. Jedes Ziel ist auch ohne Menü erreichbar. Warnwerte stehen mit Icon.
 - **Reiter und Segmente:** Text ohne Rahmen, 32px, 13/600 muted. Gewählt: `picked`, `picked-ink`, kräftiger.
 
@@ -452,14 +452,21 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 
 Ausnahme zu „Aktionen stehen über wachsenden Listen“: Bei „Video je Person“ stehen Namensfeld und „Hinzufügen“ unter den Zeilen, weil die neue Zeile direkt darüber entsteht, wie bei „+ Bedingung“. „Person suchen“ steht über der Liste.
 
-### Alerts: Editor und Szene
+### Alerts: Editor
 
 - Galerie mit Vorschaubildern; Editor mit Ebenen links, Bühne mitte, Eigenschaften rechts, Zeitleiste unten.
 - Zeitleiste: Ein- und Ausgänge liegen als Balken auf dem Sichtbarkeitsbalken der Ebene, die Sprachausgabe ist eine grüne Spur, mit eingestelltem Ablauf je eine für Ansage und Nachricht, mit gestrichelter Linie am Sprachende. Hängt eine Ebene am Sprachende, beginnt oder endet ihr Balken an dieser Linie; eingestellt wird das nur unter „Ebene“ → „Ablauf“. Ein Klick auf die Zeile wählt die Ebene, ein Klick auf eine Zeile der Sprachausgabe öffnet ihr Feld unter „Alert“ → „Sprachausgabe“. Kommt das Video vor dem Ende des Alerts zur Ruhe, steht dort eine zweite gestrichelte Linie „Videoende“, und der Rest seines Balkens ist schwächer: Dort steht das letzte Bild.
 - Die rechte Spalte hat die Reiter „Ebene“ und „Alert“; sie stehen über ihrem einzigen Scrollbereich.
 - Mehrere gewählte Ebenen haben je einen gelben Rahmen ohne Anfasser. Zusammengehörige Ebenen nennt die Ebenenliste in der zweiten Zeile („Gruppe 1“), ohne Farbe oder Streifen.
 - Anfasser der Ebene behalten einen gelben Rahmen (Fokus und Griff). Auge und Schloss sind Editorzustände, nicht Teil des Alerts.
-- **Szene:** ganzer Bildschirm im Zielformat mit Seitenspalte 320px (Liste, X/Y/Breite als Zahlen neben dem Ziehen). Andere Alerts stehen stark abgeblendet. Hinweise haben eine feste 40px-Zeile.
+
+### Szenen
+
+- **Liste:** je Szene eine Zeile mit Name, Größe, Inhalt, „verbunden“, „nicht geöffnet“ oder „unbekannt“, „URL kopieren“ und „Bearbeiten“; bis 899px bricht die Zeile um. Die Hauptaktion ist „Szene hinzufügen“, darunter steht in einem Satz der Weg nach OBS.
+- **Kopf des Editors:** links der Weg zurück, Name und „Umbenennen“, rechts „URL kopieren“, „Neue Adresse“ und „Szene löschen“ als Text. Ist das Löschen gesperrt, steht der Grund mit dem Ausweg daneben. Darunter Format, Größe und Hintergrund in einer Werkzeugleiste.
+- **Bühne und Spalte:** die Bühne im Format der Szene, daneben 320px (ab 1800px Breite 380px) mit den Zahlen des Gewählten und der Liste; bis 899px Breite oder 559px Höhe untereinander. Die Bühne zeigt, was an ist, und das Gewählte. Hinweise haben eine feste Zeile über der Bühne.
+- **Auge:** schaltet Alerts und Widgets nur für diese Szene und wirkt sofort; der Zustand steht auch in Worten in der Zeile. Ein gesperrtes Auge bleibt fokussierbar und nennt den Grund. Was nicht hier liegt, steht unter „Nicht in dieser Szene“.
+- **Mehrere Alerts:** Umschalt-Klick oder „Mehrere wählen“. Statt der Zahlenfelder stehen Anzahl, Namen und „Hier einschalten“ oder „Hier ausschalten“, gleich hoch.
 
 ### Listen, Zähler, Medien
 
@@ -473,7 +480,7 @@ Ausnahme zu „Aktionen stehen über wachsenden Listen“: Bei „Video je Perso
 - **Text und Bild:** Name, Format, Zeitplan als Satz und ab zwei Einträgen der Wechsel, darunter die Vorschau des gewählten Eintrags, gezeichnet wie im Overlay auf Karomuster. Die Einträge sind eine Reihe von Segmenten (Nummer und Text oder Bildname, ein unvollständiger mit Warnzeichen); darunter die Felder des gewählten. Umgeordnet wird mit „Nach vorn“ und „Nach hinten“, nicht durch Ziehen.
 - **Schalter** (Seite und Pult): „Einblenden“ oder „Ausblenden“, immer gleich breit, daneben der Zustand in Worten („Ausgeblendet · Chat verbunden“). Ist das Einblenden gesperrt, steht dort der Grund. Ausblenden geht immer und fragt nie nach.
 - **Einstellungen:** zwei Spalten, bis 899px eine, neben der Liste schon bis 1199px. Listen von Wörtern sind Chips unter ihrem Eingabefeld. Gespeichert wird über den Speicherstand im Kopf.
-- **Szene:** Das Widget steht unter den Alerts, gezeichnet wie im Overlay. Ein Namensschild hat es nicht: Hot Words zeigt seinen Namen und Beispieldaten selbst, Text und Bild den ersten Eintrag. Ohne Eintrag steht dort ein Rahmen mit dem Namen.
+- **In der Szene:** Das Widget steht unter den Alerts, gezeichnet wie im Overlay. Ein Namensschild hat es nicht: Hot Words zeigt seinen Namen und Beispieldaten selbst, Text und Bild den ersten Eintrag. Ohne Eintrag steht dort ein Rahmen mit dem Namen.
 - **Pult:** eine Zeile je Widget mit Schalter und Zustand, mit Zeitplan auch diesem. Bis zu zwei Widgets stehen als Letztes unter dem Ereignisstrom, der dafür nur ab 1100px Breite Höhe abgibt. Ab drei stehen sie über die ganze Breite unter Bühne und Strom, in Spalten ab 560px: Dann rollt die Seite, und der Strom behält seine Höhe. Darüber rückt nichts. Ohne Widget fehlt der Block.
 
 ### Dialoge, Rückfragen, Meldungen
@@ -513,7 +520,7 @@ Deutsch, du-Form, kurz. Knöpfe nennen die Handlung („Speichern", „Zu deinem
 
 ### Änderungen
 
-Der Verlauf ist der siebte Ort der Leiste; am Handy öffnet ihn das Uhr-Symbol im Kopf. Liste und Einzelheiten stehen nebeneinander, unter 1200 px nacheinander mit „Zurück“. Kopf und Fuß beider Spalten bleiben stehen, nur der Inhalt rollt.
+Der Verlauf ist der achte Ort der Leiste; am Handy öffnet ihn das Uhr-Symbol im Kopf. Liste und Einzelheiten stehen nebeneinander, unter 1200 px nacheinander mit „Zurück“. Kopf und Fuß beider Spalten bleiben stehen, nur der Inhalt rollt.
 
 - **Zeile:** Zeit, Art-Symbol, was passiert ist, wer mit Rolle, Restzeit. Einen Haken hat nur, was zurückgeholt werden kann. „Zurückholen“ steht nur an Zeilen mit Gelöschtem, als Textlink. Die gezeigte Zeile liegt auf `--picked`.
 - **Vorher und Nachher:** geänderte Felder in Worten, der alte Wert durchgestrichen, der neue unterstrichen. Regeln als Satz, Alerts als Vorschau.

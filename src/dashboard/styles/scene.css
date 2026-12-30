@@ -1,5 +1,34 @@
 /* Szene: Leinwand in der Mitte, Platzierungen daneben. */
-.scene-overview{--scene-height:calc(100dvh - 232px);position:relative;display:grid;grid-template-rows:auto 20px auto;align-content:start;gap:8px;min-width:0}
+.scene-overview{--scene-height:calc(100dvh - 224px);position:relative;display:grid;grid-template-rows:auto auto 20px auto;align-content:start;gap:8px;min-width:0}
+@media(max-height:800px){.scene-overview{--scene-height:calc(100dvh - 211px)}}
+/* Der Kopf ist 1px höher als die Überschrift allein; ohne das rollte die Seite um diesen Pixel. */
+@media(max-height:800px) and (min-width:900px){.scene-overview .scene-head{margin-bottom:-1px}}
+.scene-overview .panel-title{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Kopf: links der Weg zurück und der Name, rechts die Adresse und das Löschen. */
+.scene-head{position:relative;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-width:0;min-height:32px}
+.scene-head-name{display:flex;flex:1 1 0;align-items:center;gap:12px;min-width:min(100%,360px)}
+.scene-back{display:inline-flex;flex:none;align-items:center;height:32px;color:var(--color-muted);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:4px}
+.scene-back:hover{color:var(--color-ink)}
+.scene-head button{flex:none;height:32px;min-height:32px;padding:0 8px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-head button:hover:not(:disabled){background:var(--color-raised)}
+.scene-head button:disabled{color:var(--color-muted)}
+.scene-head .scene-delete:not(:disabled){color:var(--color-danger)}
+.scene-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-left:auto}
+.scene-head-reason{color:var(--color-muted);font-size:12px}
+.scene-rename{display:flex;flex:0 1 560px;align-items:center;gap:8px;min-width:0}
+.scene-rename input{box-sizing:border-box;flex:1 1 0;min-width:0;height:32px;min-height:32px;padding:0 10px;font-size:14px}
+.scene-rename input[aria-invalid=true]{border-color:var(--color-danger)}
+/* Die Adresse zum Markieren liegt über der Werkzeugleiste, statt sie zu schieben. */
+.scene-head-url{position:absolute;top:calc(100% + 4px);right:0;box-sizing:border-box;width:min(520px,100%);height:36px;padding:0 10px;font:13px var(--font-mono);box-shadow:var(--shadow)}
+@media(max-width:899px){.scene-back,.scene-head button,.scene-rename input,.scene-head-url{height:44px;min-height:44px}.scene-back{display:inline-flex}}
+@media(max-width:599px){.scene-head[data-renaming] .scene-back{display:none}.scene-head-name{gap:8px}.scene-head-actions{margin-left:-6px;gap:4px}.scene-head-reason{padding-left:8px}}
+/* Statt des Editors: Szene fehlt, lädt oder ließ sich nicht laden. */
+.scene-missing{display:grid;justify-items:start;gap:12px}
+.scene-missing p{margin:0}
+.scene-missing-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-height:36px}
+.scene-missing-link{display:inline-flex;align-items:center;min-height:36px;color:var(--color-ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-missing-link:hover{text-decoration-color:currentColor}
+@media(max-width:899px){.scene-missing-link{min-height:44px}}
 .scene-toolbar{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-width:0}
 .scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{display:flex;align-items:center;gap:8px;min-width:0}
 .scene-toolbar-actions-row{margin-left:auto}
@@ -13,13 +42,14 @@
 .scene-box-settings [data-custom-size] input{width:76px;height:32px}
 /* Der Konflikthinweis liegt über der Leinwand, statt sie zu verschieben. */
 .scene-box-settings .box-conflict-slot{position:absolute;top:calc(100% + 4px);left:0;z-index:25;width:min(560px,100%);height:auto;min-height:0;background:var(--color-raised);border-radius:8px}
-.scene-toolbar .scene-box-settings>[data-copy-size],.scene-toolbar [data-copy-overlay-url]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
+.scene-toolbar .scene-box-settings>[data-copy-size]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
 /* Format und Hintergrund als Segmente; reicht die Breite nicht, übernimmt die Auswahlliste. */
 .scene-toolbar{container-type:inline-size}
 .seg{display:none;align-items:center;gap:2px}
 .seg button{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
 .seg button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
-@container (min-width:1080px){.seg{display:flex}.scene-toolbar .seg-fallback{display:none}}
+.scene-bg-name{display:none;color:var(--color-muted);font-size:13px;white-space:nowrap}
+@container (min-width:1080px){.seg{display:flex}.scene-toolbar .seg-fallback{display:none}.scene-bg-name{display:inline}}
 .scene-help{position:relative;flex:0 0 32px;width:32px;height:32px}
 .scene-help>summary{display:grid;width:32px;height:32px;place-items:center;border-radius:50%;color:var(--color-muted);cursor:pointer;font-size:14px;font-weight:700;list-style:none}
 .scene-help>summary::-webkit-details-marker{display:none}
@@ -28,6 +58,7 @@
 .scene-help-popover p{margin:0}
 .scene-placement-status{display:flex;align-items:center;gap:8px;height:20px;overflow:hidden;color:var(--color-muted);font-size:12px}
 .scene-placement-status:empty{visibility:hidden}
+.scene-placement-status [data-scene-obs-note]{color:var(--color-ink);white-space:nowrap}
 
 .scene-view{min-width:0}
 .scene-view-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px;min-width:0}
@@ -52,6 +83,10 @@
 .scene-widget-name{display:grid;place-items:center;height:100%;padding:0 8px;background:var(--color-scrim);font-size:12px;font-weight:700;line-height:1.2;text-align:center;overflow-wrap:anywhere}
 .scene-widget.is-selected{outline:none}
 .scene-widget.is-selected::after{border:2px solid var(--color-signal)}
+/* Hier ausgeschaltet und nur zu sehen, solange gewählt: Der Inhalt ist blass, Schild und Anfasser nicht. */
+.is-off>:is(.scene-frame-preview,.scene-widget-layer){opacity:.55}
+/* Neben dem Anfasser: Der Rahmen schneidet ab, das Schild kann nicht wie bei Alerts darüber liegen. */
+.scene-widget .scene-frame-name{left:22px;max-width:calc(100% - 44px)}
 .scene-widget-layer{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:none}
 /* Helle Quadrate innen in den Ecken; außen würde der Rahmen sie abschneiden. */
 .scene-resize-handle{position:absolute;z-index:12;width:14px;height:14px;min-height:0;padding:0;border:1px solid var(--color-ground);border-radius:4px;background:var(--color-ink);touch-action:none}
@@ -65,34 +100,62 @@
 
 /* Die Höhe der Bühne folgt dem Fenster, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
 .scene-list{--row-bleed:8px;display:flex;flex-direction:column;min-width:0;padding:12px;background:var(--color-deck);border-radius:12px}
-.scene-values{display:grid;flex:none;grid-template-rows:20px 50px 30px;gap:6px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--color-line)}
+.scene-values{display:grid;flex:none;grid-template-rows:20px 50px 36px;gap:6px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--color-line)}
 .scene-values h2{min-width:0;margin:0;overflow:hidden;font-size:15px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
 .scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
 .scene-values-fields[aria-disabled=true]{opacity:.55}
-.scene-values .scene-crop{justify-self:start;height:30px;min-height:30px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-values .scene-crop{justify-self:start;height:36px;min-height:36px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-values-note{align-self:center;color:var(--color-muted);font-size:12px}
+/* Mehrere gewählt: dieselben drei Zeilen wie die Zahlenfelder. */
+.scene-group-info{display:grid;align-content:center;min-width:0;color:var(--color-muted);font-size:13px;line-height:20px}
+.scene-group-info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-group-info span:first-child{color:var(--color-ink)}
+.scene-group-actions{display:flex;gap:20px;min-width:0}
 .scene-number{display:grid;gap:3px;min-width:0;color:var(--color-muted);font-size:12px}
 .scene-number input{box-sizing:border-box;width:100%;min-width:0;height:32px;min-height:32px;padding:4px 8px;font:13px var(--font-mono)}
 .scene-list-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
 .scene-list-head h2{margin:0;font-size:13px;font-weight:600}
-.scene-show-all{min-height:28px;padding:0 8px;border-color:transparent;background:transparent;font-size:12px}
-.scene-show-all.is-empty{visibility:hidden}
+/* Der Text steht bündig mit den Zeilen; die Fläche ragt wie bei ihnen über. Der Rand hält sie von der Linie darüber frei. */
+.scene-pick-several{flex:none;height:36px;min-height:36px;margin-right:calc(-1*var(--row-bleed));padding:0 var(--row-bleed);border:0 solid transparent;border-width:4px 0;border-radius:12px;background:transparent;background-clip:padding-box;font-size:12px}
+.scene-pick-several[aria-pressed=true]{background-color:var(--color-picked);color:var(--color-picked-ink)}
+.scene-list-rows+.scene-list-head{margin-top:8px}
 .scene-list-rows{margin-inline:calc(-1*var(--row-bleed))}
-.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer}
+.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer;user-select:none}
 .scene-list-row:focus-visible{outline:2px solid var(--color-signal);outline-offset:-2px}
 .scene-list-row.is-disabled{cursor:wait}
 .scene-list-row.is-selected,.scene-list-row.is-selected *{color:var(--color-picked-ink)}
 .scene-list-row.is-selected{background:var(--color-picked)}
-.scene-list-row.is-hidden .scene-list-title{opacity:.6}
+.scene-list-row.is-off .scene-list-title strong{color:var(--color-muted)}
+.scene-list-row.is-off>.ev-icon{opacity:.5}
+.scene-list-row.is-off.is-selected .scene-list-title strong{color:var(--color-picked-ink)}
+.scene-list-rows h3{margin:0;padding:8px var(--row-bleed) 0;color:var(--color-muted);font-size:12px;font-weight:600;letter-spacing:0;line-height:20px;text-transform:none}
+.scene-list-none{margin:0;padding:6px var(--row-bleed) 10px;color:var(--color-muted);font-size:12px}
 .scene-list-title{display:grid;flex:1;min-width:0}
 .scene-list-title strong,.scene-list-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scene-list-title strong{font-size:13px}
 .scene-list-sub{color:var(--color-muted);font-size:12px}
-.scene-list-title-actions{display:flex;flex:none;align-items:center;gap:4px}
-.scene-list-title-actions .btn-small{height:32px;min-height:32px;border-color:transparent;background:transparent;font-size:12px}
-.scene-list-title-actions .scene-visibility-toggle{display:inline-flex;align-items:center;justify-content:center;width:32px;padding:0}
-.scene-visibility-toggle svg{display:block;width:16px;height:16px}
-.scene-open{display:inline-flex;flex:0 0 32px;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;padding:0;border-color:transparent;background:transparent}
+/* Ein Sperrgrund darf umbrechen. Beide Fassungen liegen übereinander, damit die Zeile beim Schalten gleich hoch bleibt. */
+.scene-list-state{display:grid;white-space:normal}
+.scene-list-state>span,.scene-list-state[data-reserve]::before{grid-area:1/1;min-width:0;overflow-wrap:anywhere}
+.scene-list-state[data-reserve]::before{visibility:hidden;content:attr(data-reserve)}
+/* Offen heißt an. Bewusst nicht in der Farbe der Auswahl: Schalten und Auswählen sind zweierlei. */
+.scene-eye{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;margin-left:calc(-1*var(--row-bleed));padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
+.scene-eye[aria-pressed=true]{color:var(--color-ink)}
+.scene-eye[aria-disabled=true]{cursor:not-allowed;opacity:.5}
+.scene-eye svg{display:block;width:20px;height:20px}
+.scene-eye-space{flex:none;width:28px}
+.scene-legend{display:flex;flex-wrap:wrap;gap:2px 16px;margin:0;color:var(--color-muted);font-size:12px;line-height:20px}
+.scene-legend span{display:inline-flex;align-items:center;gap:6px}
+.scene-legend svg{width:16px;height:16px}
+.scene-legend span:first-child svg{color:var(--color-ink)}
+.scene-away-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px}
+.scene-away-row:focus{outline:2px solid var(--color-signal);outline-offset:-2px}
+.scene-list-action{display:inline-flex;flex:none;align-items:center;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-list-action:hover{background:transparent;text-decoration-color:currentColor}
+.scene-list-action[aria-disabled=true]{cursor:wait;opacity:.5}
+/* Schon so: gedämpft, aber der Fokusrahmen bleibt voll. */
+.scene-list-action[data-done]{cursor:not-allowed;opacity:1;color:var(--color-muted)}
+.scene-open{display:inline-flex;flex:0 0 36px;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;padding:0;border-color:transparent;background:transparent}
 .scene-open svg{display:block;width:16px;height:16px}
 /* Der Stift erscheint beim gewählten Ziel, unter dem Zeiger und bei Fokus; sein Platz bleibt frei. */
 .scene-list-row button.scene-open{opacity:0}
@@ -100,8 +163,9 @@
 @media(hover:none){.scene-list-row button.scene-open{opacity:1}}
 .scene-list-row>.ev-icon{width:16px}
 .scene-list-tools{display:flex;flex:none;align-items:center;gap:8px;min-width:0;padding-bottom:6px}
-.scene-list-tools input{box-sizing:border-box;flex:1;min-width:0;height:32px;padding:0 10px}
-.scene-list-tools button{flex:none;height:32px;min-height:32px;padding:0 8px;border-color:transparent;background:transparent;font-size:12px}
+.scene-list-tools input{box-sizing:border-box;flex:1;min-width:0;height:36px;padding:0 10px}
+/* Feste Breite: Der Knopf wechselt seinen Text und bleibt dabei unter dem Zeiger. */
+.scene-list-tools button{flex:none;width:168px;height:36px;min-height:36px;padding:0;text-align:right;border-color:transparent;background:transparent;font-size:12px}
 
 .scene-crop-warning{position:fixed;z-index:60;width:min(300px,calc(100vw - 32px));max-height:min(220px,calc(100dvh - 24px));overflow:auto;font-size:12px;line-height:1.4}
 .scene-crop-warning>strong{display:block;margin-bottom:6px}
@@ -110,8 +174,8 @@
 .scene-crop-warning-actions .btn-primary{height:32px;min-height:32px;padding:0 9px;font-size:11px}
 
 @media(max-width:1279px){
-  .scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{width:100%}
-  .scene-toolbar-actions-row{margin-left:0}
+  .scene-toolbar-box-row{width:100%}
+  .scene-toolbar-background-row{flex:1 1 240px}
 }
 @media(min-width:1800px){.scene-view-layout{grid-template-columns:minmax(0,1fr) 380px}}
 @media(max-width:899px),(max-height:559px){
@@ -119,6 +183,16 @@
   .scene-stage-wrap{display:block;container-type:normal;height:auto;min-height:0}
   .scene-stage{width:100%;height:auto;max-width:none;aspect-ratio:var(--scene-ratio)}
   .scene-stage,.scene-frame,.scene-topfi,.scene-widget{pointer-events:auto;touch-action:pan-y}
+}
+@media(max-width:899px){
+  .scene-values{grid-template-rows:20px 62px 44px}
+  .scene-number input,.scene-values .scene-crop{height:44px;min-height:44px}
+  .scene-list{--row-bleed:12px}
+  .scene-eye{width:44px;height:44px;min-height:44px}
+  .scene-eye-space{width:32px}
+  .scene-list-row,.scene-away-row{min-height:52px}
+  .scene-list-tools :is(input,button),.scene-list-action,.scene-pick-several{height:44px;min-height:44px}
+  .scene-open{flex-basis:44px;width:44px;height:44px;min-height:44px}
 }
 @media(max-width:600px){
   .scene-toolbar-background-row .scene-bg-control{display:flex;flex-wrap:wrap;width:100%;padding:0}
