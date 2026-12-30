@@ -2,6 +2,8 @@ import { openLine, openView, openScene } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { placeTopfi } from "./scene-content";
+import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 
@@ -532,8 +534,7 @@ test.describe("save bar on phones", () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     // Wird erst gesetzt, wenn ein PUT abgefangen ist, und löst auf, sobald der Server ihn beantwortet hat.
     let held: Promise<void> | undefined;
-    await page.route("**/api/c/4567/config", async (route) => {
-      if (route.request().method() !== "PUT") { await route.continue(); return; }
+    await page.route("**/api/c/4567/overlays/main/content", async (route) => {
       held = (async () => { await gate; await route.fulfill({ response: await route.fetch() }); })();
       await held;
     });
@@ -560,7 +561,7 @@ test.describe("save bar on phones", () => {
       // Wurde gar keiner gestartet, wartet nichts: `held` bleibt leer, und nach dem Klick gibt es nur kurz Zeit dafür.
       if (clicked) await expect.poll(() => held !== undefined, { timeout: 2000 }).toBe(true).catch(() => {});
       if (held) await held;
-      await page.unroute("**/api/c/4567/config");
+      await page.unroute("**/api/c/4567/overlays/main/content");
       await restoreConfig(page, baseline);
     }
   });
@@ -1082,6 +1083,7 @@ test.describe("full-width sections", () => {
       const field = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
       await field.fill(String(target));
       await field.press("Tab");
+      await saveScene(page);
       // Der Server speichert die Lage auf Pixel gerundet, daher nur ungefähr gleich.
       await expect.poll(() => page.evaluate(async (wanted) => {
         const response = await fetch("/api/c/4567/topfi");
@@ -1093,12 +1095,7 @@ test.describe("full-width sections", () => {
       await expect(box).toBeVisible();
       await expect.poll(async () => Math.abs(await placeX() - target) < 0.1).toBe(true);
     } finally {
-      const restored = await page.evaluate(async (place) => {
-        const response = await fetch("/api/c/4567/topfi", { method: "PUT", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ scene_place: place }) });
-        return response.status;
-      }, original);
-      expect(restored).toBe(200);
+      await placeTopfi(page, "main", original);
     }
   });
 

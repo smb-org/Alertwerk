@@ -3,6 +3,8 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
+import { showWidget } from "./scene-content";
+import { saveScene } from "./scene-controls";
 import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
 import { openView, openScene } from "./navigation";
 import { call, registerZuschnittHooks, uploadMedia } from "./zuschnitt-helpers";
@@ -114,16 +116,17 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await page.mouse.up();
   await page.keyboard.up("Alt");
   const dragged = { x: created!.place.x + (to.x - from.x) / stage.width * 100, y: created!.place.y + (to.y - from.y) / stage.height * 100 };
-  await expect.poll(async () => {
-    const { place } = (await widgetsOf(page))[0]!;
-    return Math.abs(place.x - dragged.x) < 0.1 && Math.abs(place.y - dragged.y) < 0.1 ? "gezogen" : JSON.stringify({ place, dragged });
-  }).toBe("gezogen");
-  // Und mit Zahlen, sobald der Zug gespeichert ist.
+  await saveScene(page);
+  const moved = (await widgetsOf(page))[0]!.place;
+  expect(Math.abs(moved.x - dragged.x), JSON.stringify({ moved, dragged })).toBeLessThan(0.1);
+  expect(Math.abs(moved.y - dragged.y), JSON.stringify({ moved, dragged })).toBeLessThan(0.1);
+  // Und mit Zahlen.
   const width = page.getByLabel("Wörter im Test Breite %");
   await expect(width).toBeEnabled();
   await width.fill("40");
   await width.press("Tab");
-  await expect.poll(async () => (await widgetsOf(page))[0]!.place.sw).toBe(40);
+  await saveScene(page);
+  expect((await widgetsOf(page))[0]!.place.sw).toBe(40);
   const { place } = (await widgetsOf(page))[0]!;
   await shot(page, "t6-1519-szene-gezogen");
 
@@ -194,7 +197,8 @@ test("text and image: created with a picture, placed, shown from the desk and hi
   await expect(width).toBeEnabled();
   await width.fill("40");
   await width.press("Tab");
-  await expect.poll(async () => (await widgetsOf(page))[0]!.place.sw).toBe(40);
+  await saveScene(page);
+  expect((await widgetsOf(page))[0]!.place.sw).toBe(40);
 
   const { overlay, scenes, load, shownItems } = await openOverlay(page, context);
   const shown = overlay.locator(`#widgets [data-widget-id="${String(created!.id)}"]`);
@@ -288,8 +292,7 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
   test(`the scene with a widget scrolls in one place ${at}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const widget = await newWidget(page, "Hot Words");
-    const { status } = await call(page, "POST", `/widgets/${String(widget.id)}/show`, { expected_record_id: widget.record_id, overlay: "main" });
-    expect(status).toBe(204);
+    await showWidget(page, "main", widget.id, true);
     // So viele Platzierungen, dass die Liste länger ist als das Fenster; nur in der Antwort, im Testkanal bleibt nichts zurück.
     await page.route("**/api/c/4567/alerts", async (route) => {
       if (route.request().method() !== "GET") return route.fallback();

@@ -4,6 +4,7 @@ import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { widgetKindInfo, type WidgetItem, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
+import { placeWidget, showWidget } from "./scene-content";
 import { settingsPath, type E2ESession } from "./session";
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
@@ -231,8 +232,7 @@ test("a widget in two scenes is hidden in one and stays in the other", async ({ 
   const widget = await api(page, "POST", "/widgets", { kind: "text_image", name: "In zwei Szenen",
     settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }) as WidgetView;
   const scene = await api(page, "POST", "/overlays", { name: "Zweite im Test", w: 1080, h: 1920 }) as { key: string; url: string };
-  await api(page, "PUT", `/widgets/${String(widget.id)}`, { overlay: scene.key, place: { x: 10, y: 10, sw: 40 },
-    expected_revision: widget.revision, expected_record_id: widget.record_id });
+  await placeWidget(page, scene.key, widget.id, { x: 10, y: 10, sw: 40 });
   const first = await openOverlay(page, context, widget);
   const second = await openOverlay(page, context, widget, scene.url);
 
@@ -240,7 +240,7 @@ test("a widget in two scenes is hidden in one and stays in the other", async ({ 
   await expect(first.shown).toBeVisible();
   await expect(second.shown).toBeVisible();
 
-  await api(page, "POST", `/widgets/${String(widget.id)}/hide`, { overlay: "main" });
+  await showWidget(page, "main", widget.id, false);
   await expect(first.shown).toHaveCount(0);
   await expect(second.shown).toBeVisible();
   // Also a page that loads now finds it only there.

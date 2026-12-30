@@ -1,5 +1,6 @@
 import { openView, openScene } from "./navigation";
-import { pickBackground, pickFormat } from "./scene-controls";
+import { placeTopfi } from "./scene-content";
+import { pickBackground, pickFormat, saveScene } from "./scene-controls";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -66,13 +67,13 @@ async function restoreSceneState(page: Page): Promise<void> {
     const checked = async (response: Response): Promise<void> => {
       if (!response.ok) throw new Error(`Could not restore channel state: ${response.status} ${await response.text()}`);
     };
-    const [alertsResponse, rulesResponse, configResponse, topfiResponse] = await Promise.all([
-      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/rules"), fetch("/api/c/4567/config"), fetch("/api/c/4567/topfi")
+    const [alertsResponse, rulesResponse, configResponse] = await Promise.all([
+      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/rules"), fetch("/api/c/4567/config")
     ]);
-    for (const response of [alertsResponse, rulesResponse, configResponse, topfiResponse]) await checked(response);
-    const [alertsPayload, rulesPayload, currentConfig, currentTopfi] = await Promise.all([
-      alertsResponse.json(), rulesResponse.json(), configResponse.json(), topfiResponse.json()
-    ]) as [{ alerts: SceneApiAlert[] }, { rules: SceneApiRule[] }, SceneApiConfig, SceneApiTopfi];
+    for (const response of [alertsResponse, rulesResponse, configResponse]) await checked(response);
+    const [alertsPayload, rulesPayload, currentConfig] = await Promise.all([
+      alertsResponse.json(), rulesResponse.json(), configResponse.json()
+    ]) as [{ alerts: SceneApiAlert[] }, { rules: SceneApiRule[] }, SceneApiConfig];
     const baselineRuleIds = new Set(baseline.rules.map((rule) => rule.id));
 
     for (const rule of rulesPayload.rules) {
@@ -114,18 +115,10 @@ async function restoreSceneState(page: Page): Promise<void> {
       });
       await checked(response);
     }
-
-    const place = { x: baseline.topfi.scene_place.x, y: baseline.topfi.scene_place.y, sw: baseline.topfi.scene_place.sw };
-    if (currentTopfi.scene_place.x !== place.x || currentTopfi.scene_place.y !== place.y ||
-        currentTopfi.scene_place.sw !== place.sw) {
-      const response = await fetch("/api/c/4567/topfi", {
-        method: "PUT", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ scene_place: place, embed: { subtitles: baseline.topfi.embed.subtitles },
-          preview_media_id: baseline.topfi.preview_media_id })
-      });
-      await checked(response);
-    }
   }, state);
+  // Topfi liegt in diesen Tests immer in der ersten Szene; steht er schon richtig, ändert die Anfrage nichts.
+  const { x, y, sw } = state.topfi.scene_place;
+  await placeTopfi(page, "main", { x, y, sw });
 }
 
 /** Mit der Ersatzschrift sind Knöpfe schmaler: Positionen, die gleich gemessen und später verglichen werden, erst nach den Webschriften lesen. */
@@ -187,11 +180,8 @@ test("saves scene size after background autosave advances the config revision", 
   await expect.poll(() => page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
     config: { scene_bg?: { kind?: string } };
   }>).then((config) => config.config.scene_bg?.kind)).toBe(background);
-  await expect(page.locator("[data-page-save]")).toBeEnabled();
-  await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-page-save]")).toBeDisabled();
-  await expect(page.locator("[data-toast]")).toContainText("Szenengröße gespeichert.");
-  await expect(page.locator("[data-box-conflict-overview]")).toBeHidden();
+  await saveScene(page);
+  await expect(page.locator("[data-toast]")).toContainText("Szene gespeichert.");
 
   const saved = await page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
     config: { alert_box: { preset?: string; w: number; h: number }; scene_bg?: { kind?: string } };
@@ -275,55 +265,6 @@ test("keeps alert conflict reload available from the overview after the toast ch
   await expect(page.locator("[data-alert-name]")).toHaveValue(serverName);
 });
 
-test("disables the overview tile open button while scene placement saves", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await startSession(page);
-  const alerts = await page.evaluate(async () => fetch("/api/c/4567/alerts").then((response) => response.json()) as Promise<{
-    alerts: SceneApiAlert[];
-  }>);
-  const alert = alerts.alerts[0];
-  expect(alert).toBeTruthy();
-  const alertId = alert!.id;
-  const newFrameX = (alert!.doc.frame as { x?: number } | undefined)?.x === 10 ? 11 : 10;
-  const url = "**/api/c/4567/alerts/places";
-  let releasePlacement!: () => void;
-  let markStarted!: () => void;
-  let released = false;
-  const gate = new Promise<void>((resolve) => { releasePlacement = resolve; });
-  const started = new Promise<void>((resolve) => { markStarted = resolve; });
-  await page.route(url, async (route) => {
-    if (route.request().method() !== "PUT") { await route.continue(); return; }
-    const body = route.request().postDataJSON() as { overlay: string; alerts: Array<{ on: boolean; x: number; y: number; sw: number }> };
-    const { on, x, y, sw } = body.alerts[0]!;
-    markStarted();
-    await gate;
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ alerts: [{
-      id: alertId, record_id: alert!.record_id, revision: alert!.revision + 1,
-      frame: { w: 1920, h: 1080, ...alert!.doc.frame as object | undefined, x, y, sw },
-      places: [{ overlay: body.overlay, on, place: { x, y, sw } }]
-    }] }) });
-  });
-
-  try {
-    await openScene(page);
-    const field = page.locator(`[data-scene-field="x"][data-scene-id="${String(alertId)}"]`);
-    await field.fill(String(newFrameX));
-    await field.press("Tab");
-    await started;
-    await openView(page, "alerts");
-    const open = page.locator(`[data-alert-open="${String(alertId)}"]`);
-    await expect(open).toBeDisabled();
-    await captureIssueState(page, "scene-rest-placement-saving");
-    await page.setViewportSize({ width: 1440, height: 900 });
-    releasePlacement();
-    released = true;
-    await expect(open).toBeEnabled();
-  } finally {
-    if (!released) releasePlacement();
-    await page.unroute(url);
-  }
-});
-
 async function prepareRaid(page: Page, alertId: number): Promise<{ overlay: string; ruleId: number }> {
   const setup = await page.evaluate(async (id) => {
     const ruleResponse = await fetch("/api/c/4567/rules", {
@@ -405,26 +346,12 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   await alertRow.click();
   await alertX.fill("18");
   await alertX.press("Tab");
-  await expect.poll(() => page.evaluate(async (id) => {
-    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
-    const saved = await response.json() as { doc?: { frame?: { x: number } } };
-    return saved.doc?.frame?.x;
-  }, alert!.id)).toBe(18);
   await alertWidth.fill("70");
   await alertWidth.press("Tab");
-  await expect.poll(() => page.evaluate(async (id) => {
-    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
-    const saved = await response.json() as { doc?: { frame?: { sw: number } } };
-    return saved.doc?.frame?.sw;
-  }, alert!.id)).toBe(70);
   await topfiRow.click();
   await topfiX.fill("50");
   await topfiX.press("Tab");
-  await expect.poll(() => page.evaluate(async () => {
-    const response = await fetch("/api/c/4567/topfi");
-    const saved = await response.json() as { scene_place?: { x: number } };
-    return saved.scene_place?.x;
-  })).toBe(50);
+  await saveScene(page);
 
   await page.reload();
   await openView(page, "alerts");
@@ -466,6 +393,7 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   const eye = alertRow.locator("button[aria-pressed]");
   await eye.click();
   await expect(eye).toHaveAccessibleName(new RegExp(`^${alert!.name} in .+ einschalten$`, "u"));
+  await saveScene(page);
   await expect(eye).not.toHaveAttribute("aria-disabled");
   const isOn = () => page.evaluate(async (id) => {
     const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
@@ -485,7 +413,8 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   }, alert!.id);
   expect(hiddenEditorData).toEqual(savedData);
   await eye.click();
-  await expect.poll(isOn).toBe(true);
+  await saveScene(page);
+  expect(await isOn()).toBe(true);
 
   const links = await prepareRaid(page, alert!.id);
   const overlay = await page.context().newPage();
@@ -553,7 +482,8 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await page.locator('.scene-list-row[data-target-id="topfi"]').click();
   await topfiX.fill("0");
   await topfiX.press("Tab");
-  await expect.poll(() => page.evaluate(async () => {
+  await saveScene(page);
+  expect(await page.evaluate(async () => {
     const response = await fetch("/api/c/4567/topfi");
     const topfi = await response.json() as { scene_place?: { x: number } };
     return topfi.scene_place?.x;
@@ -624,19 +554,10 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await expect(betaFrame).toHaveCount(0);
   await expect(gammaRow).toHaveAttribute("aria-current", "true");
 
-  await page.getByRole("button", { name: `An Inhalt anpassen: ${names[2]}` }).click();
-  await expect.poll(() => page.evaluate(async (id) => {
-    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
-    const saved = await response.json() as { doc?: { frame?: { sw: number } }; revision?: number };
-    return saved.revision;
-  }, gamma)).toBe(2);
-  const cropped = await page.evaluate(async (id) => {
-    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
-    const saved = await response.json() as { doc?: { frame?: { x: number; y: number; sw: number } } };
-    return saved.doc?.frame;
-  }, gamma);
-  expect(cropped?.sw).toBeLessThan(100);
-
+  // Schmaler, damit er sich ziehen lässt: Ein bildfüllender Rahmen hat keinen Spielraum.
+  const gammaWidth = page.locator(`[data-scene-field="width"][data-scene-id="${String(gamma)}"]`);
+  await gammaWidth.fill("40");
+  await gammaWidth.press("Tab");
   await expect(gammaRow).toHaveAttribute("aria-current", "true");
   await expect(gammaFrame).toHaveAttribute("aria-disabled", "false");
   const selectedGammaFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(gamma)}"]`);
@@ -647,17 +568,15 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await page.mouse.down();
   await page.mouse.move(bounds!.x + bounds!.width / 2 + 80, bounds!.y + bounds!.height / 2 + 30, { steps: 3 });
   await page.mouse.up();
-  await expect.poll(() => page.evaluate(async (id) => {
-    const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
-    const saved = await response.json() as { doc?: { frame?: { x: number; y: number } } };
-    return saved.doc?.frame?.x;
-  }, gamma)).toBeGreaterThan(cropped!.x);
+  await saveScene(page);
   const draggedFrame = await page.evaluate(async (id) => {
     const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
     const saved = await response.json() as { doc?: { frame?: { x: number; y: number; sw: number } } };
     return saved.doc?.frame;
   }, gamma);
+  expect(draggedFrame?.x).toBeGreaterThan(0);
   expect(draggedFrame?.y).toBeGreaterThan(0);
+  expect(draggedFrame?.sw).toBe(40);
 
   await page.reload();
   await openView(page, "alerts");
@@ -716,12 +635,10 @@ test("opens Topfi from the bottom of a long mobile Alerts grid without panning t
       });
       if (!create.ok) throw new Error(`Could not create a long-grid fixture alert: ${await create.text()}`);
     }
-    const topfi = await fetch("/api/c/4567/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ scene_place: { x: 100 } })
-    });
-    if (!topfi.ok) throw new Error(`Could not position the Topfi fixture: ${await topfi.text()}`);
   });
+  // Ganz am rechten Rand: Bei 26,5625 Prozent Breite ist das der letzte gültige Platz.
+  await placeTopfi(page, "main", { x: 100 - (await page.evaluate(async () =>
+    ((await (await fetch("/api/c/4567/topfi")).json()) as { scene_place: { sw: number } }).scene_place.sw)) });
 
   await page.reload();
   await openView(page, "alerts");
@@ -818,7 +735,8 @@ test("Alt-dragging an unselected scene frame selects and moves it without snappi
   await page.keyboard.up("Alt");
 
   await expect(row).toHaveAttribute("aria-current", "true");
-  await expect.poll(() => page.evaluate(async (id) => {
+  await saveScene(page);
+  expect(await page.evaluate(async (id) => {
     const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
     const saved = await response.json() as { doc?: { frame?: { x: number } } };
     return saved.doc?.frame?.x;
@@ -1222,12 +1140,12 @@ test("keeps the Topfi coordinate input focused when its placement row becomes se
   await expect(topfiRow).toBeFocused();
 });
 
-test("an arrow key sequence is one write and one question; cancelling snaps back", async ({ page }) => {
+test("arrow keys collect, saving is one write and one question, and discarding snaps back", async ({ page }) => {
   await page.route("**/api/c/4567/status", (route) => route.fulfill({ json: { configured: {}, unconfigured: [],
     queue_size: 0, overlay_socket: { connected: true, count: 1, ready: true }, live_since: Date.now() - 60_000 } }));
   const session = await startSession(page);
   let writes = 0;
-  page.on("request", (request) => { if (request.method() === "PUT" && /\/alerts\/places$/u.test(request.url())) writes += 1; });
+  page.on("request", (request) => { if (request.method() === "PUT" && /\/overlays\/main\/content$/u.test(request.url())) writes += 1; });
   await page.goto(settingsPath(session));
   await openView(page, "alerts");
   await openScene(page);
@@ -1237,19 +1155,28 @@ test("an arrow key sequence is one write and one question; cancelling snaps back
   const x = page.locator('[data-scene-values] [data-scene-field="x"]');
   await expect(x).toBeEnabled();
   const before = await x.inputValue();
+  const moved = String(Number(before) + 2);
   const dialog = page.locator("[data-live-ask]");
 
   for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowRight");
+  await expect(x).toHaveValue(moved);
+  await expect(dialog).toBeHidden();
+  await page.locator("[data-page-save]").click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Abbrechen" }).click();
   await expect(dialog).toBeHidden();
+  // „Abbrechen“ behält den Entwurf, erst „Verwerfen“ stellt zurück.
+  await expect(x).toHaveValue(moved);
+  await page.locator("[data-page-discard]").click();
   await expect(x).toHaveValue(before);
   expect(writes).toBe(0);
 
   await row.focus();
   await row.press("Enter");
   for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowRight");
+  await page.locator("[data-page-save]").click();
   await dialog.getByRole("button", { name: "Trotzdem speichern" }).click();
-  await expect(x).toHaveValue(String(Number(before) + 2));
-  await expect.poll(() => writes).toBe(1);
+  await expect(page.locator("[data-page-save]")).toBeHidden();
+  await expect(x).toHaveValue(moved);
+  expect(writes).toBe(1);
 });

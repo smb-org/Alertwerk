@@ -5,6 +5,8 @@ import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
 import { openLine, openScene, openView } from "./navigation";
+import { placeWidget, showWidget, switchAlert } from "./scene-content";
+import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 /* Der Ort „Szenen“ im Dashboard neben echten Overlay-Seiten. */
@@ -124,8 +126,9 @@ test("a copy without one alert: the test plays in the first scene only, and the 
   await waitForPlacements(page);
   await eye(page, `${MARK} Alert in ${MARK} Kopie ausschalten`).click();
   await expect(eye(page, `${MARK} Alert in ${MARK} Kopie einschalten`)).toHaveAttribute("aria-pressed", "false");
+  await saveScene(page);
   const copy = (await scenesOf(page)).find(({ name }) => name === `${MARK} Kopie`)!;
-  await expect.poll(async () => (await api<{ places: Array<{ overlay: string; on: boolean }> }>(page, "GET", `/alerts/${String(id)}`))
+  expect((await api<{ places: Array<{ overlay: string; on: boolean }> }>(page, "GET", `/alerts/${String(id)}`))
     .places.find(({ overlay }) => overlay === copy.key)?.on).toBe(false);
 
   await page.getByRole("link", { name: "Szenen", exact: true }).and(page.locator(".scene-back")).click();
@@ -170,15 +173,15 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   const main = await openOverlay(context, await mainUrl(page));
   const further = await openOverlay(context, scene.url!);
   const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
+  // Im Stream passiert erst mit „Speichern“ etwas: Widget einblenden und Alert einschalten in einer Anfrage.
   await eye(page, `${widget.name} in ${scene.name} einblenden`).click();
+  // „Nur diesen zeigen“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
+  await eye(page, `${MARK} Alert in ${scene.name} einschalten`).click();
+  await expect(shownOn(further.overlay)).toHaveCount(0);
+  await saveScene(page);
   await expect(shownOn(further.overlay)).toBeVisible();
   await expect(rowOf(page, `widget:${String(widget.id)}`)).toContainText("eingeblendet");
   await expect(shownOn(main.overlay)).toHaveCount(0);
-
-  // „Nur diesen zeigen“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
-  const switched = page.waitForResponse((response) => response.url().endsWith("/alerts/places"));
-  await eye(page, `${MARK} Alert in ${scene.name} einschalten`).click();
-  await switched;
   await waitForPlacements(page);
   const before = [main.received.length, further.received.length];
   const writes: string[] = [];
@@ -215,10 +218,10 @@ test("two chosen alerts move together with one write and keep their places after
 
   const writes: string[] = [];
   page.on("request", (request) => { if (request.method() === "PUT") writes.push(new URL(request.url()).pathname); });
-  const saved = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/alerts/places"));
   await rowOf(page, second).focus();
   for (const key of ["ArrowRight", "ArrowRight", "Shift+ArrowDown"]) await page.keyboard.press(key);
-  expect((await saved).status()).toBe(200);
+  expect(writes).toEqual([]);
+  await saveScene(page);
   const placeOf = async (id: number) => {
     const { x, y } = (await alertsOf(page)).find((alert) => alert.id === id)!.doc.frame!;
     return [x, y];
@@ -233,7 +236,7 @@ test("two chosen alerts move together with one write and keep their places after
     await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(id)}"]`)).toHaveValue(x);
     await expect(page.locator(`[data-scene-field="y"][data-scene-id="${String(id)}"]`)).toHaveValue("25");
   }
-  expect(writes).toEqual(["/api/c/4567/alerts/places"]);
+  expect(writes).toEqual(["/api/c/4567/overlays/main/content"]);
 });
 
 test("a new address: copying gives it, and the page under the old one is done", async ({ page, context }) => {
@@ -312,21 +315,11 @@ for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]]
   });
 }
 
-/** Schaltet einen Alert in einer Szene, auf Wunsch samt Platz. */
-async function switchAlert(page: Page, overlay: string, id: number, on: boolean, place?: { x: number; y: number; sw: number }): Promise<void> {
-  const { revision, record_id } = (await alertsOf(page)).find((alert) => alert.id === id)!;
-  await api(page, "PUT", "/alerts/places", { overlay,
-    alerts: [{ id, expected_revision: revision, expected_record_id: record_id, on, ...place }] });
-}
-
 /** Ein Hot Words, das in den genannten Szenen liegt. */
 async function addWidget(page: Page, name: string, overlays: string[]): Promise<WidgetView> {
-  let widget = await api<WidgetView>(page, "POST", "/widgets",
+  const widget = await api<WidgetView>(page, "POST", "/widgets",
     { kind: "hot_words", name, settings: widgetKindInfo("hot_words")!.defaults() });
-  for (const overlay of overlays) {
-    widget = await api<WidgetView>(page, "PUT", `/widgets/${String(widget.id)}`,
-      { overlay, place: { x: 5, y: 5, sw: 30 }, expected_revision: widget.revision, expected_record_id: widget.record_id });
-  }
+  for (const overlay of overlays) await placeWidget(page, overlay, widget.id, { x: 5, y: 5, sw: 30 });
   // Bis die Abos abgeglichen sind, ließe sich Hot Words nicht einblenden.
   await expect.poll(async () => (await widgetsOf(page)).find(({ id }) => id === widget.id)!.chat).toBe("local");
   return widget;
@@ -376,6 +369,7 @@ test("an alert that is on in no scene is warned about in the gallery and the rul
   await waitForPlacements(page);
   await eye(page, `${name} in ${first.name} ausschalten`).click();
   await expect(eye(page, `${name} in ${first.name} einschalten`)).toHaveAttribute("aria-pressed", "false");
+  await saveScene(page);
   await openView(page, "alerts");
   await expect(places).toContainText(warning);
 
@@ -391,6 +385,7 @@ test("an alert that is on in no scene is warned about in the gallery and the rul
   await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(id)}"]`)).toBeVisible();
   await eye(page, `${name} in ${first.name} einschalten`).click();
   await expect(eye(page, `${name} in ${first.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
+  await saveScene(page);
   await openView(page, "alerts");
   await expect(places).toHaveText(`in ${first.name}`);
   await openView(page, "rules");
@@ -405,7 +400,7 @@ test("a widget in two scenes says where it is shown, and „Überall einblenden�
   const main = await openOverlay(context, await mainUrl(page));
   const further = await openOverlay(context, scene.url!);
   const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
-  await api(page, "POST", `/widgets/${String(widget.id)}/show`, { overlay: "main" });
+  await showWidget(page, "main", widget.id, true);
   await page.reload();
 
   await expect(shownOn(main.overlay)).toBeVisible();
@@ -627,7 +622,7 @@ for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]]
     const nowhere = await addAlert(page, `${MARK} Nirgends`, "Text");
     await switchAlert(page, "main", nowhere, false);
     await switchAlert(page, scene.key, id, true);
-    await api(page, "POST", `/widgets/${String(widget.id)}/show`, { overlay: "main" });
+    await showWidget(page, "main", widget.id, true);
     const main = await openOverlay(context, await mainUrl(page));
     await page.reload();
 
