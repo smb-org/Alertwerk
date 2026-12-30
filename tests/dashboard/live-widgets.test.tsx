@@ -206,6 +206,23 @@ describe("widgets on the desk", () => {
     expect(row().getByText(outdatedText)).toBeInTheDocument();
   });
 
+  it("locks a foreign page without an address and names the reason", async () => {
+    stored = [widget({ kind: "web_page", name: "Seite", settings: { w: 800, h: 600 }, chat: "not_needed" })];
+    await open();
+    const button = row().getByRole("button", { name: "Einblenden: Seite" });
+    expect(button).toBeDisabled();
+    expect(document.getElementById(button.getAttribute("aria-describedby")!)).toHaveTextContent("Ausgeblendet · Adresse fehlt.");
+  });
+
+  it("still hides a shown foreign page and says why OBS shows nothing", async () => {
+    stored = [widget({ kind: "web_page", name: "Seite", settings: { w: 800, h: 600 }, chat: "not_needed", live, overlay_denied: true })];
+    await open();
+    expect(row().getByText(/^Seitenberechtigungen der Browserquelle zu hoch\./u)).toBeInTheDocument();
+    fireEvent.click(row().getByRole("button", { name: "Ausblenden: Seite" }));
+    await waitFor(() => expect(row().getByRole("button", { name: "Einblenden: Seite" })).toBeDisabled());
+    expect(sent).toEqual(["/widgets/7/hide"]);
+  });
+
   it("stands last in the side column, below the stream", async () => {
     await open();
     const side = document.querySelector(".lv-side")!;

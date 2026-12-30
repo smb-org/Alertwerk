@@ -20,7 +20,7 @@ export interface WidgetIdentity {
   expected_record_id: string;
 }
 
-export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown> };
+export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown>; address?: string };
 
 /** Was Einblenden und Ausblenden schalten, in allen Szenen, in denen das Widget liegt. */
 export interface WidgetSwitchTarget {
@@ -64,7 +64,7 @@ export function adoptSavedWidget(queryClient: QueryClient, channelId: string, sa
 export function useWidgetWrites(channelId: string) {
   const queryClient = useQueryClient();
   const api = channelApi(channelId);
-  const shared = { channelId, resource: "widgets", errorText: widgetErrorText };
+  const shared = { channelId, resource: "widgets", errorText: (error: unknown) => widgetErrorText(error) };
 
   async function send<T>(path: string, method: string, body: unknown): Promise<T> {
     try {
@@ -79,6 +79,7 @@ export function useWidgetWrites(channelId: string) {
 
   const createWidget = useWrite<{ kind: string }, WidgetView>({
     ...shared,
+    errorText: (error, { kind }) => widgetErrorText(error, kind),
     ask: false,
     // Scheitert das Nachladen, fehlte das neue Widget sonst auf der Seite.
     onSaved: (created) => queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>

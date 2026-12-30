@@ -4,7 +4,7 @@ import type { WidgetView } from "../../shared/widgets";
 import { Icon } from "../shell/icons";
 import { useWidgetWrites } from "./widget-data";
 import { widgetScenes, widgetWhereText } from "./widget-scenes";
-import { chatStateText, isWidgetEmpty, overlayOutdatedText, widgetStateText } from "./widget-texts";
+import { chatStateText, isWidgetEmpty, overlayDeniedText, overlayOutdatedText, widgetStateText } from "./widget-texts";
 import "../styles/widgets.css";
 
 /**
@@ -66,6 +66,8 @@ export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
         disabled={retryChat.isPending} onClick={() => { void retryChat.run().catch(() => undefined); }}>Erneut versuchen</button>}
       {isShown && widget.overlay_outdated && <p className="wg-outdated"><Icon name="warning" size={16} />
         <span>{overlayOutdatedText(widget.kind)}</span></p>}
+      {isShown && widget.overlay_denied && <p className="wg-outdated"><Icon name="warning" size={16} />
+        <span>{overlayDeniedText}</span></p>}
     </div>
   </div>;
 }

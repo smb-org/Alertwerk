@@ -46,7 +46,7 @@ describe("web_page", () => {
 
   it("describes web_page", () => {
     expect(webPage()).toMatchObject({
-      kind: "web_page", label: "Fremde Seite", max: 10, v: 1, needsChat: false, available: false,
+      kind: "web_page", label: "Fremde Seite", max: 10, v: 1, needsChat: false, available: true,
       safetyMs: tenYears, sample: null
     });
     expect(webPage().defaults()).toEqual({ w: 800, h: 600 });

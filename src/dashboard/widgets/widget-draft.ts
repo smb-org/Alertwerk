@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { checkWebPageAddress } from "../../shared/web-page";
 import { WIDGET_NAME_MAX, type WidgetKindInfo, type WidgetView } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { useWidgetWrites } from "./widget-data";
+import { addressSavedText } from "./widget-texts";
 
 /** Feld und Code eines Fehlers, von der eigenen Prüfung oder vom Server. */
 export type Problems = Partial<Record<string, string>>;
 
 /** `id`, `record_id` und `revision` sind der Stand, mit dem die Eingabe begann: Gegen ihn wird gespeichert. */
-export type WidgetDraft<Fields> = Fields & Pick<WidgetView, "id" | "record_id" | "revision" | "name">;
+export type WidgetDraft<Fields> = Fields & Pick<WidgetView, "id" | "record_id" | "revision" | "name" | "address_revision">;
 
 /** Womit sich die Formulare der Arten unterscheiden. */
 export interface WidgetFields<Fields> {
@@ -17,6 +19,8 @@ export interface WidgetFields<Fields> {
   read(settings: Record<string, unknown>): Fields;
   /** Die Einstellungen zu den Eingaben, geprüft wie auf dem Server. */
   check(fields: Fields): ReturnType<WidgetKindInfo["validate"]>;
+  /** Die eingegebene Adresse einer Art, die eine hat, ohne Leerraum am Rand; leer heißt unverändert. */
+  address?(fields: Fields): string;
 }
 
 /** Ob etwas verloren ginge, wenn das Formular jetzt verschwindet, und ob es gerade gespeichert wird. */
@@ -41,6 +45,8 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
   const [refused, setRefused] = useState<Problems>({});
   /** Jeder gesehene Stand: Was geändert ist, misst sich an dem, mit dem die Eingabe begann, nicht am neuesten. */
   const seen = useRef(new Map<string, WidgetDraft<Fields>>());
+  /** Eine gerade gespeicherte Adresse, die noch im Feld stehen kann. */
+  const sent = useRef<string | null>(null);
   const server = useMemo(() => widget ? draftOf(widget, fields) : null, [widget, fields]);
 
   const { draft, setDraft, dirty, isSaving } = useDraft<WidgetDraft<Fields> | null>("widgets", server, {
@@ -49,7 +55,7 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
     save: async (current, confirmed) => {
       if (!current) return;
       const changes = changesOf(current, seen.current.get(standOf(current)), fields);
-      if (!changes.name && !changes.settings) return server;
+      if (!changes.name && !changes.settings && !changes.address) return server;
       let saved: WidgetView | undefined;
       try {
         saved = await saveWidget.run({ id: current.id, ...changes, expected_revision: current.revision,
@@ -60,7 +66,11 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
       }
       if (!saved) throw new Error("Die Änderungen konnten nicht gespeichert werden.");
       setRefused({});
-      toast("Änderungen gespeichert.");
+      if (changes.address) {
+        sent.current = changes.address;
+        // Länger zu lesen als eine Bestätigung.
+        toast(addressSavedText, "hint");
+      } else toast("Änderungen gespeichert.");
       const next = draftOf(saved, fields);
       seen.current.set(standOf(next), next);
       return next;
@@ -76,6 +86,17 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
       setDraft({ ...draft, revision: server.revision });
     }
   }, [server, draft, setDraft]);
+
+  // Kam während des Speicherns eine andere Eingabe dazu, behält der Entwurf seine Felder: Die gesendete Adresse geht trotzdem.
+  useLayoutEffect(() => {
+    if (isSaving || sent.current === null) return;
+    const address = sent.current;
+    sent.current = null;
+    if (draft && server && fields.address?.(draft) === address) {
+      // Eine Art mit `address` führt sie auch als Feld.
+      setDraft({ ...draft, address: "", address_revision: server.address_revision });
+    }
+  }, [isSaving, draft, server, fields, setDraft]);
 
   const isDirty = dirty || (hasRest && widget !== undefined);
   useEffect(() => {
@@ -98,14 +119,18 @@ export function wholeNumber(text: string): number {
   return /^[0-9]{1,4}$/u.test(text.trim()) ? Number(text) : Number.NaN;
 }
 
-function draftOf<Fields>({ id, record_id, revision, name, settings }: WidgetView, fields: WidgetFields<Fields>): WidgetDraft<Fields> {
-  return { id, record_id, revision, name, ...fields.read(settings) };
+function draftOf<Fields>({ id, record_id, revision, name, settings, address_revision }: WidgetView,
+  fields: WidgetFields<Fields>): WidgetDraft<Fields> {
+  return { id, record_id, revision, name, address_revision, ...fields.read(settings) };
 }
 
 function problemsOf<Fields>(draft: WidgetDraft<Fields>, fields: WidgetFields<Fields>): Problems {
   const name = draft.name.trim();
   const checked = fields.check(draft);
+  const address = fields.address?.(draft);
+  const page = address ? checkWebPageAddress(address, window.location.hostname) : null;
   return {
+    ...(page && !page.ok ? { address: page.code } : {}),
     ...(name.length === 0 || name.length > WIDGET_NAME_MAX ? { name: "text" } : {}),
     ...(checked.ok ? {} : Object.fromEntries(checked.fields.map(({ field, code }) => [field, code])))
   };
@@ -113,11 +138,13 @@ function problemsOf<Fields>(draft: WidgetDraft<Fields>, fields: WidgetFields<Fie
 
 /** Nur Geändertes; die Einstellungen ersetzt der Server als Ganzes, sie gehen deshalb vollständig mit. */
 function changesOf<Fields>(draft: WidgetDraft<Fields>, began: WidgetDraft<Fields> | undefined, fields: WidgetFields<Fields>):
-  { name?: string; settings?: Record<string, unknown> } {
+  { name?: string; settings?: Record<string, unknown>; address?: string } {
+  const address = fields.address?.(draft);
   const name = draft.name.trim();
   const now = fields.check(draft);
   const before = began && fields.check(began);
   return {
+    ...(address ? { address } : {}),
     ...(name === began?.name ? {} : { name }),
     ...(!now.ok || (before?.ok && isEqual(now.settings, before.settings)) ? {} : { settings: now.settings })
   };

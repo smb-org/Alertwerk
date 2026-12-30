@@ -11,6 +11,7 @@ import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { HotWordsForm } from "./HotWordsForm";
 import { TextImageForm } from "./TextImageForm";
+import { WebPageForm } from "./WebPageForm";
 import { useWidgets, useWidgetWrites } from "./widget-data";
 import { noInput, type WidgetFormProps } from "./widget-draft";
 import { widgetScenes } from "./widget-scenes";
@@ -89,7 +90,7 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
       toast("Widget angelegt.");
       window.requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-widget-name]")?.focus({ preventScroll: true }));
       revealStacked(() => editorRef.current);
-    } catch (error) { setAddError(widgetErrorText(error)); }
+    } catch (error) { setAddError(widgetErrorText(error, kind)); }
   }
 
   async function remove({ id, record_id, revision, name }: WidgetView): Promise<void> {
@@ -158,8 +159,8 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
 }
 
 function WidgetForm({ kind, ...props }: WidgetFormProps & { kind: string }) {
-  // Die fremde Seite hat noch kein Formular.
-  return kind === "hot_words" ? <HotWordsForm {...props} /> : kind === "text_image" ? <TextImageForm {...props} /> : null;
+  return kind === "hot_words" ? <HotWordsForm {...props} /> : kind === "text_image" ? <TextImageForm {...props} />
+    : kind === "web_page" ? <WebPageForm {...props} /> : null;
 }
 
 /** Die Arten, die es gibt. Eine, von der schon so viele da sind, wie gehen, bleibt mit Grund gesperrt. */

@@ -133,7 +133,7 @@ const WEB_PAGE: WidgetKindInfo = {
   max: 10,
   v: 1,
   needsChat: false,
-  available: false,
+  available: true,
   size: ({ w, h }) => typeof w === "number" && typeof h === "number" ? { w, h } : defaultWebPageSettings(),
   safetyMs: UNTIL_HIDDEN_MS,
   sample: null,
