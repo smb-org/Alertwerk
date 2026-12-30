@@ -84,15 +84,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const [pendingIds, setPendingIds] = useState<ReadonlySet<number>>(() => new Set());
   const [deletePending, setDeletePending] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EditorAlert | null>(null);
-  // Nur der letzte Öffnungsauftrag zählt: Auswahl und Navigation erhöhen die Kennung.
+  // Nur der letzte Öffnungsauftrag zählt: Auswahl und Navigation erhöhen die Kennung, auch zur Liste oder einer anderen Szene.
   const openRequest = useRef(0);
   const waitingJump = useRef(0);
   const sectionRef = useRef(activeSection);
   const cancelOpen = useCallback((): void => { openRequest.current += 1; }, []);
-  useEffect(() => {
-    sectionRef.current = activeSection;
-    cancelOpen();
-  }, [activeSection, cancelOpen]);
   const [manualSavePending, setManualSavePending] = useState(false);
   const [alertReloading, setAlertReloading] = useState(false);
   const pendingIdsRef = useRef(new Set<number>());
@@ -147,6 +143,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   // Auch die Galerie: Ihre Kachel führt zu Topfi in dessen Szene.
   const scenesQuery = useScenes(channelId, { enabled: activeSection !== "inactive" });
   const shownScene = useShownScene(scenesQuery, sceneKey, activeSection === "scene");
+  const isSceneList = shownScene.state === "list";
+  useEffect(() => {
+    sectionRef.current = activeSection;
+    cancelOpen();
+  }, [activeSection, shownScene.key, isSceneList, cancelOpen]);
   const placements = useScenePlacements({ channelId, store, scenes: scenesQuery.data, mainSize: sceneConfig.size,
     hasMainSize: sceneConfig.hasSize, hasSceneSize: shownScene.key === MAIN_SCENE ? sceneConfig.hasSize : shownScene.size !== null, alertsQuery, configQuery, topfiQuery, widgetsQuery });
   const { flushNudge, isAlertBusy, placementsOf } = placements;

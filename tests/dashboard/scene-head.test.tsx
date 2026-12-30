@@ -313,6 +313,34 @@ describe("Umbenennen", () => {
   });
 });
 
+describe("Öffnen während einer Verschiebung", () => {
+  async function waiting() {
+    let finish!: () => void;
+    gate = new Promise((resolve) => { finish = resolve; });
+    const { browser } = open("#szenen/irl");
+    await ready("IRL");
+    await nudge(2);
+    fireEvent.click(row(2).querySelector("[data-scene-open]")!);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    return { browser, finish: () => act(async () => { finish(); await new Promise((done) => { setTimeout(done, 30); }); }) };
+  }
+  const openAlert = () => document.querySelector<HTMLInputElement>("[data-editor-workspace]:not([hidden]) [data-alert-name]")?.value;
+
+  it("öffnet den Alert, wenn die Szene stehen bleibt", async () => {
+    const { finish } = await waiting();
+    await finish();
+    await waitFor(() => expect(openAlert()).toBe("Alert 2"));
+  });
+
+  it.each([["zur Liste", "#szenen"], ["zu einer anderen Szene", "#szenen/bar"], ["zur ersten Szene", "#szenen/main"]])(
+    "verwirft den wartenden Auftrag beim Wechsel %s", async (_, address) => {
+      const { browser, finish } = await waiting();
+      await browser.type(address);
+      expect(window.location.hash).toBe(address);
+      await finish();
+      expect(window.location.hash).toBe(address);
+      expect(openAlert()).toBeUndefined();
+    });
 });
 
 describe("Größe", () => {
