@@ -16,7 +16,7 @@ import { sceneErrorText } from "./scene-texts";
 import { SceneEditor, type SceneEditorProps } from "./SceneEditor";
 import type { ShownScene } from "./use-shown-scene";
 
-interface ScenesSectionProps extends Omit<SceneEditorProps, "sceneKey" | "sceneSize" | "info"> {
+interface ScenesSectionProps extends Omit<SceneEditorProps, "sceneKey" | "info"> {
   scene: ShownScene;
   list: UseQueryResult<OverlayInfo[]>;
   /** Warum die Liste nicht geladen ist. */
@@ -29,7 +29,7 @@ interface ScenesSectionProps extends Omit<SceneEditorProps, "sceneKey" | "sceneS
 
 /** Der Ort „Szenen“: die Liste, die Szene aus der Adresse oder, warum sie nicht zu sehen ist. */
 export function ScenesSection({ scene, list, listError, onReloadList, onOpenScene, onOpenMain, ...editor }: ScenesSectionProps) {
-  const { channelId, active, mainSize, onOpenList } = editor;
+  const { channelId, active, onOpenList } = editor;
   const panelRef = useRef<HTMLElement>(null);
   const wasList = useRef<boolean | null>(null);
   const isList = scene.state === "list";
@@ -45,7 +45,7 @@ export function ScenesSection({ scene, list, listError, onReloadList, onOpenScen
   return <section className="panel scene-route-panel" id="panel-scene" aria-label="Szenen" data-panel="scene" hidden={!active}
     ref={panelRef}>
     {isList ? <SceneOverview channelId={channelId} active={active} list={list} onOpenScene={onOpenScene} onOpenMain={onOpenMain} />
-      : scene.state === "ready" ? <SceneEditor {...editor} sceneKey={scene.key} sceneSize={scene.size ?? mainSize}
+      : scene.state === "ready" ? <SceneEditor {...editor} sceneKey={scene.key}
         info={list.data?.find(({ key }) => key === scene.key)} />
       : scene.state === "gone" ? <NoScene key="gone" focused={active} message={sceneMessages.overlay_not_found}>
         <a className="scene-missing-link" href={hashOf("scene")} onClick={(event) => followView(event, onOpenList)}>Zu den Szenen</a>

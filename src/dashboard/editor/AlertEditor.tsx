@@ -37,9 +37,7 @@ interface AlertEditorProps {
   usedBy?: readonly { name: string }[];
   onPreviewTypeChange: () => void;
   onReloadAlert: () => void;
-  onReloadConfig: () => void;
   alertReloading: boolean;
-  configReloading: boolean;
   testSending: boolean;
   onSendTest: (type: string) => void;
   sceneBackground?: SceneBackground;
@@ -53,7 +51,7 @@ interface AlertEditorProps {
 const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
+export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, alertReloading,
   onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy, cropNotice }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
@@ -71,10 +69,9 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
   const canRedo = useEditor(store, (snapshot) => snapshot.canRedo);
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);
-  const configConflict = useEditor(store, (snapshot) => snapshot.configConflict);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
-  const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const blockTerms = useEditor(store, (snapshot) => snapshot.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
   const { type: previewType, state: previewState, media: previewMedia, extreme, testValues } = preview;
   const playbackInput = useMemo(() => {
@@ -109,12 +106,6 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     if (store.getSnapshot().preview.waiting === preview.waiting) playbackRef.current?.update(playbackInput);
   },
     [playbackInput, preview.loop, preview.playing, preview.sound, preview.waiting, store]);
-
-  useEffect(() => {
-    if (!configConflict) return;
-    const details = rootRef.current?.querySelector<HTMLDetailsElement>(".box-settings-editor");
-    if (details) details.open = true;
-  }, [configConflict, editorOpen]);
 
   return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen}>
     <div className="editor-top">
@@ -180,10 +171,6 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             <h3 className="float-title">Erste Szene</h3>
             <span data-editor-box-summary>{sceneWidth} × {sceneHeight}</span>
             <button type="button" className="btn-small" data-open-scene-box onClick={onOpenScene}>Größe ändern</button>
-            {configConflict && <div className="box-config-conflict" data-box-conflict-editor role="status" aria-live="polite">
-              <span>Die Alert-Box-Einstellungen wurden zwischenzeitlich geändert. Lade die aktuelle Version neu.</span>
-              <button type="button" disabled={configReloading} onClick={onReloadConfig}>Neu laden und vergleichen</button>
-            </div>}
           </div></details>}
           <FrameSettings store={store} media={media} savedSceneSize={savedSceneSize} background={sceneBackground}
             backgroundPending={backgroundPending} onBackgroundChange={onBackgroundChange} cropNotice={cropNotice} />

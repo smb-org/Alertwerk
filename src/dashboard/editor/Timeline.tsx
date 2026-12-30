@@ -38,7 +38,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const rootRef = useRef<HTMLElement>(null);
   const [barClicks] = useState(createDoubleClicks);
   const milliseconds = store.getTimeSnapshot();
-  const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const blockTerms = useEditor(store, (snapshot) => snapshot.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
   const { type: previewType, state: previewState, media: previewMedia, extreme, testValues } = preview;
   const scene = useMemo(() => doc ? resolveTimedScene(doc, media, savedSceneSize,

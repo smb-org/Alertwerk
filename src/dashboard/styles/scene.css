@@ -40,8 +40,6 @@
 .scene-box-settings [data-custom-size]:not([hidden]){display:flex;align-items:center;gap:6px}
 .scene-box-settings [data-custom-size] label{display:flex;align-items:center;gap:5px;font-size:12px}
 .scene-box-settings [data-custom-size] input{width:76px;height:32px}
-/* Der Konflikthinweis liegt über der Leinwand, statt sie zu verschieben. */
-.scene-box-settings .box-conflict-slot{position:absolute;top:calc(100% + 4px);left:0;z-index:25;width:min(560px,100%);height:auto;min-height:0;background:var(--color-raised);border-radius:8px}
 .scene-toolbar .scene-box-settings>[data-copy-size]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
 /* Format und Hintergrund als Segmente; reicht die Breite nicht, übernimmt die Auswahlliste. */
 .scene-toolbar{container-type:inline-size}
@@ -104,7 +102,7 @@
 .scene-values h2{min-width:0;margin:0;overflow:hidden;font-size:15px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
 .scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
 .scene-values-fields[aria-disabled=true]{opacity:.55}
-.scene-values .scene-crop{justify-self:start;height:36px;min-height:36px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-values .scene-take-out{justify-self:start;height:36px;min-height:36px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-values-note{align-self:center;color:var(--color-muted);font-size:12px}
 /* Mehrere gewählt: dieselben drei Zeilen wie die Zahlenfelder. */
 .scene-group-info{display:grid;align-content:center;min-width:0;color:var(--color-muted);font-size:13px;line-height:20px}
@@ -167,12 +165,6 @@
 /* Feste Breite: Der Knopf wechselt seinen Text und bleibt dabei unter dem Zeiger. */
 .scene-list-tools button{flex:none;width:168px;height:36px;min-height:36px;padding:0;text-align:right;border-color:transparent;background:transparent;font-size:12px}
 
-.scene-crop-warning{position:fixed;z-index:60;width:min(300px,calc(100vw - 32px));max-height:min(220px,calc(100dvh - 24px));overflow:auto;font-size:12px;line-height:1.4}
-.scene-crop-warning>strong{display:block;margin-bottom:6px}
-.scene-crop-warning ul{display:grid;gap:3px;margin:0 0 10px;padding-left:18px;color:var(--color-muted)}
-.scene-crop-warning-actions{display:flex;flex-wrap:wrap;gap:6px}
-.scene-crop-warning-actions .btn-primary{height:32px;min-height:32px;padding:0 9px;font-size:11px}
-
 @media(max-width:1279px){
   .scene-toolbar-box-row{width:100%}
   .scene-toolbar-background-row{flex:1 1 240px}
@@ -186,7 +178,7 @@
 }
 @media(max-width:899px){
   .scene-values{grid-template-rows:20px 62px 44px}
-  .scene-number input,.scene-values .scene-crop{height:44px;min-height:44px}
+  .scene-number input,.scene-values .scene-take-out{height:44px;min-height:44px}
   .scene-list{--row-bleed:12px}
   .scene-eye{width:44px;height:44px;min-height:44px}
   .scene-eye-space{width:32px}

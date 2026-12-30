@@ -5,11 +5,12 @@ import { afterEach, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
-import type { Jump } from "../../src/dashboard/shell/jump";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { SceneRequest, SceneTarget } from "../../src/dashboard/scenes/scene-geometry";
+import { presetOf, type SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
+import { applyContent } from "./scene-content-server";
 
 const pendingResponseReleases = new Set<() => void>();
 
@@ -56,7 +57,6 @@ export interface SceneTestHarness {
   addAlert: (alert: SceneTestAlert) => void;
   refreshAlert: (alert: SceneTestAlert) => void;
   refreshAlertById: (alert: SceneTestAlert) => void;
-  removeAlert: (id: number) => void;
   finishAlertsLoad: () => void;
   finishConfigLoad: () => void;
   finishTopfiLoad: () => void;
@@ -65,7 +65,7 @@ export interface SceneTestHarness {
   deferNextTopfiStatus: () => void;
   finishTopfiStatus: () => void;
   topfiStatusAborted: boolean;
-  finishAlertPlacementWrite: () => void;
+  finishSceneSave: () => void;
   finishEditorAlertSave: () => void;
   finishAlertsRefetch: () => void;
   deferNextAlertsRefetch: () => void;
@@ -90,13 +90,7 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
   const [activeSection, setActiveSection] = useState<"alerts" | "scene">(selectedTarget ? "scene" : "alerts");
   const [request, setRequest] = useState<SceneRequest | undefined>(
     selectedTarget === undefined ? undefined : { id: 1, target: selectedTarget });
-  const [jump, setJump] = useState<Jump>();
   return <>
-    {/* Wie die Schnellsuche: erst der Bereichswechsel, dann der Sprung. */}
-    <button type="button" data-test-jump onClick={() => {
-      setActiveSection("alerts");
-      setJump((current) => ({ kind: "alert", alertId: 41, id: (current?.id ?? 0) + 1 }));
-    }}>Sprung</button>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
         onClick={() => setActiveSection("alerts")}>Alerts</button>
@@ -104,7 +98,7 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
         onClick={() => setActiveSection("scene")}>Szene</button>
     </nav>
     <AlertsSection channelId="scene-channel" active={active} editorActive={active && activeSection === "alerts"}
-      activeSection={active ? activeSection : "inactive"} sceneRequest={request} jump={jump}
+      activeSection={active ? activeSection : "inactive"} sceneRequest={request}
       onOpenScene={(target) => {
         if (target !== undefined) setRequest((current) => ({ id: (current?.id ?? 0) + 1, target }));
         setActiveSection("scene");
@@ -128,11 +122,12 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   topfiPlace?: { x: number; y: number; sw: number };
   selectedTarget?: SceneTarget;
   sceneSize?: { w: number; h: number };
-  sceneAlertConflict?: boolean;
+  /** Beim Speichern der Szene war jemand anderes schneller. */
+  sceneConflict?: boolean;
   deferAlerts?: boolean;
   deferConfig?: boolean;
   deferTopfi?: boolean;
-  deferAlertPlacementWrite?: boolean;
+  deferSceneSave?: boolean;
   deferEditorAlertSave?: boolean;
   deferFirstConfigPut?: boolean;
   failFirstAlerts?: boolean;
@@ -155,18 +150,18 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     scene_place: { scene: { w: 1920, h: 1080 }, ...(options.topfiPlace ?? { x: 64.84, y: 28.52, sw: 26.56 }) }
   };
   const releaseAlerts: Array<() => void> = [];
+  let isHoldingAlerts = options.deferAlerts === true;
   const releaseAlertsRefetch: Array<() => void> = [];
   const releaseConfig: Array<() => void> = [];
   const releaseConfigPut: Array<() => void> = [];
   const releaseTopfi: Array<() => void> = [];
-  const releaseAlertPlacementWrite: Array<() => void> = [];
+  const releaseSceneSave: Array<() => void> = [];
   const releaseEditorAlertSave: Array<() => void> = [];
   const releaseAlertDetailRead: Array<() => void> = [];
   let deferredAlertDetailId: number | undefined;
   let detailReadAborted = false;
   let deferNextAlertsRefetch = false;
   let deferredConfigPut = false;
-  let deferredAlertPlacementWrite = false;
   let deferredEditorAlertSave = false;
   let alertsFailureCount = options.failFirstAlerts ? 1 : 0;
   let configFailureCount = options.failFirstConfig ? 1 : 0;
@@ -209,7 +204,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         alertsFailureCount -= 1;
         return Response.json({ error: "network_error" }, { status: 500 });
       }
-      if (options.deferAlerts) return holdResponse(releaseAlerts, () => Response.json({ alerts: latestAlerts }), init.signal);
+      if (isHoldingAlerts) return holdResponse(releaseAlerts, () => Response.json({ alerts: latestAlerts }), init.signal);
       if (deferNextAlertsRefetch) {
         deferNextAlertsRefetch = false;
         const staleAlerts = structuredClone(latestAlerts);
@@ -240,40 +235,27 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       }
       return Response.json(alertRecord);
     }
-    if (url.pathname.endsWith("/alerts/places") && method === "PUT") {
-      const wanted = body?.alerts as Array<{ id: number; expected_revision: number; expected_record_id: string;
-        on: boolean; x?: number; y?: number; sw?: number }>;
-      // Alle oder keiner.
-      const placeAlert = (): Response => {
-        for (const { id, expected_revision, expected_record_id } of wanted) {
-          const found = latestAlerts.find((item) => item.id === id);
-          if (!found) return Response.json({ error: "alert_not_found", id }, { status: 404 });
-          if (options.sceneAlertConflict || expected_revision !== found.revision) return conflictAt(found);
-          if (expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict", id }, { status: 409 });
-        }
-        return Response.json({ alerts: wanted.map(({ id, on, x, y, sw }) => {
-          const found = latestAlerts.find((item) => item.id === id)!;
-          // Ohne Rahmen füllt der Alert die Szene; deren Größe wird dann seine Leinwand.
-          const box = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
-          // Ohne Platz wird nur geschaltet, der Rahmen bleibt.
-          const place = x === undefined || y === undefined || sw === undefined ? null : { x, y, sw };
-          const frame = place ? { ...(found.doc.frame ?? { w: box.w, h: box.h }), ...place } : found.doc.frame;
-          const places = [{ overlay: "main", on, place }];
-          const saved = { ...found, doc: frame ? { ...found.doc, frame } : found.doc, revision: found.revision + 1, places };
-          latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
-          if (saved.id === latestAlert.id) latestAlert = saved;
-          return { id: saved.id, record_id: saved.record_id, revision: saved.revision, frame: frame ?? null, places };
-        }) });
+    if (url.pathname.endsWith("/overlays/main/content") && method === "PUT") {
+      const saveScene = (): Response => {
+        const { x, y, sw } = latestTopfi.scene_place as { x: number; y: number; sw: number };
+        const { w, h } = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
+        const saved = options.sceneConflict ? null : applyContent({ scenes: [], alerts: latestAlerts, widgets: [], topfi: { x, y, sw },
+          mainSize: { w, h } }, "main", body as SceneContent);
+        if (!saved) return conflictAt(latestAlert);
+        if (saved instanceof Response) return saved;
+        latestAlerts = saved.alerts as SceneTestAlert[];
+        latestAlert = latestAlerts.find((item) => item.id === latestAlert.id) ?? latestAlert;
+        latestTopfi = { ...latestTopfi, scene_place: { ...latestTopfi.scene_place as object, ...saved.topfi } };
+        if (body?.size) latestConfig = { ...latestConfig, revision: Number(latestConfig.revision) + 1, config: {
+          ...(latestConfig.config as object), alert_box: { preset: presetOf(saved.mainSize.w, saved.mainSize.h), ...saved.mainSize } } };
+        return new Response(null, { status: 204 });
       };
-      if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
-        deferredAlertPlacementWrite = true;
-        return holdResponse(releaseAlertPlacementWrite, placeAlert, init.signal);
-      }
-      return placeAlert();
+      if (!options.deferSceneSave) return saveScene();
+      return holdResponse(releaseSceneSave, saveScene, init.signal);
     }
     if (url.pathname.includes("/alerts/") && method === "PUT" && alertRecord) {
       const saveAlert = (): Response => {
-        if (options.sceneAlertConflict || body?.expected_revision !== alertRecord.revision) return conflictAt(alertRecord);
+        if (body?.expected_revision !== alertRecord.revision) return conflictAt(alertRecord);
         if (body?.expected_record_id !== alertRecord.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
         const saved = { ...alertRecord, name: String(body?.name ?? alertRecord.name),
           doc: (body?.doc as AlertDocument | undefined) ?? alertRecord.doc, revision: alertRecord.revision + 1 };
@@ -400,11 +382,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       latestAlerts = latestAlerts.map((item) => item.id === refreshed.id ? refreshed : item);
       client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
     },
-    removeAlert(id: number) {
-      latestAlerts = latestAlerts.filter((item) => item.id !== id);
-      client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
-    },
-    finishAlertsLoad() { releaseAll(releaseAlerts); },
+    finishAlertsLoad() { isHoldingAlerts = false; releaseAll(releaseAlerts); },
     finishConfigLoad() { releaseAll(releaseConfig); },
     finishTopfiLoad() { releaseAll(releaseTopfi); },
     deferNextTopfiGet() { deferNextTopfiGet = true; },
@@ -412,7 +390,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     deferNextTopfiStatus() { deferNextTopfiStatus = true; },
     finishTopfiStatus() { releaseAll(releaseTopfiStatus); },
     get topfiStatusAborted() { return topfiStatusAborted; },
-    finishAlertPlacementWrite() { releaseAll(releaseAlertPlacementWrite); },
+    finishSceneSave() { releaseAll(releaseSceneSave); },
     finishEditorAlertSave() { releaseAll(releaseEditorAlertSave); },
     deferNextAlertsRefetch() { deferNextAlertsRefetch = true; },
     finishAlertsRefetch() { releaseAll(releaseAlertsRefetch); },

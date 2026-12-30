@@ -452,9 +452,6 @@ button:is(.btn-primary,.ch-primary):not([data-quiet]):hover:not(:disabled){color
 .property-check input{width:16px;height:16px;min-height:0;padding:0}
 .aside-preview{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:16px 16px;background-position:0 0,8px 8px}
 .aside-caption{margin:8px 0 0;color:var(--color-muted);font-size:12px}
-.box-config-conflict{box-sizing:border-box;display:flex;align-content:center;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;height:100%;padding:8px 10px;background:var(--color-raised);border:1px solid var(--color-line-ctl);border-radius:8px;font-size:12px;line-height:1.35}
-.box-config-conflict::before{content:"⚠";color:var(--color-signal)}
-.box-config-conflict button{background:transparent;border:0;color:var(--color-signal);padding:0;text-decoration:underline}
 .alert-preview{position:relative;aspect-ratio:16/9;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:32px 32px;background-position:0 0,16px 16px}
 .alert-preview-canvas{position:absolute;left:0;top:0;transform-origin:top left}
 .alert-preview-canvas .aw-layer,.aside-preview-canvas .aw-layer{position:absolute;box-sizing:border-box}

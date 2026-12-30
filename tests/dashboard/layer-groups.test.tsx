@@ -375,8 +375,8 @@ describe("Editor", () => {
     const store = createEditorStore({ doc });
     store.actions.setEditorOpen(true);
     renderDashboard(<AlertEditor store={store} media={[]} voices={[]} onClose={() => undefined} onOpenScene={() => undefined}
-      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined} onReloadConfig={() => undefined}
-      alertReloading={false} configReloading={false} testSending={false} onSendTest={() => undefined}
+      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
+      alertReloading={false} testSending={false} onSendTest={() => undefined}
       savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false} onBackgroundChange={() => undefined} />);
     return store;
   }

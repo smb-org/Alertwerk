@@ -51,18 +51,6 @@ export function boxGeometry({ x, y, sw }: TopfiFrame | WidgetPlace, aspect: numb
   return { x, y, w: sw, h: sw * scene.w / scene.h / aspect };
 }
 
-export function clampSceneAlert(frame: AlertFrame): AlertFrame {
-  return { ...frame, x: Math.max(-50, Math.min(150, frame.x)), y: Math.max(-50, Math.min(150, frame.y)),
-    sw: Math.max(1, Math.min(150, frame.sw)) };
-}
-
-/** Der ganze Rahmen beim Zuschneiden, wie ihn der Server annimmt: auch die Leinwand in ganzen Pixeln und Grenzen. */
-export function clampAlertFrame(frame: AlertFrame): AlertFrame {
-  return { w: Math.max(50, Math.min(4096, Math.round(frame.w))), h: Math.max(50, Math.min(4096, Math.round(frame.h))),
-    x: Math.max(-50, Math.min(150, frame.x)), y: Math.max(-50, Math.min(150, frame.y)),
-    sw: Math.max(1, Math.min(150, frame.sw)) };
-}
-
 /** Der Server rechnet Topfi in jeder Szene im Raster 1920 × 1080: So hoch ist er dort in Prozent. */
 const topfiHeight = (sw: number): number => sw * 1920 / 1080;
 

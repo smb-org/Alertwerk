@@ -15,13 +15,12 @@ import { alertGeometry, aspectOfWidget, isWidgetTarget, parseTarget, stackLabels
   type TopfiFrame } from "./scene-geometry";
 import type { SceneSelection } from "./scene-selection";
 import { commitFocusedNumber } from "./SceneValues";
-import type { PlacementCommits } from "./use-scene-placements";
+import type { SceneEdits, SceneMove } from "./use-scene-draft";
 
-/** Wo die bewegten Ziele während einer Geste stehen, noch ungespeichert; der Schlüssel ist `data-scene-id`. */
+/** Wo die bewegten Ziele während einer Geste stehen; in den Entwurf kommen sie erst beim Loslassen. Der Schlüssel ist `data-scene-id`. */
 export type DragPreview = ReadonlyMap<string, Geometry>;
 
-interface SceneStageProps extends PlacementCommits {
-  sceneKey: string;
+interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "place"> {
   sceneSize: CanvasSize;
   /** Leinwand der Alerts ohne eigenen Rahmen. */
   mainSize: CanvasSize;
@@ -48,8 +47,6 @@ interface SceneStageProps extends PlacementCommits {
   topfiFrame: TopfiFrame;
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
-  isReady: (target: SceneTarget) => boolean;
-  isBusy: (target: SceneTarget) => boolean;
   dragPreview: DragPreview | null;
   onDragPreview: (preview: DragPreview | null) => void;
   onSelect: (target: SceneTarget) => void;
@@ -57,11 +54,9 @@ interface SceneStageProps extends PlacementCommits {
   onOpen: (alert: EditorAlert) => void;
 }
 
-interface DragPart { id: string; alert: EditorAlert | null; original: Geometry; current: Geometry }
+interface DragPart { id: string; original: Geometry; current: Geometry }
 
 interface ActiveDrag {
-  /** Die Szene, in der die Geste begann. */
-  scene: string;
   id: string;
   handle: string;
   pointerId: number;
@@ -69,12 +64,9 @@ interface ActiveDrag {
   startY: number;
   /** Was sich bewegt: das gegriffene Ziel, bei mehreren gewählten Alerts alle. */
   parts: DragPart[];
-  topfiFrame: TopfiFrame | null;
-  widget: WidgetView | null;
   /** Breite durch Höhe in Pixeln. */
   aspect: number;
   captureElement: HTMLElement;
-  captured: boolean;
   moved: boolean;
   altKey: boolean;
   /** Mit Umschalt auf einen nicht gewählten gedrückt: Ohne Bewegung kommt er dazu, mit Bewegung zieht man nur ihn. */
@@ -82,9 +74,9 @@ interface ActiveDrag {
 }
 
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
-export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral,
-  onTargets, stageTargets, positions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isBusy, dragPreview, onDragPreview,
-  onSelect, onToggle, onOpen, commitAlerts, commitTopfi, commitWidget }: SceneStageProps) {
+export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral,
+  onTargets, stageTargets, positions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isLocked, dragPreview, onDragPreview,
+  onSelect, onToggle, onOpen, place }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const activeDrag = useRef<ActiveDrag | null>(null);
   const suppressNextClick = useRef(false);
@@ -134,19 +126,17 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
       if (!isChosen && !joins) onSelect(sceneTarget);
       const handle = target.closest<HTMLElement>("[data-scene-resize]")?.dataset.sceneResize ?? "";
       const moving = isChosen ? selection : [sceneTarget];
-      if (moving.some(isBusy)) return;
       const parts = positions.filter((item) => moving.includes(parseTarget(item.id))).map((item): DragPart => {
         const geometry = { x: item.x, y: item.y, w: item.w, h: item.h };
-        return { id: item.id, alert: alerts.find((alert) => String(alert.id) === item.id) ?? null, original: geometry, current: geometry };
+        return { id: item.id, original: geometry, current: geometry };
       });
       if (!parts.some((part) => part.id === id)) return;
       const alert = alerts.find((item) => item.id === sceneTarget);
       const frame = alert ? frameOf(alert) : null;
-      const startTopfi = id === "topfi" ? { ...topfiFrame } : null;
-      const widget = widgets.find((item) => widgetTarget(item) === sceneTarget) ?? null;
+      const widget = widgets.find((item) => widgetTarget(item) === sceneTarget);
       const aspect = frame ? frame.w / frame.h : widget ? aspectOfWidget(widget) : 1;
-      activeDrag.current = { scene: sceneKey, id, handle, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-        parts, topfiFrame: startTopfi, widget, aspect, captureElement: element, captured: false, moved: false, altKey: event.altKey,
+      activeDrag.current = { id, handle, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+        parts, aspect, captureElement: element, moved: false, altKey: event.altKey,
         picksOnMove: joins ? sceneTarget : null };
     };
 
@@ -155,7 +145,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
       if (!drag || event.pointerId !== drag.pointerId) return;
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) {
         drag.moved = true;
-        try { drag.captureElement.setPointerCapture(event.pointerId); drag.captured = true; }
+        try { drag.captureElement.setPointerCapture(event.pointerId); }
         catch { /* Pointer capture is optional in test environments. */ }
         event.preventDefault();
         if (drag.picksOnMove !== null) onSelect(drag.picksOnMove);
@@ -205,10 +195,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
         }
         return;
       }
-      const places = current.parts.map(({ current: { x, y, w } }) => ({ x, y, sw: w }));
-      if (current.topfiFrame) void commitTopfi(current.scene, current.topfiFrame, places[0]!);
-      else if (current.widget) void commitWidget(current.scene, current.widget, places[0]!);
-      else void commitAlerts(current.scene, current.parts.flatMap(({ alert }, index) => alert ? [{ start: alert, place: places[index]! }] : []));
+      place(current.parts.map(movedBy));
     };
 
     const pointerCancel = (event: PointerEvent): void => {
@@ -232,26 +219,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
       stage.ownerDocument.removeEventListener("pointerup", pointerUp);
       stage.ownerDocument.removeEventListener("pointercancel", pointerCancel);
     };
-  }, [alerts, positions, frameOf, isBusy, isReady, commitAlerts, onSelect, commitTopfi,
-    commitWidget, onDragPreview, sceneKey, sceneSize, selection, toggles, topfiFrame, widgets, cycleFocusAtPoint]);
-
-  useEffect(() => {
-    const drag = activeDrag.current;
-    if (!drag?.parts.some((part) => isBusy(parseTarget(part.id)))) return;
-    activeDrag.current = null;
-    onDragPreview(null);
-    const stage = stageRef.current;
-    if (!stage) return;
-    stage.querySelector<HTMLElement>("[data-scene-guides]")?.replaceChildren();
-    for (const { id } of drag.parts) {
-      const geometry = positions.find((item) => item.id === id);
-      if (geometry) placeElement(stage, id, geometry);
-    }
-    if (drag.captured) {
-      try { drag.captureElement.releasePointerCapture(drag.pointerId); }
-      catch { /* Pointer capture is optional in test environments. */ }
-    }
-  }, [positions, isBusy, onDragPreview]);
+  }, [alerts, positions, frameOf, isReady, onSelect, place, onDragPreview, sceneSize, selection, toggles, widgets, cycleFocusAtPoint]);
 
   function click(event: ReactMouseEvent, target: SceneTarget): void {
     if (suppressNextClick.current) { suppressNextClick.current = false; event.stopPropagation(); }
@@ -263,7 +231,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
   const onKey = (event: ReactKeyboardEvent<HTMLElement>, target: SceneTarget): void =>
     selectOnKey(event, () => { if (toggles(event, target)) onToggle(target); else onSelect(target); });
 
-  const topfiDisabled = !isReady("topfi") || isBusy("topfi");
+  const topfiDisabled = !isReady("topfi");
   const topfiDrag = dragPreview?.get("topfi");
   return <div ref={stageRef} className="scene-stage" data-scene-stage data-bg={image.dataBg}
     aria-label="Konfigurierte Szene" data-crowded={alerts.filter(({ id }) => stageTargets.has(id)).length > 12 ? "" : undefined}
@@ -275,7 +243,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
       const dragGeometry = dragPreview?.get(String(alert.id));
       const geometry = alertGeometry(frame, sceneSize);
       const selected = selection.includes(alert.id);
-      const frameDisabled = !isReady(alert.id) || isBusy(alert.id);
+      const frameDisabled = !isReady(alert.id);
       return <div key={alert.id} className={`scene-frame${selected ? " is-selected" : " is-outline"}${onTargets.has(alert.id) ? "" : " is-off"}`} data-scene-id={alert.id}
         data-scene-alert={alert.id} role="group" aria-label={`${alert.name} in der Szene${selected && (picksSeveral || selection.length > 1) ? ", gewählt" : ""}`}
         aria-disabled={frameDisabled} tabIndex={frameDisabled ? -1 : 0}
@@ -283,7 +251,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
           width: `${String(dragGeometry?.w ?? frame.sw)}%`,
           aspectRatio: `${String(frame.w)} / ${String(frame.h)}`, zIndex: selected ? 10 : 1 }}
         onClick={(event) => click(event, alert.id)} onKeyDown={(event) => onKey(event, alert.id)}
-        onDoubleClick={(event) => { if (!toggles(event, alert.id)) onOpen(alert); }}>
+        onDoubleClick={(event) => { if (!isLocked && !toggles(event, alert.id)) onOpen(alert); }}>
         {selected && active && <AlertContent alert={alert} media={media} mainSize={mainSize} />}
         {selected && selection.length === 1 && <CornerHandles name={alert.name} disabled={frameDisabled} />}
         <span className="sr-only" data-scene-frame-geometry>{geometry.x},{geometry.y},{geometry.w},{geometry.h}</span>
@@ -306,7 +274,7 @@ export function SceneStage({ sceneKey, sceneSize, mainSize, alerts, hasTopfi, wi
       const place = placeOf(widget);
       const dragGeometry = dragPreview?.get(target);
       const selected = selectedId === target;
-      const disabled = !isReady(target) || isBusy(target);
+      const disabled = !isReady(target);
       return <div key={target} className={`scene-widget${selected ? " is-selected" : " is-outline"}${isOn ? "" : " is-off"}`} data-scene-id={target}
         role="group" aria-label={`${widget.name} in der Szene`} aria-disabled={disabled} tabIndex={disabled ? -1 : 0}
         style={{ left: `${String(dragGeometry?.x ?? place.x)}%`, top: `${String(dragGeometry?.y ?? place.y)}%`,
@@ -356,6 +324,13 @@ function moveParts({ parts, id, handle, aspect }: ActiveDrag, positions: readonl
     ? snapResizeGeometry(positions, id, original, handle, resizeGeometry(original, handle, dx, dy, true, ratio), true, noSnap, 1, ratio)
     : snapGeometry(positions, id, { ...original, x: original.x + dx, y: original.y + dy }, noSnap);
   return { geometries: [clampGeometry(geometry)], guides };
+}
+
+/** Nur was sich gegenüber dem Beginn der Geste geändert hat. */
+function movedBy({ id, original, current }: DragPart): SceneMove {
+  return { target: parseTarget(id), patch: {
+    ...(current.x !== original.x ? { x: current.x } : {}), ...(current.y !== original.y ? { y: current.y } : {}),
+    ...(current.w !== original.w ? { sw: current.w } : {}) } };
 }
 
 function placeElement(stage: HTMLElement, id: string, { x, y, w }: Geometry): void {

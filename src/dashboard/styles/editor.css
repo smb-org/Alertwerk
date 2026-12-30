@@ -19,7 +19,6 @@
 .box-settings-editor>.editor-box-summary{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;width:min(280px,calc(100vw - 24px))}
 .editor-box-summary>[data-editor-box-summary]{min-width:0;overflow-wrap:anywhere;font:12px "Commit Mono",monospace}
 .editor-box-summary>[data-open-scene-box]{justify-self:start;white-space:nowrap}
-.editor-box-summary>[data-box-conflict-editor]{display:grid;gap:8px;height:auto;min-height:0}
 .box-settings-editor .box-settings{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px;border:0}
 .box-settings-editor .box-settings .box-url{grid-column:1/-1}
 .box-settings-editor .box-settings .box-instruction{display:none}

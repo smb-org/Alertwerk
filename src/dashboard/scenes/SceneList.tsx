@@ -13,8 +13,7 @@ import { widgetInScene } from "./scene-places";
 import type { SceneSelection } from "./scene-selection";
 import { inSceneText } from "./scene-texts";
 import { selectOnKey } from "./SceneStage";
-import type { ScenePlacements } from "./use-scene-placements";
-import { isSwitching } from "./use-scene-switches";
+import type { SceneEdits } from "./use-scene-draft";
 
 interface SceneListProps {
   sceneKey: string;
@@ -31,7 +30,7 @@ interface SceneListProps {
   /** Was in dieser Szene an ist. */
   onTargets: ReadonlySet<SceneTarget>;
   isSolo: boolean;
-  placements: ScenePlacements;
+  edits: SceneEdits;
   onSelect: (target: SceneTarget) => void;
   onToggle: (alertId: number) => void;
   onPicksSeveral: (picksSeveral: boolean) => void;
@@ -43,14 +42,12 @@ interface SceneListProps {
 }
 
 /**
- * Was in der Szene liegt und was nicht. Das Auge schaltet sofort, auch im laufenden Stream; ein Klick auf die Zeile wählt
- * nur aus.
+ * Was in der Szene liegt und was nicht. Das Auge schaltet nur im Entwurf; ein Klick auf die Zeile wählt aus.
  */
-export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, isSolo, placements,
+export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, isSolo, edits,
   onSelect, onToggle, onPicksSeveral, onOpen, onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
   const [query, setQuery] = useState("");
-  const { ready, topfiReady, widgetsReady, busyAlertIds, topfiBusy, widgetsBusy } = placements;
-  const { wanted, switchAlerts, switchWidget, topfiMoving } = placements.switches;
+  const { isReady, isLocked, switchOn, topfiMoving } = edits;
   const nameOf = (key: string) => scenes?.find((scene) => scene.key === key)?.name;
   const inScene = inSceneText(sceneKey, scenes);
   const matches = (name: string) => name.toLocaleLowerCase("de").includes(query.trim().toLocaleLowerCase("de"));
@@ -68,8 +65,8 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   const pick = (event: Parameters<typeof addsToSelection>[0], target: SceneTarget): void => {
     if (typeof target === "number" && (picksSeveral || addsToSelection(event))) onToggle(target); else onSelect(target);
   };
-  const row = (target: SceneTarget, isReady: boolean, isBusy: boolean) => ({
-    className: `scene-list-row${selection.includes(target) ? " is-selected" : ""}${!isReady || isBusy ? " is-disabled" : ""}${onTargets.has(target) ? "" : " is-off"}`,
+  const row = (target: SceneTarget) => ({
+    className: `scene-list-row${selection.includes(target) ? " is-selected" : ""}${isReady(target) ? "" : " is-disabled"}${onTargets.has(target) ? "" : " is-off"}`,
     "data-target-id": target,
     "aria-current": selectedId === target ? "true" as const : undefined,
     tabIndex: 0,
@@ -93,12 +90,12 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
       {here.length > 0 && <h3>Widgets</h3>}
       {here.map((widget) => {
         const target = widgetTarget(widget);
-        return <div key={target} {...row(target, widgetsReady, widgetsBusy)}>
-          <WidgetEye widget={widget} isOn={onTargets.has(target)} isBusy={isSwitching(wanted, sceneKey, widget)} inScene={inScene}
-            onSwitch={(on) => switchWidget(sceneKey, widget, on)} />
+        return <div key={target} {...row(target)}>
+          <WidgetEye widget={widget} isOn={onTargets.has(target)} isLocked={isLocked} inScene={inScene}
+            onSwitch={(on) => switchOn([target], on)} />
         </div>;
       })}
-      {isTopfiHere && showsTopfi && <div {...row("topfi", topfiReady, topfiBusy)}>
+      {isTopfiHere && showsTopfi && <div {...row("topfi")}>
         <span className="scene-eye-space" />
         <div className="scene-list-title"><strong>Topfi</strong><span className="scene-list-sub">erscheint, wenn Topfi spricht</span></div>
         <a className="scene-list-action" href={hashOf("topfi")} aria-label="Einstellung von Topfi" onClick={(event) => {
@@ -110,19 +107,18 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
       {foundAlerts.map((alert) => {
         const { id, name } = alert;
         const isOn = onTargets.has(id);
-        const isBusy = busyAlertIds.has(id);
         const rule = alert.used_by?.[0] as { name: string; event?: string } | undefined;
         const onText = isOn ? "läuft hier" : "aus";
         const state = `${onText} · ${rule?.name ?? "in keiner Regel"}`;
         const isMarked = selection.includes(id) && (picksSeveral || selection.length > 1);
-        return <div key={id} {...row(id, ready, isBusy)} role="group" aria-label={`${name}, ${onText}${isMarked ? ", gewählt" : ""}`}>
-          <Eye isOn={isOn} isBusy={isSwitching(wanted, sceneKey, alert)} label={`${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`}
-            onSwitch={(on) => switchAlerts(sceneKey, [alert], on)} />
+        return <div key={id} {...row(id)} role="group" aria-label={`${name}, ${onText}${isMarked ? ", gewählt" : ""}`}>
+          <Eye isOn={isOn} isLocked={isLocked} label={`${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`}
+            onSwitch={(on) => switchOn([id], on)} />
           {rule ? <EventIcon type={rule.event} /> : <span className="ev-icon" aria-hidden="true" />}
           <div className="scene-list-title"><strong title={name}>{name}</strong>
             <span className="scene-list-sub" title={state}>{state}</span></div>
-          <button type="button" className="scene-open" data-scene-open={id} aria-label="Öffnen" title="Öffnen" aria-disabled={isBusy || undefined}
-            onClick={(event) => { event.stopPropagation(); if (!isBusy) onOpen(alert); }}><EditIcon /></button>
+          <button type="button" className="scene-open" data-scene-open={id} aria-label="Öffnen" title="Öffnen" aria-disabled={isLocked || undefined}
+            onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(alert); }}><EditIcon /></button>
         </div>;
       })}
       {isEmpty && <p className="scene-list-none">{query.trim() === "" ? "Hier liegt noch nichts." : "Nichts gefunden."}</p>}
@@ -134,15 +130,15 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
         {away.map((widget) => <div key={widget.id} className="scene-away-row" data-away-id={widgetTarget(widget)} role="group"
           aria-label={`${widget.name}, nicht in dieser Szene`} tabIndex={-1}>
           <div className="scene-list-title"><strong title={widget.name}>{widget.name}</strong><span className="scene-list-sub">Widget</span></div>
-          <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${widget.name}`}
-            {...onceClicked(() => onAddWidget(widget))}>Hinzufügen</button>
+          <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${widget.name}`} aria-disabled={isLocked || undefined}
+            {...onceClicked(() => { if (!isLocked) onAddWidget(widget); })}>Hinzufügen</button>
         </div>)}
         {!isTopfiHere && showsTopfi && <div className="scene-away-row" data-away-id="topfi" role="group" aria-label="Topfi, nicht in dieser Szene"
           tabIndex={-1}>
           <div className="scene-list-title"><strong>Topfi</strong>
             <span className="scene-list-sub">liegt in „{nameOf(topfiScene) ?? "einer anderen Szene"}“</span></div>
-          <button type="button" className="scene-list-action" aria-label="Hierher legen: Topfi" aria-disabled={topfiMoving || undefined}
-            {...onceClicked(onMoveTopfi)}>Hierher legen</button>
+          <button type="button" className="scene-list-action" aria-label="Hierher legen: Topfi" aria-disabled={topfiMoving || isLocked || undefined}
+            {...onceClicked(() => { if (!isLocked) onMoveTopfi(); })}>Hierher legen</button>
         </div>}
         {isAwayEmpty && <p className="scene-list-none">Alle Widgets und Topfi liegen hier.</p>}
       </div>
@@ -151,16 +147,16 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
 }
 
 /** Der Inhalt der Zeile eines Widgets. Lässt es sich nicht einblenden, steht dort, warum. */
-function WidgetEye({ widget, isOn, isBusy, inScene, onSwitch }: {
-  widget: WidgetView; isOn: boolean; isBusy: boolean; inScene: string; onSwitch: (on: boolean) => void;
+function WidgetEye({ widget, isOn, isLocked, inScene, onSwitch }: {
+  widget: WidgetView; isOn: boolean; isLocked: boolean; inScene: string; onSwitch: (on: boolean) => void;
 }) {
   const stateId = useId();
   const { name } = widget;
   const reason = showBlockedText(widget);
   // Ausblenden geht immer.
-  const isLocked = !isOn && reason !== null;
+  const isBlocked = !isOn && reason !== null;
   return <>
-    <Eye isOn={isOn} isBusy={isBusy} isLocked={isLocked} describedBy={isLocked ? stateId : undefined}
+    <Eye isOn={isOn} isLocked={isLocked || isBlocked} describedBy={isBlocked ? stateId : undefined}
       label={`${name} ${inScene} ${isOn ? "ausblenden" : "einblenden"}`} onSwitch={onSwitch} />
     <div className="scene-list-title"><strong title={name}>{name}</strong>
       {/* Der Grund hält seinen Platz auch, solange es eingeblendet ist: Sonst spränge die Liste beim Ausblenden. */}
@@ -170,11 +166,11 @@ function WidgetEye({ widget, isOn, isBusy, inScene, onSwitch }: {
 }
 
 /** Der Schalter für diese Szene, `aria-pressed` heißt an. Gesperrt bleibt er fokussierbar, damit sein Grund zu hören ist. */
-function Eye({ isOn, isBusy, isLocked = false, label, describedBy, onSwitch }: {
-  isOn: boolean; isBusy: boolean; isLocked?: boolean; label: string; describedBy?: string; onSwitch: (on: boolean) => void;
+function Eye({ isOn, isLocked, label, describedBy, onSwitch }: {
+  isOn: boolean; isLocked: boolean; label: string; describedBy?: string; onSwitch: (on: boolean) => void;
 }) {
   return <button type="button" className="scene-eye" aria-pressed={isOn} aria-label={label} title={label} aria-describedby={describedBy}
-    aria-disabled={isLocked || isBusy || undefined} {...onceClicked(() => { if (!isLocked && !isBusy) onSwitch(!isOn); })}><EyeIcon isOpen={isOn} /></button>;
+    aria-disabled={isLocked || undefined} {...onceClicked(() => { if (!isLocked) onSwitch(!isOn); })}><EyeIcon isOpen={isOn} /></button>;
 }
 
 function EditIcon() {

@@ -14,7 +14,7 @@ import { hashOf } from "../shell/views";
 import { useSceneWrites } from "./scene-data";
 import { MAIN_SCENE, scenesOfAlert } from "./scene-places";
 import { SceneUrlField, useSceneUrlCopy } from "./SceneUrl";
-import type { AlertsResponse, ScenePlacements } from "./use-scene-placements";
+import type { AlertsResponse } from "./use-scene-draft";
 
 export interface SceneHeadProps {
   channelId: string;
@@ -25,16 +25,15 @@ export interface SceneHeadProps {
   isOwner: boolean;
   active: boolean;
   hasTopfi: boolean;
-  settle: ScenePlacements["settle"];
+  /** Die Szene wird gerade gespeichert oder neu geladen; ihre Revision hier ist dann vielleicht schon überholt. */
+  isLocked: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onOpenList: () => void;
-  onRenamed: (before: OverlayInfo, saved: OverlayInfo) => void;
 }
 
-export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi, settle, headingRef, onOpenList,
-  onRenamed }: SceneHeadProps) {
+export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi, isLocked, headingRef, onOpenList }: SceneHeadProps) {
   const queryClient = useQueryClient();
-  const { saveScene, rotateScene, deleteScene } = useSceneWrites(channelId);
+  const { renameScene, rotateScene, deleteScene } = useSceneWrites(channelId);
   const { copy, isCopying, manual } = useSceneUrlCopy(channelId, sceneKey, info?.url);
   const isMain = sceneKey === MAIN_SCENE;
   const name = info?.name ?? "Erste Szene";
@@ -68,7 +67,7 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
 
   async function rename(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!info || draft === null || saveScene.isPending) return;
+    if (!info || draft === null || isLocked || renameScene.isPending) return;
     const next = draft.trim();
     if (next === info.name) { closeRename(); return; }
     // Hat inzwischen jemand anderes umbenannt, gilt der Stand vom Öffnen: Der Server meldet den Konflikt, statt dass der
@@ -76,10 +75,7 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
     const opened = openedAs.current;
     const scene = opened && (opened.name !== info.name || opened.record_id !== info.record_id) ? opened : info;
     try {
-      const saved = await saveScene.run({ scene, name: next });
-      if (!saved) return;
-      onRenamed(scene, saved);
-      closeRename();
+      if (await renameScene.run({ scene, name: next })) closeRename();
     } catch (error) {
       if (error instanceof ApiError && (error.code === "revision_conflict" || error.code === "record_identity_conflict")) {
         // Das Feld verdeckt den Namen. Geschlossen steht der neue da, und das nächste Öffnen geht von ihm aus.
@@ -100,9 +96,6 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
 
   async function remove(): Promise<void> {
     if (!info) return;
-    // Was hier noch geschrieben wird, träfe sonst eine gelöschte Szene: Die Fehlermeldung verdrängte „Rückgängig“.
-    const writing = settle();
-    if (writing) await writing;
     // Aus dem Speicher, weil sich gerade noch etwas geändert haben kann. Ohne geladene Alerts steht keine Zahl da.
     const onlyHere = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts?.filter((alert) => {
       const on = scenesOfAlert(alert);
@@ -139,17 +132,17 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
             event.preventDefault();
             closeRename();
           }} />
-        <button type="submit" disabled={saveScene.isPending}>Speichern</button>
+        <button type="submit" disabled={isLocked || renameScene.isPending}>Speichern</button>
         <button type="button" onClick={closeRename}>Abbrechen</button>
-      </form> : active && <button ref={renameRef} type="button" disabled={!info} onClick={openRename}>Umbenennen</button>}
+      </form> : active && <button ref={renameRef} type="button" disabled={!info || isLocked} onClick={openRename}>Umbenennen</button>}
     </div>
     {active && <div className="scene-head-actions">
       <button type="button" data-copy-overlay-url disabled={isCopying || (info !== undefined && !info.url)}
         onClick={() => { void copy(); }}>URL kopieren</button>
-      {isOwner && <button type="button" disabled={rotateScene.isPending}
+      {isOwner && <button type="button" disabled={isLocked || rotateScene.isPending}
         onClick={() => { void rotate(); }}>Neue Adresse</button>}
       {isOwner && !isMain && <>
-        <button type="button" className="scene-delete" disabled={!info || hasTopfiInside || deleteScene.isPending}
+        <button type="button" className="scene-delete" disabled={!info || isLocked || hasTopfiInside || deleteScene.isPending}
           aria-describedby={hasTopfiInside ? "scene-delete-blocked" : undefined}
           onClick={() => { void remove(); }}>Szene löschen</button>
         {hasTopfiInside && <span id="scene-delete-blocked" className="scene-head-reason">Topfi liegt hier. Lege Topfi erst in eine andere Szene.</span>}

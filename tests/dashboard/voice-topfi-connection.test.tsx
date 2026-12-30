@@ -10,6 +10,17 @@ import { stubMatchMedia } from "./test-utils";
 
 let clipboardDescriptor: PropertyDescriptor | undefined;
 
+/** Schiebt Topfi in der offenen Szene auf X 50 und speichert sie. */
+async function placeTopfi(app: Awaited<ReturnType<typeof setup>>): Promise<void> {
+  const topfiX = await screen.findByLabelText("Topfi X %");
+  await waitFor(() => expect(topfiX).toBeEnabled());
+  fireEvent.change(topfiX, { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+  await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/overlays/main/content"))).toHaveLength(1));
+  await waitFor(() => expect(topfiX).toBeEnabled());
+  expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
+}
+
 beforeEach(() => stubMatchMedia());
 
 const threeScenes = [0, 1, 2].map((index) => ({ key: index === 0 ? "main" : `s${String(index)}`, name: `Szene ${String(index)}`,
@@ -314,17 +325,15 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     openView("Alerts");
     await openSceneWhenReady();
-    const topfiX = await screen.findByLabelText("Topfi X %");
-    fireEvent.change(topfiX, { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    await placeTopfi(app);
 
     openView("Topfi");
     const save = screen.getByRole("button", { name: "Speichern" });
     expect(save).toBeEnabled();
     fireEvent.click(save);
 
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
-    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[1]?.body)
+    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[0]?.body)
       .toEqual({ embed: { subtitles: false } });
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 50 });
 
@@ -340,12 +349,11 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     openView("Alerts");
     await openSceneWhenReady();
-    fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    await placeTopfi(app);
 
     openView("Topfi");
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
+    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 50 });
   });
@@ -357,15 +365,14 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     openView("Alerts");
     await openSceneWhenReady();
-    fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    await placeTopfi(app);
 
     app.remoteMoveTopfi({ ...app.latestTopfi,
       embed: { x: 1152, foot: 760, size: 450, subtitles: true },
       scene_place: { scene: { w: 1920, h: 1080 }, x: 60, y: 28.7, sw: 23.44 } });
     openView("Topfi");
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
+    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 60 });
   });
@@ -390,14 +397,13 @@ describe("Stimme, Topfi und Verbindung", () => {
     const app = await setup();
     openView("Alerts");
     await openSceneWhenReady();
-    fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    await placeTopfi(app);
 
     openView("Topfi");
     fireEvent.click(await screen.findByLabelText("Untertitel"));
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
-    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[1]?.body)
+    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[0]?.body)
       .toEqual({ embed: { subtitles: false } });
   });
 
@@ -405,14 +411,13 @@ describe("Stimme, Topfi und Verbindung", () => {
     const app = await setup();
     openView("Alerts");
     await openSceneWhenReady();
-    fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    await placeTopfi(app);
 
     openView("Topfi");
     fireEvent.change(await screen.findByRole("combobox", { name: /Vorschaubild für die Szene/u }), { target: { value: "8" } });
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
-    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[1]?.body)
+    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
+    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[0]?.body)
       .toEqual({ preview_media_id: 8 });
   });
 

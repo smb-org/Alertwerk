@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyDraft, emptyDraft, isEmptyDraft, placeAlert, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
+  applyDraft, dropRemoved, emptyDraft, isEmptyDraft, placeAlert, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
   resizeScene, rowChange, setAlertOn, setWidgetPlaced, setWidgetShown, type SceneData, type SceneDraft
 } from "../../src/dashboard/scenes/scene-draft";
 import type { OverlayInfo } from "../../src/shared/overlays";
@@ -303,6 +303,33 @@ describe("reconciling", () => {
     const draft = full();
     const result = reconcileDraft(draft, { mainSize: saved.mainSize });
     expect(result).toMatchObject({ draft, removed: [], changed: [] });
+  });
+});
+
+describe("dropping what is gone", () => {
+  const draftOf = (saved: SceneData): SceneDraft => {
+    let draft = setAlertOn(placeAlert(main(), saved, "a", { x: 40 }), saved, "b", false);
+    draft = placeWidget(setWidgetShown(draft, saved, "w", true), saved, "v", { y: 9 });
+    return placeTopfi(draft, saved, { x: 10 });
+  };
+
+  it("names what is deleted or lies elsewhere and keeps the rest with its first from", () => {
+    const draft = freeze(draftOf(data()));
+    const saved = freeze(data({
+      alerts: [alert(1, "a", { doc: { layers: [], frame: { ...frame, x: 25 } } })],
+      widgets: [widget(7, "w"), widget(8, "v", { places: [] })],
+      scenes: [scene("main"), scene("irl", true)]
+    }));
+    const { draft: left, removed } = dropRemoved(draft, saved);
+    expect(removed.map(({ kind, name }) => [kind, name])).toEqual([["alert", "Alert b"], ["widget", "Widget v"], ["topfi", "Topfi"]]);
+    expect(left).toEqual({ scene: "main", alerts: { a: draft.alerts.a }, widgets: { w: draft.widgets.w } });
+    expect(left.alerts.a?.x?.from).toBe(10);
+  });
+
+  it("stays the same object when nothing is gone or loaded", () => {
+    const draft = draftOf(data());
+    expect(dropRemoved(draft, data()).draft).toBe(draft);
+    expect(dropRemoved(draft, {} as SceneData).draft).toBe(draft);
   });
 });
 

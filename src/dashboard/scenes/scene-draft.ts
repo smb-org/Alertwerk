@@ -2,7 +2,7 @@
  * Der Entwurf einer Szene: was angefasst und noch nicht gespeichert ist. Reine Funktionen, die ihre Eingaben nie ändern.
  * `saved` ist immer der gespeicherte Stand, nie einer, über den schon ein Entwurf gelegt wurde.
  */
-import type { OverlayInfo } from "../../shared/overlays";
+import type { OverlayInfo, SceneContent } from "../../shared/overlays";
 import type { CanvasSize } from "../../shared/types";
 import { DEFAULT_WIDGET_PLACE, type WidgetPlace, type WidgetView } from "../../shared/widgets";
 import type { EditorAlert } from "../editor/preview";
@@ -37,14 +37,6 @@ export interface SceneData {
   mainSize?: CanvasSize;
   /** Topfis gespeicherter Platz (`scene_place`). */
   topfi?: TopfiFrame;
-}
-
-/** Körper von `PUT /overlays/:key/content`. */
-export interface SceneContentBody {
-  size?: Change<CanvasSize>;
-  alerts?: Array<{ id: number; record_id: string; on?: boolean } & PlaceDraft>;
-  widgets?: Array<{ id: number; record_id: string; shown?: boolean; placed?: boolean } & PlaceDraft>;
-  topfi?: PlaceDraft;
 }
 
 export type ElementRef = { kind: "alert" | "widget"; record_id: string } | { kind: "topfi" };
@@ -197,6 +189,21 @@ export const pruneDraft = (draft: SceneDraft, saved: SceneData): SceneDraft => s
 /** Der Abgleich nach einem abgelehnten Speichern, mit frisch geladenem Stand. */
 export const reconcileDraft = (draft: SceneDraft, saved: SceneData): Reconciled => sweep(draft, saved, true);
 
+/**
+ * Nimmt nur heraus, was es nicht mehr gibt oder was nicht mehr hier liegt. Jedes `from` bleibt: Einen fremden Wert soll erst
+ * das Speichern melden.
+ */
+export function dropRemoved(draft: SceneDraft, saved: SceneData): Pick<Reconciled, "draft" | "removed"> {
+  const { removed } = reconcileDraft(draft, saved);
+  if (removed.length === 0) return { draft, removed };
+  const isLeft = (kind: "alert" | "widget") => ([record_id]: [string, unknown]): boolean =>
+    !removed.some((item) => item.kind === kind && item.record_id === record_id);
+  const result: SceneDraft = { ...draft, alerts: Object.fromEntries(Object.entries(draft.alerts).filter(isLeft("alert"))),
+    widgets: Object.fromEntries(Object.entries(draft.widgets).filter(isLeft("widget"))) };
+  if (removed.some(({ kind }) => kind === "topfi")) delete result.topfi;
+  return { draft: result, removed };
+}
+
 export function setAlertOn(draft: SceneDraft, saved: SceneData, recordId: string, on: boolean): SceneDraft {
   const alert = saved.alerts?.find((item) => item.record_id === recordId);
   if (!alert) return draft;
@@ -313,7 +320,7 @@ function applyWidget(widget: WidgetView, scene: string, entry: WidgetDraft): Wid
 }
 
 /** Der Körper der Anfrage; `null`, wenn nichts zu speichern ist. */
-export function requestBody(draft: SceneDraft, saved: SceneData): SceneContentBody | null {
+export function requestBody(draft: SceneDraft, saved: SceneData): SceneContent | null {
   const pruned = pruneDraft(draft, saved);
   if (isEmptyDraft(pruned)) return null;
   const { size, topfi } = pruned;

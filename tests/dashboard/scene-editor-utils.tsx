@@ -8,15 +8,17 @@ import { createEditorStore, type EditorStore } from "../../src/dashboard/editor/
 import { useScenes } from "../../src/dashboard/scenes/scene-data";
 import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
 import type { SceneRequest } from "../../src/dashboard/scenes/scene-geometry";
-import { useSceneConfig, useSceneSize, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
-import { useScenePlacements, type AlertsResponse, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-placements";
+import { useSceneConfig, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
+import { useSceneDraft, type AlertsResponse, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-draft";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { useWidgets } from "../../src/dashboard/widgets/widget-data";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
-import type { AlertPlaceInfo, OverlayInfo } from "../../src/shared/overlays";
+import type { AlertPlaceInfo, OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import type { AlertFrame } from "../../src/shared/types";
-import { DEFAULT_WIDGET_PLACE, type WidgetPlace, type WidgetView } from "../../src/shared/widgets";
+import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
+import { applyContent } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
@@ -31,7 +33,6 @@ export const irl = (patch: Partial<OverlayInfo> = {}) => scene({ key: "irl", rec
   topfi: false, ...patch });
 
 export interface Sent { method: string; path: string; body: Record<string, unknown> }
-interface PlacesBody { overlay: string; alerts: Array<{ id: number; expected_revision: number; on: boolean } & Partial<WidgetPlace>> }
 
 /** Der Kanal, wie ihn der Server kennt. */
 export const server = {
@@ -39,12 +40,15 @@ export const server = {
   alerts: [] as EditorAlert[],
   widgets: [] as WidgetView[],
   topfi: { scene_place: { x: 60, y: 30, sw: 20 } },
+  mainSize: { w: 1920, h: 1080 },
   sent: [] as Sent[],
   reads: [] as string[],
   /** Hält jeden Schreibaufruf auf, bis er freigegeben ist. */
   gate: null as Promise<void> | null,
   refuse: null as ((call: Sent) => Response | null) | null,
-  topfiSettingsOpened: 0
+  /** Beantwortet jeden Leseaufruf anders. */
+  misread: null as ((path: string) => Response | null) | null,
+  topfiSettingsOpened: 0, alertsOpened: 0
 };
 
 export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo[] = [], patch: Partial<EditorAlert> = {}): EditorAlert {
@@ -53,58 +57,35 @@ export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo
   return { ...base, doc: { ...base.doc, ...(frame ? { frame } : {}) }, places: [{ overlay: "main", on: true, place }, ...further], ...patch };
 }
 
-function placeAlerts({ overlay, alerts: wanted }: PlacesBody): Response {
-  if (!server.scenes.some(({ key }) => key === overlay)) return Response.json({ error: "overlay_not_found" }, { status: 404 });
-  for (const item of wanted) {
-    const found = server.alerts.find(({ id }) => id === item.id);
-    if (!found) return Response.json({ error: "alert_not_found", id: item.id }, { status: 404 });
-    if (found.revision !== item.expected_revision) return Response.json({ error: "revision_conflict", id: item.id }, { status: 409 });
-  }
-  const placed = wanted.map(({ id, on, x, y, sw }) => {
-    const found = server.alerts.find((item) => item.id === id)!;
-    const old = found.places!.find((item) => item.overlay === overlay)?.place ?? null;
-    // Ohne Platz bleibt der Alert dort, wo er ist.
-    const place = x === undefined || y === undefined || sw === undefined ? old : { x, y, sw };
-    const frame = overlay === "main" && place ? { ...(found.doc.frame ?? mainSize), ...place } : found.doc.frame;
-    const saved = { ...found, revision: found.revision + 1, doc: frame ? { ...found.doc, frame } : found.doc,
-      places: [...found.places!.filter((item) => item.overlay !== overlay), { overlay, on, place }] };
-    server.alerts = server.alerts.map((item) => item === found ? saved : item);
-    return { id, record_id: saved.record_id, revision: saved.revision, frame: frame ?? null, places: saved.places };
-  });
-  return Response.json({ alerts: placed });
+/** Übernimmt, was „Speichern“ schickt. */
+function saveContent(key: string, body: SceneContent): Response {
+  const { x, y, sw } = server.topfi.scene_place;
+  const saved = applyContent({ scenes: server.scenes, alerts: server.alerts, widgets: server.widgets, topfi: { x, y, sw },
+    mainSize: server.mainSize }, key, body);
+  if (saved instanceof Response) return saved;
+  const { topfi, ...rest } = saved;
+  Object.assign(server, rest, { topfi: { scene_place: topfi } });
+  return new Response(null, { status: 204 });
 }
 
 function answerWrite(call: Sent): Response {
   const special = server.refuse?.(call);
   if (special) return special;
   const { path, body } = call;
-  if (path === "/alerts/places") return placeAlerts(body as unknown as PlacesBody);
+  const content = /^\/overlays\/([^/]+)\/content$/u.exec(path);
+  if (content) return saveContent(content[1]!, body as SceneContent);
   if (path === "/topfi/overlay") {
     server.scenes = server.scenes.map((item) => ({ ...item, topfi: item.key === body.overlay }));
     return Response.json({ overlay: body.overlay });
   }
-  if (path === "/topfi") {
-    const holder = server.scenes.find((item) => item.topfi)!.key;
-    if (body.expected_overlay !== holder) return Response.json({ error: "revision_conflict" }, { status: 409 });
-    server.topfi = { ...server.topfi, scene_place: { ...server.topfi.scene_place, ...body.scene_place as object } };
-    return Response.json(server.topfi);
+  if (path === "/config") return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize }, scene_bg: body.scene_bg }, revision: 2 });
+  const renamed = server.scenes.find(({ key }) => path === `/overlays/${key}`);
+  if (renamed) {
+    const saved = { ...renamed, name: String(body.name), revision: renamed.revision && renamed.revision + 1 };
+    server.scenes = server.scenes.map((item) => item === renamed ? saved : item);
+    return Response.json(saved);
   }
-  if (path === "/alerts/41") {
-    server.alerts = server.alerts.map((item) => item.id === 41 ? { ...item, doc: body.doc as EditorAlert["doc"], revision: item.revision + 1 } : item);
-    return Response.json(server.alerts.find(({ id }) => id === 41));
-  }
-  const [, widgetId, action] = /^\/widgets\/(\d+)(?:\/(show|hide))?$/u.exec(path) ?? [];
-  const found = server.widgets.find(({ id }) => id === Number(widgetId));
-  if (!found) return Response.json({ error: "widget_not_found" }, { status: 404 });
-  const { overlay, place } = body as { overlay: string; place?: WidgetPlace | null };
-  const others = found.places.filter((item) => item.overlay !== overlay);
-  const hidden = found.shown_in.filter((key) => key !== overlay);
-  // Ein- und Ausblenden lässt die Revision stehen.
-  const saved = action ? { ...found, shown_in: action === "show" ? [...hidden, overlay] : hidden }
-    : { ...found, revision: found.revision + 1, places: place ? [...others, { overlay, place }] : others,
-      shown_in: place ? found.shown_in : hidden };
-  server.widgets = server.widgets.map((item) => item === found ? saved : item);
-  return action ? new Response(null, { status: 204 }) : Response.json(saved);
+  return Response.json({ error: "not_found" }, { status: 404 });
 }
 
 /** Eingeblendet ist es nur in der ersten Szene. */
@@ -119,7 +100,8 @@ export function startServer(): void {
     scenes: [scene(), irl()],
     alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 })],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
-    topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, sent: [], reads: [], gate: null, refuse: null, topfiSettingsOpened: 0
+    topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, sent: [], reads: [], gate: null, refuse: null,
+    misread: null, topfiSettingsOpened: 0, alertsOpened: 0
   } satisfies typeof server);
   vi.mocked(confirmLive).mockReset().mockReturnValue(true);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -133,12 +115,14 @@ export function startServer(): void {
       return answerWrite(call);
     }
     server.reads.push(path);
+    const special = server.misread?.(path);
+    if (special) return special;
     switch (path) {
       case "/overlays": return Response.json({ overlays: server.scenes });
       case "/alerts": return Response.json({ alerts: server.alerts });
       case "/widgets": return Response.json({ widgets: server.widgets });
       case "/topfi": return Response.json(server.topfi);
-      case "/config": return Response.json({ config: { alert_box: { preset: "16:9", ...mainSize } }, revision: 1 });
+      case "/config": return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize } }, revision: 1 });
       default: return Response.json({});
     }
   }));
@@ -157,17 +141,17 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const topfiQuery = useQuery({ queryKey: keys.topfi("1234"), queryFn: () => request<TopfiResponse>(`${api}/topfi`) });
   const widgetsQuery = useWidgets("1234", { poll: true });
   const config = useSceneConfig({ channelId: "1234", store: ownStore, query: configQuery });
-  const { data: list } = useScenes("1234", { enabled: true });
+  const scenesQuery = useScenes("1234", { enabled: true });
+  const { data: list } = scenesQuery;
   const shown = list?.find(({ key }) => key === sceneKey);
-  const placements = useScenePlacements({ channelId: "1234", store: ownStore, scenes: list, mainSize: config.size,
-    hasMainSize: config.hasSize, hasSceneSize: shown !== undefined, alertsQuery, configQuery, topfiQuery, widgetsQuery });
-  const size = useSceneSize({ channelId: "1234", store: ownStore, config, info: shown, active: true, onChange: () => undefined,
-    shown: { key: sceneKey, state: shown ? "ready" : "loading", size: shown ?? null } });
+  const edits = useSceneDraft({ channelId: "1234", store: ownStore, active: true, backgroundPending: config.backgroundPending,
+    shown: { key: sceneKey, state: shown || sceneKey === "main" ? "ready" : list ? "gone" : "loading" },
+    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
-      sceneSize={shown ?? mainSize} mainSize={config.size} alerts={alertsQuery.data?.alerts ?? []} media={[]} topfiSubtitles
-      config={config} size={size} placements={placements} onSelect={() => undefined} onOpenList={() => undefined}
-      onOpenAlert={() => undefined} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }} />
+      alerts={edits.alerts} media={[]} topfiSubtitles config={config} edits={edits} onOpenList={() => undefined}
+      onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }} />
+    <SaveBar activeSection="scene" />
     <Toasts />
   </>;
 }
@@ -219,3 +203,16 @@ export function holdQuestion(): (ok: boolean) => void {
   vi.mocked(confirmLive).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
   return answer;
 }
+
+export const saveButton = () => document.querySelector<HTMLButtonElement>("[data-page-save]")!;
+export const saveState = () => document.querySelector("[data-page-save-state]")!.textContent;
+/** Was „Speichern“ geschickt hat. */
+export const contents = () => server.sent.filter(({ path }) => path.endsWith("/content")).map(({ body }) => body as SceneContent);
+export const isOpen = () => document.querySelector(".scene-placement-status")!.getAttribute("data-scene-placement-ready") === "true";
+/** Speichert und wartet, bis der Editor wieder offen ist. */
+export async function save(): Promise<void> {
+  expect(saveButton()).toBeEnabled();
+  await act(async () => { fireEvent.click(saveButton()); });
+  await waitFor(() => { expect(isOpen()).toBe(true); expect(saveState()).not.toBe("Speichert …"); });
+}
+export const discard = () => fireEvent.click(document.querySelector("[data-page-discard]")!);

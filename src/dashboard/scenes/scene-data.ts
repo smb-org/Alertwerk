@@ -1,8 +1,7 @@
 /** Abfrage und Schreibwege der Szenen. */
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { OverlayInfo, PlacedAlertInfo } from "../../shared/overlays";
-import type { EditorAlert } from "../editor/preview";
+import type { OverlayInfo, SceneContent } from "../../shared/overlays";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
@@ -10,18 +9,20 @@ import { useConnectionStatus, type ConnectionLinks, type ConnectionStatus } from
 import { sceneMessages } from "../sections/channel-errors";
 import { copyLoadedText } from "../shell/clipboard";
 import { toast } from "../shell/toast";
+import { readWidgets } from "../widgets/widget-data";
 import { MAIN_SCENE } from "./scene-places";
 import { sceneErrorText } from "./scene-texts";
 
 /** Bei diesen Codes stimmt die gezeigte Liste nicht mehr. */
 const staleCodes = new Set(["overlay_not_found", "topfi_inside"]);
+/** So lange wartet der Szenen-Editor auf eine Antwort. */
+const ANSWER_MS = 30_000;
 const URL_UNCHECKED = "Adresse konnte nicht geprüft werden. Versuch es noch einmal.";
 
 /** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. Die erste Szene hat beides nicht. */
 export type SceneIdentity = Pick<OverlayInfo, "key" | "record_id" | "revision">;
 export interface SceneCreate { name: string; w: number; h: number; copy_of?: string }
-/** Nur was sich ändert. Bei der ersten Szene zählt allein `name`: Ihre Größe steht in den Einstellungen. */
-export interface SceneSave { scene: SceneIdentity; name?: string; w?: number; h?: number }
+export interface SceneRename { scene: SceneIdentity; name: string }
 /** `onDeleted` läuft, sobald der Server gelöscht hat und bevor die Szene aus der Liste fällt. */
 export interface SceneDelete { scene: SceneIdentity; onDeleted?: () => void }
 
@@ -117,12 +118,12 @@ export function useSceneWrites(channelId: string) {
       return made;
     }
   });
-  const saveScene = useWrite<SceneSave, OverlayInfo>({
+  const renameScene = useWrite<SceneRename, OverlayInfo>({
     ...shared,
-    ask: ({ scene, w, h }) => scene.key !== MAIN_SCENE && (w !== undefined || h !== undefined) ? "save" : false,
-    fn: async ({ scene, name, w, h }) => {
+    ask: false,
+    fn: async ({ scene, name }) => {
       const body = scene.key === MAIN_SCENE ? { name }
-        : { name, w, h, expected_revision: scene.revision, expected_record_id: scene.record_id };
+        : { name, expected_revision: scene.revision, expected_record_id: scene.record_id };
       const saved = await send<OverlayInfo>(`/overlays/${encodeURIComponent(scene.key)}`, "PUT", body);
       await patchScenes(queryClient, channelId, adopt(saved));
       return saved;
@@ -191,44 +192,29 @@ export function useSceneWrites(channelId: string) {
     return copied === null ? null : { url: await loading, copied };
   }
 
-  return { createScene, saveScene, rotateScene, deleteScene, moveTopfi, copySceneUrl };
+  return { createScene, renameScene, rotateScene, deleteScene, moveTopfi, copySceneUrl };
 }
 
 /**
- * Zieht die Antwort von `PUT /alerts/places` in Liste und Einzelabfrage nach; sie nennt nur geänderte Alerts. Nummern
- * werden nach dem Löschen wieder vergeben: Passt die `record_id` nicht, fliegt der Eintrag raus und wird neu geladen.
+ * Holt alles, was ein Szenen-Editor zeigt, und legt es zusammen ab. Anders als `invalidateQueries` wirft es, wenn etwas
+ * davon scheitert, auch ohne Netz; dann bleibt der bisherige Stand stehen.
  */
-export async function adoptPlacedAlerts(queryClient: QueryClient, channelId: string, placed: PlacedAlertInfo[]): Promise<void> {
-  if (placed.length === 0) return;
-  const listKey = keys.alerts(channelId);
-  const affected = [listKey, ...placed.map(({ id }) => keys.alerts(channelId, id))];
-  // Laufende Abfragen haben noch den Stand davor. Ohne Daten ginge eine abgebrochene verloren, sie beginnt neu.
-  const unread = affected.filter((queryKey) => queryClient.getQueryState(queryKey)?.fetchStatus === "fetching" &&
-    queryClient.getQueryData(queryKey) === undefined);
-  await Promise.all(affected.map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })));
-
-  const patch = (alert: EditorAlert, next: PlacedAlertInfo): EditorAlert => {
-    if (next.revision < alert.revision) return alert;
-    const doc = { ...alert.doc };
-    delete doc.frame;
-    return { ...alert, revision: next.revision, places: next.places, doc: next.frame ? { ...doc, frame: next.frame } : doc };
-  };
-  let isListStale = false;
-  queryClient.setQueryData<{ alerts: EditorAlert[] }>(listKey, (current) => current && { alerts: current.alerts.flatMap((alert) => {
-    const next = placed.find(({ id }) => id === alert.id);
-    if (!next) return [alert];
-    if (next.record_id === alert.record_id) return [patch(alert, next)];
-    isListStale = true;
-    return [];
-  }) });
-  const reloads = unread.map((queryKey) => queryClient.invalidateQueries({ queryKey, exact: true }));
-  if (isListStale) reloads.push(queryClient.invalidateQueries({ queryKey: listKey, exact: true }));
-  for (const next of placed) {
-    const queryKey = keys.alerts(channelId, next.id);
-    const current = queryClient.getQueryData<EditorAlert>(queryKey);
-    if (!current) continue;
-    if (current.record_id === next.record_id) queryClient.setQueryData(queryKey, patch(current, next));
-    else reloads.push(queryClient.resetQueries({ queryKey, exact: true }));
-  }
-  await Promise.all(reloads);
+export async function loadSceneContent(client: QueryClient, channelId: string): Promise<void> {
+  const signal = AbortSignal.timeout(ANSWER_MS);
+  const read = (path: string): Promise<unknown> => request(`${channelApi(channelId)}${path}`, { signal });
+  const loaded = await Promise.all([
+    [keys.overlays(channelId), readScenes(channelId, signal)] as const,
+    [keys.widgets(channelId), readWidgets(channelId, signal)] as const,
+    [keys.alerts(channelId), read("/alerts")] as const,
+    [keys.topfi(channelId), read("/topfi")] as const,
+    [keys.config(channelId), read("/config")] as const
+  ].map(async ([queryKey, data]) => ({ queryKey, data: await data })));
+  // Laufende Abfragen haben vielleicht noch den Stand davor. `exact`, weil `keys.topfi` auch Anfang von `topfiStatus` ist.
+  await Promise.all(loaded.map(({ queryKey }) => client.cancelQueries({ queryKey, exact: true })));
+  for (const { queryKey, data } of loaded) client.setQueryData(queryKey, data);
 }
+
+/** Schickt alle Änderungen an einer Szene. Wirft auch, wenn zu lange keine Antwort kommt. */
+export const saveSceneContent = (channelId: string, key: string, body: SceneContent): Promise<null> =>
+  request(`${channelApi(channelId)}/overlays/${encodeURIComponent(key)}/content`,
+    { method: "PUT", body, signal: AbortSignal.timeout(ANSWER_MS) });

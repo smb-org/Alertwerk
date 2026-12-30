@@ -154,11 +154,10 @@ describe("reading and writing", () => {
   type Writes = ReturnType<typeof useWidgetWrites>;
   let writes: Writes;
   let listed: ReturnType<typeof useWidgets>;
-  let options: Parameters<typeof useWidgetWrites>[1];
 
   function Harness() {
     listed = useWidgets("1234");
-    writes = useWidgetWrites("1234", options);
+    writes = useWidgetWrites("1234");
     return <Toasts />;
   }
 
@@ -169,7 +168,6 @@ describe("reading and writing", () => {
   beforeEach(() => {
     sent.length = 0;
     reads = 0;
-    options = undefined;
     answer = () => new Response(null, { status: 204 });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
@@ -199,14 +197,8 @@ describe("reading and writing", () => {
       { method: "DELETE", path: "/api/c/1234/widgets/7", body: expected }, "delete"],
     ["showWidget", () => writes.showWidget.run({ widget }),
       { method: "POST", path: "/api/c/1234/widgets/7/show", body: { expected_record_id: "record-a" } }, "show"],
-    ["showWidget", () => writes.showWidget.run({ widget, overlay: "irl" }),
-      { method: "POST", path: "/api/c/1234/widgets/7/show", body: { expected_record_id: "record-a", overlay: "irl" } }, "show"],
     ["hideWidget", () => writes.hideWidget.run({ widget }),
       { method: "POST", path: "/api/c/1234/widgets/7/hide", body: { expected_record_id: "record-a" } }, null],
-    ["hideWidget", () => writes.hideWidget.run({ widget, overlay: "irl" }),
-      { method: "POST", path: "/api/c/1234/widgets/7/hide", body: { expected_record_id: "record-a", overlay: "irl" } }, null],
-    ["saveWidget", () => writes.saveWidget.run({ id: 7, overlay: "irl", place: null, ...expected }),
-      { method: "PUT", path: "/api/c/1234/widgets/7", body: { overlay: "irl", place: null, ...expected } }, "save"],
     ["retryChat", () => writes.retryChat.run(),
       { method: "POST", path: "/api/c/1234/subscriptions/reconcile", body: {} }, "save"]
   ];
@@ -221,17 +213,6 @@ describe("reading and writing", () => {
     expect(invalidated()).toContainEqual(keys.widgets("1234"));
     if (name === "retryChat") expect(invalidated()).toContainEqual(keys.subscriptions("1234"));
     else expect(invalidated()).not.toContainEqual(keys.subscriptions("1234"));
-  });
-
-  it("shows in a second scene although the widget is shown elsewhere", async () => {
-    await setup();
-    const before = reads;
-
-    await writes.showWidget.run({ widget, overlay: "irl" });
-
-    expect(sent.map(({ path }) => path)).toEqual(["/api/c/1234/widgets/7/show"]);
-    // Kein Nachsehen vorweg, nur das Nachladen danach.
-    expect(reads).toBe(before + 1);
   });
 
   it.each(["showWidget", "hideWidget"] as const)("%s says that the widget is gone when its number means another one", async (name) => {
@@ -284,26 +265,6 @@ describe("reading and writing", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Neu laden" }));
 
     await waitFor(() => expect(page.discard).toHaveBeenCalled());
-    expect(scene.discard).not.toHaveBeenCalled();
-    page.unregister();
-    scene.unregister();
-  });
-
-  it("leaves a failed save to a caller that handles it, without reload offer or discarded draft", async () => {
-    const onSaveError = vi.fn();
-    options = { onSaveError };
-    const page = registerSpyDraft("widgets");
-    const scene = registerSpyDraft("scene");
-    await setup();
-    answer = conflictAnswer;
-
-    await expect(writes.saveWidget.run({ id: 7, name: "Neu", ...expected })).rejects.toThrow("revision_conflict");
-
-    expect(onSaveError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revision_conflict" }),
-      { id: 7, name: "Neu", ...expected });
-    expect(screen.queryByRole("button", { name: "Neu laden" })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Konflikt/u)).not.toBeInTheDocument();
-    expect(page.discard).not.toHaveBeenCalled();
     expect(scene.discard).not.toHaveBeenCalled();
     page.unregister();
     scene.unregister();

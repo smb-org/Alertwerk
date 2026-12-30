@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { PositionedLayer } from "../../editor";
-import type { AlertFrame, CanvasSize } from "../../shared/types";
+import type { AlertFrame } from "../../shared/types";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetPlace, WidgetView } from "../../shared/widgets";
 import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import { SceneBackgroundControl, type SceneBackground } from "../editor/SceneBackground";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
-import { toast } from "../shell/toast";
 import "../styles/scene.css";
-import { clampWidgetPlace } from "../widgets/widget-data";
-import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, clampSceneTopfi, widgetTarget,
-  type SceneRequest, type SceneTarget, type TopfiFrame } from "./scene-geometry";
-import { MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
+import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, widgetTarget,
+  type SceneRequest, type SceneTarget } from "./scene-geometry";
+import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { movePlaces, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
 import { inSceneText } from "./scene-texts";
 import { SceneGroup } from "./SceneGroup";
@@ -21,9 +19,8 @@ import { SceneList } from "./SceneList";
 import { SceneSize } from "./SceneSize";
 import { SceneStage, type DragPreview } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
-import type { SceneConfig, SceneSizeControl } from "./use-scene-config";
-import type { AlertMove, ScenePlacements } from "./use-scene-placements";
-import { isAlertOn, isSwitching, isWidgetOn } from "./use-scene-switches";
+import type { SceneConfig } from "./use-scene-config";
+import type { SceneEdits } from "./use-scene-draft";
 
 export interface SceneEditorProps {
   channelId: string;
@@ -37,19 +34,13 @@ export interface SceneEditorProps {
   requestLoading: boolean;
   /** Schlüssel der gezeigten Szene. */
   sceneKey: string;
-  /** Ihre Größe: Bühne und Höhe der Rahmen. */
-  sceneSize: CanvasSize;
-  /** Größe der ersten Szene: die Leinwand jedes Alerts ohne eigenen Rahmen, in jeder Szene. */
-  mainSize: CanvasSize;
+  /** Alle Alerts mit dem Entwurf darüber, dazu die Regeln, die sie benutzen. */
   alerts: readonly EditorAlert[];
   media: readonly EditorMedia[];
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
   config: SceneConfig;
-  /** Größe der gezeigten Szene samt Entwurf. */
-  size: SceneSizeControl;
-  placements: ScenePlacements;
-  onSelect: () => void;
+  edits: SceneEdits;
   onOpenList: () => void;
   onOpenAlert: (alert: EditorAlert) => void;
   /** Kanal › Topfi, wo er sich abschalten lässt. */
@@ -65,11 +56,9 @@ export function SceneEditor(props: SceneEditorProps) {
 }
 
 /** Kopf, Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
-function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, sceneSize, mainSize, alerts, media,
-  topfiSubtitles, topfiPreviewUrl, config, size, placements, onSelect, onOpenList, onOpenAlert,
-  onOpenTopfiSettings }: SceneEditorProps) {
-  const { widgets: allWidgets, topfiScene, scenes, settled, putWidget } = placements;
-  const { wanted, moveTopfi } = placements.switches;
+function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts, media, topfiSubtitles,
+  topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenTopfiSettings }: SceneEditorProps) {
+  const { widgets: allWidgets, topfiScene, scenes, settled, isLocked, obsSize, message, remedy } = edits;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
   const hasTopfi = topfiScene === sceneKey;
   const isMain = sceneKey === MAIN_SCENE;
@@ -78,10 +67,10 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     ...alerts.map(({ id }) => id)], [alerts, hasTopfi, widgets]);
   /** Was in dieser Szene an ist. Topfi hat keinen Schalter. */
   const onTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set<SceneTarget>([
-    ...alerts.filter((alert) => isAlertOn(wanted, sceneKey, alert)).map(({ id }) => id),
+    ...alerts.filter((alert) => alertInScene(alert, sceneKey).on).map(({ id }) => id),
     ...(hasTopfi ? ["topfi" as const] : []),
-    ...widgets.filter((widget) => isWidgetOn(wanted, sceneKey, widget)).map(widgetTarget)
-  ]), [alerts, hasTopfi, sceneKey, wanted, widgets]);
+    ...widgets.filter((widget) => widgetInScene(widget, sceneKey).shown).map(widgetTarget)
+  ]), [alerts, hasTopfi, sceneKey, widgets]);
 
   const [selected, setSelected] = useState<SceneSelection>([]);
   const [picksSeveral, setPicksSeveral] = useState(false);
@@ -155,42 +144,36 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   }, [landing]);
 
   function select(target: SceneTarget): void {
-    onSelect();
     setComing(null);
     setSelected([target]);
   }
 
   function toggle(alertId: number): void {
-    onSelect();
     setComing(null);
     setSelected(toggleAlert(selection, alertId));
   }
 
   function addWidget(widget: WidgetView): void {
-    // `place` ist der Platz in der ersten Szene, ohne einen dort der Standardplatz.
-    void putWidget(sceneKey, widget, widget.place).then((isAdded) => { if (isAdded) setComing(widgetTarget(widget)); });
+    edits.putWidget(widget, true);
+    setComing(widgetTarget(widget));
   }
 
   function takeOut(widget: WidgetView): void {
-    void putWidget(sceneKey, widget, null).then((isOut) => {
-      if (!isOut) return;
-      toast("Aus der Szene genommen.");
-      setLanding((count) => count + 1);
-    });
+    edits.putWidget(widget, false);
+    setLanding((count) => count + 1);
   }
 
   return <div className="scene-overview" data-scene-overview>
     <SceneHead channelId={channelId} sceneKey={sceneKey} info={info} isOwner={role === "owner" || role === "admin"} active={active}
-      hasTopfi={hasTopfi} settle={placements.settle} headingRef={headingRef} onOpenList={onOpenList}
-      onRenamed={size.renamed} />
+      hasTopfi={hasTopfi} isLocked={isLocked} headingRef={headingRef} onOpenList={onOpenList} />
     {active && <div className="scene-toolbar" data-scene-toolbar>
       <div className="scene-toolbar-box-row">
-        <SceneSize size={size} onReload={() => { void config.reload(); }} reloading={config.reloading} />
+        <SceneSize key={edits.discards} size={edits.sceneSize} isDisabled={isLocked || !edits.hasSize} onChange={edits.resize} />
       </div>
       <div className="scene-toolbar-background-row">
         <SceneBackgroundControl value={config.background ?? { kind: "checker" }} media={media}
           label={isMain ? undefined : "Hintergrund (alle Szenen)"}
-          disabled={config.backgroundPending} onChange={(value) => { void config.changeBackground(value); }} />
+          disabled={isLocked || config.backgroundPending} onChange={(value) => { void config.changeBackground(value); }} />
       </div>
       <div className="scene-toolbar-actions-row">
         <details className="scene-help" data-scene-help onKeyDown={closeDetailsOnEscape}>
@@ -208,21 +191,20 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       </div>
     </div>}
     <div className="scene-placement-status" role="status" aria-live="polite"
-      data-scene-placement-ready={String(placements.ready)}>
-      {placements.message ?? (size.obsSize ? <span data-scene-obs-note>Danach in OBS die Quelle auf {size.obsSize.w} × {size.obsSize.h} stellen.</span>
+      data-scene-placement-ready={String(edits.ready && !isLocked)}>
+      {message ?? (obsSize ? <span data-scene-obs-note>Danach in OBS die Quelle auf {obsSize.w} × {obsSize.h} stellen.</span>
         : <span className="sr-only">Alle Szenenplatzierungen geladen.</span>)}
-      {placements.failed && <button type="button" className="btn-small" disabled={placements.retrying}
-        onClick={() => { void placements.retry(); }}>Erneut laden</button>}
+      {remedy && <button type="button" className="btn-small" disabled={remedy.isRunning} onClick={remedy.run}>{remedy.label}</button>}
     </div>
-    <SceneWorkspace sceneKey={sceneKey} sceneSize={sceneSize} mainSize={mainSize} alerts={alerts} widgets={widgets}
-      hasTopfi={hasTopfi} media={media} background={config.background} active={active} placements={placements}
+    <SceneWorkspace sceneKey={sceneKey} alerts={alerts} widgets={widgets}
+      hasTopfi={hasTopfi} media={media} background={config.background} active={active} edits={edits}
       selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} stageTargets={stageTargets}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onTakeOut={takeOut}>
       <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={alerts} widgets={allWidgets} topfiScene={topfiScene}
-        selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} placements={placements}
+        selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} edits={edits}
         onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert}
         onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
-        onMoveTopfi={() => { void moveTopfi(sceneKey).then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
+        onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
     </SceneWorkspace>
   </div>;
 }
@@ -247,8 +229,6 @@ function scrollToStage(stage: HTMLElement): void {
 
 interface SceneWorkspaceProps {
   sceneKey: string;
-  sceneSize: CanvasSize;
-  mainSize: CanvasSize;
   alerts: readonly EditorAlert[];
   /** Nur die Widgets, die in dieser Szene liegen. */
   widgets: readonly WidgetView[];
@@ -256,7 +236,7 @@ interface SceneWorkspaceProps {
   media: readonly EditorMedia[];
   background?: SceneBackground;
   active: boolean;
-  placements: ScenePlacements;
+  edits: SceneEdits;
   /** Das zuletzt Gewählte. */
   selectedId: SceneTarget | null;
   selection: SceneSelection;
@@ -275,26 +255,14 @@ interface SceneWorkspaceProps {
   children: ReactNode;
 }
 
-/** So lange müssen die Pfeiltasten ruhen, bis eine Verschiebung geschrieben wird. */
-const NUDGE_REST_MS = 600;
-
 /** Bühne und Seitenspalte mit gemeinsamen Pfeiltasten. Eigene Komponente, damit eine Geste den Kopf nicht neu zeichnet. */
-function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTopfi, media, background, active, placements, selectedId,
+function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background, active, edits, selectedId,
   selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
-  const { topfiFrame, pendingFrames, pendingWidgetPlace, ready, topfiReady, widgetsReady, busyAlertIds, topfiBusy, widgetsBusy,
-    setNudge, hasScene, placementsOf, switches, commitAlerts, commitTopfi, commitWidget } = placements;
+  const { sceneSize, mainSize, topfiFrame, isReady, isLocked, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
 
-  const frameOf = useCallback((alert: EditorAlert): AlertFrame =>
-    pendingFrames.find((item) => item.scene === sceneKey && item.id === alert.id)?.frame ?? alertFrameIn(alert, sceneKey, mainSize),
-  [mainSize, pendingFrames, sceneKey]);
-  const placeOf = useCallback((widget: WidgetView): WidgetPlace =>
-    pendingWidgetPlace?.scene === sceneKey && pendingWidgetPlace.id === widget.id ? pendingWidgetPlace.place
-      : widgetInScene(widget, sceneKey).place ?? widget.place, [pendingWidgetPlace, sceneKey]);
-  const isReady = useCallback((target: SceneTarget): boolean => target === "topfi" ? topfiReady
-    : typeof target === "number" ? ready : widgetsReady, [ready, topfiReady, widgetsReady]);
-  const isBusy = useCallback((target: SceneTarget): boolean => target === "topfi" ? topfiBusy
-    : typeof target === "number" ? busyAlertIds.has(target) : widgetsBusy, [busyAlertIds, topfiBusy, widgetsBusy]);
+  const frameOf = useCallback((alert: EditorAlert): AlertFrame => alertFrameIn(alert, sceneKey, mainSize), [mainSize, sceneKey]);
+  const placeOf = useCallback((widget: WidgetView): WidgetPlace => widgetInScene(widget, sceneKey).place ?? widget.place, [sceneKey]);
   const positions = useMemo((): PositionedLayer[] => [
     ...alerts.filter((alert) => stageTargets.has(alert.id))
       .map((alert) => ({ id: String(alert.id), ...alertGeometry(frameOf(alert), sceneSize) })),
@@ -304,26 +272,10 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
   ], [alerts, frameOf, hasTopfi, placeOf, sceneSize, stageTargets, topfiFrame, widgets]);
 
   const chosenAlerts = alerts.filter(({ id }) => selection.includes(id));
-  const nudge = useRef<{ key: string; alerts?: AlertMove[]; topfi?: TopfiFrame; widget?: { widget: WidgetView; place: WidgetPlace };
-    /** Der bisher erreichte Platz, bei Alerts je einer. */
-    next: WidgetPlace[]; commit: () => unknown; timer: number } | null>(null);
-  const flushNudge = useCallback((): unknown => {
-    const pending = nudge.current;
-    if (!pending) return undefined;
-    window.clearTimeout(pending.timer);
-    nudge.current = null;
-    setDragPreview(null);
-    setNudge(null);
-    return hasScene(sceneKey) ? pending.commit() : undefined;
-  }, [hasScene, sceneKey, setNudge]);
-  // Beim Verlassen der Szene geht eine noch ruhende Verschiebung nicht verloren, außer es gibt die Szene nicht mehr.
-  useEffect(() => () => { flushNudge(); }, [flushNudge]);
-  useEffect(() => { if (!active) flushNudge(); }, [active, flushNudge]);
-
   function handleKey(event: ReactKeyboardEvent<HTMLElement>): void {
     if ((event.target as HTMLElement).closest("input,select,textarea,[contenteditable=true]")) return;
     // Während die Maus zieht, gehört die Auswahl dem Zug.
-    if (event.key === "Escape" && selection.length > 1 && selectedId !== null && (dragPreview === null || nudge.current)) onSelect(selectedId);
+    if (event.key === "Escape" && selection.length > 1 && selectedId !== null && dragPreview === null) onSelect(selectedId);
     const step = arrowStep(event);
     if (step && !(event.target as HTMLElement).closest("button")) handleNudge(event, step);
   }
@@ -332,64 +284,31 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-target-id],[data-scene-id]");
     const targetId = target?.dataset.targetId ?? target?.dataset.sceneId;
     if (selectedId === null || !selection.some((item) => String(item) === targetId)) return;
+    // Während die Maus zieht, gilt der Zug.
+    if (dragPreview !== null || !selection.every(isReady)) return;
     const widget = widgets.find((item) => widgetTarget(item) === selectedId);
-    if (!selection.every(isReady) || selection.some(isBusy)) return;
-    if (selectedId !== "topfi" && chosenAlerts.length === 0 && !widget) return;
+    const places = selectedId === "topfi" ? [topfiFrame] : widget ? [placeOf(widget)] : chosenAlerts.map(frameOf);
+    if (places.length === 0) return;
     event.preventDefault();
-
-    // Eine Tastenfolge ist eine Verschiebung: geschrieben (und gefragt) wird erst nach einer kurzen Ruhe.
-    const key = selection.map(String).sort().join(" ");
-    if (nudge.current && nudge.current.key !== key) {
-      flushNudge();
-      // War einer der Gewählten daran beteiligt, wird er jetzt geschrieben und hat gleich eine neue Revision.
-      if (selection.some((item) => typeof item === "number" && placementsOf(item).length > 0)) return;
-    }
-    const pending = nudge.current;
-    if (pending) window.clearTimeout(pending.timer);
-    if (chosenAlerts.length > 0) {
-      const base = pending?.alerts ?? chosenAlerts.map((alert) => {
-        const { x, y, sw } = frameOf(alert);
-        return { start: alert, place: { x, y, sw } };
-      });
-      const next = movePlaces(pending?.next ?? base.map(({ place }) => place), dx, dy);
-      nudge.current = { key, alerts: base, next, timer: 0,
-        commit: () => commitAlerts(sceneKey, base.map(({ start }, index) => ({ start, place: next[index]! }))) };
-    } else if (widget) {
-      const base = pending?.widget ?? { widget, place: placeOf(widget) };
-      const from = pending?.next[0] ?? base.place;
-      const moved = clampWidgetPlace({ ...base.place, x: from.x + dx, y: from.y + dy });
-      nudge.current = { key, widget: base, next: [moved], commit: () => commitWidget(sceneKey, base.widget, moved), timer: 0 };
-    } else {
-      const base = pending?.topfi ?? { ...topfiFrame };
-      const from = pending?.next[0] ?? base;
-      const moved = clampSceneTopfi({ ...base, x: from.x + dx, y: from.y + dy });
-      nudge.current = { key, topfi: base, next: [moved], commit: () => commitTopfi(sceneKey, base, moved), timer: 0 };
-    }
-    const { alerts: moving, next } = nudge.current;
-    setDragPreview(new Map(next.flatMap(({ x, y }, index) => {
-      const id = moving ? String(moving[index]!.start.id) : String(selectedId);
-      const shown = positions.find((item) => item.id === id);
-      return shown ? [[id, { x, y, w: shown.w, h: shown.h }] as const] : [];
-    })));
-    nudge.current.timer = window.setTimeout(flushNudge, NUDGE_REST_MS);
-    setNudge(flushNudge);
+    const moved = movePlaces(places, dx, dy);
+    const targets = chosenAlerts.length > 0 ? chosenAlerts.map(({ id }) => id) : [selectedId];
+    place(targets.map((target, index) => ({ target,
+      patch: { ...(dx !== 0 ? { x: moved[index]!.x } : {}), ...(dy !== 0 ? { y: moved[index]!.y } : {}) } })));
   }
 
-  const shared = { sceneKey, sceneSize, mainSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isBusy, active,
-    commitAlerts, commitTopfi, commitWidget };
+  const shared = { sceneSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isLocked, place };
   return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleKey}>
     <div className="scene-view-layout">
       <div className="scene-stage-wrap">
-        <SceneStage {...shared} selection={selection} picksSeveral={picksSeveral} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
+        <SceneStage {...shared} mainSize={mainSize} active={active} selection={selection} picksSeveral={picksSeveral} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
           topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
           onSelect={onSelect} onToggle={onToggle} onOpen={onOpen} />
       </div>
       <div className="scene-list" aria-label="Szenenplatzierungen" data-scene-list>
         {chosenAlerts.length > 1
-          ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inSceneText(sceneKey, placements.scenes)}
-            isBusy={chosenAlerts.some((alert) => isSwitching(switches.wanted, sceneKey, alert))}
-            onSwitch={(on) => switches.switchAlerts(sceneKey, chosenAlerts, on)} />
-          : <SceneValues {...shared} commitCrop={placements.commitCrop} onTakeOut={onTakeOut} />}
+          ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inSceneText(sceneKey, edits.scenes)}
+            isLocked={isLocked} onSwitch={(on) => edits.switchOn(chosenAlerts.map(({ id }) => id), on)} />
+          : <SceneValues {...shared} onTakeOut={onTakeOut} />}
         {/* Steht immer da: Sonst hört ein Vorleser die erste Zahl nicht. */}
         <p className="sr-only" aria-live="polite" data-selection-count>
           {chosenAlerts.length > 1 || (picksSeveral && chosenAlerts.length > 0) ? selectionText(chosenAlerts.length) : ""}</p>

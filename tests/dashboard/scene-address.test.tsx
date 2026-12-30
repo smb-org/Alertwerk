@@ -176,23 +176,23 @@ describe("Eine Szene, die es nicht gibt", () => {
     await shows("1920 / 1080");
     fireEvent.click(row("41"));
     fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
-    await waitFor(() => expect(puts).toEqual(["/alerts/places"]));
+    fireEvent.click(await screen.findByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(puts).toEqual(["/overlays/main/content"]));
   });
 
-  it.each(["41", "widget:7"])("nimmt eine ruhende Verschiebung von %s mit, wenn sie verschwindet", async (id) => {
+  it.each(["41", "widget:7"])("nimmt eine ungespeicherte Verschiebung von %s mit, wenn sie verschwindet", async (id) => {
     const { client } = open("#szenen/irl");
     await shows("1080 / 1920");
     await waitFor(() => expect(row(id)).toBeInTheDocument());
     fireEvent.click(row(id));
     fireEvent.keyDown(target(id)!, { key: "ArrowRight", shiftKey: true });
-    expect(getDraftSnapshot().get("scene")?.pending).toBe(true);
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
     scenes = [main];
     await act(async () => { await client.invalidateQueries({ queryKey: keys.overlays("1234") }); });
     await screen.findByText(goneText);
     expect(screen.getByRole("heading", { name: "Szenen" })).toHaveFocus();
-    await pause(700);
     expect(puts).toEqual([]);
-    expect(getDraftSnapshot().get("scene")?.pending).toBe(false);
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
   });
 });
 

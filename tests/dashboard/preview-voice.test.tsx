@@ -115,11 +115,11 @@ describe("Stimme beim Abspielen", () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   function editor(doc = voiceDoc({ announcement: "before", message: "after" }), preview: { sound?: boolean; loop?: boolean } = {}, blockTerms: string[] = []) {
-    const store = createEditorStore({ doc, box: { blockTerms } });
+    const store = createEditorStore({ doc, blockTerms });
     store.actions.setPreview({ sound: true, type: RESUB, ...preview });
     const view = renderDashboard(<AlertEditor store={store} media={[]} voices={[]} channelId="fixture" onClose={() => undefined}
       onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
-      onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
+      alertReloading={false} testSending={false}
       onSendTest={() => undefined} savedSceneSize={size} backgroundPending={false}
       onBackgroundChange={() => undefined} />);
     return { store, view,

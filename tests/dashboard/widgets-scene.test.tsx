@@ -1,14 +1,14 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
-import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
-import { toast } from "../../src/dashboard/shell/toast";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings, textImageAt, textImageSize } from "../../src/shared/text-image";
 import * as widgetRender from "../../src/shared/widget-render";
-import type { WidgetView } from "../../src/shared/widgets";
+import type { SceneContent } from "../../src/shared/overlays";
+import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
 import { openScene as openEditor, openView } from "./navigation";
+import { applyContent } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
@@ -16,7 +16,6 @@ vi.mock("../../src/shared/widget-render", { spy: true });
 
 const place = { x: 10, y: 20, sw: 20 };
 const inMain = (wanted: WidgetView["place"]) => [{ overlay: "main", place: wanted }];
-const conflictText = "Diese Platzierung wurde inzwischen geändert – neu geladen.";
 
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Wortliste",
@@ -41,23 +40,21 @@ let alert: ReturnType<typeof sceneAlert>;
 function answerWrite({ path, body }: Sent): Response {
   const special = refuse?.();
   if (special) return special;
-  if (path === "/topfi") {
-    topfi = { ...topfi, scene_place: { ...topfi.scene_place, ...body.scene_place as object } };
-    return Response.json(topfi);
-  }
-  if (path === "/alerts/places") {
-    const [{ x, y, sw }] = body.alerts as [WidgetView["place"]];
-    const frame = { w: 1920, h: 1080, x, y, sw };
-    alert = { ...alert, doc: { ...alert.doc, frame }, revision: alert.revision + 1 };
-    return Response.json({ alerts: [{ id: alert.id, record_id: alert.record_id, revision: alert.revision, frame,
-      places: [{ overlay: "main", on: true, place: { x, y, sw } }] }] });
+  if (path === "/overlays/main/content") {
+    const saved = applyContent({ scenes: [], alerts: [alert], widgets: stored, topfi: topfi.scene_place, mainSize: { w: 1920, h: 1080 } },
+      "main", body as SceneContent);
+    if (saved instanceof Response) return saved;
+    alert = saved.alerts[0] as typeof alert;
+    stored = saved.widgets.map((item) => ({ ...item, place: item.places[0]?.place ?? item.place }));
+    topfi = { scene_place: saved.topfi };
+    return new Response(null, { status: 204 });
   }
   const found = stored.find(({ id }) => path === `/widgets/${String(id)}`);
   if (!found) return Response.json({ error: "widget_not_found" }, { status: 404 });
   if (body.expected_revision !== found.revision) return Response.json({ error: "revision_conflict" }, { status: 409 });
   if (body.expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
-  const { name = found.name, settings = found.settings, place: wanted = found.place } = body as Partial<WidgetView>;
-  const saved = { ...found, name, settings, place: wanted, places: inMain(wanted), revision: found.revision + 1 };
+  const { name = found.name, settings = found.settings } = body as Partial<WidgetView>;
+  const saved = { ...found, name, settings, revision: found.revision + 1 };
   stored = stored.map((item) => item === found ? saved : item);
   return Response.json(saved);
 }
@@ -109,8 +106,19 @@ const frame = () => target("widget:7")!;
 const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row[data-target-id="${id}"]`)!;
 const rowNames = () => [...document.querySelectorAll(".scene-list-row strong")].map((name) => name.textContent);
 const puts = () => sent.filter(({ method }) => method === "PUT");
-const toSend = (wanted: object, expected = {}) => ({ method: "PUT", path: "/widgets/7",
-  body: { overlay: "main", place: wanted, expected_revision: 3, expected_record_id: "record-a", ...expected } });
+const saveButton = () => document.querySelector<HTMLButtonElement>("[data-page-save]")!;
+const editorState = () => document.querySelector(".scene-placement-status")!;
+/** Speichert die Szene und liefert den Körper dieser Anfrage. */
+async function saveScene(): Promise<unknown> {
+  await waitFor(() => expect(saveButton()).toBeEnabled());
+  await act(async () => { fireEvent.click(saveButton()); });
+  await waitFor(() => expect(editorState()).toHaveAttribute("data-scene-placement-ready", "true"));
+  expect(sent.at(-1)!.path).toBe("/overlays/main/content");
+  return sent.at(-1)!.body;
+}
+/** Was davon Wortliste betrifft: nur die geänderten Felder. */
+const toSend = (wanted: Partial<WidgetPlace>, from: WidgetPlace = place) => ({ widgets: [{ id: 7, record_id: "record-a",
+  ...Object.fromEntries(Object.entries(wanted).map(([field, to]) => [field, { from: from[field as keyof WidgetPlace], to }])) }] });
 
 function pointer(type: string, element: HTMLElement, clientX: number, clientY: number, altKey = false): void {
   const event = new window.Event(type, { bubbles: true });
@@ -175,36 +183,38 @@ describe("Widgets in der Szene", () => {
     const status = document.querySelector<HTMLElement>(".scene-placement-status")!;
     await waitFor(() => expect(status).toHaveTextContent("Widgets konnten nicht geladen werden."));
     drag(target("41")!, [100, 0]);
-    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/places"]));
     drag(target("topfi")!, [50, 0]);
-    await waitFor(() => expect(puts().map(({ path }) => path)).toEqual(["/alerts/places", "/topfi"]));
+    expect(target("41")).toHaveStyle({ left: "10%" });
+    expect(target("topfi")).toHaveStyle({ left: "65%" });
 
     isListFailing = false;
     fireEvent.click(within(status).getByRole("button", { name: "Erneut laden" }));
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     expect(status).toHaveTextContent("Alle Szenenplatzierungen geladen.");
+    // Der Entwurf hat das überlebt.
+    expect(await saveScene()).toMatchObject({ alerts: [{ id: 41, x: { from: 0, to: 10 } }], topfi: { x: { from: 60, to: 65 } } });
   });
 });
 
 describe("Platzieren", () => {
-  it("durch Ziehen sendet nur den Platz und den erwarteten Stand", async () => {
+  it("durch Ziehen speichert nur die bewegten Felder", async () => {
     await openWithWidget();
     drag(frame(), [50, 10], "");
     expect(frame()).toHaveStyle({ left: "15%", top: "22%" });
     pointer("pointerup", frame(), 250, 210, true);
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 22, sw: 20 })]));
-    await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+    expect(sent).toEqual([]);
+    expect(await saveScene()).toEqual(toSend({ x: 15, y: 22 }));
     expect(frame()).toHaveStyle({ left: "15%", top: "22%" });
     // Die nächste Geste geht vom gespeicherten Stand aus.
     drag(frame(), [50, 0]);
-    await waitFor(() => expect(puts()[1]).toEqual(toSend({ x: 20, y: 22, sw: 20 }, { expected_revision: 4 })));
+    expect(await saveScene()).toEqual(toSend({ x: 20 }, { x: 15, y: 22, sw: 20 }));
   });
 
   it("durch Skalieren behält das Seitenverhältnis der Art", async () => {
     await openWithWidget();
     fireEvent.click(row("widget:7"));
     drag(within(frame()).getByRole("button", { name: "Wortliste skalieren se" }), [100, 0]);
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 10, y: 20, sw: 30 })]));
+    expect(await saveScene()).toEqual(toSend({ sw: 30 }));
     expect(frame().style.aspectRatio).toBe("1 / 1");
   });
 
@@ -215,103 +225,74 @@ describe("Platzieren", () => {
     fireEvent.keyDown(frame(), { key: "ArrowRight" });
     fireEvent.keyDown(frame(), { key: "ArrowUp", shiftKey: true });
     expect(frame()).toHaveStyle({ left: "11%", top: "15%" });
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 11, y: 15, sw: 20 })]));
+    expect(await saveScene()).toEqual(toSend({ x: 11, y: 15 }));
+    expect(puts()).toHaveLength(1);
   });
 
   it.each([
-    ["Wortliste X %", "12.5", { x: 12.5, y: 20, sw: 20 }], ["Wortliste Y %", "-90", { x: 10, y: -50, sw: 20 }],
-    ["Wortliste X %", "400", { x: 150, y: 20, sw: 20 }], ["Wortliste Breite %", "0", { x: 10, y: 20, sw: 1 }],
-    ["Wortliste Breite %", "151", { x: 10, y: 20, sw: 150 }]
+    ["Wortliste X %", "12.5", { x: 12.5 }], ["Wortliste Y %", "-90", { y: -50 }], ["Wortliste X %", "400", { x: 150 }],
+    ["Wortliste Breite %", "0", { sw: 1 }], ["Wortliste Breite %", "151", { sw: 150 }]
   ])("über %s mit %s bleibt in den Grenzen", async (label, value, wanted) => {
     await openWithWidget();
     await type(label, value);
-    await waitFor(() => expect(puts()).toEqual([toSend(wanted)]));
+    expect(await saveScene()).toEqual(toSend(wanted));
   });
 
-  it("sendet den Stand vom Beginn der Geste, auch wenn währenddessen ein neuer geladen wird", async () => {
+  it("behält beim Loslassen, wohin gezogen wurde, auch wenn währenddessen ein neuer Stand geladen wird", async () => {
     const { client } = await openWithWidget();
     drag(frame(), [50, 0], "");
-    stored = [widget({ revision: 4, place: { x: 70, y: 20, sw: 20 } })];
+    stored = [widget({ revision: 4, place: { x: 70, y: 40, sw: 20 } })];
     await act(async () => { await client.refetchQueries({ queryKey: keys.widgets("1234") }); });
     await waitFor(() => expect(screen.getByLabelText("Wortliste X %")).toHaveValue(70));
     pointer("pointerup", frame(), 250, 200, true);
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
-    await screen.findByText(conflictText);
-    await waitFor(() => expect(frame()).toHaveStyle({ left: "70%" }));
+    // Senkrecht hat der Zug nichts bewegt, dort gilt der neue Stand.
+    expect(frame()).toHaveStyle({ left: "15%", top: "40%" });
+    expect(await saveScene()).toEqual(toSend({ x: 15 }, { x: 70, y: 40, sw: 20 }));
   });
 
-  it("behält den gespeicherten Platz, wenn nur das Nachladen danach scheitert", async () => {
-    await openWithWidget();
-    refuse = () => { isListFailing = true; return null; };
-    drag(frame(), [50, 0]);
-    await waitFor(() => expect(stored[0]!.revision).toBe(4));
-    await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
-    expect(frame()).toHaveStyle({ left: "15%" });
-  });
-
-  it("schreibt nichts, wenn der Zug abgebrochen wird oder der Platz gleich bleibt", async () => {
+  it("ändert nichts, wenn der Zug abgebrochen wird oder der Platz gleich bleibt", async () => {
     await openWithWidget();
     drag(frame(), [50, 0], "pointercancel");
     expect(frame()).toHaveStyle({ left: "10%", top: "20%" });
     await type("Wortliste X %", "10");
-    expect(sent).toEqual([]);
+    expect(saveButton()).toBeDisabled();
   });
 
-  it("fragt bei laufendem Stream einmal; Abbrechen springt zurück", async () => {
+  it("fragt bei laufendem Stream erst beim Speichern, einmal; Abbrechen lässt den Entwurf", async () => {
     liveSince = Date.now() - 60_000;
     await openWithWidget();
     await screen.findAllByText(/live/iu);
     await type("Wortliste X %", "30");
+    fireEvent.keyDown(frame(), { key: "ArrowDown" });
+    expect(document.querySelector("[data-live-ask]")).not.toHaveAttribute("open");
+    fireEvent.click(saveButton());
     fireEvent.click(await screen.findByRole("button", { name: "Abbrechen" }));
-    await waitFor(() => expect(frame()).toHaveStyle({ left: "10%" }));
+    expect(frame()).toHaveStyle({ left: "30%", top: "20.5%" });
     expect(sent).toEqual([]);
 
-    await type("Wortliste X %", "30");
-    expect(frame()).toHaveStyle({ left: "30%" });
+    fireEvent.click(saveButton());
     fireEvent.click(await screen.findByRole("button", { name: "Trotzdem speichern" }));
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 30, y: 20, sw: 20 })]));
+    await waitFor(() => expect(puts().map(({ body }) => body)).toEqual([toSend({ x: 30, y: 20.5 })]));
     expect(document.querySelector("[data-live-ask]")).not.toHaveAttribute("open");
-  });
-
-  it.each(["revision_conflict", "record_identity_conflict"])("lädt nach %s neu und lässt jeden Entwurf stehen", async (error) => {
-    await openWithWidget();
-    openView("Widgets");
-    fireEvent.change(await screen.findByRole("textbox", { name: "Einträge" }), { target: { value: "7" } });
-    openEditor();
-    await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
-    fireEvent.change(document.querySelector("[data-scene-toolbar] .scene-box-settings select")!, { target: { value: "9:16" } });
-    expect([...getDraftSnapshot()].filter(([, { dirty }]) => dirty).map(([name]) => name).sort()).toEqual(["scene", "widgets"]);
-
-    // Die Meldung mit „Neu laden“ verwürfe den Entwurf der Seite „Widgets“; sie darf auch nicht kurz erscheinen.
-    const offer = vi.spyOn(toast, "sticky");
-    stored = [widget({ revision: 5, place: { x: 40, y: 40, sw: 25 } })];
-    refuse = () => { refuse = null; return Response.json({ error }, { status: 409 }); };
-    await type("Wortliste X %", "30");
-    await screen.findByText(conflictText);
-    await waitFor(() => expect(frame()).toHaveStyle({ left: "40%", top: "40%", width: "25%" }));
-    expect(offer).not.toHaveBeenCalled();
-    expect([...getDraftSnapshot()].filter(([, { dirty }]) => dirty).map(([name]) => name).sort()).toEqual(["scene", "widgets"]);
-    // Kein zweiter Versuch von selbst, und der nächste trifft den neuen Stand.
-    expect(puts()).toHaveLength(1);
-    await type("Wortliste X %", "30");
-    await waitFor(() => expect(puts()[1]).toEqual(toSend({ x: 30, y: 40, sw: 25 }, { expected_revision: 5 })));
   });
 
   it("nennt den Grund, wenn es das Widget nicht mehr gibt, und nimmt es weg", async () => {
     await openWithWidget();
     stored = [];
     drag(frame(), [50, 0]);
-    expect(await screen.findByText("Das Widget gibt es nicht mehr.")).toBeInTheDocument();
-    await waitFor(() => expect(document.querySelector(".scene-widget")).toBeNull());
+    await saveScene();
+    expect(await screen.findByText("„Wortliste“ gibt es nicht mehr. Nichts ist gespeichert.")).toBeInTheDocument();
+    expect(document.querySelector(".scene-widget")).toBeNull();
     expect(rowNames()).toEqual(["Topfi", "Raid"]);
   });
 
-  it("springt bei einem anderen Fehler zurück", async () => {
+  it("behält den Entwurf nach einem anderen Fehler und nennt den Grund", async () => {
     await openWithWidget();
-    refuse = () => Response.json({ error: "validation_failed", fields: [{ field: "place", code: "range" }] }, { status: 400 });
+    refuse = () => Response.json({ error: "channel_suspended", kind: "widget", id: 7 }, { status: 409 });
     drag(frame(), [50, 0]);
-    expect(await screen.findByText("Der Platz liegt außerhalb des erlaubten Bereichs.")).toBeInTheDocument();
-    await waitFor(() => expect(frame()).toHaveStyle({ left: "10%" }));
+    await saveScene();
+    expect(await screen.findByText(/^„Wortliste“.+ Nichts ist gespeichert\.$/u)).toBeInTheDocument();
+    expect(frame()).toHaveStyle({ left: "15%" });
   });
 });
 
@@ -351,7 +332,7 @@ describe("Auswahl und Sichtbarkeit", () => {
     expect(frame()).toHaveClass("is-off");
     expect(frame()).toHaveTextContent("Wortliste · ausgeblendet");
     drag(frame(), [50, 0]);
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
+    expect(await saveScene()).toEqual(toSend({ x: 15 }));
   });
 
   it("zeigt die nächste Zeile, wenn das einzige gezeigte Widget verschwindet", async () => {
@@ -360,6 +341,7 @@ describe("Auswahl und Sichtbarkeit", () => {
     fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
     stored = [];
     drag(frame(), [50, 0]);
+    await saveScene();
     await waitFor(() => expect(target("topfi")).toBeInTheDocument());
     expect(row("topfi")).toHaveAttribute("aria-current", "true");
   });
@@ -443,7 +425,7 @@ describe("Zeichnung", () => {
     expect(frame()).toHaveTextContent("Sponsoren");
     expect(frame().style.aspectRatio).toBe("4 / 1");
     drag(frame(), [50, 0]);
-    await waitFor(() => expect(puts()).toEqual([toSend({ x: 15, y: 20, sw: 20 })]));
+    expect(await saveScene()).toEqual(toSend({ x: 15 }));
   });
 
   it("skaliert die Schicht auf die Breite des Rahmens und zeichnet beim Ziehen und Speichern nicht neu", async () => {
@@ -452,15 +434,14 @@ describe("Zeichnung", () => {
     const drawn = vi.mocked(widgetRender.renderWidgets).mock.calls.length;
     expect(drawn).toBeGreaterThan(0);
     drag(frame(), [50, 10]);
-    await waitFor(() => expect(stored[0]!.place.x).toBe(15));
-    await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+    await saveScene();
+    expect(stored[0]!.place.x).toBe(15);
     expect(widgetRender.renderWidgets).toHaveBeenCalledTimes(drawn);
   });
 });
 
 describe("Zusammen mit der Seite „Widgets“", () => {
   const nameField = () => screen.findByRole("textbox", { name: "Name, auch im Overlay" });
-  const save = () => fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
 
   it("gelingt dort ein Speichern, dessen Eingabe vor dem Verschieben begann, und lässt den Platz stehen", async () => {
     await openWithWidget();
@@ -469,24 +450,29 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     openEditor();
     await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
     drag(frame(), [50, 0]);
-    await waitFor(() => expect(stored[0]!.revision).toBe(4));
+    await saveScene();
+    expect(stored[0]!.revision).toBe(4);
     openView("Widgets");
     expect(await nameField()).toHaveValue("Wörter");
-    save();
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(puts()[1]?.body).toEqual({ name: "Wörter", expected_revision: 4, expected_record_id: "record-a" }));
     await waitFor(() => expect(stored[0]).toMatchObject({ name: "Wörter", revision: 5, place: { x: 15, y: 20, sw: 20 } }));
   });
 
-  it("kommt eine ruhende Verschiebung auch an, wenn man die Szene sofort verlässt", async () => {
+  it("bleibt der Entwurf dort stehen, wenn die Szene nach einem Konflikt neu lädt", async () => {
+    vi.stubGlobal("confirm", () => true);
     await openWithWidget();
-    fireEvent.click(row("widget:7"));
-    fireEvent.keyDown(frame(), { key: "ArrowRight" });
     openView("Widgets");
     fireEvent.change(await nameField(), { target: { value: "Wörter" } });
-    await waitFor(() => expect(stored[0]!.revision).toBe(4));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled());
-    save();
-    await waitFor(() => expect(stored[0]).toMatchObject({ name: "Wörter", revision: 5, place: { x: 10.5, y: 20, sw: 20 } }));
+    openEditor();
+    await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+    stored = [widget({ revision: 5, place: { x: 40, y: 40, sw: 25 } })];
+    await type("Wortliste X %", "30");
+    await saveScene();
+    await screen.findByText(/^„Wortliste“ wurde inzwischen geändert\./u);
+    expect(frame()).toHaveStyle({ left: "30%", top: "40%", width: "25%" });
+    openView("Widgets");
+    expect(await nameField()).toHaveValue("Wörter");
   });
 
   it("öffnet „In der Szene platzieren“ das Widget gewählt und fokussiert, auch wenn es dort ausgeblendet ist", async () => {
@@ -527,8 +513,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
       expect(frame()).toHaveFocus();
       row("41").focus();
       drag(frame(), [50, 0]);
-      await waitFor(() => expect(stored[0]!.revision).toBe(4));
-      await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
+      await saveScene();
       expect(row("41")).toHaveFocus();
     });
 

@@ -25,8 +25,6 @@ interface AlertOverviewProps {
   media: readonly EditorMedia[];
   savedSceneSize: CanvasSize;
   pendingIds: ReadonlySet<number>;
-  /** Alerts, deren Platz in der Szene gerade gespeichert wird. */
-  placingIds: ReadonlySet<number>;
   deletePending: boolean;
   alertsLoadError: boolean;
   alertsLoading: boolean;
@@ -47,7 +45,7 @@ interface AlertOverviewProps {
 }
 
 /** Die Galerie der Alerts, dazu der offene Alert-Editor. */
-export function AlertOverview({ store, active, children, alerts, media, savedSceneSize, pendingIds, placingIds, deletePending, alertsLoadError,
+export function AlertOverview({ store, active, children, alerts, media, savedSceneSize, pendingIds, deletePending, alertsLoadError,
   alertsLoading, topfiSubtitles, topfiPreviewUrl, topfiWidgetStatus, alertReloading, onCreate, onOpen, onDuplicate, onDelete, onReloadAlert,
   onRetryAlerts, onPlaceTopfi, onOpenTopfiSettings, scenes, onShowInScene }: AlertOverviewProps) {
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
@@ -93,7 +91,7 @@ export function AlertOverview({ store, active, children, alerts, media, savedSce
       </div>
       <div className="alert-tiles" data-alert-list aria-label="Alerts" role="list">
         {shownAlerts.map((alert) => <AlertTile key={alert.id} alert={alert} media={media} savedSceneSize={savedSceneSize} pending={pendingIds.has(alert.id)}
-          deletePending={deletePending} active={!editorOpen && active} placementBusy={placingIds.has(alert.id)}
+          deletePending={deletePending} active={!editorOpen && active}
           scenes={several} onShowInScene={() => onShowInScene(alert)}
           onOpen={() => onOpen(alert)} onDuplicate={() => onDuplicate(alert)} onDelete={() => onDelete(alert)} />)}
         {showTopfi && <TopfiTile savedSceneSize={savedSceneSize} widgetStatus={topfiWidgetStatus} previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles}
@@ -166,7 +164,6 @@ interface AlertTileProps {
   scenes: readonly OverlayInfo[] | undefined;
   onShowInScene: () => void;
   pending: boolean;
-  placementBusy: boolean;
   deletePending: boolean;
   active: boolean;
   onOpen: () => void;
@@ -174,7 +171,7 @@ interface AlertTileProps {
   onDelete: () => void;
 }
 
-const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, scenes, pending, placementBusy, deletePending, active, onOpen, onDuplicate, onDelete,
+const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, scenes, pending, deletePending, active, onOpen, onDuplicate, onDelete,
   onShowInScene }: AlertTileProps) {
   const scene = useMemo(() => resolveEditorScene(alert.doc, media, savedSceneSize, tilePreviewType(alert), "normal"),
     [alert, media, savedSceneSize]);
@@ -188,7 +185,7 @@ const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, scenes
     onFocus={(event) => watch(event.currentTarget, true)}
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) watch(event.currentTarget, false); }}>
     <button type="button" className="alert-tile-open" data-alert-open={alert.id} aria-label={`${alert.name} öffnen`}
-      title={placementBusy ? "Platzierung wird gespeichert" : `${alert.name} öffnen`} disabled={placementBusy} onClick={onOpen}>
+      title={`${alert.name} öffnen`} onClick={onOpen}>
       <ScenePreview scene={scene} canvasSize={scene.canvas} ariaLabel={`Vorschau: ${alert.name}`} muted
         ttsActive={alert.doc.tts.enabled} active={active} autoplay={false} videoPreload="metadata"
         style={{ aspectRatio: `${String(scene.canvas.w)} / ${String(scene.canvas.h)}` }} />

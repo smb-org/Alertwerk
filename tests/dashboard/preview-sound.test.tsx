@@ -56,7 +56,7 @@ describe("Vorschau: Ton und Videos", () => {
     store.actions.setPreview({ sound });
     const view = renderDashboard(<AlertEditor store={store} media={media} voices={[]} onClose={() => undefined}
       onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
-      onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
+      alertReloading={false} testSending={false}
       onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false}
       onBackgroundChange={() => undefined} />);
     const layer = (id: string): HTMLElement => document.querySelector<HTMLElement>(`[data-canvas] [data-layer-id="${id}"]`)!;
@@ -243,7 +243,7 @@ describe("Vorschau: Ton und Videos", () => {
       { duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true } }) });
     renderDashboard(<AlertEditor store={store} media={trimmed} voices={[]} onClose={() => undefined}
       onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
-      onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
+      alertReloading={false} testSending={false}
       onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false}
       onBackgroundChange={() => undefined} />);
     act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });

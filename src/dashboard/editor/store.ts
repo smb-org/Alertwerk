@@ -9,17 +9,6 @@ export interface EditorAlertIdentity {
   revision: number;
 }
 
-export interface EditorBoxState {
-  w: number;
-  h: number;
-  preset: string;
-  savedW: number;
-  savedH: number;
-  savedPreset: string;
-  revision: number;
-  blockTerms: string[];
-}
-
 /** Which tab of the right panel is shown. Pure editor state: not part of document, history or `dirty`. */
 export type PanelTab = "layer" | "alert";
 
@@ -41,8 +30,8 @@ export interface EditorSnapshot {
   openCount: number;
   savedSnapshot: string;
   dirty: boolean;
-  box: EditorBoxState;
-  boxDirty: boolean;
+  /** Gesperrte Begriffe des Kanals; die Vorschau spricht sie nicht. */
+  blockTerms: readonly string[];
   zoom: string;
   /**
    * `waiting`: playing, but clock and sound hold until the voice is there (`preview-voice.ts`) and the videos at its
@@ -63,8 +52,6 @@ export interface EditorSnapshot {
   hiddenLayers: ReadonlySet<string>;
   lockedLayers: ReadonlySet<string>;
   invalidLayerIds: ReadonlySet<string>;
-  configConflict: boolean;
-  configConflictRevision: number | null;
   editorConflict: boolean;
   editorOpen: boolean;
 }
@@ -77,7 +64,7 @@ interface EditorHistoryEntry {
 export interface EditorStoreOptions {
   doc?: AlertDocument;
   name?: string;
-  box?: Partial<EditorBoxState>;
+  blockTerms?: readonly string[];
   alert?: Partial<EditorAlertIdentity>;
 }
 
@@ -104,15 +91,13 @@ export interface EditorStore {
     setPanelTab: (tab: PanelTab) => void;
     /** Opens the tab of a field, scrolls to it and focuses it; changes nothing in the document. */
     reveal: (target: RevealTarget) => void;
-    setBox: (box: Partial<EditorBoxState>) => void;
-    setBoxSaved: (box: Partial<EditorBoxState>, options?: { preserveConflict?: boolean }) => void;
-    acknowledgeBoxSaved: (submitted: { w: number; h: number; preset: string }, metadata: { revision: number; blockTerms: string[] }) => void;
+    setBlockTerms: (blockTerms: readonly string[]) => void;
     setZoom: (zoom: string) => void;
     setPreview: (preview: Partial<EditorSnapshot["preview"]>) => void;
     setPreviewTime: (milliseconds: number) => void;
     /** `null` vergisst eine Stimme, deren Datei sich nicht laden ließ. */
     setVoiceAudio: (key: string, audio: VoiceAudio | null) => void;
-    setConflict: (kind: "box" | "editor", visible: boolean, revision?: number) => void;
+    setConflict: (visible: boolean) => void;
     setEditorOpen: (open: boolean) => void;
     setInvalidLayer: (id: string, invalid: boolean) => void;
     toggleHiddenLayer: (id: string) => void;
@@ -127,10 +112,6 @@ export interface EditorStore {
     clearHistory: () => void;
   };
 }
-
-const defaultBox: EditorBoxState = {
-  w: 1920, h: 1080, preset: "16:9", savedW: 1920, savedH: 1080, savedPreset: "16:9", revision: 1, blockTerms: []
-};
 
 const defaultDoc: AlertDocument = {
   v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
@@ -159,7 +140,6 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
   function update(next: Partial<EditorSnapshot>): void {
     state = { ...state, ...next };
     state.dirty = isDirty(state);
-    state.boxDirty = isBoxDirty(state.box);
     state.canUndo = historyBack > 0;
     state.canRedo = historyForward > 0;
     publish();
@@ -344,24 +324,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const main = state.doc?.layers.find((layer) => layer.type === "text" && layer.role === "main");
       if (main) update({ ...selection([main.id]), panelTab: "layer", reveal: { target } });
     },
-    setBox(box) { update({ box: { ...state.box, ...box } }); },
-    setBoxSaved(box, options = {}) {
-      const next = { ...state.box, ...box };
-      next.savedW = next.w;
-      next.savedH = next.h;
-      next.savedPreset = next.preset;
-      const preserveConflict = options.preserveConflict ?? false;
-      update({ box: next, configConflict: preserveConflict,
-        configConflictRevision: preserveConflict ? state.configConflictRevision : null });
-    },
-    acknowledgeBoxSaved(submitted, metadata) {
-      const next = { ...state.box, savedW: submitted.w, savedH: submitted.h, savedPreset: submitted.preset,
-        revision: metadata.revision, blockTerms: [...metadata.blockTerms] };
-      state = { ...state, box: next, configConflict: false, configConflictRevision: null };
-      state.dirty = isDirty(state);
-      state.boxDirty = isBoxDirty(next);
-      publish();
-    },
+    setBlockTerms(blockTerms) { update({ blockTerms }); },
     setZoom(zoom) { update({ zoom }); },
     setPreview(preview) {
       const next = { ...state.preview, ...preview };
@@ -378,13 +341,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       if (audio) voiceAudios.set(key, audio); else voiceAudios.delete(key);
       update({ voiceAudios });
     },
-    setConflict(kind, visible, revision) {
-      if (kind === "box") {
-        const conflictRevision = visible ? revision === undefined ? state.configConflictRevision
-          : Math.max(state.configConflictRevision ?? 0, revision) : null;
-        update({ configConflict: visible, configConflictRevision: conflictRevision });
-      } else update({ editorConflict: visible });
-    },
+    setConflict(visible) { update({ editorConflict: visible }); },
     setEditorOpen(open) { update({ editorOpen: open }); },
     setInvalidLayer(id, invalid) {
       const invalidLayerIds = new Set(state.invalidLayerIds);
@@ -458,7 +415,6 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
 }
 
 function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
-  const box = { ...defaultBox, ...(options.box ?? {}) };
   const doc = options.doc ? clone(options.doc) : null;
   const name = options.name ?? "Neuer Alert";
   const state: EditorSnapshot = {
@@ -467,14 +423,13 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     openCount: 0,
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: editorSnapshotOf(doc, name), dirty: false,
-    box, boxDirty: false, zoom: "100",
+    blockTerms: options.blockTerms ?? [], zoom: "100",
     preview: { playing: false, waiting: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     voiceAudios: new Map(),
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
-    configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false
+    editorConflict: false, editorOpen: false
   };
   state.dirty = isDirty(state);
-  state.boxDirty = isBoxDirty(box);
   return state;
 }
 
@@ -523,15 +478,11 @@ function editorState(state: EditorSnapshot): string {
 }
 
 function isDirty(state: EditorSnapshot): boolean {
-  return state.doc !== null && editorState(state) !== state.savedSnapshot || isBoxDirty(state.box);
+  return state.doc !== null && editorState(state) !== state.savedSnapshot;
 }
 
 function historyEntry(state: EditorSnapshot): EditorHistoryEntry {
   return { doc: clone(state.doc), name: state.name };
-}
-
-function isBoxDirty(box: EditorBoxState): boolean {
-  return box.w !== box.savedW || box.h !== box.savedH || box.preset !== box.savedPreset;
 }
 
 function clone<T>(value: T): T {
