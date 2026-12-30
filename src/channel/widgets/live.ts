@@ -5,7 +5,7 @@ import { socketOverlay } from "../delivery";
 import { parseJson } from "../helpers";
 import { supportsWebPages, supportsWidgets } from "../overlay-caps";
 import { overlayExists, readOverlay, readOverlays } from "../overlays/read";
-import { readAddresses, shownAddress } from "./addresses";
+import { shownAddress } from "./addresses";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
 import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
@@ -81,7 +81,7 @@ export function writeShown(ctx: WidgetContext, id: number, now: number,
   if (wanted.length === 0) return { ok: false, error: "widget_not_placed", status: 409 };
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  if (serverKind(row.kind).isEmpty(settings, readAddresses(ctx).has(row.record_id))) return { ok: false, error: "widget_empty", status: 409 };
+  if (serverKind(row.kind).isEmpty(settings, shownAddress(ctx, row.record_id) !== null)) return { ok: false, error: "widget_empty", status: 409 };
 
   // Later than any given out before, also within one millisecond: a page tells by it that the widget was hidden in between.
   const since = Math.max(now, ctx.runtime.lastSince + 1);

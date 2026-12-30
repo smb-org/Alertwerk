@@ -189,6 +189,29 @@ describe("einblenden", () => {
     expect(await listed(channel)).toMatchObject({ shown_in: ["main"], place: { x: 20 } });
   });
 
+  it("lässt sich nichts, dessen Host inzwischen gesperrt ist, bis er wieder frei ist", async () => {
+    const channel = await addChannel();
+    const block = async (origins: string): Promise<void> => { await channel.rpc.setActionEnvironmentForTest!({ TOPFI_ALLOWED_ORIGINS: origins }); };
+    const made = await create(channel, { address: ADDRESS });
+    const stored = await addressesOf(channel);
+    await block(`https://${HOST}`);
+    expect(await listed(channel)).toEqual({ ...made, address_host: null, address_revision: null });
+    expect(await answerOf(send(channel, "POST", `/widgets/${String(made.id)}/show`))).toEqual([409, { error: "widget_empty" }]);
+    expect(await putWidgetInScene(channel, made, "main", { x: { from: 3, to: 20 }, shown: true }))
+      .toEqual({ status: 409, body: { error: "widget_empty", kind: "widget", id: made.id } });
+    expect(await addressesOf(channel)).toEqual(stored);
+
+    await block("");
+    expect(await listed(channel)).toEqual(made);
+    expect((await send(channel, "POST", `/widgets/${String(made.id)}/show`)).status).toBe(204);
+
+    // Die gesperrte Adresse bleibt die, die im Verlauf als „vorher“ steht.
+    await block(`https://${HOST}`);
+    const changed = await changeWidget(channel, await listed(channel), { address: OTHER });
+    expect(changed).toMatchObject({ address_host: "anders.example", address_revision: changed.revision });
+    expect(await lastSummary(channel)).toEqual({ fields: ["address"], address_host: "anders.example", address_host_before: HOST });
+  });
+
   it("und eine neue Adresse erfahren die offenen Seiten sofort", async () => {
     const channel = await addChannel();
     const made = await create(channel, { address: ADDRESS });

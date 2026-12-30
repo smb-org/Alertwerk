@@ -13,7 +13,7 @@ import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetDenied, overlayWidgetOutdated } from "../overlay-caps";
 import { readOverlays } from "../overlays/read";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
-import { addressHost, checkAddress, readAddresses, removeAddress, setAddress } from "./addresses";
+import { addressHost, checkAddress, readAddresses, removeAddress, setAddress, usableAddress } from "./addresses";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
@@ -195,7 +195,7 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
   return (row) => {
     const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
     const { places, shownIn } = scenesOf(id);
-    const address = addresses.get(record_id);
+    const address = usableAddress(ctx, addresses.get(record_id));
     dataOf ??= currentData(ctx);
     return {
       id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
