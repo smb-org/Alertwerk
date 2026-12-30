@@ -190,7 +190,8 @@ describe("Die Szene des Alerts ist zu, eine andere offen", () => {
     const again = await test.connect();
     expect(await test.ticks(60_000, again)).toHaveLength(1);
     expect(await test.outcome("first")).toEqual({ status: "expired", reason: "scene_closed" });
-    expect(await test.expiredAfter("first")).toBeGreaterThanOrEqual(60_000);
+    // From the start on: waiting for a page can move the clock a little before the event comes in.
+    expect(Number((await test.render("first")).at) - test.start).toBeGreaterThanOrEqual(60_000);
   });
 
   it("ein nicht fälliges Ereignis weckt nicht, auch nicht nach einem Alarm zwischendurch", async () => {
