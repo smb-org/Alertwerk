@@ -1,10 +1,10 @@
-import type { BrowserContext, Page, WebSocket } from "@playwright/test";
+import type { BrowserContext, Locator, Page, WebSocket } from "@playwright/test";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { OVERLAY_NAME_MAX, type OverlayInfo } from "../../src/shared/overlays";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
-import { edgesOf, expectFocusVisible, layoutOf } from "./layout";
-import { openScene, openView } from "./navigation";
+import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
+import { openLine, openScene, openView } from "./navigation";
 import { settingsPath, type E2ESession } from "./session";
 
 /* Der Ort „Szenen“ im Dashboard neben echten Overlay-Seiten. */
@@ -23,12 +23,17 @@ async function signIn(page: Page): Promise<void> {
   await removeOwn(page);
 }
 
+const send = (page: Page, method: string, path: string, body: unknown) => page.evaluate(async ([method, path, body]) => {
+  const response = await fetch(`/api/c/4567${path}`, { method,
+    ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
+  return { status: response.status, text: await response.text() };
+}, [method, path, JSON.stringify(body)] as const);
+
+const statusOf = async (page: Page, method: string, path: string, body: unknown): Promise<number> =>
+  (await send(page, method, path, body)).status;
+
 async function api<T = unknown>(page: Page, method: string, path: string, body: unknown = {}): Promise<T> {
-  const result = await page.evaluate(async ([method, path, body]) => {
-    const response = await fetch(`/api/c/4567${path}`, { method,
-      ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
-    return { status: response.status, text: await response.text() };
-  }, [method, path, JSON.stringify(body)] as const);
+  const result = await send(page, method, path, body);
   expect(result.status, `${method} ${path}: ${result.text}`).toBeLessThan(300);
   return (result.text ? JSON.parse(result.text) : null) as T;
 }
@@ -40,16 +45,27 @@ const alertsOf = async (page: Page) => (await api<{ alerts: Array<Stored & { doc
   page, "GET", "/alerts")).alerts;
 const widgetsOf = async (page: Page): Promise<WidgetView[]> => (await api<{ widgets: WidgetView[] }>(page, "GET", "/widgets")).widgets;
 
-/** Räumt Widgets, eigene Szenen und eigene Alerts weg, auch die eines abgebrochenen Laufs. */
+/** Räumt Widgets, eigene Regeln, Szenen und Alerts weg, auch die eines abgebrochenen Laufs. */
 async function removeOwn(page: Page): Promise<void> {
   const expected = ({ revision, record_id }: { revision: number | null; record_id: string | null }) =>
     ({ expected_revision: revision, expected_record_id: record_id });
   for (const widget of await widgetsOf(page)) await api(page, "DELETE", `/widgets/${String(widget.id)}`, expected(widget));
-  for (const scene of await scenesOf(page)) {
+  // Eine Regel hält ihren Alert fest und geht deshalb vor ihm.
+  for (const rule of (await api<{ rules: Stored[] }>(page, "GET", "/rules")).rules) {
+    if (rule.name?.startsWith(MARK)) await api(page, "DELETE", `/rules/${String(rule.id)}`, expected(rule));
+  }
+  // Eine Szene, in der Topfi liegt, lässt sich nicht löschen.
+  const scenes = await scenesOf(page);
+  if (scenes.some(({ name, topfi }) => topfi && name.startsWith(MARK))) {
+    await api(page, "PUT", "/topfi/overlay", { overlay: "main" });
+  }
+  for (const scene of scenes) {
     if (scene.name.startsWith(MARK)) await api(page, "DELETE", `/overlays/${scene.key}`, expected(scene));
   }
   for (const alert of await alertsOf(page)) {
-    if (alert.name.startsWith(MARK)) await api(page, "DELETE", `/alerts/${String(alert.id)}`, expected(alert));
+    if (!alert.name.startsWith(MARK)) continue;
+    // Ein abgebrochener Test hält seinen Alert noch bis zur Frist.
+    await expect.poll(() => statusOf(page, "DELETE", `/alerts/${String(alert.id)}`, expected(alert)), { timeout: 30_000 }).toBeLessThan(300);
   }
 }
 
@@ -293,5 +309,362 @@ for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]]
     await openScene(page, scene.key);
     await waitForPlacements(page);
     await check("editor", ["[data-scene-head]", "[data-scene-toolbar]", "[data-scene-view]"]);
+  });
+}
+
+/** Schaltet einen Alert in einer Szene, auf Wunsch samt Platz. */
+async function switchAlert(page: Page, overlay: string, id: number, on: boolean, place?: { x: number; y: number; sw: number }): Promise<void> {
+  const { revision, record_id } = (await alertsOf(page)).find((alert) => alert.id === id)!;
+  await api(page, "PUT", "/alerts/places", { overlay,
+    alerts: [{ id, expected_revision: revision, expected_record_id: record_id, on, ...place }] });
+}
+
+/** Ein Hot Words, das in den genannten Szenen liegt. */
+async function addWidget(page: Page, name: string, overlays: string[]): Promise<WidgetView> {
+  let widget = await api<WidgetView>(page, "POST", "/widgets",
+    { kind: "hot_words", name, settings: widgetKindInfo("hot_words")!.defaults() });
+  for (const overlay of overlays) {
+    widget = await api<WidgetView>(page, "PUT", `/widgets/${String(widget.id)}`,
+      { overlay, place: { x: 5, y: 5, sw: 30 }, expected_revision: widget.revision, expected_record_id: widget.record_id });
+  }
+  // Bis die Abos abgeglichen sind, ließe sich Hot Words nicht einblenden.
+  await expect.poll(async () => (await widgetsOf(page)).find(({ id }) => id === widget.id)!.chat).toBe("local");
+  return widget;
+}
+
+/** Die Szenen, die dieser Kanal außer den eigenen dieser Spec hat: Erst ohne sie sind Zählungen eindeutig. */
+async function onlyFirstScene(page: Page): Promise<OverlayInfo> {
+  const scenes = await scenesOf(page);
+  expect(scenes.map(({ key }) => key)).toEqual(["main"]);
+  return scenes[0]!;
+}
+
+/** Spielt den Alert als Test und nennt die Nummer des Ereignisses. */
+async function playTest(page: Page, id: number): Promise<number> {
+  await api(page, "POST", "/test", { type: "alertwerk.test", force_alert_id: id, run_fx: false });
+  return (await api<{ events: Array<{ seq: number }> }>(page, "GET", "/events?limit=1")).events[0]!.seq;
+}
+
+/** Wartet, bis der Test überall zu Ende ist: Erst dann steht fest, was das Ereignis nennt. */
+async function waitForEnd(page: Page, seq: number): Promise<void> {
+  await expect.poll(async () => (await api<{ event: { status: string } }>(page, "GET", `/events/${String(seq)}`)).event.status,
+    { timeout: 30_000 }).toBe("done");
+}
+
+const headerStatus = (page: Page) => page.locator("[data-shell-status]");
+const stage = (page: Page) => page.locator(".lv-stage");
+const sceneSelect = (page: Page) => page.getByRole("combobox", { name: "Szene auf der Bühne" });
+const widgetRow = (page: Page, name: string) => page.locator(".lv-widgets li").filter({ hasText: name });
+
+test("an alert that is on in no scene is warned about in the gallery and the rule, and the jump leads to its eye", async ({ page }) => {
+  await signIn(page);
+  const first = await onlyFirstScene(page);
+  const name = `${MARK} Niemand`;
+  const id = await addAlert(page, name, "Nirgends");
+  // Ausgeschaltet, damit keine andere Spec über diese Regel stolpert.
+  const rule = await api<{ id: number }>(page, "POST", "/rules", { event_type: "channel.raid", name: `${MARK} Regel`,
+    enabled: false, priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: id }] }], expected_revision: 0 });
+  await addScene(page, `${MARK} Zweite`);
+  await page.reload();
+
+  const places = page.locator(`[data-alert-id="${String(id)}"] [data-alert-scenes]`);
+  const warning = "In keiner Szene eingeschaltet, ist nirgends zu sehen";
+  await openView(page, "alerts");
+  await expect(places).toHaveText(`in ${first.name}`);
+  await openScene(page);
+  await waitForPlacements(page);
+  await eye(page, `${name} in ${first.name} ausschalten`).click();
+  await expect(eye(page, `${name} in ${first.name} einschalten`)).toHaveAttribute("aria-pressed", "false");
+  await openView(page, "alerts");
+  await expect(places).toContainText(warning);
+
+  await openView(page, "rules");
+  await openLine(page, "channel.raid");
+  await page.locator(`#rules [data-rule-id="${String(rule.id)}"] .rule-info`).click();
+  await expect(page.locator("[data-scene-note]")).toHaveText(warning);
+
+  await openView(page, "alerts");
+  await page.getByRole("button", { name: `Zu den Szenen: ${name}` }).click();
+  await waitForPlacements(page);
+  // Die Zahlenfelder gehören dem Gewählten.
+  await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(id)}"]`)).toBeVisible();
+  await eye(page, `${name} in ${first.name} einschalten`).click();
+  await expect(eye(page, `${name} in ${first.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
+  await openView(page, "alerts");
+  await expect(places).toHaveText(`in ${first.name}`);
+  await openView(page, "rules");
+  await expect(page.locator("[data-scene-note]")).toHaveCount(0);
+});
+
+test("a widget in two scenes says where it is shown, and „Überall einblenden“ reaches both pages", async ({ page, context }) => {
+  await signIn(page);
+  const first = await onlyFirstScene(page);
+  const scene = await addScene(page, `${MARK} Ecke`);
+  const widget = await addWidget(page, `${MARK} Wörter`, ["main", scene.key]);
+  const main = await openOverlay(context, await mainUrl(page));
+  const further = await openOverlay(context, scene.url!);
+  const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
+  await api(page, "POST", `/widgets/${String(widget.id)}/show`, { overlay: "main" });
+  await page.reload();
+
+  await expect(shownOn(main.overlay)).toBeVisible();
+  await expect(shownOn(further.overlay)).toHaveCount(0);
+  const partly = `in 1 von 2 Szenen (${first.name})`;
+  await openView(page, "desk");
+  await expect(widgetRow(page, widget.name)).toContainText(partly);
+  await openView(page, "widgets");
+  const panel = page.locator('[data-panel="widgets"]');
+  await expect(panel).toContainText(partly);
+  await expect(panel.getByRole("button", { name: `In ${scene.name} platzieren`, exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "In der Szene platzieren" })).toHaveCount(0);
+
+  await openView(page, "desk");
+  await page.getByRole("button", { name: `Überall einblenden: ${widget.name}` }).click();
+  await expect(shownOn(further.overlay)).toBeVisible();
+  await expect(shownOn(main.overlay)).toBeVisible();
+  await expect(widgetRow(page, widget.name)).toContainText(`in ${first.name}, ${scene.name}`);
+  await expect(page.getByRole("button", { name: `Überall einblenden: ${widget.name}` })).toHaveCount(0);
+  // Der Link ist weg, der Fokus steht auf dem Schalter.
+  await expect(page.getByRole("button", { name: `Ausblenden: ${widget.name}` })).toBeFocused();
+
+  await page.getByRole("button", { name: `Ausblenden: ${widget.name}` }).click();
+  await expect(shownOn(main.overlay)).toHaveCount(0);
+  await expect(shownOn(further.overlay)).toHaveCount(0);
+});
+
+test("the desk stage shows the chosen scene, replay plays in every scene, and the event names them", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  const first = await onlyFirstScene(page);
+  const id = await addAlert(page, `${MARK} Bühne`, "Auf der Bühne");
+  const scene = await api<OverlayInfo>(page, "POST", "/overlays", { name: `${MARK} Hochkant`, w: 720, h: 1280 });
+  const unused = await addScene(page, `${MARK} Leer`);
+  await switchAlert(page, scene.key, id, true, { x: 50, y: 50, sw: 40 });
+  const main = await openOverlay(context, await mainUrl(page));
+  const further = await openOverlay(context, scene.url!);
+  const seq = await playTest(page, id);
+  await waitForEnd(page, seq);
+  await page.reload();
+  await openView(page, "desk");
+
+  const area = stage(page).locator(".lv-area");
+  const layer = area.locator("[data-layer-id]").filter({ hasText: "Auf der Bühne" });
+  const boxes = async () => {
+    const [frame, shown, text] = [(await stage(page).locator(".lv-frame").boundingBox())!,
+      (await area.boundingBox())!, (await layer.boundingBox())!];
+    return { width: shown.width / frame.width, left: (text.x - shown.x) / shown.width };
+  };
+  await expect(sceneSelect(page)).toHaveValue("main");
+  await expect(layer).toBeVisible();
+  await expect(area).not.toHaveAttribute("data-outline", "true");
+  const inFirst = await boxes();
+  expect(inFirst.width).toBeCloseTo(1, 2);
+
+  await sceneSelect(page).selectOption(scene.key);
+  await expect(area).toHaveAttribute("data-outline", "true");
+  await expect(layer).toBeVisible();
+  // Hochkant in 16:9: die Fläche schmal, der Alert darin an seinem eigenen Platz weiter rechts.
+  await expect.poll(async () => (await boxes()).width).toBeCloseTo(720 / 1280 / (16 / 9), 2);
+  expect((await boxes()).left).toBeGreaterThan(inFirst.left + .2);
+
+  await sceneSelect(page).selectOption(unused.key);
+  await expect(stage(page)).toContainText("In dieser Szene lief zuletzt nichts.");
+  await expect(stage(page)).toContainText("Diese Szene ist nicht geöffnet.", { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Nochmal abspielen" })).toBeDisabled();
+
+  // Die Wahl bleibt beim Neuladen.
+  await sceneSelect(page).selectOption(scene.key);
+  await page.reload();
+  await expect(sceneSelect(page)).toHaveValue(scene.key);
+  await expect(layer).toBeVisible();
+  const replay = page.getByRole("button", { name: "Nochmal abspielen" });
+  await expect(replay).toHaveAccessibleDescription("spielt in allen Szenen des Alerts");
+  await replay.click();
+  await expect.poll(() => [main.alerts().length, further.alerts().length]).toEqual([2, 2]);
+
+  await openView(page, "event-log");
+  await page.locator(`[data-event-log-list] .event-log-row[data-event-seq="${String(seq)}"]`).click();
+  const detail = page.locator("[data-event-log-detail]");
+  await expect(detail).toContainText(`${first.name} (beendet)`);
+  await expect(detail).toContainText(`${scene.name} (beendet)`);
+  await expect(detail).not.toContainText(unused.name);
+  await expect(detail).toContainText("„Erneut abspielen“ spielt in allen Szenen des Alerts.");
+});
+
+test("one closed page is no warning in the header, all pages closed is one, and „Verbindung“ lists each scene", async ({ page, context }) => {
+  // Kopf und Liste fragen den Status nur alle 15 Sekunden ab.
+  test.setTimeout(120_000);
+  await signIn(page);
+  const first = await onlyFirstScene(page);
+  const scene = await addScene(page, `${MARK} Zweite`);
+  const main = await openOverlay(context, await mainUrl(page));
+  const further = await openOverlay(context, scene.url!);
+  await page.reload();
+  const slow = { timeout: 40_000 };
+  await expect(headerStatus(page)).toHaveText("2 von 2 Szenen verbunden", slow);
+  await openView(page, "connection");
+  const state = (name: string) => page.locator(".ch-scenes li").filter({ hasText: name }).locator(".sc-state");
+  await expect(state(first.name)).toHaveText("verbunden", slow);
+  await expect(state(scene.name)).toHaveText("verbunden", slow);
+
+  await further.overlay.close();
+  await expect(headerStatus(page)).toHaveText("1 von 2 Szenen verbunden", slow);
+  await expect(state(scene.name)).toHaveText("nicht geöffnet", slow);
+  await expect(state(first.name)).toHaveText("verbunden");
+  await expect(page.locator("[data-overlay-warning]")).toHaveCount(0);
+
+  await main.overlay.close();
+  const chip = page.locator("[data-overlay-warning]");
+  await expect(chip).toHaveText("Keine Szene verbunden", slow);
+  await chip.click();
+  const popover = page.locator("[data-overlay-popover]");
+  await expect(popover).toContainText("Jede Szene hat ihre eigene Adresse.");
+  await popover.getByRole("link", { name: "Zu den Szenen" }).click();
+  await expect(page.locator(`[data-scene-row="${scene.key}"]`)).toBeVisible();
+  await expect(popover).toHaveCount(0);
+});
+
+test("Topfi moves from the page of one scene to the page of another", async ({ page, context }) => {
+  // Das Widget kommt aus dem Test, nichts geht an einen echten Dienst.
+  await context.route(/^https:\/\/topfi\.example\//u, (route) => route.fulfill({ contentType: "text/html", body: "<p>Widget</p>" }));
+  await signIn(page);
+  const first = await onlyFirstScene(page);
+  const scene = await api<OverlayInfo>(page, "POST", "/overlays", { name: `${MARK} Topfi`, w: 720, h: 1280 });
+  await api(page, "PUT", "/topfi/secrets", { overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
+    api_url: "https://topfi.example", api_key: "fixture-api-key" });
+  try {
+    await api(page, "PUT", "/topfi", { enabled: true });
+    const main = await openOverlay(context, await mainUrl(page));
+    const further = await openOverlay(context, scene.url!);
+    const widgetOn = (overlay: Page) => overlay.locator("iframe#topfi");
+    await expect(widgetOn(main.overlay)).toHaveCount(1, { timeout: 20_000 });
+    await expect(widgetOn(further.overlay)).toHaveCount(0);
+
+    await page.reload();
+    await openScene(page, scene.key);
+    await waitForPlacements(page);
+    await page.getByRole("button", { name: "Hierher legen: Topfi" }).click();
+    // Die Seite lädt dafür einmal neu, weil die Adresse in ihrer CSP steht.
+    await expect(widgetOn(further.overlay)).toHaveCount(1, { timeout: 20_000 });
+    await expect(widgetOn(main.overlay)).toHaveCount(0, { timeout: 20_000 });
+
+    await openView(page, "topfi");
+    await expect(page.getByRole("heading", { name: `So erscheint Topfi in „${scene.name}“` })).toBeVisible();
+    const preview = page.locator('[data-panel="topfi"] .scene-ratio-preview');
+    await expect.poll(async () => {
+      const box = await preview.boundingBox();
+      return box ? box.width / box.height : 0;
+    }).toBeCloseTo(720 / 1280, 1);
+    await openView(page, "alerts");
+    await expect(page.locator("[data-topfi-tile]")).toContainText(`liegt in „${scene.name}“`);
+    expect((await scenesOf(page)).map(({ topfi }) => topfi)).toEqual([false, true]);
+    expect(first.topfi).toBe(true);
+  } finally {
+    await api(page, "PUT", "/topfi/overlay", { overlay: "main" });
+    await api(page, "PUT", "/topfi", { enabled: false });
+    await api(page, "DELETE", "/topfi/secrets");
+  }
+});
+
+test("with one scene desk, widgets, gallery, header and connection show nothing about scenes", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  const first = await onlyFirstScene(page);
+  const id = await addAlert(page, `${MARK} Allein`, "Nur eine");
+  const widget = await addWidget(page, `${MARK} Wörter`, ["main"]);
+  const main = await openOverlay(context, await mainUrl(page));
+  const seq = await playTest(page, id);
+  await waitForEnd(page, seq);
+  await page.reload();
+  // Erst mit der gelesenen Liste sagt „nicht da“ etwas aus.
+  const listRead = () => page.waitForResponse((response) => response.url().endsWith("/api/c/4567/overlays"));
+  await expect(headerStatus(page)).toHaveText("Overlay verbunden · 1", { timeout: 30_000 });
+
+  let read = listRead();
+  await page.reload();
+  await openView(page, "desk");
+  await read;
+  await expect(stage(page).locator("[data-layer-id]").filter({ hasText: "Nur eine" })).toBeVisible();
+  await expect(page.locator(".lv-scene")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Nochmal abspielen" })).toHaveAccessibleDescription("");
+  await expect(widgetRow(page, widget.name)).toContainText("Ausgeblendet");
+  await expect(widgetRow(page, widget.name)).not.toContainText("Szene");
+
+  await openView(page, "widgets");
+  const panel = page.locator('[data-panel="widgets"]');
+  await expect(panel.getByRole("button", { name: "In der Szene platzieren" })).toBeVisible();
+  await expect(panel.locator(".wg-scenes")).toHaveCount(0);
+  await expect(panel.locator(".wg-state")).not.toContainText("Szene");
+
+  await openView(page, "alerts");
+  await expect(page.locator(`[data-alert-id="${String(id)}"]`)).toBeVisible();
+  await expect(page.locator("[data-alert-scenes]")).toHaveCount(0);
+  await expect(page.locator("[data-topfi-tile]")).toContainText("Feste Box · in der Szene platzierbar");
+
+  await openView(page, "connection");
+  await expect(page.locator(".ch-scenes li")).toHaveText([`${first.name}verbunden`]);
+
+  read = listRead();
+  await page.reload();
+  await openView(page, "event-log");
+  await page.locator(`[data-event-log-list] .event-log-row[data-event-seq="${String(seq)}"]`).click();
+  await read;
+  const detail = page.locator("[data-event-log-detail]");
+  await expect(detail).toContainText("Abspiel-ID");
+  await expect(detail.locator("dt").filter({ hasText: /^Szenen$/u })).toHaveCount(0);
+  expect(main.alerts()).toHaveLength(1);
+});
+
+for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]] as const) {
+  test(`desk, widgets, gallery and connection hold two scenes at ${String(width)} x ${String(height)}`, async ({ page, context }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    const long = (text: string) => `${MARK} ${text}`.padEnd(OVERLAY_NAME_MAX, "x");
+    const scene = await api<OverlayInfo>(page, "POST", "/overlays", { name: long("hochkant mit langem Namen"), w: 720, h: 1280 });
+    const id = await addAlert(page, `${MARK} Alert`, "Text");
+    const widget = await addWidget(page, `${MARK} Wörter`, ["main", scene.key]);
+    const nowhere = await addAlert(page, `${MARK} Nirgends`, "Text");
+    await switchAlert(page, "main", nowhere, false);
+    await switchAlert(page, scene.key, id, true);
+    await api(page, "POST", `/widgets/${String(widget.id)}/show`, { overlay: "main" });
+    const main = await openOverlay(context, await mainUrl(page));
+    await page.reload();
+
+    const check = async (name: string, panel: string, controls: Locator[], scrollsItself = false) => {
+      await page.evaluate(async () => { await document.fonts.ready; });
+      if (process.env.SHOT_DIR) {
+        await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}-${String(width)}x${String(height)}.png`, fullPage: true });
+      }
+      const { sideways, scrollers, sticking } = await layoutOf(page);
+      // Die Ereignis-Chips der Galerie rollen am Handy quer, so ist die Zeile gebaut.
+      expect(sideways.filter((item) => item !== "div.gallery-filter")).toEqual([]);
+      // Im Pult rollt der Ereignisstrom für sich.
+      if (!scrollsItself) expect({ sticking, scrollers: scrollers.filter((item) => item !== "Seite") })
+        .toEqual({ sticking: [], scrollers: [] });
+      await expect(page.locator(panel)).toBeVisible();
+      for (const control of controls) expect(await focusFaults(page, control)).toEqual([]);
+    };
+
+    await expect(headerStatus(page)).toHaveText("1 von 2 Szenen verbunden", { timeout: 30_000 });
+    await openView(page, "desk");
+    await expect(widgetRow(page, widget.name)).toContainText("in 1 von 2 Szenen");
+    await sceneSelect(page).selectOption(scene.key);
+    await expect(stage(page)).toContainText("Diese Szene ist nicht geöffnet.");
+    await check("pult", '[data-panel="desk"]',
+      [sceneSelect(page), page.getByRole("button", { name: `Überall einblenden: ${widget.name}` })], true);
+
+    await openView(page, "widgets");
+    await check("widgets", '[data-panel="widgets"]',
+      [page.getByRole("button", { name: `In ${scene.name} platzieren`, exact: true })]);
+
+    await openView(page, "alerts");
+    await expect(page.locator(`[data-alert-id="${String(nowhere)}"] [data-alert-scenes]`)).toContainText("In keiner Szene");
+    await check("galerie", '[data-panel="alerts"]', [page.getByRole("button", { name: `Zu den Szenen: ${MARK} Nirgends` })]);
+
+    await openView(page, "connection");
+    await expect(page.locator(".ch-scenes li")).toHaveCount(2);
+    await check("verbindung", '[data-panel="connection"]', [page.locator(".ch-scenes-link")]);
+    await main.overlay.close();
   });
 }
