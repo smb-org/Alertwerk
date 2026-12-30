@@ -45,8 +45,8 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
   const [refused, setRefused] = useState<Problems>({});
   /** Jeder gesehene Stand: Was geändert ist, misst sich an dem, mit dem die Eingabe begann, nicht am neuesten. */
   const seen = useRef(new Map<string, WidgetDraft<Fields>>());
-  /** Eine gerade gespeicherte Adresse, die noch im Feld stehen kann. */
-  const sent = useRef<string | null>(null);
+  /** Eine gerade gespeicherte Adresse, die noch im Feld stehen kann, und ihre Revision. */
+  const sent = useRef<{ address: string; address_revision: number | null } | null>(null);
   const server = useMemo(() => widget ? draftOf(widget, fields) : null, [widget, fields]);
 
   const { draft, setDraft, dirty, isSaving } = useDraft<WidgetDraft<Fields> | null>("widgets", server, {
@@ -66,12 +66,12 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
       }
       if (!saved) throw new Error("Die Änderungen konnten nicht gespeichert werden.");
       setRefused({});
+      const next = draftOf(saved, fields);
       if (changes.address) {
-        sent.current = changes.address;
+        sent.current = { address: changes.address, address_revision: next.address_revision };
         // Länger zu lesen als eine Bestätigung.
         toast(addressSavedText, "hint");
       } else toast("Änderungen gespeichert.");
-      const next = draftOf(saved, fields);
       seen.current.set(standOf(next), next);
       return next;
     }
@@ -87,16 +87,16 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
     }
   }, [server, draft, setDraft]);
 
-  // Kam während des Speicherns eine andere Eingabe dazu, behält der Entwurf seine Felder: Die gesendete Adresse geht trotzdem.
+  // Kam während des Speicherns eine andere Eingabe dazu, behält der Entwurf seine Felder: Er gilt trotzdem für die neue
+  // Adresse, und die gesendete geht aus dem Feld.
   useLayoutEffect(() => {
     if (isSaving || sent.current === null) return;
-    const address = sent.current;
+    const { address, address_revision } = sent.current;
     sent.current = null;
-    if (draft && server && fields.address?.(draft) === address) {
-      // Eine Art mit `address` führt sie auch als Feld.
-      setDraft({ ...draft, address: "", address_revision: server.address_revision });
-    }
-  }, [isSaving, draft, server, fields, setDraft]);
+    if (!draft || !fields.address) return;
+    // Eine Art mit `address` führt sie auch als Feld.
+    setDraft({ ...draft, address_revision, ...(fields.address(draft) === address ? { address: "" } : {}) });
+  }, [isSaving, draft, fields, setDraft]);
 
   const isDirty = dirty || (hasRest && widget !== undefined);
   useEffect(() => {

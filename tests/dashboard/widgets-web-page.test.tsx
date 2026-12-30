@@ -192,6 +192,44 @@ describe("the form of a foreign page", () => {
     expect(puts()[1]).toEqual({ name: "Unterwegs", expected_revision: 4, expected_record_id: "record-a" });
   });
 
+  it("has nothing left to save once what was typed while saving is removed again", async () => {
+    await open();
+    let release!: () => void;
+    held = new Promise<void>((done) => { release = done; });
+    type("Adresse", ADDRESS);
+    save();
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    type("Adresse", "https://zweite.example/");
+    release();
+    await waitFor(() => expect(helpOf("Neue Adresse")).toContain("widget.example ist eingetragen."));
+    expect(input("Neue Adresse")).toHaveValue("https://zweite.example/");
+    expect(saveButton()).toBeEnabled();
+
+    type("Neue Adresse", "");
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+  });
+
+  it("still sees an address change by somebody else after its own save", async () => {
+    const { poll } = await open();
+    let release!: () => void;
+    held = new Promise<void>((done) => { release = done; });
+    type("Adresse", ADDRESS);
+    save();
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    type("Adresse", "https://zweite.example/");
+    release();
+    await waitFor(() => expect(helpOf("Neue Adresse")).toContain("widget.example ist eingetragen."));
+    held = null;
+    stored = [entered({ revision: 5, address_revision: 5 })];
+    await poll();
+    save();
+
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1]).toMatchObject({ expected_revision: 4 });
+    expect(await screen.findByText(/wurde zwischenzeitlich geändert/u)).toBeInTheDocument();
+    expect(input("Neue Adresse")).toHaveValue("https://zweite.example/");
+  });
+
   it("names the new host after saving the first address", async () => {
     await open();
     type("Adresse", "https://neu.example:8443/a");
