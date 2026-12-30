@@ -132,7 +132,7 @@ export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi
         <button type="button" className="scene-delete" disabled={!info || hasTopfiInside || deleteScene.isPending}
           aria-describedby={hasTopfiInside ? "scene-delete-blocked" : undefined}
           onClick={() => { void remove(); }}>Szene löschen</button>
-        {hasTopfiInside && <span id="scene-delete-blocked" className="scene-head-reason">Topfi liegt in dieser Szene.</span>}
+        {hasTopfiInside && <span id="scene-delete-blocked" className="scene-head-reason">Topfi liegt hier. Lege Topfi erst in eine andere Szene.</span>}
       </>}
       {manual && <SceneUrlField className="scene-head-url" name={name} url={manual} />}
     </div>}

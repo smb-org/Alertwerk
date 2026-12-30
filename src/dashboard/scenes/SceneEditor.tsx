@@ -200,6 +200,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
             <h3 className="float-title">Platzieren</h3>
             <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
             <p>Doppelklick öffnet den Alert-Editor. „Öffnen“ tut dasselbe.</p>
+            <p>Umschalt-Klick nimmt Alerts dazu oder heraus.</p>
             <p>Alt+Klick wechselt den Fokus zwischen überlappenden Zielen.</p>
             <p>Alt beim Ziehen deaktiviert das Einrasten.</p>
           </div>

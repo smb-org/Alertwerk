@@ -161,6 +161,12 @@ describe("Kopf der Szene", () => {
     expect(button("Szene löschen")).toBeNull();
   });
 
+  it("nennt in der Hilfe, wie man mehrere Alerts wählt", async () => {
+    open("#szenen/irl");
+    await ready("IRL");
+    expect(panel().querySelector("[data-scene-help]")).toHaveTextContent("Umschalt-Klick nimmt Alerts dazu oder heraus.");
+  });
+
   it("führt mit „Szenen“ zur Liste", async () => {
     open("#szenen/irl");
     await ready("IRL");
@@ -502,6 +508,6 @@ describe("Löschen", () => {
     open("#szenen/irl");
     await ready("IRL");
     expect(button("Szene löschen")).toBeDisabled();
-    expect(button("Szene löschen")).toHaveAccessibleDescription("Topfi liegt in dieser Szene.");
+    expect(button("Szene löschen")).toHaveAccessibleDescription("Topfi liegt hier. Lege Topfi erst in eine andere Szene.");
   });
 });
