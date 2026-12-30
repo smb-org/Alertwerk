@@ -261,6 +261,57 @@ describe("the scenes of a channel", () => {
       expect(result).toEqual({ url: "https://x.test/o/alt", copied: false });
       expect(await screen.findByText("Kopieren ging nicht. Markiere die Adresse und kopiere sie selbst.")).toBeInTheDocument();
     });
+
+    describe("when the browser takes text that comes later", () => {
+      /** What reached the clipboard through `write`. */
+      let later: string[];
+      const write = vi.fn<(items: Array<{ data: Record<string, Promise<Blob>> }>) => Promise<void>>();
+      beforeEach(() => {
+        later = [];
+        write.mockReset().mockImplementation(async ([item]) => { later.push(await (await item!.data["text/plain"]!).text()); });
+        vi.stubGlobal("ClipboardItem", class { constructor(readonly data: Record<string, Promise<Blob>>) {} });
+        vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: written, write } });
+      });
+
+      it("starts to copy with the click and hands in the address as it is now", async () => {
+        await setup();
+        stored = [scene({ url: "https://x.test/andererTab" }), irl()];
+        let copying!: Promise<unknown>;
+        act(() => { copying = writes.copySceneUrl("main"); });
+        // Safari allows it only during the click, not after the list has loaded.
+        expect(write).toHaveBeenCalledOnce();
+        expect(later).toEqual([]);
+        await act(async () => { await copying; });
+        expect(await copying).toEqual({ url: "https://x.test/andererTab", copied: true });
+        expect(later).toEqual(["https://x.test/andererTab"]);
+        expect(written).not.toHaveBeenCalled();
+        expect(await screen.findByText("Browserquellen-Adresse kopiert.")).toBeInTheDocument();
+      });
+
+      it.each([["cannot be checked", () => { isListFailing = true; }, "Adresse konnte nicht geprüft werden. Versuch es noch einmal."],
+        ["is gone", () => { stored = [scene()]; }, "Diese Szene gibt es nicht mehr."]])(
+        "copies nothing when the address %s", async (_, change, message) => {
+          await setup();
+          change();
+          let result: unknown;
+          await act(async () => { result = await writes.copySceneUrl("rec-irl"); });
+          expect(write).toHaveBeenCalledOnce();
+          expect(result).toBeNull();
+          expect(later).toEqual([]);
+          expect(written).not.toHaveBeenCalled();
+          expect(await screen.findByText(message)).toBeInTheDocument();
+        });
+
+      it("falls back to the loaded address when that way fails", async () => {
+        await setup();
+        write.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+        let result: unknown;
+        await act(async () => { result = await writes.copySceneUrl("main"); });
+        expect(write).toHaveBeenCalledOnce();
+        expect(written).toHaveBeenCalledExactlyOnceWith("https://x.test/o/alt");
+        expect(result).toEqual({ url: "https://x.test/o/alt", copied: true });
+      });
+    });
   });
 });
 

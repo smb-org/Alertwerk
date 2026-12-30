@@ -8,7 +8,7 @@ import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { useConnectionStatus, type ConnectionLinks } from "../sections/connection-data";
 import { sceneMessages } from "../sections/channel-errors";
-import { copyText } from "../shell/clipboard";
+import { copyLoadedText } from "../shell/clipboard";
 import { toast } from "../shell/toast";
 import { MAIN_SCENE } from "./scene-places";
 import { sceneErrorText } from "./scene-texts";
@@ -151,31 +151,38 @@ export function useSceneWrites(channelId: string) {
     }
   });
 
-  /**
-   * Kopiert die Adresse, wie sie jetzt gilt: Eine Rotation in einem anderen Tab ändert weder Schlüssel noch Revision.
-   * `null`: nichts kopiert, die Meldung steht schon da. `copied: false`: Der Browser hat abgelehnt, die Adresse gehört
-   * zum Markieren auf die Seite.
-   */
-  async function copySceneUrl(key: string): Promise<{ url: string; copied: boolean } | null> {
+  /** Die Adresse, wie sie jetzt gilt; wirft nach der Meldung. */
+  async function loadSceneUrl(key: string): Promise<string> {
     let scenes: OverlayInfo[];
     try {
       await queryClient.cancelQueries({ queryKey: keys.overlays(channelId), exact: true });
       scenes = await readScenes(channelId);
-    } catch {
+    } catch (error) {
       toast(URL_UNCHECKED, "error");
-      return null;
+      throw error;
     }
     queryClient.setQueryData(keys.overlays(channelId), scenes);
     const scene = scenes.find((item) => item.key === key);
     if (!scene?.url) {
-      toast(scene ? URL_UNCHECKED : sceneMessages.overlay_not_found, "error");
-      return null;
+      const message = scene ? URL_UNCHECKED : sceneMessages.overlay_not_found;
+      toast(message, "error");
+      throw new Error(message);
     }
-    const copied = await copyText(scene.url, {
+    return scene.url;
+  }
+
+  /**
+   * Kopiert die Adresse, wie sie jetzt gilt: Eine Rotation in einem anderen Tab ändert weder Schlüssel noch Revision.
+   * `null`: nichts kopiert, die Meldung steht schon da. `copied: false`: Der Browser hat abgelehnt, die Adresse gehört
+   * zum Markieren auf die Seite. Gehört direkt in den Klick, davor darf nichts warten.
+   */
+  async function copySceneUrl(key: string): Promise<{ url: string; copied: boolean } | null> {
+    const loading = loadSceneUrl(key);
+    const copied = await copyLoadedText(loading, {
       success: "Browserquellen-Adresse kopiert.",
       failure: "Kopieren ging nicht. Markiere die Adresse und kopiere sie selbst."
     });
-    return { url: scene.url, copied };
+    return copied === null ? null : { url: await loading, copied };
   }
 
   return { createScene, saveScene, rotateScene, deleteScene, moveTopfi, copySceneUrl };
