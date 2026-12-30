@@ -33,12 +33,17 @@ let stored: WidgetView[];
 let scenes: OverlayInfo[] | null;
 let sent: Array<{ path: string; body: unknown }>;
 let sceneReads: number;
+let liveSince: number | null;
+/** Was `POST …/show` antwortet; ohne Angabe gelingt es und zeigt das Widget überall. */
+let respondShow: (() => Response) | null;
 
 beforeEach(() => {
   stored = [widget(["main", "s1"])];
   scenes = two;
   sent = [];
   sceneReads = 0;
+  liveSince = null;
+  respondShow = null;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = new URL(String(input), "https://alertwerk.test").pathname.replace(/^\/api\/c\/1234/u, "");
     const method = init.method ?? "GET";
@@ -47,12 +52,16 @@ beforeEach(() => {
       sceneReads += 1;
       return scenes ? Response.json({ overlays: scenes }) : Response.json({ error: "link_signing_unavailable" }, { status: 503 });
     }
-    if (method === "GET" && path === "/status") return Response.json({ configured: {}, unconfigured: [], live_since: null });
+    if (method === "GET" && path === "/status") return Response.json({ configured: {}, unconfigured: [], live_since: liveSince });
     if (method === "GET" && path === "/events") return Response.json({ events: [] });
     if (method === "GET" && path === "/counters") return Response.json({ counters: [] });
     if (method === "GET" && path === "/rules") return Response.json({ rules: [] });
     if (method === "GET") return Response.json({});
     sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
+    if (path.endsWith("/show")) {
+      if (respondShow) return respondShow();
+      stored = stored.map((item) => ({ ...item, live, shown_in: item.places.map(({ overlay }) => overlay) }));
+    }
     return new Response(null, { status: 204 });
   }));
 });
@@ -104,10 +113,57 @@ describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
     await open();
     expect(stateText()).toBe("Eingeblendet seit 20:15 in 1 von 2 Szenen (Gaming) · Chat verbunden");
     expect(button("Ausblenden: Hot Words")).toBeEnabled();
-    const everywhere = button("Überall einblenden: Hot Words");
-    fireEvent.click(everywhere);
+    fireEvent.click(button("Überall einblenden: Hot Words"));
     await waitFor(() => expect(sent).toEqual([{ path: "/widgets/7/show", body: { expected_record_id: "record-a" } }]));
+  });
+
+  const everywhere = "Überall einblenden: Hot Words";
+  const showEverywhere = () => {
+    button(everywhere).focus();
+    fireEvent.click(button(everywhere));
+  };
+
+  it("hands the focus to the switch only once the link is gone", async () => {
+    stored = [widget(["main", "s1"], ["main"])];
+    await open();
+    showEverywhere();
+    expect(document.activeElement).toBe(button(everywhere));
+    await waitFor(() => expect(screen.queryByRole("button", { name: everywhere })).not.toBeInTheDocument());
+    await flush();
     expect(document.activeElement).toBe(button("Ausblenden: Hot Words"));
+  });
+
+  it("keeps the focus on the link when the live question is cancelled", async () => {
+    liveSince = Date.now();
+    stored = [widget(["main", "s1"], ["main"])];
+    await open();
+    showEverywhere();
+    fireEvent.click(await screen.findByRole("button", { name: "Abbrechen" }));
+    await flush();
+    expect(sent).toEqual([]);
+    expect(document.activeElement).toBe(button(everywhere));
+  });
+
+  it("keeps the focus on the link when the server declines", async () => {
+    respondShow = () => Response.json({ error: "chat_unavailable" }, { status: 409 });
+    stored = [widget(["main", "s1"], ["main"])];
+    await open();
+    showEverywhere();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await flush();
+    expect(document.activeElement).toBe(button(everywhere));
+  });
+
+  it("leaves the focus where the user has put it meanwhile", async () => {
+    stored = [widget(["main", "s1"], ["main"])];
+    await open();
+    showEverywhere();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    await waitFor(() => expect(screen.queryByRole("button", { name: everywhere })).not.toBeInTheDocument());
+    await flush();
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 
   it("hides in all scenes", async () => {

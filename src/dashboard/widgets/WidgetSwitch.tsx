@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetView } from "../../shared/widgets";
 import { Icon } from "../shell/icons";
@@ -18,6 +18,9 @@ export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
   const { showWidget, hideWidget, retryChat } = useWidgetWrites(channelId);
   const stateId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const everywhereRef = useRef<HTMLButtonElement>(null);
+  /** „Überall einblenden“ ist gelungen, der Link steht aber noch da. */
+  const handsOver = useRef(false);
   const chat = chatStateText(widget.chat, canRetry);
   const isShown = widget.live !== null;
   const label = isShown ? "Ausblenden" : "Einblenden";
@@ -27,6 +30,20 @@ export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
   // Einen Fehler hat der Schreibweg schon gemeldet. Einen zweiten Klick, während einer läuft, lässt er aus.
   const show = () => { void showWidget.run({ widget }).catch(() => undefined); };
   const toggle = () => { if (isShown) void hideWidget.run({ widget }).catch(() => undefined); else show(); };
+  // Der Link verschwindet erst mit dem neuen Stand. Ein Fokus, der inzwischen woanders liegt, bleibt dort.
+  const passFocus = () => {
+    if (!handsOver.current || everywhereRef.current) return;
+    handsOver.current = false;
+    if (document.activeElement === document.body) toggleRef.current?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(passFocus);
+  const showEverywhere = async () => {
+    const shown = await showWidget.run({ widget }).catch(() => undefined);
+    if (shown !== undefined) {
+      handsOver.current = true;
+      passFocus();
+    } else if (document.activeElement === document.body) everywhereRef.current?.focus({ preventScroll: true });
+  };
   const [state, ...rest] = widgetStateText(widget, chat.text).split(" · ");
   const where = widgetWhereText(state!, widget, places);
   // In keiner Szene zählt nur, was auch den Knopf „Erneut versuchen“ erklärt.
@@ -41,10 +58,9 @@ export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
         ? <><span className="wg-where" title={where}>{where}</span>
           {further && <><span className="wg-sep"> · </span><span>{further}</span></>}</>
         : [where, further].filter(Boolean).join(" · ")}</p>
-      {places.isPartial && <button type="button" className="wg-link" aria-label={`Überall einblenden: ${widget.name}`}
+      {places.isPartial && <button ref={everywhereRef} type="button" className="wg-link" aria-label={`Überall einblenden: ${widget.name}`}
         aria-describedby={stateId} disabled={blocksShow}
-        // Der Link verschwindet danach: Der Fokus geht vorher auf den Schalter.
-        onClick={() => { toggleRef.current?.focus({ preventScroll: true }); show(); }}>Überall einblenden</button>}
+        onClick={() => { void showEverywhere(); }}>Überall einblenden</button>}
       {isNowhere && <button type="button" className="wg-link" onClick={onPlace}>In einer Szene platzieren</button>}
       {chat.action === "retry" && <button type="button" className="wg-link" aria-label={`Erneut versuchen: ${widget.name}`}
         disabled={retryChat.isPending} onClick={() => { void retryChat.run().catch(() => undefined); }}>Erneut versuchen</button>}
