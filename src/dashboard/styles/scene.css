@@ -84,13 +84,21 @@
 .scene-values-fields[aria-disabled=true]{opacity:.55}
 .scene-values .scene-crop{justify-self:start;height:36px;min-height:36px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-values-note{align-self:center;color:var(--color-muted);font-size:12px}
+/* Mehrere gewählt: dieselben drei Zeilen wie die Zahlenfelder. */
+.scene-group-info{display:grid;align-content:center;min-width:0;color:var(--color-muted);font-size:13px;line-height:20px}
+.scene-group-info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-group-info span:first-child{color:var(--color-ink)}
+.scene-group-actions{display:flex;gap:20px;min-width:0}
 .scene-number{display:grid;gap:3px;min-width:0;color:var(--color-muted);font-size:12px}
 .scene-number input{box-sizing:border-box;width:100%;min-width:0;height:32px;min-height:32px;padding:4px 8px;font:13px var(--font-mono)}
 .scene-list-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
 .scene-list-head h2{margin:0;font-size:13px;font-weight:600}
+/* Der Text steht bündig mit den Zeilen; die Fläche ragt wie bei ihnen über. Der Rand hält sie von der Linie darüber frei. */
+.scene-pick-several{flex:none;height:36px;min-height:36px;margin-right:calc(-1*var(--row-bleed));padding:0 var(--row-bleed);border:0 solid transparent;border-width:4px 0;border-radius:12px;background:transparent;background-clip:padding-box;font-size:12px}
+.scene-pick-several[aria-pressed=true]{background-color:var(--color-picked);color:var(--color-picked-ink)}
 .scene-list-rows+.scene-list-head{margin-top:8px}
 .scene-list-rows{margin-inline:calc(-1*var(--row-bleed))}
-.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer}
+.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer;user-select:none}
 .scene-list-row:focus-visible{outline:2px solid var(--color-signal);outline-offset:-2px}
 .scene-list-row.is-disabled{cursor:wait}
 .scene-list-row.is-selected,.scene-list-row.is-selected *{color:var(--color-picked-ink)}
@@ -123,6 +131,8 @@
 .scene-list-action{display:inline-flex;flex:none;align-items:center;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-list-action:hover{background:transparent;text-decoration-color:currentColor}
 .scene-list-action[aria-disabled=true]{cursor:wait;opacity:.5}
+/* Schon so: gedämpft, aber der Fokusrahmen bleibt voll. */
+.scene-list-action[data-done]{cursor:not-allowed;opacity:1;color:var(--color-muted)}
 .scene-open{display:inline-flex;flex:0 0 36px;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;padding:0;border-color:transparent;background:transparent}
 .scene-open svg{display:block;width:16px;height:16px}
 /* Der Stift erscheint beim gewählten Ziel, unter dem Zeiger und bei Fokus; sein Platz bleibt frei. */
@@ -159,7 +169,7 @@
   .scene-eye{width:44px;height:44px;min-height:44px}
   .scene-eye-space{width:32px}
   .scene-list-row,.scene-away-row{min-height:52px}
-  .scene-list-tools :is(input,button),.scene-list-action{height:44px;min-height:44px}
+  .scene-list-tools :is(input,button),.scene-list-action,.scene-pick-several{height:44px;min-height:44px}
   .scene-open{flex-basis:44px;width:44px;height:44px;min-height:44px}
 }
 @media(max-width:600px){

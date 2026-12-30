@@ -235,25 +235,29 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       return Response.json(alertRecord);
     }
     if (url.pathname.endsWith("/alerts/places") && method === "PUT") {
-      const [wanted] = body?.alerts as Array<{ id: number; expected_revision: number; expected_record_id: string;
+      const wanted = body?.alerts as Array<{ id: number; expected_revision: number; expected_record_id: string;
         on: boolean; x?: number; y?: number; sw?: number }>;
+      // Alle oder keiner.
       const placeAlert = (): Response => {
-        const found = latestAlerts.find((item) => item.id === wanted!.id);
-        if (!found) return Response.json({ error: "alert_not_found", id: wanted!.id }, { status: 404 });
-        if (options.sceneAlertConflict || wanted!.expected_revision !== found.revision) return conflictAt(found);
-        if (wanted!.expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
-        const { x, y, sw, on } = wanted!;
-        // Ohne Rahmen füllt der Alert die Szene; deren Größe wird dann seine Leinwand.
-        const box = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
-        // Ohne Platz wird nur geschaltet, der Rahmen bleibt.
-        const place = x === undefined || y === undefined || sw === undefined ? null : { x, y, sw };
-        const frame = place ? { ...(found.doc.frame ?? { w: box.w, h: box.h }), ...place } : found.doc.frame;
-        const places = [{ overlay: "main", on, place }];
-        const saved = { ...found, doc: frame ? { ...found.doc, frame } : found.doc, revision: found.revision + 1, places };
-        latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
-        if (saved.id === latestAlert.id) latestAlert = saved;
-        return Response.json({ alerts: [{ id: saved.id, record_id: saved.record_id, revision: saved.revision,
-          frame: frame ?? null, places }] });
+        for (const { id, expected_revision, expected_record_id } of wanted) {
+          const found = latestAlerts.find((item) => item.id === id);
+          if (!found) return Response.json({ error: "alert_not_found", id }, { status: 404 });
+          if (options.sceneAlertConflict || expected_revision !== found.revision) return conflictAt(found);
+          if (expected_record_id !== found.record_id) return Response.json({ error: "record_identity_conflict", id }, { status: 409 });
+        }
+        return Response.json({ alerts: wanted.map(({ id, on, x, y, sw }) => {
+          const found = latestAlerts.find((item) => item.id === id)!;
+          // Ohne Rahmen füllt der Alert die Szene; deren Größe wird dann seine Leinwand.
+          const box = (latestConfig.config as { alert_box: { w: number; h: number } }).alert_box;
+          // Ohne Platz wird nur geschaltet, der Rahmen bleibt.
+          const place = x === undefined || y === undefined || sw === undefined ? null : { x, y, sw };
+          const frame = place ? { ...(found.doc.frame ?? { w: box.w, h: box.h }), ...place } : found.doc.frame;
+          const places = [{ overlay: "main", on, place }];
+          const saved = { ...found, doc: frame ? { ...found.doc, frame } : found.doc, revision: found.revision + 1, places };
+          latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
+          if (saved.id === latestAlert.id) latestAlert = saved;
+          return { id: saved.id, record_id: saved.record_id, revision: saved.revision, frame: frame ?? null, places };
+        }) });
       };
       if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
         deferredAlertPlacementWrite = true;

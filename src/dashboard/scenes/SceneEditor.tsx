@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import type { Geometry, PositionedLayer } from "../../editor";
+import type { PositionedLayer } from "../../editor";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import type { WidgetPlace, WidgetView } from "../../shared/widgets";
 import { BoxSettings } from "../editor/BoxSettings";
+import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import { SceneBackgroundControl, type SceneBackground } from "../editor/SceneBackground";
 import type { EditorStore } from "../editor/store";
@@ -11,15 +12,18 @@ import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
 import { toast } from "../shell/toast";
 import "../styles/scene.css";
 import { clampWidgetPlace } from "../widgets/widget-data";
-import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, clampSceneAlert, clampSceneTopfi, widgetTarget,
+import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, clampSceneTopfi, widgetTarget,
   type SceneRequest, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
+import { movePlaces, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
+import { inSceneText } from "./scene-texts";
+import { SceneGroup } from "./SceneGroup";
 import { SceneList } from "./SceneList";
 import { SceneStage, type DragPreview } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
 import type { SceneConfig } from "./use-scene-config";
-import type { ScenePlacements } from "./use-scene-placements";
-import { isAlertOn, isWidgetOn } from "./use-scene-switches";
+import type { AlertMove, ScenePlacements } from "./use-scene-placements";
+import { isAlertOn, isSwitching, isWidgetOn } from "./use-scene-switches";
 
 export interface SceneEditorProps {
   /** Hält den Entwurf der Szenengröße, den auch der Alert-Editor zeigt. */
@@ -75,7 +79,8 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
     ...widgets.filter((widget) => isWidgetOn(wanted, sceneKey, widget)).map(widgetTarget)
   ]), [alerts, hasTopfi, sceneKey, wanted, widgets]);
 
-  const [selected, setSelected] = useState<SceneTarget | null>(null);
+  const [selected, setSelected] = useState<SceneSelection>([]);
+  const [picksSeveral, setPicksSeveral] = useState(false);
   /** Wird gewählt, sobald es in der Szene liegt. */
   const [coming, setComing] = useState<SceneTarget | null>(null);
   /** Zählt hoch, wenn der Fokus auf die gewählte Zeile soll. */
@@ -83,28 +88,33 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
   const [isSolo, setIsSolo] = useState(false);
   const [shownRequestId, setShownRequestId] = useState<number | undefined>();
   const [seenTargets, setSeenTargets] = useState(targets);
-  const isHere = selected !== null && targets.includes(selected);
+  const here = useMemo(() => selected.filter((target) => targets.includes(target)), [selected, targets]);
   // Ohne Auswahl der erste Alert, der hier läuft, dann Topfi, dann ein Widget. Ist alles aus: das Erste.
   const byPriority = [...alerts.map(({ id }) => id), ...(hasTopfi ? ["topfi" as const] : []), ...widgets.map(widgetTarget)];
   const first = byPriority.find((target) => onTargets.has(target)) ?? byPriority[0] ?? null;
-  const selectedId = isHere ? selected : first;
+  const selectedId = here.at(-1) ?? first;
+  const selection = useMemo<SceneSelection>(() => here.length > 0 ? here : first === null ? [] : [first], [first, here]);
   if (seenTargets !== targets) setSeenTargets(targets);
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
     setComing(null);
-    setSelected(request.target);
+    setPicksSeveral(false);
+    setSelected([request.target]);
   } else if (coming !== null && targets.includes(coming)) {
     setComing(null);
-    setSelected(coming);
+    setSelected([coming]);
     setLanding((count) => count + 1);
-  } else if (!isHere && settled) {
+  } else if (settled && here.length > 0 && here.length < selected.length) {
+    setSelected(here);
+  } else if (settled && here.length === 0) {
     // Einmal gewählt bleibt gewählt: Sonst spränge die Auswahl, sobald irgendwo geschaltet wird.
-    const next = (selected === null ? null : neighbourOf(seenTargets, selected, targets)) ?? first;
-    if (next !== null) setSelected(next);
+    const last = selected.at(-1);
+    const next = (last === undefined ? null : neighbourOf(seenTargets, last, targets)) ?? first;
+    if (next !== null) setSelected([next]);
   }
   /** Eingeschaltetes und das Gewählte; mit „nur diesen“ allein das Gewählte. Beides ändert nichts am Stream. */
-  const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...(isSolo ? [] : onTargets),
-    ...(selectedId === null ? [] : [selectedId])]), [isSolo, onTargets, selectedId]);
+  const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...(isSolo ? [] : onTargets), ...selection]),
+    [isSolo, onTargets, selection]);
 
   const focusedRequestId = useRef<number | undefined>(undefined);
   const waitingRequestId = useRef<number | undefined>(undefined);
@@ -143,7 +153,13 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
   function select(target: SceneTarget): void {
     onSelect();
     setComing(null);
-    setSelected(target);
+    setSelected([target]);
+  }
+
+  function toggle(alertId: number): void {
+    onSelect();
+    setComing(null);
+    setSelected(toggleAlert(selection, alertId));
   }
 
   function addWidget(widget: WidgetView): void {
@@ -199,10 +215,11 @@ function OpenScene({ store, active, request, requestLoading, sceneKey, title, sc
     </div>
     <SceneWorkspace sceneKey={sceneKey} sceneSize={sceneSize} mainSize={mainSize} alerts={alerts} widgets={widgets}
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} placements={placements}
-      selectedId={selectedId} onTargets={onTargets} stageTargets={stageTargets}
-      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onOpen={onOpenAlert} onTakeOut={takeOut}>
+      selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} stageTargets={stageTargets}
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onTakeOut={takeOut}>
       <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={alerts} widgets={allWidgets} topfiScene={topfiScene}
-        selectedId={selectedId} onTargets={onTargets} isSolo={isSolo} placements={placements} onSelect={select} onOpen={onOpenAlert}
+        selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} placements={placements}
+        onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert}
         onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
         onMoveTopfi={() => { void moveTopfi(sceneKey).then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
     </SceneWorkspace>
@@ -239,7 +256,10 @@ interface SceneWorkspaceProps {
   background?: SceneBackground;
   active: boolean;
   placements: ScenePlacements;
+  /** Das zuletzt Gewählte. */
   selectedId: SceneTarget | null;
+  selection: SceneSelection;
+  picksSeveral: boolean;
   /** Was in dieser Szene an ist. */
   onTargets: ReadonlySet<SceneTarget>;
   /** Was die Bühne zeigt, immer samt dem Gewählten. */
@@ -247,6 +267,7 @@ interface SceneWorkspaceProps {
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
   onSelect: (target: SceneTarget) => void;
+  onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
   onTakeOut: (widget: WidgetView) => void;
   /** Die Liste unter den Zahlenfeldern. */
@@ -258,9 +279,9 @@ const NUDGE_REST_MS = 600;
 
 /** Bühne und Seitenspalte mit gemeinsamen Pfeiltasten. Eigene Komponente, damit eine Geste den Kopf nicht neu zeichnet. */
 function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTopfi, media, background, active, placements, selectedId,
-  onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
+  selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
   const { topfiFrame, pendingFrames, pendingWidgetPlace, ready, topfiReady, widgetsReady, busyAlertIds, topfiBusy, widgetsBusy,
-    setNudge, hasScene, commitAlert, commitTopfi, commitWidget } = placements;
+    setNudge, hasScene, placementsOf, switches, commitAlerts, commitTopfi, commitWidget } = placements;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
 
   const frameOf = useCallback((alert: EditorAlert): AlertFrame =>
@@ -281,8 +302,10 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
       .map((widget) => ({ id: widgetTarget(widget), ...boxGeometry(placeOf(widget), aspectOfWidget(widget), sceneSize) }))
   ], [alerts, frameOf, hasTopfi, placeOf, sceneSize, stageTargets, topfiFrame, widgets]);
 
-  const nudge = useRef<{ id: SceneTarget; alert?: { alert: EditorAlert; frame: AlertFrame }; topfi?: TopfiFrame;
-    widget?: { widget: WidgetView; place: WidgetPlace }; next: { x: number; y: number }; commit: () => unknown; timer: number } | null>(null);
+  const chosenAlerts = alerts.filter(({ id }) => selection.includes(id));
+  const nudge = useRef<{ key: string; alerts?: AlertMove[]; topfi?: TopfiFrame; widget?: { widget: WidgetView; place: WidgetPlace };
+    /** Der bisher erreichte Platz, bei Alerts je einer. */
+    next: WidgetPlace[]; commit: () => unknown; timer: number } | null>(null);
   const flushNudge = useCallback((): unknown => {
     const pending = nudge.current;
     if (!pending) return undefined;
@@ -296,65 +319,79 @@ function SceneWorkspace({ sceneKey, sceneSize, mainSize, alerts, widgets, hasTop
   useEffect(() => () => { flushNudge(); }, [flushNudge]);
   useEffect(() => { if (!active) flushNudge(); }, [active, flushNudge]);
 
-  function handleNudge(event: ReactKeyboardEvent<HTMLElement>): void {
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-    if ((event.target as HTMLElement).closest("button,input,select,textarea,[contenteditable=true]")) return;
+  function handleKey(event: ReactKeyboardEvent<HTMLElement>): void {
+    if ((event.target as HTMLElement).closest("input,select,textarea,[contenteditable=true]")) return;
+    // Während die Maus zieht, gehört die Auswahl dem Zug.
+    if (event.key === "Escape" && selection.length > 1 && selectedId !== null && (dragPreview === null || nudge.current)) onSelect(selectedId);
+    const step = arrowStep(event);
+    if (step && !(event.target as HTMLElement).closest("button")) handleNudge(event, step);
+  }
+
+  function handleNudge(event: ReactKeyboardEvent<HTMLElement>, { dx, dy }: { dx: number; dy: number }): void {
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-target-id],[data-scene-id]");
     const targetId = target?.dataset.targetId ?? target?.dataset.sceneId;
-    if (!target || targetId !== String(selectedId)) return;
-    if (selectedId === null) return;
-    const step = event.shiftKey ? 5 : 0.5;
-    const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
-    const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-    const alert = alerts.find((item) => item.id === selectedId);
+    if (selectedId === null || !selection.some((item) => String(item) === targetId)) return;
     const widget = widgets.find((item) => widgetTarget(item) === selectedId);
-    if (!isReady(selectedId) || isBusy(selectedId)) return;
-    if (selectedId !== "topfi" && !alert && !widget) return;
+    if (!selection.every(isReady) || selection.some(isBusy)) return;
+    if (selectedId !== "topfi" && chosenAlerts.length === 0 && !widget) return;
     event.preventDefault();
 
     // Eine Tastenfolge ist eine Verschiebung: geschrieben (und gefragt) wird erst nach einer kurzen Ruhe.
-    if (nudge.current && nudge.current.id !== selectedId) flushNudge();
-    const shown = positions.find((item) => item.id === String(selectedId));
-    if (!shown) return;
+    const key = selection.map(String).sort().join(" ");
+    if (nudge.current && nudge.current.key !== key) {
+      flushNudge();
+      // War einer der Gewählten daran beteiligt, wird er jetzt geschrieben und hat gleich eine neue Revision.
+      if (selection.some((item) => typeof item === "number" && placementsOf(item).length > 0)) return;
+    }
     const pending = nudge.current;
     if (pending) window.clearTimeout(pending.timer);
-    let geometry: Geometry;
-    if (alert) {
-      const base = pending?.alert ?? { alert, frame: frameOf(alert) };
-      const from = pending?.next ?? base.frame;
-      const moved = clampSceneAlert({ ...base.frame, x: from.x + dx, y: from.y + dy });
-      // `shown` is still the saved place, so the preview adds every step so far.
-      geometry = { x: shown.x + moved.x - base.frame.x, y: shown.y + moved.y - base.frame.y, w: shown.w, h: shown.h };
-      nudge.current = { id: alert.id, alert: base, next: moved, commit: () => commitAlert(sceneKey, base.alert, moved), timer: 0 };
+    if (chosenAlerts.length > 0) {
+      const base = pending?.alerts ?? chosenAlerts.map((alert) => {
+        const { x, y, sw } = frameOf(alert);
+        return { start: alert, place: { x, y, sw } };
+      });
+      const next = movePlaces(pending?.next ?? base.map(({ place }) => place), dx, dy);
+      nudge.current = { key, alerts: base, next, timer: 0,
+        commit: () => commitAlerts(sceneKey, base.map(({ start }, index) => ({ start, place: next[index]! }))) };
     } else if (widget) {
       const base = pending?.widget ?? { widget, place: placeOf(widget) };
-      const from = pending?.next ?? base.place;
+      const from = pending?.next[0] ?? base.place;
       const moved = clampWidgetPlace({ ...base.place, x: from.x + dx, y: from.y + dy });
-      geometry = { x: moved.x, y: moved.y, w: shown.w, h: shown.h };
-      nudge.current = { id: selectedId, widget: base, next: moved, commit: () => commitWidget(sceneKey, base.widget, moved), timer: 0 };
+      nudge.current = { key, widget: base, next: [moved], commit: () => commitWidget(sceneKey, base.widget, moved), timer: 0 };
     } else {
       const base = pending?.topfi ?? { ...topfiFrame };
-      const from = pending?.next ?? base;
+      const from = pending?.next[0] ?? base;
       const moved = clampSceneTopfi({ ...base, x: from.x + dx, y: from.y + dy });
-      geometry = { x: moved.x, y: moved.y, w: shown.w, h: shown.h };
-      nudge.current = { id: "topfi", topfi: base, next: moved, commit: () => commitTopfi(sceneKey, base, moved), timer: 0 };
+      nudge.current = { key, topfi: base, next: [moved], commit: () => commitTopfi(sceneKey, base, moved), timer: 0 };
     }
-    setDragPreview({ id: String(selectedId), geometry });
+    const { alerts: moving, next } = nudge.current;
+    setDragPreview(new Map(next.flatMap(({ x, y }, index) => {
+      const id = moving ? String(moving[index]!.start.id) : String(selectedId);
+      const shown = positions.find((item) => item.id === id);
+      return shown ? [[id, { x, y, w: shown.w, h: shown.h }] as const] : [];
+    })));
     nudge.current.timer = window.setTimeout(flushNudge, NUDGE_REST_MS);
     setNudge(flushNudge);
   }
 
   const shared = { sceneKey, sceneSize, mainSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isBusy, active,
-    commitAlert, commitTopfi, commitWidget };
-  return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleNudge}>
+    commitAlerts, commitTopfi, commitWidget };
+  return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleKey}>
     <div className="scene-view-layout">
       <div className="scene-stage-wrap">
-        <SceneStage {...shared} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
+        <SceneStage {...shared} selection={selection} picksSeveral={picksSeveral} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
           topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
-          onSelect={onSelect} onOpen={onOpen} />
+          onSelect={onSelect} onToggle={onToggle} onOpen={onOpen} />
       </div>
       <div className="scene-list" aria-label="Szenenplatzierungen" data-scene-list>
-        <SceneValues {...shared} commitCrop={placements.commitCrop} onTakeOut={onTakeOut} />
+        {chosenAlerts.length > 1
+          ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inSceneText(sceneKey, placements.scenes)}
+            isBusy={chosenAlerts.some((alert) => isSwitching(switches.wanted, sceneKey, alert))}
+            onSwitch={(on) => switches.switchAlerts(sceneKey, chosenAlerts, on)} />
+          : <SceneValues {...shared} commitCrop={placements.commitCrop} onTakeOut={onTakeOut} />}
+        {/* Steht immer da: Sonst hört ein Vorleser die erste Zahl nicht. */}
+        <p className="sr-only" aria-live="polite" data-selection-count>
+          {chosenAlerts.length > 1 || (picksSeveral && chosenAlerts.length > 0) ? selectionText(chosenAlerts.length) : ""}</p>
         {children}
       </div>
     </div>

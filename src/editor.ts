@@ -305,6 +305,27 @@ export function moveTogether(layers: readonly Geometry[], dx: number, dy: number
   return layers.map((layer) => ({ x: clean(layer.x + x), y: clean(layer.y + y), w: layer.w, h: layer.h }));
 }
 
+/** The smallest box around all of the layers. */
+function boundsOf(layers: readonly Geometry[]): Geometry {
+  const x = Math.min(...layers.map((layer) => layer.x));
+  const y = Math.min(...layers.map((layer) => layer.y));
+  return { x, y, w: Math.max(...layers.map((layer) => layer.x + layer.w)) - x, h: Math.max(...layers.map((layer) => layer.y + layer.h)) - y };
+}
+
+/**
+ * Drags the layers by one offset; the box around them snaps, to the `others`, which stay where they are. `shown` is where
+ * the layers are drawn now, if that is no longer the start.
+ */
+export function dragTogether(starts: readonly Geometry[], others: readonly PositionedLayer[], dx: number, dy: number,
+  disabled = false, shown = starts): { geometries: Geometry[]; guides: SnapGuide[] } {
+  const box = boundsOf(starts);
+  const { geometry, guides } = snapGeometry([...others, { id: "", ...boundsOf(shown) }], "", { ...box, x: box.x + dx, y: box.y + dy }, disabled);
+  const offset = { x: geometry.x - box.x, y: geometry.y - box.y };
+  const geometries = moveTogether(starts, offset.x, offset.y);
+  // At the edge of the range the common offset may end before the line it would have snapped to.
+  return { geometries, guides: guides.filter(({ axis }) => Math.abs(geometries[0]![axis] - starts[0]![axis] - offset[axis]) < 0.001) };
+}
+
 export function clampGeometry(geometry: Geometry): Geometry {
   const clamp = (value: number, minimum: number, maximum: number, fallback: number): number =>
     Math.min(maximum, Math.max(minimum, Number.isFinite(value) ? value : fallback));

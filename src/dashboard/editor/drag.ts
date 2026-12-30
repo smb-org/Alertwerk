@@ -1,4 +1,4 @@
-import { clampGeometry, moveTogether, resizeGeometry, snapGeometry, snapResizeGeometry, type Geometry, type PositionedLayer } from "../../editor";
+import { clampGeometry, dragTogether, resizeGeometry, snapResizeGeometry, type Geometry, type PositionedLayer } from "../../editor";
 import { releaseFocus } from "./editor-keys";
 import { addsToSelection } from "./layer-actions";
 import type { SelectMode } from "./layer-groups";
@@ -69,13 +69,6 @@ export function createDoubleClicks(): DoubleClicks {
     },
     reset() { last = null; }
   };
-}
-
-/** The smallest box around all of the layers. */
-function boundsOf(layers: readonly Geometry[]): Geometry {
-  const x = Math.min(...layers.map((layer) => layer.x));
-  const y = Math.min(...layers.map((layer) => layer.y));
-  return { x, y, w: Math.max(...layers.map((layer) => layer.x + layer.w)) - x, h: Math.max(...layers.map((layer) => layer.y + layer.h)) - y };
 }
 
 /** Video and image: corners keep the ratio (Shift frees it), edges are free (Shift keeps it). Other types: Shift keeps it. */
@@ -159,20 +152,12 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
     options.onChange(new Map([[layerId, clampGeometry(result.geometry)]]), result.guides);
   };
 
-  /** All layers move by one offset; the box around them snaps, to the layers that stay where they are. */
-  const move = ({ layerId, originals }: ActiveDrag, layers: DragLayer[], dx: number, dy: number, event: PointerEvent): void => {
+  const move = ({ originals }: ActiveDrag, layers: DragLayer[], dx: number, dy: number, event: PointerEvent): void => {
     const moving = layers.filter((layer) => originals.has(layer.id));
     if (moving.length === 0) return;
-    const starts = moving.map((layer) => originals.get(layer.id)!);
-    const box = boundsOf(starts);
-    const positions: PositionedLayer[] = layers.filter((layer) => !originals.has(layer.id)).map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
-    const { geometry, guides } = snapGeometry([...positions, { id: layerId, ...boundsOf(moving) }], layerId,
-      { ...box, x: box.x + dx, y: box.y + dy }, event.altKey);
-    const offset = { x: geometry.x - box.x, y: geometry.y - box.y };
-    const moved = moveTogether(starts, offset.x, offset.y);
-    // At the edge of the range the common offset may end before the line it would have snapped to.
-    const reached = guides.filter(({ axis }) => Math.abs(moved[0]![axis] - starts[0]![axis] - offset[axis]) < 0.001);
-    options.onChange(new Map(moving.map((layer, index) => [layer.id, moved[index]!])), reached);
+    const { geometries, guides } = dragTogether(moving.map((layer) => originals.get(layer.id)!),
+      layers.filter((layer) => !originals.has(layer.id)).map(({ id, x, y, w, h }) => ({ id, x, y, w, h })), dx, dy, event.altKey, moving);
+    options.onChange(new Map(moving.map((layer, index) => [layer.id, geometries[index]!])), guides);
   };
 
   const click = ({ layerId, toggles, wasSelected }: ActiveDrag, event: PointerEvent): void => {

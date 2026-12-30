@@ -50,7 +50,7 @@ export function commitFocusedNumber(): void {
 
 /** Zahlenfelder für das gewählte Ziel: eine feste Fläche über der Liste, damit beim Wählen nichts springt. */
 export function SceneValues({ sceneKey, sceneSize, mainSize, alerts, widgets, active, selectedId, frameOf, placeOf, topfiFrame, isReady,
-  isBusy, commitAlert, commitCrop, commitTopfi, commitWidget, onTakeOut }: SceneValuesProps) {
+  isBusy, commitAlerts, commitCrop, commitTopfi, commitWidget, onTakeOut }: SceneValuesProps) {
   const cropWarningRef = useRef<HTMLDivElement>(null);
   // Die Rückfrage gehört zum gewählten Ziel: Wechselt es oder verlässt man die Szene, verfällt sie.
   const [cropState, setCropState] = useState<{ active: boolean; target: SceneTarget | null; warning: CropWarning | null }>(
@@ -127,7 +127,7 @@ export function SceneValues({ sceneKey, sceneSize, mainSize, alerts, widgets, ac
     else if (version.kind === "widget") void commitWidget(version.scene, version.widget, { ...version.frame, [key]: value });
     else {
       const { x, y, sw } = version.frame;
-      void commitAlert(version.scene, version.alert, { x, y, sw, [key]: value });
+      void commitAlerts(version.scene, [{ start: version.alert, place: { x, y, sw, [key]: value } }]);
     }
   }
 

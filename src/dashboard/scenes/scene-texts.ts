@@ -24,6 +24,10 @@ export function sceneErrorText(error: unknown): string {
   return channelError(error);
 }
 
+/** „in Gaming“ für die Szene, die gerade zu sehen ist. */
+export const inSceneText = (key: string, scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">> | undefined): string =>
+  `in ${scenes?.find((scene) => scene.key === key)?.name ?? "dieser Szene"}`;
+
 /** „in Gaming, IRL“; leer ohne Szene. */
 export function sceneNamesText(keys: readonly string[], scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">>): string {
   if (keys.length === 0) return "";

@@ -1,6 +1,7 @@
-import { useId, useState } from "react";
+import { useId, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetView } from "../../shared/widgets";
+import { addsToSelection } from "../editor/layer-actions";
 import type { EditorAlert } from "../editor/preview";
 import { EventIcon } from "../event-log/icons";
 import { followView } from "../shell/Rail";
@@ -9,6 +10,8 @@ import { showBlockedText } from "../widgets/widget-texts";
 import { onceClicked } from "./once-clicked";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { widgetInScene } from "./scene-places";
+import type { SceneSelection } from "./scene-selection";
+import { inSceneText } from "./scene-texts";
 import { selectOnKey } from "./SceneStage";
 import type { ScenePlacements } from "./use-scene-placements";
 import { isSwitching } from "./use-scene-switches";
@@ -20,12 +23,18 @@ interface SceneListProps {
   /** Auch die, die nicht in dieser Szene liegen. */
   widgets: readonly WidgetView[];
   topfiScene: string;
+  /** Das zuletzt Gewählte. */
   selectedId: SceneTarget | null;
+  selection: SceneSelection;
+  /** Jeder Klick nimmt einen Alert dazu oder heraus, auch ohne Umschalt. */
+  picksSeveral: boolean;
   /** Was in dieser Szene an ist. */
   onTargets: ReadonlySet<SceneTarget>;
   isSolo: boolean;
   placements: ScenePlacements;
   onSelect: (target: SceneTarget) => void;
+  onToggle: (alertId: number) => void;
+  onPicksSeveral: (picksSeveral: boolean) => void;
   onOpen: (alert: EditorAlert) => void;
   onSolo: (isSolo: boolean) => void;
   onAddWidget: (widget: WidgetView) => void;
@@ -37,13 +46,13 @@ interface SceneListProps {
  * Was in der Szene liegt und was nicht. Das Auge schaltet sofort, auch im laufenden Stream; ein Klick auf die Zeile wählt
  * nur aus.
  */
-export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, onTargets, isSolo, placements, onSelect, onOpen,
-  onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
+export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, isSolo, placements,
+  onSelect, onToggle, onPicksSeveral, onOpen, onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
   const [query, setQuery] = useState("");
   const { ready, topfiReady, widgetsReady, busyAlertIds, topfiBusy, widgetsBusy } = placements;
-  const { wanted, switchAlert, switchWidget, topfiMoving } = placements.switches;
+  const { wanted, switchAlerts, switchWidget, topfiMoving } = placements.switches;
   const nameOf = (key: string) => scenes?.find((scene) => scene.key === key)?.name;
-  const inScene = `in ${nameOf(sceneKey) ?? "dieser Szene"}`;
+  const inScene = inSceneText(sceneKey, scenes);
   const matches = (name: string) => name.toLocaleLowerCase("de").includes(query.trim().toLocaleLowerCase("de"));
 
   const found = widgets.filter(({ name }) => matches(name));
@@ -56,22 +65,28 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   const isEmpty = here.length === 0 && foundAlerts.length === 0 && !(isTopfiHere && showsTopfi);
 
   /** Was jede wählbare Zeile hat. */
+  const pick = (event: Parameters<typeof addsToSelection>[0], target: SceneTarget): void => {
+    if (typeof target === "number" && (picksSeveral || addsToSelection(event))) onToggle(target); else onSelect(target);
+  };
   const row = (target: SceneTarget, isReady: boolean, isBusy: boolean) => ({
-    className: `scene-list-row${selectedId === target ? " is-selected" : ""}${!isReady || isBusy ? " is-disabled" : ""}${onTargets.has(target) ? "" : " is-off"}`,
+    className: `scene-list-row${selection.includes(target) ? " is-selected" : ""}${!isReady || isBusy ? " is-disabled" : ""}${onTargets.has(target) ? "" : " is-off"}`,
     "data-target-id": target,
     "aria-current": selectedId === target ? "true" as const : undefined,
     tabIndex: 0,
-    onClick: () => onSelect(target),
-    onKeyDown: (event: Parameters<typeof selectOnKey>[0]) => selectOnKey(event, () => onSelect(target))
+    onClick: (event: MouseEvent) => pick(event, target),
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => selectOnKey(event, () => pick(event, target))
   });
 
   return <>
-    <div className="scene-list-head"><h2>In dieser Szene</h2></div>
+    <div className="scene-list-head"><h2>In dieser Szene</h2>
+      {alerts.length > 1 && <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
+        title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => onPicksSeveral(!picksSeveral)}>Mehrere wählen</button>}
+    </div>
     <div className="scene-list-tools">
       <input type="search" aria-label="Platzierungen suchen" placeholder="Suchen" value={query}
         onChange={(event) => setQuery(event.currentTarget.value)} />
       <button type="button" className="btn-small" data-scene-solo disabled={!isSolo && selectedId === null}
-        onClick={() => onSolo(!isSolo)}>{isSolo ? "Im Editor alle zeigen" : "Im Editor nur diesen zeigen"}</button>
+        onClick={() => onSolo(!isSolo)}>{isSolo ? "Im Editor alle zeigen" : `Im Editor nur ${selection.length > 1 ? "diese" : "diesen"} zeigen`}</button>
     </div>
     <p className="scene-legend"><span><EyeIcon isOpen />an in dieser Szene</span><span><EyeIcon isOpen={false} />aus</span></p>
     <div className="scene-list-rows">
@@ -97,10 +112,12 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
         const isOn = onTargets.has(id);
         const isBusy = busyAlertIds.has(id);
         const rule = alert.used_by?.[0] as { name: string; event?: string } | undefined;
-        const state = `${isOn ? "läuft hier" : "aus"} · ${rule?.name ?? "in keiner Regel"}`;
-        return <div key={id} {...row(id, ready, isBusy)}>
+        const onText = isOn ? "läuft hier" : "aus";
+        const state = `${onText} · ${rule?.name ?? "in keiner Regel"}`;
+        const isMarked = selection.includes(id) && (picksSeveral || selection.length > 1);
+        return <div key={id} {...row(id, ready, isBusy)} role="group" aria-label={`${name}, ${onText}${isMarked ? ", gewählt" : ""}`}>
           <Eye isOn={isOn} isBusy={isSwitching(wanted, sceneKey, alert)} label={`${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`}
-            onSwitch={(on) => switchAlert(sceneKey, alert, on)} />
+            onSwitch={(on) => switchAlerts(sceneKey, [alert], on)} />
           {rule ? <EventIcon type={rule.event} /> : <span className="ev-icon" aria-hidden="true" />}
           <div className="scene-list-title"><strong title={name}>{name}</strong>
             <span className="scene-list-sub" title={state}>{state}</span></div>

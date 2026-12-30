@@ -188,9 +188,10 @@ export async function openScene(sceneKey: string) {
     show: (key: string, jump?: SceneRequest) => view.rerender(<Harness sceneKey={key} ownStore={store} request={jump} />) };
 }
 
-export function pointer(type: string, element: HTMLElement, clientX: number, clientY: number): void {
+export function pointer(type: string, element: HTMLElement, clientX: number, clientY: number, keys: { shiftKey?: boolean } = {}): void {
   const event = new window.Event(type, { bubbles: true });
-  Object.defineProperties(event, { pointerId: { value: 1 }, clientX: { value: clientX }, clientY: { value: clientY }, altKey: { value: true } });
+  Object.defineProperties(event, { pointerId: { value: 1 }, clientX: { value: clientX }, clientY: { value: clientY }, altKey: { value: true },
+    shiftKey: { value: keys.shiftKey ?? false } });
   act(() => { element.dispatchEvent(event as unknown as Event); });
 }
 /** Ohne Einrasten (Alt), damit die Zahlen stimmen. */
