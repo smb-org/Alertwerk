@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { EVENT_TYPES } from "../../shared/types";
 import { request } from "../data/api";
@@ -6,12 +6,17 @@ import { keys } from "../data/keys";
 import { useSavedSceneSize } from "../data/scene-size";
 import { useWrite } from "../data/writes";
 import { useTopfiStatus, delegationOff } from "../editor/topfi-status";
-import { adoptSceneUrl } from "../scenes/scene-data";
-import { MAIN_SCENE } from "../scenes/scene-places";
+import { ObsHint } from "../scenes/ObsHint";
+import { connectionOf, connectionTexts, isStatusUnknown } from "../scenes/scene-connection";
+import { useScenes } from "../scenes/scene-data";
+import { sceneErrorText } from "../scenes/scene-texts";
+import "../styles/scenes.css";
 import { eventLabels } from "../labels";
 import { copyText } from "../shell/clipboard";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import { followView } from "../shell/Rail";
+import { hashOf } from "../shell/views";
 import { reportTest, type TestAccepted } from "../live/test-result";
 import { channelError } from "./channel-errors";
 import { confirmLive } from "../shell/live-ask";
@@ -63,8 +68,8 @@ function limitsFrom(response: ConfigResponse | undefined): LimitsDraft {
 }
 
 /** `role`: eigene Rolle im Kanal. Abos, Abgleich und neue Adressen erlaubt der Server nur Besitzer und Super-Admin. */
-export function ConnectionSection({ channelId, role, neverAuthorized = false, foreign = false }: {
-  channelId: string; role: string; neverAuthorized?: boolean; foreign?: boolean;
+export function ConnectionSection({ channelId, role, active = true, onOpenScenes, neverAuthorized = false, foreign = false }: {
+  channelId: string; role: string; active?: boolean; onOpenScenes?: () => void; neverAuthorized?: boolean; foreign?: boolean;
 }) {
   const api = `/api/c/${encodeURIComponent(channelId)}`;
   const queryClient = useQueryClient();
@@ -72,6 +77,7 @@ export function ConnectionSection({ channelId, role, neverAuthorized = false, fo
   const status = useConnectionStatus(channelId);
   const subscriptions = useSubscriptions(channelId, { enabled: manages });
   const links = useConnectionLinks(channelId);
+  const scenes = useScenes(channelId, { enabled: active });
   const session = useSessionChannels();
   const topfi = useTopfiStatus(channelId, {});
   const [busy, setBusy] = useState<string | null>(null);
@@ -141,14 +147,16 @@ export function ConnectionSection({ channelId, role, neverAuthorized = false, fo
   const outdatedHints = overlayOutdatedHints(socket, status.isError);
   const outdated = outdatedHints.length > 0;
   const linksByKind = links.data?.links ?? {};
-  const overlayUrl = linksByKind.overlay;
+  const sceneList = scenes.data;
+  const isUnknown = isStatusUnknown(status);
 
   async function refreshConnection(): Promise<void> {
-    await Promise.all([status.refetch(), links.refetch(), session.refetch(), ...(manages ? [subscriptions.refetch()] : [])]);
+    await Promise.all([status.refetch(), links.refetch(), scenes.refetch(), session.refetch(),
+      ...(manages ? [subscriptions.refetch()] : [])]);
   }
 
-  async function copyUrl(url: string, label: string): Promise<void> {
-    await copyText(url, { success: `${label}-Browserquellen-URL kopiert.`, failure: "Die URL konnte nicht kopiert werden." });
+  async function copyGoalUrl(url: string): Promise<void> {
+    await copyText(url, { success: "Goal-Browserquellen-URL kopiert.", failure: "Die URL konnte nicht kopiert werden." });
   }
 
   async function reconcile(): Promise<void> {
@@ -167,24 +175,20 @@ export function ConnectionSection({ channelId, role, neverAuthorized = false, fo
     }
   }
 
-  async function rotate(kind: "overlay" | "goal", label: string): Promise<void> {
-    const ok = confirmLive("rotate", `Neue ${label}-Adresse erzeugen? Die alte funktioniert dann nicht mehr. ` +
+  /** Nur der Goal-Link: Die Adresse einer Szene erneuert man unter „Szenen“. */
+  async function rotateGoal(): Promise<void> {
+    const ok = confirmLive("rotate", "Neue Goal-Adresse erzeugen? Die alte funktioniert dann nicht mehr. " +
       "Trage die neue danach in OBS ein.");
     if (ok !== true && !(await ok)) return;
-    setBusy(kind);
+    setBusy("goal");
     try {
-      const { url } = await request<{ url?: string }>(`${api}/links/${kind}/rotate`, { method: "POST", body: {} });
+      const { url } = await request<{ url?: string }>(`${api}/links/goal/rotate`, { method: "POST", body: {} });
       // Die alte Adresse gilt nicht mehr: Die neue steht sofort da, auch wenn das Nachladen scheitert.
       await queryClient.cancelQueries({ queryKey: keys.links(channelId) });
       if (url) queryClient.setQueryData<ConnectionLinks>(keys.links(channelId),
-        (current) => ({ ...current, links: { ...current?.links, [kind]: url } }));
-      // „Szenen“ kennt dieselbe Adresse der ersten Szene.
-      if (url && kind === "overlay") await adoptSceneUrl(queryClient, channelId, MAIN_SCENE, url);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: keys.links(channelId) }),
-        ...(kind === "overlay" ? [queryClient.invalidateQueries({ queryKey: keys.overlays(channelId) })] : [])
-      ]);
-      toast(`Neue ${label}-Adresse erzeugt. Trage sie in OBS ein.`);
+        (current) => ({ ...current, links: { ...current?.links, goal: url } }));
+      await queryClient.invalidateQueries({ queryKey: keys.links(channelId) });
+      toast("Neue Goal-Adresse erzeugt. Trage sie in OBS ein.");
     } catch (error) {
       toast(`Die Adresse wurde nicht geändert: ${channelError(error)}`, "error");
     } finally { setBusy(null); }
@@ -225,28 +229,13 @@ export function ConnectionSection({ channelId, role, neverAuthorized = false, fo
 
   const delegating = topfi.data?.configured === true && !delegationOff(topfi.data);
 
-  const urlRows = (["overlay", "goal"] as const).flatMap((kind): ReactNode[] => {
-    const url = linksByKind[kind];
-    const label = kind === "overlay" ? "Overlay" : "Goal";
-    const hints = (kind === "overlay" ? outdatedHints : [])
-      .map((hint) => <p className="ch-warning" data-overlay-outdated key={hint}>{hint}</p>);
-    if (typeof url !== "string") return hints;
-    return [<div className="ch-url connection-source-line" key={kind}>
-      <label htmlFor={`ch-url-${kind}`}>{label}-Browserquelle</label>
-      <input id={`ch-url-${kind}`} type="text" readOnly value={url} aria-label={`${label}-Browserquellen-URL`}
-        {...(kind === "overlay" ? { "data-connection-overlay-url": "" } : { "data-goal-url": "" })} />
-      <div className="ch-actions">
-        <button type="button" className="ch-link" onClick={() => { void copyUrl(url, label); }}
-          {...(kind === "overlay" ? { "data-copy-connection-overlay-url": "" } : { "data-copy-goal-url": "" })}>URL kopieren</button>
-        {manages && <button type="button" className="ch-link" disabled={busy !== null} data-rotate={kind}
-          onClick={() => { void rotate(kind, label); }}>{busy === kind ? "Wird erzeugt …" : "Neue Adresse"}</button>}
-      </div>
-    </div>, ...hints];
-  });
-  const linksFailed = links.isError && typeof overlayUrl !== "string";
+  const goalUrl = linksByKind.goal;
+  const linksFailed = links.isError && typeof goalUrl !== "string";
   const size = useSavedSceneSize(channelId);
-  const settled = !links.isPending && !linksFailed;
-  const urlField = "Overlay-Browserquelle";
+  // Mit mehreren Szenen hat jede ihre Größe, hier steht dann keine einzelne.
+  const oneSize = (sceneList?.length ?? status.data?.scenes?.length ?? 1) > 1 ? null : size;
+  const scenesLink = (className: string) => <a className={className} href={hashOf("scene")}
+    onClick={onOpenScenes && ((event) => followView(event, onOpenScenes))}>Zu den Szenen</a>;
 
   const number = (field: "queueMax" | "chatCap" | "waveThreshold" | "waveWindow", id: string, label: string,
     help: string, attribute: string) => <div className="ch-field">
@@ -294,27 +283,44 @@ export function ConnectionSection({ channelId, role, neverAuthorized = false, fo
       </Station>
       <Station label="OBS" state={obsState}>
         <span>{outdated ? "Overlay veraltet: Browserquelle neu laden" : overlayDown
-          ? "Kein Overlay verbunden: Adresse in OBS eintragen" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
-        {overlayDown && typeof overlayUrl === "string" &&
-          <button type="button" className={authBroken || syncBroken ? "ch-button" : "ch-primary"}
-            onClick={() => { void copyUrl(overlayUrl, "Overlay"); }}>Adresse kopieren</button>}
+          ? "Keine Szene verbunden: Adresse in OBS eintragen" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
+        {overlayDown && scenesLink(authBroken || syncBroken ? "ch-button" : "ch-primary")}
       </Station>
     </ol>
 
     <div className="ch-columns">
       <section className="ch-column">
         <h2>OBS-Browserquellen</h2>
-        {urlRows}
+        {sceneList ? <ul className="ch-scenes" aria-label="Szenen">
+          {sceneList.map((scene) => {
+            const connection = connectionOf(scene, status.data, isUnknown);
+            return <li key={scene.key}><span className="ch-scene-name">{scene.name}</span>
+              <span className="sc-state" data-state={connection}><i aria-hidden="true" />{connectionTexts[connection]}</span></li>;
+          })}
+        </ul> : scenes.isError ? <p className="ch-warning" role="alert">
+          Szenen konnten nicht geladen werden. {sceneErrorText(scenes.error)}{" "}
+          <button type="button" className="ch-link" onClick={() => { void scenes.refetch(); }}>Erneut laden</button>
+        </p> : <p className="ch-scenes-loading">Szenen werden geladen …</p>}
+        {scenesLink("ch-link ch-scenes-link")}
+        {outdatedHints.map((hint) => <p className="ch-warning" data-overlay-outdated key={hint}>{hint}</p>)}
+        <ObsHint />
+        {typeof goalUrl === "string" ? <div className="ch-url connection-source-line">
+          <label htmlFor="ch-url-goal">Goal-Browserquelle</label>
+          <input id="ch-url-goal" type="text" readOnly value={goalUrl} aria-label="Goal-Browserquellen-URL" data-goal-url="" />
+          <div className="ch-actions">
+            <button type="button" className="ch-link" data-copy-goal-url="" onClick={() => { void copyGoalUrl(goalUrl); }}>
+              URL kopieren</button>
+            {manages && <button type="button" className="ch-link" disabled={busy !== null} data-rotate="goal"
+              onClick={() => { void rotateGoal(); }}>{busy === "goal" ? "Wird erzeugt …" : "Neue Adresse"}</button>}
+          </div>
+        </div> : linksFailed && <p className="ch-warning">Der Goal-Link konnte nicht geladen werden.</p>}
         <div data-obs-help>
           <h3 className="sr-only">OBS einrichten</h3>
           <ol className="obs-steps">
             <li>In OBS unter Quellen eine Browserquelle hinzufügen.</li>
-            <li>{linksFailed ? "Die URL konnte nicht geladen werden." : settled && typeof overlayUrl !== "string"
-              ? "Die URL erscheint hier nach der Freischaltung." : <>Die URL aus dem Feld <span className="no-break">
-                „{typeof overlayUrl === "string" ? <button type="button" className="ch-link" data-obs-url-link
-                  onClick={() => document.querySelector<HTMLElement>("[data-copy-connection-overlay-url]")?.focus()}>{urlField}</button>
-                  : urlField}“</span> auf dieser Seite einfügen.</>}</li>
-            <li>{size ? `Breite ${String(size.w)} und Höhe ${String(size.h)} eintragen.` : "Die Größe steht in der Szene."}</li>
+            <li>Unter „Szenen“ bei deiner Szene „URL kopieren“ und die Adresse in der Browserquelle einfügen.</li>
+            <li>{oneSize ? `Breite ${String(oneSize.w)} und Höhe ${String(oneSize.h)} eintragen und „Audio über OBS steuern“ anhaken.`
+              : "Breite und Höhe der Szene eintragen und „Audio über OBS steuern“ anhaken."}</li>
           </ol>
         </div>
         <div className="ch-test" data-generic-test>

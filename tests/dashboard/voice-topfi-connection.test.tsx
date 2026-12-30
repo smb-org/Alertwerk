@@ -12,6 +12,10 @@ let clipboardDescriptor: PropertyDescriptor | undefined;
 
 beforeEach(() => stubMatchMedia());
 
+const threeScenes = [0, 1, 2].map((index) => ({ key: index === 0 ? "main" : `s${String(index)}`, name: `Szene ${String(index)}`,
+  record_id: index === 0 ? null : `r${String(index)}`, revision: index === 0 ? null : 1, w: 1920, h: 1080, url: `https://alertwerk.test/s/${String(index)}`,
+  alerts: 0, widgets: 0, topfi: index === 0, connected: 0 }));
+
 afterEach(() => {
   cleanup();
   releasePendingSettingsResponses();
@@ -561,72 +565,68 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });
 
-  it("explains an outdated overlay at the overlay line, and only then", async () => {
+  it("explains an outdated overlay under the scenes, and only then", async () => {
     const hint = "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
-    await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
+    await setup({ status: { configured: {}, unconfigured: [],
       overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: true } },
-    links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    overlays: threeScenes });
     openView("Verbindung und Status");
-    const overlayInput = await screen.findByLabelText("Overlay-Browserquellen-URL");
-    expect(await screen.findByText(hint)).toBeInTheDocument();
-    expect(overlayInput.closest(".connection-source-line")?.nextElementSibling).toHaveTextContent(hint);
+    const list = await screen.findByRole("list", { name: "Szenen" });
+    await waitFor(() => expect(document.querySelector("[data-overlay-outdated]")).toHaveTextContent(hint));
+    expect(list.compareDocumentPosition(document.querySelector("[data-overlay-outdated]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it.each([
-    ["only the order", false],
-    ["both reasons", true]
-  ])("explains a page without the order after the voice: %s", async (_name, trim) => {
+  it.each([true, false])("lists each reason under the scenes (trim %s)", async (trim) => {
     const order = "Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.";
-    await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
-      overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: trim, order_outdated: true } },
-    links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    await setup({ status: { configured: {}, unconfigured: [],
+      overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: trim, order_outdated: true } } });
     openView("Verbindung und Status");
-    const overlayInput = await screen.findByLabelText("Overlay-Browserquellen-URL");
-    expect(await screen.findByText(order)).toBeInTheDocument();
-    expect(screen.queryAllByText(/älter als der Zuschnitt/)).toHaveLength(trim ? 1 : 0);
-    expect(overlayInput.closest(".connection-source-line")?.nextElementSibling).toHaveAttribute("data-overlay-outdated");
+    expect(await screen.findByText(order)).toHaveAttribute("data-overlay-outdated");
+    expect(document.querySelectorAll("[data-overlay-outdated]")).toHaveLength(trim ? 2 : 1);
   });
 
   it("shows no outdated hint for an older worker or an up-to-date overlay", async () => {
-    await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
-      overlay_socket: { connected: true, count: 1, ready: true } },
-    links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    await setup({ status: { configured: {}, unconfigured: [],
+      overlay_socket: { connected: true, count: 1, ready: true } }, overlays: threeScenes });
     openView("Verbindung und Status");
-    await screen.findByLabelText("Overlay-Browserquellen-URL");
-    expect(screen.queryByText(/älter als der Zuschnitt/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Ablauf der Sprachausgabe/)).not.toBeInTheDocument();
+    await screen.findByRole("list", { name: "Szenen" });
+    await waitFor(() => expect(document.querySelector("[data-connection-summary]")).not.toHaveTextContent("Wird geprüft"));
+    expect(document.querySelector("[data-overlay-outdated]")).toBeNull();
   });
 
-  it("shows Goal and Overlay browser-source URLs without a separate Topfi source", async () => {
-    const { calls } = await setup({ links: { links: {
+  it("shows the Goal browser source with its own address and no overlay link", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await setup({ links: { links: {
       overlay: "https://alertwerk.test/o?signed=o", stage: "https://alertwerk.test/stage?signed=s",
       goal: "https://alertwerk.test/goal?signed=g"
     } } });
-    const writeText = vi.fn(async () => undefined);
-    clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    expect(await screen.findByLabelText("Overlay-Browserquellen-URL")).toHaveValue("https://alertwerk.test/o?signed=o");
-    expect(screen.getByLabelText("Goal-Browserquellen-URL")).toHaveValue("https://alertwerk.test/goal?signed=g");
-    expect(screen.queryByLabelText("Stage-Browserquellen-URL")).not.toBeInTheDocument();
-    expect(document.querySelector("[data-copy-stage-url]")).not.toBeInTheDocument();
-    expect(calls.some((call) => call.path.endsWith("/links"))).toBe(true);
-    fireEvent.click(document.querySelector("[data-copy-connection-overlay-url]")!);
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://alertwerk.test/o?signed=o"));
+    openView("Verbindung und Status");
+    expect(await screen.findByLabelText("Goal-Browserquellen-URL")).toHaveValue("https://alertwerk.test/goal?signed=g");
+    expect(screen.queryByLabelText("Overlay-Browserquellen-URL")).toBeNull();
+    expect(screen.queryByDisplayValue("https://alertwerk.test/o?signed=o")).toBeNull();
+    expect(document.querySelectorAll("[data-rotate]")).toHaveLength(1);
+    expect(document.querySelector("[data-rotate]")).toHaveAttribute("data-rotate", "goal");
+    expect(screen.queryByText("Topfi-Browserquelle")).not.toBeInTheDocument();
+    fireEvent.click(document.querySelector("[data-copy-goal-url]")!);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://alertwerk.test/goal?signed=g"));
+    expect(await screen.findByText("Goal-Browserquellen-URL kopiert.")).toBeInTheDocument();
   });
 
   it("reports a rejected fallback copy of a browser-source URL as an error", async () => {
-    await setup({ links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    await setup({ links: { links: { goal: "https://alertwerk.test/goal?signed=g" } } });
     clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     const execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
     const execCommand = vi.fn(() => false);
     Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
     try {
-      await screen.findByLabelText("Overlay-Browserquellen-URL");
-      fireEvent.click(document.querySelector("[data-copy-connection-overlay-url]")!);
+      await screen.findByLabelText("Goal-Browserquellen-URL");
+      fireEvent.click(document.querySelector("[data-copy-goal-url]")!);
       await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Die URL konnte nicht kopiert werden."));
       expect(execCommand).toHaveBeenCalledWith("copy");
-      expect(screen.queryByText("Overlay-Browserquellen-URL kopiert.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Goal-Browserquellen-URL kopiert.")).not.toBeInTheDocument();
       expect(document.querySelector("textarea[readonly]")).toBeNull();
     } finally {
       if (execCommandDescriptor) Object.defineProperty(document, "execCommand", execCommandDescriptor);
@@ -890,14 +890,18 @@ describe("Stimme: Vorhören in der Seite", () => {
 });
 
 describe("Verbindung: OBS-Hilfe und Status", () => {
+  const panel = () => document.querySelector<HTMLElement>('[data-panel="connection"]')!;
+  const statusOf = (connected: boolean[]) => ({ configured: {}, unconfigured: [],
+    overlay_socket: { connected: connected.includes(true), count: connected.filter(Boolean).length, ready: connected.includes(true) },
+    scenes: threeScenes.map(({ key, name }, index) => ({ key, name, connected: connected[index]!, count: connected[index] ? 1 : 0 })) });
   const openConnection = () => openView("Verbindung und Status");
   const help = () => document.querySelector<HTMLElement>("[data-obs-help]")!;
   const config = (box: Record<string, unknown>) => ({ config: { alert_box: box }, block_terms: [], revision: 1 });
 
   it.each([
-    ["a 16:9 scene", { preset: "16:9", w: 1920, h: 1080 }, "Breite 1920 und Höhe 1080 eintragen."],
-    ["a portrait scene", { preset: "9:16", w: 1080, h: 1920 }, "Breite 1080 und Höhe 1920 eintragen."],
-    ["a custom size", { preset: "custom", w: 1000, h: 500 }, "Breite 1000 und Höhe 500 eintragen."]
+    ["a 16:9 scene", { preset: "16:9", w: 1920, h: 1080 }, "Breite 1920 und Höhe 1080 eintragen und „Audio über OBS steuern“ anhaken."],
+    ["a portrait scene", { preset: "9:16", w: 1080, h: 1920 }, "Breite 1080 und Höhe 1920 eintragen und „Audio über OBS steuern“ anhaken."],
+    ["a custom size", { preset: "custom", w: 1000, h: 500 }, "Breite 1000 und Höhe 500 eintragen und „Audio über OBS steuern“ anhaken."]
   ])("shows the OBS size for %s", async (_name, box, text) => {
     await setup({ config: config(box) });
     openConnection();
@@ -908,22 +912,22 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
   it("points to the scene when the size is not known", async () => {
     await setup({ config: { config: {}, block_terms: [], revision: 1 } });
     openConnection();
-    await waitFor(() => expect(help()).toHaveTextContent("Die Größe steht in der Szene."));
+    await waitFor(() => expect(help()).toHaveTextContent("Breite und Höhe der Szene eintragen und „Audio über OBS steuern“ anhaken."));
   });
 
-  it("points to the URL field instead of repeating it", async () => {
-    const url = "https://alertwerk.test/o?signed=o";
-    await setup({ links: { links: { overlay: url, goal: "https://alertwerk.test/goal?signed=g" } } });
+  it("sends the steps to the scenes instead of a URL field", async () => {
+    await setup();
     openConnection();
-    await screen.findByLabelText("Overlay-Browserquellen-URL");
-    expect(screen.getAllByDisplayValue(url)).toHaveLength(1);
-    expect(document.body.textContent).not.toContain(url);
-    expect(help().querySelector("input")).toBeNull();
+    await waitFor(() => expect(help()).toHaveTextContent("Unter „Szenen“ bei deiner Szene „URL kopieren“ und die Adresse in der Browserquelle einfügen."));
+    expect(help().querySelector("input, button")).toBeNull();
+    expect(panel()).toHaveTextContent("Audio über OBS steuern");
+  });
 
-    const link = await within(help()).findByRole("button", { name: "Overlay-Browserquelle" });
-    expect(help()).toHaveTextContent("Die URL aus dem Feld „Overlay-Browserquelle“ auf dieser Seite einfügen.");
-    fireEvent.click(link);
-    expect(document.querySelector("[data-copy-connection-overlay-url]")).toHaveFocus();
+  it("names the size of no single scene with several of them", async () => {
+    await setup({ overlays: threeScenes });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Breite und Höhe der Szene eintragen und „Audio über OBS steuern“ anhaken."));
+    expect(help()).not.toHaveTextContent("1920");
   });
 
   it.each([
@@ -944,30 +948,47 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     }
   });
 
-  it("explains a links answer without a URL", async () => {
-    await setup();
-    openConnection();
-    await waitFor(() => expect(help()).toHaveTextContent("Die URL erscheint hier nach der Freischaltung."));
-    expect(within(help()).queryByRole("button")).toBeNull();
-  });
-
-  it("does not promise the URL when loading it failed", async () => {
+  it("says that the Goal link could not be loaded", async () => {
     await setup({ linksFailure: true });
     openConnection();
-    await waitFor(() => expect(help()).toHaveTextContent("Die URL konnte nicht geladen werden."));
-    expect(help()).not.toHaveTextContent("nach der Freischaltung");
+    expect(await screen.findByText("Der Goal-Link konnte nicht geladen werden.")).toBeInTheDocument();
   });
 
-  it("keeps the link to the URL field when only a later reload failed", async () => {
-    const options = { links: { links: { overlay: "https://example.test/o/1" } }, linksFailure: false };
-    const view = await setup(options);
+  it.each([
+    ["none", [false, false, false], ["nicht geöffnet", "nicht geöffnet", "nicht geöffnet"]],
+    ["one of three", [false, true, false], ["nicht geöffnet", "verbunden", "nicht geöffnet"]],
+    ["all", [true, true, true], ["verbunden", "verbunden", "verbunden"]]
+  ])("names each scene and its state: %s", async (_name, connected, states) => {
+    await setup({ overlays: threeScenes, status: statusOf(connected) });
     openConnection();
-    await waitFor(() => expect(within(help()).getByRole("button", { name: "Overlay-Browserquelle" })).toBeVisible());
-    options.linksFailure = true;
-    await view.client.refetchQueries({ queryKey: keys.links("1234"), exact: true });
-    await waitFor(() => expect(view.client.getQueryState(keys.links("1234"))?.status).toBe("error"), { timeout: 5000 });
-    expect(help()).not.toHaveTextContent("konnte nicht geladen werden");
-    expect(within(help()).getByRole("button", { name: "Overlay-Browserquelle" })).toBeVisible();
+    const list = await screen.findByRole("list", { name: "Szenen" });
+    await waitFor(() => expect(within(list).getAllByRole("listitem").map((item) => item.textContent))
+      .toEqual(threeScenes.map((scene, index) => `${scene.name}${states[index]!}`)));
+    const open = within(panel()).getAllByRole("link", { name: "Zu den Szenen" });
+    expect(open.every((link) => link.getAttribute("href") === "#szenen")).toBe(true);
+    const station = () => document.querySelectorAll<HTMLElement>(".ch-track li")[3]!;
+    if (connected.includes(true)) expect(station()).toHaveTextContent("Verbunden");
+    else {
+      expect(station()).toHaveTextContent("Keine Szene verbunden: Adresse in OBS eintragen");
+      expect(within(station()).getByRole("link", { name: "Zu den Szenen" })).toHaveClass("ch-primary");
+      expect(within(station()).queryByRole("button")).toBeNull();
+    }
+  });
+
+  it("calls the state of a scene unknown when the status failed", async () => {
+    await setup({ overlays: [threeScenes[0]!], status: { error: "forbidden" }, statusCode: 403 });
+    openConnection();
+    const list = await screen.findByRole("list", { name: "Szenen" });
+    await waitFor(() => expect(list).toHaveTextContent("Szene 0unbekannt"), { timeout: 5000 });
+  });
+
+  it("opens the list of scenes from the connection view", async () => {
+    await setup({ overlays: threeScenes });
+    openConnection();
+    const list = await screen.findByRole("list", { name: "Szenen" });
+    fireEvent.click(within(list.parentElement!).getByRole("link", { name: "Zu den Szenen" }));
+    expect(window.location.hash).toBe("#szenen");
+    expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
   });
 
   it("shows the EventSub count only in the Twitch card", async () => {

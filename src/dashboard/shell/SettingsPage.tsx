@@ -177,8 +177,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
       foreignChannelName={foreign ? identity.name : null}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
-    connection: <ConnectionSection channelId={channelId} role={channel.role}
-      neverAuthorized={channel.status === "invited"} foreign={foreign} />,
+    connection: <ConnectionSection channelId={channelId} role={channel.role} active={activeSection === "connection"}
+      onOpenScenes={() => selectSection("scene", true)} neverAuthorized={channel.status === "invited"} foreign={foreign} />,
     team: <TeamSection channelId={channelId} role={channel.role} />,
     lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
@@ -211,7 +211,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
             <Icon name="search" size={22} />
           </button>
           <HeaderOverlayStatus channelId={channelId}
-            onOpenConnection={() => selectSection("connection", true)} />
+            onOpenConnection={() => selectSection("connection", true)} onOpenScenes={() => selectSection("scene", true)} />
         </ChannelHeader>
         {invited && <p className="invited-banner" role="status">
           Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert.

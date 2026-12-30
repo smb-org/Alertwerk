@@ -3,6 +3,8 @@ import type { ScenePlace } from "../../shared/types";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
 import { sceneRatioStyle, useSceneSizeState } from "../data/scene-size";
+import { useScenes } from "../scenes/scene-data";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 
 interface TopfiResponse {
@@ -19,7 +21,11 @@ export function TopfiScenePreview({ channelId, subtitles, previewMediaId }: {
   channelId: string; subtitles?: boolean; previewMediaId?: number | null;
 }) {
   const api = `/api/c/${encodeURIComponent(channelId)}`;
-  const scene = useSceneSizeState(channelId);
+  const mainScene = useSceneSizeState(channelId);
+  // Die erste Szene zählt auch ohne Liste; ihre gespeicherte Größe ist frischer als die in der Liste.
+  const topfiScene = useScenes(channelId, { enabled: true }).data?.find((item) => item.topfi);
+  const scene = topfiScene && topfiScene.key !== MAIN_SCENE
+    ? { size: { w: topfiScene.w, h: topfiScene.h }, loading: false } : mainScene;
   const topfiQuery = useQuery({
     queryKey: keys.topfi(channelId),
     queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal })

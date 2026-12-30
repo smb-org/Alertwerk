@@ -59,6 +59,13 @@
 .obs-steps .ch-link{min-height:0;font-size:13px}
 .ch-test{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .ch-test select{flex:1 1 140px;min-width:0}
+/* Je Szene eine Zeile; die Zeile selbst ist nicht bedienbar. */
+.ch-scenes{margin:0;padding:0;list-style:none}
+.ch-scenes li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:32px;border-bottom:1px solid var(--color-line);font-size:13px}
+.ch-scene-name{overflow-wrap:anywhere}
+.ch-scenes .sc-state{grid-area:auto}
+.ch-scenes-loading{min-height:32px;margin:0;color:var(--color-muted);font-size:13px}
+.ch-scenes-link{align-self:start}
 .ch-rows{margin:0}
 .ch-rows>div{display:flex;justify-content:space-between;gap:12px;min-height:32px;align-items:center;border-bottom:1px solid var(--color-line)}
 .ch-rows dt{color:var(--color-muted)}
@@ -79,6 +86,8 @@
 /* Topfi: Einstellungen und Vorschau nebeneinander. */
 .ch-topfi{display:grid;grid-template-columns:repeat(2,minmax(0,640px));gap:12px 48px;align-items:start}
 .ch-column-head{min-height:36px}
+.topfi-preview-title{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.topfi-preview-title span{color:var(--color-muted);font-weight:600}
 .topfi-settings .ch-column-head{flex-wrap:nowrap}
 .ch-column-head .topfi-load-state{min-width:0;text-align:right}
 .ch-topfi .ch-column{gap:8px}
@@ -189,7 +198,7 @@ a.ch-primary{text-decoration:none}
 /* Lange Kanalnamen stehen im Knopf; er bricht um, statt die Seite zu verbreitern. */
 .ch-secrets .ch-actions{min-width:0}
 .ch-secrets .ch-actions>button{max-width:100%;height:auto;min-height:36px;padding-block:6px;white-space:normal;overflow-wrap:anywhere}
-@media (max-width:899px){.ch-secrets .ch-actions>button{min-height:44px}}
+@media (max-width:899px){.ch-secrets .ch-actions>button{min-height:44px}.ch-scenes-link{min-height:44px}}
 
 /* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
 @layer base{

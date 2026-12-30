@@ -25,10 +25,13 @@ function holdTopfiResponse(releases: Array<() => void>, response: () => Response
 export async function setup(options: {
   path?: string;
   status?: Record<string, unknown>;
+  statusCode?: number;
   topfiStatus?: Record<string, unknown>;
   subscriptions?: Record<string, unknown>;
   links?: Record<string, unknown>;
   linksFailure?: boolean;
+  /** Antwort von `GET /overlays`. */
+  overlays?: Array<Record<string, unknown>>;
   topfi?: Record<string, unknown>;
   deferTopfi?: boolean;
   deferTopfiPut?: boolean;
@@ -153,10 +156,11 @@ export async function setup(options: {
       if (options.deferTopfi) return holdTopfiResponse(releaseTopfiLoad, () => Response.json(latestTopfi), init.signal);
       return Response.json(latestTopfi);
     }
-    if (url.pathname.endsWith("/status")) return Response.json(options.status ?? { configured: {}, unconfigured: [] });
+    if (url.pathname.endsWith("/status")) return Response.json(options.status ?? { configured: {}, unconfigured: [] }, { status: options.statusCode ?? 200 });
     if (url.pathname.endsWith("/subscriptions")) return Response.json(options.subscriptions ?? { subscriptions: { ids: [] } });
     if (url.pathname.endsWith("/links") && options.linksFailure) return Response.json({ error: "internal" }, { status: 500 });
     if (url.pathname.endsWith("/links")) return Response.json(options.links ?? { links: {} });
+    if (url.pathname.endsWith("/overlays")) return Response.json({ overlays: options.overlays ?? [] });
     if (url.pathname.endsWith("/members")) return Response.json({ members: options.members ?? [] });
     if (url.pathname.endsWith("/config") && options.deferConfig) {
       return holdTopfiResponse([], () => Response.json({ config: {} }), init.signal);

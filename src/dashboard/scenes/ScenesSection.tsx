@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { OVERLAY_LIMIT, type OverlayInfo } from "../../shared/overlays";
 import { sceneMessages } from "../sections/channel-errors";
-import { useConnectionStatus, type ConnectionStatus } from "../sections/connection-data";
+import { useConnectionStatus } from "../sections/connection-data";
 import { followView } from "../shell/Rail";
 import { hashOf } from "../shell/views";
 import "../styles/scene.css";
 import "../styles/scenes.css";
 import { ObsHint } from "./ObsHint";
+import { connectionOf, connectionTexts, isStatusUnknown, type SceneConnection } from "./scene-connection";
 import { SceneForm } from "./SceneForm";
 import { SceneUrlField, useSceneUrlCopy } from "./SceneUrl";
 import { MAIN_SCENE } from "./scene-places";
@@ -72,8 +73,7 @@ function SceneOverview({ channelId, active, list, onOpenScene, onOpenMain }: {
 }) {
   const { data: scenes, refetch } = list;
   const status = useConnectionStatus(channelId);
-  // Ein gescheiterter Status sagt nichts über die Verbindung, auch nicht der letzte bekannte.
-  const isStatusUnknown = status.isError || (status.isPending && status.errorUpdateCount > 0);
+  const isUnknown = isStatusUnknown(status);
   const [isAdding, setIsAdding] = useState(false);
   if (isAdding && !active) setIsAdding(false);
   const isFull = (scenes?.length ?? 0) >= OVERLAY_LIMIT;
@@ -94,7 +94,7 @@ function SceneOverview({ channelId, active, list, onOpenScene, onOpenMain }: {
     </div>
     {scenes ? <ul className="sc-list" aria-label="Alle Szenen">
       {scenes.map((item) => <SceneRow key={item.key} channelId={channelId} scene={item}
-        connection={connectionOf(item, status.data, isStatusUnknown)} onOpen={onOpenScene} />)}
+        connection={connectionOf(item, status.data, isUnknown)} onOpen={onOpenScene} />)}
     </ul> : hasFailed ? <section className="mt-state" role="alert">
       <h2>Szenen konnten nicht geladen werden.</h2>
       {list.error && <p className="mt-muted">{sceneErrorText(list.error)}</p>}
@@ -112,22 +112,12 @@ function SceneOverview({ channelId, active, list, onOpenScene, onOpenMain }: {
   </div>;
 }
 
-type Connection = "connected" | "closed" | "unknown";
-const connectionTexts: Record<Connection, string> = { connected: "verbunden", closed: "nicht geöffnet", unknown: "unbekannt" };
-
-/** Der Status ist frischer als die Liste; kennt er die Szene nicht, gilt ihre Zahl der Seiten. */
-function connectionOf(scene: OverlayInfo, status: ConnectionStatus | undefined, isUnknown: boolean): Connection {
-  if (isUnknown) return "unknown";
-  const reported = status?.scenes?.find(({ key }) => key === scene.key);
-  return (reported ? reported.connected : scene.connected > 0) ? "connected" : "closed";
-}
-
 const counted = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
 
 function SceneRow({ channelId, scene, connection, onOpen }: {
   channelId: string;
   scene: OverlayInfo;
-  connection: Connection;
+  connection: SceneConnection;
   onOpen: (key: string) => void;
 }) {
   const { key, name, url } = scene;

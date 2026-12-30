@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useSavedSceneSize } from "../data/scene-size";
+import { followView } from "./Rail";
+import { hashOf } from "./views";
 import { CloseButton } from "./close-details";
 import { overlayOutdated, overlayOutdatedHints, overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
 import { copyText } from "./clipboard";
@@ -9,11 +11,15 @@ interface OverlayWarningProps {
   channelId: string;
   /** Wechselt zu "Verbindung und Status" und meldet, ob der Bereich gewechselt wurde. */
   onOpenConnection: () => boolean;
+  /** Wechselt zur Liste der Szenen und meldet, ob der Bereich gewechselt wurde. */
+  onOpenScenes: () => boolean;
+  /** Zahl der Szenen; ab zwei hat jede ihre eigene Adresse. */
+  sceneCount?: number;
   /** Overlay verbunden, aber veraltet: je Grund ein Text, Warnzustand statt Fehler. */
   outdatedHints?: string[];
 }
 
-export function HeaderOverlayStatus({ channelId, onOpenConnection }: OverlayWarningProps) {
+export function HeaderOverlayStatus({ channelId, onOpenConnection, onOpenScenes }: OverlayWarningProps) {
   const status = useConnectionStatus(channelId, { live: true });
   const socket = status.data?.overlay_socket;
   // Ohne Daten und nach einem gescheiterten Versuch nicht auf "wird geprüft" zurückspringen.
@@ -22,19 +28,28 @@ export function HeaderOverlayStatus({ channelId, onOpenConnection }: OverlayWarn
   const overlay = overlayState(socket, failed);
   const outdated = overlayOutdated(socket, failed);
   const count = Number.isSafeInteger(socket?.count) ? socket?.count : null;
-  const text = overlay === "ready" ? `Overlay verbunden${count === null ? "" : ` · ${String(count)}`}`
-    : overlay === "disconnected" ? "Overlay getrennt" : "Overlay-Status nicht verfügbar";
+  // Ein älterer Worker nennt keine Szenen, dann gilt die eine.
+  const scenes = status.data?.scenes;
+  const sceneCount = scenes?.length ?? 1;
+  const isMany = sceneCount > 1;
+  const connectedCount = scenes?.filter((scene) => scene.connected).length ?? 0;
+  const text = overlay === "ready"
+    ? isMany ? `${String(connectedCount)} von ${String(sceneCount)} Szenen verbunden`
+      : `Overlay verbunden${count === null ? "" : ` · ${String(count)}`}`
+    : overlay === "disconnected" ? "Keine Szene verbunden" : "Overlay-Status nicht verfügbar";
   const state = overlay === "ready" ? "ok" : overlay === "disconnected" ? "error" : "muted";
   return (overlay === "disconnected" || outdated) && !checking
-    ? <OverlayWarning channelId={channelId} onOpenConnection={onOpenConnection} outdatedHints={overlayOutdatedHints(socket, failed)} />
-    : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status>
+    ? <OverlayWarning channelId={channelId} onOpenConnection={onOpenConnection} onOpenScenes={onOpenScenes} sceneCount={sceneCount}
+      outdatedHints={overlayOutdatedHints(socket, failed)} />
+    : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status
+      data-long={isMany && overlay === "ready" && !checking ? "" : undefined}>
       <Icon name={checking ? "clock" : overlay === "ready" ? "obs" : "unknown"} size={18} />
       <span className="status-text">{checking ? "Verbindung wird geprüft" : text}</span>
     </span>;
 }
 
 /** Nur eingehängt, solange das Overlay getrennt oder veraltet ist. Danach ist das Popover deshalb immer wieder zu. */
-function OverlayWarning({ channelId, onOpenConnection, outdatedHints = [] }: OverlayWarningProps) {
+function OverlayWarning({ channelId, onOpenConnection, onOpenScenes, sceneCount = 1, outdatedHints = [] }: OverlayWarningProps) {
   const outdated = outdatedHints.length > 0;
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
@@ -102,13 +117,19 @@ function OverlayWarning({ channelId, onOpenConnection, outdatedHints = [] }: Ove
 
   return <>
     <button ref={chipRef} type="button" className="status-chip float-trigger" data-state={outdated ? "warning" : "error"} data-shell-status
-      data-overlay-warning aria-expanded={open} aria-controls={popoverId} onClick={() => setOpen(!open)}>
-      <Icon name="warning" size={18} /><span className="status-text">{outdated ? "Overlay veraltet" : "Overlay getrennt"}</span></button>
+      data-overlay-warning data-long={outdated ? undefined : ""} aria-expanded={open} aria-controls={popoverId}
+      onClick={() => setOpen(!open)}>
+      <Icon name="warning" size={18} /><span className="status-text">{outdated ? "Overlay veraltet" : "Keine Szene verbunden"}</span></button>
     {open && <div ref={popoverRef} id={popoverId} className="overlay-popover float" role="group"
-      aria-label={outdated ? "Overlay veraltet" : "Overlay verbinden"} data-overlay-popover tabIndex={-1}>
+      aria-label={outdated ? "Overlay veraltet" : "Szene in OBS verbinden"} data-overlay-popover tabIndex={-1}>
       <CloseButton onClose={() => { setOpen(false); chipRef.current?.focus({ preventScroll: true }); }} />
-      <h3 className="float-title">{outdated ? "Overlay veraltet" : "Overlay verbinden"}</h3>
-      {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : <>
+      <h3 className="float-title">{outdated ? "Overlay veraltet" : "Szene in OBS verbinden"}</h3>
+      {outdated ? outdatedHints.map((hint) => <p key={hint}>{hint}</p>) : sceneCount > 1 ? <>
+        <p>Jede Szene hat ihre eigene Adresse.</p>
+        <a className="overlay-scenes" href={hashOf("scene")} onClick={(event) => followView(event, () => {
+          if (onOpenScenes()) setOpen(false);
+        })}>Zu den Szenen</a>
+      </> : <>
         <OverlayUrlAction channelId={channelId} onActionReplaced={() => {
           if (focusInside.current) popoverRef.current?.focus({ preventScroll: true });
         }} />

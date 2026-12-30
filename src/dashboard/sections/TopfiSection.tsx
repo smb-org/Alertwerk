@@ -6,6 +6,8 @@ import { useWrite } from "../data/writes";
 import { TopfiScenePreview } from "../editor/TopfiScenePreview";
 import { delegationOff, topfiLastLabel, topfiStatusLabel, topfiStatusState, useTopfiStatus, type TopfiStatusResponse } from "../editor/topfi-status";
 import { eventLabels } from "../labels";
+import { connectionOf, isStatusUnknown } from "../scenes/scene-connection";
+import { useScenes } from "../scenes/scene-data";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { channelError } from "./channel-errors";
@@ -86,6 +88,9 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
     queryFn: ({ signal }) => request<MediaResponse>(`/api/c/${encodeURIComponent(channelId)}/media`, { signal })
   });
   const statusQuery = useTopfiStatus(channelId, { live: active });
+  const scenes = useScenes(channelId, { enabled: active }).data;
+  // Ab zwei Szenen zählt die, in der Topfi liegt, und ihr Name steht dabei.
+  const topfiScene = scenes && scenes.length > 1 ? scenes.find((scene) => scene.topfi) : undefined;
   const topfiWrite = useWrite<TopfiDraft, TopfiResponse>({
     channelId,
     resource: "topfi",
@@ -232,7 +237,12 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
   // Solange geprüft wird, ist nichts offen.
   const topfiNode: StationState = topfiState === "ok" ? "ok" : topfiState === "muted" || statusQuery.loading
     || check.checking || status?.checking ? "unknown" : "broken";
-  const overlayNode: StationState = socket?.connected === false ? "broken" : socket?.connected ? "ok" : "unknown";
+  // Offen ist nur eine andere Szene: Dann erscheint Topfi nirgends.
+  const isTopfiSceneClosed = topfiScene !== undefined && connection.data !== undefined && !isStatusUnknown(connection)
+    && connectionOf(topfiScene, connection.data, false) === "closed"
+    && (scenes ?? []).some((scene) => connectionOf(scene, connection.data, false) === "connected");
+  const overlayNode: StationState = isTopfiSceneClosed || socket?.connected === false ? "broken"
+    : socket?.connected ? "ok" : "unknown";
 
   return <div className="ch-page">
     <h1 className="sr-only" data-panel-heading="topfi">Topfi</h1>
@@ -259,7 +269,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
         </span>
       </Station>
       <Station label="Overlay" state={overlayNode}>
-        <span>{socket?.connected === false ? "Nicht verbunden" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
+        <span className="ch-scene-name">{isTopfiSceneClosed ? `„${topfiScene.name}“ ist nicht geöffnet`
+          : socket?.connected === false ? "Nicht verbunden" : socket?.connected ? "Verbunden" : "Status unbekannt"}</span>
       </Station>
     </ol>
 
@@ -344,7 +355,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
       </section>
 
       <section className="ch-column">
-        <div className="ch-column-head"><h2>So erscheint Topfi</h2>
+        <div className="ch-column-head"><h2 className="topfi-preview-title">So erscheint Topfi
+          {topfiScene && <>{" "}<span>in „{topfiScene.name}“</span></>}</h2>
           <button type="button" className="ch-link" data-topfi-place onClick={onPlaceInScene}>In der Szene platzieren</button></div>
         {active && <TopfiScenePreview channelId={channelId} subtitles={settings.subtitles} previewMediaId={settings.preview_media_id} />}
         <label className="topfi-preview-image-setting">Vorschaubild für die Szene
