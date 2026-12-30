@@ -540,7 +540,7 @@ test("Topfi moves from the page of one scene to the page of another", async ({ p
     await openScene(page, scene.key);
     await waitForPlacements(page);
     await page.getByRole("button", { name: "Hierher legen: Topfi" }).click();
-    // Die Seite lädt dafür einmal neu, weil die Adresse in ihrer CSP steht.
+    // Die Seite lädt dafür einmal neu, weil sie ohne die Herkunft des Widgets ausgeliefert wurde.
     await expect(widgetOn(further.overlay)).toHaveCount(1, { timeout: 20_000 });
     await expect(widgetOn(main.overlay)).toHaveCount(0, { timeout: 20_000 });
 
