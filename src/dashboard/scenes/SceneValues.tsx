@@ -3,10 +3,11 @@ import type { AlertFrame, CanvasSize } from "../../shared/types";
 import type { WidgetPlace, WidgetView } from "../../shared/widgets";
 import type { EditorAlert } from "../editor/preview";
 import { onceClicked } from "./once-clicked";
+import type { HeldElement } from "./scene-draft";
 import { lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import type { SceneEdits } from "./use-scene-draft";
 
-interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "place"> {
+interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place"> {
   sceneSize: CanvasSize;
   alerts: readonly EditorAlert[];
   widgets: readonly WidgetView[];
@@ -27,7 +28,7 @@ export function commitFocusedNumber(): void {
 }
 
 /** Zahlenfelder für das gewählte Ziel: eine feste Fläche über der Liste, damit beim Wählen nichts springt. */
-export function SceneValues({ sceneSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isLocked, place,
+export function SceneValues({ sceneSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isLocked, hold, place,
   onTakeOut }: SceneValuesProps) {
   const alert = alerts.find((item) => item.id === selectedId);
   const widget = widgets.find((item) => widgetTarget(item) === selectedId);
@@ -42,7 +43,7 @@ export function SceneValues({ sceneSize, alerts, widgets, selectedId, frameOf, p
     <div className="scene-values-fields" data-scene-placement-controls aria-disabled={disabled}>
       {fields.map(({ key, name: field, label }) => <SceneNumber key={`${String(selectedId)}-${field}`} label={`${name} ${label} %`}
         text={label} field={field} id={String(selectedId)} disabled={disabled} value={chosen[key]}
-        onCommit={(value) => place([{ target: selectedId, patch: { [key]: value } }])} />)}
+        onStart={() => hold(selectedId)} onCommit={(held, value) => place([{ held, patch: { [key]: value } }])} />)}
     </div>
     {selectedId === "topfi" && <span className="scene-values-note">{lowestY === null ? "Festes Widget, immer quadratisch."
       : `In dieser Szene reicht Topfi höchstens bis Y ${lowestY.toLocaleString("de", { maximumFractionDigits: 1 })}.`}</span>}
@@ -52,30 +53,35 @@ export function SceneValues({ sceneSize, alerts, widgets, selectedId, frameOf, p
 }
 
 /** Übernimmt bei Enter und beim Verlassen. Grenzen und Raster setzt der Entwurf, danach steht hier sein Wert. */
-function SceneNumber({ label, text, field, id, value, disabled, onCommit }: {
+function SceneNumber({ label, text, field, id, value, disabled, onStart, onCommit }: {
   label: string;
   text: string;
   field: string;
   id: string;
   value: number;
   disabled: boolean;
-  onCommit: (value: number) => void;
+  /** Hält beim ersten Zeichen fest, wovon die Eingabe ausgeht. */
+  onStart: () => HeldElement | null;
+  onCommit: (held: HeldElement, value: number) => void;
 }) {
   /** Getipptes, das noch nicht übernommen ist. */
-  const [typed, setTyped] = useState<string | null>(null);
+  const [typed, setTyped] = useState<{ text: string; held: HeldElement | null } | null>(null);
 
-  function commit(entered: string | null): void {
+  function commit(entered: typeof typed): void {
     setTyped(null);
+    if (!entered?.held) return;
+    const { text: number, held } = entered;
     // Auch was der Browser nicht als Zahl liest, kommt als leerer Text an.
-    if (entered !== null && entered.trim() !== "" && Number.isFinite(Number(entered))) onCommit(Number(entered));
+    if (number.trim() !== "" && Number.isFinite(Number(number))) onCommit(held, Number(number));
   }
 
   return <label className="scene-number"><span>{text} %</span>
     <input type="number" step="0.5" aria-label={label} data-scene-id={id} data-scene-field={field}
-      disabled={disabled} value={typed ?? numberText(value)} onChange={(event) => {
+      disabled={disabled} value={typed?.text ?? numberText(value)} onChange={(event) => {
+        const entered = { text: event.currentTarget.value, held: typed ? typed.held : onStart() };
         // Autofill schreibt ohne Fokus; dann käme auch kein Verlassen.
-        if (document.activeElement === event.currentTarget) setTyped(event.currentTarget.value);
-        else commit(event.currentTarget.value);
+        if (document.activeElement === event.currentTarget) setTyped(entered);
+        else commit(entered);
       }}
       onBlur={() => commit(typed)} onKeyDown={(event) => {
         if (event.key === "Enter") { event.preventDefault(); commit(typed); }

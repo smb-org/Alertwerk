@@ -1,11 +1,12 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { useSceneWrites } from "../../src/dashboard/scenes/scene-data";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
+import type { SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
-import { alertWith, contents, discard, drag, holdQuestion, irl, isOpen, openScene, row, save, saveButton, saveState, scene, server, startServer,
+import { alertWith, contents, discard, drag, holdQuestion, irl, isOpen, openScene, pointer, reopened, row, save, saveButton, saveState, scene, server, startServer,
   target, type, widget } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -154,7 +155,7 @@ describe("Während des Speicherns", () => {
     expect([isOn("41"), isOn("widget:7")]).toEqual([false, true]);
     expect(target("41")).toHaveStyle({ left: "10%" });
     await release();
-    await waitFor(() => expect(isOpen()).toBe(true));
+    await reopened();
     clean();
     expect(server.sent).toHaveLength(1);
     expect(eye("41")).not.toHaveAttribute("aria-disabled");
@@ -176,6 +177,100 @@ describe("Jemand anderes war schneller", () => {
     await save();
     expect(contents()[1]).toEqual({ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 70, to: 15 } }],
       widgets: [{ id: 7, record_id: "record-a", shown: false }] });
+    clean();
+  });
+
+  /** Was jemand anderes gerade geändert hat, kommt mit der nächsten Abfrage an. */
+  async function refetch(client: QueryClient): Promise<void> {
+    await act(async () => { await Promise.all([keys.alerts("1234"), keys.widgets("1234"), keys.topfi("1234")].map((queryKey) =>
+      client.invalidateQueries({ queryKey, exact: true }))); });
+    // React Query meldet erst im nächsten Durchlauf, was es bekommen hat.
+    await settle();
+  }
+  const moveAway = () => {
+    server.alerts = [alertWith({ ...frame, x: 70 }, [], { revision: 9 })];
+    server.widgets = [widget([{ overlay: "main", place: { x: 70, y: 20, sw: 20 } }, inBoth[1]!])];
+    server.topfi = { scene_place: { x: 70, y: 30, sw: 20 } };
+  };
+  /** Mit Fokus gilt die Zahl erst bei Enter oder beim Verlassen. */
+  function typeSlowly(value: string): HTMLElement {
+    fireEvent.click(row("41")!);
+    const input = screen.getByLabelText("Raid X %");
+    input.focus();
+    fireEvent.change(input, { target: { value } });
+    return input;
+  }
+  const about = { "41": "Raid", "widget:7": "Wortliste", topfi: "Topfi" };
+  const placeOf = (content: SceneContent) => content.alerts?.[0] ?? content.widgets?.[0] ?? content.topfi;
+
+  it.each(["41", "widget:7", "topfi"] as const)("meldet eine Änderung, die während eines Zugs an %s ankommt", async (id) => {
+    const { client } = await openScene("main");
+    drag(id, [50, 0], false);
+    moveAway();
+    await refetch(client);
+    pointer("pointerup", target(id)!, 250, 200);
+    await save();
+    const from = id === "topfi" ? 60 : 10;
+    expect(placeOf(contents()[0]!)!.x!.from).toBe(from);
+    expect(placeOf(contents()[0]!)!.x!.to).toBeCloseTo(from + 5, 1);
+    expect(screen.getByText(`„${about[id]}“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal.`))
+      .toBeInTheDocument();
+    await save();
+    expect(placeOf(contents()[1]!)!.x!.from).toBe(70);
+    clean();
+  });
+
+  it("meldet eine Änderung, die während einer Zahleneingabe ankommt", async () => {
+    const { client } = await openScene("main");
+    const input = typeSlowly("3");
+    moveAway();
+    await refetch(client);
+    fireEvent.change(input, { target: { value: "33" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await save();
+    expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 10, to: 33 } }] }]);
+    expect(server.alerts[0]!.doc.frame!.x).toBe(70);
+  });
+
+  it("behält beim zweiten Zug, wovon der erste ausging", async () => {
+    const { client } = await openScene("main");
+    drag("41", [50, 0]);
+    moveAway();
+    await refetch(client);
+    drag("41", [50, 0]);
+    await save();
+    expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 10, to: 20 } }] }]);
+  });
+
+  it.each([
+    ["eines Zugs", () => { drag("41", [50, 0], false); return () => pointer("pointerup", target("41")!, 250, 200); }],
+    ["einer Zahleneingabe", () => {
+      const input = typeSlowly("34");
+      return () => fireEvent.blur(input);
+    }]
+  ])("ändert nichts, wenn die Nummer während %s an einen anderen Alert geht", async (_, begin) => {
+    const { client } = await openScene("main");
+    const finish = begin();
+    server.alerts = [{ ...server.alerts[0]!, record_id: "other", name: "Neu" }];
+    await refetch(client);
+    finish();
+    clean();
+    expect(target("41")).toHaveStyle({ left: "10%" });
+  });
+
+  it("rückt Topfi erst nach der Ablehnung zurecht und speichert beim zweiten Mal", async () => {
+    server.topfi = { scene_place: { x: 60, y: 20, sw: 20 } };
+    const { client } = await openScene("main");
+    await type("topfi", "Topfi Breite %", "40");
+    server.topfi = { scene_place: { x: 60, y: 50, sw: 20 } };
+    await refetch(client);
+    await save();
+    expect(contents()).toEqual([{ topfi: { sw: { from: 20, to: 40 } } }]);
+    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+      .toBeInTheDocument();
+    await save();
+    expect(contents()[1]).toEqual({ topfi: { sw: { from: 20, to: 40 }, y: { from: 50, to: 312 / 1080 * 100 } } });
+    expect(server.topfi.scene_place.sw).toBe(40);
     clean();
   });
 
@@ -226,7 +321,7 @@ describe("Jemand anderes war schneller", () => {
     server.widgets = [widget([inBoth[1]!])];
     await act(() => client.invalidateQueries({ queryKey: keys.widgets("1234") }));
     expect(await screen.findByText("„Wortliste“ liegt nicht mehr in dieser Szene.")).toBeInTheDocument();
-    clean();
+    await waitFor(clean);
     expect(server.sent).toEqual([]);
   });
 
@@ -248,7 +343,7 @@ describe("Gespeichert, aber nicht geladen", () => {
     server.refuse = () => { failReads(); return null; };
     fireEvent.click(saveButton());
     expect(await screen.findByText("Gespeichert. Der neue Stand ließ sich nicht laden.")).toBeInTheDocument();
-    clean();
+    await waitFor(clean);
     expect(isOn("41")).toBe(false);
     expect(eye("41")).toHaveAttribute("aria-disabled", "true");
     // Das Pult blendet inzwischen aus: Das bleibt so.
@@ -256,12 +351,41 @@ describe("Gespeichert, aber nicht geladen", () => {
     server.misread = null;
     const before = readCount();
     fireEvent.click(button("Neu laden"));
-    await waitFor(() => expect(isOpen()).toBe(true));
+    await reopened();
     expect(readCount()).toBeGreaterThan(before);
     expect(server.sent).toHaveLength(1);
     expect([isOn("41"), isOn("widget:7")]).toEqual([false, false]);
     expect(server.widgets[0]!.shown_in).toEqual([]);
     clean();
+  });
+
+  const noLinks = (error = "link_signing_unavailable", status = 503) => (path: string) =>
+    path === "/overlays" ? Response.json({ error }, { status }) : null;
+
+  it("öffnet die erste Szene auch, wenn der Server keine Adressen ausstellen kann", async () => {
+    await openScene("main");
+    fireEvent.click(button("9:16"));
+    server.misread = noLinks();
+    await save();
+    expect(screen.getByText("Szene gespeichert.")).toBeInTheDocument();
+    clean();
+    expect(button("9:16")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(eye("41"));
+    await save();
+    expect(contents()[1]).toEqual({ alerts: [{ id: 41, record_id: "scene-alert-record", on: false }] });
+  });
+
+  it.each([
+    ["bei einem anderen Fehler der Liste", "main", noLinks("internal")],
+    ["bei demselben Code mit anderem Status", "main", noLinks("link_signing_unavailable", 500)],
+    ["in einer weiteren Szene", "irl", noLinks()]
+  ])("bleibt %s gesperrt", async (_, key, misread) => {
+    await openScene(key);
+    fireEvent.click(eye("41"));
+    server.misread = misread;
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Gespeichert. Der neue Stand ließ sich nicht laden.")).toBeInTheDocument();
+    expect(isOpen()).toBe(false);
   });
 });
 
@@ -302,12 +426,12 @@ describe("Keine Antwort", () => {
     failReads();
     fireEvent.click(saveButton());
     expect(await screen.findByText("Keine Verbindung. Dein Entwurf bleibt hier.")).toBeInTheDocument();
-    expect(saveButton()).toBeDisabled();
+    await waitFor(() => expect(saveButton()).toBeDisabled());
     expect(isOn("41")).toBe(false);
     server.misread = null;
     server.refuse = null;
     fireEvent.click(button("Neu laden"));
-    await waitFor(() => expect(isOpen()).toBe(true));
+    await reopened();
     await save();
     expect(contents()).toHaveLength(2);
     clean();
@@ -324,12 +448,14 @@ describe("Verworfen, bevor neu geladen ist", () => {
     server.refuse = refuse;
     fireEvent.click(saveButton());
     await screen.findByText("Keine Verbindung. Dein Entwurf bleibt hier.");
+    // Vorher ist „Verwerfen“ noch gesperrt.
+    await waitFor(() => { expect(saveButton()).toBeDisabled(); expect(saveState()).toBe("Ungespeichert: Gaming"); });
     server.misread = null;
     server.refuse = null;
   }
   async function reloadSilently(): Promise<void> {
     fireEvent.click(button("Neu laden"));
-    await waitFor(() => expect(isOpen()).toBe(true));
+    await reopened();
     expect(document.querySelector("[data-toast]")?.textContent ?? "").toBe("");
     clean();
     expect(isOn("41")).toBe(true);
@@ -373,7 +499,7 @@ describe("Unbekanntes Ziel", () => {
     expect(await screen.findByText("Speichern geht mit dieser Version von Alertwerk nicht. Dein Entwurf bleibt hier, bis du die Seite neu lädst."))
       .toBeInTheDocument();
     expect(isOn("41")).toBe(false);
-    expect(saveState()).toBe("Ungespeichert: Gaming");
+    await waitFor(() => expect(saveState()).toBe("Ungespeichert: Gaming"));
   });
 
   it("verwirft ihn, wenn es die Szene nicht mehr gibt, und lädt die Liste", async () => {
@@ -426,7 +552,7 @@ describe("Was sofort gilt", () => {
     await waitFor(clean);
     show("irl");
     await waitFor(() => expect(isOn("41")).toBe(false));
-    clean();
+    await waitFor(clean);
     fireEvent.click(eye("41"));
     server.scenes = [scene()];
     await act(() => client.invalidateQueries({ queryKey: keys.overlays("1234") }));
@@ -472,7 +598,7 @@ describe("Offener Entwurf im Alert-Editor", () => {
     server.misread = null;
     await act(() => client.invalidateQueries({ queryKey: keys.alerts("1234") }));
     fireEvent.click(button("Neu laden"));
-    await waitFor(() => expect(isOpen()).toBe(true));
+    await reopened();
     expect(store.getSnapshot().alert.revision).toBe(4);
     expect(store.getSnapshot()).toMatchObject({ name: "Entwurf", dirty: true });
   });
@@ -489,7 +615,7 @@ describe("Offener Entwurf im Alert-Editor", () => {
     act(() => { store.actions.setDocument(doc, name, { id, recordId, revision }, true); store.actions.setName("Entwurf"); });
     server.alerts = [{ ...server.alerts[0]!, revision: 5 }];
     fireEvent.click(button("Neu laden"));
-    await waitFor(() => expect(isOpen()).toBe(true));
+    await reopened();
     expect(store.getSnapshot().alert.revision).toBe(5);
   });
 

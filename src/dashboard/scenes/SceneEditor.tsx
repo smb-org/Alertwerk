@@ -266,7 +266,7 @@ interface SceneWorkspaceProps {
 /** Bühne und Seitenspalte mit gemeinsamen Pfeiltasten. Eigene Komponente, damit eine Geste den Kopf nicht neu zeichnet. */
 function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background, active, edits, selectedId,
   selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
-  const { sceneSize, mainSize, topfiFrame, isReady, isLocked, place } = edits;
+  const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
 
   const frameOf = useCallback((alert: EditorAlert): AlertFrame => alertFrameIn(alert, sceneKey, mainSize), [mainSize, sceneKey]);
@@ -300,11 +300,13 @@ function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background
     event.preventDefault();
     const moved = movePlaces(places, dx, dy);
     const targets = chosenAlerts.length > 0 ? chosenAlerts.map(({ id }) => id) : [selectedId];
-    place(targets.map((target, index) => ({ target,
-      patch: { ...(dx !== 0 ? { x: moved[index]!.x } : {}), ...(dy !== 0 ? { y: moved[index]!.y } : {}) } })));
+    place(targets.flatMap((target, index) => {
+      const held = hold(target);
+      return held ? [{ held, patch: { ...(dx !== 0 ? { x: moved[index]!.x } : {}), ...(dy !== 0 ? { y: moved[index]!.y } : {}) } }] : [];
+    }));
   }
 
-  const shared = { sceneSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isLocked, place };
+  const shared = { sceneSize, alerts, widgets, selectedId, frameOf, placeOf, topfiFrame, isReady, isLocked, hold, place };
   return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleKey}>
     <div className="scene-view-layout">
       <div className="scene-stage-wrap">

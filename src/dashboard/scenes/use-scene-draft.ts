@@ -11,8 +11,8 @@ import { editorSnapshotOf, type EditorStore } from "../editor/store";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { loadSceneContent, saveSceneContent, scenesQueryOptions, useSceneWrites } from "./scene-data";
-import { applyDraft, dropRemoved, emptyDraft, isEmptyDraft, placeAlert, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
-  resizeScene, setAlertOn, setWidgetPlaced, setWidgetShown, type SceneData, type SceneDraft } from "./scene-draft";
+import { applyDraft, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeElement, pruneDraft, reconcileDraft, requestBody,
+  resizeScene, setAlertOn, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
 import { conflictText, removedText, saveRefusedText, sceneErrorText } from "./scene-texts";
@@ -28,8 +28,8 @@ export interface TopfiResponse {
   scene_place: ScenePlace;
 }
 
-/** Was eine Geste an einem Ziel ändert: nur die Felder, die sie bewegt hat. */
-export interface SceneMove { target: SceneTarget; patch: Partial<WidgetPlace> }
+/** Was eine Geste ändert: nur die Felder, die sie bewegt hat. `held` kommt aus `hold`, als sie begann. */
+export interface SceneMove { held: HeldElement; patch: Partial<WidgetPlace> }
 
 export interface SceneEdits {
   /** Ob Ungespeichertes in der Szene liegt. */
@@ -72,6 +72,8 @@ export interface SceneEdits {
   message: string | undefined;
   remedy: { label: string; run: () => void; isRunning: boolean } | null;
 
+  /** Zu Beginn jeder Geste und Eingabe: hält fest, welcher Datensatz es ist und wo er gespeichert liegt. */
+  hold: (target: SceneTarget) => HeldElement | null;
   /** Jede dieser vier ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
   place: (moves: readonly SceneMove[]) => void;
   /** Die Augen von Alerts und Widgets. */
@@ -195,7 +197,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     go({ kind: "loading", after });
     const cached = () => queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts;
     const atStart = cached();
-    try { await loadSceneContent(queryClient, channelId); }
+    try { await loadSceneContent(queryClient, channelId, live.current.key); }
     catch {
       go({ kind: "failed", after }, isAbandoned.current && after !== "saved" ? emptyDraft(live.current.key) : undefined);
       return;
@@ -331,13 +333,16 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const remedy = stuck !== null ? { label: "Neu laden", run: () => { void reload(stuck); }, isRunning: phase.kind !== "failed" }
     : hasFailed || widgetsQuery.isError ? { label: "Erneut laden", run: () => { void retry(); }, isRunning: isRetrying } : null;
 
-  const place = useCallback((moves: readonly SceneMove[]): void => edit((current, stand) => moves.reduce((next, { target, patch }) => {
-    if (target === "topfi") return placeTopfi(next, stand, patch);
+  const hold = useCallback((target: SceneTarget): HeldElement | null => {
+    const { key: scene, saved: stand } = live.current;
+    if (target === "topfi") return holdElement(scene, stand, { kind: "topfi" });
     const alert = stand.alerts?.find(({ id }) => id === target);
-    if (alert) return placeAlert(next, stand, alert.record_id, patch);
+    if (alert) return holdElement(scene, stand, { kind: "alert", record_id: alert.record_id });
     const widget = stand.widgets?.find((item) => widgetTarget(item) === target);
-    return widget ? placeWidget(next, stand, widget.record_id, patch) : next;
-  }, current)), [edit]);
+    return widget ? holdElement(scene, stand, { kind: "widget", record_id: widget.record_id }) : null;
+  }, []);
+  const place = useCallback((moves: readonly SceneMove[]): void => edit((current, stand) =>
+    moves.reduce((next, { held, patch }) => placeElement(next, stand, held, patch), current)), [edit]);
   const switchOn = useCallback((targets: readonly SceneTarget[], on: boolean): void => edit((current, stand) => targets.reduce((next, target) => {
     const alert = stand.alerts?.find(({ id }) => id === target);
     if (alert) return setAlertOn(next, stand, alert.record_id, on);
@@ -362,7 +367,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     topfiFrame: view.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(saved.scenes),
     obsSize: isPeeking ? null : draft.size?.to ?? resized?.size ?? null, discards,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
-    ready, isReady, isBusy, isLocked, message, remedy, place, switchOn, putWidget, resize,
+    ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putWidget, resize,
     moveTopfi: async () => {
       try { return (await moveTopfi.run({ overlay: key }))?.overlay === key; }
       catch { return false; }

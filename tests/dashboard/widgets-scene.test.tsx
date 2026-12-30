@@ -247,7 +247,8 @@ describe("Platzieren", () => {
     pointer("pointerup", frame(), 250, 200, true);
     // Senkrecht hat der Zug nichts bewegt, dort gilt der neue Stand.
     expect(frame()).toHaveStyle({ left: "15%", top: "40%" });
-    expect(await saveScene()).toEqual(toSend({ x: 15 }, { x: 70, y: 40, sw: 20 }));
+    // Verglichen wird mit dem Platz, von dem der Zug ausging: Sonst ginge die fremde Änderung ohne Konflikt verloren.
+    expect(await saveScene()).toEqual(toSend({ x: 15 }));
   });
 
   it("ändert nichts, wenn der Zug abgebrochen wird oder der Platz gleich bleibt", async () => {

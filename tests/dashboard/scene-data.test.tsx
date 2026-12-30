@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
-import { useScenes, useSceneWrites } from "../../src/dashboard/scenes/scene-data";
+import { loadSceneContent, useScenes, useSceneWrites } from "../../src/dashboard/scenes/scene-data";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { registerDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -304,5 +304,67 @@ describe("the scenes of a channel", () => {
         expect(result).toEqual({ url: "https://x.test/o/alt", copied: true });
       });
     });
+  });
+});
+
+describe("loading everything a scene shows", () => {
+  /** Beantwortet jeden Leseaufruf erst, wenn der Test es sagt, und dann mit dem Stand beim Aufruf. */
+  function holdReads() {
+    const open: Array<{ path: string; answer: () => void }> = [];
+    const stand: Record<string, unknown> = { "/overlays": { overlays: [] }, "/widgets": { widgets: [] }, "/alerts": { alerts: ["alt"] },
+      "/topfi": {}, "/config": { revision: 1 } };
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => new Promise((resolve) => {
+      const path = String(input).replace("/api/c/1234", "");
+      const body = stand[path] ?? null;
+      open.push({ path, answer: () => resolve(Response.json(body)) });
+    })));
+    const answer = async (path: string): Promise<void> => {
+      await vi.waitFor(() => expect(open.some((item) => item.path === path)).toBe(true));
+      open.splice(open.findIndex((item) => item.path === path), 1)[0]!.answer();
+      await new Promise((done) => setTimeout(done));
+    };
+    return { stand, answer, waiting: () => open.map(({ path }) => path) };
+  }
+  const rest = ["/overlays", "/widgets", "/topfi", "/config"];
+  const client = () => {
+    const result = testClient();
+    result.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+    result.setQueryData(keys.alerts("1234"), { alerts: ["davor"] });
+    return result;
+  };
+
+  it("reads again what was written while it was loading", async () => {
+    const cache = client();
+    const { stand, answer, waiting } = holdReads();
+    const loading = loadSceneContent(cache, "1234", "main");
+    await answer("/alerts");
+    // Ein Alert wird gespeichert, während „/config“ noch aussteht.
+    stand["/alerts"] = { alerts: ["neu"] };
+    cache.setQueryData(keys.alerts("1234"), { alerts: ["neu, Rest von davor"] });
+    for (const path of rest) await answer(path);
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["neu, Rest von davor"] });
+    expect(waiting()).toEqual(["/alerts"]);
+    await answer("/alerts");
+    await loading;
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["neu"] });
+    expect(cache.getQueryData(keys.config("1234"))).toEqual({ revision: 1 });
+  });
+
+  it("lets a query that began later win, and drops one that began before", async () => {
+    const cache = client();
+    const { answer, waiting } = holdReads();
+    const query = (label: string) => cache.fetchQuery({ queryKey: keys.alerts("1234"), staleTime: 0,
+      queryFn: async () => { await fetch(`/api/c/1234/${label}`); return { alerts: [label] }; } }).catch(() => undefined);
+    void query("früher");
+    await vi.waitFor(() => expect(waiting()).toEqual(["/früher"]));
+    const loading = loadSceneContent(cache, "1234", "main");
+    await answer("/alerts");
+    await answer("/früher");
+    void query("später");
+    for (const path of rest) await answer(path);
+    await loading;
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["alt"] });
+    await answer("/später");
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["später"] });
   });
 });

@@ -209,10 +209,12 @@ export const saveState = () => document.querySelector("[data-page-save-state]")!
 /** Was „Speichern“ geschickt hat. */
 export const contents = () => server.sent.filter(({ path }) => path.endsWith("/content")).map(({ body }) => body as SceneContent);
 export const isOpen = () => document.querySelector(".scene-placement-status")!.getAttribute("data-scene-placement-ready") === "true";
+/** Wartet, bis der Editor wieder offen ist. Die Leiste erfährt es erst aus einem Effekt, also etwas nach dem Editor selbst. */
+export const reopened = () => waitFor(() => { expect(isOpen()).toBe(true); expect(saveState()).not.toBe("Speichert …"); });
 /** Speichert und wartet, bis der Editor wieder offen ist. */
 export async function save(): Promise<void> {
   expect(saveButton()).toBeEnabled();
   await act(async () => { fireEvent.click(saveButton()); });
-  await waitFor(() => { expect(isOpen()).toBe(true); expect(saveState()).not.toBe("Speichert …"); });
+  await reopened();
 }
 export const discard = () => fireEvent.click(document.querySelector("[data-page-discard]")!);

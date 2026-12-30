@@ -78,6 +78,9 @@ export function applyContent(state: SceneState, key: string, content: SceneConte
     if (content.topfi) {
       if (scene && !scene.topfi) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
       result.topfi = moved(state.topfi, content.topfi, { kind: "topfi" });
+      // Die genannten Felder passen vielleicht nicht zu den gespeicherten.
+      const foot = Math.round(result.topfi.y / 100 * 1080) + Math.round(result.topfi.sw / 100 * 1920);
+      if (foot < 0 || foot > 1080) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
     }
     return result;
   } catch (error) {

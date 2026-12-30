@@ -1,6 +1,6 @@
 /** Abfrage und Schreibwege der Szenen. */
 import { useEffect, useRef } from "react";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import type { OverlayInfo, SceneContent } from "../../shared/overlays";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -195,23 +195,44 @@ export function useSceneWrites(channelId: string) {
   return { createScene, renameScene, rotateScene, deleteScene, moveTopfi, copySceneUrl };
 }
 
+/** Ohne Schlüssel für Adressen gibt der Server die Liste nie heraus; speichern lässt sich eine Szene trotzdem. */
+const hasNoAddresses = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 503 && error.code === "link_signing_unavailable";
+
 /**
  * Holt alles, was ein Szenen-Editor zeigt, und legt es zusammen ab. Anders als `invalidateQueries` wirft es, wenn etwas
- * davon scheitert, auch ohne Netz; dann bleibt der bisherige Stand stehen.
+ * davon scheitert, auch ohne Netz; dann bleibt der bisherige Stand stehen. Nur die erste Szene braucht die Liste nicht: Kann
+ * der Server keine Adressen ausstellen, bleibt für sie die bisherige.
  */
-export async function loadSceneContent(client: QueryClient, channelId: string): Promise<void> {
+export async function loadSceneContent(client: QueryClient, channelId: string, sceneKey: string): Promise<void> {
   const signal = AbortSignal.timeout(ANSWER_MS);
-  const read = (path: string): Promise<unknown> => request(`${channelApi(channelId)}${path}`, { signal });
-  const loaded = await Promise.all([
-    [keys.overlays(channelId), readScenes(channelId, signal)] as const,
-    [keys.widgets(channelId), readWidgets(channelId, signal)] as const,
-    [keys.alerts(channelId), read("/alerts")] as const,
-    [keys.topfi(channelId), read("/topfi")] as const,
-    [keys.config(channelId), read("/config")] as const
-  ].map(async ([queryKey, data]) => ({ queryKey, data: await data })));
+  const read = (path: string) => (): Promise<unknown> => request(`${channelApi(channelId)}${path}`, { signal });
+  const sources: Array<{ queryKey: QueryKey; load: () => Promise<unknown> }> = [
+    { queryKey: keys.overlays(channelId), load: () => readScenes(channelId, signal).catch((error: unknown) => {
+      if (sceneKey === MAIN_SCENE && hasNoAddresses(error)) return undefined;
+      throw error;
+    }) },
+    { queryKey: keys.widgets(channelId), load: () => readWidgets(channelId, signal) },
+    { queryKey: keys.alerts(channelId), load: read("/alerts") },
+    { queryKey: keys.topfi(channelId), load: read("/topfi") },
+    { queryKey: keys.config(channelId), load: read("/config") }
+  ];
   // Laufende Abfragen haben vielleicht noch den Stand davor. `exact`, weil `keys.topfi` auch Anfang von `topfiStatus` ist.
-  await Promise.all(loaded.map(({ queryKey }) => client.cancelQueries({ queryKey, exact: true })));
-  for (const { queryKey, data } of loaded) client.setQueryData(queryKey, data);
+  await Promise.all(sources.map(({ queryKey }) => client.cancelQueries({ queryKey, exact: true })));
+
+  const updates = (queryKey: QueryKey): number => client.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+  const loadOne = async (source: typeof sources[number]) => {
+    const before = updates(source.queryKey);
+    return { source, before, data: await source.load() };
+  };
+  const isOutdated = ({ source, before }: { source: typeof sources[number]; before: number }): boolean => updates(source.queryKey) !== before;
+  let loaded = await Promise.all(sources.map(loadOne));
+  // Kam inzwischen etwas Neueres in den Cache, etwa ein nebenan gespeicherter Alert, gilt die Antwort nicht mehr. Oft ist
+  // dort aber nur dieses eine Element neu und der Rest der Liste alt: Deshalb wird noch einmal gelesen.
+  while (loaded.some(isOutdated)) {
+    loaded = await Promise.all(loaded.map((item) => isOutdated(item) ? loadOne(item.source) : item));
+  }
+  for (const { source, data } of loaded) if (data !== undefined) client.setQueryData(source.queryKey, data);
 }
 
 /** Schickt alle Änderungen an einer Szene. Wirft auch, wenn zu lange keine Antwort kommt. */

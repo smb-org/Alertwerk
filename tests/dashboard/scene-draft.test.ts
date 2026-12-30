@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyDraft, dropRemoved, emptyDraft, isEmptyDraft, placeAlert, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
+  applyDraft, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeAlert, placeElement, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
   resizeScene, rowChange, setAlertOn, setWidgetPlaced, setWidgetShown, type SceneData, type SceneDraft
 } from "../../src/dashboard/scenes/scene-draft";
 import type { OverlayInfo } from "../../src/shared/overlays";
@@ -173,14 +173,30 @@ describe("only touched fields against a foreign change", () => {
     expect(requestBody(draft, moved)).toEqual({ widgets: [{ id: 7, record_id: "w", x: { from: 1, to: 30 } }] });
   });
 
-  it("pushes topfi back into the picture", () => {
+  it("leaves topfi as drafted until a save was refused", () => {
     const saved = data();
     const draft = placeTopfi(main(), saved, { y: 50 });
     expect(draft.topfi!.y!.to).toBe(540 / 1080 * 100);
     const grown = data({ topfi: { ...saved.topfi!, sw: 960 / 1920 * 100 } });
-    const lowest = 120 / 1080 * 100;
-    expect(applyDraft(draft, grown).topfi).toEqual({ x: saved.topfi!.x, y: lowest, sw: 50 });
-    expect(requestBody(draft, grown)).toEqual({ topfi: { y: { from: saved.topfi!.y, to: lowest } } });
+    expect(pruneDraft(draft, grown)).toBe(draft);
+    expect(applyDraft(draft, grown).topfi).toEqual({ x: saved.topfi!.x, y: 50, sw: 50 });
+    expect(requestBody(draft, grown)).toEqual({ topfi: { y: { from: saved.topfi!.y, to: 50 } } });
+    const { draft: fitted, changed } = reconcileDraft(draft, grown);
+    expect(fitted.topfi).toEqual({ y: { from: saved.topfi!.y, to: 120 / 1080 * 100 } });
+    expect(changed).toEqual([{ kind: "topfi", name: "Topfi" }]);
+  });
+
+  it("never adds an untouched topfi field by itself, only after a refused save", () => {
+    const saved = data({ topfi: { x: 60, y: 20, sw: 20 } });
+    const draft = placeTopfi(main(), saved, { sw: 40 });
+    expect(Object.keys(draft.topfi!)).toEqual(["sw"]);
+    const lowered = data({ topfi: { x: 60, y: 50, sw: 20 } });
+    expect(pruneDraft(draft, lowered)).toBe(draft);
+    expect(requestBody(draft, lowered)).toEqual({ topfi: { sw: { from: 20, to: 40 } } });
+    const { draft: fitted, changed } = reconcileDraft(draft, lowered);
+    expect(fitted.topfi).toEqual({ sw: { from: 20, to: 40 }, y: { from: 50, to: 312 / 1080 * 100 } });
+    expect(changed).toEqual([{ kind: "topfi", name: "Topfi" }]);
+    expect(reconcileDraft(fitted, lowered)).toEqual({ draft: fitted, removed: [], changed: [] });
   });
 
   it("records an untouched topfi field that the own one pushes", () => {
@@ -188,6 +204,28 @@ describe("only touched fields against a foreign change", () => {
     const draft = placeTopfi(main(), saved, { sw: 100 });
     expect(Object.keys(draft.topfi!).sort()).toEqual(["sw", "y"]);
     expect(draft.topfi!.y).toEqual({ from: saved.topfi!.y, to: -840 / 1080 * 100 });
+  });
+});
+
+describe("a gesture that began before a foreign change", () => {
+  const saved = data();
+  const held = holdElement("main", saved, { kind: "widget", record_id: "w" })!;
+  const start = held.start;
+
+  it("compares with the place it began from, and keeps the from of an earlier one", () => {
+    const moved = data({ widgets: [widget(7, "w", { places: [{ overlay: "main", place: { x: 1, y: 2, sw: 44 } }] })] });
+    const draft = placeElement(main(), moved, held, { x: 30 });
+    expect(requestBody(draft, moved)).toEqual({ widgets: [{ id: 7, record_id: "w", x: { from: start.x, to: 30 } }] });
+    const later = holdElement("main", moved, { kind: "widget", record_id: "w" })!;
+    expect(placeElement(draft, moved, later, { x: 35 }).widgets.w!.x).toEqual({ from: start.x, to: 35 });
+  });
+
+  it("changes nothing in another scene or for a record that is gone", () => {
+    const other = emptyDraft("irl");
+    expect(placeElement(other, saved, held, { x: 30 })).toBe(other);
+    const draft = main();
+    expect(placeElement(draft, data({ widgets: [widget(7, "neu")] }), held, { x: 30 })).toBe(draft);
+    expect(holdElement("main", data({ topfi: undefined }), { kind: "topfi" })).toBeNull();
   });
 });
 

@@ -40,6 +40,8 @@ export interface SceneData {
 }
 
 export type ElementRef = { kind: "alert" | "widget"; record_id: string } | { kind: "topfi" };
+/** Ein Element und sein gespeicherter Platz zu Beginn einer Geste oder Eingabe. Ein neuer Stand mittendrin ändert daran nichts. */
+export interface HeldElement { scene: string; element: ElementRef; start: WidgetPlace }
 export type RemovedElement = ElementRef & { name: string; reason: "gone" | "not_here" };
 export type ChangedElement = (ElementRef & { name: string }) | { kind: "size" };
 export interface Reconciled { draft: SceneDraft; removed: RemovedElement[]; changed: ChangedElement[] }
@@ -72,12 +74,12 @@ function drafted(base: WidgetPlace, draft: PlaceDraft = {}): WidgetPlace {
   return { x: draft.x?.to ?? base.x, y: draft.y?.to ?? base.y, sw: draft.sw?.to ?? base.sw };
 }
 
-/** Trägt ein, was sich an `next` gegenüber dem Angezeigten unterscheidet. */
-function withPlace<T extends PlaceDraft>(entry: T, base: WidgetPlace, next: WidgetPlace): T {
+/** Trägt ein, was sich an `next` gegenüber dem Angezeigten unterscheidet. `start`: der gespeicherte Platz, von dem es ausging. */
+function withPlace<T extends PlaceDraft>(entry: T, base: WidgetPlace, next: WidgetPlace, start = base): T {
   const shown = drafted(base, entry);
   const result = { ...entry };
   for (const field of FIELDS) {
-    if (!near(shown[field], next[field])) result[field] = { from: entry[field]?.from ?? base[field], to: next[field] };
+    if (!near(shown[field], next[field])) result[field] = { from: entry[field]?.from ?? start[field], to: next[field] };
   }
   return result;
 }
@@ -169,9 +171,11 @@ function sweep(draft: SceneDraft, saved: SceneData, refresh: boolean): Reconcile
     }
     if (result.topfi && saved.topfi && !isTopfiElsewhere(draft.scene, saved)) {
       const swept = sweepPlace(draft.topfi, saved.topfi, refresh);
-      // Eigene Breite und fremde Höhe ergeben zusammen vielleicht keinen gültigen Platz.
-      const next = withPlace(swept.entry, saved.topfi, fitTopfi(drafted(saved.topfi, swept.entry)));
-      if (swept.isStale) changed.push({ kind: "topfi", name: "Topfi" });
+      // Eigene Breite und fremde Höhe ergeben zusammen vielleicht keinen gültigen Platz. Was dafür weichen muss, hat
+      // vielleicht niemand angefasst: erst, wenn der Server abgelehnt hat, und mit Meldung.
+      const next = refresh ? withPlace(swept.entry, saved.topfi, fitTopfi(drafted(saved.topfi, swept.entry))) : swept.entry;
+      const isMoved = FIELDS.some((field) => next[field]?.to !== swept.entry[field]?.to);
+      if (swept.isStale || isMoved) changed.push({ kind: "topfi", name: "Topfi" });
       const settled = sweepPlace(next, saved.topfi, false).entry;
       if (hasPlace(settled)) result.topfi = settled;
       else delete result.topfi;
@@ -184,12 +188,12 @@ function sweep(draft: SceneDraft, saved: SceneData, refresh: boolean): Reconcile
 }
 
 /**
- * Lässt fallen, was dem gespeicherten Stand gleicht, und rückt Topfi ins Bild. Elemente, die es nicht mehr gibt, bleiben;
- * sie entfernt erst `reconcileDraft`. Ändert sich nichts, ist es derselbe Entwurf.
+ * Lässt fallen, was dem gespeicherten Stand gleicht, und ergänzt nie etwas. Elemente, die es nicht mehr gibt, bleiben; sie
+ * entfernt erst `reconcileDraft`. Ändert sich nichts, ist es derselbe Entwurf.
  */
 export const pruneDraft = (draft: SceneDraft, saved: SceneData): SceneDraft => sweep(draft, saved, false).draft;
 
-/** Der Abgleich nach einem abgelehnten Speichern, mit frisch geladenem Stand. */
+/** Der Abgleich nach einem abgelehnten Speichern, mit frisch geladenem Stand. Rückt auch Topfi ins Bild. */
 export const reconcileDraft = (draft: SceneDraft, saved: SceneData): Reconciled => sweep(draft, saved, true);
 
 /**
@@ -215,14 +219,37 @@ export function setAlertOn(draft: SceneDraft, saved: SceneData, recordId: string
   return pruneDraft({ ...draft, alerts: { ...draft.alerts, [record_id]: entry } }, saved);
 }
 
-/** `patch` nennt nur, was die Geste geändert hat; was schon so angezeigt wird, zählt nicht als angefasst. */
-export function placeAlert(draft: SceneDraft, saved: SceneData, recordId: string, patch: Partial<WidgetPlace>): SceneDraft {
+/** Hält fest, wovon eine Geste ausgeht; `null`, wenn es das Element nicht gibt oder sein Platz nicht geladen ist. */
+export function holdElement(scene: string, saved: SceneData, element: ElementRef): HeldElement | null {
+  if (element.kind === "topfi") return saved.topfi ? { scene, element, start: saved.topfi } : null;
+  if (element.kind === "alert") {
+    const alert = saved.alerts?.find(({ record_id }) => record_id === element.record_id);
+    return alert ? { scene, element, start: alertInScene(alert, scene).place } : null;
+  }
+  const widget = saved.widgets?.find(({ record_id }) => record_id === element.record_id);
+  return widget ? { scene, element, start: widgetInScene(widget, scene).place ?? DEFAULT_WIDGET_PLACE } : null;
+}
+
+/** Trägt eine Geste ein. Gibt es das Element nicht mehr oder gehört es zu einer anderen Szene, bleibt der Entwurf, wie er ist. */
+export function placeElement(draft: SceneDraft, saved: SceneData, { scene, element, start }: HeldElement,
+  patch: Partial<WidgetPlace>): SceneDraft {
+  if (scene !== draft.scene) return draft;
+  if (element.kind === "topfi") return placeTopfi(draft, saved, patch, start);
+  return (element.kind === "alert" ? placeAlert : placeWidget)(draft, saved, element.record_id, patch, start);
+}
+
+/**
+ * `patch` nennt nur, was die Geste geändert hat; was schon so angezeigt wird, zählt nicht als angefasst. `start` ist der
+ * gespeicherte Platz zu Beginn der Geste, ohne ihn der jetzige.
+ */
+export function placeAlert(draft: SceneDraft, saved: SceneData, recordId: string, patch: Partial<WidgetPlace>,
+  start?: WidgetPlace): SceneDraft {
   const alert = saved.alerts?.find((item) => item.record_id === recordId);
   if (!alert) return draft;
   const { id, record_id, name } = alert;
   const entry = draft.alerts[record_id] ?? { id, record_id, name };
   const base = alertInScene(alert, draft.scene).place;
-  const next = withPlace(entry, base, clampWidgetPlace({ ...drafted(base, entry), ...patch }));
+  const next = withPlace(entry, base, clampWidgetPlace({ ...drafted(base, entry), ...patch }), start);
   return pruneDraft({ ...draft, alerts: { ...draft.alerts, [record_id]: next } }, saved);
 }
 
@@ -244,11 +271,12 @@ export function setWidgetShown(draft: SceneDraft, saved: SceneData, recordId: st
   return here ? withWidget(draft, saved, { ...here.entry, shown }) : draft;
 }
 
-export function placeWidget(draft: SceneDraft, saved: SceneData, recordId: string, patch: Partial<WidgetPlace>): SceneDraft {
+export function placeWidget(draft: SceneDraft, saved: SceneData, recordId: string, patch: Partial<WidgetPlace>,
+  start?: WidgetPlace): SceneDraft {
   const here = widgetHere(draft, saved, recordId);
   if (!here) return draft;
   const { entry, base } = here;
-  return withWidget(draft, saved, withPlace(entry, base, clampWidgetPlace({ ...drafted(base, entry), ...patch })));
+  return withWidget(draft, saved, withPlace(entry, base, clampWidgetPlace({ ...drafted(base, entry), ...patch }), start));
 }
 
 /** `true` legt ein Widget in die Szene, ausgeblendet am Startplatz; `false` nimmt es heraus. */
@@ -267,11 +295,11 @@ export function setWidgetPlaced(draft: SceneDraft, saved: SceneData, recordId: s
   return withWidget(draft, saved, { id, record_id, name, placed });
 }
 
-export function placeTopfi(draft: SceneDraft, saved: SceneData, patch: Partial<TopfiFrame>): SceneDraft {
+export function placeTopfi(draft: SceneDraft, saved: SceneData, patch: Partial<TopfiFrame>, start?: TopfiFrame): SceneDraft {
   if (!saved.topfi || isTopfiElsewhere(draft.scene, saved)) return draft;
   const entry = draft.topfi ?? {};
   const next = fitTopfi({ ...drafted(saved.topfi, entry), ...patch });
-  return pruneDraft({ ...draft, topfi: withPlace(entry, saved.topfi, next) }, saved);
+  return pruneDraft({ ...draft, topfi: withPlace(entry, saved.topfi, next, start) }, saved);
 }
 
 export function resizeScene(draft: SceneDraft, saved: SceneData, { w, h }: CanvasSize): SceneDraft {
