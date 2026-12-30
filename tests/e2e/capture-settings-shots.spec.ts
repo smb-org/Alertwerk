@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 test.skip(!process.env.CAPTURE_SETTINGS_SHOTS, "Set CAPTURE_SETTINGS_SHOTS=1 to capture layout artboards.");
@@ -335,7 +336,6 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
     const wrapBounds = rect(stageWrap);
     const listBounds = rect(list);
     const controls = [rect(boxSettings), rect(background)];
-    const conflictSlot = boxSettings.querySelector<HTMLElement>(".box-conflict-slot")?.getBoundingClientRect();
     const overlap = controls[0]!.left < controls[1]!.right - 1 && controls[0]!.right > controls[1]!.left + 1 &&
       controls[0]!.top < controls[1]!.bottom - 1 && controls[0]!.bottom > controls[1]!.top + 1;
     const frames = [...document.querySelectorAll<HTMLElement>("[data-scene-alert],[data-scene-topfi]")].map((element) => {
@@ -348,7 +348,7 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
         frame.right > stageBounds.right + 1 || frame.bottom > stageBounds.bottom + 1)).map((frame) => frame.label);
     const restScroll = document.documentElement.scrollHeight - innerHeight - scrollY;
     return { stageBounds, wrapBounds, listBounds, restScroll, savebarBounds: rect(savebar), overlap, outsideStage,
-      boxSettingsHeight: rect(boxSettings).height, conflictSlotHeight: conflictSlot?.height ?? 0 };
+      boxSettingsHeight: rect(boxSettings).height };
   });
   expect(layout, `scene stage, list, and controls render at ${width}px`).not.toBeNull();
   expect(layout!.stageBounds.width, `scene stage has width at ${width}px`).toBeGreaterThan(0);
@@ -358,7 +358,6 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
     .toBeLessThanOrEqual(1);
   expect(layout!.stageBounds.width / layout!.stageBounds.height, `scene canvas keeps its configured ratio at ${width}px`)
     .toBeCloseTo(1920 / 1080, 2);
-  expect(layout!.conflictSlotHeight, `hidden conflict space collapses at ${width}px`).toBeLessThanOrEqual(1);
   if (width >= 900) {
     expect(layout!.boxSettingsHeight, `Alert-Box card stays compact at ${width}px`).toBeLessThanOrEqual(100);
     expect(layout!.listBounds.bottom - layout!.restScroll, `scene placement panel ends above the save bar at the page end at ${width}px`)
@@ -445,7 +444,7 @@ async function captureAndCompare(page: Page, output: string, name: string,
   expect(buffer).toMatchSnapshot(name, { maxDiffPixelRatio: 0.002 });
 }
 
-/** Ein Alert ist gewählt, ein anderer ausgeschaltet. Das Auge schaltet wirklich, am Ende steht es wieder auf an. */
+/** Ein Alert ist gewählt, ein anderer ausgeschaltet. Das wird wirklich gespeichert, am Ende steht er wieder auf an. */
 async function captureFocusedHiddenScene(page: Page, output: string, name: string): Promise<void> {
   const rows = page.locator('.scene-list-row[data-target-id]:not([data-target-id="topfi"])');
   expect(await rows.count(), "the scene screenshot needs two alert placements").toBeGreaterThanOrEqual(2);
@@ -456,6 +455,7 @@ async function captureFocusedHiddenScene(page: Page, output: string, name: strin
   const eye = hidden.locator("button[aria-pressed]");
   await eye.click();
   await expect(eye).toHaveAttribute("aria-pressed", "false");
+  await saveScene(page);
   await expect(eye).not.toHaveAttribute("aria-disabled");
   const stage = page.locator("[data-scene-stage]");
   await expect(stage.locator(`[data-scene-alert="${await hidden.getAttribute("data-target-id")}"]`)).toHaveCount(0);
@@ -464,6 +464,7 @@ async function captureFocusedHiddenScene(page: Page, output: string, name: strin
   await takeScreenshot(page, { path: resolve(output, name) });
   await eye.click();
   await expect(eye).toHaveAttribute("aria-pressed", "true");
+  await saveScene(page);
   await expect(eye).not.toHaveAttribute("aria-disabled");
 }
 test("captures rules loading without moving the new-rule editor", async ({ page }) => {

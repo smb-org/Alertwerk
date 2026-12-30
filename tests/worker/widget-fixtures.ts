@@ -4,8 +4,8 @@ import { ChannelObject } from "../../src/channel";
 import { countWord, type HotWordsRound } from "../../src/channel/widgets/hot-words-round";
 import { handleRequest } from "../../src/index";
 import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
-import { widgetKindInfo } from "../../src/shared/widgets";
-import { call, identity, openOverlay, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
+import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
+import { call, identity, openOverlay, send, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 
 // Widgets, exports and pages for the tests of moving a configuration with widgets.
 
@@ -21,6 +21,26 @@ export const changeWidget = (channel: Channel, widget: Json, patch: Json): Promi
   call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
 export const show = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/show`);
 export const widgets = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/widgets")).widgets as Json[];
+/** `PUT /overlays/:key/content` with this one widget. */
+export async function putWidgetInScene(channel: Channel, widget: Json, overlay: string, wanted: Json):
+Promise<{ status: number; body: Json | null }> {
+  const response = await send(channel, "PUT", `/overlays/${overlay}/content`,
+    { widgets: [{ id: widget.id, record_id: widget.record_id ?? "unknown", ...wanted }] });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) as Json : null };
+}
+
+/** Puts the widget into a scene or moves it there, or with null takes it out; returns it as `GET /widgets` then has it. */
+export async function placeWidget(channel: Channel, widget: Json, overlay: string, place: Json | null): Promise<Json> {
+  const listed = async (): Promise<Json> => (await widgets(channel)).find(({ id }) => id === widget.id)!;
+  const found = (await listed()).places.find((item: Json) => item.overlay === overlay)?.place as Json | undefined;
+  const wanted = place === null ? { placed: false } : { ...(found ? {} : { placed: true }),
+    ...Object.fromEntries(Object.entries(place).map(([field, to]) =>
+      [field, { from: (found ?? DEFAULT_WIDGET_PLACE as unknown as Json)[field], to }])) };
+  expect(await putWidgetInScene(channel, widget, overlay, wanted)).toEqual({ status: 204, body: null });
+  return listed();
+}
+
 export const addPlace = (channel: Channel, widget: Json, overlay = "zweites"): Promise<Json[]> =>
   sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, 1, 2, 3)", widget.id as number, overlay);
 

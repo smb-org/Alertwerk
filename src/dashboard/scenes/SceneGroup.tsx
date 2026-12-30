@@ -4,13 +4,12 @@ import { onceClicked } from "./once-clicked";
 import type { SceneTarget } from "./scene-geometry";
 import { selectionText } from "./scene-selection";
 
-/** Steht statt der Zahlenfelder, solange mehrere Alerts gewählt sind, und ist genauso hoch. Schalten wirkt sofort. */
-export function SceneGroup({ alerts, onTargets, isBusy, inScene, onSwitch }: {
+/** Steht statt der Zahlenfelder, solange mehrere Alerts gewählt sind, und ist genauso hoch. */
+export function SceneGroup({ alerts, onTargets, isLocked, inScene, onSwitch }: {
   /** Alle Gewählten, auch die, die eine Suche in der Liste gerade ausblendet. */
   alerts: readonly EditorAlert[];
   onTargets: ReadonlySet<SceneTarget>;
-  /** An einem von ihnen wird gerade geschaltet. */
-  isBusy: boolean;
+  isLocked: boolean;
   /** „in Gaming“ */
   inScene: string;
   onSwitch: (on: boolean) => void;
@@ -24,8 +23,8 @@ export function SceneGroup({ alerts, onTargets, isBusy, inScene, onSwitch }: {
   /** Gesperrt bleibt der Knopf fokussierbar: Nach dem Schalten stünde der Fokus sonst nirgends. */
   const button = (wanted: boolean, isDone: boolean) => <button type="button" className="scene-list-action" data-scene-switch={wanted ? "on" : "off"}
     aria-label={`Hier ${wanted ? "einschalten" : "ausschalten"}: ${title.replace(" gewählt", "")} ${inScene}`} aria-describedby={stateId}
-    aria-disabled={isDone || isBusy || undefined} data-done={isDone || undefined}
-    {...onceClicked(() => { if (!isDone && !isBusy) onSwitch(wanted); })}>Hier {wanted ? "einschalten" : "ausschalten"}</button>;
+    aria-disabled={isDone || isLocked || undefined} data-done={isDone || undefined}
+    {...onceClicked(() => { if (!isDone && !isLocked) onSwitch(wanted); })}>Hier {wanted ? "einschalten" : "ausschalten"}</button>;
   return <div className="scene-values" data-scene-values="group">
     <h2>{title}</h2>
     <div className="scene-group-info"><span title={names}>{names}</span><span id={stateId}>{state}</span></div>

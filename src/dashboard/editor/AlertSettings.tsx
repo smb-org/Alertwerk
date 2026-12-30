@@ -179,7 +179,7 @@ function VoiceOrderFields({ store, doc, media, savedSceneSize }: Pick<AlertSetti
   doc: AlertDocument;
 }) {
   const preview = useEditor(store, (snapshot) => snapshot.preview);
-  const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const blockTerms = useEditor(store, (snapshot) => snapshot.blockTerms);
   const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
   const { type, state, media: previewMedia, extreme, testValues } = preview;
   const tooLong = useMemo(() => voiceMayBeCut(doc, media, savedSceneSize) || (playableVoiceOrder(doc) !== null &&

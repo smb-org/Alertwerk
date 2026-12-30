@@ -8,15 +8,18 @@ import { ALERT_LIMIT } from "../../src/channel/constants";
 import { alertPlaceViews } from "../../src/channel/overlays/alert-places";
 import type { OverlayContext } from "../../src/channel/overlays/read";
 import { handleRequest } from "../../src/index";
-import type { AlertPlaceInfo, OverlayInfo, PlacedAlertInfo } from "../../src/shared/overlays";
+import type { AlertPlaceInfo, OverlayInfo } from "../../src/shared/overlays";
 import { cleanupDeliveryTests, setup } from "./delivery-fixtures";
-import { openPage, type OverlayPage } from "./overlays-fixtures";
+import { openPage, putAlertsInScene, type OverlayPage } from "./overlays-fixtures";
 import {
   addChannel, addManager, call, check, directory, documentWith, identity, lastSeq, manageChannels, newAlert, person, remove, send,
-  snapshot, sockets, sql, testEnv, type Channel, type Json, type Person
+  snapshot, sockets, sql, testEnv, type Channel, type Json
 } from "./restore-fixtures";
 
 // In which scenes an alert is switched on and where it is there, as the routes read and write it.
+
+/** What a saved change left of an alert. */
+interface PlacedAlert { id: number; record_id: string; revision: number; frame: Json | null; places: AlertPlaceInfo[] }
 
 manageChannels();
 afterEach(cleanupDeliveryTests);
@@ -31,18 +34,22 @@ const framed = (channel: Channel, name: string, frame: Json = FRAME): Promise<Js
   call(channel, "POST", "/alerts", { name, doc: { ...documentWith(null), frame }, expected_revision: 0 });
 const alerts = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/alerts")).alerts as Json[];
 const alert = (channel: Channel, { id }: Json): Promise<Json> => call(channel, "GET", `/alerts/${String(id)}`);
-const item = (row: Json, on: boolean, place: Json = {}): Json => ({ id: row.id, ...identity(row), on, ...place });
-const put = async (channel: Channel, overlay: unknown, items: unknown, by: Person = channel, more: Json = {}):
-Promise<{ status: number; body: Json }> => {
-  const response = await send(channel, "PUT", "/alerts/places", { overlay, alerts: items, ...more }, by);
-  return { status: response.status, body: await response.json() as Json };
+const item = (row: Json, on: boolean, place: Json = {}): Json => ({ id: row.id, record_id: row.record_id, on, ...place });
+const put = putAlertsInScene;
+/** A request as it is, past the helper that fills in `from`. */
+const raw = async (channel: Channel, overlay: string, body: unknown): Promise<{ status: number; body: Json | null }> => {
+  const response = await send(channel, "PUT", `/overlays/${overlay}/content`, body);
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) as Json : null };
 };
 /** Saves and returns the alerts that changed. */
-const place = async (channel: Channel, overlay: unknown, ...items: Json[]): Promise<PlacedAlertInfo[]> => {
-  const { status, body } = await put(channel, overlay, items);
-  expect(status, JSON.stringify(body)).toBe(200);
-  expect(Object.keys(body)).toEqual(["alerts"]);
-  return body.alerts as PlacedAlertInfo[];
+const place = async (channel: Channel, overlay: unknown, ...items: Json[]): Promise<PlacedAlert[]> => {
+  const before = new Map((await alerts(channel)).map((row) => [row.id, row.revision]));
+  expect(await put(channel, overlay, items)).toEqual({ status: 204, body: null });
+  const after = new Map((await alerts(channel)).map((row) => [row.id, row]));
+  return items.map(({ id }) => after.get(id)!).filter(({ id, revision }) => revision !== before.get(id))
+    .map(({ id, record_id, revision, doc, places }) =>
+      ({ id, record_id, revision, frame: (doc as Json | null)?.frame ?? null, places }) as PlacedAlert);
 };
 const rows = (channel: Channel): Promise<Json[]> =>
   sql(channel, `SELECT overlay, alert_record_id, x, y, sw, "on" FROM overlay_alert ORDER BY overlay, alert_record_id`);
@@ -93,12 +100,12 @@ describe("GET /alerts", () => {
   });
 });
 
-describe("PUT /alerts/places in einer weiteren Szene", () => {
+describe("Alerts speichern in einer weiteren Szene", () => {
   it("schaltet ein, verschiebt und schaltet aus; der Platz bleibt", async () => {
     const channel = await addChannel();
     const [irl, own] = [await scene(channel), await framed(channel, "Eigener")];
     const before = await lastSeq(channel);
-    const saved = async (on: boolean, input: Json = {}): Promise<PlacedAlertInfo> => {
+    const saved = async (on: boolean, input: Json = {}): Promise<PlacedAlert> => {
       const [info, ...rest] = await place(channel, irl.key, item(await alert(channel, own), on, input));
       expect(rest).toEqual([]);
       const { doc, ...stored } = await alert(channel, own);
@@ -132,7 +139,7 @@ describe("PUT /alerts/places in einer weiteren Szene", () => {
   });
 });
 
-describe("PUT /alerts/places in der ersten Szene", () => {
+describe("Alerts speichern in der ersten Szene", () => {
   it("aus und wieder an ist Zeichen für Zeichen der alte Alert", async () => {
     const channel = await addChannel();
     // Written by hand: another order and other spaces than the server has.
@@ -179,7 +186,8 @@ describe("PUT /alerts/places in der ersten Szene", () => {
     const channel = await addChannel();
     const own = await newAlert(channel, "Eigener");
     await sql(channel, "UPDATE alert SET doc = '{kaputt' WHERE id = ?", own.id);
-    expect(await put(channel, "main", [item(own, true, PLACE)])).toEqual(invalid("alerts[0].doc", "object_required"));
+    expect(await put(channel, "main", [item(own, true, PLACE)]))
+      .toEqual(refused(400, "validation_failed", { fields: [{ field: "alerts[0].doc", code: "object_required" }], kind: "alert", id: own.id }));
     expect(await place(channel, "main", item(own, false))).toMatchObject([{ frame: null, places: [inMain(false)] }]);
     expect(await sql(channel, "SELECT doc FROM alert WHERE id = ?", own.id)).toEqual([{ doc: "{kaputt" }]);
   });
@@ -198,7 +206,7 @@ describe("PUT /alerts/places in der ersten Szene", () => {
     const before = await everything(channel);
 
     expect(await put(channel, "main", [item(other, true, PLACE), item(full, true, PLACE)]))
-      .toEqual(invalid("alerts[1].doc", "document_too_large"));
+      .toEqual(refused(400, "validation_failed", { fields: [{ field: "alerts[1].doc", code: "document_too_large" }], kind: "alert", id: full.id }));
     expect(await everything(channel)).toEqual(before);
 
     const [off] = await place(channel, "main", item(full, false));
@@ -238,12 +246,13 @@ describe("Ein Aufruf", () => {
     const [one, two] = [await newAlert(channel, "Eins"), await newAlert(channel, "Zwei")];
     const before = await everything(channel);
     const { id, revision, record_id } = two;
-    for (const overlay of ["main", irl.key]) {
-      const attempt = (patch: Json): Promise<unknown> => put(channel, overlay, [item(one, false, PLACE), { ...item(two, false, PLACE), ...patch }]);
-      expect(await attempt({ expected_revision: 99 })).toEqual(refused(409, "revision_conflict", { id, revision }));
-      expect(await attempt({ expected_revision: undefined })).toEqual(refused(400, "invalid_expected_revision", { id }));
-      expect(await attempt({ expected_record_id: one.record_id })).toEqual(refused(409, "record_identity_conflict", { id, revision, record_id }));
-      expect(await attempt({ id: 9_999 })).toEqual(refused(404, "alert_not_found", { id: 9_999 }));
+    for (const overlay of ["main", irl.key as string]) {
+      // A change that would go through stands before the one that does not.
+      const attempt = (patch: Json): Promise<unknown> =>
+        raw(channel, overlay, { alerts: [item(one, false), { ...item(two, false), ...patch }] });
+      expect(await attempt({ x: { from: 99, to: 1 } })).toEqual(refused(409, "revision_conflict", { kind: "alert", id }));
+      expect(await attempt({ record_id: one.record_id })).toEqual(refused(409, "record_identity_conflict", { kind: "alert", id, revision, record_id }));
+      expect(await attempt({ id: 9_999 })).toEqual(refused(404, "alert_not_found", { kind: "alert", id: 9_999 }));
     }
     expect(await everything(channel)).toEqual(before);
   });
@@ -286,21 +295,35 @@ describe("Ein Aufruf", () => {
     const own = await newAlert(channel, "Eins");
     const before = await everything(channel);
     const base = item(own, true);
+    const to = (value: unknown): Json => ({ from: 1, to: value });
     const cases: Array<[unknown, string, string]> = [
-      ["x", "alerts", "array_required"], [undefined, "alerts", "array_required"],
-      [Array(ALERT_LIMIT + 1).fill(base), "alerts", "alert_limit"],
+      ["x", "alerts", "array_required"], [Array(ALERT_LIMIT + 1).fill(base), "alerts", "alert_limit"],
       [[null], "alerts[0]", "object_required"], [[{ ...base, w: 5 }], "alerts[0].w", "unknown_key"],
       [[base, base], "alerts[1].id", "duplicate"], [[{ ...base, id: "1" }], "alerts[0].id", "id"], [[{ ...base, id: 0 }], "alerts[0].id", "id"],
-      [[{ ...base, on: 1 }], "alerts[0].on", "boolean"], [[{ ...base, on: undefined }], "alerts[0].on", "boolean"],
-      ...[{ x: 1 }, { x: 1, y: 1 }, { sw: 5 }, { ...PLACE, x: null }, { ...PLACE, x: -50.1 }, { ...PLACE, y: 150.1 }, { ...PLACE, sw: 0.9 },
-        { ...PLACE, sw: 151 }, { ...PLACE, sw: "30" }].map((input): [unknown, string, string] => [[{ ...base, ...input }], "alerts[0].place", "range"])
+      [[{ ...base, on: 1 }], "alerts[0].on", "boolean"],
+      ...([["x", null, "shape"], ["sw", "30", "shape"], ["x", -50.1, "range"], ["y", 150.1, "range"], ["sw", 0.9, "range"], ["sw", 151, "range"]] as const)
+        .map(([field, value, code]): [unknown, string, string] => [[{ ...base, [field]: to(value) }], `alerts[0].${field}`, code])
     ];
-    for (const [items, field, code] of cases) expect(await put(channel, "main", items), JSON.stringify(items)?.slice(0, 200)).toEqual(invalid(field, code));
-    for (const overlay of ["unbekannt", "", 7, null, undefined]) {
-      expect(await put(channel, overlay, [base]), String(overlay)).toEqual(refused(404, "overlay_not_found"));
+    for (const [items, field, code] of cases) {
+      expect(await raw(channel, "main", { alerts: items }), JSON.stringify(items).slice(0, 200)).toEqual(invalid(field, code));
     }
-    expect(await put(channel, "main", [base], channel, { doc: {} })).toEqual(invalid("doc", "unknown_key"));
-    expect(await put(channel, "main", "x".repeat(40_000))).toEqual(refused(413, "body_too_large"));
+    for (const overlay of ["unbekannt", "7"]) {
+      expect(await raw(channel, overlay, { alerts: [base] }), overlay).toEqual(refused(404, "overlay_not_found"));
+    }
+    expect(await raw(channel, "main", { alerts: [base], doc: {} })).toEqual(invalid("doc", "unknown_key"));
+    expect(await raw(channel, "main", { alerts: "x".repeat(70_000) })).toEqual(refused(413, "body_too_large"));
+    expect(await everything(channel)).toEqual(before);
+  });
+
+  it("die frühere Route PUT /alerts/places antwortet wie jeder unbekannte Weg", async () => {
+    const channel = await addChannel();
+    const own = await newAlert(channel, "Eins");
+    const before = await everything(channel);
+    const answer = async (path: string): Promise<unknown> => {
+      const response = await send(channel, "PUT", path, { overlay: "main", alerts: [item(own, false)] });
+      return { status: response.status, body: await response.text() };
+    };
+    expect(await answer("/alerts/places")).toEqual(await answer("/alerts/gibt-es-nicht"));
     expect(await everything(channel)).toEqual(before);
   });
 
@@ -308,10 +331,10 @@ describe("Ein Aufruf", () => {
     const channel = await addChannel();
     const own = await newAlert(channel, "Eins");
     for (const [index, by] of [channel, await addManager(channel), await person("9001", "super_admin")].entries()) {
-      expect((await put(channel, "main", [item(await alert(channel, own), index % 2 === 1)], by)).status).toBe(200);
+      expect((await put(channel, "main", [item(await alert(channel, own), index % 2 === 1)], by)).status).toBe(204);
     }
     const stranger = await person("9002", "fremd");
-    const denied = await send(channel, "PUT", "/alerts/places", { overlay: "main", alerts: [item(await alert(channel, own), true)] }, stranger);
+    const denied = await send(channel, "PUT", "/overlays/main/content", { alerts: [item(await alert(channel, own), true)] }, stranger);
     expect(denied.status).toBe(404);
     expect((await alert(channel, own)).places).toEqual([inMain(false)]);
   });

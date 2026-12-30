@@ -2,7 +2,9 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { addChannel, call, check, codes, element, identity, lastSeq, manageChannels, newAlert, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
-import { hotWordsUnavailable, LOCAL_CHAT, SETTINGS, STORED_SETTINGS } from "./widget-fixtures";
+import {
+  hotWordsUnavailable, LOCAL_CHAT, SETTINGS, STORED_SETTINGS, placeWidget
+} from "./widget-fixtures";
 
 manageChannels();
 
@@ -11,8 +13,12 @@ const PLACE = { x: 10, y: -20.5, sw: 40 };
 const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
   call(channel, "POST", "/widgets", { kind: "hot_words", name });
 /** Changes the widget and returns it with the entry of the change. */
-const change = async (channel: Channel, widget: Json, patch: Json): Promise<Json> =>
-  ({ ...await call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) }), seq: await lastSeq(channel) });
+/** A place in the first scene is saved as content of that scene, name and settings are a change of the widget. */
+const change = async (channel: Channel, widget: Json, { place, ...patch }: Json): Promise<Json> => ({
+  ...await (place ? placeWidget(channel, widget, "main", place as Json)
+    : call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) })),
+  seq: await lastSeq(channel)
+});
 const widgets = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/widgets")).widgets as Json[];
 const stored = async (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget ORDER BY id");
 const places = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_place ORDER BY widget_id, overlay");
@@ -47,7 +53,8 @@ async function countNotices(channel: Channel): Promise<() => Promise<number>> {
 describe("a deleted widget", () => {
   it("comes back with name, settings and places, and a revision nobody ever had", async () => {
     const channel = await addChannel();
-    const widget = await change(channel, await newWidget(channel), { name: "Runde", place: PLACE });
+    const renamed = await change(channel, await newWidget(channel), { name: "Runde" });
+    const widget = await change(channel, renamed, { place: PLACE });
     await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, 'zweites', 1, 2, 3)", widget.id as number);
     const [before, placesBefore] = [await stored(channel), await places(channel)];
     const seq = await remove(channel, "/widgets", widget);
@@ -172,11 +179,12 @@ describe("a change of a widget", () => {
   it("is taken back with places, and what is shown stays", async () => {
     const channel = await addChannel();
     const widget = await newWidget(channel);
-    const changed = await change(channel, widget, { name: "Umbenannt", place: PLACE });
+    const renamed = await change(channel, widget, { name: "Umbenannt" });
+    const changed = await change(channel, renamed, { place: PLACE });
     await sql(channel, "INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, 'zweites', 1, 2, 3)", widget.id as number);
     await sql(channel, "INSERT INTO widget_live (widget_id, shown_at, hide_at, saved_at, data) VALUES (?, 1, 2, 1, NULL)", widget.id as number);
     const notices = await countNotices(channel);
-    await restore(channel, [changed.seq as number]);
+    await restore(channel, [renamed.seq as number, changed.seq as number]);
     expect(await notices()).toBe(1);
     expect(await widgets(channel)).toEqual([{ ...widget, revision: Number(changed.revision) + 1,
       shown_in: ["main"], live: { shown_at: 1, hide_at: 2, notice: null } }]);

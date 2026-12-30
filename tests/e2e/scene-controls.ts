@@ -12,3 +12,12 @@ async function pick(page: Page, segment: string, select: string, value: string):
 
 export const pickFormat = (page: Page, value: string): Promise<void> => pick(page, "data-box-segment", "[data-box-preset]", value);
 export const pickBackground = (page: Page, value: string): Promise<void> => pick(page, "data-scene-bg-segment", "[data-scene-bg]", value);
+
+/** „Speichern“ in „Szenen“: eine Anfrage, danach ist nichts mehr offen. */
+export async function saveScene(page: Page): Promise<void> {
+  const saved = page.waitForResponse((response) => response.request().method() === "PUT" &&
+    /\/overlays\/[^/]+\/content$/u.test(response.url()));
+  await page.locator("[data-page-save]").click();
+  expect((await saved).status()).toBe(204);
+  await expect(page.locator("[data-page-save]")).toBeHidden();
+}

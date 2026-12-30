@@ -23,6 +23,7 @@ import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
 import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
+import { CUSTOM_PRESET, SIZE_PRESETS } from "../shared/overlays";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
@@ -60,6 +61,8 @@ import { handleOverlayRoute } from "./overlays/routes";
 import { isStillPlaying, listedOverlays, playbackOverlays } from "./overlays/status";
 import { alertPlaceViews, isReplayGone, takeReplayAlert, writeAlertPlaces } from "./overlays/alert-places";
 import { placesToCopy } from "./overlays/place-alerts";
+import { sizeProblems, writeConfig } from "./overlays/store";
+import { topfiEmbed } from "./overlays/topfi";
 import { runUpload } from "./media-upload";
 import { previewVoice } from "./voice-preview";
 import { ChannelIngest } from "./ingest";
@@ -383,7 +386,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       confirmOwner: (person) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), ["owner", "admin"]),
       refreshOverlayTokens: () => this.refreshOverlayTokens(),
       bumpTopfiVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
-      notifyTopfi: () => { this.notifyTopfiOverlayConfigChanged(); }
+      notifyTopfi: (prepared) => { this.notifyTopfiOverlayConfigChanged(prepared); },
+      prepareTopfi: () => this.prepareTopfi()
     }, request, path, actor);
     // Also if no page was open: an alert that waits may have lost its scene, or found one.
     if (response?.ok && request.method !== "GET") await this.nextWake();
@@ -1092,10 +1096,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const previousScene = this.sceneSize();
     if (value.alert_box !== undefined) {
       if (!isRecord(value.alert_box) || typeof value.alert_box.preset !== "string" ||
-          !["16:9", "4:1", "3:1", "1:1", "9:16", "custom"].includes(value.alert_box.preset) ||
-          !Number.isInteger(value.alert_box.w) || (value.alert_box.w as number) < 200 ||
-          (value.alert_box.w as number) > 4096 || !Number.isInteger(value.alert_box.h) ||
-          (value.alert_box.h as number) < 200 || (value.alert_box.h as number) > 4096) {
+          ![...Object.keys(SIZE_PRESETS), CUSTOM_PRESET].includes(value.alert_box.preset) ||
+          sizeProblems({ w: value.alert_box.w, h: value.alert_box.h }).length > 0) {
         return apiValidation([{ field: "alert_box", code: "shape" }]);
       }
       next.alert_box = { preset: value.alert_box.preset, w: value.alert_box.w, h: value.alert_box.h };
@@ -1167,9 +1169,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       terms = [...new Set(value.block_terms.map((term) => term.trim()))];
     }
     const save = (): void => {
-      this.writeKv("config", JSON.stringify(next));
+      writeConfig(this.changeContext(), next);
       if (terms) this.writeKv("block_terms", JSON.stringify(terms));
-      this.writeKv("settings_revision", String(currentRevision + 1));
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     };
     const announce = (): void => {
@@ -1189,20 +1190,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Promise<Response> {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
-    const validPlace = (place: unknown): place is Record<string, number> => isRecord(place) && Object.keys(place).length === 3 &&
-      numberInRange(place.x, 0, 100) && numberInRange(place.y, (0 - 1920) / 1080 * 100, (1080 - 100) / 1080 * 100) &&
-      numberInRange(place.sw, 100 / 1920 * 100, 100);
-    const validPlacePatch = (place: unknown): place is Partial<Record<"x" | "y" | "sw", number>> =>
-      isRecord(place) && Object.keys(place).length > 0 && Object.keys(place).every((key) => key === "x" || key === "y" || key === "sw") &&
-      (!Object.hasOwn(place, "x") || numberInRange(place.x, 0, 100)) &&
-      (!Object.hasOwn(place, "y") || numberInRange(place.y, (0 - 1920) / 1080 * 100, (1080 - 100) / 1080 * 100)) &&
-      (!Object.hasOwn(place, "sw") || numberInRange(place.sw, 100 / 1920 * 100, 100));
-    if (Object.keys(value).some((key) => !["enabled", "embed", "scene_place", "expected_scene_place", "expected_overlay", "preview_media_id"].includes(key)) ||
+    if (Object.keys(value).some((key) => !["enabled", "embed", "preview_media_id"].includes(key)) ||
         (Object.hasOwn(value, "enabled") && typeof value.enabled !== "boolean") ||
-        (Object.hasOwn(value, "expected_scene_place") &&
-          (!Object.hasOwn(value, "scene_place") || !validPlace(value.expected_scene_place))) ||
-        (Object.hasOwn(value, "expected_overlay") && (!Object.hasOwn(value, "scene_place") ||
-          typeof value.expected_overlay !== "string" || value.expected_overlay === "")) ||
         (Object.hasOwn(value, "preview_media_id") && value.preview_media_id !== null &&
           (!Number.isSafeInteger(value.preview_media_id) || (value.preview_media_id as number) < 1)) ||
         (Object.hasOwn(value, "embed") && (!isRecord(value.embed) || Object.keys(value.embed).some((key) =>
@@ -1223,43 +1212,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return apiError("topfi_not_configured", 409);
     }
     const stored = parseJson(this.readKv("topfi"));
-    const storedEmbed = isRecord(stored) && isRecord(stored.embed) ? stored.embed : {};
-    const currentEmbed = {
-      x: Number.isSafeInteger(storedEmbed.x) && (storedEmbed.x as number) >= 0 && (storedEmbed.x as number) <= 1920
-        ? storedEmbed.x as number : 1245,
-      foot: Number.isSafeInteger(storedEmbed.foot) && (storedEmbed.foot as number) >= 0 && (storedEmbed.foot as number) <= 1080
-        ? storedEmbed.foot as number : 818,
-      size: Number.isSafeInteger(storedEmbed.size) && (storedEmbed.size as number) >= 100 && (storedEmbed.size as number) <= 1920
-        ? storedEmbed.size as number : 510,
-      subtitles: typeof storedEmbed.subtitles === "boolean" ? storedEmbed.subtitles : true
-    };
-    let x = isRecord(value.embed) && Object.hasOwn(value.embed, "x") ? value.embed.x as number : currentEmbed.x;
-    let foot = isRecord(value.embed) && Object.hasOwn(value.embed, "foot") ? value.embed.foot as number : currentEmbed.foot;
-    let size = isRecord(value.embed) && Object.hasOwn(value.embed, "size") ? value.embed.size as number : currentEmbed.size;
-    const subtitles = isRecord(value.embed) && Object.hasOwn(value.embed, "subtitles")
-      ? value.embed.subtitles as boolean : currentEmbed.subtitles;
-    if (Object.hasOwn(value, "scene_place")) {
-      const patch = value.scene_place;
-      if (!validPlacePatch(patch)) {
-        return apiValidation([{ field: "topfi", code: "shape" }]);
-      }
-      const currentPlace = topfiScenePlacement(currentEmbed, this.topfiSceneSize());
-      const expectedPlace = value.expected_scene_place as Record<string, number> | undefined;
-      if (expectedPlace && (expectedPlace.x !== currentPlace.x || expectedPlace.y !== currentPlace.y ||
-          expectedPlace.sw !== currentPlace.sw)) return apiError("revision_conflict", 409);
-      // Scenes of one format share the coordinates, so those do not tell whether Topfi was moved.
-      if (Object.hasOwn(value, "expected_overlay") && value.expected_overlay !== this.topfiOverlay()) {
-        return apiError("revision_conflict", 409);
-      }
-      const place = { x: patch.x ?? currentPlace.x, y: patch.y ?? currentPlace.y, sw: patch.sw ?? currentPlace.sw };
-      if (!validPlace(place)) return apiValidation([{ field: "topfi", code: "shape" }]);
-      x = Math.round(place.x / 100 * 1920);
-      size = Math.round(place.sw / 100 * 1920);
-      foot = Math.round(place.y / 100 * 1080) + size;
-      if (x < 0 || x > 1920 || foot < 0 || foot > 1080 || size < 100 || size > 1920) {
-        return apiValidation([{ field: "topfi", code: "shape" }]);
-      }
-    }
+    const currentEmbed = topfiEmbed(stored);
+    const embed: TopfiEmbed = { ...currentEmbed, ...(isRecord(value.embed) ? value.embed : {}) };
     const enabled = Object.hasOwn(value, "enabled") ? value.enabled as boolean
       : isRecord(stored) && stored.enabled === true;
     const storedPreviewMediaId = isRecord(stored) && typeof stored.preview_media_id === "number" &&
@@ -1271,13 +1225,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
       "SELECT kind FROM media WHERE id = ? AND pending_deletion = 0", previewMediaId
     ).toArray()[0]?.kind;
     if (previewMediaId !== null && previewKind !== "image") return apiValidation([{ field: "preview_media_id", code: "media" }]);
-    const embed = { x, foot, size, subtitles };
     const config = { enabled, embed, preview_media_id: previewMediaId,
       scene_place: topfiScenePlacement(embed, this.topfiSceneSize()) };
     // The scene a later version put Topfi in. It stays stored and is no part of the answer.
     const overlay = isRecord(stored) && typeof stored.overlay === "string" && stored.overlay ? { overlay: stored.overlay } : {};
-    const embedChanged = currentEmbed.x !== x || currentEmbed.foot !== foot || currentEmbed.size !== size ||
-      currentEmbed.subtitles !== subtitles;
+    const embedChanged = currentEmbed.x !== embed.x || currentEmbed.foot !== embed.foot || currentEmbed.size !== embed.size ||
+      currentEmbed.subtitles !== embed.subtitles;
     const enabledChanged = enabled !== this.topfiDelegationEnabled();
     const overlayChanged = embedChanged || enabledChanged;
     const change = { kind: "settings", key: "topfi", actor, now: Date.now() } as const;

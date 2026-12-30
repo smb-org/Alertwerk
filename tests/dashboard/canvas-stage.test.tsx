@@ -205,8 +205,8 @@ describe("AlertEditor preview with a trimmed video", () => {
     store.actions.setPreview({ sound: true });
     const element = (next: EditorMedia[]) => <AlertEditor store={store} media={next} voices={[]} onClose={() => undefined}
       onOpenScene={() => undefined}
-      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined} onReloadConfig={() => undefined}
-      alertReloading={false} configReloading={false} testSending={false} onSendTest={() => undefined}
+      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
+      alertReloading={false} testSending={false} onSendTest={() => undefined}
       savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false} onBackgroundChange={() => undefined} />;
     const view = renderDashboard(element(media));
     const video = document.querySelector<HTMLVideoElement>("[data-canvas] video")!;

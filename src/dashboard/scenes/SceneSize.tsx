@@ -1,22 +1,23 @@
 /** Format, Breite und Höhe der gezeigten Szene im Kopf des Editors. */
 import { useState } from "react";
-import { OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN } from "../../shared/overlays";
+import { CUSTOM_PRESET, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, presetOf, SIZE_PRESETS } from "../../shared/overlays";
+import type { CanvasSize } from "../../shared/types";
 import { copyText } from "../shell/clipboard";
 import { toast } from "../shell/toast";
-import { SIZE_PRESETS } from "./scene-geometry";
-import type { SceneSizeControl } from "./use-scene-config";
 
 const isSize = (value: number): boolean =>
   Number.isSafeInteger(value) && value >= OVERLAY_SIZE_MIN && value <= OVERLAY_SIZE_MAX;
 
-export function SceneSize({ size, onReload, reloading }: {
-  size: SceneSizeControl;
-  onReload: () => void;
-  reloading: boolean;
+export function SceneSize({ size: { w, h }, isDisabled, onChange }: {
+  size: CanvasSize;
+  isDisabled: boolean;
+  onChange: (size: CanvasSize) => void;
 }) {
-  const { w, h, preset, conflict, change } = size;
+  /** „Eigene“ ist nur eine Wahl der Anzeige: Sie zeigt die Felder, auch solange die Größe noch einem Format gleicht. */
+  const [isCustom, setIsCustom] = useState(false);
+  const preset = isCustom ? CUSTOM_PRESET : presetOf(w, h);
   const shown = `${String(w)} × ${String(h)}`;
-  /** Getipptes, solange es zu diesem Stand gehört. */
+  /** Getipptes gilt, solange es zu diesem Stand gehört. */
   const stand = `${preset} ${shown}`;
   const [typed, setTyped] = useState({ stand, w: String(w), h: String(h) });
   const width = typed.stand === stand ? typed.w : String(w);
@@ -24,12 +25,13 @@ export function SceneSize({ size, onReload, reloading }: {
 
   function choose(next: string): void {
     const found = SIZE_PRESETS[next];
-    change(found ? { preset: next, w: found[0], h: found[1] } : { preset: "custom" });
+    setIsCustom(!found);
+    if (found) onChange({ w: found[0], h: found[1] });
   }
 
   function type(field: "w" | "h", value: string): void {
     setTyped({ stand, w: width, h: height, [field]: value });
-    if (isSize(Number(value))) change({ preset: "custom", [field]: Number(value) });
+    if (isSize(Number(value))) onChange({ w, h, [field]: Number(value) });
   }
 
   function commit(field: "w" | "h"): void {
@@ -40,16 +42,16 @@ export function SceneSize({ size, onReload, reloading }: {
 
   return <div className="box-settings scene-box-settings" data-box-settings>
     <div className="seg" role="group" aria-label="Format">
-      {[...Object.keys(SIZE_PRESETS), "custom"].map((item) => <button key={item} type="button" data-box-segment={item}
-        aria-pressed={preset === item} onClick={() => choose(item)}>{item === "custom" ? "Eigene" : item}</button>)}
+      {[...Object.keys(SIZE_PRESETS), CUSTOM_PRESET].map((item) => <button key={item} type="button" data-box-segment={item} disabled={isDisabled}
+        aria-pressed={preset === item} onClick={() => choose(item)}>{item === CUSTOM_PRESET ? "Eigene" : item}</button>)}
     </div>
-    <label className="seg-fallback">Format<select data-box-preset value={preset} onChange={(event) => choose(event.currentTarget.value)}>
+    <label className="seg-fallback">Format<select data-box-preset value={preset} disabled={isDisabled} onChange={(event) => choose(event.currentTarget.value)}>
       {Object.keys(SIZE_PRESETS).map((item) => <option key={item}>{item}</option>)}
-      <option value="custom">Benutzerdefiniert</option>
+      <option value={CUSTOM_PRESET}>Benutzerdefiniert</option>
     </select></label>
-    <div data-custom-size hidden={preset !== "custom"}>
+    <div data-custom-size hidden={preset !== CUSTOM_PRESET}>
       {([["w", "Breite", width], ["h", "Höhe", height]] as const).map(([field, label, value]) => <label key={field}>{label}
-        <input type="number" min={OVERLAY_SIZE_MIN} max={OVERLAY_SIZE_MAX} value={value}
+        <input type="number" min={OVERLAY_SIZE_MIN} max={OVERLAY_SIZE_MAX} value={value} disabled={isDisabled}
           {...{ [field === "w" ? "data-box-width" : "data-box-height"]: true }}
           onChange={(event) => type(field, event.currentTarget.value)} onBlur={() => commit(field)} /></label>)}
     </div>
@@ -58,11 +60,5 @@ export function SceneSize({ size, onReload, reloading }: {
       aria-label="OBS-Quellgröße kopieren" onClick={() => {
         void copyText(shown, { success: "OBS-Quellgröße kopiert.", failure: "Kopieren ist in diesem Browser nicht verfügbar." });
       }}>Größe kopieren</button>
-    <div className="box-conflict-slot">
-      <div className="box-config-conflict" data-box-conflict-overview role="status" aria-live="polite" hidden={!conflict}>
-        <span>Die Alert-Box-Einstellungen wurden zwischenzeitlich geändert. Lade die aktuelle Version neu.</span>
-        <button type="button" disabled={reloading} onClick={onReload}>Neu laden und vergleichen</button>
-      </div>
-    </div>
   </div>;
 }

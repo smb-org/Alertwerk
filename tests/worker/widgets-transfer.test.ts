@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addOverlay } from "./overlays-fixtures";
 import { addChannel, call, check, identity, lastSeq, manageChannels, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { addPlace, alarmAt, changeWidget, exported, exportOf, hotWordsUnavailable, importInto, newWidget, openPage, PLACE, planAlarms, SETTINGS, show,
-  stored, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  addPlace, alarmAt, changeWidget, exported, exportOf, hotWordsUnavailable, importInto, newWidget, openPage, PLACE, planAlarms, SETTINGS, show, stored, widgets, withoutReconciliation, placeWidget
+} from "./widget-fixtures";
 
 manageChannels();
 withoutReconciliation();
@@ -29,7 +30,7 @@ describe("an export", () => {
 
   it("has kind, name, settings and places of a widget, and nothing of what is shown", async () => {
     const channel = await addChannel();
-    const widget = await changeWidget(channel, await newWidget(channel), { place: PLACE });
+    const widget = await placeWidget(channel, await newWidget(channel), "main", PLACE);
     const { key } = await addOverlay(channel.id);
     await addPlace(channel, widget, key);
     await show(channel, widget);
@@ -46,7 +47,7 @@ describe("an export", () => {
 describe("an import", () => {
   it("makes the same widgets in another channel, hidden", async () => {
     const [source, target] = [await addChannel(), await addChannel()];
-    const widget = await changeWidget(source, await newWidget(source), { place: PLACE });
+    const widget = await placeWidget(source, await newWidget(source), "main", PLACE);
     await addPlace(source, widget);
     await show(source, widget);
     await sql(source, "UPDATE widget SET settings = '{\"v\":1,\"entries\":5}'");
@@ -180,7 +181,7 @@ describe("an import", () => {
 
   it("is one entry that has the deleted widgets with their state and the new ones without", async () => {
     const channel = await addChannel();
-    const widget = await changeWidget(channel, await newWidget(channel), { place: PLACE });
+    const widget = await placeWidget(channel, await newWidget(channel), "main", PLACE);
     await accepted(importWidgets(channel, [exported()]));
     const [now] = await widgets(channel);
     const seq = await lastSeq(channel);
@@ -196,7 +197,7 @@ describe("an import", () => {
   it("leaves nothing to whoever still has a widget from before, although the id is the same", async () => {
     const channel = await addChannel();
     const first = await newWidget(channel);
-    const last = await changeWidget(channel, first, { place: PLACE });
+    const last = await placeWidget(channel, first, "main", PLACE);
     await accepted(importWidgets(channel, [exported()]));
     const [now] = await widgets(channel);
     expect(now!.id).toBe(last.id);

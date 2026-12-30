@@ -259,7 +259,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 function canLeaveView(from: ViewAddress, to: ViewAddress): boolean {
   if ((from.view !== "alerts" && from.view !== "scene") || isSameAddress(from, to) || !getDraftSnapshot().get(from.view)?.dirty) return true;
   if (from.view === "alerts") return window.confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
-  if (!window.confirm("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?")) return false;
+  const name = getDraftSnapshot().get("scene")?.subject;
+  if (!window.confirm(`${name ? `„${name}“` : "Die Szene"} hat ungespeicherte Änderungen. Verwerfen und wechseln?`)) return false;
   discardDraft("scene");
   return true;
 }

@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { expect, vi } from "vitest";
 import { createLinkId, signSceneLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
+import { call, send, type Channel, type Json, type Person } from "./restore-fixtures";
 
 // Scenes, alerts in them and their pages, laid out directly in the tables, past the routes and the history.
 
@@ -39,6 +40,33 @@ export const placeAlert = (channelId: string, overlay: string, alertId: number, 
     sql.exec(`INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on")
       SELECT ?, record_id, ?, ?, ?, ? FROM alert WHERE id = ?`, overlay, x, y, sw, on ? 1 : 0, alertId);
   });
+
+/** Where an alert of `GET /alerts` is in a scene now: what a request to move it has to name as `from`. */
+function alertPlaceNow({ doc, places }: Json, overlay: unknown): Record<"x" | "y" | "sw", number> {
+  const own = (places as Json[]).find((place) => place.overlay === overlay)?.place as Json | null | undefined;
+  const { x = 0, y = 0, sw = 100 } = (own ?? (doc as Json | null)?.frame ?? {}) as Partial<Record<"x" | "y" | "sw", number>>;
+  return { x, y, sw };
+}
+
+/**
+ * Switches and moves alerts in a scene through `PUT /overlays/:key/content`. An item has the `id` and `record_id` of the
+ * alert, `on` if the switch is meant, and the fields `x`, `y` and `sw` as they are to be; `from` is what is stored now.
+ */
+export async function putAlertsInScene(channel: Channel, overlay: unknown, items: readonly Json[], by: Person = channel):
+Promise<{ status: number; body: Json | null }> {
+  const alerts = (await call(channel, "GET", "/alerts")).alerts as Json[];
+  const content = items.map((item) => {
+    const { x, y, sw, ...rest } = item;
+    const row = alerts.find(({ id }) => id === item.id);
+    const now = row ? alertPlaceNow(row, overlay) : { x: 0, y: 0, sw: 100 };
+    const moved = Object.entries({ x, y, sw }).filter(([, to]) => to !== undefined)
+      .map(([field, to]) => [field, { from: now[field as "x" | "y" | "sw"], to }]);
+    return { ...rest, ...Object.fromEntries(moved) as Json };
+  });
+  const response = await send(channel, "PUT", `/overlays/${String(overlay)}/content`, { alerts: content }, by);
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) as Json : null };
+}
 
 /** The request with which a page opens its socket. */
 export const socketRequest = (token: string, role = "overlay", headers: Record<string, string> = {}): Request =>

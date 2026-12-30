@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo } from "../../shared/overlays";
+import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, SIZE_PRESETS, type OverlayInfo } from "../../shared/overlays";
 import { ApiError } from "../data/api";
 import { toast } from "../shell/toast";
 import { Field } from "../widgets/WidgetField";
 import "../styles/widgets.css";
 import { useSceneWrites } from "./scene-data";
-import { SIZE_PRESETS } from "./scene-geometry";
 import { sceneErrorText } from "./scene-texts";
 
 type ErrorField = "name" | "w" | "h" | "";

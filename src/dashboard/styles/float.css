@@ -16,7 +16,7 @@ dialog{border:1px solid var(--color-float-line);box-shadow:var(--shadow)}
 .float.float :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea){background-color:var(--color-ground);border-color:var(--color-float-line)}
 .float .float-title,.float-title{margin:0;text-transform:none;letter-spacing:normal;color:var(--color-ink);font-size:18px;font-weight:700;line-height:1.25}
 /* Meldungen, die sich über den Inhalt legen. */
-.scene-box-settings .box-config-conflict,.mt-index>.mt-feedback:not(:empty){border:1px solid var(--color-float-line);background:var(--color-float);box-shadow:var(--shadow)}
+.mt-index>.mt-feedback:not(:empty){border:1px solid var(--color-float-line);background:var(--color-float);box-shadow:var(--shadow)}
 /* Der Auslöser bleibt sichtbar aktiv, solange sein Fenster offen ist. */
 .float-trigger[aria-expanded=true]:not([aria-current]),details[open]>summary.float-trigger{background:var(--color-picked)!important;color:var(--color-picked-ink)!important;--color-muted:var(--color-picked-ink)}
 .float-trigger[aria-expanded=true],.float-trigger[aria-expanded=true] span,details[open]>summary.float-trigger,details[open]>summary.float-trigger span{text-decoration:none!important}

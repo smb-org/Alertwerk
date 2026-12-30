@@ -2,13 +2,10 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
-import { alertWith, drag, holdQuestion, openScene, pointer, row, server, startServer, target, type } from "./scene-editor-utils";
-import { renderSceneSection, sceneAlert } from "./scene-test-utils";
+import { alertWith, contents, drag, openScene, pointer, row, save, server, startServer, target, type } from "./scene-editor-utils";
 
-vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/dashboard/shell/live-ask")>();
-  return { ...actual, confirmLive: vi.fn(() => true) };
-});
+vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
+  (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
 
 const size = { w: 800, h: 400 };
 /** Raid und Sub sind in „Gaming“ an, Bits ist aus; in „IRL“ sind alle aus. */
@@ -28,18 +25,15 @@ const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[ar
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const switchOn = () => button(/^Hier einschalten/u);
 const switchOff = () => button(/^Hier ausschalten/u);
-const settle = () => act(() => new Promise((done) => setTimeout(done, 30)));
-const sentAlerts = (index = 0) => (server.sent[index]!.body as { alerts: Array<Record<string, unknown>> }).alerts;
+/** Die Alerts im Körper von „Speichern“. */
+const sentAlerts = (index = 0) => contents()[index]!.alerts!;
+/** Wohin „Speichern“ jeden Alert schickt. */
+const sentX = (index = 0) => sentAlerts(index).map(({ id, x }) => [id, x?.to]);
 const leftOf = (id: string) => target(id)!.style.left;
 function chooseAll(): void {
   fireEvent.click(row("41")!);
   for (const id of ["42", "43"]) fireEvent.click(row(id)!, { shiftKey: true });
   expect(chosen()).toEqual(ids);
-}
-function holdWrites(): () => Promise<void> {
-  let release!: () => void;
-  server.gate = new Promise((resolve) => { release = resolve; });
-  return () => act(async () => { release(); await Promise.resolve(); });
 }
 /** Ein Klick auf der Bühne, wie der Browser ihn meldet. Ohne Alt, sonst wechselte er zum nächsten Ziel. */
 function press(id: string, keys: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}): void {
@@ -162,39 +156,39 @@ describe("Auswählen", () => {
     expect(screen.getByRole("heading", { name: "3 Alerts gewählt" })).toBeInTheDocument();
     fireEvent.keyDown(row("42")!, { key: "ArrowRight" });
     fireEvent.click(switchOff());
-    await waitFor(() => expect(server.sent).toHaveLength(2));
-    expect(sentAlerts(0)).toHaveLength(3);
-    expect(sentAlerts(1).map(({ id }) => id)).toEqual([41, 42]);
+    await save();
+    expect(sentAlerts().map(({ x, on }) => [x?.to, on])).toEqual([[10.5, false], [30.5, false], [60.5, undefined]]);
   });
 });
 
 describe("Verschieben", () => {
-  it("zieht alle mit einem Aufruf und einer Rückfrage, auch den ausgeschalteten; die Auswahl bleibt", async () => {
+  it("zieht alle zusammen, auch den ausgeschalteten; die Auswahl bleibt", async () => {
     await openScene("main");
     chooseAll();
     drag("42", [50, 25]);
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(server.sent[0]!.path).toBe("/alerts/places");
-    expect(server.sent[0]!.body).toEqual({ overlay: "main", alerts: [
-      { id: 41, expected_revision: 3, expected_record_id: "scene-alert-record", on: true, x: 15, y: 25, sw: 40 },
-      { id: 42, expected_revision: 3, expected_record_id: "rec-sub", on: true, x: 35, y: 45, sw: 20 },
-      { id: 43, expected_revision: 3, expected_record_id: "rec-bits", on: false, x: 65, y: 15, sw: 30 }] });
+    expect(chosen()).toEqual(ids);
+    expect(ids.map(leftOf)).toEqual(["15%", "35%", "65%"]);
+    await save();
+    expect(contents()).toEqual([{ alerts: [
+      { id: 41, record_id: "scene-alert-record", x: { from: 10, to: 15 }, y: { from: 20, to: 25 } },
+      { id: 42, record_id: "rec-sub", x: { from: 30, to: 35 }, y: { from: 40, to: 45 } },
+      { id: 43, record_id: "rec-bits", x: { from: 60, to: 65 }, y: { from: 10, to: 15 } }] }]);
     expect(vi.mocked(confirmLive).mock.calls).toEqual([["save"]]);
-    await waitFor(() => expect(row("41")).not.toHaveClass("is-disabled"));
     expect(chosen()).toEqual(ids);
     expect(ids.map(leftOf)).toEqual(["15%", "35%", "65%"]);
     // Der nächste Zug geht vom neuen Stand aus.
     drag("41", [50, 0]);
-    await waitFor(() => expect(server.sent).toHaveLength(2));
-    expect(sentAlerts(1).map(({ expected_revision, x }) => [expected_revision, x])).toEqual([[4, 20], [4, 40], [4, 70]]);
+    await save();
+    expect(sentAlerts(1).map(({ x }) => x)).toEqual([{ from: 15, to: 20 }, { from: 35, to: 40 }, { from: 65, to: 70 }]);
   });
 
   it("hält die ganze Gruppe an, sobald einer seine Grenze erreicht", async () => {
     await openScene("main");
     chooseAll();
     drag("41", [2000, 0]);
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(sentAlerts().map(({ x }) => x)).toEqual([100, 120, 150]);
+    expect(ids.map(leftOf)).toEqual(["100%", "120%", "150%"]);
+    await save();
+    expect(sentX()).toEqual([[41, 100], [42, 120], [43, 150]]);
   });
 
   it("zieht einen nicht gewählten allein, auch mit Umschalt", async () => {
@@ -203,12 +197,12 @@ describe("Verschieben", () => {
     pointer("pointerdown", target("42")!, 200, 200, { shiftKey: true });
     pointer("pointermove", target("42")!, 250, 200, { shiftKey: true });
     pointer("pointerup", target("42")!, 250, 200, { shiftKey: true });
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(sentAlerts().map(({ id, x }) => [id, x])).toEqual([[42, 35]]);
+    await save();
+    expect(sentX()).toEqual([[42, 35]]);
     expect(chosen()).toEqual(["42"]);
   });
 
-  it("geht allein mit der Tastatur: wählen, schieben, ein Aufruf", async () => {
+  it("geht allein mit der Tastatur: wählen und schieben", async () => {
     await openScene("main");
     row("41")!.focus();
     fireEvent.keyDown(row("41")!, { key: "Enter" });
@@ -222,75 +216,36 @@ describe("Verschieben", () => {
     fireEvent.keyDown(target("41")!, { key: "ArrowUp" });
     expect(ids.map(leftOf)).toEqual(["20%", "40%", "70%"]);
     expect(server.sent).toEqual([]);
-    await waitFor(() => expect(server.sent).toHaveLength(1), { timeout: 2_000 });
-    expect(sentAlerts().map(({ x, y }) => [x, y])).toEqual([[20, 19.5], [40, 39.5], [70, 9.5]]);
-    expect(confirmLive).toHaveBeenCalledTimes(1);
+    await save();
+    expect(sentAlerts().map(({ x, y }) => [x?.to, y?.to])).toEqual([[20, 19.5], [40, 39.5], [70, 9.5]]);
   });
 
-  it("schreibt eine ruhende Verschiebung zuerst, wenn sich die Auswahl ändert, und mischt nichts", async () => {
+  it("behält, was die Gruppe bewegt hat, wenn danach nur noch einer bewegt wird", async () => {
     await openScene("main");
     chooseAll();
     fireEvent.keyDown(row("43")!, { key: "ArrowRight", shiftKey: true });
     fireEvent.click(row("41")!);
     fireEvent.keyDown(row("41")!, { key: "ArrowDown", shiftKey: true });
-    await settle();
-    expect(server.sent).toHaveLength(1);
-    expect(sentAlerts().map(({ id, x, y }) => [id, x, y])).toEqual([[41, 15, 20], [42, 35, 40], [43, 65, 10]]);
-    expect(screen.queryByText(/inzwischen geändert/u)).toBeNull();
-  });
-
-  it("stellt bei „Abbrechen“ alle zurück", async () => {
-    await openScene("main");
-    chooseAll();
-    const answer = holdQuestion();
-    drag("41", [50, 0]);
-    expect(ids.map(leftOf)).toEqual(["15%", "35%", "65%"]);
-    await act(async () => { answer(false); });
-    expect(ids.map(leftOf)).toEqual(["10%", "30%", "60%"]);
-    expect(server.sent).toEqual([]);
-  });
-
-  it("schreibt in die Szene, in der die Geste begann", async () => {
-    const { show } = await openScene("main");
-    chooseAll();
-    fireEvent.keyDown(row("43")!, { key: "ArrowRight", shiftKey: true });
-    const answer = holdQuestion();
-    show("irl");
-    await act(async () => { answer(true); });
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(server.sent[0]!.body).toMatchObject({ overlay: "main" });
-    expect(sentAlerts()).toHaveLength(3);
-  });
-
-  it("sperrt alle Gewählten, solange geschrieben wird", async () => {
-    await openScene("main");
-    chooseAll();
-    const release = holdWrites();
-    drag("41", [50, 0]);
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    for (const id of ids) expect(target(id)).toHaveAttribute("aria-disabled", "true");
-    drag("42", [50, 0]);
-    fireEvent.keyDown(row("42")!, { key: "ArrowRight" });
-    await release();
-    await waitFor(() => expect(target("41")).toHaveAttribute("aria-disabled", "false"));
-    await settle();
-    expect(server.sent).toHaveLength(1);
+    await save();
+    expect(sentAlerts().map(({ id, x, y }) => [id, x?.to, y?.to])).toEqual([[41, 15, 25], [42, 35, undefined], [43, 65, undefined]]);
   });
 });
 
 describe("Alles oder nichts", () => {
-  it("nennt den geänderten Alert, lädt alle neu und verschiebt nichts", async () => {
+  it("nennt den geänderten Alert, speichert nichts und lässt alle verschoben", async () => {
     await openScene("main");
     chooseAll();
-    server.alerts = server.alerts.map((alert) => alert.id === 42 ? { ...alert, revision: 9 } : alert);
+    server.alerts = server.alerts.map((alert) => alert.id === 42 ? alertWith({ ...size, x: 80, y: 40, sw: 20 }, [],
+      { id: 42, record_id: "rec-sub", name: "Sub", revision: 9 }) : alert);
     drag("41", [50, 0]);
-    expect(await screen.findByText("„Sub“ wurde inzwischen geändert – neu geladen. Nichts wurde verschoben.")).toBeInTheDocument();
-    await waitFor(() => expect(ids.map(leftOf)).toEqual(["10%", "30%", "60%"]));
-    expect(server.sent).toHaveLength(1);
+    await save();
+    expect(screen.getByText("„Sub“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+      .toBeInTheDocument();
+    expect(server.alerts.map(({ revision }) => revision)).toEqual([3, 9, 3]);
+    expect(ids.map(leftOf)).toEqual(["15%", "35%", "65%"]);
     expect(chosen()).toEqual(ids);
-    await waitFor(() => expect(row("41")).not.toHaveClass("is-disabled"));
-    drag("41", [50, 0]);
-    await waitFor(() => expect(sentAlerts(1).map(({ expected_revision }) => expected_revision)).toEqual([3, 9, 3]));
+    await save();
+    expect(sentAlerts(1).map(({ x }) => x)).toEqual([{ from: 10, to: 15 }, { from: 80, to: 35 }, { from: 60, to: 65 }]);
   });
 
   it("nimmt einen gelöschten aus der Auswahl; die anderen bleiben gewählt", async () => {
@@ -298,38 +253,36 @@ describe("Alles oder nichts", () => {
     chooseAll();
     server.alerts = server.alerts.filter(({ id }) => id !== 43);
     drag("41", [50, 0]);
-    expect(await screen.findByText("„Bits“ wurde inzwischen gelöscht. Nichts wurde verschoben.")).toBeInTheDocument();
-    await waitFor(() => expect(row("43")).toBeNull());
+    await save();
+    expect(screen.getByText("„Bits“ gibt es nicht mehr. Nichts ist gespeichert. Speichere noch einmal.")).toBeInTheDocument();
+    expect(row("43")).toBeNull();
     expect(chosen()).toEqual(["41", "42"]);
     expect(screen.getByRole("heading", { name: "2 Alerts gewählt" })).toBeInTheDocument();
-    expect(ids.slice(0, 2).map(leftOf)).toEqual(["10%", "30%"]);
+    expect(ids.slice(0, 2).map(leftOf)).toEqual(["15%", "35%"]);
   });
 
-  it.each([
-    ["gelöscht", "„Bits“ wurde inzwischen gelöscht. Nichts wurde verschoben.", ["41", "42"]],
-    ["geändert", "„Bits“ wurde inzwischen geändert – neu geladen. Nichts wurde verschoben.", ids]
-  ])("schreibt nichts, wenn einer mitten im Zug %s und das schon geladen ist", async (how, text, left) => {
+  it("verschiebt die anderen, wenn einer mitten im Zug verschwindet", async () => {
     const { client } = await openScene("main");
     chooseAll();
     drag("41", [50, 0], false);
-    server.alerts = how === "gelöscht" ? server.alerts.filter(({ id }) => id !== 43)
-      : server.alerts.map((alert) => alert.id === 43 ? { ...alert, revision: 9 } : alert);
+    server.alerts = server.alerts.filter(({ id }) => id !== 43);
     await act(async () => { await client.invalidateQueries({ queryKey: keys.alerts("1234") }); });
-    await waitFor(() => expect(chosen()).toEqual(left));
+    await waitFor(() => expect(chosen()).toEqual(["41", "42"]));
     pointer("pointerup", target("41")!, 250, 200);
-    expect(await screen.findByText(text)).toBeInTheDocument();
-    expect(server.alerts.slice(0, 2).map(({ revision }) => revision)).toEqual([3, 3]);
-    await waitFor(() => expect(["41", "42"].map(leftOf)).toEqual(["10%", "30%"]));
+    expect(["41", "42"].map(leftOf)).toEqual(["15%", "35%"]);
+    await save();
+    expect(sentX()).toEqual([[41, 15], [42, 35]]);
   });
 
-  it("nennt den Alert, der zu groß ist", async () => {
+  it("nennt den Alert, der zu groß ist, und behält den Entwurf", async () => {
     await openScene("main");
     chooseAll();
-    server.refuse = () => Response.json({ error: "validation_failed",
+    server.refuse = () => Response.json({ error: "validation_failed", kind: "alert", id: 42,
       fields: [{ field: "alerts[1].doc", code: "document_too_large" }] }, { status: 422 });
     drag("41", [50, 0]);
-    expect(await screen.findByText(/^„Sub“ ist zu groß/u)).toBeInTheDocument();
-    expect(ids.map(leftOf)).toEqual(["10%", "30%", "60%"]);
+    await save();
+    expect(screen.getByText(/^„Sub“: .*zu groß.* Nichts ist gespeichert\.$/u)).toBeInTheDocument();
+    expect(ids.map(leftOf)).toEqual(["15%", "35%", "65%"]);
   });
 
   it("lässt einen offenen Entwurf eines Beteiligten speicherbar", async () => {
@@ -338,88 +291,38 @@ describe("Alles oder nichts", () => {
     act(() => { store.actions.setDocument(doc, name, { id, recordId, revision }, true); store.actions.setName("Entwurf"); });
     chooseAll();
     fireEvent.click(switchOff());
-    await waitFor(() => expect(store.getSnapshot().alert.revision).toBe(4));
+    await save();
+    expect(store.getSnapshot().alert.revision).toBe(4);
     expect(store.getSnapshot()).toMatchObject({ name: "Entwurf", dirty: true, editorConflict: false });
   });
 });
 
 describe("Zusammen schalten", () => {
-  it("schickt nur, was nicht schon passt, mit einer Rückfrage; danach ist der Knopf gesperrt", async () => {
+  it("schickt nur, was nicht schon passt; der Knopf dazu ist dann gesperrt", async () => {
     await openScene("main");
     chooseAll();
     expect(switchOn()).toHaveAccessibleName("Hier einschalten: 3 Alerts in Gaming");
     expect(document.querySelector("[data-scene-values]")).toHaveTextContent("2 an, 1 aus");
     fireEvent.click(switchOn());
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(server.sent[0]!.body).toEqual({ overlay: "main", alerts: [
-      { id: 43, expected_revision: 3, expected_record_id: "rec-bits", on: true }] });
-    expect(vi.mocked(confirmLive).mock.calls).toEqual([["save"]]);
-    await waitFor(() => expect(switchOff()).not.toHaveAttribute("aria-disabled"));
+    expect(switchOff()).not.toHaveAttribute("aria-disabled");
     expect(switchOn()).toHaveAttribute("aria-disabled", "true");
     expect(switchOn()).toHaveAccessibleDescription("alle an");
     fireEvent.click(switchOn());
-    await settle();
-    expect(server.sent).toHaveLength(1);
+    await save();
+    expect(sentAlerts()).toEqual([{ id: 43, record_id: "rec-bits", on: true }]);
     fireEvent.click(switchOff());
-    await waitFor(() => expect(server.sent).toHaveLength(2));
+    expect(ids.map((id) => eye(id).getAttribute("aria-pressed"))).toEqual(["false", "false", "false"]);
+    await save();
     expect(sentAlerts(1).map(({ id, on }) => [id, on])).toEqual([[41, false], [42, false], [43, false]]);
     expect(chosen()).toEqual(ids);
-  });
-
-  it("zieht nur nach, was die Antwort nennt", async () => {
-    await openScene("main");
-    chooseAll();
-    server.refuse = () => Response.json({ alerts: [{ id: 41, record_id: "scene-alert-record", revision: 4,
-      frame: server.alerts[0]!.doc.frame, places: [{ overlay: "main", on: false, place: { x: 10, y: 20, sw: 40 } }] }] });
-    fireEvent.click(switchOff());
-    await waitFor(() => expect(eye("41")).not.toHaveAttribute("aria-disabled"));
-    expect(ids.map((id) => eye(id).getAttribute("aria-pressed"))).toEqual(["false", "true", "false"]);
-  });
-
-  it("sperrt dabei die Augen aller Gewählten und zeigt schon den neuen Zustand; „Abbrechen“ stellt zurück", async () => {
-    await openScene("main");
-    chooseAll();
-    const answer = holdQuestion();
-    fireEvent.click(switchOff());
-    for (const id of ids) {
-      expect(eye(id)).toHaveAttribute("aria-pressed", "false");
-      expect(eye(id)).toHaveAttribute("aria-disabled", "true");
-    }
-    expect(switchOn()).toHaveAttribute("aria-disabled", "true");
-    fireEvent.click(eye("41"));
-    fireEvent.click(switchOn());
-    await act(async () => { answer(false); });
-    await waitFor(() => expect(eye("41")).toHaveAttribute("aria-pressed", "true"));
-    expect(ids.map((id) => eye(id).getAttribute("aria-pressed"))).toEqual(["true", "true", "false"]);
-    expect(confirmLive).toHaveBeenCalledTimes(1);
-    expect(server.sent).toEqual([]);
-  });
-
-  it("wartet auf eine Verschiebung derselben Gruppe", async () => {
-    await openScene("main");
-    chooseAll();
-    fireEvent.keyDown(row("43")!, { key: "ArrowRight", shiftKey: true });
-    fireEvent.click(switchOff());
-    await waitFor(() => expect(server.sent).toHaveLength(2));
-    expect(sentAlerts(0).map(({ x, on }) => [x, on])).toEqual([[15, true], [35, true], [65, false]]);
-    expect(sentAlerts(1).map(({ id, expected_revision, on }) => [id, expected_revision, on])).toEqual([[41, 4, false], [42, 4, false]]);
-  });
-
-  it("schaltet nichts, wenn einer inzwischen geändert wurde, und nennt ihn", async () => {
-    await openScene("main");
-    chooseAll();
-    server.alerts = server.alerts.map((alert) => alert.id === 42 ? { ...alert, revision: 9 } : alert);
-    fireEvent.click(switchOff());
-    expect(await screen.findByText("„Sub“ wurde inzwischen geändert – neu geladen. Nichts wurde geschaltet.")).toBeInTheDocument();
-    await waitFor(() => expect(ids.map((id) => eye(id).getAttribute("aria-pressed"))).toEqual(["true", "true", "false"]));
   });
 
   it("lässt das Auge einer Zeile nur diese Zeile schalten und die Auswahl stehen", async () => {
     await openScene("main");
     chooseAll();
     fireEvent.click(eye("42"), { shiftKey: true });
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(sentAlerts().map(({ id }) => id)).toEqual([42]);
+    await save();
+    expect(sentAlerts()).toEqual([{ id: 42, record_id: "rec-sub", on: false }]);
     expect(chosen()).toEqual(ids);
   });
 });
@@ -430,28 +333,8 @@ describe("Was mit einem Alert gleich bleibt", () => {
     const input = await type("41", "Raid X %", "15", false);
     fireEvent.blur(input);
     fireEvent.click(row("42")!, { shiftKey: true });
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    expect(sentAlerts()).toEqual([expect.objectContaining({ id: 41, x: 15 })]);
+    await save();
+    expect(sentX()).toEqual([[41, 15]]);
     expect(document.querySelector("[data-scene-field]")).toBeNull();
-  });
-});
-
-describe("Öffnen", () => {
-  it("wartet auf die Verschiebung der Gruppe, auch bei einem anderen Beteiligten", async () => {
-    const app = renderSceneSection(undefined, { deferAlertPlacementWrite: true });
-    await screen.findByRole("button", { name: "Raid öffnen" });
-    app.addAlert(sceneAlert({ id: 42, record_id: "other-record", name: "Other" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(row("42")).not.toBeNull());
-    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
-    fireEvent.click(row("42")!);
-    fireEvent.click(row("41")!, { shiftKey: true });
-    fireEvent.keyDown(row("41")!, { key: "ArrowRight" });
-    fireEvent.click(row("42")!.querySelector("[data-scene-open]")!);
-    const editorName = () => document.querySelector<HTMLInputElement>("[data-editor-workspace]:not([hidden]) [data-alert-name]")?.value;
-    await settle();
-    expect(editorName()).toBeUndefined();
-    await act(async () => { app.finishAlertPlacementWrite(); await new Promise((resolve) => setTimeout(resolve, 20)); });
-    await waitFor(() => expect(editorName()).toBe("Other"));
   });
 });

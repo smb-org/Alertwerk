@@ -1,5 +1,6 @@
 import { waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
+import type { SceneContent } from "../../src/shared/overlays";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { keys } from "../../src/dashboard/data/keys";
@@ -20,6 +21,10 @@ function holdTopfiResponse(releases: Array<() => void>, response: () => Response
   });
   return waitForAbortableGate(pending, signal);
 }
+
+/** Wie der Server: Der Platz folgt aus dem, was gespeichert ist. */
+const placeOfEmbed = ({ x, foot, size }: Record<string, unknown>) => ({ x: Number(x) / 1920 * 100,
+  y: (Number(foot) - Number(size)) / 1080 * 100, sw: Number(size) / 1920 * 100 });
 
 /** Stellt die ganze Einstellungsseite gegen eine nachgebaute API dar. */
 export async function setup(options: {
@@ -131,22 +136,10 @@ export async function setup(options: {
       if (method === "PUT") {
         const saveTopfi = () => {
           const embed = { ...(latestTopfi.embed as Record<string, unknown>), ...(call.body?.embed as Record<string, unknown> ?? {}) };
-          const requestedPlace = call.body?.scene_place as { x: number; y: number; sw: number } | undefined;
-          const expectedPlace = call.body?.expected_scene_place as { x: number; y: number; sw: number } | undefined;
-          const currentPlace = latestTopfi.scene_place as { x: number; y: number; sw: number };
-          const applyRequestedPlace = requestedPlace && (!expectedPlace ||
-            (expectedPlace.x === currentPlace.x && expectedPlace.y === currentPlace.y && expectedPlace.sw === currentPlace.sw));
-          if (applyRequestedPlace && requestedPlace) {
-            embed.x = Math.round(requestedPlace.x / 100 * 1920);
-            embed.size = Math.round(requestedPlace.sw / 100 * 1920);
-            embed.foot = Math.round(requestedPlace.y / 100 * 1080) + Number(embed.size);
-          }
-          const scene_place = applyRequestedPlace && requestedPlace ? requestedPlace : { x: Number(embed.x) / 1920 * 100,
-            y: (Number(embed.foot) - Number(embed.size)) / 1080 * 100, sw: Number(embed.size) / 1920 * 100 };
           if (call.body?.enabled === true && topfiNotConfigured) {
             return Response.json({ error: "topfi_not_configured" }, { status: 409 });
           }
-          latestTopfi = { ...latestTopfi, ...call.body, embed, scene_place };
+          latestTopfi = { ...latestTopfi, ...call.body, embed, scene_place: placeOfEmbed(embed) };
           return Response.json(latestTopfi);
         };
         if (options.deferTopfiPut) return holdTopfiResponse(releaseTopfiPut, saveTopfi, init.signal);
@@ -160,6 +153,16 @@ export async function setup(options: {
     if (url.pathname.endsWith("/subscriptions")) return Response.json(options.subscriptions ?? { subscriptions: { ids: [] } });
     if (url.pathname.endsWith("/links") && options.linksFailure) return Response.json({ error: "internal" }, { status: 500 });
     if (url.pathname.endsWith("/links")) return Response.json(options.links ?? { links: {} });
+    if (url.pathname.endsWith("/overlays/main/content")) {
+      const { x, y, sw } = (call.body as SceneContent).topfi ?? {};
+      const embed = { ...(latestTopfi.embed as Record<string, unknown>) };
+      const height = Number(embed.foot) - Number(embed.size);
+      if (x) embed.x = Math.round(x.to / 100 * 1920);
+      if (sw) embed.size = Math.round(sw.to / 100 * 1920);
+      embed.foot = (y ? Math.round(y.to / 100 * 1080) : height) + Number(embed.size);
+      latestTopfi = { ...latestTopfi, embed, scene_place: placeOfEmbed(embed) };
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname.endsWith("/overlays")) return Response.json({ overlays: options.overlays ?? [] });
     if (url.pathname.endsWith("/members")) return Response.json({ members: options.members ?? [] });
     if (url.pathname.endsWith("/config") && options.deferConfig) {

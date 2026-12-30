@@ -99,6 +99,12 @@ async function confirmDelete(window: Window): Promise<void> {
   button()!.click();
 }
 
+const contentPath = "/api/c/1234/overlays/main/content";
+type SizeChange = { size: Record<"from" | "to", { w: number; h: number }> };
+/** Beantwortet das Speichern der Szene mit einem Konflikt. */
+const refuseContent = (path: string): Response => path === contentPath
+  ? Response.json({ error: "revision_conflict" }, { status: 409 }) : Response.json({});
+
 async function initializeEditor(respond: (path: string, method: string, body?: string,
   signal?: AbortSignal | null) => Promise<Response> | Response = () => Response.json({}),
   configResponse?: (method: string, body?: string, signal?: AbortSignal | null) => Promise<Response> | Response,
@@ -903,10 +909,9 @@ describe("composition editor regression behavior", () => {
     });
   });
 
-  it("forces Alert-Box conflict reloads to fetch the latest server version", async () => {
+  it("fetches the latest scene size after a conflict", async () => {
     let configReads = 0;
-    const { window, client } = await initializeEditor(() => Response.json({}), (method) => {
-      if (method === "PUT") return Response.json({ error: "revision_conflict" }, { status: 409 });
+    const { window, client } = await initializeEditor(refuseContent, () => {
       configReads += 1;
       return configReads === 1
         ? Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 })
@@ -914,14 +919,15 @@ describe("composition editor regression behavior", () => {
     });
     query<HTMLButtonElement>(window.document, "[data-open-scene-box]")!.click();
     changeValue<HTMLSelectElement>(window, "[data-box-preset]", "4:1");
-    save(window);
-    await vi.waitFor(() => expect(window.document.querySelector("[data-box-conflict-overview]")?.hasAttribute("hidden")).toBe(false));
     client.setQueryDefaults(keys.config("1234"), { staleTime: 30_000 });
-    query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!.click();
+    save(window);
     await vi.waitFor(() => expect(configReads).toBe(2));
-    await vi.waitFor(() => expect(window.document.querySelector("[data-obs-size]")?.textContent).toContain("1080 × 1920"));
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-discard]")?.disabled).toBe(false));
+    // Der Entwurf bleibt; darunter liegt der neue Stand.
+    expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.value).toBe("4:1");
+    query<HTMLButtonElement>(window.document, "[data-page-discard]")!.click();
+    expect(window.document.querySelector("[data-obs-size]")?.textContent).toContain("1080 × 1920");
     expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.value).toBe("9:16");
-    expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true);
     await window.happyDOM.abort();
   });
 
@@ -1459,13 +1465,12 @@ describe("composition editor regression behavior", () => {
   it("re-renders visible alert tiles when the shared Alert-Box format changes", async () => {
     let savedBox = { preset: "16:9", w: 1920, h: 1080 };
     let configRevision = 1;
-    const { window } = await initializeEditor(() => Response.json({}), (method) => {
-      if (method === "PUT") {
-        savedBox = { preset: "9:16", w: 1080, h: 1920 };
-        configRevision += 1;
-      }
-      return Response.json({ config: { alert_box: savedBox }, block_terms: ["baseline-term"], revision: configRevision });
-    });
+    const { window } = await initializeEditor((path) => {
+      if (path !== contentPath) return Response.json({});
+      savedBox = { preset: "9:16", w: 1080, h: 1920 };
+      configRevision += 1;
+      return new Response(null, { status: 204 });
+    }, () => Response.json({ config: { alert_box: savedBox }, block_terms: ["baseline-term"], revision: configRevision }));
     Object.defineProperty(window, "innerWidth", { value: 360, configurable: true });
     Object.defineProperty(window, "innerHeight", { value: 600, configurable: true });
     Object.defineProperty(window.HTMLElement.prototype, "clientWidth", { configurable: true, get() {
@@ -1497,52 +1502,9 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
-  it("shows configuration conflict recovery beside the Alert-Box when saving from Szene", async () => {
-    const { window } = await initializeEditor(() => Response.json({}), (method) => method === "PUT"
-      ? Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 })
-      : Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 2 }));
-    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
-    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
-    save(window);
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
-    expect(window.document.querySelector("[data-box-conflict-overview] button")?.textContent).toContain("Neu laden");
-    await window.happyDOM.abort();
-  });
-
-  it("keeps config reload available after discarding a conflicted scene-size draft", async () => {
-    const { window, client } = await initializeEditor(() => Response.json({}), (method) => method === "PUT"
-      ? Response.json({ error: "revision_conflict", revision: 4 }, { status: 409 })
-      : Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 }));
-    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
-    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
-    client.setQueryData(keys.config("1234"), {
-      config: { alert_box: { preset: "4:1", w: 1600, h: 400 } }, block_terms: ["cached-term"], revision: 2
-    });
-    save(window);
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
-
-    query<HTMLButtonElement>(window.document, "[data-page-discard]")!.click();
-    expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.value).toBe("4:1");
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
-    expect(query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")?.textContent).toContain("Neu laden");
-
-    act(() => client.setQueryData(keys.config("1234"), {
-      config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: ["newer-term"], revision: 3
-    }));
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
-    expect(query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")?.textContent).toContain("Neu laden");
-
-    act(() => client.setQueryData(keys.config("1234"), {
-      config: { alert_box: { preset: "9:16", w: 1080, h: 1920 } }, block_terms: ["latest-term"], revision: 4
-    }));
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true));
-    await window.happyDOM.abort();
-  });
-
   it("saves scene size after background autosave advances the config revision", async () => {
     const writes: Array<Record<string, unknown>> = [];
+    const saves: SizeChange[] = [];
     let revision = 1;
     let alertBox = { preset: "16:9", w: 1920, h: 1080 };
     let sceneBackground = { kind: "checker" };
@@ -1553,13 +1515,19 @@ describe("composition editor regression behavior", () => {
         if (submitted.expected_revision !== revision) {
           return Response.json({ error: "revision_conflict", revision }, { status: 409 });
         }
-        if (submitted.alert_box) alertBox = submitted.alert_box as typeof alertBox;
         if (submitted.scene_bg) sceneBackground = submitted.scene_bg as typeof sceneBackground;
         revision += 1;
       }
       return Response.json({ config: { alert_box: alertBox, scene_bg: sceneBackground }, block_terms: [], revision });
     };
-    const { window } = await initializeEditor(() => Response.json({}), configResponse);
+    const { window } = await initializeEditor((path, _method, body) => {
+      if (path !== contentPath) return Response.json({});
+      const content = JSON.parse(body!) as SizeChange;
+      saves.push(content);
+      alertBox = { preset: "9:16", ...content.size.to };
+      revision += 1;
+      return new Response(null, { status: 204 });
+    }, configResponse);
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
 
@@ -1568,60 +1536,22 @@ describe("composition editor regression behavior", () => {
     await vi.waitFor(() => expect(writes).toHaveLength(1));
     await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-save]")?.disabled).toBe(false));
     save(window);
-    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    await vi.waitFor(() => expect(saves).toHaveLength(1));
+    await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.disabled).toBe(false));
 
-    expect(writes[1]?.expected_revision).toBe(2);
-    expect(alertBox).toEqual({ preset: "9:16", w: 1080, h: 1920 });
+    expect(saves).toEqual([{ size: { from: { w: 1920, h: 1080 }, to: { w: 1080, h: 1920 } } }]);
+    expect(writes).toHaveLength(1);
+    expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.value).toBe("9:16");
+    expect(query<HTMLSelectElement>(window.document, '[data-panel="scene"] [data-scene-bg]')?.value).toBe("black");
     expect(sceneBackground).toEqual({ kind: "black" });
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true));
     await window.happyDOM.abort();
   });
 
-  it("disables the overview tile open action while scene placement saves", async () => {
-    const alert = fixtureAlert();
-    let finishPlacement!: (response: Response) => void;
-    let placementStarted!: () => void;
-    let answer: (() => Response) | undefined;
-    const placementResponse = new Promise<Response>((resolve) => { finishPlacement = resolve; });
-    const started = new Promise<void>((resolve) => { placementStarted = resolve; });
-    const { window } = await initializeEditor(async (path, method, body, signal) => {
-      if (path === "/api/c/1234/topfi" && method === "GET") return Response.json({ enabled: false,
-        preview_media_id: null, embed: { subtitles: true }, scene_place: { x: 64, y: 28, sw: 26 } });
-      if (path === "/api/c/1234/alerts/places" && method === "PUT" && body) {
-        const [{ x, y, sw }] = (JSON.parse(body) as { alerts: [{ x: number; y: number; sw: number }] }).alerts;
-        answer = () => Response.json({ alerts: [{ id: 1, record_id: alert.record_id, revision: 2, frame: { w: 1920, h: 1080, x, y, sw },
-          places: [{ overlay: "main", on: true, place: { x, y, sw } }] }] });
-        placementStarted();
-        return waitForAbortableGate(placementResponse, signal);
-      }
-      return Response.json({});
-    }, undefined, [alert]);
-
-    try {
-      query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-      query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
-      const field = query<HTMLInputElement>(window.document, '[data-scene-field="x"][data-scene-id="1"]')!;
-      changeValue<HTMLInputElement>(window, '[data-scene-field="x"][data-scene-id="1"]', "12");
-      field.blur();
-      await started;
-      query<HTMLButtonElement>(window.document, '[data-section="alerts"]')!.click();
-
-      const open = query<HTMLButtonElement>(window.document, '[data-alert-open="1"]')!;
-      expect(open.disabled).toBe(true);
-      finishPlacement(answer!());
-      await vi.waitFor(() => expect(open.disabled).toBe(false));
-    } finally {
-      if (answer) finishPlacement(answer());
-      await window.happyDOM.abort();
-    }
-  });
-
-  it("keeps a scene-size conflict when the server alert box changed", async () => {
-    const writes: Array<Record<string, unknown>> = [];
-    const { window, client } = await initializeEditor(() => Response.json({}), (method, body) => {
-      if (method === "PUT" && body) writes.push(JSON.parse(body) as Record<string, unknown>);
-      return method === "PUT" ? Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 }) :
-        Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 });
+  it("sends the scene size it started from when the server size changed meanwhile", async () => {
+    const saves: SizeChange[] = [];
+    const { window, client } = await initializeEditor((path, _method, body) => {
+      if (path === contentPath) saves.push(JSON.parse(body!) as SizeChange);
+      return refuseContent(path);
     });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
@@ -1630,19 +1560,16 @@ describe("composition editor regression behavior", () => {
       config: { alert_box: { preset: "4:1", w: 1600, h: 400 } }, block_terms: [], revision: 2
     }));
     save(window);
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("inzwischen"));
 
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.expected_revision).toBe(1);
-    expect(query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")?.textContent).toContain("Neu laden");
+    expect(saves).toEqual([{ size: { from: { w: 1920, h: 1080 }, to: { w: 1080, h: 1920 } } }]);
     await window.happyDOM.abort();
   });
 
-  it("forces an Alert-Box reload past an in-flight stale config read", async () => {
+  it("reloads past an in-flight stale config read after a conflict", async () => {
     let configReads = 0;
     let finishStaleRead!: (response: Response) => void;
-    const { window, client } = await initializeEditor(() => Response.json({}), (method, _body, signal) => {
-      if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 4 }, { status: 409 });
+    const { window, client } = await initializeEditor(refuseContent, (_method, _body, signal) => {
       configReads += 1;
       if (configReads === 1) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 });
       if (configReads === 2) {
@@ -1654,70 +1581,16 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
     changeValue<HTMLSelectElement>(window, "[data-box-preset]", "4:1");
-    save(window);
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
-
     void client.invalidateQueries({ queryKey: keys.config("1234"), exact: true });
     await vi.waitFor(() => expect(configReads).toBe(2));
-    query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!.click();
+    save(window);
     await vi.waitFor(() => expect(configReads).toBe(3));
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true));
-    expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.value).toBe("9:16");
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-discard]")?.disabled).toBe(false));
 
     finishStaleRead(Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 3 }));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true);
+    query<HTMLButtonElement>(window.document, "[data-page-discard]")!.click();
     expect(query<HTMLSelectElement>(window.document, "[data-box-preset]")?.value).toBe("9:16");
-    await window.happyDOM.abort();
-  });
-
-  it("keeps an Alert-Box conflict beside the shared controls after opening an alert", async () => {
-    let finishSave!: (response: Response) => void;
-    let saveStarted = false;
-    const pendingSave = new Promise<Response>((resolve) => { finishSave = resolve; });
-    const { window } = await initializeEditor(() => Response.json({}), (method, _body, signal) => {
-      if (method === "PUT") { saveStarted = true; return waitForAbortableGate(pendingSave, signal); }
-      return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 });
-    });
-    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
-    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
-    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
-    save(window);
-    await vi.waitFor(() => expect(saveStarted).toBe(true));
-    query<HTMLButtonElement>(window.document, '[data-scene-open="1"]')!.click();
-    expect(query<HTMLElement>(window.document, "[data-editor-workspace]")!.hidden).toBe(false);
-    finishSave(Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 }));
-    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-editor]")?.hidden).toBe(false));
-    expect(query<HTMLDetailsElement>(window.document, ".box-settings-editor")!.open).toBe(true);
-    await window.happyDOM.abort();
-  });
-
-  it("does not apply a configuration reload after a newer canvas draft is made", async () => {
-    let configGets = 0;
-    let finishReload!: (response: Response) => void;
-    const pendingReload = new Promise<Response>((resolve) => { finishReload = resolve; });
-    const { window } = await initializeEditor(() => Response.json({}), (method, _body, signal) => {
-      if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
-      configGets++;
-      return configGets === 1 ? Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 })
-        : waitForAbortableGate(pendingReload, signal);
-    });
-    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
-    const preset = changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
-    save(window);
-    await vi.waitFor(() => expect(window.document.querySelector("[data-box-conflict-overview] button")).not.toBeNull());
-    const reload = query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!;
-    reload.click();
-    expect(reload.disabled).toBe(true);
-    reload.click();
-    await vi.waitFor(() => expect(configGets).toBe(2));
-    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "4:1");
-    finishReload(Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 2 }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(preset.value).toBe("4:1");
-    expect(query<HTMLElement>(window.document, "[data-obs-size]")!.textContent).toBe("1600 × 400");
     await window.happyDOM.abort();
   });
 
@@ -2070,8 +1943,7 @@ describe("composition editor regression behavior", () => {
 
   it("carries block terms with a reloaded settings revision", async () => {
     let reload = false;
-    const { window, client } = await initializeEditor(() => Response.json({}), (method) => {
-      if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
+    const { window, client } = await initializeEditor(refuseContent, () => {
       if (reload) return Response.json({ config: { alert_box: { preset: "9:16", w: 1080, h: 1920 } },
         block_terms: ["remote-term"], revision: 2 });
       return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } },
@@ -2079,10 +1951,8 @@ describe("composition editor regression behavior", () => {
     });
     query<HTMLButtonElement>(window.document, "[data-open-scene-box]")!.click();
     changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
-    save(window);
-    await vi.waitFor(() => expect(window.document.querySelector("[data-box-conflict-overview] button")).not.toBeNull());
     reload = true;
-    query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!.click();
+    save(window);
     await vi.waitFor(() => expect(client.getQueryData<{ block_terms?: string[] }>(keys.config("1234"))?.block_terms).toEqual(["remote-term"]));
     await window.happyDOM.abort();
   });

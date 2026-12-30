@@ -1,12 +1,10 @@
 import type { ChangeActor } from "../../shared/changes";
 import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "../changes/chat-activation";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
-import { overlayExists } from "../overlays/read";
 import { identityConflict } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { hideWidget, sendWidgets, showWidget } from "./live";
-import { placedOverlays } from "./scenes";
 import { createWidget, deleteWidget, listWidgets, readWidgets, updateWidget, type WidgetResult } from "./store";
 
 export const WIDGET_REQUEST_BYTES = 16 * 1024;
@@ -30,12 +28,12 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
   }
   const widget = path.match(/^\/widgets\/([1-9][0-9]*)$/u);
   if (widget && request.method === "PUT") {
-    const body = await readBody(request, ["name", "settings", "place", "overlay", "expected_revision", "expected_record_id"]);
+    const body = await readBody(request, ["name", "settings", "expected_revision", "expected_record_id"]);
     if (body instanceof Response) return body;
     const result = updateWidget(ctx, Number(widget[1]), { ...(body.name === undefined ? {} : { name: text(body.name) }),
-      settings: body.settings, place: body.place, overlay: body.overlay, expected_revision: body.expected_revision,
+      settings: body.settings, expected_revision: body.expected_revision,
       expected_record_id: body.expected_record_id }, actor, Date.now());
-    if (result.ok && (result.widget.live || result.hasHidden)) sendWidgets(ctx);
+    if (result.ok && result.widget.live) sendWidgets(ctx);
     return answer(result, 200);
   }
   if (widget && request.method === "DELETE") {
@@ -49,27 +47,23 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
   }
   const shown = path.match(/^\/widgets\/([1-9][0-9]*)\/show$/u);
   if (shown && request.method === "POST") {
-    const choice = await readSwitchChoice(request);
-    if (choice instanceof Response) return choice;
+    const expectedRecordId = await readMeantRecordId(request);
+    if (expectedRecordId instanceof Response) return expectedRecordId;
     const id = Number(shown[1]);
-    const conflict = meantWidget(ctx, id, choice.expectedRecordId);
+    const conflict = meantWidget(ctx, id, expectedRecordId);
     if (conflict) return conflict;
-    const result = showWidget(ctx, id, Date.now(), choice.overlay);
+    const result = showWidget(ctx, id, Date.now());
     return result.ok ? done() : apiError(result.error, result.status);
   }
   const hidden = path.match(/^\/widgets\/([1-9][0-9]*)\/hide$/u);
   if (hidden && request.method === "POST") {
-    const choice = await readSwitchChoice(request);
-    if (choice instanceof Response) return choice;
+    const expectedRecordId = await readMeantRecordId(request);
+    if (expectedRecordId instanceof Response) return expectedRecordId;
     const id = Number(hidden[1]);
-    const conflict = meantWidget(ctx, id, choice.expectedRecordId);
+    const conflict = meantWidget(ctx, id, expectedRecordId);
     if (conflict) return conflict;
-    const { overlay } = choice;
-    // Only the route refuses this: for everything else hiding is done where there is nothing to hide.
-    if (overlay !== null && overlayExists(ctx, overlay) && readWidgets(ctx, id).length > 0 &&
-        !placedOverlays(ctx, id).includes(overlay)) return apiError("widget_not_placed", 409);
-    const result = hideWidget(ctx, id, overlay);
-    return result.ok ? done() : apiError(result.error, result.status);
+    hideWidget(ctx, id);
+    return done();
   }
   return null;
 }
@@ -85,19 +79,15 @@ function followingNeeds(ctx: WidgetRouteContext, change: () => WidgetResult): Wi
   return result;
 }
 
-/**
- * What `show` or `hide` names, each null without a body or without it in one: the scene, where none means all of them, and
- * the widget that is meant, where none means whichever has the number.
- */
-async function readSwitchChoice(request: Request):
-  Promise<{ overlay: string | null; expectedRecordId: string | null } | Response> {
-  const body = await readBody(request, ["overlay", "expected_record_id"], { allowEmpty: true });
+/** The widget that `show` or `hide` means, null without a body or without it: then whichever has the number. */
+async function readMeantRecordId(request: Request): Promise<string | null | Response> {
+  const body = await readBody(request, ["expected_record_id"], { allowEmpty: true });
   if (body instanceof Response) return body;
   const expected = body.expected_record_id;
   if (expected !== undefined && (typeof expected !== "string" || expected.length === 0 || expected.length > 64)) {
     return apiValidation([{ field: "expected_record_id", code: "shape" }]);
   }
-  return { overlay: body.overlay === undefined ? null : text(body.overlay), expectedRecordId: expected ?? null };
+  return expected ?? null;
 }
 
 /**

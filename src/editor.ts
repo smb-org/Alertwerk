@@ -26,20 +26,8 @@ export interface CropFrameResult {
   clamped: boolean;
 }
 
-export interface DetailedCropFrameResult extends CropFrameResult {
-  clampedFields: CropClampField[];
-}
-
-export type CropClampField = "frame" | "text-size" | "text-stroke" | "text-shadow-blur" | "text-shadow-offset" |
-  "text-background" | "shape-border" | "shape-glow" | "avatar-ring";
-
 export function cropFrameToContent(doc: AlertDocument, sceneSize: CanvasSize): CropFrameResult {
-  const result = cropFrameToContentDetailed(doc, sceneSize);
-  return { doc: result.doc, clamped: result.clamped };
-}
-
-export function cropFrameToContentDetailed(doc: AlertDocument, sceneSize: CanvasSize): DetailedCropFrameResult {
-  if (doc.layers.length === 0) return { doc, clamped: false, clampedFields: [] };
+  if (doc.layers.length === 0) return { doc, clamped: false };
   const current = doc.frame ?? { w: sceneSize.w, h: sceneSize.h, x: 0, y: 0, sw: 100 };
   let bx = 100;
   let by = 100;
@@ -64,18 +52,17 @@ export function cropFrameToContentDetailed(doc: AlertDocument, sceneSize: Canvas
     right = Math.max(right, rightEdge);
     bottom = Math.max(bottom, bottomEdge);
   }
-  if (right - bx < 1 || bottom - by < 1) return { doc, clamped: false, clampedFields: [] };
+  if (right - bx < 1 || bottom - by < 1) return { doc, clamped: false };
   const currentHeightPct = current.sw * (sceneSize.w / sceneSize.h) * (current.h / current.w);
   const horizontal = constrainedCropAxis(bx, right, current.w, current.x, current.sw, doc.layers, "x", "w");
   const vertical = constrainedCropAxis(by, bottom, current.h, current.y, currentHeightPct,
     doc.layers, "y", "h");
-  if (!horizontal || !vertical) return { doc, clamped: true,
-    clampedFields: ["frame", ...(doc.layers.some((layer) => layer.type === "shape" && layer.glow) ? ["shape-glow" as const] : [])] };
+  if (!horizontal || !vertical) return { doc, clamped: true };
   bx = horizontal.start;
   by = vertical.start;
   const bw = horizontal.length;
   const bh = vertical.length;
-  if (bw < 1 || bh < 1) return { doc, clamped: false, clampedFields: [] };
+  if (bw < 1 || bh < 1) return { doc, clamped: false };
 
   const next = structuredClone(doc);
   next.frame = {
@@ -86,15 +73,10 @@ export function cropFrameToContentDetailed(doc: AlertDocument, sceneSize: Canvas
     sw: current.sw * bw / 100
   };
   let clamped = horizontal.adjusted || vertical.adjusted;
-  const clampedFields = new Set<CropClampField>();
-  if (clamped) clampedFields.add("frame");
-  const scale = (value: number, factor: number, minimum: number, maximum: number, field: CropClampField): number => {
+  const scale = (value: number, factor: number, minimum: number, maximum: number): number => {
     const scaled = value * factor;
     const bounded = Math.max(minimum, Math.min(maximum, scaled));
-    if (bounded !== scaled) {
-      clamped = true;
-      clampedFields.add(field);
-    }
+    if (bounded !== scaled) clamped = true;
     return bounded;
   };
   const heightScale = 100 / bh;
@@ -107,7 +89,7 @@ export function cropFrameToContentDetailed(doc: AlertDocument, sceneSize: Canvas
     scaleLayerValues(layer, heightScale, widthScale, scale);
     return layer;
   });
-  return { doc: next, clamped, clampedFields: [...clampedFields] };
+  return { doc: next, clamped };
 }
 
 function constrainedCropAxis(start: number, end: number, frameSize: number, framePosition: number,
@@ -142,27 +124,27 @@ function constrainedCropAxis(start: number, end: number, frameSize: number, fram
 }
 
 function scaleLayerValues(layer: CompositionLayer, heightScale: number, widthScale: number,
-  scale: (value: number, factor: number, minimum: number, maximum: number, field: CropClampField) => number): void {
+  scale: (value: number, factor: number, minimum: number, maximum: number) => number): void {
   if (layer.type === "text") {
-    layer.size_pct = scale(layer.size_pct, heightScale, 1, 50, "text-size");
-    if (layer.stroke) layer.stroke.width_pct = scale(layer.stroke.width_pct, heightScale, 0, 10, "text-stroke");
+    layer.size_pct = scale(layer.size_pct, heightScale, 1, 50);
+    if (layer.stroke) layer.stroke.width_pct = scale(layer.stroke.width_pct, heightScale, 0, 10);
     if (layer.shadow) {
-      layer.shadow.blur_pct = scale(layer.shadow.blur_pct, heightScale, 0, 20, "text-shadow-blur");
-      layer.shadow.dx_pct = scale(layer.shadow.dx_pct, widthScale, -20, 20, "text-shadow-offset");
-      layer.shadow.dy_pct = scale(layer.shadow.dy_pct, heightScale, -20, 20, "text-shadow-offset");
+      layer.shadow.blur_pct = scale(layer.shadow.blur_pct, heightScale, 0, 20);
+      layer.shadow.dx_pct = scale(layer.shadow.dx_pct, widthScale, -20, 20);
+      layer.shadow.dy_pct = scale(layer.shadow.dy_pct, heightScale, -20, 20);
     }
     if (layer.bg) {
-      layer.bg.radius_pct = scale(layer.bg.radius_pct, heightScale, 0, 50, "text-background");
-      layer.bg.pad_pct = scale(layer.bg.pad_pct, heightScale, 0, 50, "text-background");
+      layer.bg.radius_pct = scale(layer.bg.radius_pct, heightScale, 0, 50);
+      layer.bg.pad_pct = scale(layer.bg.pad_pct, heightScale, 0, 50);
     }
   } else if (layer.type === "shape") {
-    if (layer.border) layer.border.width_pct = scale(layer.border.width_pct, heightScale, 0.1, 10, "shape-border");
+    if (layer.border) layer.border.width_pct = scale(layer.border.width_pct, heightScale, 0.1, 10);
     if (layer.glow) {
-      layer.glow.blur_pct = scale(layer.glow.blur_pct, heightScale, 0, 10, "shape-glow");
-      layer.glow.spread_pct = scale(layer.glow.spread_pct, heightScale, 0, 5, "shape-glow");
+      layer.glow.blur_pct = scale(layer.glow.blur_pct, heightScale, 0, 10);
+      layer.glow.spread_pct = scale(layer.glow.spread_pct, heightScale, 0, 5);
     }
   } else if (layer.type === "avatar" && layer.ring) {
-    layer.ring.width_pct = scale(layer.ring.width_pct, heightScale, 0.1, 5, "avatar-ring");
+    layer.ring.width_pct = scale(layer.ring.width_pct, heightScale, 0.1, 5);
   }
 }
 

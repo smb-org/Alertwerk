@@ -244,4 +244,31 @@ describe("composition editor logic", () => {
     expect(cropped.clamped).toBe(true);
     expect(cropped.doc.layers[0]).toMatchObject({ size_pct: 50 });
   });
+
+  it("keeps the visible glow of a shape inside the cropped frame", () => {
+    const base = createStandardAlertDocument();
+    const panel = base.layers.find((layer) => layer.id === "panel")!;
+    if (panel.type !== "shape") throw new Error("shape fixture required");
+    const doc = { ...base, layers: [{ ...panel, x: 40, y: 40, w: 20, h: 20, border: null,
+      glow: { color: "#ffffff", blur_pct: 2, spread_pct: 1 } }] };
+    const cropped = cropFrameToContent(doc, { w: 1920, h: 1080 }).doc;
+    const frame = cropped.frame!;
+    const layer = cropped.layers[0]!;
+    if (layer.type !== "shape" || !layer.glow) throw new Error("Expected a glowing shape");
+    expect(frame.x).toBeLessThan(40);
+    expect(frame.y).toBeLessThan(40);
+    expect(frame.sw).toBeGreaterThan(20);
+    expect(frame.x + frame.sw * layer.x / 100).toBeCloseTo(40, 4);
+    expect(frame.y + frame.sw * (1920 / 1080) * (frame.h / frame.w) * layer.y / 100).toBeCloseTo(40, 2);
+    expect(frame.h * (3 * layer.glow.blur_pct + layer.glow.spread_pct) / 100).toBeCloseTo(75.6, 0);
+  });
+
+  it("returns the same document when no smaller frame is valid", () => {
+    const base = createStandardAlertDocument();
+    const main = base.layers.find((layer) => layer.type === "text")!;
+    const doc = { ...base, layers: [{ ...main, x: 0, y: 0, w: 10, h: 10 }, { ...main, id: "offstage", x: -50, y: 0, w: 10, h: 10, z: 2 }] };
+    const cropped = cropFrameToContent(doc, { w: 1920, h: 1080 });
+    expect(cropped.clamped).toBe(true);
+    expect(cropped.doc).toBe(doc);
+  });
 });

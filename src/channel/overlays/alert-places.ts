@@ -1,7 +1,8 @@
 /** In which scenes an alert plays, and at which place: free functions that only read, but for `writeAlertPlaces`. */
 import { placeInScene } from "../../shared/compose";
 import type { AlertPlaceInfo } from "../../shared/overlays";
-import type { ResolvedScene, ScenePlace } from "../../shared/types";
+import type { AlertDocument, AlertFrame, ResolvedScene, ScenePlace } from "../../shared/types";
+import { canonicalJson } from "../changes/print";
 import { MAIN_OVERLAY } from "../constants";
 import { deliveryStates, type DeliveryOverlay, type OverlayView } from "../delivery";
 import { isRecord, parseJson } from "../helpers";
@@ -104,6 +105,20 @@ export function alertPlaceViews(ctx: OverlayContext): (recordId: string, doc: un
 /** The alert as a delivery needs it, from its row and its document. */
 export function placedAlert(recordId: string, frame: unknown): PlacedAlert {
   return { recordId, frame: readPlace(frame) };
+}
+
+/**
+ * The frame an alert has now, for a delivery that was prepared from the document `prepared`. Null if what was prepared
+ * counts: the alert is deleted, replaced or cannot be read, or more than the frame was changed, because a new frame does not
+ * fit old layers.
+ */
+export function movedFrame({ sql }: Pick<OverlayContext, "sql">, recordId: string, prepared: string): { frame: AlertFrame | undefined } | null {
+  const row = sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE record_id = ?", recordId).toArray()[0];
+  if (!row || row.doc === prepared) return null;
+  const [now, before] = [parseJson(row.doc), parseJson(prepared)];
+  if (!isRecord(now) || !isRecord(before)) return null;
+  const isSame = canonicalJson({ ...now, frame: undefined }) === canonicalJson({ ...before, frame: undefined });
+  return isSame ? { frame: (now as unknown as AlertDocument).frame } : null;
 }
 
 function findAlert(ctx: Pick<OverlayContext, "sql">, column: "id" | "record_id", value: number | string): PlacedAlert | null {

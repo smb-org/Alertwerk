@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertFrameIn, alertGeometry, boxGeometry, clampAlertFrame, clampSceneTopfi, lowestTopfiY, parseTarget, stackLabels,
+import { alertFrameIn, alertGeometry, boxGeometry, clampSceneTopfi, lowestTopfiY, parseTarget, stackLabels,
   targetsAt } from "../../src/dashboard/scenes/scene-geometry";
 
 const landscape = { w: 1920, h: 1080 };
@@ -26,11 +26,6 @@ describe("scene geometry", () => {
     expect(lowestTopfiY(45, landscape)).toBeNull();
     expect(lowestTopfiY(45, { w: 2560, h: 1080 })).toBeNull();
     expect(clampSceneTopfi({ x: 0, y: 99, sw: 45 }).y).toBeCloseTo(20, 10);
-  });
-
-  it("holds an alert frame in the limits of the server", () => {
-    expect(clampAlertFrame({ w: 10, h: 9_000, x: -51, y: 151, sw: 0 })).toEqual({ w: 50, h: 4096, x: -50, y: 150, sw: 1 });
-    expect(clampAlertFrame({ w: 640.4, h: 359.5, x: 150, y: -50, sw: 151 })).toEqual({ w: 640, h: 360, x: 150, y: -50, sw: 150 });
   });
 
   it("keeps Topfi at 100 pixels or more and in reach at the top and bottom", () => {

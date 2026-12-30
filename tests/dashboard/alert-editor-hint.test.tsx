@@ -25,8 +25,8 @@ describe("canvas hint in the editor", () => {
   it("follows the selected layer from text to video", () => {
     const store = createEditorStore({ doc });
     renderDashboard(<AlertEditor store={store} media={[]} voices={[]} onClose={() => undefined} onOpenScene={() => undefined}
-      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined} onReloadConfig={() => undefined}
-      alertReloading={false} configReloading={false} testSending={false} onSendTest={() => undefined}
+      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
+      alertReloading={false} testSending={false} onSendTest={() => undefined}
       savedSceneSize={{ w: 1920, h: 1080 }} backgroundPending={false} onBackgroundChange={() => undefined} />);
     const hint = (): string | undefined => document.querySelector(".canvas-hint")?.textContent;
     act(() => store.actions.setSelectedLayer("t"));

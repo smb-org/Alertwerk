@@ -2274,11 +2274,8 @@ describe("multichannel Worker routes", () => {
       embed: { x: 900, foot: initial.embed.foot, size: initial.embed.size, subtitles: false }
     });
 
-    const initialPlace = { x: initial.scene_place.x, y: initial.scene_place.y, sw: initial.scene_place.sw };
-    const stalePlacementUpdate = await handleRequest(json("/topfi", "PUT", {
-      embed: { subtitles: true },
-      scene_place: initialPlace,
-      expected_scene_place: initialPlace
+    const stalePlacementUpdate = await handleRequest(json("/overlays/main/content", "PUT", {
+      topfi: { x: { from: initial.scene_place.x, to: initial.scene_place.x } }
     }), env);
     expect(stalePlacementUpdate.status).toBe(409);
     expect(await stalePlacementUpdate.json()).toMatchObject({ error: "revision_conflict" });

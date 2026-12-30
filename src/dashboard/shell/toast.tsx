@@ -9,6 +9,8 @@ export interface ToastSnapshot {
 }
 
 const ACTION_MS = 10_000;
+/** Ein längerer Fehlertext ist in 4 Sekunden nicht zu lesen; er bleibt so lange stehen wie ein Hinweis. */
+const LONG_TEXT = 80;
 let current: ToastSnapshot | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
@@ -45,7 +47,8 @@ type Toast = ((text: string, kind?: ToastKind) => void) & {
 export const toast: Toast = Object.assign(
   (text: string, kind: ToastKind = "status") => {
     setToast({ content: text, kind, role: kind === "error" ? "alert" : "status",
-      live: kind === "error" ? "assertive" : "polite" }, false, kind === "hint" ? ACTION_MS : undefined);
+      live: kind === "error" ? "assertive" : "polite" }, false,
+    kind === "hint" || (kind === "error" && text.length > LONG_TEXT) ? ACTION_MS : undefined);
   },
   { sticky: (content: ReactNode, kind = "error") => setToast({ content, kind, role: "alert", live: "assertive" }, true),
     action: (content: ReactNode) => setToast({ content, kind: "status", role: "status", live: "polite", action: true }, false, ACTION_MS) }

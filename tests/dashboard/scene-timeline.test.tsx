@@ -105,7 +105,7 @@ describe("Zeitleiste mit Beispielstimme", () => {
       duration: { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true }, layers, ...patch };
   }
   function show(doc: AlertDocument, blockTerms: string[] = []) {
-    const store = createEditorStore({ doc, box: { blockTerms } });
+    const store = createEditorStore({ doc, blockTerms });
     renderDashboard(<Timeline store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} />);
     return store;
   }

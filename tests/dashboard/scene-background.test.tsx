@@ -70,79 +70,20 @@ describe("Szenenhintergrund", () => {
     expect(document.querySelector("[data-scene-stage]")).toHaveAttribute("data-bg", "black");
   });
 
-  it("queues background writes behind scene-size saves with the latest config revision", async () => {
-    const app = renderSceneSection(undefined, { deferFirstConfigPut: true });
+  it("sperrt den Hintergrund, solange die Szene gespeichert wird", async () => {
+    const app = renderSceneSection(undefined, { deferSceneSave: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await screen.findByLabelText("Raid X %");
-    fireEvent.click(screen.getByRole("button", { name: "Öffnen" }));
-    fireEvent.click(screen.getByText("Rahmen"));
-    fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
-    fireEvent.change(document.querySelector("[data-box-preset]") as unknown as Element, { target: { value: "custom" } });
-    const width = document.querySelector("[data-box-width]") as unknown as HTMLInputElement;
-    fireEvent.change(width as unknown as Element, { target: { value: "1200" } });
-    fireEvent.blur(width as unknown as Element);
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT")).toHaveLength(1));
-
-    const background = document.querySelector("[data-scene-bg]") as unknown as HTMLSelectElement;
-    fireEvent.change(background as unknown as Element, { target: { value: "black" } });
-    expect(app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT")).toHaveLength(1);
-    await act(async () => { app.finishConfigPut(); });
-
-    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT")).toHaveLength(2));
-    const writes = app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT");
-    expect(writes[0]?.body).toEqual({ expected_revision: 1, alert_box: { preset: "custom", w: 1200, h: 1080 } });
-    expect(writes[1]?.body).toEqual({ expected_revision: 2, scene_bg: { kind: "black" } });
-    await waitFor(() => expect((app.latestConfig.config as { scene_bg?: unknown }).scene_bg).toEqual({ kind: "black" }));
-    expect(app.latestConfig).toMatchObject({ revision: 3, config: { alert_box: { w: 1200, h: 1080 } } });
-  });
-
-  it("uses the scene-size draft baseline revision after a concurrent config refresh", async () => {
-    const app = renderSceneSection(undefined, { sceneSize: { w: 1200, h: 800 } });
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await screen.findByLabelText("Raid X %");
-    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
-    fireEvent.click(screen.getByText("Rahmen"));
-    fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
-    fireEvent.change(document.querySelector("[data-box-preset]") as unknown as Element, { target: { value: "custom" } });
-    const width = document.querySelector("[data-box-width]") as unknown as HTMLInputElement;
-    fireEvent.change(width as unknown as Element, { target: { value: "1400" } });
-    fireEvent.blur(width as unknown as Element);
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
-
-    app.remoteUpdateConfig({ ...app.latestConfig, revision: 2,
-      config: { ...(app.latestConfig.config as object), alert_box: { preset: "custom", w: 1300, h: 800 } } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT")).toHaveLength(1));
-
-    const write = app.calls.find((call) => call.url.endsWith("/config") && call.method === "PUT");
-    expect(write?.body).toEqual({ expected_revision: 1, alert_box: { preset: "custom", w: 1400, h: 800 } });
-    expect(await screen.findByText("Die Alert-Box-Einstellungen wurden zwischenzeitlich geändert. Lade die aktuelle Version neu.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Neu laden und vergleichen" })).toBeInTheDocument();
-  });
-
-  it("disables the manual save button while a scene-size save is in flight", async () => {
-    const app = renderSceneSection(undefined, { deferFirstConfigPut: true, sceneSize: { w: 1200, h: 800 } });
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await screen.findByLabelText("Raid X %");
-    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
-    fireEvent.click(screen.getByText("Rahmen"));
-    fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
-    fireEvent.change(document.querySelector("[data-box-preset]") as unknown as Element, { target: { value: "custom" } });
-    const width = document.querySelector("[data-box-width]") as unknown as HTMLInputElement;
-    fireEvent.change(width as unknown as Element, { target: { value: "1400" } });
-    fireEvent.blur(width as unknown as Element);
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
+    const raidX = await screen.findByLabelText("Raid X %");
+    await waitFor(() => expect(raidX).toBeEnabled());
+    fireEvent.focus(raidX);
+    fireEvent.change(raidX, { target: { value: "12" } });
+    fireEvent.blur(raidX);
     const save = screen.getByRole("button", { name: "Speichern" });
+    const background = document.querySelector('[data-panel="scene"] [data-scene-bg]')!;
     fireEvent.click(save);
-    await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/config") && call.method === "PUT")).toHaveLength(1));
-
+    await waitFor(() => expect(background).toBeDisabled());
     expect(save).toBeDisabled();
-    await act(async () => { app.finishConfigPut(); });
-    await waitFor(() => expect(save).toBeDisabled());
+    await act(async () => { app.finishSceneSave(); });
+    await waitFor(() => expect(background).toBeEnabled());
   });
 });

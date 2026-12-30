@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { addChannel, call, check, codes, element, lastSeq, manageChannels, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
-import { addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, show,
-  STORED_SETTINGS, stored, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  addPlace, alarmAt, changeWidget, exported, exportOf, importInto, newWidget, openPage, PLACE, planAlarms, show, STORED_SETTINGS, stored, widgets, withoutReconciliation, placeWidget
+} from "./widget-fixtures";
 
 // Taking back an import with widgets: what it created goes, what it replaced comes back.
 
@@ -28,7 +29,7 @@ async function takeBack(channel: Channel, seq: number): Promise<Json> {
 /** A channel with widget A, two places of it, and an import that replaced it with B of the same single kind. */
 async function replaced(): Promise<{ channel: Channel; a: Json; before: Awaited<ReturnType<typeof stored>>; b: Json; seq: number }> {
   const channel = await addChannel();
-  const a = await changeWidget(channel, await newWidget(channel, "A"), { place: PLACE });
+  const a = await placeWidget(channel, await newWidget(channel, "A"), "main", PLACE);
   await addPlace(channel, a);
   await sql(channel, "UPDATE widget SET settings = ?", STORED_SETTINGS);
   const before = await stored(channel);
@@ -110,7 +111,7 @@ describe("taking back an import", () => {
 
   it("keeps an imported widget that was moved since", async () => {
     const { channel, b, seq } = await replaced();
-    await changeWidget(channel, b, { place: PLACE });
+    await placeWidget(channel, b, "main", PLACE);
     expect((await check(channel, [seq], without(seq))).imported).toMatchObject([{ kept: [{ kind: "widget", name: "B", reason: "changed" }] }]);
   });
 

@@ -2,11 +2,13 @@ import { env, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { handleRequest } from "../../src/index";
-import { openPage } from "./overlays-fixtures";
+import { openPage, putAlertsInScene } from "./overlays-fixtures";
 import { addChannel, call, check, element, identity, lastSeq, manageChannels, newAlert, newRule, openOverlay, play,
-  remove, sockets, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
+  remove, send, sockets, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 import { leaveSchema19, raiseToSchema19 } from "./schema-19";
-import { changeWidget, LOCAL_CHAT, newWidget, show, widgets, withoutReconciliation } from "./widget-fixtures";
+import {
+  LOCAL_CHAT, newWidget, show, widgets, withoutReconciliation, placeWidget
+} from "./widget-fixtures";
 
 // The way back to an earlier state as one run: first only with schema 19, then with real scenes, down to v0.11.0 and up again.
 
@@ -138,12 +140,16 @@ async function asV0110(channel: Channel, run: () => Promise<unknown>): Promise<v
     before);
 }
 
+const call204 = async (channel: Channel, path: string, body: unknown): Promise<void> => {
+  const response = await send(channel, "PUT", path, body);
+  expect(response.status, await response.text()).toBe(204);
+};
 const scene = (channel: Channel, name: string): Promise<Json> => call(channel, "POST", "/overlays", { name, w: 1_280, h: 720 });
 const alertNow = (channel: Channel, { id }: Json): Promise<Json> => call(channel, "GET", `/alerts/${String(id)}`);
 const placeIn = async (channel: Channel, overlay: Json | "main", alert: Json, on: boolean, place: Json = {}): Promise<void> => {
   const now = await alertNow(channel, alert);
-  await call(channel, "PUT", "/alerts/places", { overlay: overlay === "main" ? overlay : overlay.key,
-    alerts: [{ id: now.id, ...identity(now), on, ...place }] });
+  expect(await putAlertsInScene(channel, overlay === "main" ? overlay : overlay.key,
+    [{ id: now.id, record_id: now.record_id, on, ...place }])).toEqual({ status: 204, body: null });
 };
 const restore = async (channel: Channel, seq: number): Promise<void> => {
   const { plan_id } = await check(channel, [seq]);
@@ -176,10 +182,10 @@ describe("Rückfall auf v0.11.0 mit Szenen", () => {
 
     // A widget that is shown in two scenes, and one that will be deleted by v0.11.0.
     const words = await newWidget(channel);
-    await changeWidget(channel, words, { overlay: irl.key, place: { x: 1, y: 2, sw: 30 } });
+    await placeWidget(channel, words, irl.key, { x: 1, y: 2, sw: 30 });
     await show(channel, words);
     const image = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Sponsoren" });
-    await changeWidget(channel, image, { overlay: gaming.key, place: { x: 3, y: 4, sw: 20 } });
+    await placeWidget(channel, image, gaming.key, { x: 3, y: 4, sw: 20 });
 
     // Topfi lies in „Gaming“.
     await call(channel, "PUT", "/topfi", { embed: { subtitles: false } });
@@ -289,5 +295,56 @@ describe("Rückfall auf v0.11.0 mit Szenen", () => {
       .toMatchObject([{ overlay: "main" }, { overlay: gaming.key, place: { x: 3, y: 4, sw: 20 } }]);
     await restore(channel, settingsSaved);
     expect(await topfiSettings(channel)).toMatchObject({ overlay: gaming.key, embed: { subtitles: false } });
+  });
+});
+
+// v0.12.0 runs on schema 19 as well and has the same history. What saving a scene as a whole writes has to be nothing it
+// would not know: the same tables, the same keys in `kv`, ordinary states in one entry. That it restores such an entry is
+// tested with the code here, which is that of v0.12.0 for the history.
+describe("Rückfall auf v0.12.0 nach gesammeltem Speichern", () => {
+  it("der gemischte Eintrag hat nur bekannte Arten von Ständen und kommt zurück, ohne umzuschalten", async () => {
+    const channel = await addChannel();
+    const irl = await scene(channel, "IRL");
+    const key = irl.key as string;
+    const a = await createAlert(channel, "A", { w: 800, h: 600, x: 10, y: 20, sw: 30 });
+    await placeIn(channel, irl, a, true, { x: 5, y: 60, sw: 25 });
+    const words = await newWidget(channel);
+    await placeWidget(channel, words, key, { x: 1, y: 2, sw: 30 });
+    await call(channel, "PUT", "/topfi", { embed: { subtitles: false } });
+    await call(channel, "PUT", "/topfi/overlay", { overlay: key });
+    const topfiBefore = await topfiSettings(channel);
+    const rowsBefore = await alertRows(channel);
+    const placesBefore = await widgetPlaces(channel);
+    const kvKeys = (): Promise<Json[]> => sql(channel, "SELECT key FROM kv ORDER BY key");
+    const keysBefore = await kvKeys();
+    const seqBefore = await lastSeq(channel);
+
+    const { scene_place: topfi } = await call(channel, "GET", "/topfi") as { scene_place: Json };
+    const alert = await alertNow(channel, a);
+    const current = (await widgets(channel)).find(({ id }) => id === words.id)!;
+    await call204(channel, `/overlays/${key}/content`, {
+      size: { from: { w: 1_280, h: 720 }, to: { w: 1_920, h: 1_080 } },
+      alerts: [{ id: alert.id, record_id: alert.record_id, on: false, x: { from: 5, to: 50 } }],
+      widgets: [{ id: current.id, record_id: current.record_id, shown: true, x: { from: 1, to: 40 } }],
+      topfi: { x: { from: topfi.x, to: 25 } }
+    });
+
+    const elements = await sql(channel, `SELECT element.seq, element_kind AS kind, state_version AS version
+      FROM change_element AS element WHERE element.seq > ? ORDER BY element_kind`, seqBefore);
+    expect(elements.map(({ kind }) => kind)).toEqual(["alert", "overlay", "settings", "widget"]);
+    expect(new Set(elements.map(({ seq }) => seq)).size).toBe(1);
+    const earlier = await sql(channel, "SELECT DISTINCT state_version AS version FROM change_element WHERE seq <= ? AND state_version IS NOT NULL",
+      seqBefore);
+    expect(new Set(elements.map(({ version }) => version))).toEqual(new Set(earlier.map(({ version }) => version)));
+    expect(await kvKeys()).toEqual(keysBefore);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "19" }]);
+
+    await restore(channel, elements[0]!.seq as number);
+    expect((await call(channel, "GET", "/overlays")).overlays).toContainEqual(expect.objectContaining({ key, w: 1_280, h: 720 }));
+    expect(await alertRows(channel)).toEqual(rowsBefore);
+    expect(await widgetPlaces(channel)).toEqual(placesBefore);
+    expect(await topfiSettings(channel)).toEqual(topfiBefore);
+    // Showing is operation: restoring leaves it as it is.
+    expect((await widgets(channel))[0]).toMatchObject({ id: words.id, shown_in: [key] });
   });
 });

@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
-import type { OverlayInfo } from "../../src/shared/overlays";
+import type { OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import { fakeHistory } from "./fake-history";
+import { applyContent } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
@@ -22,6 +23,7 @@ let scenes: OverlayInfo[];
 let role: string;
 let status: unknown;
 let alerts: Array<ReturnType<typeof alert>>;
+let mainSize: { w: number; h: number };
 let alertsFail: boolean;
 let writes: Array<{ path: string; method: string; body: unknown }>;
 let refusal: { status: number; body: unknown } | null;
@@ -37,6 +39,7 @@ beforeEach(() => {
   role = "owner";
   status = {};
   alerts = [alert(1, "main", "irl"), alert(2, "irl"), alert(3, "irl")];
+  mainSize = { w: 1920, h: 1080 };
   alertsFail = false;
   writes = [];
   refusal = null;
@@ -79,16 +82,13 @@ beforeEach(() => {
       scenes = scenes.map((scene) => ({ ...scene, topfi: scene.key === body!.overlay }));
       return Response.json({ overlay: body!.overlay });
     }
-    if (path === "/alerts/places") {
-      const { overlay: key, alerts: wanted } = body as { overlay: string; alerts: Array<{ id: number; on: boolean; x?: number }> };
-      if (!scenes.some((scene) => scene.key === key)) return Response.json({ error: "overlay_not_found" }, { status: 404 });
-      alerts = alerts.map((item) => {
-        const change = wanted.find(({ id }) => id === item.id);
-        return change ? { ...item, revision: item.revision + 1, places: item.places.map((old) => old.overlay === key
-          ? { ...old, on: change.on, place: { ...old.place, x: change.x ?? old.place.x } } : old) } : item;
-      });
-      return Response.json({ alerts: alerts.filter(({ id }) => wanted.some((item) => item.id === id))
-        .map(({ id, record_id, revision, places: at }) => ({ id, record_id, revision, frame: null, places: at })) });
+    const content = path.match(/^\/overlays\/([^/]+)\/content$/u);
+    if (content) {
+      const saved = applyContent({ scenes, alerts, widgets: [], topfi: { x: 1, y: 2, sw: 20 }, mainSize }, content[1]!, body as SceneContent);
+      if (saved instanceof Response) return saved;
+      alerts = saved.alerts as typeof alerts;
+      ({ scenes, mainSize } = saved);
+      return new Response(null, { status: 204 });
     }
     switch (path) {
       case "/api/channels": return Response.json({ user_id: "1234", channels: [
@@ -100,7 +100,7 @@ beforeEach(() => {
       case "/widgets": return Response.json({ widgets: [] });
       case "/config": return method === "PUT"
         ? Response.json({ config: body, block_terms: [], revision: 2 })
-        : Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
+        : Response.json({ config: { alert_box: { preset: "16:9", ...mainSize } }, block_terms: [], revision: 1 });
       case "/topfi": return Response.json({ scene_place: { x: 1, y: 2, sw: 20 } });
       case "/rules": return Response.json({ rules: [] });
       case "/media": return Response.json({ media: [] });
@@ -135,11 +135,17 @@ async function ready(name: string) {
   await act(() => new Promise((done) => { setTimeout(done, 20); }));
 }
 const row = (id: number) => panel().querySelector<HTMLElement>(`.scene-list-row[data-target-id="${String(id)}"]`)!;
-/** Eine Verschiebung mit den Pfeiltasten, die noch ruht. */
+/** Eine Verschiebung mit den Pfeiltasten im Entwurf. */
 async function nudge(id: number) {
   await waitFor(() => expect(row(id)).not.toHaveClass("is-disabled"));
   fireEvent.click(row(id));
   fireEvent.keyDown(row(id), { key: "ArrowRight" });
+}
+/** Drückt „Speichern“ in der Kopfleiste und wartet, bis der neue Stand geladen ist. */
+async function save() {
+  await waitFor(() => expect(saveButton()).toBeEnabled());
+  await act(async () => { fireEvent.click(saveButton()); });
+  await waitFor(() => expect(panel().querySelector(".scene-placement-status")).toHaveAttribute("data-scene-placement-ready", "true"));
 }
 const write = (path: string, method = "PUT") => writes.find((item) => item.path === path && item.method === method);
 
@@ -313,67 +319,32 @@ describe("Umbenennen", () => {
   });
 });
 
-describe("Öffnen während einer Verschiebung", () => {
-  async function waiting() {
-    let finish!: () => void;
-    gate = new Promise((resolve) => { finish = resolve; });
-    const { browser } = open("#szenen/irl");
-    await ready("IRL");
-    await nudge(2);
-    fireEvent.click(row(2).querySelector("[data-scene-open]")!);
-    await waitFor(() => expect(writes).toHaveLength(1));
-    return { browser, finish: () => act(async () => { finish(); await new Promise((done) => { setTimeout(done, 30); }); }) };
-  }
-  const openAlert = () => document.querySelector<HTMLInputElement>("[data-editor-workspace]:not([hidden]) [data-alert-name]")?.value;
-
-  it("öffnet den Alert, wenn die Szene stehen bleibt", async () => {
-    const { finish } = await waiting();
-    await finish();
-    await waitFor(() => expect(openAlert()).toBe("Alert 2"));
-  });
-
-  it.each([["zur Liste", "#szenen"], ["zu einer anderen Szene", "#szenen/bar"], ["zur ersten Szene", "#szenen/main"]])(
-    "verwirft den wartenden Auftrag beim Wechsel %s", async (_, address) => {
-      const { browser, finish } = await waiting();
-      await browser.type(address);
-      expect(window.location.hash).toBe(address);
-      await finish();
-      expect(window.location.hash).toBe(address);
-      expect(openAlert()).toBeUndefined();
-    });
-});
-
 describe("Größe", () => {
-  it("geht bei einer weiteren Szene an ihre Route und nennt den OBS-Schritt", async () => {
-    open("#szenen/bar");
+  it("wird in jeder Szene mit „Speichern“ gespeichert und nennt den OBS-Schritt, bis man die Szene verlässt", async () => {
+    const { browser } = open("#szenen/bar");
     await ready("Leiste");
     expect(preset()).toHaveValue("4:1");
     expect(obsNote()).toBeNull();
     fireEvent.change(preset(), { target: { value: "9:16" } });
     expect(obsNote()).toHaveTextContent("Danach in OBS die Quelle auf 1080 × 1920 stellen.");
-    expect(write("/overlays/bar")).toBeUndefined();
-    await waitFor(() => expect(saveButton()).toBeEnabled());
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(write("/overlays/bar")).toBeDefined());
-    expect(write("/overlays/bar")!.body).toEqual({ w: 1080, h: 1920, expected_revision: 1, expected_record_id: "rec-bar" });
-    expect(write("/config")).toBeUndefined();
-    await waitFor(() => expect(saveButton()).toBeDisabled());
+    expect(writes).toEqual([]);
+    await save();
+    expect(writes).toEqual([{ path: "/overlays/bar/content", method: "PUT",
+      body: { size: { from: { w: 1600, h: 400 }, to: { w: 1080, h: 1920 } } } }]);
+    expect(saveButton()).toBeDisabled();
     expect(obsNote()).toHaveTextContent("1080 × 1920");
+    expect(preset()).toHaveValue("9:16");
+    await browser.type("#szenen/main");
+    await ready("Gaming");
+    expect(obsNote()).toBeNull();
+    fireEvent.change(preset(), { target: { value: "9:16" } });
+    await save();
+    expect(writes[1]).toEqual({ path: "/overlays/main/content", method: "PUT",
+      body: { size: { from: { w: 1920, h: 1080 }, to: { w: 1080, h: 1920 } } } });
     expect(preset()).toHaveValue("9:16");
   });
 
-  it("geht bei der ersten Szene an die Einstellungen", async () => {
-    open("#szenen/main");
-    await ready("Gaming");
-    fireEvent.change(preset(), { target: { value: "9:16" } });
-    expect(obsNote()).toHaveTextContent("1080 × 1920");
-    await waitFor(() => expect(saveButton()).toBeEnabled());
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(write("/config")).toBeDefined());
-    expect(writes.filter((item) => item.path.startsWith("/overlays"))).toEqual([]);
-  });
-
-  it("überschreibt nach dem Umbenennen ohne Konflikt", async () => {
+  it("lässt sich nach dem Umbenennen ohne Konflikt speichern", async () => {
     open("#szenen/irl");
     await ready("IRL");
     fireEvent.change(preset(), { target: { value: "1:1" } });
@@ -381,13 +352,12 @@ describe("Größe", () => {
     fireEvent.change(within(head()).getByRole("textbox"), { target: { value: "Unterwegs" } });
     fireEvent.click(within(head()).getByRole("button", { name: "Speichern" }));
     await title("Unterwegs");
-    await waitFor(() => expect(saveButton()).toBeEnabled());
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(writes).toHaveLength(2));
-    expect(writes[1]!.body).toMatchObject({ w: 1080, h: 1080, expected_revision: 2 });
+    await save();
+    expect(writes[1]!.body).toEqual({ size: { from: { w: 1080, h: 1920 }, to: { w: 1080, h: 1080 } } });
+    expect(scenes[1]).toMatchObject({ name: "Unterwegs", w: 1080, h: 1080 });
   });
 
-  it("behält, was während des Speicherns gewählt wird, und speichert es ohne Konflikt", async () => {
+  it("ist während des Speicherns gesperrt, samt Name, Adresse und Löschen", async () => {
     let finish!: () => void;
     gate = new Promise((resolve) => { finish = resolve; });
     open("#szenen/irl");
@@ -396,16 +366,14 @@ describe("Größe", () => {
     await waitFor(() => expect(saveButton()).toBeEnabled());
     fireEvent.click(saveButton());
     await waitFor(() => expect(writes).toHaveLength(1));
-    fireEvent.change(preset(), { target: { value: "4:1" } });
+    const locked = [preset(), ...["Umbenennen", "Neue Adresse", "Szene löschen"].map((name) => button(name)!)];
+    for (const control of locked) expect(control).toBeDisabled();
     await act(async () => { finish(); });
-    await waitFor(() => expect(saveButton()).toBeEnabled());
-    expect(preset()).toHaveValue("4:1");
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(writes).toHaveLength(2));
-    expect(writes[1]!.body).toMatchObject({ w: 1600, h: 400, expected_revision: 2 });
+    await waitFor(() => { for (const control of locked) expect(control).toBeEnabled(); });
+    expect(preset()).toHaveValue("1:1");
   });
 
-  it("lässt den Entwurf einer anderen Szene stehen, wenn das Speichern erst nach dem Wechsel endet", async () => {
+  it("wird nicht abgebrochen, wenn man während des Speicherns wechselt; die neue Szene öffnet sich danach", async () => {
     let finish!: () => void;
     gate = new Promise((resolve) => { finish = resolve; });
     const { browser } = open("#szenen/irl");
@@ -416,30 +384,29 @@ describe("Größe", () => {
     await waitFor(() => expect(writes).toHaveLength(1));
     await browser.type("#szenen/bar");
     await ready("Leiste");
-    fireEvent.change(preset(), { target: { value: "9:16" } });
+    expect(preset()).toBeDisabled();
+    expect(preset()).toHaveValue("4:1");
     await act(async () => { finish(); });
-    await waitFor(() => expect(toasts()).toHaveTextContent("Szenengröße gespeichert."));
-    expect(preset()).toHaveValue("9:16");
-    await waitFor(() => expect(saveButton()).toBeEnabled());
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(writes).toHaveLength(2));
-    expect(writes[1]).toMatchObject({ path: "/overlays/bar", body: { w: 1080, h: 1920, expected_revision: 1 } });
+    await waitFor(() => expect(toasts()).toHaveTextContent("Szene gespeichert."));
+    await waitFor(() => expect(preset()).toBeEnabled());
+    expect(preset()).toHaveValue("4:1");
+    fireEvent.change(preset(), { target: { value: "9:16" } });
+    await save();
+    expect(writes.map(({ path }) => path)).toEqual(["/overlays/irl/content", "/overlays/bar/content"]);
+    expect(scenes.map(({ w, h }) => [w, h])).toEqual([[1920, 1080], [1080, 1080], [1080, 1920]]);
   });
 
-  it("verwirft den Entwurf bei „Neu laden“ nach einem Konflikt", async () => {
-    refusal = { status: 409, body: { error: "revision_conflict" } };
+  it("bleibt nach einem Konflikt im Entwurf und geht beim zweiten Mal durch", async () => {
     open("#szenen/irl");
     await ready("IRL");
     fireEvent.change(preset(), { target: { value: "1:1" } });
-    await waitFor(() => expect(saveButton()).toBeEnabled());
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(toasts()).toHaveTextContent("Konflikt"));
-    expect(preset()).toHaveValue("1:1");
     scenes = [main, { ...irl, w: 800, h: 600, revision: 2 }, bar];
-    fireEvent.click(within(toasts()).getByRole("button", { name: "Neu laden" }));
-    await waitFor(() => expect(panel().querySelector("[data-obs-size]")).toHaveTextContent("800 × 600"));
+    await save();
+    expect(toasts()).toHaveTextContent("Die Szene wurde inzwischen geändert. Nichts ist gespeichert.");
+    expect(preset()).toHaveValue("1:1");
+    await save();
+    expect(writes[1]!.body).toEqual({ size: { from: { w: 800, h: 600 }, to: { w: 1080, h: 1080 } } });
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
-    expect(writes).toHaveLength(1);
   });
 
   it("gehört zu seiner Szene und wird beim Wechsel nie auf eine andere gespeichert", async () => {
@@ -459,18 +426,33 @@ describe("Größe", () => {
     expect(writes).toEqual([]);
   });
 
-  it("lässt beim Wechsel eine ruhende Verschiebung in ihrer Szene und verwirft nur die Größe", async () => {
+  it("wird beim Wechsel nach einer Frage zusammen mit allem anderen verworfen", async () => {
     const { browser } = open("#szenen/irl");
     await ready("IRL");
     fireEvent.change(preset(), { target: { value: "1:1" } });
     await nudge(2);
-    expect(writes).toEqual([]);
     await browser.type("#szenen/bar");
     await ready("Leiste");
     expect(asked).toHaveLength(1);
-    expect(writes.map(({ path }) => path)).toEqual(["/alerts/places"]);
-    expect(writes[0]!.body).toMatchObject({ overlay: "irl", alerts: [{ id: 2 }] });
+    expect(writes).toEqual([]);
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
+  });
+
+  it("wird auch verworfen, wenn man einen Alert öffnet; „Abbrechen“ lässt alles stehen", async () => {
+    open("#szenen/irl");
+    await ready("IRL");
+    await nudge(2);
+    const openAlert = () => document.querySelector<HTMLInputElement>("[data-editor-workspace]:not([hidden]) [data-alert-name]")?.value;
+    answer = false;
+    fireEvent.click(row(2).querySelector("[data-scene-open]")!);
+    expect(asked).toHaveLength(1);
+    expect(openAlert()).toBeUndefined();
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
+    answer = true;
+    fireEvent.click(row(2).querySelector("[data-scene-open]")!);
+    await waitFor(() => expect(openAlert()).toBe("Alert 2"));
+    expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
+    expect(writes).toEqual([]);
   });
 
   it("verwirft den Entwurf, wenn die Szene verschwindet", async () => {
@@ -592,31 +574,25 @@ describe("Löschen", () => {
       expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
     });
 
-  it("schreibt eine ruhende Verschiebung zuerst; „Rückgängig“ bleibt stehen", async () => {
+  it("verwirft auch Verschobenes, ohne es zu schreiben; „Rückgängig“ bleibt stehen", async () => {
     open("#szenen/irl");
     await ready("IRL");
     await nudge(2);
     fireEvent.click(button("Szene löschen")!);
-    await waitFor(() => expect(write("/overlays/irl", "DELETE")).toBeDefined());
     await waitFor(() => expect(toasts()).toHaveTextContent("Szene gelöscht."));
-    await act(() => new Promise((done) => { setTimeout(done, 700); }));
-    expect(writes.map(({ path }) => path)).toEqual(["/alerts/places", "/overlays/irl"]);
+    await act(() => new Promise((done) => { setTimeout(done, 30); }));
+    expect(writes.map(({ path }) => path)).toEqual(["/overlays/irl"]);
     expect(within(toasts()).getByRole("button", { name: "Rückgängig" })).toBeInTheDocument();
   });
 
-  it("wartet, bis Geschaltetes gespeichert ist, und zählt dann", async () => {
-    let finish!: () => void;
-    gate = new Promise((resolve) => { finish = resolve; });
+  it("zählt, was gespeichert ist, nicht was nur im Entwurf aus ist", async () => {
     answer = false;
     open("#szenen/irl");
     await ready("IRL");
     fireEvent.click(within(panel()).getByRole("button", { name: "Alert 2 in IRL ausschalten" }));
-    await waitFor(() => expect(writes).toHaveLength(1));
     fireEvent.click(button("Szene löschen")!);
-    expect(asked).toEqual([]);
-    await act(async () => { finish(); });
-    await waitFor(() => expect(asked).toEqual([`${question}\n1 Alert läuft nur hier und ist dann nirgends zu sehen.`]));
-    expect(writes).toHaveLength(1);
+    expect(asked).toEqual([`${question}\n2 Alerts laufen nur hier und sind dann nirgends zu sehen.`]);
+    expect(writes).toEqual([]);
   });
 
   it("ist frei, sobald Topfi in eine andere Szene geht", async () => {

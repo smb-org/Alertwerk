@@ -1,10 +1,11 @@
 import type { ChangeActor } from "../../shared/changes";
-import { OVERLAY_LIMIT, OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN } from "../../shared/overlays";
+import { OVERLAY_LIMIT, OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, presetOf } from "../../shared/overlays";
 import { createLinkId } from "../../crypto";
 import { runsOnNewerSchema, type ChangeContext } from "../changes/context";
 import { changeElement, changeElements, recordNamed } from "../changes/element";
 import { raiseRevisionHighWater } from "../changes/revision";
 import { MAIN_OVERLAY } from "../constants";
+import { isRecord, parseJson } from "../helpers";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
 import { hideUnplacedWidgets } from "../widgets/scenes";
 import { alertsIn } from "./alert-places";
@@ -74,39 +75,41 @@ export function insertOverlay({ sql }: Pick<ChangeContext, "sql">, { key, name, 
 }
 
 /**
- * Changes only what `patch` names; the places in the scene are in percent and stay. The first scene has only its name here,
- * because its size is a setting. It has no revision either, so `expected_revision` and `expected_record_id` do not count.
- *
- * `bumpTopfiVersion` is called in the transaction if the size changes and Topfi is in this scene.
- *
- * Afterwards, only if it is `resized`: send its pages their widgets, which carry the size of the scene (`sendWidgets`), and
- * the settings of Topfi if that is in this scene.
+ * Renames a scene. The first scene has no revision, so `expected_revision` and `expected_record_id` do not count. Nothing is
+ * left to do afterwards: the pages get no name.
  */
-export function updateOverlay(ctx: OverlayStoreContext, key: string,
-  patch: { name?: unknown; w?: unknown; h?: unknown } & ExpectedIdentity, actor: ChangeActor, now: number,
-  bumpTopfiVersion?: () => void): OverlayResult<{ resized: boolean }> {
+export function updateOverlay(ctx: OverlayStoreContext, key: string, patch: { name?: unknown } & ExpectedIdentity,
+  actor: ChangeActor, now: number): OverlayResult {
   const before = readStored(ctx, key);
   if (!before) return NOT_FOUND;
   const conflict = before.revision === null ? null : identityConflict({ revision: before.revision, record_id: key }, patch);
   if (conflict) return conflict;
-  const isMain = key === MAIN_OVERLAY;
   const name = patch.name === undefined ? before.name : trimmed(patch.name);
-  const { w = before.w, h = before.h } = patch;
-  const problems = [...(patch.name === undefined ? [] : nameProblems(ctx, name, key)),
-    ...(isMain ? (["w", "h"] as const).filter((field) => patch[field] !== undefined).map((field) => ({ field, code: "unknown_key" }))
-      : sizeProblems({ w, h }))];
+  const problems = patch.name === undefined ? [] : nameProblems(ctx, name, key);
   if (problems.length > 0) return invalid(problems);
 
-  const resized = w !== before.w || h !== before.h;
-  ctx.transaction(() => {
-    changeElement(ctx, { kind: "overlay", key, actor, now }, () => {
-      if (isMain) ctx.writeKv(MAIN_NAME_KEY, name);
-      else ctx.sql.exec("UPDATE overlay SET name = ?, w = ?, h = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?",
-        name, w as number, h as number, now, key);
-    });
-    if (resized && topfiOverlay(ctx) === key) bumpTopfiVersion?.();
-  });
-  return { ok: true, overlay: readStored(ctx, key)!, resized };
+  ctx.transaction(() => changeElement(ctx, { kind: "overlay", key, actor, now }, () => {
+    if (key === MAIN_OVERLAY) ctx.writeKv(MAIN_NAME_KEY, name);
+    else ctx.sql.exec("UPDATE overlay SET name = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?", name, now, key);
+  }));
+  return { ok: true, overlay: readStored(ctx, key)! };
+}
+
+/**
+ * Only writes the size of a scene and raises the revision it is protected by: that of the settings for the first scene. For
+ * the transaction of the caller, who has checked everything and tells the pages (`saveContent`).
+ */
+export function writeOverlaySize(ctx: OverlayStoreContext, key: string, { w, h }: { w: number; h: number }, now: number): void {
+  if (key === MAIN_OVERLAY) {
+    const config = parseJson(ctx.readKv("config"));
+    writeConfig(ctx, { ...(isRecord(config) ? config : {}), alert_box: { preset: presetOf(w, h), w, h } });
+  } else ctx.sql.exec("UPDATE overlay SET w = ?, h = ?, updated_at = ?, revision = revision + 1 WHERE record_id = ?", w, h, now, key);
+}
+
+/** Replaces the settings in `config` and raises their revision. */
+export function writeConfig({ readKv, writeKv }: Pick<ChangeContext, "readKv" | "writeKv">, config: Record<string, unknown>): void {
+  writeKv("config", JSON.stringify(config));
+  writeKv("settings_revision", String(Number(readKv("settings_revision") ?? 1) + 1));
 }
 
 /**

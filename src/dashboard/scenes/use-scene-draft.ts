@@ -1,0 +1,377 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import type { OverlayInfo } from "../../shared/overlays";
+import type { CanvasSize, ScenePlace } from "../../shared/types";
+import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
+import { ApiError } from "../data/api";
+import { keys } from "../data/keys";
+import { readSceneSize } from "../data/scene-size";
+import type { EditorAlert } from "../editor/preview";
+import { editorSnapshotOf, type EditorStore } from "../editor/store";
+import { registerDraft } from "../shell/drafts";
+import { toast } from "../shell/toast";
+import { loadSceneContent, saveSceneContent, scenesQueryOptions, useSceneWrites } from "./scene-data";
+import { applyDraft, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeElement, pruneDraft, reconcileDraft, requestBody,
+  resizeScene, setAlertOn, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
+import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
+import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
+import { conflictText, removedText, saveRefusedText, sceneErrorText } from "./scene-texts";
+import { commitFocusedNumber } from "./SceneValues";
+import type { ConfigResponse } from "./use-scene-config";
+import type { ShownScene } from "./use-shown-scene";
+
+export interface AlertsResponse { alerts: EditorAlert[] }
+export interface TopfiResponse {
+  enabled: boolean;
+  preview_media_id: number | null;
+  embed: { x: number; foot: number; size: number; subtitles: boolean };
+  scene_place: ScenePlace;
+}
+
+/** Was eine Geste ändert: nur die Felder, die sie bewegt hat. `held` kommt aus `hold`, als sie begann. */
+export interface SceneMove { held: HeldElement; patch: Partial<WidgetPlace> }
+
+export interface SceneEdits {
+  /** Ob Ungespeichertes in der Szene liegt. */
+  isDirty: boolean;
+  /** „Gespeicherten Stand zeigen“ ist gedrückt: Alles ab `alerts` ist der gespeicherte Stand. Der Entwurf bleibt. */
+  isPeeking: boolean;
+  showSaved: (isShown: boolean) => void;
+  /** Der Entwurf der gezeigten Szene und der gespeicherte Stand, für den er gilt. */
+  draft: SceneDraft;
+  saved: SceneData;
+  /** Ab hier der gespeicherte Stand mit dem Entwurf darüber. Widgets nur, soweit diese Fassung sie zeichnen kann. */
+  alerts: readonly EditorAlert[];
+  widgets: readonly WidgetView[];
+  /** Fehlt, solange die Liste nicht geladen ist. */
+  scenes: readonly OverlayInfo[] | undefined;
+  /** Größe der ersten Szene: die Leinwand jedes Alerts ohne eigenen Rahmen. */
+  mainSize: CanvasSize;
+  /** Größe der gezeigten Szene; ohne `hasSize` nur angenommen. */
+  sceneSize: CanvasSize;
+  hasSize: boolean;
+  topfiFrame: TopfiFrame;
+  /** Die Szene, in der Topfi liegt. */
+  topfiScene: string;
+  /** Was die Quelle in OBS braucht: solange die neue Größe im Entwurf oder gerade gespeichert ist. */
+  obsSize: CanvasSize | null;
+  /** Zählt hoch, wenn ein Entwurf verworfen wurde. */
+  discards: number;
+
+  /** Es ist bekannt, was es gibt, auch wenn eine Abfrage gescheitert ist. */
+  settled: boolean;
+  /** Alerts sind platzierbar; dafür müssen Alerts, Größe und Topfi geladen sein. */
+  ready: boolean;
+  /** Ob sich das Ziel jetzt verschieben lässt: geladen und nicht gesperrt. */
+  isReady: (target: SceneTarget) => boolean;
+  /** Von „Speichern“ an, bis der neue Stand geladen ist. */
+  isBusy: boolean;
+  /** Nichts lässt sich ändern: `isBusy` oder `isPeeking`. */
+  isLocked: boolean;
+  /** Warum etwas gesperrt ist, und was dagegen hilft. */
+  message: string | undefined;
+  remedy: { label: string; run: () => void; isRunning: boolean } | null;
+
+  /** Zu Beginn jeder Geste und Eingabe: hält fest, welcher Datensatz es ist und wo er gespeichert liegt. */
+  hold: (target: SceneTarget) => HeldElement | null;
+  /** Jede dieser vier ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
+  place: (moves: readonly SceneMove[]) => void;
+  /** Die Augen von Alerts und Widgets. */
+  switchOn: (targets: readonly SceneTarget[], on: boolean) => void;
+  /** Legt ein Widget in die Szene, ausgeblendet am Startplatz, oder nimmt es heraus. */
+  putWidget: (widget: WidgetView, isPlaced: boolean) => void;
+  resize: (size: CanvasSize) => void;
+  /** Schreibt sofort und fragt selbst; liefert, ob Topfi nun in dieser Szene liegt. */
+  moveTopfi: () => Promise<boolean>;
+  topfiMoving: boolean;
+}
+
+/** Was den Stand neu laden ließ: gespeichert, abgelehnt, oder keine Antwort. */
+type Outcome = "saved" | "conflict" | "unclear";
+type Phase = { kind: "open" } | { kind: "saving" } | { kind: "loading" | "failed"; after: Outcome };
+
+const OPEN: Phase = { kind: "open" };
+/** Danach passt der Entwurf nicht mehr zum gespeicherten Stand. */
+const conflictCodes = new Set(["revision_conflict", "record_identity_conflict", "widget_not_placed", "alert_not_found", "widget_not_found"]);
+/** Auch mit 5xx ist hier sicher, dass nichts gespeichert ist. */
+const refusedCodes = new Set(["change_log_failed", "authorization_unavailable"]);
+
+const topfiFrameOf = (topfi: TopfiResponse | undefined): TopfiFrame | undefined => {
+  const { x, y, sw } = topfi?.scene_place ?? {};
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(sw) ? { x: x!, y: y!, sw: sw! } : undefined;
+};
+
+/** Nur was geladen ist, ohne Ersatzwerte: Der Entwurf nähme sie sonst für den gespeicherten Stand. */
+function sceneDataOf(alerts: AlertsResponse | undefined, widgets: WidgetView[] | undefined, scenes: OverlayInfo[] | undefined,
+  config: ConfigResponse | undefined, topfi: TopfiResponse | undefined): SceneData {
+  return { alerts: Array.isArray(alerts?.alerts) ? alerts.alerts : undefined,
+    widgets: widgets?.filter(({ kind }) => widgetKindInfo(kind) !== null), scenes,
+    mainSize: readSceneSize(config?.config) ?? undefined, topfi: topfiFrameOf(topfi) };
+}
+
+/**
+ * Der Szenen-Editor zwischen Abfragen und Server. Jede Geste ändert nur den Entwurf der gezeigten Szene, „Speichern“
+ * schickt ihn mit einer Anfrage. Danach wird er nie noch einmal geschickt: Er liegt nur über der Anzeige, bis der neue
+ * Stand geladen ist. Die Abfragen gehören dem Aufrufer.
+ */
+export function useSceneDraft({ channelId, store, shown, active, backgroundPending, alertsQuery, configQuery, topfiQuery, widgetsQuery,
+  scenesQuery }: {
+  channelId: string;
+  /** Ein offener Entwurf eines Alerts zieht die Revision nach. */
+  store: EditorStore;
+  shown: Pick<ShownScene, "key" | "state">;
+  /** Ob der Editor zu sehen ist. */
+  active: boolean;
+  backgroundPending: boolean;
+  alertsQuery: UseQueryResult<AlertsResponse>;
+  configQuery: UseQueryResult<ConfigResponse>;
+  topfiQuery: UseQueryResult<TopfiResponse>;
+  widgetsQuery: UseQueryResult<WidgetView[]>;
+  scenesQuery: UseQueryResult<OverlayInfo[]>;
+}): SceneEdits {
+  const queryClient = useQueryClient();
+  const { moveTopfi } = useSceneWrites(channelId);
+  const { key } = shown;
+  const [kept, setKept] = useState<SceneDraft>(() => emptyDraft(key));
+  const [phase, setPhase] = useState<Phase>(OPEN);
+  const [resized, setResized] = useState<{ key: string; size: CanvasSize } | null>(null);
+  const [discards, setDiscards] = useState(0);
+  const [notice, setNotice] = useState<{ text: string } | null>(null);
+  const [isRetrying, setIsRetrying] = useState(false);
+  /** Schlüssel der Szene, deren gespeicherter Stand gerade gezeigt wird. */
+  const [peek, setPeek] = useState<string | null>(null);
+  /** Wurde seit dem Speichern verworfen: Scheitert es, bleibt nichts übrig, und das Neuladen meldet nichts dazu. */
+  const isAbandoned = useRef(false);
+  /** Die Alerts vor dem Speichern, bis der neue Stand geladen ist. */
+  const alertsBefore = useRef<readonly EditorAlert[] | undefined>(undefined);
+
+  const { data: alertsData } = alertsQuery;
+  const { data: widgetsData } = widgetsQuery;
+  const { data: scenesData } = scenesQuery;
+  const { data: configData } = configQuery;
+  const { data: topfiData } = topfiQuery;
+  const saved = useMemo(() => sceneDataOf(alertsData, widgetsData, scenesData, configData, topfiData),
+    [alertsData, configData, scenesData, topfiData, widgetsData]);
+
+  // Ein Entwurf gehört zu genau einer Szene, auch nach „Zurück“ im Browser. Unterwegs oder schon gespeichert, bleibt er,
+  // bis sein Ausgang feststeht.
+  const isUnderWay = phase.kind === "saving" || phase.kind === "loading" || (phase.kind === "failed" && phase.after === "saved");
+  const isShown = shown.state === "ready" && kept.scene === key;
+  if (!isUnderWay && !isShown && (kept.scene !== key || !isEmptyDraft(kept))) setKept(emptyDraft(key));
+  if (isShown) {
+    const pruned = pruneDraft(kept, saved);
+    const { draft: left, removed } = phase.kind === "open" ? dropRemoved(pruned, saved) : { draft: pruned, removed: [] };
+    if (left !== kept) setKept(left);
+    if (removed.length > 0) setNotice({ text: removedText(removed) });
+  }
+  // Auch wer die Szene verlässt, hat den Entwurf verworfen.
+  useEffect(() => { isAbandoned.current = true; }, [key]);
+  if (resized && (resized.key !== key || !active)) setResized(null);
+  useEffect(() => { if (notice) toast(notice.text, "error"); }, [notice]);
+
+  const draft = useMemo(() => isShown ? kept : emptyDraft(key), [isShown, kept, key]);
+  const applied = useMemo(() => applyDraft(draft, saved), [draft, saved]);
+  const isSaved = phase.kind !== "open" && phase.kind !== "saving" && phase.after === "saved";
+  const isDirty = !isSaved && !isEmptyDraft(draft);
+  const isPeeking = peek === key && isDirty;
+  // Ohne Entwurf gibt es nichts zu vergleichen; der nächste soll wieder zu sehen sein.
+  if (peek !== null && !isPeeking) setPeek(null);
+  /** Was Bühne, Liste und Zahlen zeigen. */
+  const view = isPeeking ? saved : applied;
+
+  /** Der neueste Stand für Gesten, die schneller aufeinander folgen als das Zeichnen. */
+  const live = useRef({ key, draft: kept, saved, phase, isPeeking });
+  useLayoutEffect(() => { live.current = { key, draft: kept, saved, phase, isPeeking }; }, [isPeeking, kept, key, phase, saved]);
+  const go = useCallback((next: Phase, nextDraft = live.current.draft): void => {
+    live.current = { ...live.current, phase: next, draft: nextDraft };
+    setPhase(next);
+    setKept(nextDraft);
+  }, []);
+  const edit = useCallback((change: (current: SceneDraft, stand: SceneData) => SceneDraft): void => {
+    const { phase: { kind }, draft: current, saved: stand, isPeeking: isFrozen } = live.current;
+    if (kind === "open" && !isFrozen) go(OPEN, change(current, stand));
+  }, [go]);
+
+  /** Lädt alles neu und gleicht den Entwurf damit ab. Danach ist der Editor wieder offen, oder „Neu laden“ steht da. */
+  const reload = useCallback(async (after: Outcome): Promise<void> => {
+    go({ kind: "loading", after });
+    const cached = () => queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts;
+    const atStart = cached();
+    try { await loadSceneContent(queryClient, channelId, live.current.key); }
+    catch {
+      go({ kind: "failed", after }, isAbandoned.current && after !== "saved" ? emptyDraft(live.current.key) : undefined);
+      return;
+    }
+    // Der Alert-Editor kann inzwischen offen sein: Was dort liegt, soll sich weiter speichern lassen.
+    const { alert: opened, dirty } = store.getSnapshot();
+    const find = (list: readonly EditorAlert[] | undefined): EditorAlert | undefined =>
+      list?.find(({ id, record_id }) => id === opened.id && record_id === opened.recordId);
+    // Der Stand, auf dem er beruht; die Alerts können seit dem Speichern schon einmal neu geladen sein.
+    const before = [alertsBefore.current, atStart].map(find).find((alert) => alert?.revision === opened.revision);
+    const now = find(cached());
+    if (now && now.revision !== opened.revision) {
+      const identity = { id: now.id, recordId: now.record_id, revision: now.revision };
+      // Nur Platz oder Auge haben sich geändert: Er behält auch Auswahl und Rückgängig.
+      if (before && editorSnapshotOf(now.doc, now.name) === editorSnapshotOf(before.doc, before.name)) {
+        store.actions.adoptRevision(identity, opened.revision);
+      } else if (!dirty) store.actions.setDocument(now.doc, now.name, identity, true);
+      // Sonst meldet sein Speichern den Konflikt.
+    }
+    const { draft: current, key: shownKey } = live.current;
+    if (after === "saved" || isAbandoned.current || current.scene !== shownKey) { go(OPEN, emptyDraft(shownKey)); return; }
+    const reconciled = reconcileDraft(current, sceneDataOf(
+      queryClient.getQueryData(keys.alerts(channelId)), queryClient.getQueryData(keys.widgets(channelId)),
+      queryClient.getQueryData(keys.overlays(channelId)), queryClient.getQueryData(keys.config(channelId)),
+      queryClient.getQueryData(keys.topfi(channelId))));
+    if (after === "conflict") toast(conflictText(reconciled), "error");
+    else if (isEmptyDraft(reconciled.draft) && reconciled.removed.length === 0) toast("Szene gespeichert.");
+    else toast("Ob gespeichert wurde, ist unklar. Prüfe, was noch offen ist, und speichere noch einmal.", "error");
+    go(OPEN, reconciled.draft);
+  }, [channelId, go, queryClient, store]);
+
+  const refused = useCallback(async (error: unknown, sent: SceneDraft): Promise<void> => {
+    if (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code))) { await reload("unclear"); return; }
+    if (conflictCodes.has(error.code)) { await reload("conflict"); return; }
+    if (error.code === "overlay_not_found") {
+      // Mit der neuen Liste sagt „Szenen“ selbst, dass es sie nicht mehr gibt.
+      try { await queryClient.fetchQuery({ ...scenesQueryOptions(channelId), staleTime: 0 }); }
+      catch { toast(sceneErrorText(error), "error"); }
+      go(OPEN, emptyDraft(live.current.key));
+      return;
+    }
+    const { kind, id } = error.data ?? {};
+    const entries = kind === "alert" ? sent.alerts : kind === "widget" ? sent.widgets : {};
+    const name = kind === "topfi" ? "Topfi" : Object.values(entries).find((entry) => entry.id === id)?.name;
+    // Am Auge soll stehen, warum es nicht geht.
+    if (kind === "widget") void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
+    toast(saveRefusedText(error, name), "error");
+    go(OPEN, isAbandoned.current ? emptyDraft(live.current.key) : undefined);
+  }, [channelId, go, queryClient, reload]);
+
+  const save = useCallback(async (): Promise<void> => {
+    commitFocusedNumber();
+    const { phase: { kind }, draft: sent, saved: stand } = live.current;
+    const body = kind === "open" ? requestBody(sent, stand) : null;
+    if (!body) return;
+    isAbandoned.current = false;
+    alertsBefore.current = stand.alerts;
+    setPeek(null);
+    go({ kind: "saving" });
+    try { await saveSceneContent(channelId, sent.scene, body); }
+    catch (error) {
+      await refused(error, sent);
+      throw error;
+    }
+    toast("Szene gespeichert.");
+    if (body.size) setResized({ key: sent.scene, size: body.size.to });
+    await reload("saved");
+  }, [channelId, go, refused, reload]);
+
+  const discard = useCallback((): void => {
+    const { phase: { kind }, key: shownKey } = live.current;
+    isAbandoned.current = kind !== "open";
+    if (kind === "saving" || kind === "loading") return;
+    go(live.current.phase, emptyDraft(shownKey));
+    setPeek(null);
+    setResized(null);
+    setDiscards((count) => count + 1);
+  }, [go]);
+
+  const isPending = backgroundPending || phase.kind === "saving" || (phase.kind === "loading" && !isSaved);
+  const isBusy = phase.kind !== "open";
+  const isLocked = isBusy || isPeeking;
+  const subject = scenesData?.find((scene) => scene.key === key)?.name;
+  // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
+  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: !isBusy && !backgroundPending, subject, save, discard }),
+    [backgroundPending, discard, isBusy, isDirty, isPending, save, subject]);
+
+  const hasMainSize = saved.mainSize !== undefined;
+  const sizeOf = (stand: SceneData): CanvasSize | undefined =>
+    key === MAIN_SCENE ? stand.mainSize : stand.scenes?.find((scene) => scene.key === key);
+  const hasSize = sizeOf(saved) !== undefined;
+  const mainW = view.mainSize?.w ?? 1920;
+  const mainH = view.mainSize?.h ?? 1080;
+  const { w = mainW, h = mainH } = sizeOf(view) ?? {};
+  const mainSize = useMemo(() => ({ w: mainW, h: mainH }), [mainH, mainW]);
+  const sceneSize = useMemo(() => ({ w, h }), [h, w]);
+
+  const hasFrames = saved.alerts?.every(({ doc: { frame } }) =>
+    frame && Number.isSafeInteger(frame.w) && Number.isSafeInteger(frame.h)) ?? false;
+  const hasConfig = Boolean(configData && (hasMainSize || hasFrames));
+  const hasTopfi = saved.topfi !== undefined;
+  const hasFailed = Boolean(alertsQuery.error || configQuery.error || topfiQuery.error ||
+    (alertsData && !saved.alerts) || (configData && !hasConfig) || (topfiData && !hasTopfi));
+  const ready = saved.alerts !== undefined && hasConfig && hasTopfi && !hasFailed;
+  // Topfi braucht nur die eigene Platzierung und die Größe dieser Szene. Alert-Rahmen ersetzen die Größe hier nicht.
+  const topfiReady = hasTopfi && hasSize && !configQuery.error && !topfiQuery.error;
+  // Widgets sperren nichts anderes: Ohne sie bleiben Alerts und Topfi platzierbar. Scheitert nur ein Abruf von vielen,
+  // bleiben auch sie es: Eine Geste oder eine getippte Zahl ginge sonst verloren.
+  const widgetsReady = saved.widgets !== undefined && hasSize && !configQuery.error;
+  const isReady = useCallback((target: SceneTarget): boolean => !isLocked && (target === "topfi" ? topfiReady
+    : typeof target === "number" ? ready : widgetsReady), [isLocked, ready, topfiReady, widgetsReady]);
+
+  async function retry(): Promise<void> {
+    setIsRetrying(true);
+    await Promise.all([
+      alertsQuery.error || !saved.alerts ? alertsQuery.refetch() : null,
+      configQuery.error || !hasConfig ? configQuery.refetch() : null,
+      topfiQuery.error || !hasTopfi ? topfiQuery.refetch() : null,
+      widgetsQuery.error ? widgetsQuery.refetch() : null
+    ]);
+    setIsRetrying(false);
+  }
+
+  const loadMessage = ready ? widgetsQuery.error ? "Widgets konnten nicht geladen werden." : undefined
+    : !hasFailed ? "Lädt …" : alertsQuery.error && topfiReady
+      ? "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren." : "Szenenplatzierungen konnten nicht geladen werden.";
+  /** Bleibt bei „Neu laden“ stehen, bis es geklappt hat. */
+  const [stuck, setStuck] = useState<Outcome | null>(null);
+  if (phase.kind === "failed" && stuck !== phase.after) setStuck(phase.after);
+  if (phase.kind === "open" && stuck !== null) setStuck(null);
+  const message = stuck === null ? loadMessage : stuck === "saved" ? "Gespeichert. Der neue Stand ließ sich nicht laden."
+    : isEmptyDraft(draft) ? "Keine Verbindung." : "Keine Verbindung. Dein Entwurf bleibt hier.";
+  const remedy = stuck !== null ? { label: "Neu laden", run: () => { void reload(stuck); }, isRunning: phase.kind !== "failed" }
+    : hasFailed || widgetsQuery.isError ? { label: "Erneut laden", run: () => { void retry(); }, isRunning: isRetrying } : null;
+
+  const hold = useCallback((target: SceneTarget): HeldElement | null => {
+    const { key: scene, saved: stand } = live.current;
+    if (target === "topfi") return holdElement(scene, stand, { kind: "topfi" });
+    const alert = stand.alerts?.find(({ id }) => id === target);
+    if (alert) return holdElement(scene, stand, { kind: "alert", record_id: alert.record_id });
+    const widget = stand.widgets?.find((item) => widgetTarget(item) === target);
+    return widget ? holdElement(scene, stand, { kind: "widget", record_id: widget.record_id }) : null;
+  }, []);
+  const place = useCallback((moves: readonly SceneMove[]): void => edit((current, stand) =>
+    moves.reduce((next, { held, patch }) => placeElement(next, stand, held, patch), current)), [edit]);
+  const switchOn = useCallback((targets: readonly SceneTarget[], on: boolean): void => edit((current, stand) => targets.reduce((next, target) => {
+    const alert = stand.alerts?.find(({ id }) => id === target);
+    if (alert) return setAlertOn(next, stand, alert.record_id, on);
+    const widget = stand.widgets?.find((item) => widgetTarget(item) === target);
+    return widget ? setWidgetShown(next, stand, widget.record_id, on) : next;
+  }, current)), [edit]);
+  const putWidget = useCallback((widget: WidgetView, isPlaced: boolean): void =>
+    edit((current, stand) => setWidgetPlaced(current, stand, widget.record_id, isPlaced)), [edit]);
+  const showSaved = useCallback((isShown: boolean): void => {
+    // Getipptes kommt vorher in den Entwurf; gesperrte Felder nähmen es nicht mehr an.
+    commitFocusedNumber();
+    setPeek(isShown ? live.current.key : null);
+  }, []);
+  const resize = useCallback((size: CanvasSize): void => {
+    setResized(null);
+    edit((current, stand) => resizeScene(current, stand, size));
+  }, [edit]);
+
+  return {
+    isDirty, isPeeking, showSaved, draft, saved,
+    alerts: view.alerts ?? [], widgets: view.widgets ?? [], scenes: view.scenes, mainSize, sceneSize, hasSize,
+    topfiFrame: view.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(saved.scenes),
+    obsSize: isPeeking ? null : draft.size?.to ?? resized?.size ?? null, discards,
+    settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
+    ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putWidget, resize,
+    moveTopfi: async () => {
+      try { return (await moveTopfi.run({ overlay: key }))?.overlay === key; }
+      catch { return false; }
+    },
+    topfiMoving: moveTopfi.isPending
+  };
+}

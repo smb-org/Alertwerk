@@ -51,18 +51,6 @@ export function boxGeometry({ x, y, sw }: TopfiFrame | WidgetPlace, aspect: numb
   return { x, y, w: sw, h: sw * scene.w / scene.h / aspect };
 }
 
-export function clampSceneAlert(frame: AlertFrame): AlertFrame {
-  return { ...frame, x: Math.max(-50, Math.min(150, frame.x)), y: Math.max(-50, Math.min(150, frame.y)),
-    sw: Math.max(1, Math.min(150, frame.sw)) };
-}
-
-/** Der ganze Rahmen beim Zuschneiden, wie ihn der Server annimmt: auch die Leinwand in ganzen Pixeln und Grenzen. */
-export function clampAlertFrame(frame: AlertFrame): AlertFrame {
-  return { w: Math.max(50, Math.min(4096, Math.round(frame.w))), h: Math.max(50, Math.min(4096, Math.round(frame.h))),
-    x: Math.max(-50, Math.min(150, frame.x)), y: Math.max(-50, Math.min(150, frame.y)),
-    sw: Math.max(1, Math.min(150, frame.sw)) };
-}
-
 /** Der Server rechnet Topfi in jeder Szene im Raster 1920 × 1080: So hoch ist er dort in Prozent. */
 const topfiHeight = (sw: number): number => sw * 1920 / 1080;
 
@@ -103,8 +91,3 @@ export function stackLabels(labels: ReadonlyArray<{ id: string; x: number; y: nu
   }
   return positions;
 }
-
-/** Die Formate, unter denen eine Größe zur Wahl steht: Breite und Höhe in Pixeln. */
-export const SIZE_PRESETS: Record<string, readonly [number, number]> = {
-  "16:9": [1920, 1080], "4:1": [1600, 400], "3:1": [1500, 500], "1:1": [1080, 1080], "9:16": [1080, 1920]
-};

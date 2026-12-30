@@ -1,18 +1,15 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
-import { adoptPlacedAlerts, useScenes, useSceneWrites } from "../../src/dashboard/scenes/scene-data";
-import type { EditorAlert } from "../../src/dashboard/editor/preview";
+import { loadSceneContent, useScenes, useSceneWrites } from "../../src/dashboard/scenes/scene-data";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { registerDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { renderDashboard, testClient } from "./test-utils";
 
-vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/dashboard/shell/live-ask")>();
-  return { ...actual, confirmLive: vi.fn(() => true) };
-});
+vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
+  (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
 
 const scene = (patch: Partial<OverlayInfo> = {}): OverlayInfo => ({
   key: "main", record_id: null, revision: null, name: "Hauptszene", w: 1920, h: 1080, url: "https://x.test/o/alt",
@@ -128,7 +125,7 @@ describe("the scenes of a channel", () => {
     it("renames without asking and sends what the draft was based on", async () => {
       const { client } = await setup();
       isListFailing = true;
-      await act(() => writes.saveScene.run({ scene: irl(), name: "Draußen" }));
+      await act(() => writes.renameScene.run({ scene: irl(), name: "Draußen" }));
 
       expect(sent).toEqual([{ method: "PUT", path: "/overlays/rec-irl",
         body: { name: "Draußen", expected_revision: 2, expected_record_id: "rec-irl" } }]);
@@ -136,30 +133,25 @@ describe("the scenes of a channel", () => {
       expect(cached(client)[1]).toMatchObject({ name: "Draußen", revision: 3 });
     });
 
-    it("asks before a new size", async () => {
-      await setup();
-      await act(() => writes.saveScene.run({ scene: irl(), w: 1280, h: 720 }));
-      expect(sent[0]?.body).toEqual({ w: 1280, h: 720, expected_revision: 2, expected_record_id: "rec-irl" });
-      expect(asked()).toEqual(["save"]);
-    });
-
     it("sends only the name for the first scene", async () => {
       await setup();
-      await act(() => writes.saveScene.run({ scene: scene(), name: "Gaming" }));
+      await act(() => writes.renameScene.run({ scene: scene(), name: "Gaming" }));
       expect(sent).toEqual([{ method: "PUT", path: "/overlays/main", body: { name: "Gaming" } }]);
       expect(asked()).toEqual([]);
     });
 
-    it("offers to reload after a conflict and discards the draft of the scene", async () => {
+    it("offers to reload after a conflict and keeps the draft of the scene", async () => {
       const discard = vi.fn();
       const unregister = registerDraft("scene", { dirty: true, valid: true, save: async () => {}, discard });
       await setup();
       answer = () => Response.json({ error: "revision_conflict" }, { status: 409 });
-      await act(() => writes.saveScene.run({ scene: irl(), name: "x" }).catch(() => undefined));
+      await act(() => writes.renameScene.run({ scene: irl(), name: "x" }).catch(() => undefined));
 
       expect(await screen.findByText(/Konflikt: Szene wurde zwischenzeitlich geändert\./u)).toBeInTheDocument();
+      const before = reads;
       fireEvent.click(screen.getByRole("button", { name: "Neu laden" }));
-      await waitFor(() => expect(discard).toHaveBeenCalled());
+      await waitFor(() => expect(reads).toBeGreaterThan(before));
+      expect(discard).not.toHaveBeenCalled();
       unregister();
     });
 
@@ -315,60 +307,64 @@ describe("the scenes of a channel", () => {
   });
 });
 
-describe("adopting placed alerts", () => {
-  const alert = (id: number, patch: Partial<EditorAlert> = {}): EditorAlert => ({
-    id, record_id: `alert-${String(id)}`, name: `Alert ${String(id)}`, revision: 2,
-    doc: { layers: [], frame: { w: 800, h: 200, x: 0, y: 0, sw: 100 } } as unknown as EditorAlert["doc"],
-    places: [], ...patch
-  });
-  const places = [{ overlay: "irl", on: true, place: { x: 1, y: 2, sw: 3 } }];
-  const frame = { w: 800, h: 200, x: 5, y: 6, sw: 70 };
-
-  function seeded(list: EditorAlert[]) {
-    const client = testClient();
-    client.setDefaultOptions({ queries: { gcTime: Infinity } });
-    client.setQueryData(keys.alerts("1234"), { alerts: list });
-    for (const item of list) client.setQueryData(keys.alerts("1234", item.id), item);
-    return client;
+describe("loading everything a scene shows", () => {
+  /** Beantwortet jeden Leseaufruf erst, wenn der Test es sagt, und dann mit dem Stand beim Aufruf. */
+  function holdReads() {
+    const open: Array<{ path: string; answer: () => void }> = [];
+    const stand: Record<string, unknown> = { "/overlays": { overlays: [] }, "/widgets": { widgets: [] }, "/alerts": { alerts: ["alt"] },
+      "/topfi": {}, "/config": { revision: 1 } };
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => new Promise((resolve) => {
+      const path = String(input).replace("/api/c/1234", "");
+      const body = stand[path] ?? null;
+      open.push({ path, answer: () => resolve(Response.json(body)) });
+    })));
+    const answer = async (path: string): Promise<void> => {
+      await vi.waitFor(() => expect(open.some((item) => item.path === path)).toBe(true));
+      open.splice(open.findIndex((item) => item.path === path), 1)[0]!.answer();
+      await new Promise((done) => setTimeout(done));
+    };
+    return { stand, answer, waiting: () => open.map(({ path }) => path) };
   }
-  const list = (client: ReturnType<typeof testClient>) =>
-    client.getQueryData<{ alerts: EditorAlert[] }>(keys.alerts("1234"))!.alerts;
-  const one = (client: ReturnType<typeof testClient>, id: number) => client.getQueryData<EditorAlert>(keys.alerts("1234", id));
+  const rest = ["/overlays", "/widgets", "/topfi", "/config"];
+  const client = () => {
+    const result = testClient();
+    result.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+    result.setQueryData(keys.alerts("1234"), { alerts: ["davor"] });
+    return result;
+  };
 
-  it("changes only the named alerts, in the list and alone", async () => {
-    const client = seeded([alert(1), alert(2)]);
-    await adoptPlacedAlerts(client, "1234", [{ id: 1, record_id: "alert-1", revision: 3, frame, places }]);
-
-    for (const changed of [list(client)[0]!, one(client, 1)!]) {
-      expect(changed).toMatchObject({ revision: 3, places, doc: { frame } });
-    }
-    expect(list(client)[1]).toEqual(alert(2));
-    expect(one(client, 2)).toEqual(alert(2));
+  it("reads again what was written while it was loading", async () => {
+    const cache = client();
+    const { stand, answer, waiting } = holdReads();
+    const loading = loadSceneContent(cache, "1234", "main");
+    await answer("/alerts");
+    // Ein Alert wird gespeichert, während „/config“ noch aussteht.
+    stand["/alerts"] = { alerts: ["neu"] };
+    cache.setQueryData(keys.alerts("1234"), { alerts: ["neu, Rest von davor"] });
+    for (const path of rest) await answer(path);
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["neu, Rest von davor"] });
+    expect(waiting()).toEqual(["/alerts"]);
+    await answer("/alerts");
+    await loading;
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["neu"] });
+    expect(cache.getQueryData(keys.config("1234"))).toEqual({ revision: 1 });
   });
 
-  it("drops frame for null", async () => {
-    const client = seeded([alert(1)]);
-    await adoptPlacedAlerts(client, "1234", [{ id: 1, record_id: "alert-1", revision: 3, frame: null, places }]);
-    expect(list(client)[0]!.doc).not.toHaveProperty("frame");
-    expect(one(client, 1)!.doc).not.toHaveProperty("frame");
-  });
-
-  it("never lets an older revision overwrite a newer one", async () => {
-    const client = seeded([alert(1, { revision: 9 })]);
-    await adoptPlacedAlerts(client, "1234", [{ id: 1, record_id: "alert-1", revision: 3, frame, places }]);
-    expect(list(client)[0]).toEqual(alert(1, { revision: 9 }));
-    expect(one(client, 1)).toEqual(alert(1, { revision: 9 }));
-  });
-
-  it("does not take an answer for a reused number, it discards and reloads", async () => {
-    const client = seeded([alert(1, { record_id: "newer" }), alert(2)]);
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    const reset = vi.spyOn(client, "resetQueries");
-    await adoptPlacedAlerts(client, "1234", [{ id: 1, record_id: "alert-1", revision: 30, frame, places }]);
-
-    expect(list(client).map(({ id }) => id)).toEqual([2]);
-    expect(one(client, 1)).toBeUndefined();
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.alerts("1234"), exact: true });
-    expect(reset).toHaveBeenCalledWith({ queryKey: keys.alerts("1234", 1), exact: true });
+  it("lets a query that began later win, and drops one that began before", async () => {
+    const cache = client();
+    const { answer, waiting } = holdReads();
+    const query = (label: string) => cache.fetchQuery({ queryKey: keys.alerts("1234"), staleTime: 0,
+      queryFn: async () => { await fetch(`/api/c/1234/${label}`); return { alerts: [label] }; } }).catch(() => undefined);
+    void query("früher");
+    await vi.waitFor(() => expect(waiting()).toEqual(["/früher"]));
+    const loading = loadSceneContent(cache, "1234", "main");
+    await answer("/alerts");
+    await answer("/früher");
+    void query("später");
+    for (const path of rest) await answer(path);
+    await loading;
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["alt"] });
+    await answer("/später");
+    expect(cache.getQueryData(keys.alerts("1234"))).toEqual({ alerts: ["später"] });
   });
 });

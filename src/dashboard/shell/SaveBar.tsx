@@ -66,7 +66,7 @@ export function SaveBar({ activeSection }: { activeSection: string }) {
     </span>
     {jump && <button type="button" className="savebar-next" data-draft-next title="Nächste ungespeicherte Regel öffnen"
       onClick={() => kept?.next?.()}>{jump}</button>}
-    <button type="button" data-page-discard title={subject && "Entwurf für „" + subject + "“ verwerfen"} hidden={hideSceneActions || unseen} disabled={!activeDirty || unseen || readonly}
+    <button type="button" data-page-discard title={subject && "Entwurf für „" + subject + "“ verwerfen"} hidden={hideSceneActions || unseen} disabled={!activeDirty || unseen || readonly || (sceneSection && pending)}
       onClick={() => active?.discard()}>Verwerfen</button>
     <button type="button" className="btn-primary" data-page-save title={subject && "„" + subject + "“ speichern"} hidden={hideSceneActions || unseen} disabled={!activeDirty || unseen || !active?.valid || readonly}
       data-settings-dirty={String(activeDirty)} data-rules-dirty={String(rulesDirty)}

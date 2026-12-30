@@ -144,7 +144,7 @@ export async function setup(options: { ordered?: boolean; overlays?: DeliveryOve
     const response = await instance.fetch(new Request(`https://channel.internal${path}`, { method,
       headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) }));
     expect(response.status, await response.clone().text()).toBe(status);
-    return await response.json() as Record<string, unknown>;
+    return status === 204 ? {} : await response.json() as Record<string, unknown>;
   };
   const video = await instance.insertMediaForTest("video", "clip", 12_000);
   await request(`/media/${String(video)}`, "PATCH", { trim_start_ms: 2_000, trim_end_ms: 8_000 }, 200);

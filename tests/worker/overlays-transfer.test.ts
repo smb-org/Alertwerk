@@ -6,7 +6,7 @@ import {
   addChannel, addManager, call, check, lastSeq, manageChannels, newAlert, sockets, sql, testEnv, type Channel, type Json, type Person
 } from "./restore-fixtures";
 import {
-  addPlace, changeWidget, exported, exportOf, importInto, newWidget, PLACE, show, unplace, widgets, withoutReconciliation
+  addPlace, exported, exportOf, importInto, newWidget, PLACE, show, unplace, widgets, withoutReconciliation, placeWidget
 } from "./widget-fixtures";
 
 // Scenes in an export, and what an import makes of them.
@@ -160,7 +160,7 @@ describe("Export", () => {
   it("mit nur der ersten Szene ist er wie bisher und hält den Vertrag von 0.11.0 ein", async () => {
     const channel = await addChannel();
     const alert = await newAlert(channel, "Tanz");
-    await changeWidget(channel, await newWidget(channel), { place: PLACE });
+    await placeWidget(channel, await newWidget(channel), "main", PLACE);
     const before = await exportOf(channel);
     expect(refusedBy0110(before)).toEqual([]);
     expect(Object.keys(before)).toEqual(["format", "version", "rules", "alerts", "lists", "counters", "webhook_targets", "media",

@@ -186,7 +186,7 @@ describe("settings shell", () => {
 
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
 
-    expect(confirm).toHaveBeenCalledWith("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
+    expect(confirm).toHaveBeenCalledWith("Die Szene hat ungespeicherte Änderungen. Verwerfen und wechseln?");
     expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
     expect(viewLink("Alerts")).not.toHaveAttribute("aria-current");
     expect(document.querySelector("[data-box-preset]")).toHaveValue("9:16");
