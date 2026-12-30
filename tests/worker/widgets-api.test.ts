@@ -95,7 +95,7 @@ describe("routes for widgets", () => {
       expect(made).toEqual({ status: 201, body: { id: 1, record_id: expect.any(String), revision: expect.any(Number),
         kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE,
         places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], live: null, chat: "pending",
-        overlay_outdated: false } });
+        overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null } });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [made.body] } });
 
       const place = { x: 1, y: 2, sw: 30 };

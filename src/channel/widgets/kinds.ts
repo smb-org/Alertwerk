@@ -5,8 +5,8 @@ import { parseRound, roundView, startRound, type HotWordsRound } from "./hot-wor
 
 /** What a kind does on the server with `widget_live.data`, which only the kind itself understands. */
 export interface ServerWidgetKind {
-  /** Whether there is nothing to show with these settings. */
-  isEmpty(settings: Record<string, unknown>): boolean;
+  /** Whether there is nothing to show with these settings. `hasAddress`: whether an address is stored for the widget. */
+  isEmpty(settings: Record<string, unknown>, hasAddress: boolean): boolean;
   /** The data at the moment the widget is shown. */
   start(settings: Record<string, unknown>): unknown;
   /** The data out of what is stored, checked. The others get this, or what the kind has in memory, and trust both. */
@@ -41,7 +41,9 @@ const TEXT_IMAGE: ServerWidgetKind = {
   }
 };
 
-const KINDS = new Map<string, ServerWidgetKind>([["hot_words", HOT_WORDS], ["text_image", TEXT_IMAGE]]);
+const WEB_PAGE: ServerWidgetKind = { ...WITHOUT_DATA, isEmpty: (_settings, hasAddress) => !hasAddress };
+
+const KINDS = new Map<string, ServerWidgetKind>([["hot_words", HOT_WORDS], ["text_image", TEXT_IMAGE], ["web_page", WEB_PAGE]]);
 
 /** An unknown kind has no data. */
 export function serverKind(kind: string): ServerWidgetKind {

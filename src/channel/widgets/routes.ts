@@ -18,9 +18,9 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
   actor: ChangeActor): Promise<Response | null> {
   if (path === "/widgets" && request.method === "GET") return apiJson({ widgets: listWidgets(ctx) });
   if (path === "/widgets" && request.method === "POST") {
-    const body = await readBody(request, ["kind", "name", "settings"]);
+    const body = await readBody(request, ["kind", "name", "settings", "address"]);
     if (body instanceof Response) return body;
-    const input = { kind: text(body.kind), name: text(body.name), settings: body.settings };
+    const input = { kind: text(body.kind), name: text(body.name), settings: body.settings, address: body.address };
     const made = followingNeeds(ctx, () => createWidget(ctx, input, actor, Date.now()));
     // Only now has the channel asked for the chat.
     if (made.ok) made.widget.chat = widgetChatState(ctx, made.widget.kind);
@@ -28,10 +28,10 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
   }
   const widget = path.match(/^\/widgets\/([1-9][0-9]*)$/u);
   if (widget && request.method === "PUT") {
-    const body = await readBody(request, ["name", "settings", "expected_revision", "expected_record_id"]);
+    const body = await readBody(request, ["name", "settings", "address", "expected_revision", "expected_record_id"]);
     if (body instanceof Response) return body;
     const result = updateWidget(ctx, Number(widget[1]), { ...(body.name === undefined ? {} : { name: text(body.name) }),
-      settings: body.settings, expected_revision: body.expected_revision,
+      settings: body.settings, address: body.address, expected_revision: body.expected_revision,
       expected_record_id: body.expected_record_id }, actor, Date.now());
     if (result.ok && result.widget.live) sendWidgets(ctx);
     return answer(result, 200);

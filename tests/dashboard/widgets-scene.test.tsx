@@ -19,7 +19,7 @@ const inMain = (wanted: WidgetView["place"]) => [{ overlay: "main", place: wante
 
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Wortliste",
-    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, places: inMain(patch.place ?? place), shown_in: ["main"], ...patch };
+    settings: { ...defaultHotWordsSettings() }, place, live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null, places: inMain(patch.place ?? place), shown_in: ["main"], ...patch };
 }
 
 interface Sent { method: string; path: string; body: Record<string, unknown> }

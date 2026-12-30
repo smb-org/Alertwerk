@@ -15,7 +15,7 @@ const alert = (id: number, record: string, over: Record<string, unknown> = {}) =
 const widget = (id: number, record: string, over: Partial<WidgetView> = {}): WidgetView => ({
   id, record_id: record, name: `Widget ${record}`, kind: "hot_words", revision: 1, settings: {},
   place: { x: 1, y: 2, sw: 20 }, places: [{ overlay: "main", place: { x: 1, y: 2, sw: 20 } }], shown_in: [],
-  live: null, chat: "ok", overlay_outdated: false, ...over
+  live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null, ...over
 } as unknown as WidgetView);
 const scene = (key: string, topfi = false): OverlayInfo => ({
   key, record_id: key === "main" ? null : key, revision: key === "main" ? null : 1, name: key, w: 1920, h: 1080,

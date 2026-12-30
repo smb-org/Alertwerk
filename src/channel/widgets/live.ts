@@ -5,6 +5,7 @@ import { socketOverlay } from "../delivery";
 import { parseJson } from "../helpers";
 import { supportsWidgets } from "../overlay-caps";
 import { overlayExists, readOverlay, readOverlays } from "../overlays/read";
+import { readAddresses } from "./addresses";
 import { chatAllowsShow, widgetChatState } from "./chat-state";
 import { stopWidgetTimer, type WidgetRuntime } from "./chat-tap";
 import type { WidgetContext } from "./context";
@@ -68,7 +69,8 @@ export function writeShown(ctx: WidgetContext, id: number, now: number,
   { overlay = null, answers = null }: { overlay?: string | null; answers?: HotWordPick[] | null } = {}):
   { ok: true; change: SwitchChange } | SwitchFailure {
   if (ctx.isSuspended()) return { ok: false, error: "channel_suspended", status: 409 };
-  const row = ctx.sql.exec<{ kind: string; settings: string }>("SELECT kind, settings FROM widget WHERE id = ?", id).toArray()[0];
+  const row = ctx.sql.exec<{ record_id: string; kind: string; settings: string }>(
+    "SELECT record_id, kind, settings FROM widget WHERE id = ?", id).toArray()[0];
   if (!row) return { ok: false, error: "widget_not_found", status: 404 };
   const info = widgetKindInfo(row.kind);
   if (!info) return { ok: false, error: "widget_kind_unknown", status: 400 };
@@ -77,7 +79,7 @@ export function writeShown(ctx: WidgetContext, id: number, now: number,
   if (wanted.length === 0) return { ok: false, error: "widget_not_placed", status: 409 };
   if (!chatAllowsShow(widgetChatState(ctx, row.kind))) return { ok: false, error: "chat_unavailable", status: 409 };
   const settings = decodeWidgetSettings(row.settings)?.settings ?? info.defaults();
-  if (serverKind(row.kind).isEmpty(settings)) return { ok: false, error: "widget_empty", status: 409 };
+  if (serverKind(row.kind).isEmpty(settings, readAddresses(ctx).has(row.record_id))) return { ok: false, error: "widget_empty", status: 409 };
 
   const shown = shownOverlays(ctx, id, now);
   const missing = wanted.filter((key) => !shown.includes(key));

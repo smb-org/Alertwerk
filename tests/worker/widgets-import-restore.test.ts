@@ -148,3 +148,42 @@ describe("taking back an import", () => {
     }
   });
 });
+
+describe("addresses of web pages", () => {
+  const ADDRESS = "https://widget.example/eins";
+  const page = (values: Json = {}): Json => exported({ kind: "web_page", name: "Seite", settings: { w: 400, h: 300 }, ...values });
+  const addresses = async (channel: Channel): Promise<unknown> =>
+    JSON.parse((await sql(channel, "SELECT value FROM kv WHERE key = 'widget_addresses'"))[0]?.value as string | undefined ?? "{}");
+  const oldPage = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "web_page", name: "Alt", address: ADDRESS });
+
+  it("are gone after an import, also one without this kind or of the own export", async () => {
+    const channel = await addChannel();
+    for (const list of [[], [exported()], [page()], null]) {
+      await oldPage(channel);
+      expect(await addresses(channel)).not.toEqual({});
+      await importWidgets(channel, ...list ?? (await exportOf(channel)).widgets as Json[]);
+      expect(await addresses(channel), JSON.stringify(list)).toEqual({});
+      for (const widget of await widgets(channel)) expect(widget).toMatchObject({ address_host: null, address_revision: null });
+    }
+  });
+
+  it("stay if the import is refused", async () => {
+    const channel = await addChannel();
+    const old = await oldPage(channel);
+    const { status } = await importInto(channel, { ...await exportOf(channel), widgets: [page({ settings: { w: 1, h: 300 } })] });
+    expect(status).toBe(400);
+    expect(await widgets(channel)).toEqual([old]);
+  });
+
+  it("are gone once the import is taken back, both the new one and that of the old widget", async () => {
+    const channel = await addChannel();
+    const old = await oldPage(channel);
+    const seq = await importWidgets(channel, page());
+    const [imported] = await widgets(channel);
+    await changeWidget(channel, imported!, { address: ADDRESS });
+    const plan = await takeBack(channel, seq);
+    expect(element(plan, old.record_id as string)).toMatchObject({ status: "limited", issues: [{ code: "address_missing" }] });
+    expect(await addresses(channel)).toEqual({});
+    expect(await widgets(channel)).toMatchObject([{ record_id: old.record_id, name: "Alt", address_host: null }]);
+  });
+});

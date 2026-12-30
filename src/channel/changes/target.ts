@@ -469,6 +469,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const { row, current } = goal;
     const [widgetKind, text, settings] = [String(row.kind), String(row.name), String(row.settings)];
     const common = { key, source: goal.source, name: text, widgetKind, places: row.places as StoredWidgetPlace[] };
+    // Its address is in no state, so it neither comes back nor makes a difference to one.
+    const isAddressChanged = changes.some(({ summary }) => Array.isArray(summary.fields) && summary.fields.includes("address"));
+    if (goal.same && isAddressChanged) return this.refuse(changes, "address_kept");
     if (goal.same) return { ...common, element: this.report(changes, [], { name: text }), op: null, id: Number(current!.row.id), settings };
     const info = widgetKindInfo(widgetKind);
     const stored = decodeWidgetSettings(settings);
@@ -483,6 +486,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     const media = widgetMedia(widgetKind, checked.settings);
     const kept = this.askFor(`widget:${key}`, () => media.filter((id) => this.provideMedia(id) === "image"));
     const issues = media.filter((id) => !kept.includes(id)).map((id) => this.missingMedia(id));
+    if (widgetKind === "web_page" && !current) issues.push({ code: "address_missing" });
+    else if (isAddressChanged) issues.push({ code: "address_kept" });
     return { ...common, element: this.report(changes, issues, { name: text, overwrites: goal.overwrites }), op: current ? "update" : "insert",
       id: Number((current?.row ?? row).id),
       settings: encodeWidgetSettings(info, remapWidgetMedia(widgetKind, checked.settings, new Map(kept.map((id) => [id, id])))) };

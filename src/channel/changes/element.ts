@@ -16,6 +16,8 @@ export interface SingleChange {
   reason?: string;
   /** The Worker takes back a write it refused. */
   rollback?: boolean;
+  /** A change that no state tells of, because its value is a secret: its name for `fields`, and what `summary` may say of it. */
+  secret?: { field: string; summary: Record<string, unknown> } | null;
 }
 
 /** An element that is only named, for example because its content is a secret. */
@@ -32,7 +34,7 @@ export function changeElement<T>(ctx: ChangeContext, change: SingleChange, apply
   const before = read();
   const result = apply();
   const after = read();
-  const element = recording(() => elementChange(kind, key, before, after));
+  const element = withSecret(recording(() => elementChange(kind, key, before, after)), change.secret);
   recordChange(ctx, {
     actor, now, action: change.action ?? (before === null ? "create" : after === null ? "delete" : "update"),
     ...(change.reason === undefined ? {} : { reason: change.reason }),
@@ -115,6 +117,13 @@ function namedElement({ kind, key, name = key, summary = {} }: NamedElement): El
 export function elementChange(kind: ChangeElementKind, key: string, before: ElementState | null,
   after: ElementState | null): ElementChange {
   return { kind, key, name: (before ?? after)?.name ?? key, before, after, guarded: false, summary: summarize(kind, before, after) };
+}
+
+function withSecret(element: ElementChange, secret: SingleChange["secret"]): ElementChange {
+  if (!secret) return element;
+  const { fields } = element.summary;
+  return { ...element, summary: { ...element.summary, ...secret.summary,
+    ...(Array.isArray(fields) ? { fields: [...fields as string[], secret.field].sort() } : {}) } };
 }
 
 function memberLogins(state: ElementState | null): Map<string, string> {

@@ -92,7 +92,7 @@ function answerWrite(call: Sent): Response {
 export const widget = (places: WidgetView["places"], patch: Partial<WidgetView> = {}): WidgetView => ({ id: 7, record_id: "record-a", revision: 3,
   kind: "hot_words", name: "Wortliste", settings: { ...defaultHotWordsSettings() },
   place: places.find(({ overlay }) => overlay === "main")?.place ?? DEFAULT_WIDGET_PLACE, places,
-  shown_in: places.some(({ overlay }) => overlay === "main") ? ["main"] : [], live: null, chat: "ok", overlay_outdated: false, ...patch });
+  shown_in: places.some(({ overlay }) => overlay === "main") ? ["main"] : [], live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null, ...patch });
 
 /** Gehört in `beforeEach`; aufgeräumt wird mit `vi.restoreAllMocks` und `vi.unstubAllGlobals`. */
 export function startServer(): void {

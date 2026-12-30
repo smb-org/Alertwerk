@@ -7,6 +7,7 @@ import { writeAlertPlaces } from "../overlays/alert-places";
 import { MAIN_NAME_KEY, overlayExists, readOverlay } from "../overlays/read";
 import { eventsUsingTopfi, storedTopfi, topfiOverlay, topfiSceneSize } from "../overlays/topfi";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
+import { removeAddress } from "../widgets/addresses";
 import { hideUnplacedWidgets } from "../widgets/scenes";
 import { removeWidgetRows } from "../widgets/store";
 import { ACTOR_MISSING, isChangeActor } from "./actor";
@@ -439,12 +440,16 @@ function writeOverlay(ctx: ChangeContext, { op, key, id, name, size }: OverlaySt
     name, size.w, size.h, now, key);
 }
 
-/** Whether it is shown stays as it is, except in scenes it is no longer in. */
+/**
+ * Whether it is shown stays as it is, except in scenes it is no longer in. The address of a web page stays, too, but what
+ * comes back after its deletion has none, not even one that a version left behind which does not know addresses.
+ */
 function writeWidget(ctx: ChangeContext, step: WidgetStep, now: number): void {
-  if (step.op === "insert") ctx.sql.exec(
-    "INSERT INTO widget (id, record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    step.id, step.key, step.widget_kind, step.name, step.settings, nextRestoredRevision(ctx), now);
-  else ctx.sql.exec("UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+  if (step.op === "insert") {
+    ctx.sql.exec("INSERT INTO widget (id, record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      step.id, step.key, step.widget_kind, step.name, step.settings, nextRestoredRevision(ctx), now);
+    removeAddress(ctx, step.key);
+  } else ctx.sql.exec("UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
     step.name, step.settings, now, step.id);
   ctx.sql.exec("DELETE FROM widget_place WHERE widget_id = ?", step.id);
   for (const [overlay, x, y, sw] of step.places) {

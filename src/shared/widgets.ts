@@ -74,7 +74,14 @@ export interface WidgetView {
   /** Der Lauf, gleich in welcher Szene. */
   live: { shown_at: number; hide_at: number; notice: string | null } | null;
   chat: WidgetChatState;
+  /** Eine Seite, in der es zu sehen sein soll, kennt diese Art nicht. */
   overlay_outdated: boolean;
+  /** Eine solche Seite zeigt keine fremden Seiten, weil sie in OBS zu viel darf. */
+  overlay_denied: boolean;
+  /** Von der Adresse einer fremden Seite nur der Host; `null` ohne Adresse und bei jeder anderen Art. */
+  address_host: string | null;
+  /** Revision, mit der die Adresse zuletzt geändert wurde: steigt auch, wenn der Host derselbe bleibt. */
+  address_revision: number | null;
 }
 
 const HOT_WORDS_SAFETY_MS = 6 * 60 * 60 * 1000;
