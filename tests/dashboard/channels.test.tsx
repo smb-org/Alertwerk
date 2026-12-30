@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChannelsPage } from "../../src/dashboard/channels/ChannelsPage";
 import { renderDashboard } from "./test-utils";
@@ -244,6 +244,9 @@ describe("channel admin while the target stream runs", () => {
     expect(document.querySelector("[data-live-hint]")).toHaveTextContent("Der Import wirkt sofort im Stream.");
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Der ersetzte Stand wird im Änderungsverlauf gesichert.");
+    expect(within(dialog).getByText("Bleibt:").parentElement).toHaveTextContent("Weitere Szenen werden nach dem Namen " +
+      "zugeordnet: Eine umbenannte wird neu angelegt und bekommt eine neue Adresse. Nimmst du den Import zurück, bleiben " +
+      "neu angelegte Szenen stehen.");
     expect(dialog).toHaveTextContent("Ungespeicherte Änderungen in offenen Fenstern dieses Kanals lassen sich danach nicht mehr speichern.");
   });
 });

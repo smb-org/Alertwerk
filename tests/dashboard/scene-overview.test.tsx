@@ -151,7 +151,7 @@ describe("Szenenansicht", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Alert-Name" }), { target: { value: "Raid Entwurf" } });
     fireEvent.click(screen.getByText("Rahmen"));
     fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "In Szene ändern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
 
@@ -166,7 +166,7 @@ describe("Szenenansicht", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Alert-Name" }), { target: { value: "Raid Entwurf" } });
     fireEvent.click(screen.getByText("Rahmen"));
     fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "In Szene ändern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("aria-selected", "true"));
 
     const confirm = vi.fn().mockReturnValue(false);
@@ -635,7 +635,7 @@ describe("Szenenansicht", () => {
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
-    fireEvent.click(screen.getByRole("button", { name: "In Szene ändern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
 
     const frameX = await selectedField(41, "Raid X %");
     fireEvent.focus(frameX);

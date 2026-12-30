@@ -15,7 +15,7 @@ import { widgetErrorText, widgetGoneText } from "../widgets/widget-texts";
 import { adoptPlacedAlerts } from "./scene-data";
 import { alertFrameIn, clampAlertFrame, clampSceneTopfi, isWidgetTarget, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, widgetInScene } from "./scene-places";
-import { sceneErrorText, sceneNamesText } from "./scene-texts";
+import { cropElsewhereText, sceneErrorText } from "./scene-texts";
 import type { ConfigResponse } from "./use-scene-config";
 import { useSceneSwitches, type SceneSwitches } from "./use-scene-switches";
 
@@ -324,8 +324,7 @@ export function useScenePlacements({ channelId, store, scenes, mainSize, hasMain
       ]);
       updateAlertCaches(saved);
       const further = scenesOfAlert(saved).filter((key) => key !== MAIN_SCENE);
-      if (further.length > 0) toast(`Rahmen angepasst. ${scenes ? sceneNamesText(further, scenes).replace(/^in/u, "In") : "In weiteren Szenen"} ` +
-        "hat der Alert jetzt eine andere Höhe: Prüfe dort den Platz.");
+      if (further.length > 0) toast(cropElsewhereText(further, scenes, { saved: true }));
     }, { confirmed });
   }
 

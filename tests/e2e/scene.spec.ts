@@ -757,7 +757,7 @@ test("keeps the read-only Alert-Box popover visible on a 360 px phone and opens 
   const summary = page.locator("[data-editor-box-summary]");
   await expect(summary).toContainText("1920 × 1080");
   await expect(page.locator(".editor-box-summary select, .editor-box-summary input")).toHaveCount(0);
-  await expect(page.locator("[data-open-scene-box]")).toHaveText("In Szene ändern");
+  await expect(page.locator("[data-open-scene-box]")).toHaveText("Größe ändern");
   const bounds = await page.locator(".editor-box-summary").boundingBox();
   expect(bounds).not.toBeNull();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);

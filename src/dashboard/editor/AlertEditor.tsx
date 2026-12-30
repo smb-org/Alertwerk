@@ -44,6 +44,8 @@ interface AlertEditorProps {
   onSendTest: (type: string) => void;
   sceneBackground?: SceneBackground;
   savedSceneSize: CanvasSize;
+  /** Meldung nach „An Inhalt anpassen“; nur, wenn der Alert auch in weiteren Szenen an ist. */
+  cropNotice?: string;
   backgroundPending: boolean;
   onBackgroundChange: (background: SceneBackground) => void;
 }
@@ -52,7 +54,7 @@ const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
 export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
-  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy }: AlertEditorProps) {
+  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy, cropNotice }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const openCount = useEditor(store, (snapshot) => snapshot.openCount);
@@ -175,16 +177,16 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             if (details.open && summary) details.style.setProperty("--box-settings-top", `${summary.getBoundingClientRect().bottom + 6}px`);
           }}><summary className="float-trigger">Alert-Box</summary><div className="editor-box-summary float" data-box-settings-slot>
             <CloseButton />
-            <h3 className="float-title">Alert-Box der Szene</h3>
-            <span data-editor-box-summary>Szene · {sceneWidth} × {sceneHeight}</span>
-            <button type="button" className="btn-small" data-open-scene-box onClick={onOpenScene}>In Szene ändern</button>
+            <h3 className="float-title">Erste Szene</h3>
+            <span data-editor-box-summary>{sceneWidth} × {sceneHeight}</span>
+            <button type="button" className="btn-small" data-open-scene-box onClick={onOpenScene}>Größe ändern</button>
             {configConflict && <div className="box-config-conflict" data-box-conflict-editor role="status" aria-live="polite">
               <span>Die Alert-Box-Einstellungen wurden zwischenzeitlich geändert. Lade die aktuelle Version neu.</span>
               <button type="button" disabled={configReloading} onClick={onReloadConfig}>Neu laden und vergleichen</button>
             </div>}
           </div></details>}
           <FrameSettings store={store} media={media} savedSceneSize={savedSceneSize} background={sceneBackground}
-            backgroundPending={backgroundPending} onBackgroundChange={onBackgroundChange} />
+            backgroundPending={backgroundPending} onBackgroundChange={onBackgroundChange} cropNotice={cropNotice} />
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
           savedSceneSize={savedSceneSize} background={sceneBackground} />{doc && doc.layers.length === 0 && <p className="canvas-empty" data-canvas-empty>Füge eine Ebene hinzu, um zu beginnen.</p>}
@@ -192,8 +194,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             Für „Ohne Namen“ ist keine Ebene sichtbar. Einschalten unter „Ebene“ → „Sichtbar in“.</p>}</div></div>
         <div className="canvas-foot">
           <span data-canvas-dimensions>{doc?.frame
-            ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
-            : `Rahmen Vollbild · Szene ${sceneWidth} × ${sceneHeight}`}</span>
+            ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · erste Szene ${sceneWidth} × ${sceneHeight}`
+            : `Rahmen Vollbild · erste Szene ${sceneWidth} × ${sceneHeight}`}</span>
           <p className="canvas-hint" title={canvasHint(selectedType, hasSeveral)}>{canvasHint(selectedType, hasSeveral)}</p>
         </div>
       </section>

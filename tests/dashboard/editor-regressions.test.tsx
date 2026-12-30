@@ -535,7 +535,7 @@ describe("composition editor regression behavior", () => {
     const { window } = await initializeEditor();
     expect(window.document.querySelectorAll("[data-box-settings]")).toHaveLength(0);
     expect(query<HTMLElement>(window.document, "[data-editor-box-summary]")?.textContent).toContain("1920 × 1080");
-    expect(query<HTMLButtonElement>(window.document, "[data-open-scene-box]")?.textContent).toContain("In Szene ändern");
+    expect(query<HTMLButtonElement>(window.document, "[data-open-scene-box]")?.textContent).toContain("Größe ändern");
     const details = query<HTMLDetailsElement>(window.document, ".canvas-tools .box-settings-editor")!;
     expect(details.open).toBe(false);
     const width = query<HTMLElement>(window.document, ".editor-layout")!.getBoundingClientRect().width;

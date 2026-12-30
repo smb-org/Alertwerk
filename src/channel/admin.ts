@@ -57,7 +57,7 @@ import { widgetKindUsable } from "./widgets/store";
 import { missingMediaKeys, replaceMediaFile } from "./media-file";
 import { readImageUrl } from "./scene-media";
 import { handleOverlayRoute } from "./overlays/routes";
-import { isStillPlaying, playbackOverlays } from "./overlays/status";
+import { isStillPlaying, listedOverlays, playbackOverlays } from "./overlays/status";
 import { alertPlaceViews, isReplayGone, takeReplayAlert, writeAlertPlaces } from "./overlays/alert-places";
 import { placesToCopy } from "./overlays/place-alerts";
 import { runUpload } from "./media-upload";
@@ -93,10 +93,11 @@ function slugCounterLabel(label: string): string {
   return slug || "zaehler";
 }
 
-/** A row of the event list: the scalar columns, payload and trace, and two fields from plan and render as JSON. */
+/** A row of the event list: the scalar columns, payload and trace, and three fields from plan and render as JSON. */
 type EventListRow = Pick<EventSqlRow, "seq" | "message_id" | "event_type" | "event_version" | "user_id" | "user_login" |
   "user_name" | "received_at" | "occurred_at" | "status" | "phase" | "rule_id" | "choice_index" | "blocked" |
-  "is_test" | "delivery_id" | "payload" | "trace" | "deadline_at"> & { replay_of: string | null; media_choice: string | null };
+  "is_test" | "delivery_id" | "payload" | "trace" | "deadline_at"> & { replay_of: string | null; media_choice: string | null;
+  overlays: string | null };
 
 interface StoredWebhookTarget {
   id: string;
@@ -405,7 +406,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       `SELECT seq, message_id, event_type, event_version, user_id, user_login, user_name, received_at, occurred_at,
          status, phase, rule_id, choice_index, blocked, is_test, delivery_id, payload, trace, deadline_at,
          CASE WHEN json_valid(plan) THEN plan -> '$.replay_of' END AS replay_of,
-         CASE WHEN json_valid(render) THEN render -> '$.media_choice' END AS media_choice
+         CASE WHEN json_valid(render) THEN render -> '$.media_choice' END AS media_choice,
+         CASE WHEN json_valid(render) THEN render -> '$.overlays' END AS overlays
        FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...values, limit + 1
     ).toArray();
     const hasMore = rows.length > limit;
@@ -429,6 +431,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
       delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null,
+      overlays: listedOverlays(parseJson(row.overlays)),
       ...(isStillPlaying(row, Date.now()) ? { still_playing: true } : {})
     };
   }

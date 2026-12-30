@@ -113,6 +113,18 @@ describe("Szenen im Verlauf", () => {
     expect((await detail(channel, copy)).every((item) => item.available)).toBe(true);
   });
 
+  it("eine große Kopie nennt in der Liste die Szene zuerst und hat keinen Rückweg", async () => {
+    const channel = await addChannel();
+    for (const name of ["Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs"]) await newAlert(channel, name);
+    const { key } = await add(channel, "Kopie", "main");
+    const [entry] = (await changes(channel)).entries as Json[];
+    expect(entry).toMatchObject({ action: "create", restorable: false });
+    expect(entry!.element_count).toBeGreaterThan(5);
+    expect(entry!.elements).toHaveLength(5);
+    expect(entry!.elements[0]).toMatchObject({ kind: "overlay", key, name: "Kopie" });
+    expect((await detail(channel, entry!.seq as number))[0]).toMatchObject({ kind: "overlay", key });
+  });
+
   it("kein Eintrag enthält eine Kennung oder Adresse", async () => {
     const channel = await addChannel();
     await newAlert(channel, "Tanz");

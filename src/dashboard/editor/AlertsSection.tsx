@@ -26,7 +26,8 @@ import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
 import type { SceneRequest, SceneTarget } from "../scenes/scene-geometry";
 import { useScenes } from "../scenes/scene-data";
-import { MAIN_SCENE } from "../scenes/scene-places";
+import { MAIN_SCENE, scenesOfAlert } from "../scenes/scene-places";
+import { cropElsewhereText } from "../scenes/scene-texts";
 import { ScenesSection } from "../scenes/ScenesSection";
 import { useShownScene } from "../scenes/use-shown-scene";
 import { useSceneConfig, useSceneSize, type ConfigResponse } from "../scenes/use-scene-config";
@@ -627,6 +628,9 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   useEffect(() => { reloadAlertRef.current = reloadAlert; }, [reloadAlert]);
 
   const alertsWithUsage = useMemo(() => applyUsage(alerts, ruleRows), [alerts, ruleRows]);
+  const editedAlert = alerts.find((item) => item.id === snapshot.alert.id);
+  const furtherScenes = editedAlert ? scenesOfAlert(editedAlert).filter((key) => key !== MAIN_SCENE) : [];
+  const cropNotice = furtherScenes.length > 0 ? cropElsewhereText(furtherScenes, scenesQuery.data, { saved: false }) : undefined;
 
   async function sendEditorTest(type: string): Promise<void> {
     const current = store.getSnapshot();
@@ -668,9 +672,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       alertReloading={alertReloading} onReloadAlert={() => { void reloadAlert(); }} onRetryAlerts={() => { void alertsQuery.refetch(); }}
       onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }}
       onDelete={(alert) => { if (!deleteInFlight.current && !pendingIdsRef.current.has(alert.id)) setDeleteTarget(alert); }}
-      onPlaceTopfi={() => onOpenScene("topfi")} onOpenTopfiSettings={onOpenTopfiSettings}>
+      onPlaceTopfi={() => onOpenScene("topfi")} onOpenTopfiSettings={onOpenTopfiSettings}
+      scenes={scenesQuery.data} onShowInScene={(alert) => onOpenScene(alert.id, MAIN_SCENE)}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
-        store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
+        store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()} cropNotice={cropNotice}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void sceneConfig.reload(); }}
         alertReloading={alertReloading} configReloading={sceneConfig.reloading}

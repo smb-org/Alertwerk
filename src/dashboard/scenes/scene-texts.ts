@@ -33,3 +33,17 @@ export function sceneNamesText(keys: readonly string[], scenes: ReadonlyArray<Pi
   if (keys.length === 0) return "";
   return `in ${keys.map((key) => scenes.find((scene) => scene.key === key)?.name ?? "gelöschte Szene").join(", ")}`;
 }
+
+/** Warnung in Galerie und Regel-Editor. */
+export const ALERT_NOWHERE_TEXT = "In keiner Szene eingeschaltet, ist nirgends zu sehen";
+
+/**
+ * Meldung nach „An Inhalt anpassen“, wenn der Alert auch in weiteren Szenen an ist. `saved`: Der Rahmen ist schon
+ * gespeichert; sonst ist er erst ein Entwurf im Alert-Editor.
+ */
+export function cropElsewhereText(further: readonly string[], scenes: Parameters<typeof sceneNamesText>[1] | undefined,
+  { saved }: { saved: boolean }): string {
+  const where = scenes ? sceneNamesText(further, scenes) : "in weiteren Szenen";
+  const what = saved ? `${where.replace(/^in/u, "In")} hat der Alert jetzt` : `Nach dem Speichern hat der Alert ${where}`;
+  return `Rahmen angepasst. ${what} eine andere Höhe: Prüfe dort den Platz.`;
+}

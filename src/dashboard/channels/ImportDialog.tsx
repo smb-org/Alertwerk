@@ -121,7 +121,8 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
     <p><strong>Ersetzt:</strong> alle Regeln, Alerts, Listen, Zähler, Widgets und die Einstellungen (Grenzen,
       Zeitzone, Follow-Welle, Szene, Sperrbegriffe, Stimme).</p>
     <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen, Ereignisse und Szenen, die nicht in der
-      Datei stehen.</p>
+      Datei stehen. Weitere Szenen werden nach dem Namen zugeordnet: Eine umbenannte wird neu angelegt und bekommt
+      eine neue Adresse. Nimmst du den Import zurück, bleiben neu angelegte Szenen stehen.</p>
     <p>Der ersetzte Stand wird im Änderungsverlauf gesichert. Ungespeicherte Änderungen in offenen Fenstern dieses
       Kanals lassen sich danach nicht mehr speichern.</p>
     {/* Die Zeile bleibt stehen, damit der Dialog nicht springt, wenn sich der Status ändert. */}

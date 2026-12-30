@@ -56,7 +56,7 @@ Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und
 | 22174 | Für den Twitch-Mock reserviert |
 | 22175 | Playwright-E2E-Worker |
 
-Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Je Szene übernimmt der neueste Overlay-Socket die Wiedergabe; ein zusätzlicher Tab verschiebt sie ab dem nächsten Alert vorübergehend von OBS in den Tab. Ein laufender Alert bleibt, wo er begonnen hat.
+Öffne die Adresse einer Szene nicht zusätzlich in einem Browser-Tab, wenn sie bereits als OBS-Browserquelle läuft. Je Szene übernimmt der neueste Overlay-Socket die Wiedergabe; ein zusätzlicher Tab verschiebt sie ab dem nächsten Alert vorübergehend von OBS in den Tab. Ein laufender Alert bleibt, wo er begonnen hat.
 
 ## Test-Alert senden
 
@@ -104,6 +104,8 @@ Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gib
 
 In OBS bekommt jede Szene eine eigene Browserquelle in ihrer Größe, mit „Audio über OBS steuern“. Ohne den Haken ist der Ton je offener Szene einmal zu hören; mit ihm hörst du Alerts selbst nur über „Erweiterte Audioeigenschaften“ › „Monitor und Ausgabe“. Liegen zwei Szenen mit demselben Alert übereinander, siehst und hörst du ihn doppelt. „Neue Adresse“ (Besitzer und Super-Admins) macht die alte sofort ungültig.
 
+Ob für eine Szene gerade eine Seite offen ist, zeigen die Liste und **Kanal › Verbindung**; dort liegt auch der Goal-Link. Die Kopfzeile warnt erst, wenn keine Szene verbunden ist. Ein Alert, der in keiner Szene an ist, ist in der Galerie und im Regel-Editor so markiert.
+
 ## Aktionen, Zielleiste und OBS
 
 `GET /api/c/<channel_id>/status` zeigt, welche Aktionsdienste eingerichtet sind und was noch fehlt. Für Claude setzt du `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN` und `ANTHROPIC_API_KEY`; fehlt ein Wert oder schlägt die Anfrage fehl, verwendet Alertwerk den lokalen Fallback-Text. Für Stimme setzt du entweder `GOOGLE_TTS_API_KEY` oder `GOOGLE_SA_KEY_B64` (base64-kodiertes Google-Service-Konto-JSON). Ohne TTS-Konfiguration läuft der Alert ohne Stimme. Die Variablen sind in `.dev.vars.example` aufgeführt.
@@ -118,7 +120,7 @@ Den Stand änderst du mit `POST /api/c/<channel_id>/counters/<name>/value` und e
 
 Für den TTS-Cache richte in R2 eine einzelne Lifecycle-Regel für das Präfix `tts/` ein, die Objekte nach sieben Tagen löscht. Die Cache-Schlüssel liegen unter `tts/<channel>/…`, daher deckt diese Regel alle Kanäle ab.
 
-Eine `obs_scene`-Aktion verwendet zum Beispiel `{ "scene": "Starting", "return_scene": "Main", "return_after_ms": 8000 }`. Füge den Overlay-Link als direkte OBS-Browserquelle hinzu und ergänze lokal sein Fragment um `#obs=127.0.0.1:4455&pw=<obs_websocket_password>`. Aktiviere den OBS-WebSocket-Server in OBS. Host, Port und Passwort bleiben im URL-Fragment des lokalen Browsers und werden nicht an Alertwerk gesendet; OBS-Szenenwechsel funktionieren nur, wenn das Overlay direkt in OBS läuft.
+Eine `obs_scene`-Aktion verwendet zum Beispiel `{ "scene": "Starting", "return_scene": "Main", "return_after_ms": 8000 }`. Füge die Adresse einer Szene (**Szenen**, „URL kopieren“) als direkte OBS-Browserquelle hinzu und ergänze lokal ihr Fragment um `#obs=127.0.0.1:4455&pw=<obs_websocket_password>`. Den Wechsel führt eine Seite aus, eine Quelle mit diesem Fragment genügt. Aktiviere den OBS-WebSocket-Server in OBS. Host, Port und Passwort bleiben im URL-Fragment des lokalen Browsers und werden nicht an Alertwerk gesendet; OBS-Szenenwechsel funktionieren nur, wenn das Overlay direkt in OBS läuft.
 
 ## Lokal starten
 
@@ -142,7 +144,7 @@ Der Test-Login legt den Kanal `4567` an und meldet dich als dessen Besitzer an. 
    fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "channel.raid", fixture: { viewers: 5 } }) }).then((r) => r.json()).then(console.log)
    ```
 
-Um den Alert zu sehen, öffne vorher den Overlay-Link aus **Kanal › Verbindung**. Die Anmeldung hält eine Stunde; antwortet die API danach mit `401`, Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
+Um den Alert zu sehen, öffne vorher die Adresse der ersten Szene (**Szenen**, „URL kopieren“). Die Anmeldung hält eine Stunde; antwortet die API danach mit `401`, Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
 
 ## Prüfen
 

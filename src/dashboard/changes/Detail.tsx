@@ -5,13 +5,14 @@ import type { AlertDocument } from "../../shared/types";
 import { displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { initialPreviewTypeForAlert } from "../editor/preview";
+import { useScenes } from "../scenes/scene-data";
 import { Icon } from "../shell/icons";
 import { AlertPreview } from "../sections/AlertPreview";
 import { stateHasTable } from "./personal-media-text";
 import { channelApi, planRestore, type CheckEntry } from "./restore";
 import {
   actorText, canRestore, changedRows, elementName, entryTitle, fieldLabel, fieldValue, flatState, fullTime, isBringBack,
-  issueText, kindOf, lastChangeText, noRestoreText, remainingText, ruleSentence, stateHasImages, widgetFields
+  issueText, kindOf, lastChangeText, noRestoreText, remainingText, ruleSentence, stateHasImages, widgetFields, type SceneNames
 } from "./texts";
 
 export function Detail({ channelId, seq, foreign, working, primary, focus, onBack, onBringBack }: {
@@ -34,6 +35,10 @@ export function Detail({ channelId, seq, foreign, working, primary, focus, onBac
     queryKey: keys.restorePlan(channelId, { seqs: [seq] }), enabled: restorable, placeholderData: undefined,
     queryFn: ({ signal }) => planRestore(channelId, { seqs: [seq] }, signal)
   });
+  // Nur für die Namen: Ohne sie bleibt der Eintrag lesbar.
+  const scenes = useScenes(channelId, { enabled: true });
+  const sceneNames: SceneNames = scenes.data && !scenes.isPlaceholderData
+    ? new Map(scenes.data.map(({ key, name }) => [key, name])) : undefined;
   const loaded = entry !== undefined;
   // Selbst geöffnet beginnt der Fokus oben in der Ansicht; die von allein gezeigte nimmt ihn nicht.
   useEffect(() => { if (loaded && focus) heading.current?.focus({ preventScroll: true }); }, [loaded, focus]);
@@ -74,7 +79,7 @@ export function Detail({ channelId, seq, foreign, working, primary, focus, onBac
         ? "Rollen lassen sich hier nicht zurückholen. Manager lädt der Besitzer unter „Team“ ein." : noRestoreText(entry)}</p></div>}
       {/* Ein Team-Eintrag sagt alles in Titel und Hinweis. */}
       {elements.filter((element) => element.kind !== "member").map((element) => <Element key={element.id} channelId={channelId} element={element}
-        single={entry.element_count === 1} compact={compact} showPreview={element.id === firstAlert} />)}
+        single={entry.element_count === 1} compact={compact} showPreview={element.id === firstAlert} sceneNames={sceneNames} />)}
       {remaining > 0 && <button type="button" className="btn-small" disabled={detail.isFetchingNextPage}
         onClick={() => { void detail.fetchNextPage(); }}>Weitere Elemente laden ({remaining})</button>}
     </div>
@@ -87,8 +92,8 @@ export function Detail({ channelId, seq, foreign, working, primary, focus, onBac
   </>;
 }
 
-function Element({ channelId, element, single, compact, showPreview }: {
-  channelId: string; element: ChangeDetailElement; single: boolean; compact: boolean; showPreview: boolean;
+function Element({ channelId, element, single, compact, showPreview, sceneNames }: {
+  channelId: string; element: ChangeDetailElement; single: boolean; compact: boolean; showPreview: boolean; sceneNames: SceneNames;
 }) {
   const [open, setOpen] = useState(!compact);
   const name = elementName(element);
@@ -96,12 +101,12 @@ function Element({ channelId, element, single, compact, showPreview }: {
   if (compact) {
     return <details className="cl-item" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{head}</summary>
-      {open && <ElementBody channelId={channelId} element={element} showPreview={false} />}
+      {open && <ElementBody channelId={channelId} element={element} showPreview={false} sceneNames={sceneNames} />}
     </details>;
   }
   return <article className="cl-item">
     {!single && <h3>{head}</h3>}
-    <ElementBody channelId={channelId} element={element} showPreview={showPreview || single} />
+    <ElementBody channelId={channelId} element={element} showPreview={showPreview || single} sceneNames={sceneNames} />
   </article>;
 }
 
@@ -110,7 +115,9 @@ const factFields: Partial<Record<string, readonly string[]>> = {
   widget: widgetFields
 };
 
-function ElementBody({ channelId, element, showPreview }: { channelId: string; element: ChangeDetailElement; showPreview: boolean }) {
+function ElementBody({ channelId, element, showPreview, sceneNames }: {
+  channelId: string; element: ChangeDetailElement; showPreview: boolean; sceneNames: SceneNames;
+}) {
   const [preview, setPreview] = useState(showPreview);
   const { before, after, refs, available } = element;
   const changed = before !== null && after !== null;
@@ -120,7 +127,8 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
     enabled: [before, after].some((state) => stateHasTable(state) || (changed && stateHasImages(state))),
     queryFn: ({ signal }) => request<{ media?: Array<{ id: number; name: string }> }>(`${channelApi(channelId)}/media`, { signal })
   });
-  const rows = changedRows(element, new Map((media.data?.media ?? []).map((item) => [item.id, item.name])));
+  const rows = changedRows(element, new Map((media.data?.media ?? []).map((item) => [item.id, item.name])),
+    sceneNames);
   const facts = !changed && element.kind in factFields ? flatState(element.kind, before ?? after) : null;
   const sentences = element.kind === "rule" && !changed
     ? [before !== null ? ["Vorher", ruleSentence(before, refs)] : null, after !== null ? ["Nachher", ruleSentence(after, refs)] : null]
@@ -145,7 +153,7 @@ function ElementBody({ channelId, element, showPreview }: { channelId: string; e
     </> : <button type="button" className="cl-link" onClick={() => setPreview(true)}>Vorschau zeigen</button>)}
     {facts !== null && typeof facts === "object" && <dl className="cl-facts">
       {factFields[element.kind]!.filter((field) => field in facts).map((field) => <div key={field}>
-        <dt>{fieldLabel(field)}</dt><dd>{fieldValue(field, facts, refs)}</dd></div>)}</dl>}
+        <dt>{fieldLabel(field)}</dt><dd>{fieldValue(field, facts, refs, sceneNames)}</dd></div>)}</dl>}
     {!available && empty && <p className="cl-muted">Stand nicht mehr vorhanden.</p>}
     {available && empty && <p className="cl-muted">Keine Einzelheiten gespeichert.</p>}
   </>;

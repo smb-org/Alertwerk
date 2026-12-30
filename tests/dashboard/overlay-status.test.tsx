@@ -4,6 +4,7 @@ import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-q
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDashboardClient } from "../../src/dashboard/data/client";
 import { keys } from "../../src/dashboard/data/keys";
+import { adoptSceneUrl } from "../../src/dashboard/scenes/scene-data";
 import { overlayState, useConnectionLinks, useConnectionStatus } from "../../src/dashboard/sections/connection-data";
 import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
@@ -21,6 +22,8 @@ let statusMode: "ok" | "hang" | "fail" | "forbidden";
 let linksHang: boolean;
 let respondLinks: () => Response | Promise<Response>;
 let respondConfig: () => Response;
+let statusScenes: Array<{ key: string; name: string; connected: boolean; count: number }> | undefined;
+let onOpenScenes: ReturnType<typeof vi.fn<() => boolean>>;
 
 function setVisibility(state: "visible" | "hidden"): void {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -39,7 +42,7 @@ function stubFetch(): void {
     if (statusMode === "hang") return hang();
     if (statusMode === "forbidden") return Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 }));
     if (statusMode === "fail" || !onlineManager.isOnline()) return Promise.reject(new TypeError("Failed to fetch"));
-    return Promise.resolve(Response.json({ overlay_socket: statusSocket, live_since: null }));
+    return Promise.resolve(Response.json({ overlay_socket: statusSocket, scenes: statusScenes, live_since: null }));
   }));
 }
 
@@ -47,7 +50,7 @@ function Fixture() {
   useConnectionStatus("1234");
   useConnectionStatus("1234");
   useConnectionLinks("1234");
-  return <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} />;
+  return <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} onOpenScenes={onOpenScenes} />;
 }
 
 function mount() {
@@ -71,6 +74,8 @@ beforeEach(() => {
   linksHang = false;
   respondLinks = () => Response.json({ links: {} });
   respondConfig = () => sceneConfig(1920, 1080);
+  statusScenes = undefined;
+  onOpenScenes = vi.fn<() => boolean>(() => true);
   stubFetch();
 });
 
@@ -86,7 +91,9 @@ describe("overlay state", () => {
   it.each([
     ["failed request", { connected: true, count: 1, ready: true }, true, "unknown"],
     ["ready true", { connected: true, count: 1, ready: true }, false, "ready"],
-    ["ready false", { connected: true, count: 1, ready: false }, false, "disconnected"],
+    ["ready false", { connected: true, count: 1, ready: false }, false, "unready"],
+    ["ready false, count missing", { connected: true, ready: false }, false, "unready"],
+    ["ready false, no socket", { connected: false, count: 0, ready: false }, false, "disconnected"],
     ["ready missing, socket open", { connected: true, count: 1 }, false, "unknown"],
     ["ready not a boolean, socket open", { connected: true, ready: "yes" as unknown as boolean }, false, "unknown"],
     ["ready missing, no socket", { connected: false, count: 0 }, false, "disconnected"],
@@ -97,13 +104,104 @@ describe("overlay state", () => {
   });
 });
 
+const scenesWith = (...connected: boolean[]) => connected.map((isOpen, index) =>
+  ({ key: index === 0 ? "main" : `s${String(index)}`, name: `Szene ${String(index)}`, connected: isOpen, count: isOpen ? 1 : 0 }));
+
+describe("header overlay status with scenes", () => {
+  it("keeps the count of pages with a single scene", async () => {
+    statusScenes = scenesWith(true);
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent("Overlay verbunden · 1");
+  });
+
+  it.each([
+    ["all", [true, true, true], "3 von 3 Szenen verbunden"],
+    ["one", [false, true, false], "1 von 3 Szenen verbunden"]
+  ])("counts the connected scenes without a warning: %s", async (_name, connected, text) => {
+    statusScenes = scenesWith(...connected);
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent(text);
+    expect(chip()).toHaveAttribute("data-state", "ok");
+    expect(chip().tagName).toBe("SPAN");
+  });
+
+  it("warns only when no scene is connected and leads to the scenes", async () => {
+    statusScenes = scenesWith(false, false, false);
+    statusSocket = { connected: false, count: 0, ready: false };
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent("Keine Szene verbunden");
+    // Die Testseite liest die Links selbst; das Aufklappfeld fragt nichts dazu.
+    const before = linkCalls().length;
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(popover).toHaveAccessibleName("Szene in OBS verbinden");
+    expect(popover).not.toHaveTextContent("Overlay-URL");
+    expect(popover).not.toHaveTextContent("Breite");
+    expect(linkCalls()).toHaveLength(before);
+    const link = within(popover).getByRole("link", { name: "Zu den Szenen" });
+    expect(link).toHaveAttribute("href", "#szenen");
+    fireEvent.click(link);
+    expect(onOpenScenes).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-overlay-popover]")).toBeNull();
+  });
+
+  it("copies the new address after a rotation in this tab", async () => {
+    statusScenes = scenesWith(false);
+    statusSocket = { connected: false, count: 0, ready: false };
+    const writeText = vi.fn(async () => {});
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    let url = "https://alertwerk.test/o?signed=old";
+    respondLinks = () => Response.json({ links: { overlay: url } });
+    const { client } = mount();
+    await advance(0);
+    url = "https://alertwerk.test/o?signed=new";
+    await act(() => adoptSceneUrl(client, "1234", "main", url));
+    fireEvent.click(chip());
+    await advance(0);
+    fireEvent.click(document.querySelector<HTMLButtonElement>("[data-overlay-popover] button.btn-small")!);
+    await advance(0);
+    expect(writeText.mock.calls).toEqual([[url]]);
+    if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("keeps URL and size in the popover with a single scene", async () => {
+    statusScenes = scenesWith(false);
+    statusSocket = { connected: false, count: 0, ready: false };
+    respondLinks = () => Response.json({ links: { overlay: "https://alertwerk.test/o?signed=o" } });
+    mount();
+    await advance(0);
+    fireEvent.click(chip());
+    await advance(0);
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(popover).toHaveAccessibleName("Szene in OBS verbinden");
+    expect(within(popover).getByRole("button", { name: "Overlay-URL kopieren" })).toBeEnabled();
+    expect(popover).toHaveTextContent("1920 × 1080 px");
+    expect(within(popover).queryByRole("link", { name: "Zu den Szenen" })).toBeNull();
+  });
+});
+
 describe("header overlay status", () => {
-  it("warns when a socket is open but no overlay can play", async () => {
+  it.each([["one scene", scenesWith(true)], ["several scenes", scenesWith(true, false)]])(
+    "warns when a socket is open but no overlay can play, and says what helps: %s", async (_name, scenes) => {
+    statusScenes = scenes;
     statusSocket = { connected: true, count: 1, ready: false };
     mount();
     await advance(0);
-    expect(chip()).toHaveTextContent("Overlay getrennt");
+    expect(chip()).toHaveTextContent(/^Overlay nicht bereit$/u);
     expect(chip()).toHaveAttribute("data-state", "error");
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(popover).toHaveAccessibleName("Overlay nicht bereit");
+    expect(popover).toHaveTextContent("Lade die Browserquelle in OBS neu.");
+    // Die Adresse stimmt schon: kein Weg, sie noch einmal einzutragen.
+    expect(within(popover).queryByRole("button", { name: /Overlay-URL/u })).toBeNull();
+    expect(within(popover).queryByRole("link", { name: "Zu den Szenen" })).toBeNull();
+    expect(within(popover).getByRole("link", { name: "Verbindung und Status" })).toBeInTheDocument();
   });
 
   it("calls a connected overlay outdated only when the worker says so", async () => {
@@ -127,7 +225,7 @@ describe("header overlay status", () => {
     expect(chip()).toHaveTextContent("Overlay verbunden · 1");
     statusSocket = { connected: true, count: 1, ready: false, trim_outdated: true };
     await advance(15_100);
-    expect(chip()).toHaveTextContent("Overlay getrennt");
+    expect(chip()).toHaveTextContent("Overlay nicht bereit");
     expect(chip()).toHaveAttribute("data-state", "error");
   });
 
@@ -172,7 +270,7 @@ describe("header overlay status", () => {
     expect(chip()).toHaveTextContent("Overlay verbunden · 1");
     statusSocket = { connected: true, count: 1, ready: false };
     await advance(15_100);
-    expect(chip()).toHaveTextContent("Overlay getrennt");
+    expect(chip()).toHaveTextContent("Overlay nicht bereit");
   });
 
   it("shows the status as unavailable after a failed refresh", async () => {
@@ -314,7 +412,7 @@ describe("overlay popover", () => {
     return <>
       <Toasts />
       <header className="global-header" tabIndex={-1}>
-        <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} />
+        <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} onOpenScenes={() => true} />
       </header>
       <button type="button" data-alert-back>← Alerts</button>
       <input aria-label="Feld" />
@@ -364,7 +462,7 @@ describe("overlay popover", () => {
     expect(chip()).toHaveAttribute("data-overlay-warning");
     expect(popover()).toBeNull();
     await toggle();
-    expect(popover()).toHaveAccessibleName("Overlay verbinden");
+    expect(popover()).toHaveAccessibleName("Szene in OBS verbinden");
     await connect();
     expect(chip().tagName).toBe("SPAN");
     expect(chip()).not.toHaveAttribute("data-overlay-warning");
@@ -598,7 +696,7 @@ describe("overlay popover", () => {
     await connect();
     statusSocket = { connected: true, count: 1, ready: false };
     await advance(15_100);
-    expect(chip()).toHaveTextContent("Overlay getrennt");
+    expect(chip()).toHaveTextContent("Overlay nicht bereit");
     expect(chip()).toHaveAttribute("aria-expanded", "false");
     expect(popover()).toBeNull();
   });
@@ -682,7 +780,7 @@ describe("overlay popover on the settings page", () => {
   });
 
   async function openPopover(): Promise<HTMLElement> {
-    const button = await screen.findByRole("button", { name: "Overlay getrennt" });
+    const button = await screen.findByRole("button", { name: "Keine Szene verbunden" });
     act(() => button.focus());
     fireEvent.click(button);
     await waitFor(() => expect(copyButton()).toBeEnabled());
@@ -693,7 +791,7 @@ describe("overlay popover on the settings page", () => {
 
   it("closes on Escape, focuses the chip and leaves the page untouched", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
-    await screen.findByRole("button", { name: "Overlay getrennt" });
+    await screen.findByRole("button", { name: "Keine Szene verbunden" });
     // Vorlagen gibt es auf einer Linie, die Seite beginnt auf dem Linienplan.
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-open-line="channel.raid"]')!);
     const template = await waitFor(() => {
@@ -757,7 +855,7 @@ describe("overlay popover on the settings page", () => {
 
   it("gives the page header a programmatic focus target", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
-    await screen.findByRole("button", { name: "Overlay getrennt" });
+    await screen.findByRole("button", { name: "Keine Szene verbunden" });
     expect(document.querySelector("header.global-header")).toHaveAttribute("tabindex", "-1");
   });
 });

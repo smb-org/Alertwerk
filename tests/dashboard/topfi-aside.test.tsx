@@ -557,6 +557,69 @@ describe("Topfi-Seite: Vorschau", () => {
     expect(box()!.querySelector("img")).toBeNull();
   });
 
+  const sceneList = (...extra: Array<Record<string, unknown>>) => [
+    { key: "main", name: "Szene", w: 1920, h: 1080, topfi: false }, ...extra
+  ];
+  const heading = () => within(page()).getByRole("heading", { name: /So erscheint Topfi/u });
+
+  it("shows the ratio and name of the portrait scene that holds Topfi", async () => {
+    await setup({ overlays: sceneList({ key: "irl", name: "IRL Hochkant", w: 1080, h: 1920, topfi: true }) });
+    openTopfi();
+    await waitFor(() => expect(frame().style.aspectRatio).toBe("1080 / 1920"));
+    expect(heading()).toHaveTextContent("So erscheint Topfi in „IRL Hochkant“");
+    expect(box()).not.toBeNull();
+  });
+
+  it("takes the saved size of the first scene while Topfi lies there, and names it from two scenes on", async () => {
+    await setup({ overlays: [{ key: "main", name: "Gaming", w: 800, h: 600, topfi: true },
+      { key: "irl", name: "IRL", w: 1080, h: 1920, topfi: false }] });
+    openTopfi();
+    await waitFor(() => expect(heading()).toHaveTextContent("in „Gaming“"));
+    await waitFor(() => expect(frame().style.aspectRatio).toBe("1920 / 1080"));
+  });
+
+  it.each([
+    ["a single scene", [{ key: "main", name: "Gaming", w: 1920, h: 1080, topfi: true }]],
+    ["no loaded scenes", []]
+  ])("names no scene with %s", async (_name, overlays) => {
+    await setup({ overlays });
+    openTopfi();
+    await waitFor(() => expect(frame().style.aspectRatio).toBe("1920 / 1080"));
+    expect(heading().textContent).toBe("So erscheint Topfi");
+  });
+
+  const overlayStation = () => page().querySelectorAll<HTMLElement>(".ch-track li")[3]!;
+  const withStatus = (names: string[], open: boolean[]) => ({
+    overlays: names.map((name, index) => ({ key: index === 0 ? "main" : `s${String(index)}`, name, w: 1920, h: 1080,
+      topfi: index === names.length - 1, connected: 0 })),
+    status: { configured: {}, unconfigured: [],
+      overlay_socket: { connected: open.includes(true), count: open.filter(Boolean).length, ready: open.includes(true) },
+      scenes: names.map((name, index) => ({ key: index === 0 ? "main" : `s${String(index)}`, name,
+        connected: open[index]!, count: open[index] ? 1 : 0 })) }
+  });
+
+  it.each([
+    ["a single open scene", ["Gaming"], [true], "Verbunden", "ok"],
+    ["a single closed scene", ["Gaming"], [false], "Nicht verbunden", "broken"],
+    ["the Topfi scene open", ["Gaming", "IRL"], [false, true], "Verbunden", "ok"],
+    ["only another scene open", ["Gaming", "IRL"], [true, false], "„IRL“ ist nicht geöffnet", "broken"],
+    ["no scene open", ["Gaming", "IRL"], [false, false], "Nicht verbunden", "broken"]
+  ])("counts the Topfi scene at the Overlay station: %s", async (_name, names, open, text, state) => {
+    await setup(withStatus(names, open));
+    openTopfi();
+    await waitFor(() => expect(overlayStation().querySelector("span")).toHaveTextContent(new RegExp(`^${text}$`, "u")));
+    expect(overlayStation()).toHaveAttribute("data-station", state);
+  });
+
+  it("claims nothing at the Overlay station while the status is unknown", async () => {
+    await setup({ overlays: withStatus(["Gaming", "IRL"], [true, false]).overlays, status: { error: "forbidden" },
+      statusCode: 403 });
+    openTopfi();
+    await waitFor(() => expect(heading()).toHaveTextContent("in „IRL“"));
+    expect(overlayStation().querySelector("span")).toHaveTextContent(/^Status unbekannt$/u);
+    expect(overlayStation()).toHaveAttribute("data-station", "unknown");
+  });
+
   it("shows no made-up placement without data", async () => {
     const app = await setup({ topfi: {} });
     openTopfi();

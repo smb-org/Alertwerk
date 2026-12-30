@@ -1,18 +1,21 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, keepPreviousData } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { ApiError, displayError } from "../../src/dashboard/data/api";
+import { keys } from "../../src/dashboard/data/keys";
 import { EventLogSection } from "../../src/dashboard/event-log/EventLogSection";
 import { phaseTexts, reasonTexts } from "../../src/dashboard/event-log/codes";
+import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 type Call = { url: URL; method: string; body: unknown };
 type Responder = (call: Call, signal?: AbortSignal | null) => Response | Promise<Response>;
 
-function eventLog(respond: Responder, client?: QueryClient) {
+function eventLog(respond: Responder, client?: QueryClient, extra?: ReactNode) {
   const calls: Call[] = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
@@ -23,7 +26,7 @@ function eventLog(respond: Responder, client?: QueryClient) {
     return respond(call, init.signal);
   });
   vi.stubGlobal("fetch", fetcher);
-  const view = renderDashboard(<><Toasts /><EventLogSection channelId="1234" active /></>, client);
+  const view = renderDashboard(<><Toasts /><EventLogSection channelId="1234" active />{extra}</>, client);
   return { calls, view };
 }
 
@@ -51,6 +54,75 @@ describe("Event-Log", () => {
       return Response.json({});
     });
   }
+
+  const open = async () => {
+    await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(1));
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByRole("heading", { name: "Abspielen" });
+  };
+  const row = () => screen.queryByText("Szenen", { selector: "dt" })?.nextElementSibling?.textContent ?? null;
+  const sceneList = [{ key: "main", name: "Gaming" }, { key: "irl", name: "IRL" }];
+
+  it.each([
+    ["mehreren Szenen", sceneList, [{ key: "main", name: "Gaming", state: "done" }, { key: "irl", name: "IRL", state: "started" },
+      { key: "weg", name: null, state: "sent" }, { key: "main", name: "Gaming", state: "anders" }],
+      "Gaming (beendet), IRL (gestartet), gelöschte Szene (gesendet), Gaming"],
+    ["einer Szene und gelöschter Szene", sceneList.slice(0, 1), [{ key: "weg", name: null, state: "done" }],
+      "gelöschte Szene (beendet)"],
+    ["einer Szene", sceneList.slice(0, 1), [{ key: "main", name: "Gaming", state: "done" }], null],
+    ["ohne Angabe", sceneList, undefined, null],
+    ["leerer Angabe", sceneList, [], null]
+  ])("nennt bei %s die Szenen unter „Abspielen“", async (_name, list, overlays, text) => {
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json({ event, playback: { scene: {}, overlays },
+        trace: { rules: [] }, history: [], actions: [] });
+      if (call.url.pathname.endsWith("/overlays")) return Response.json({ overlays: list });
+      return Response.json({});
+    });
+    await open();
+    await waitFor(() => expect(row()).toBe(text));
+    const reach = /„Erneut abspielen“ spielt in allen Szenen des Alerts\./u;
+    if (list.length > 1) expect(await screen.findByText(reach)).toBeInTheDocument();
+    else expect(screen.queryByText(reach)).not.toBeInTheDocument();
+  });
+
+  const replayable = (overlays: unknown) => ({ event, playback: { scene: {}, overlays }, trace: { rules: [] }, history: [], actions: [] });
+
+  it.each([
+    ["umbenannte", [{ key: "main", name: "Gaming" }, { key: "irl", name: "Draußen" }], 2_000, "Gaming (beendet), Draußen (beendet)"],
+    ["inzwischen gelöschte", [{ key: "main", name: "Gaming" }], 2_000, "Gaming (beendet), gelöschte Szene (beendet)"],
+    ["der älteren Liste noch unbekannte", [{ key: "main", name: "Gaming" }], 0, "Gaming (beendet), IRL (beendet)"]
+  ])("nennt eine %s Szene nach dem neueren Stand", async (_name, list, listAt, text) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const now = Date.now();
+    client.setQueryData(keys.event("1234", 41), replayable([{ key: "main", name: "Gaming", state: "done" },
+      { key: "irl", name: "IRL", state: "done" }]), { updatedAt: now + 1_000 });
+    client.setQueryData(keys.overlays("1234"), list, { updatedAt: now + listAt });
+    eventLog((call) => call.url.pathname.endsWith("/events")
+      ? Response.json({ events: [event], next_before: null }) : Response.json({}), client);
+    await open();
+    expect(row()).toBe(text);
+  });
+
+  it.each([
+    ["mehrere Szenen aus dem Status", [{ key: "main" }, { key: "irl" }], /^Die Wiedergabe spielt in allen Szenen des Alerts/u],
+    ["nichts über Szenen", undefined, /^Die Wiedergabe spielt in allen Szenen des Alerts/u],
+    ["nur eine Szene aus dem Status", [{ key: "main" }], /^Der Test erscheint sofort/u]
+  ])("fragt vor dem Abspielen nach dem, was ohne die Liste bekannt ist: %s", async (_name, scenes, question) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(keys.status("1234"), { live_since: Date.now(), scenes });
+    const { calls } = eventLog((call, signal) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json(replayable([{ key: "main", name: "Gaming", state: "done" }]));
+      if (call.url.pathname.endsWith("/overlays")) return waitForAbortableGate(new Promise<Response>(() => {}), signal);
+      return Response.json({});
+    }, client, <LiveAsk channelId="1234" channelName="Beispielkanal" />);
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Erneut abspielen" }));
+    expect(await screen.findByText(question)).toBeInTheDocument();
+    expect(calls.filter((call) => call.url.pathname.endsWith("/status"))).toEqual([]);
+  });
 
   it("hides the selected rule for an alert test", async () => {
     openDetail({ reason: "alert_test", rules: [] }, { scene: {} }, { rule_id: null });

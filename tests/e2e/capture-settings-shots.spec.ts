@@ -436,7 +436,7 @@ async function captureAndCompare(page: Page, output: string, name: string,
   const buffer = await takeScreenshot(page, {
     path: resolve(output, name),
     mask: [
-      page.locator('[data-connection-details] input[data-connection-overlay-url], [data-connection-details] input[data-goal-url]'),
+      page.locator('[data-connection-details] input[data-goal-url]'),
       page.locator("[data-event-log-list] td.event-log-time"),
       page.locator("[data-event-log-detail] dt").filter({ hasText: /^(Empfangen|Ereigniszeit)$/u })
         .locator("xpath=following-sibling::dd[1]")
@@ -756,9 +756,9 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await capturePage.goto(settingsUrl);
     await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
     await openView(capturePage, "connection");
-    const browserSourceUrl = capturePage.locator('[data-panel="connection"] [data-connection-overlay-url]');
-    await expect(browserSourceUrl).toHaveValue(/\/o\//u);
-    await expect(capturePage.locator("[data-shell-status]")).toHaveText("Overlay getrennt");
+    const browserSourceUrl = capturePage.locator('[data-panel="connection"] [data-goal-url]');
+    await expect(browserSourceUrl).toHaveValue(/\/goal\//u);
+    await expect(capturePage.locator("[data-shell-status]")).toHaveText("Keine Szene verbunden");
     await expect(capturePage.locator("[data-topfi-status]")).toHaveText("Nicht eingerichtet");
     if (!eventLogDemoReady) {
       await seedEventLogDemoEvent(capturePage);

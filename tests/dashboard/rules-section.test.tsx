@@ -50,7 +50,7 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   function RulesFixture() {
     return <>
       <header className="global-status">
-        <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} />
+        <HeaderOverlayStatus channelId="1234" onOpenConnection={() => true} onOpenScenes={() => true} />
         <span data-live-status hidden />
       </header>
       <div className="section-layout" data-active-panel="rules">
@@ -175,7 +175,7 @@ describe("rules page editor", () => {
     });
     const window = mountRules(fetchMock);
 
-    await vi.waitFor(() => expect(window.document.querySelector("[data-shell-status]")?.textContent).toBe("Overlay getrennt"));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-shell-status]")?.textContent).toBe("Keine Szene verbunden"));
     expect(window.document.querySelector("[data-rule-test-bar]")).toBeInTheDocument();
     for (const value of ["eventsub", "queue", "last-alert"]) {
       expect(window.document.querySelector(`[data-aside-${value}]`)).toBeNull();

@@ -77,7 +77,7 @@ describe("Szenenhintergrund", () => {
     fireEvent.click(screen.getByRole("button", { name: "Öffnen" }));
     fireEvent.click(screen.getByText("Rahmen"));
     fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "In Szene ändern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
     fireEvent.change(document.querySelector("[data-box-preset]") as unknown as Element, { target: { value: "custom" } });
     const width = document.querySelector("[data-box-width]") as unknown as HTMLInputElement;
     fireEvent.change(width as unknown as Element, { target: { value: "1200" } });
@@ -106,7 +106,7 @@ describe("Szenenhintergrund", () => {
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
     fireEvent.click(screen.getByText("Rahmen"));
     fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "In Szene ändern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
     fireEvent.change(document.querySelector("[data-box-preset]") as unknown as Element, { target: { value: "custom" } });
     const width = document.querySelector("[data-box-width]") as unknown as HTMLInputElement;
     fireEvent.change(width as unknown as Element, { target: { value: "1400" } });
@@ -131,7 +131,7 @@ describe("Szenenhintergrund", () => {
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
     fireEvent.click(screen.getByText("Rahmen"));
     fireEvent.click(screen.getByText("Alert-Box"));
-    fireEvent.click(screen.getByRole("button", { name: "In Szene ändern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Größe ändern" }));
     fireEvent.change(document.querySelector("[data-box-preset]") as unknown as Element, { target: { value: "custom" } });
     const width = document.querySelector("[data-box-width]") as unknown as HTMLInputElement;
     fireEvent.change(width as unknown as Element, { target: { value: "1400" } });

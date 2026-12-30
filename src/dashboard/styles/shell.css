@@ -111,6 +111,11 @@ body[data-editor-open=true] .place-head{display:none}
 .channel-header .status-chip[data-state=warning] .icon{color:var(--color-signal)}
 .channel-header button.status-chip:hover:not(:disabled){background:var(--color-raised);color:var(--color-ink)}
 
+/* Bis 1400 px braucht ein langer Stand zwei Wortzeilen. */
+@media(min-width:900px) and (max-width:1399px){
+  .channel-header .status-chip[data-long] .status-text{max-width:7.5em;line-height:1.2;text-wrap:balance;white-space:normal}
+}
+
 /* Speicherblock: ohne Änderungen nur leiser Text. */
 .savebar{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
 .savebar-state{overflow:hidden;color:var(--color-muted);font-size:13px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
@@ -222,6 +227,7 @@ input[type=range]{accent-color:var(--color-line-ctl)}
 .overlay-popover p{margin:0}
 .overlay-popover .mono{white-space:nowrap}
 .overlay-popover a{color:var(--color-ink);text-decoration:underline;text-underline-offset:2px}
+.overlay-popover a.overlay-scenes{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--color-float-line);border-radius:var(--r-ctl);font-weight:600;text-decoration:none}
 .workspace-main{min-width:0;min-height:0;padding:24px 28px calc(var(--savebar-height) + 27px);overflow:auto}
 .section-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
 .sections{min-width:0}
@@ -233,6 +239,7 @@ input[type=range]{accent-color:var(--color-line-ctl)}
   .workspace-main{padding:16px 16px calc(var(--savebar-height) + 27px)}
   .global-header{padding:10px 16px}
   .overlay-popover{right:16px}
+  .overlay-popover a.overlay-scenes{min-height:44px}
 }
 @media(max-width:600px){
   .workspace-main{padding:12px 10px calc(var(--savebar-height) + 27px)}

@@ -86,6 +86,18 @@ export const phaseTexts: Record<string, string> = {
   posting: "Wird an Topfi gesendet", status: "Topfi wird gefragt", wait_job: "Wartet auf Topfi", retry: "Neuer Versuch"
 };
 
+/** Wie weit ein Ereignis in einer Szene kam. `done` heißt nur, dass sie das Ende gemeldet hat, auch nach einem Fehler. */
+const sceneStateLabels: Record<string, string> = { sent: "gesendet", started: "gestartet", done: "beendet" };
+
+/** „Gaming (beendet), gelöschte Szene (gesendet)“; `null` ohne Angabe. Ein unbekannter Zustand bleibt ohne Klammer. */
+export function sceneStatesText(targets: ReadonlyArray<{ name?: unknown; state?: unknown }>): string | null {
+  return targets.map(({ name, state }) => {
+    const scene = typeof name === "string" ? name : "gelöschte Szene";
+    const label = sceneStateLabels[String(state)];
+    return label ? `${scene} (${label})` : scene;
+  }).join(", ") || null;
+}
+
 /** Nur wirklich unbekannte Codes zeigen den Rohwert. */
 export function reasonText(value: unknown): string {
   if (typeof value !== "string") return "–";

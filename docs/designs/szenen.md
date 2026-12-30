@@ -1,8 +1,21 @@
 # Szenen
 
-Entwurf für #271 unter dem Epic #264, freigegeben; die Aufteilung steht unten. „Was heute gilt“ beschreibt den Stand vor dem Umbau. Er baut auf [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 5.2, 6, 7.5, 7.6, 10) und beschreibt Verhalten und Verträge, keinen Code. Ein früherer Entwurf wollte Alerts nur in einem Haupt-Overlay; das ist verworfen **(N)**.
+Entwurf für #271 unter dem Epic #264, freigegeben und **umgesetzt**; die Aufteilung steht unten, die Abweichungen des Baus unter „Stand der Umsetzung“. „Was heute gilt“ beschreibt den Stand vor dem Umbau. Er baut auf [widgets-und-hot-words.md](widgets-und-hot-words.md) auf, ergänzt [alertwerk-spec.md](alertwerk-spec.md) (2.3, 5.2, 6, 7.5, 7.6, 10) und beschreibt Verhalten und Verträge, keinen Code. Ein früherer Entwurf wollte Alerts nur in einem Haupt-Overlay; das ist verworfen **(N)**.
 
 Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses Entwurfs, **(U)** ungeprüft. Was nichts trägt, folgt aus dem Code oder aus den Belegen am Ende.
+
+## Stand der Umsetzung
+
+Gebaut wie unten beschrieben; wo dieser Text vom Code abweicht, gilt der Code. Bewusst oder beim Bauen anders:
+
+- **Alerts haben kein „In dieser Szene“ als eigenen Zustand.** Jeder steht in jeder Szene in der Liste, an oder aus; „Nicht in dieser Szene“ gibt es nur für Widgets und Topfi.
+- **„Szenen“ beginnt immer auf der Liste**, auch mit nur einer Szene.
+- **„An Inhalt anpassen“ gibt es nur in der ersten Szene.** Ist der Alert auch in weiteren an, nennt eine Meldung, wo der Platz zu prüfen ist; deren Plätze bleiben stehen.
+- **Topfi erreicht in einer Hochkant-Szene den unteren Teil nicht**, weil seine Grenze im 1920×1080-Raster liegt. Bei den Zahlenfeldern steht, wie weit er reicht.
+- **Einen Knopf „Rahmen entfernen“ gibt es nicht.** Gemeint ist die Wahl „Vollbild (Szene)“ im Alert-Rahmen; sie heißt jetzt „Größe der ersten Szene“.
+- **Die Ansicht „Szene“ (`SceneView.tsx`) ist aufgeteilt**; der Editor liegt in `src/dashboard/scenes/`.
+- **Die Ereignisdetails nennen je Zielszene auch den Platz** (`playback.overlays[].place`), damit die Bühne im Pult jede Szene richtig zeigen kann.
+- **Die Kopfzeile zählt ab zwei Szenen** die verbundenen („1 von 3 Szenen verbunden“), eine einzelne fehlende warnt nicht.
 
 ## Ziel und Nicht-Ziele
 

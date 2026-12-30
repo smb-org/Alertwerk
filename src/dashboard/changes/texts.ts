@@ -5,6 +5,7 @@ import type {
 } from "../../shared/changes";
 import { isPlaybackAction } from "../rules/rule-preview";
 import { personalMediaChange } from "./personal-media-text";
+import { MAIN_SCENE } from "../scenes/scene-places";
 import type { RuleAction } from "../../shared/types";
 import { eventLabels, roleLabels } from "../labels";
 import { mediaKindLabels, mediaSize } from "../sections/MediaPreview";
@@ -63,9 +64,16 @@ function single(element: ChangeListElement, action: string): string {
   const name = elementName(element);
   if (element.kind === "member") return `${kindOf(element.kind).one} „${name}“ ${action === "create" ? "hinzugefügt" : "entfernt"}`;
   if (element.kind === "settings") return `Einstellung „${name}“ ${verb}`;
+  if (element.kind === "link" && action === "rotate") return rotatedText(element);
   if (element.kind === "link" || element.kind === "oauth") return `${kindOf(element.kind).one} ${verb}`;
   if (element.kind === "topfi_secret") return action === "update" ? "Topfi-Zugang gespeichert" : `Topfi-Zugang ${verb}`;
   return `${kindOf(element.kind).one} „${name}“ ${verb}`;
+}
+
+/** Der Schlüssel sagt, wessen Adresse neu ist; eine weitere Szene darf heißen wie einer der beiden anderen. */
+function rotatedText({ key, name }: ChangeListElement): string {
+  if (key === "overlay") return "Adresse der ersten Szene neu erzeugt";
+  return key === "goal" ? "Goal-Link neu erzeugt" : `Adresse der Szene „${name}“ neu erzeugt`;
 }
 
 const count = (n: number, kind: string): string => `${String(n)} ${n === 1 ? kindOf(kind).one : kindOf(kind).many}`;
@@ -78,6 +86,8 @@ export function entryTitle(entry: Pick<ChangeListEntry, "action" | "elements" | 
   }
   if (!first) return `Änderung ${verbs[entry.action] ?? ""}`.trim();
   if (entry.element_count === 1) return single(first, entry.action);
+  // Mit mehr als ihrem eigenen Element wird nur eine kopierte Szene angelegt; der Server nennt sie zuerst.
+  if (entry.action === "create" && first.kind === "overlay") return `Szene „${elementName(first)}“ als Kopie angelegt`;
   const verb = verbs[entry.action] ?? "geändert";
   // Die Liste nennt höchstens fünf Elemente: Darüber lässt sich nicht mehr nach Art zählen.
   if (entry.element_count > entry.elements.length) return `${String(entry.element_count)} Elemente ${verb}`;
@@ -238,25 +248,35 @@ const counted = (value: unknown, one: string, many: string): string => `${String
 
 const percent = (value: unknown): string => `${Number(value).toLocaleString("de-DE")} %`;
 
-/** Ein Platz je Overlay, gespeichert als Overlay, X, Y und Breite; das Overlay wird erst bei mehreren genannt. */
-function placesText(places: unknown[]): string {
+/** Die Namen der heutigen Szenen nach Schlüssel; fehlt, solange sie nicht geladen sind. */
+export type SceneNames = ReadonlyMap<string, string> | undefined;
+
+function sceneName(key: unknown, names: SceneNames): string {
+  const name = names?.get(String(key));
+  if (name !== undefined) return name;
+  if (key === MAIN_SCENE) return "erste Szene";
+  return names ? "gelöschte Szene" : "weitere Szene";
+}
+
+/** Ein Platz je Szene, gespeichert als Szene, X, Y und Breite; nur ein einziger in der ersten bleibt ohne Namen. */
+function placesText(places: unknown[], names: SceneNames): string {
   return places.map((place) => {
     if (!Array.isArray(place)) return "eigene Angaben";
     const [overlay, x, y, sw] = place as unknown[];
-    return `${places.length > 1 ? `${String(overlay)}: ` : ""}X ${percent(x)}, Y ${percent(y)}, Breite ${percent(sw)}`;
+    return `${places.length === 1 && overlay === MAIN_SCENE ? "" : `${sceneName(overlay, names)}: `}X ${percent(x)}, Y ${percent(y)}, Breite ${percent(sw)}`;
   }).join("; ") || "keine Angabe";
 }
 
 /**
  * In welchen Szenen ein Alert läuft: Szene, X, Y, Breite und ob er dort an ist. Ein Stand kennt nur die Schlüssel der
- * weiteren Szenen. Ohne eigene Angabe läuft der Alert in der ersten Szene und sonst in keiner.
+ * Szenen. Ohne eigene Angabe läuft der Alert in der ersten Szene und sonst in keiner.
  */
-function alertPlacesText(places: unknown[]): string {
+function alertPlacesText(places: unknown[], names: SceneNames): string {
   const rows = places.filter((place): place is unknown[] => Array.isArray(place));
-  const further = rows.filter(([overlay]) => overlay !== "main").map(([, x, y, sw, on]) =>
-    `weitere Szene ${on === 1 ? "an" : "aus"}${typeof x === "number" && typeof y === "number" && typeof sw === "number"
+  const further = rows.filter(([overlay]) => overlay !== MAIN_SCENE).map(([overlay, x, y, sw, on]) =>
+    `${sceneName(overlay, names)} ${on === 1 ? "an" : "aus"}${typeof x === "number" && typeof y === "number" && typeof sw === "number"
       ? ` (X ${percent(x)}, Y ${percent(y)}, Breite ${percent(sw)})` : ""}`);
-  return [`erste Szene ${rows.some(([overlay, , , , on]) => overlay === "main" && on === 0) ? "aus" : "an"}`, ...further].join("; ");
+  return [`${sceneName(MAIN_SCENE, names)} ${rows.some(([overlay, , , , on]) => overlay === MAIN_SCENE && on === 0) ? "aus" : "an"}`, ...further].join("; ");
 }
 
 /** Ob ein Stand Einträge mit Bild hat. Er trägt nur deren Ids. */
@@ -294,7 +314,7 @@ function itemDetails(item: Partial<TextImageItem>, other: Partial<TextImageItem>
 const yesNo = (value: unknown): string => value ? "Ja" : "Nein";
 
 /** Ein Feld eines Stands in Worten. Was sich nicht in Worte fassen lässt, bleibt „eigene Angaben“. */
-export function fieldValue(field: string, state: ChangeState | null, refs: unknown): string {
+export function fieldValue(field: string, state: ChangeState | null, refs: unknown, scenes?: SceneNames): string {
   if (!record(state)) return state === null ? "–" : "nicht lesbar";
   const value = field.startsWith("doc.") ? (record(state.doc) ? state.doc[field.slice(4)] : undefined) : state[field];
   if (field === "auto_hide_min") return typeof value === "number" ? counted(value, "Minute", "Minuten") : hideLimitText;
@@ -305,8 +325,8 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (field === "format") return formatLabels[value as keyof typeof formatLabels] ?? String(value);
   if (field === "rotate_s") return `alle ${String(value)} s`;
   if (field === "items" && Array.isArray(value)) return itemsText(value);
-  if (field === "places" && Array.isArray(value)) return "doc" in state ? alertPlacesText(value) : placesText(value);
-  if (field === "overlay") return value === "main" ? "erste Szene" : "weitere Szene";
+  if (field === "places" && Array.isArray(value)) return "doc" in state ? alertPlacesText(value, scenes) : placesText(value, scenes);
+  if (field === "overlay") return sceneName(value, scenes);
   if (field === "settings" && typeof value === "string") return "nicht lesbar";
   const { alerts, lists } = refNames(refs);
   if (field === "conditions" && record(value) && Array.isArray(value.all)) {
@@ -346,13 +366,14 @@ export function memberNames(members: unknown[]): string {
 export interface FieldRow { field: string; label: string; before: string; after: string }
 
 /** Die Felder, die sich geändert haben, vorher und nachher. `mediaNames` nennt die Videos je Person und die Bilder. */
-export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMap<number, string> = new Map()): FieldRow[] {
+export function changedRows(element: ChangeDetailElement, mediaNames: ReadonlyMap<number, string> = new Map(),
+  scenes?: SceneNames): FieldRow[] {
   const named = Array.isArray(element.summary.fields) ? element.summary.fields.map(String) :
     element.kind === "list_members" ? ["members"] : [];
   const before = flatState(element.kind, element.before), after = flatState(element.kind, element.after);
   const listed = element.kind === "widget" ? widgetRows(named, element.before, element.after) : named;
   const side = (field: string, state: ChangeState | null): string =>
-    !element.available && state === null ? "nicht mehr vorhanden" : fieldValue(field, state, element.refs);
+    !element.available && state === null ? "nicht mehr vorhanden" : fieldValue(field, state, element.refs, scenes);
   const row = (field: string, label: string, old: string, now: string): FieldRow =>
     // Gleiche Worte für verschiedene Stände sagen nichts.
     ({ field, label, before: old, after: old === now ? `${now}, anderer Inhalt` : now });
