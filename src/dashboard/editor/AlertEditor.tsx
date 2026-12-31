@@ -22,6 +22,7 @@ import { useEditor } from "./hooks";
 import { editorSnapshotOf, type EditorStore } from "./store";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
+import { Icon } from "../shell/icons";
 import { toast } from "../shell/toast";
 
 interface AlertEditorProps {
@@ -44,6 +45,9 @@ interface AlertEditorProps {
   savedSceneSize: CanvasSize;
   /** Meldung nach „An Inhalt anpassen“; nur, wenn der Alert auch in weiteren Szenen an ist. */
   cropNotice?: string;
+  /** Warum der gespeicherte Alert nirgends zu sehen ist. */
+  nowhere?: string | null;
+  onShowInScene?: () => void;
   backgroundPending: boolean;
   onBackgroundChange: (background: SceneBackground) => void;
 }
@@ -52,7 +56,8 @@ const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
 export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, alertReloading,
-  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy, cropNotice }: AlertEditorProps) {
+  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy, cropNotice, nowhere,
+  onShowInScene }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const openCount = useEditor(store, (snapshot) => snapshot.openCount);
@@ -133,6 +138,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen (Strg+Umschalt+Z oder Strg+Y)" aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z" disabled={!canRedo}
         onClick={() => store.actions.redo()}><EditorIcon name="redo" /></button>
         <div className="editor-notes" data-editor-notes>
+          {nowhere && <span className="editor-nowhere" data-editor-nowhere role="status"><Icon name="warning" size={16} />
+            <span>{nowhere}. <button type="button" onClick={onShowInScene}>Zu den Szenen</button></span></span>}
           {emptyClip && <span className="editor-canvas-note" data-editor-clip-hint role="status">{EMPTY_CLIP_HINT}</span>}
           {alertId !== null && unsavedChanges && <span className="editor-canvas-note editor-test-hint" id="editor-test-hint"
             data-editor-test-hint role="status">Gespielt wird die gespeicherte Fassung</span>}

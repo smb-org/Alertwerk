@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, displayError } from "../../src/dashboard/data/api";
-import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, widgetInScene, neighbourOf } from "../../src/dashboard/scenes/scene-places";
-import { sceneErrorText, sceneNamesText } from "../../src/dashboard/scenes/scene-texts";
+import { alertInScene, MAIN_SCENE, sceneOfTopfi, scenesOfAlert, sceneToShow, widgetInScene, neighbourOf } from "../../src/dashboard/scenes/scene-places";
+import { alertNowhereText, sceneErrorText, sceneNamesText } from "../../src/dashboard/scenes/scene-texts";
 
 const doc = (frame?: object) => ({ layers: [], ...(frame ? { frame } : {}) }) as never;
 const frame = { w: 800, h: 200, x: 10, y: 20, sw: 30 };
@@ -14,23 +14,36 @@ describe("alerts in a scene", () => {
   ];
 
   it("takes the entry, its place or the one of the frame", () => {
-    expect(alertInScene({ doc: doc(frame), places }, "off")).toEqual({ on: false, place: { x: 1, y: 2, sw: 3 } });
-    expect(alertInScene({ doc: doc(frame), places }, "irl")).toEqual({ on: true, place: { x: 10, y: 20, sw: 30 } });
+    expect(alertInScene({ doc: doc(frame), places }, "off")).toEqual({ isPlaced: true, on: false, place: { x: 1, y: 2, sw: 3 } });
+    expect(alertInScene({ doc: doc(frame), places }, "irl")).toEqual({ isPlaced: true, on: true, place: { x: 10, y: 20, sw: 30 } });
   });
 
-  it("is off without an entry and lies where the frame says, else top left in full width", () => {
-    expect(alertInScene({ doc: doc(frame), places }, "other")).toEqual({ on: false, place: { x: 10, y: 20, sw: 30 } });
-    expect(alertInScene({ doc: doc(), places }, "other")).toEqual({ on: false, place: { x: 0, y: 0, sw: 100 } });
+  it("is not there without an entry; its place would be where the frame says, else top left in full width", () => {
+    expect(alertInScene({ doc: doc(frame), places }, "other")).toEqual({ isPlaced: false, on: false, place: { x: 10, y: 20, sw: 30 } });
+    expect(alertInScene({ doc: doc(), places }, "other")).toEqual({ isPlaced: false, on: false, place: { x: 0, y: 0, sw: 100 } });
   });
 
-  it("is on in the first scene only when the places are missing", () => {
-    expect(alertInScene({ doc: doc() }, MAIN_SCENE).on).toBe(true);
-    expect(alertInScene({ doc: doc() }, "irl").on).toBe(false);
+  it("is there and on in the first scene only when the places are missing", () => {
+    expect(alertInScene({ doc: doc() }, MAIN_SCENE)).toMatchObject({ isPlaced: true, on: true });
+    expect(alertInScene({ doc: doc() }, "irl")).toMatchObject({ isPlaced: false, on: false });
     expect(scenesOfAlert({ doc: doc() })).toEqual(["main"]);
   });
 
   it("names the scenes where it is on", () => {
     expect(scenesOfAlert({ doc: doc(), places })).toEqual(["main", "irl"]);
+  });
+
+  it("warns when it plays nowhere, and tells lying nowhere from being off everywhere", () => {
+    expect(alertNowhereText({ places })).toBeNull();
+    expect(alertNowhereText({})).toBeNull();
+    expect(alertNowhereText({ places: [places[2]!] })).toBe("In keiner Szene eingeschaltet, ist nirgends zu sehen");
+    expect(alertNowhereText({ places: [] })).toBe("Liegt in keiner Szene, ist nirgends zu sehen");
+  });
+
+  it("leads to the first scene it lies in, else to the first one", () => {
+    expect(sceneToShow({ places: [places[2]!] })).toBe("off");
+    expect(sceneToShow({ places: [] })).toBe(MAIN_SCENE);
+    expect(sceneToShow({})).toBe(MAIN_SCENE);
   });
 });
 

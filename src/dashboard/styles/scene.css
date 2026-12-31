@@ -147,6 +147,8 @@
 .scene-list-title strong,.scene-list-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scene-list-title strong{font-size:13px}
 .scene-list-sub{color:var(--color-muted);font-size:12px}
+/* Dass ein Alert nirgends zu sehen ist, darf nicht der Kürzung zum Opfer fallen. */
+.scene-list-wrap{white-space:normal}
 /* Ein Sperrgrund darf umbrechen. Beide Fassungen liegen übereinander, damit die Zeile beim Schalten gleich hoch bleibt. */
 .scene-list-state{display:grid;white-space:normal}
 .scene-list-state>span,.scene-list-state[data-reserve]::before{grid-area:1/1;min-width:0;overflow-wrap:anywhere}
@@ -163,6 +165,10 @@
 .scene-legend span:first-child svg{color:var(--color-ink)}
 .scene-away-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px}
 .scene-away-row:focus{outline:2px solid var(--color-signal);outline-offset:-2px}
+/* Nebenan herausgenommen: Der Grund braucht die ganze Zeile, die drei Knöpfe stehen darunter. */
+.scene-away-row[data-taken-out]{flex-wrap:wrap;gap:0 20px}
+.scene-away-row[data-taken-out]>.scene-list-title{flex-basis:100%}
+.scene-away-row[data-taken-out]>.scene-open{margin-left:auto}
 .scene-list-action{display:inline-flex;flex:none;align-items:center;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-list-action:hover{background:transparent;text-decoration-color:currentColor}
 .scene-list-action[aria-disabled=true]{cursor:wait;opacity:.5}

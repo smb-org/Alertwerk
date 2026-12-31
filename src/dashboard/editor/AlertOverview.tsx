@@ -2,7 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { CanvasSize } from "../../shared/types";
 import { scenesOfAlert } from "../scenes/scene-places";
-import { ALERT_NOWHERE_TEXT, sceneNamesText } from "../scenes/scene-texts";
+import { alertNowhereText, sceneNamesText } from "../scenes/scene-texts";
 import { Icon as ShellIcon } from "../shell/icons";
 import { ScenePreview } from "./ScenePreview";
 import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
@@ -178,6 +178,7 @@ const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, scenes
   const usedBy = usageOf(alert);
   const first = usedBy[0];
   const on = scenesOfAlert(alert);
+  const nowhere = alertNowhereText(alert);
   const names = scenes && sceneNamesText(on, scenes);
   return <article className="alert-tile" data-alert-id={alert.id} role="listitem"
     onPointerEnter={(event) => watch(event.currentTarget, true)}
@@ -201,9 +202,9 @@ const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, scenes
         {first ? <><EventIcon type={first.event} /><span>{first.name}</span>
           {usedBy.length > 1 && <span className="alert-used-more">+{usedBy.length - 1}</span>}</> : "In keiner Regel"}
       </p>
-      {on.length === 0 ? <p className="alert-scenes alert-nowhere" data-alert-scenes>
+      {nowhere ? <p className="alert-scenes alert-nowhere" data-alert-scenes>
         <ShellIcon name="warning" size={16} />
-        <span>{ALERT_NOWHERE_TEXT} <button type="button" aria-label={`Zu den Szenen: ${alert.name}`}
+        <span>{nowhere} <button type="button" aria-label={`Zu den Szenen: ${alert.name}`}
           onClick={onShowInScene}>Zu den Szenen</button></span>
       </p> : names && <p className="alert-scenes" data-alert-scenes title={names}>
         {on.length > 2 ? `in ${String(on.length)} Szenen` : names}

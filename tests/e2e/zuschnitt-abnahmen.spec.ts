@@ -2,6 +2,7 @@ import { openView } from "./navigation";
 import { expect, test } from "./fixtures";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import { recordWebm } from "./recorded-video";
+import { saveScene } from "./scene-controls";
 import {
   call,
   createAlert,
@@ -85,6 +86,14 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
   await expect(page.locator("[data-toast]")).toContainText("Zuschnitt und Ton gespeichert.");
   await expect(dialog).toHaveCount(0);
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+
+  // Ein neuer Alert liegt nirgends: in die Szene legen und zurück in den Editor.
+  await page.getByRole("button", { name: "Zu den Szenen", exact: true }).click();
+  await page.getByRole("button", { name: `Hinzufügen: ${alertName}`, exact: true }).click();
+  await saveScene(page);
+  await page.locator(`[data-scene-open="${String(alert.id)}"]`).click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+  await expect(page.locator("[data-editor-nowhere]")).toHaveCount(0);
 
   // Auslösen mit „Test senden“: Das Overlay zeigt nur den Ausschnitt.
   const overlay = await openOverlay(page);

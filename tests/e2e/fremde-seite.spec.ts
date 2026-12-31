@@ -7,7 +7,7 @@ import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { openScene, openView } from "./navigation";
 import { intoFirstScene, placeWidget, showWidget, switchAlert } from "./scene-content";
-import { saveScene } from "./scene-controls";
+import { addFromWidgets, saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 /*
@@ -476,7 +476,8 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   const panel = page.locator('[data-panel="widgets"]');
   await panel.locator("summary", { hasText: "Widget hinzufügen" }).click();
   await panel.getByRole("button", { name: "Fremde Seite", exact: true }).click();
-  await expect(panel.locator(".wg-state")).toContainText("Adresse fehlt.");
+  // Neu liegt es in keiner Szene. Das steht vor der fehlenden Adresse, denn ohne Szene hilft auch sie nicht.
+  await expect(panel.locator(".wg-state")).toContainText("Liegt in keiner Szene.");
   await panel.getByLabel("Name", { exact: true }).fill(name);
   await panel.getByLabel("Adresse", { exact: true }).fill(`${FOREIGN}geheimer-pfad?key=versteckt`);
   await panel.getByLabel("Breite in Pixeln", { exact: true }).fill("640");
@@ -488,6 +489,8 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   await expect(panel).not.toContainText("geheimer-pfad");
   const widget = (await widgetsOf(page)).find((item) => item.name === name)!;
   expect(widget).toMatchObject({ kind: "web_page", settings: { w: 640, h: 360 }, address_host: "widget.example", live: null });
+  await addFromWidgets(page, name);
+  await saveScene(page);
   expect(loads).toEqual([]);
 
   await openView(page, "desk");

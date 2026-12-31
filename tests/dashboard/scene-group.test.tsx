@@ -8,7 +8,7 @@ vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
 
 const size = { w: 800, h: 400 };
-/** Raid und Sub sind in „Gaming“ an, Bits ist aus; in „IRL“ sind alle aus. */
+/** Raid und Sub sind in „Gaming“ an, Bits ist aus; in „IRL“ liegt keiner. */
 function threeAlerts() {
   const bits = alertWith({ ...size, x: 60, y: 10, sw: 30 }, [], { id: 43, record_id: "rec-bits", name: "Bits" });
   return [alertWith({ ...size, x: 10, y: 20, sw: 40 }),
@@ -141,11 +141,11 @@ describe("Auswählen", () => {
     chooseAll();
     expect(count()).toHaveTextContent("3 Alerts gewählt");
     expect(row("41")).toHaveAccessibleName("Raid, läuft hier, gewählt");
-    expect(row("43")).toHaveAccessibleName("Bits, aus, gewählt");
+    expect(row("43")).toHaveAccessibleName("Bits, aus, nirgends zu sehen, gewählt");
     expect(target("43")).toHaveAccessibleName("Bits in der Szene, gewählt");
     fireEvent.click(row("43")!, { shiftKey: true });
     expect(count()).toHaveTextContent("2 Alerts gewählt");
-    expect(row("43")).toHaveAccessibleName("Bits, aus");
+    expect(row("43")).toHaveAccessibleName("Bits, aus, nirgends zu sehen");
   });
 
   it("nennt die volle Zahl, auch wenn die Suche Gewählte ausblendet", async () => {

@@ -37,7 +37,7 @@ describe("Plätze einer weiteren Szene", () => {
     drag("41", [50, 10]);
     await save();
     expect(server.sent).toEqual([{ method: "PUT", path: "/overlays/irl/content",
-      body: { alerts: [{ ...raid, placed: true, on: false, x: { from: 10, to: 15 }, y: { from: 20, to: 22 } }] } }]);
+      body: { alerts: [{ ...raid, x: { from: 10, to: 15 }, y: { from: 20, to: 22 } }] } }]);
     expect(target("41")).toHaveStyle({ left: "15%", top: "22%" });
     expect(server.alerts[0]!.doc.frame).toEqual({ w: 800, h: 400, x: 10, y: 20, sw: 40 });
     expect(server.alerts[0]!.places).toEqual([{ overlay: "main", on: true, place: { x: 10, y: 20, sw: 40 } },
@@ -133,7 +133,7 @@ describe("Zwei Personen", () => {
   it.each(["revision_conflict", "record_identity_conflict", "widget_not_placed"])("lädt nach %s alles neu und speichert nichts", async (error) => {
     await openScene("irl");
     server.alerts = [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: true, place: { x: 70, y: 5, sw: 25 } }], { revision: 8 }),
-      alertWith(undefined, [], { id: 42, record_id: "other", name: "Neu dazu" })];
+      alertWith(undefined, [{ overlay: "irl", on: true, place: null }], { id: 42, record_id: "other", name: "Neu dazu" })];
     server.refuse = () => { server.refuse = null; return Response.json({ error, kind: "alert", id: 41 }, { status: 409 }); };
     drag("41", [50, 0]);
     await save();

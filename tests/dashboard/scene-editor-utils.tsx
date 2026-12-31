@@ -98,7 +98,8 @@ export const widget = (places: WidgetView["places"], patch: Partial<WidgetView> 
 export function startServer(): void {
   Object.assign(server, {
     scenes: [scene(), irl()],
-    alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 })],
+    // In „IRL“ liegt er auch, dort ist er aus.
+    alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: false, place: null }])],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
     topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, sent: [], reads: [], gate: null, refuse: null,
     misread: null, topfiSettingsOpened: 0, alertsOpened: 0

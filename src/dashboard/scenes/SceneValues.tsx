@@ -15,8 +15,8 @@ interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "ho
   frameOf: (alert: EditorAlert) => AlertFrame;
   placeOf: (widget: WidgetView) => WidgetPlace;
   topfiFrame: TopfiFrame;
-  /** Nimmt ein Widget aus der Szene. */
-  onTakeOut: (widget: WidgetView) => void;
+  /** Nimmt einen Alert oder ein Widget aus der Szene. */
+  onTakeOut: (target: SceneTarget) => void;
 }
 
 const fields = [{ key: "x", name: "x", label: "X" }, { key: "y", name: "y", label: "Y" }, { key: "sw", name: "width", label: "Breite" }] as const;
@@ -47,8 +47,8 @@ export function SceneValues({ sceneSize, alerts, widgets, selectedId, frameOf, p
     </div>
     {selectedId === "topfi" && <span className="scene-values-note">{lowestY === null ? "Festes Widget, immer quadratisch."
       : `In dieser Szene reicht Topfi höchstens bis Y ${lowestY.toLocaleString("de", { maximumFractionDigits: 1 })}.`}</span>}
-    {widget && <button type="button" className="scene-take-out" data-scene-take-out aria-label={`Herausnehmen: ${name}`}
-      aria-disabled={isLocked || undefined} {...onceClicked(() => { if (!isLocked) onTakeOut(widget); })}>Herausnehmen</button>}
+    {selectedId !== "topfi" && <button type="button" className="scene-take-out" data-scene-take-out aria-label={`Herausnehmen: ${name}`}
+      aria-disabled={isLocked || undefined} {...onceClicked(() => { if (!isLocked) onTakeOut(selectedId); })}>Herausnehmen</button>}
   </div>;
 }
 

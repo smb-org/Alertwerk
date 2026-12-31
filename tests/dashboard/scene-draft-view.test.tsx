@@ -25,6 +25,7 @@ const hidden = () => [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 }
 
 describe("Zeilen der Liste", () => {
   it("nennt beim Alert das Ein- und Ausschalten und den neuen Platz, mit Regel und im Namen", async () => {
+    server.alerts = [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: true, place: null }])];
     await openScene("main");
     expect(row("41")).toHaveAccessibleName("Raid, läuft hier");
     expect(row("41")!.querySelector(".draft-mark")).toBeNull();
@@ -201,10 +202,15 @@ describe("„Gespeicherten Stand zeigen“", () => {
 describe("Meldungen", () => {
   it("nennen Konflikt, herausgefallene Elemente und Ablehnungen wie im Plan", () => {
     const draft = { ...emptyDraft("main"), topfi: { x: { from: 1, to: 2 } } };
-    expect(conflictText({ draft, removed: [], changed: [{ kind: "alert", record_id: "a", name: "Raid" }] }))
+    expect(conflictText({ draft, removed: [], changed: [{ kind: "alert", record_id: "a", name: "Raid" }], takenOut: [] }))
       .toBe("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal.");
-    expect(conflictText({ draft, removed: [], changed: [{ kind: "size" }] }))
+    expect(conflictText({ draft, removed: [], changed: [{ kind: "size" }], takenOut: [] }))
       .toBe("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Prüfe sie und speichere noch einmal.");
+    expect(conflictText({ draft, removed: [], changed: [], takenOut: ["Raid"] }))
+      .toBe("„Raid“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. Füge ihn wieder hinzu oder verwirf die Änderung.");
+    expect(conflictText({ draft, removed: [], changed: [{ kind: "size" }], takenOut: ["Raid", "Sub"] }))
+      .toBe("„Raid“, „Sub“ liegen nicht mehr in dieser Szene. Auch anderes wurde inzwischen geändert. Nichts ist gespeichert. " +
+        "Füge sie wieder hinzu oder verwirf die Änderung.");
     expect(removedText([{ kind: "alert", record_id: "a", name: "Raid", reason: "gone" },
       { kind: "widget", record_id: "w", name: "Hot Words", reason: "not_here" }]))
       .toBe("„Raid“ gibt es nicht mehr. „Hot Words“ liegt nicht mehr in dieser Szene.");

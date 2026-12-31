@@ -11,6 +11,8 @@ import { renderDashboard } from "./test-utils";
 
 const NOWHERE = "In keiner Szene eingeschaltet, ist nirgends zu sehen";
 
+const LIES_NOWHERE = "Liegt in keiner Szene, ist nirgends zu sehen";
+
 const scene = (key: string, name: string, topfi = false): OverlayInfo => ({ key, record_id: key === "main" ? null : `rec-${key}`,
   revision: key === "main" ? null : 1, name, w: 1920, h: 1080, url: `https://x.test/o/${key}`, alerts: 0, widgets: 0, topfi,
   connected: 0 });
@@ -73,6 +75,16 @@ describe("Galerie: Szenen je Alert", () => {
     expect(onOpenScene).toHaveBeenCalledWith(3, "main");
   });
 
+  it("sagt, wenn er in keiner Szene liegt, und führt sonst in eine, in der er liegt", async () => {
+    alerts = [{ ...alertIn(3, "Raid", []), places: [] }, { ...alertIn(4, "Sub", []), places: [{ overlay: "irl", on: false, place: null }] }];
+    await gallery();
+    expect(line(3)).toHaveTextContent(LIES_NOWHERE);
+    expect(line(4)).toHaveTextContent(NOWHERE);
+    fireEvent.click(screen.getByRole("button", { name: "Zu den Szenen: Raid" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zu den Szenen: Sub" }));
+    expect(onOpenScene.mock.calls).toEqual([[3, "main"], [4, "irl"]]);
+  });
+
   it("nennt bis zwei Szenen mit Namen, ab drei ihre Zahl mit allen Namen im Titel", async () => {
     scenes = [scene("main", "Gaming", true), scene("irl", "IRL"), scene("a", "Pause"), scene("b", "Ende"), scene("c", "Start")];
     alerts = [alertIn(3, "Raid", ["irl"]), alertIn(4, "Sub", ["main", "irl"]), alertIn(5, "Bits", ["main", "irl", "a", "b"]),
@@ -110,6 +122,31 @@ describe("Galerie: Szenen je Alert", () => {
     alerts = [sceneAlert({ id: 3 })];
     await gallery();
     expect(line(3)).toBeNull();
+  });
+});
+
+describe("Alert-Editor: nirgends zu sehen", () => {
+  const warning = () => document.querySelector("[data-editor-nowhere]");
+  async function editor(places: EditorAlert["places"]): Promise<void> {
+    alerts = [{ ...alertIn(3, "Raid", []), places }];
+    await gallery();
+    fireEvent.click(screen.getByRole("button", { name: "Raid öffnen" }));
+  }
+
+  it.each([[[], LIES_NOWHERE, "main"], [[{ overlay: "irl", on: false, place: null }], NOWHERE, "irl"]] as const)(
+    "warnt dauerhaft mit dem Weg in eine Szene: %j", async (places, text, target) => {
+      await editor([...places]);
+      expect(warning()).toHaveTextContent(`${text}. Zu den Szenen`);
+      fireEvent.click(within(warning() as HTMLElement).getByRole("button", { name: "Zu den Szenen" }));
+      expect(onOpenScene).toHaveBeenCalledWith(3, target);
+    });
+
+  it("sagt nichts, solange er irgendwo an ist oder noch nicht gespeichert ist", async () => {
+    await editor([{ overlay: "irl", on: true, place: null }]);
+    expect(warning()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Galerie" }));
+    fireEvent.click(document.querySelector("[data-alert-create]")!);
+    expect(warning()).toBeNull();
   });
 });
 
@@ -153,6 +190,13 @@ describe("Sprung „Zu den Szenen“", () => {
       .toHaveAttribute("aria-current", "true"));
     expect(app.calls.filter(({ method }) => method !== "GET")).toEqual([]);
   });
+
+  it("führt zu seiner Zeile unter „Nicht in dieser Szene“, wenn er in keiner liegt", async () => {
+    renderSceneSection({ ...sceneAlert(), places: [] } as EditorAlert);
+    fireEvent.click(await screen.findByRole("button", { name: "Zu den Szenen: Raid" }));
+    await waitFor(() => expect(document.querySelector('[data-away-id="41"]')).toHaveFocus());
+    expect(screen.getByRole("button", { name: "Hinzufügen: Raid" })).toBeInTheDocument();
+  });
 });
 
 describe("Regel-Editor: Alert, der nirgends an ist", () => {
@@ -175,6 +219,7 @@ describe("Regel-Editor: Alert, der nirgends an ist", () => {
     await editor([{ weight_pct: 50, actions: [{ type: "alert", alert_id: 3 }] },
       { weight_pct: 50, actions: [{ type: "alert", alert_id: 4 }] }]);
     await waitFor(() => expect(rows()[1]).toHaveTextContent(NOWHERE));
+    expect(rows()[1]).not.toHaveTextContent(LIES_NOWHERE);
     expect(rows()[0]).not.toHaveTextContent(NOWHERE);
     fireEvent.change(within(rows()[0]!).getByRole("combobox", { name: "Alert" }), { target: { value: "4" } });
     expect(rows()[0]).toHaveTextContent(NOWHERE);
@@ -182,6 +227,12 @@ describe("Regel-Editor: Alert, der nirgends an ist", () => {
     await waitFor(() => expect(sent.map(({ method }) => method)).toContain("PUT"));
     fireEvent.change(within(rows()[1]!).getByRole("combobox", { name: "Alert" }), { target: { value: "3" } });
     expect(rows()[1]).not.toHaveTextContent(NOWHERE);
+  });
+
+  it("sagt, wenn er in keiner Szene liegt", async () => {
+    alerts = [{ ...alertIn(4, "Neu", []), places: [] }];
+    await editor([{ weight_pct: 100, actions: [{ type: "alert", alert_id: 4 }] }]);
+    await waitFor(() => expect(rows()[0]).toHaveTextContent(LIES_NOWHERE));
   });
 
   it("warnt auch am Ersatz-Alert einer Topfi-Regel", async () => {

@@ -35,6 +35,12 @@ export async function switchAlert(page: Page, overlay: string, id: number, on: b
   await putContent(page, overlay, { alerts: [{ id, record_id, ...(here ? {} : { placed: true }), on, ...(place ? changes(now, place) : {}) }] });
 }
 
+/** Ein neuer Alert liegt nirgends. Schaltet den mit diesem Namen in der ersten Szene ein. */
+export async function alertIntoFirstScene(page: Page, name: string): Promise<void> {
+  const { alerts } = await read<{ alerts: Array<{ id: number; name: string }> }>(page, "/alerts");
+  await switchAlert(page, "main", alerts.find((alert) => alert.name === name)!.id, true);
+}
+
 async function widgetNow(page: Page, id: number): Promise<WidgetView> {
   const { widgets } = await read<{ widgets: WidgetView[] }>(page, "/widgets");
   return widgets.find((widget) => widget.id === id)!;

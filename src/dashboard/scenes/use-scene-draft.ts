@@ -12,7 +12,7 @@ import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { loadSceneContent, saveSceneContent, scenesQueryOptions, useSceneWrites } from "./scene-data";
 import { applyDraft, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeElement, pruneDraft, reconcileDraft, requestBody,
-  resizeScene, setAlertOn, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
+  resizeScene, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
 import { conflictText, removedText, saveRefusedText, sceneErrorText } from "./scene-texts";
@@ -74,10 +74,12 @@ export interface SceneEdits {
 
   /** Zu Beginn jeder Geste und Eingabe: hält fest, welcher Datensatz es ist und wo er gespeichert liegt. */
   hold: (target: SceneTarget) => HeldElement | null;
-  /** Jede dieser vier ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
+  /** Jede dieser fünf ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
   place: (moves: readonly SceneMove[]) => void;
   /** Die Augen von Alerts und Widgets. */
   switchOn: (targets: readonly SceneTarget[], on: boolean) => void;
+  /** Legt einen Alert in die Szene, eingeschaltet an seinem Platz, oder nimmt ihn heraus. */
+  putAlert: (alert: EditorAlert, isPlaced: boolean) => void;
   /** Legt ein Widget in die Szene, ausgeblendet am Startplatz, oder nimmt es heraus. */
   putWidget: (widget: WidgetView, isPlaced: boolean) => void;
   resize: (size: CanvasSize) => void;
@@ -92,7 +94,8 @@ type Phase = { kind: "open" } | { kind: "saving" } | { kind: "loading" | "failed
 
 const OPEN: Phase = { kind: "open" };
 /** Danach passt der Entwurf nicht mehr zum gespeicherten Stand. */
-const conflictCodes = new Set(["revision_conflict", "record_identity_conflict", "widget_not_placed", "alert_not_found", "widget_not_found"]);
+const conflictCodes = new Set(["revision_conflict", "record_identity_conflict", "widget_not_placed", "alert_not_placed",
+  "alert_not_found", "widget_not_found"]);
 /** Auch mit 5xx ist hier sicher, dass nichts gespeichert ist. */
 const refusedCodes = new Set(["change_log_failed", "authorization_unavailable"]);
 
@@ -350,6 +353,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const widget = stand.widgets?.find((item) => widgetTarget(item) === target);
     return widget ? setWidgetShown(next, stand, widget.record_id, on) : next;
   }, current)), [edit]);
+  const putAlert = useCallback((alert: EditorAlert, isPlaced: boolean): void =>
+    edit((current, stand) => setAlertPlaced(current, stand, alert.record_id, isPlaced)), [edit]);
   const putWidget = useCallback((widget: WidgetView, isPlaced: boolean): void =>
     edit((current, stand) => setWidgetPlaced(current, stand, widget.record_id, isPlaced)), [edit]);
   const showSaved = useCallback((isShown: boolean): void => {
@@ -368,7 +373,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     topfiFrame: view.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(saved.scenes),
     obsSize: isPeeking ? null : draft.size?.to ?? resized?.size ?? null, discards,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
-    ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putWidget, resize,
+    ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putAlert, putWidget, resize,
     moveTopfi: async () => {
       try { return (await moveTopfi.run({ overlay: key }))?.overlay === key; }
       catch { return false; }

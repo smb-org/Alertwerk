@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDraft, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeAlert, placeElement, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
-  resizeScene, rowChange, setAlertOn, setWidgetPlaced, setWidgetShown, type SceneData, type SceneDraft
+  resizeScene, rowChange, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, takenOutAlerts, type SceneData, type SceneDraft
 } from "../../src/dashboard/scenes/scene-draft";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
@@ -57,13 +57,6 @@ describe("only what was touched", () => {
     });
   });
 
-  it("puts an alert into the scene with its first switch or place there, off unless it was switched on", () => {
-    const saved = data({ alerts: [alert(1, "a", { places: [] })] });
-    expect(requestBody(setAlertOn(main(), saved, "a", true), saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, on: true }] });
-    expect(requestBody(placeAlert(emptyDraft("irl"), saved, "a", { x: 40 }), saved)).toEqual({
-      alerts: [{ id: 1, record_id: "a", placed: true, on: false, x: { from: 10, to: 40 } }] });
-  });
-
   it("keeps the first from", () => {
     const saved = data();
     const first = placeAlert(main(), saved, "a", { x: 40 });
@@ -93,6 +86,7 @@ describe("back to the start", () => {
   it.each<[string, (draft: SceneDraft) => SceneDraft, (draft: SceneDraft) => SceneDraft]>([
     ["alert eye", (d) => setAlertOn(d, saved, "a", false), (d) => setAlertOn(d, saved, "a", true)],
     ["alert place", (d) => placeAlert(d, saved, "a", { x: 40 }), (d) => placeAlert(d, saved, "a", { x: 10 })],
+    ["alert taken out", (d) => setAlertPlaced(d, saved, "a", false), (d) => setAlertPlaced(d, saved, "a", true)],
     ["widget eye", (d) => setWidgetShown(d, saved, "w", true), (d) => setWidgetShown(d, saved, "w", false)],
     ["widget place", (d) => placeWidget(d, saved, "w", { sw: 33 }), (d) => placeWidget(d, saved, "w", { sw: 20 })],
     ["widget taken out", (d) => setWidgetPlaced(d, saved, "w", false), (d) => setWidgetPlaced(d, saved, "w", true)],
@@ -171,6 +165,108 @@ describe("adding and taking out a widget", () => {
   });
 });
 
+describe("adding and taking out an alert", () => {
+  const onlyMain = [{ overlay: "main", on: true, place: null }];
+  const saved = freeze(data({ alerts: [alert(1, "a", { places: onlyMain }), alert(2, "b", { places: [] })] }));
+  const irl = () => emptyDraft("irl");
+  const shown = (draft: SceneDraft, stand: SceneData = saved) => applyDraft(freeze(draft), stand).alerts!;
+
+  it("adds it switched on at its frame, sends only placed, and takes it out again to an empty draft", () => {
+    let draft = setAlertPlaced(irl(), saved, "a", true);
+    expect(requestBody(draft, saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true }] });
+    expect(shown(draft)[0]!.places).toEqual([...onlyMain, { overlay: "irl", on: true, place: null }]);
+    draft = placeAlert(draft, saved, "a", { x: 40 });
+    draft = setAlertOn(draft, saved, "a", false);
+    expect(requestBody(draft, saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, on: false, x: { from: 10, to: 40 } }] });
+    expect(shown(draft)[0]!.places![1]).toEqual({ overlay: "irl", on: false, place: { x: 40, y: 20, sw: 30 } });
+    expect(requestBody(setAlertOn(draft, saved, "a", true), saved)!.alerts![0]).not.toHaveProperty("on");
+    expect(isEmptyDraft(setAlertPlaced(draft, saved, "a", false))).toBe(true);
+  });
+
+  it("sends only placed for one taken out, whatever was changed before", () => {
+    const changed = setAlertOn(placeAlert(main(), saved, "a", { x: 40 }), saved, "a", false);
+    const draft = setAlertPlaced(changed, saved, "a", false);
+    expect(requestBody(draft, saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: false }] });
+    expect(shown(draft)[0]!.places).toEqual([]);
+    expect(placeAlert(draft, saved, "a", { x: 50 })).toBe(draft);
+    expect(setAlertOn(draft, saved, "a", true)).toBe(draft);
+    expect(setAlertPlaced(draft, saved, "a", false)).toBe(draft);
+  });
+
+  it("changes nothing about one that is not in the scene", () => {
+    const draft = irl();
+    expect(setAlertOn(draft, saved, "a", true)).toBe(draft);
+    expect(placeAlert(draft, saved, "a", { x: 40 })).toBe(draft);
+    expect(setAlertPlaced(draft, saved, "a", false)).toBe(draft);
+    expect(setAlertPlaced(draft, saved, "gone", true)).toBe(draft);
+  });
+
+  it("puts the first scene first, also for one that was nowhere or came without places", () => {
+    const further = data({ alerts: [alert(1, "a", { places: [{ overlay: "irl", on: false, place: null }] }), alert(2, "b", { places: undefined })] });
+    expect(shown(setAlertPlaced(main(), further, "a", true), further)[0]!.places!.map(({ overlay }) => overlay)).toEqual(["main", "irl"]);
+    expect(shown(setAlertPlaced(main(), saved, "b", true))[1]!.places).toEqual(onlyMain);
+    expect(shown(setAlertPlaced(main(), further, "b", false), further)[1]!.places).toEqual([]);
+  });
+
+  it("survives a new stored state and is done once that has reached it", () => {
+    const added = placeAlert(setAlertPlaced(irl(), saved, "a", true), saved, "a", { x: 40 });
+    const out = setAlertPlaced(main(), saved, "a", false);
+    const renamed = data({ alerts: [alert(1, "a", { places: onlyMain, revision: 9 })] });
+    for (const draft of [added, out]) {
+      expect(pruneDraft(draft, renamed)).toBe(draft);
+      expect(reconcileDraft(draft, renamed)).toEqual({ draft, removed: [], changed: [], takenOut: [] });
+    }
+    const there = data({ alerts: [alert(1, "a", { places: [{ overlay: "irl", on: true, place: { x: 40, y: 20, sw: 30 } }] })] });
+    expect(isEmptyDraft(pruneDraft(added, there))).toBe(true);
+    expect(isEmptyDraft(pruneDraft(out, there))).toBe(true);
+  });
+
+  it("compares the place of one that someone else added meanwhile", () => {
+    const draft = placeAlert(setAlertPlaced(irl(), saved, "a", true), saved, "a", { x: 50 });
+    const there = data({ alerts: [alert(1, "a", { places: [{ overlay: "irl", on: true, place: { x: 8, y: 5, sw: 29 } }] })] });
+    const result = reconcileDraft(draft, there);
+    expect(result.changed).toEqual([{ kind: "alert", record_id: "a", name: "Alert a" }]);
+    expect(requestBody(result.draft, there)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 8, to: 50 } }] });
+  });
+});
+
+describe("an alert that someone else took out while it was changed here", () => {
+  const saved = freeze(data());
+  const changed = freeze(setAlertOn(placeAlert(emptyDraft("irl"), saved, "a", { x: 40 }), saved, "a", true));
+  const gone = freeze(data({ alerts: [alert(1, "a", { places: [{ overlay: "main", on: true, place: null }] })] }));
+
+  it("keeps the changes, names it and never adds it by itself", () => {
+    expect(pruneDraft(changed, gone)).toBe(changed);
+    expect(dropRemoved(changed, gone)).toEqual({ draft: changed, removed: [] });
+    expect(reconcileDraft(changed, gone)).toEqual({ draft: changed, removed: [], changed: [], takenOut: ["Alert a"] });
+    expect(takenOutAlerts(changed, gone)).toEqual(["Alert a"]);
+    expect(takenOutAlerts(changed, saved)).toEqual([]);
+    expect(rowChange(changed, gone, { kind: "alert", record_id: "a" })).toBe("taken_out_elsewhere");
+    expect(applyDraft(changed, gone).alerts![0]!.places).toEqual([{ overlay: "main", on: true, place: null }]);
+    expect(requestBody(changed, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", on: true, x: { from: 10, to: 40 } }] });
+    // Weiter ändern lässt er sich so nicht.
+    expect(placeAlert(changed, gone, "a", { x: 50 })).toBe(changed);
+  });
+
+  it("keeps what a gesture was changing when it was taken out", () => {
+    const held = holdElement("irl", saved, { kind: "alert", record_id: "a" })!;
+    const draft = placeElement(emptyDraft("irl"), gone, held, { x: 40 });
+    expect(takenOutAlerts(draft, gone)).toEqual(["Alert a"]);
+    expect(requestBody(draft, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 10, to: 40 } }] });
+  });
+
+  it("comes back with its changes only when it is added, and is forgotten when it is taken out", () => {
+    const added = setAlertPlaced(changed, gone, "a", true);
+    expect(requestBody(added, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, x: { from: 10, to: 40 } }] });
+    expect(isEmptyDraft(setAlertPlaced(changed, gone, "a", false))).toBe(true);
+  });
+
+  it("is an ordinary change again when someone puts it back", () => {
+    expect(pruneDraft(changed, saved)).toBe(changed);
+    expect(rowChange(changed, saved, { kind: "alert", record_id: "a" })).toBe("switched_on");
+  });
+});
+
 describe("only touched fields against a foreign change", () => {
   it("shows both and sends only x", () => {
     const saved = data();
@@ -203,7 +299,7 @@ describe("only touched fields against a foreign change", () => {
     const { draft: fitted, changed } = reconcileDraft(draft, lowered);
     expect(fitted.topfi).toEqual({ sw: { from: 20, to: 40 }, y: { from: 50, to: 312 / 1080 * 100 } });
     expect(changed).toEqual([{ kind: "topfi", name: "Topfi" }]);
-    expect(reconcileDraft(fitted, lowered)).toEqual({ draft: fitted, removed: [], changed: [] });
+    expect(reconcileDraft(fitted, lowered)).toEqual({ draft: fitted, removed: [], changed: [], takenOut: [] });
   });
 
   it("records an untouched topfi field that the own one pushes", () => {
@@ -252,7 +348,7 @@ describe("laying the draft over the data", () => {
 
   it("resizes the first scene and keeps an alert without places on in it", () => {
     const saved = data({ alerts: [alert(1, "a", { places: undefined })] });
-    const shown = applyDraft(resizeScene(setAlertOn(emptyDraft("irl"), saved, "a", true), saved, { w: 1600, h: 400 }), saved);
+    const shown = applyDraft(resizeScene(setAlertPlaced(emptyDraft("irl"), saved, "a", true), saved, { w: 1600, h: 400 }), saved);
     expect(shown.alerts![0]!.places).toEqual([{ overlay: "main", on: true, place: null }, { overlay: "irl", on: true, place: null }]);
     const first = applyDraft(resizeScene(main(), saved, { w: 1600, h: 400 }), saved);
     expect(first.mainSize).toEqual({ w: 1600, h: 400 });
@@ -403,6 +499,11 @@ describe("state of a row", () => {
     expect(at(setWidgetShown(main(), saved, "v", false), "widget", "v")).toBe("hidden");
     expect(at(placeWidget(main(), saved, "v", { x: 40 }), "widget", "v")).toBe("moved_shown");
     expect(at(placeWidget(main(), saved, "w", { x: 40 }), "widget", "w")).toBe("moved_hidden");
+    const away = data({ alerts: [alert(1, "a", { places: [] })] });
+    const joined = setAlertPlaced(main(), away, "a", true);
+    expect(rowChange(joined, away, { kind: "alert", record_id: "a" })).toBe("added");
+    expect(rowChange(setAlertOn(joined, away, "a", false), away, { kind: "alert", record_id: "a" })).toBe("added_off");
+    expect(at(setAlertPlaced(main(), saved, "a", false), "alert", "a")).toBe("taken_out");
     const added = setWidgetPlaced(irl(), saved, "w", true);
     expect(at(added, "widget", "w")).toBe("added");
     expect(at(setWidgetShown(added, saved, "w", true), "widget", "w")).toBe("added_shown");

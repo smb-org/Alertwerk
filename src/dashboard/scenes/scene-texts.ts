@@ -3,6 +3,7 @@ import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo 
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
 import { widgetErrorText } from "../widgets/widget-texts";
+import { scenesOfAlert, type PlacedAlert } from "./scene-places";
 import { isEmptyDraft, type Reconciled, type RemovedElement, type RowChange } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
@@ -39,8 +40,11 @@ export function sceneNamesText(keys: readonly string[], scenes: ReadonlyArray<Pi
   return `in ${keys.map((key) => scenes.find((scene) => scene.key === key)?.name ?? "gelöschte Szene").join(", ")}`;
 }
 
-/** Warnung in Galerie und Regel-Editor. */
-export const ALERT_NOWHERE_TEXT = "In keiner Szene eingeschaltet, ist nirgends zu sehen";
+/** Warnung, wo ein Alert steht, der nirgends spielt; `null`, wenn er irgendwo an ist. */
+export function alertNowhereText(alert: PlacedAlert): string | null {
+  if (scenesOfAlert(alert).length > 0) return null;
+  return `${alert.places?.length ? "In keiner Szene eingeschaltet" : "Liegt in keiner Szene"}, ist nirgends zu sehen`;
+}
 
 /** Meldung nach „An Inhalt anpassen“ im Alert-Editor, wenn der Alert auch in weiteren Szenen an ist. */
 export function cropElsewhereText(further: readonly string[], scenes: Parameters<typeof sceneNamesText>[1] | undefined): string {
@@ -54,8 +58,10 @@ const rowChangeTexts: Record<RowChange, string> = {
   shown: "wird eingeblendet",
   hidden: "wird ausgeblendet",
   added: "kommt dazu",
+  added_off: "kommt dazu, ausgeschaltet",
   added_shown: "kommt dazu, wird eingeblendet",
   taken_out: "wird herausgenommen",
+  taken_out_elsewhere: "inzwischen herausgenommen",
   moved_on: "läuft hier, neuer Platz",
   moved_off: "aus, neuer Platz",
   moved_shown: "eingeblendet, neuer Platz",
@@ -72,8 +78,16 @@ const NOT_SAVED = "Nichts ist gespeichert.";
 export const removedText = (removed: readonly RemovedElement[]): string => removed.map(({ name, reason }) =>
   reason === "gone" ? `„${name}“ gibt es nicht mehr.` : `„${name}“ liegt nicht mehr in dieser Szene.`).join(" ");
 
+/** Zu Alerts, die nebenan herausgenommen wurden, während sie hier geändert sind. */
+export const takenOutText = (names: readonly string[]): string =>
+  `${names.map((name) => `„${name}“`).join(", ")} ${names.length === 1 ? "liegt" : "liegen"} nicht mehr in dieser Szene.`;
+
 /** Nach dem Abgleich mit dem neu geladenen Stand, wenn der Server das Speichern abgelehnt hat. */
-export function conflictText({ draft, removed, changed }: Reconciled): string {
+export function conflictText({ draft, removed, changed, takenOut }: Reconciled): string {
+  if (takenOut.length > 0) {
+    const others = `${removed.length > 0 ? `${removedText(removed)} ` : ""}${changed.length > 0 ? "Auch anderes wurde inzwischen geändert. " : ""}`;
+    return `${takenOutText(takenOut)} ${others}${NOT_SAVED} Füge ${takenOut.length === 1 ? "ihn" : "sie"} wieder hinzu oder verwirf die Änderung.`;
+  }
   const isDone = isEmptyDraft(draft);
   const only = changed.length === 1 && changed[0]!.kind !== "size" ? changed[0]! : null;
   if (removed.length > 0 && changed.length === 0) {

@@ -180,6 +180,60 @@ describe("Jemand anderes war schneller", () => {
     clean();
   });
 
+  describe("und hat den Alert herausgenommen", () => {
+    const raid = { id: 41, record_id: "scene-alert-record" };
+    const takeOut = () => { server.alerts = [{ ...alertWith(frame), places: [], revision: 9 }]; };
+    const away = () => document.querySelector<HTMLElement>('[data-away-id="41"]');
+    const told = "„Raid“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. Füge ihn wieder hinzu oder verwirf die Änderung.";
+
+    it("behält die Änderung, nennt sie an der Zeile und legt ihn nicht von selbst zurück", async () => {
+      await openScene("main");
+      drag("41", [50, 0]);
+      takeOut();
+      await save();
+      expect(contents()).toEqual([{ alerts: [{ ...raid, x: { from: 10, to: 15 } }] }]);
+      expect(screen.getByText(told)).toBeInTheDocument();
+      expect(row("41")).toBeNull();
+      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, inzwischen herausgenommen, deine Änderung ist nicht gespeichert");
+      expect(document.querySelector(".scene-placement-status")).toHaveTextContent("„Raid“ liegt nicht mehr in dieser Szene.");
+      // Auch noch einmal Speichern holt ihn nicht zurück.
+      await save();
+      expect(contents()[1]!.alerts![0]).not.toHaveProperty("placed");
+      expect(server.alerts[0]!.places).toEqual([]);
+      expect(away()).toHaveTextContent("inzwischen herausgenommen");
+    });
+
+    it("bringt ihn mit „Hinzufügen“ samt der Änderung zurück", async () => {
+      await openScene("main");
+      drag("41", [50, 0]);
+      takeOut();
+      await save();
+      fireEvent.click(button("Hinzufügen: Raid"));
+      expect(target("41")).toHaveStyle({ left: "15%" });
+      await save();
+      expect(contents()[1]).toEqual({ alerts: [{ ...raid, placed: true, x: { from: 10, to: 15 } }] });
+      expect(server.alerts[0]!.doc.frame!.x).toBe(15);
+      clean();
+    });
+
+    it("vergisst die Änderung mit „Verwerfen“, und die Zeile behält den Fokus", async () => {
+      await openScene("main");
+      fireEvent.click(eye("41"));
+      fireEvent.click(eye("widget:7"));
+      takeOut();
+      await save();
+      const drop = button("Änderung verwerfen: Raid");
+      drop.focus();
+      fireEvent.click(drop);
+      expect(away()).toHaveFocus();
+      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, nirgends zu sehen");
+      expect(isOn("widget:7")).toBe(false);
+      await save();
+      expect(contents()[1]).toEqual({ widgets: [{ id: 7, record_id: "record-a", shown: false }] });
+      clean();
+    });
+  });
+
   /** Was jemand anderes gerade geändert hat, kommt mit der nächsten Abfrage an. */
   async function refetch(client: QueryClient): Promise<void> {
     await act(async () => { await Promise.all([keys.alerts("1234"), keys.widgets("1234"), keys.topfi("1234")].map((queryKey) =>
@@ -538,7 +592,7 @@ describe("Was sofort gilt", () => {
     expect(target("41")).toHaveStyle({ left: "15%" });
     await waitFor(() => expect(saveButton()).toBeEnabled());
     await save();
-    expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", placed: true, on: false, x: { from: 10, to: 15 } }] }]);
+    expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 10, to: 15 } }] }]);
     clean();
   });
 

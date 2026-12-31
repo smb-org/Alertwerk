@@ -14,7 +14,8 @@ import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, widgetTarget,
   type SceneRequest, type SceneTarget } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { movePlaces, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { inSceneText } from "./scene-texts";
+import { takenOutAlerts } from "./scene-draft";
+import { inSceneText, takenOutText } from "./scene-texts";
 import { SceneGroup } from "./SceneGroup";
 import { SceneHead } from "./SceneHead";
 import { SceneList } from "./SceneList";
@@ -63,11 +64,12 @@ export function SceneEditor(props: SceneEditorProps) {
 const addedRequests = new WeakSet<SceneRequest>();
 
 /** Kopf, Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
-function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts, media, topfiSubtitles,
+function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts: allAlerts, media, topfiSubtitles,
   topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenWidget,
   onOpenTopfiSettings }: SceneEditorProps) {
   const { widgets: allWidgets, topfiScene, scenes, settled, isLocked, obsSize, message, remedy } = edits;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
+  const alerts = useMemo(() => allAlerts.filter((alert) => alertInScene(alert, sceneKey).isPlaced), [allAlerts, sceneKey]);
   const hasTopfi = topfiScene === sceneKey;
   const isMain = sceneKey === MAIN_SCENE;
   /** Jedes Ziel in der Reihenfolge der Liste. */
@@ -147,7 +149,14 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    if (!active || !request || typeof request.target === "number" || focusedRequestId.current === request.id) return;
+    if (!active || !request || focusedRequestId.current === request.id) return;
+    if (typeof request.target === "number") {
+      // Ein Alert ist in der Liste gewählt. Nur wenn er nicht in dieser Szene liegt, geht der Fokus auf seine Zeile dort.
+      if (requestLoading) return;
+      focusedRequestId.current = request.id;
+      focusAwayRow(request.target);
+      return;
+    }
     // Abgelehnt: Der Fokus bleibt, wo er ist.
     if (isRefused) { focusedRequestId.current = request.id; return; }
     // Solange das Ziel lädt, hält die Überschrift den Fokus. Steht er danach woanders, bleibt er dort.
@@ -159,13 +168,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     // Nicht auf die Zeile unter „Nicht in dieser Szene“: Von dort verschwindet es gleich.
     if (isAwaitingAdd) { headingRef.current?.focus({ preventScroll: true }); return; }
     const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${request.target}"]`);
-    const away = frame ? null : document.querySelector<HTMLElement>(`[data-away-id="${request.target}"]`);
-    if (away) {
-      // Es liegt nicht in dieser Szene: Der Fokus geht auf seine Zeile, nicht auf ihren Knopf.
-      away.scrollIntoView({ block: "center" });
-      away.focus({ preventScroll: true });
-      return;
-    }
+    if (!frame && focusAwayRow(request.target)) return;
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
     if (stage) scrollToStage(stage);
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
@@ -196,12 +199,21 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing({ target: widgetTarget(widget) });
   }
 
-  function takeOut(widget: WidgetView): void {
-    edits.putWidget(widget, false);
+  function addAlert(alert: EditorAlert): void {
+    edits.putAlert(alert, true);
+    setComing({ target: alert.id });
+  }
+
+  function takeOut(target: SceneTarget): void {
+    const alert = alerts.find(({ id }) => id === target);
+    const widget = widgets.find((item) => widgetTarget(item) === target);
+    if (alert) edits.putAlert(alert, false);
+    else if (widget) edits.putWidget(widget, false);
     setLanding((count) => count + 1);
   }
 
-  const note = message ?? (edits.isPeeking ? "Das ist der gespeicherte Stand."
+  const takenOut = edits.isPeeking ? [] : takenOutAlerts(edits.draft, edits.saved);
+  const note = message ?? (takenOut.length > 0 ? `${takenOutText(takenOut)} Deine Änderung ist nicht gespeichert.` : undefined) ?? (edits.isPeeking ? "Das ist der gespeicherte Stand."
     : edits.isDirty ? "Noch nicht gespeichert: Im Stream gilt der alte Stand." : undefined);
 
   return <div className="scene-overview" data-scene-overview data-peek={edits.isPeeking ? "" : undefined}>
@@ -246,13 +258,21 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} edits={edits}
       selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} stageTargets={stageTargets}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget} onTakeOut={takeOut}>
-      <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={alerts} widgets={allWidgets} topfiScene={topfiScene}
+      <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={allAlerts} widgets={allWidgets} topfiScene={topfiScene}
         selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} edits={edits}
         onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
-        onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
+        onSolo={setIsSolo} onAddWidget={addWidget} onAddAlert={addAlert} onOpenTopfiSettings={onOpenTopfiSettings}
         onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing({ target: "topfi" }); }); }} />
     </SceneWorkspace>
   </div>;
+}
+
+/** Es liegt nicht in dieser Szene: Der Fokus geht auf seine Zeile, nicht auf ihren Knopf. `false`, wenn es keine hat. */
+function focusAwayRow(target: SceneTarget): boolean {
+  const away = document.querySelector<HTMLElement>(`[data-away-id="${String(target)}"]`);
+  away?.scrollIntoView({ block: "center" });
+  away?.focus({ preventScroll: true });
+  return away !== null;
 }
 
 /** Holt die Bühne ganz unter Kopfzeile und Reiter ins Bild. */
@@ -275,8 +295,8 @@ function scrollToStage(stage: HTMLElement): void {
 
 interface SceneWorkspaceProps {
   sceneKey: string;
+  /** Nur die Alerts und Widgets, die in dieser Szene liegen. */
   alerts: readonly EditorAlert[];
-  /** Nur die Widgets, die in dieser Szene liegen. */
   widgets: readonly WidgetView[];
   hasTopfi: boolean;
   media: readonly EditorMedia[];
@@ -297,7 +317,7 @@ interface SceneWorkspaceProps {
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
   onOpenWidget: (id: number) => void;
-  onTakeOut: (widget: WidgetView) => void;
+  onTakeOut: (target: SceneTarget) => void;
   /** Die Liste unter den Zahlenfeldern. */
   children: ReactNode;
 }

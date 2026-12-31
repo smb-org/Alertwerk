@@ -14,18 +14,25 @@ export interface PlacedAlert {
 
 type Place = NonNullable<AlertPlaceInfo["place"]>;
 
-/** Ohne Eintrag aus; ohne eigenen Platz gilt `frame`, sonst links oben in voller Breite. Ohne `places`: nur erste Szene. */
-export function alertInScene({ doc, places }: PlacedAlert, key: string): { on: boolean; place: Place } {
+/**
+ * Ohne Eintrag liegt er nicht dort, und `place` ist, wo er hinkäme. Ohne eigenen Platz gilt `frame`, sonst links oben in
+ * voller Breite. Ohne `places`: nur erste Szene.
+ */
+export function alertInScene({ doc, places }: PlacedAlert, key: string): { isPlaced: boolean; on: boolean; place: Place } {
   const entry = places?.find((item) => item.overlay === key);
   const frame = doc?.frame;
   const place = entry?.place ?? (frame ? { x: frame.x, y: frame.y, sw: frame.sw } : { x: 0, y: 0, sw: 100 });
-  return { on: places ? entry?.on === true : key === MAIN_SCENE, place };
+  const isOnlyMain = !places && key === MAIN_SCENE;
+  return { isPlaced: isOnlyMain || entry !== undefined, on: isOnlyMain || entry?.on === true, place };
 }
 
 /** Schlüssel der Szenen, in denen der Alert an ist. */
 export function scenesOfAlert({ places }: PlacedAlert): string[] {
   return places ? places.filter((item) => item.on).map((item) => item.overlay) : [MAIN_SCENE];
 }
+
+/** Wo es mit einem Alert weitergeht: die erste Szene, in der er liegt, an oder aus, sonst die erste des Kanals. */
+export const sceneToShow = ({ places }: PlacedAlert): string => places?.[0]?.overlay ?? MAIN_SCENE;
 
 /** Die eine Szene, in der Topfi liegt; solange die Liste fehlt, gilt die erste. */
 export function sceneOfTopfi(scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "topfi">> | undefined): string {

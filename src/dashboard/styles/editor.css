@@ -315,6 +315,12 @@
 .editor-notes{color:var(--color-muted)}
 .editor-notes :is(.editor-test-hint,[data-editor-clip-hint]){color:var(--color-ink)}
 
+.editor-notes .editor-nowhere{display:flex;align-items:flex-start;gap:6px;color:var(--color-ink)}
+.editor-nowhere>.icon{flex:none;margin-top:1px;color:var(--color-signal)}
+.editor-workspace .editor-nowhere button{position:relative;display:inline;min-height:0;height:auto;padding:0;border:0;border-radius:0;background:transparent;color:var(--color-signal);font:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.editor-nowhere button::after{position:absolute;inset:-9px 0;content:""}
+@media(max-width:899px){.editor-nowhere button::after{inset:-13px 0}}
+
 /* Platzhalter als lesbare Wörter */
 .editor-properties .placeholder-chips{display:flex;flex-wrap:wrap;gap:2px 4px;margin:0 0 8px}
 .editor-properties .placeholder-chips>span{flex:0 0 100%;color:var(--color-muted);font-size:12px}

@@ -174,10 +174,11 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   const main = await openOverlay(context, await mainUrl(page));
   const further = await openOverlay(context, scene.url!);
   const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
-  // Im Stream passiert erst mit „Speichern“ etwas: Widget einblenden und Alert einschalten in einer Anfrage.
+  // Im Stream passiert erst mit „Speichern“ etwas: Widget einblenden und Alert hinzufügen in einer Anfrage.
   await eye(page, `${widget.name} in ${scene.name} einblenden`).click();
   // „Nur diesen zeigen“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
-  await eye(page, `${MARK} Alert in ${scene.name} einschalten`).click();
+  await page.getByRole("button", { name: `Hinzufügen: ${MARK} Alert`, exact: true }).click();
+  await expect(eye(page, `${MARK} Alert in ${scene.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
   await expect(shownOn(further.overlay)).toHaveCount(0);
   await saveScene(page);
   await expect(shownOn(further.overlay)).toBeVisible();
@@ -392,6 +393,155 @@ test("an alert that is on in no scene is warned about in the gallery and the rul
   await openView(page, "rules");
   await expect(page.locator("[data-scene-note]")).toHaveCount(0);
 });
+
+test("a new alert lies nowhere: every place says so, „Hinzufügen“ and „Speichern“ let it play, taken out it is refused", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await signIn(page);
+  await onlyFirstScene(page);
+  const { overlay } = await openOverlay(context, await mainUrl(page));
+  const name = `${MARK} Neuling`;
+  const nowhere = "Liegt in keiner Szene, ist nirgends zu sehen";
+
+  await openView(page, "alerts");
+  await page.locator("[data-alert-create]").click();
+  await page.locator("[data-alert-name]").fill(name);
+  // Ein neuer Alert ist leer.
+  await page.locator(".layer-add-menu summary").click();
+  await page.locator('[data-add-layer="shape"]').click();
+  const gallery = (alert: number) => page.locator(`[data-alert-id="${String(alert)}"] [data-alert-scenes]`);
+  const editor = page.locator("[data-editor-nowhere]");
+  const desk = page.locator("[data-desk-unseen]");
+  await expect(editor).toHaveCount(0);
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+  await expect(editor).toContainText(nowhere);
+  const { id } = (await alertsOf(page)).find((alert) => alert.name === name)!;
+  await api(page, "POST", "/rules", { event_type: "alertwerk.test", name: `${MARK} Neuling-Regel`,
+    enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: id }] }], expected_revision: 0 });
+  await page.reload();
+  await openView(page, "alerts");
+  await expect(gallery(id)).toContainText(nowhere);
+  await openView(page, "desk");
+  await expect(desk).toContainText(`„${name}“: ${nowhere}.`);
+
+  // Der Sprung führt auf seine Zeile, mit einem Tab zum Knopf.
+  await page.getByRole("button", { name: `Zu den Szenen: ${name}`, exact: true }).click();
+  const away = page.locator(`[data-scene-list] [data-away-id="${String(id)}"]`);
+  await expect(away).toBeFocused();
+  await expect(away).toContainText("nirgends zu sehen");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: `Hinzufügen: ${name}`, exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  // Dort verschwindet die Zeile, der Fokus geht mit nach oben.
+  await expect(rowOf(page, id)).toBeFocused();
+  await expect(page.locator(`[data-scene-stage] [data-scene-id="${String(id)}"]`)).toBeVisible();
+  const status = async () => statusOf(page, "POST", "/test", { type: "alertwerk.test", force_alert_id: id, run_fx: false });
+  expect(await status()).toBe(409);
+  await saveScene(page);
+  await expect(rowOf(page, id)).toContainText("läuft hier");
+  await playTest(page, id);
+  await expect(overlay.locator("#canvas .aw-layer").first()).toBeVisible();
+  await expect(overlay.locator("#canvas .aw-layer")).toHaveCount(0, { timeout: 30_000 });
+
+  await page.getByRole("button", { name: `Herausnehmen: ${name}`, exact: true }).click();
+  await expect(away).toContainText("dann nirgends zu sehen");
+  expect(await scenesOfAlert(page, id)).toEqual(["main"]);
+  await saveScene(page);
+  expect(await scenesOfAlert(page, id)).toEqual([]);
+  const refused = await send(page, "POST", "/test", { type: "alertwerk.test", force_alert_id: id, run_fx: false });
+  expect({ status: refused.status, error: (JSON.parse(refused.text) as { error: string }).error })
+    .toEqual({ status: 409, error: "alert_not_in_scene" });
+  await openView(page, "alerts");
+  await expect(gallery(id)).toContainText(nowhere);
+});
+
+const scenesOfAlert = async (page: Page, id: number): Promise<string[]> =>
+  (await api<{ places: Array<{ overlay: string }> }>(page, "GET", `/alerts/${String(id)}`)).places.map(({ overlay }) => overlay);
+
+for (const [way, button] of [["added again", "Hinzufügen"], ["discarded", "Änderung verwerfen"]] as const) {
+  test(`an alert moved here while another tab takes it out does not come back by itself and can be ${way}`, async ({ page, context }) => {
+    await page.setViewportSize({ width: 1519, height: 739 });
+    await signIn(page);
+    const name = `${MARK} Umstritten`;
+    const id = await addAlert(page, name, "Umstritten");
+    await page.reload();
+    await openScene(page);
+    await waitForPlacements(page);
+    await rowOf(page, id).click();
+    const x = page.locator(`[data-scene-field="x"][data-scene-id="${String(id)}"]`);
+    await x.fill("33");
+    await x.press("Tab");
+
+    const other = await context.newPage();
+    await other.goto(page.url());
+    await waitForPlacements(other);
+    await rowOf(other, id).click();
+    await other.getByRole("button", { name: `Herausnehmen: ${name}`, exact: true }).click();
+    await saveScene(other);
+    await other.close();
+
+    // Der erste Tab weiß noch nichts davon: Der Server lehnt ab, und nichts kommt still zurück.
+    await page.bringToFront();
+    const answer = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/overlays/main/content"));
+    await page.locator("[data-page-save]").click();
+    expect((await answer).status()).toBe(409);
+    const away = page.locator(`[data-scene-list] [data-away-id="${String(id)}"]`);
+    await expect(away).toContainText("inzwischen herausgenommen");
+    await expect(away).toContainText("deine Änderung ist nicht gespeichert");
+    await expect(page.locator("[data-page-save]")).toBeVisible();
+    expect(await scenesOfAlert(page, id)).toEqual([]);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/konflikt-1519.png` });
+
+    await page.getByRole("button", { name: `${button}: ${name}`, exact: true }).click();
+    if (way === "discarded") {
+      await expect(away).toBeFocused();
+      await expect(page.locator("[data-page-save]")).toBeHidden();
+      expect(await scenesOfAlert(page, id)).toEqual([]);
+      return;
+    }
+    await expect(x).toHaveValue("33");
+    await saveScene(page);
+    expect(await scenesOfAlert(page, id)).toEqual(["main"]);
+    expect((await alertsOf(page)).find((alert) => alert.id === id)!.doc.frame!.x).toBe(33);
+  });
+}
+
+for (const [width, height] of [[1519, 739], [390, 740]] as const) {
+  test(`a hundred alerts outside the scene scroll with the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    await addAlert(page, `${MARK} Vorlage`, "Text");
+    // Hundert Kopien nur für die Ansicht: Der Server bekommt sie nie.
+    await page.route("**/api/c/4567/alerts", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = await response.json() as { alerts: Array<Stored & { places: unknown[] }> };
+      const sample = body.alerts.find((alert) => alert.name === `${MARK} Vorlage`)!;
+      const copies = Array.from({ length: 100 }, (_, index) => ({ ...sample, id: 90_000 + index, record_id: `kopie-${String(index)}`,
+        name: `Kopie ${String(index)} mit einem Namen, der nicht in die Zeile passt`, places: [] }));
+      await route.fulfill({ response, json: { ...body, alerts: [...body.alerts, ...copies] } });
+    });
+    await page.reload();
+    await openScene(page);
+    await waitForPlacements(page);
+    const rows = page.locator("[data-scene-list] .scene-away-row");
+    await expect(rows.filter({ hasText: "Kopie" })).toHaveCount(100);
+    const { sideways, scrollers, sticking } = await layoutOf(page);
+    expect({ sideways, sticking }).toEqual({ sideways: [], sticking: [] });
+    expect(scrollers.filter((item) => item !== "Seite")).toEqual([]);
+    if (width < 900) {
+      for (const button of await rows.filter({ hasText: "Kopie 7 " }).getByRole("button").all()) {
+        const box = (await button.boundingBox())!;
+        expect(Math.min(box.width, box.height), (await button.textContent()) ?? "").toBeGreaterThanOrEqual(44);
+      }
+    }
+    await page.getByRole("searchbox", { name: "Platzierungen suchen" }).fill("Kopie 42");
+    await expect(rows).toHaveCount(1);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/hundert-${String(width)}.png`, fullPage: true });
+  });
+}
 
 test("a widget in two scenes says where it is shown, and „Überall einblenden“ reaches both pages", async ({ page, context }) => {
   await signIn(page);
