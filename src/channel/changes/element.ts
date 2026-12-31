@@ -47,15 +47,15 @@ export function changeElement<T>(ctx: ChangeContext, change: SingleChange, apply
  * Changes several elements with `apply` and writes one entry with the state of each before, so they belong together.
  * Otherwise like `changeElement`.
  */
-export function changeElements(ctx: ChangeContext, change: { elements: ReadonlyArray<Pick<SingleChange, "kind" | "key">>;
+export function changeElements(ctx: ChangeContext, change: { elements: ReadonlyArray<Pick<SingleChange, "kind" | "key" | "secret">>;
   action: ChangeAction; actor: ChangeActor; now: number }, apply: () => void): void {
   const read = (): Array<ElementState | null> =>
     recording(() => change.elements.map(({ kind, key }) => readElementState(ctx, kind, key)));
   const before = read();
   apply();
   const after = read();
-  const elements = recording(() => change.elements.map(({ kind, key }, index) =>
-    elementChange(kind, key, before[index]!, after[index]!)));
+  const elements = recording(() => change.elements.map(({ kind, key, secret }, index) =>
+    withSecret(elementChange(kind, key, before[index]!, after[index]!), secret)));
   recordChange(ctx, { actor: change.actor, now: change.now, action: change.action, elements });
 }
 

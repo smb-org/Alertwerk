@@ -394,7 +394,8 @@ describe("zurückholen", () => {
     const found = await plan(channel, seq, made);
     expect(found).toMatchObject({ applicable: true, status: "limited", codes: ["address_kept"] });
     await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: found.id });
-    expect(await listed(channel)).toEqual({ ...changed, settings: made.settings, revision: Number(changed.revision) + 1 });
+    expect(await listed(channel)).toEqual({ ...changed, settings: made.settings, content_print: made.content_print,
+      revision: Number(changed.revision) + 1 });
     expect((await addressesOf(channel))[made.record_id as string]).toEqual({ address: OTHER, revision: changed.revision });
     // Jetzt ist sonst alles wie davor.
     expect(await plan(channel, seq, made)).toMatchObject({ applicable: false, status: "impossible", codes: ["address_kept"] });

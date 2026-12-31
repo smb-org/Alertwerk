@@ -18,7 +18,7 @@ const fillerText = "Nur ein einzelnes Wort bis 25 Zeichen, kein Link und kein Sm
 function widget(patch: Partial<WidgetView> = {}): WidgetView {
   return {
     id: 7, record_id: "record-a", revision: 3, kind: "hot_words", name: "Hot Words", settings: { ...defaultHotWordsSettings() },
-    place: DEFAULT_WIDGET_PLACE, live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch
+    place: DEFAULT_WIDGET_PLACE, live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, content_print: "abdruck", address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch
   };
 }
 

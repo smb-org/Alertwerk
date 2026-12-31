@@ -1,7 +1,8 @@
 import type { ChangeActor, ChangeActorRole } from "../../shared/changes";
-import type { OverlayInfo } from "../../shared/overlays";
+import type { OverlayInfo, SceneContent } from "../../shared/overlays";
+import { WIDGET_LIMIT } from "../../shared/widgets";
 import { AuthorizationError } from "../changes/authorize";
-import { MAIN_OVERLAY } from "../constants";
+import { ALERT_LIMIT, MAIN_OVERLAY, WIDGET_REQUEST_BYTES } from "../constants";
 import { socketOverlay } from "../delivery";
 import { apiError, apiJson, apiValidation, closeSocket, noStoreHeaders, readApiJson } from "../helpers";
 import type { StoreFailure } from "../store-failure";
@@ -16,8 +17,7 @@ import { createOverlay, deleteOverlay, listOverlays, rotateOverlayLink, updateOv
 import { topfiOverlay } from "./topfi";
 
 const OVERLAY_REQUEST_BYTES = 2 * 1024;
-/** An alert takes at most about 350 bytes with all its numbers at full length, and a request may name `ALERT_LIMIT` of them. */
-const CONTENT_REQUEST_BYTES = 64 * 1024;
+const CONTENT_REQUEST_BYTES = contentRequestBytes();
 
 export interface OverlayRouteContext extends SaveContentContext {
   /**
@@ -107,6 +107,23 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
   return null;
 }
 
+/**
+ * The longest text of a `SceneContent`: as many alerts and widgets as there can be, each with everything it can have, and
+ * for each widget `WIDGET_REQUEST_BYTES` for `content` and `address`. So whatever is valid fits, and what is too long for a
+ * widget is refused for that widget.
+ */
+function contentRequestBytes(): number {
+  // No number has a longer text in JSON.
+  const number = -0.000_001_234_567_890_123_456_7;
+  const change = { from: number, to: number };
+  const place = { x: change, y: change, sw: change };
+  const element = { id: Number.MAX_SAFE_INTEGER, record_id: "0".repeat(36), placed: false, ...place };
+  const size = { w: number, h: number };
+  const longest: SceneContent = { size: { from: size, to: size }, alerts: Array(ALERT_LIMIT).fill({ ...element, on: false }),
+    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: false }), topfi: place };
+  return JSON.stringify(longest).length + WIDGET_LIMIT * WIDGET_REQUEST_BYTES;
+}
+
 /** Turns stored scenes into what a client may see of them: only what is named here. */
 function describer(ctx: OverlayRouteContext): (overlay: StoredOverlay) => StoredOverlayInfo {
   const pages = countPages(ctx.widgetSockets());
@@ -140,6 +157,6 @@ function done(): Response {
   return new Response(null, { status: 204, headers: noStoreHeaders() });
 }
 
-function refuse({ error, status, fields, kind, id, revision, record_id }: StoreFailure): Response {
-  return apiError(error, status, { fields, kind, id, revision, record_id });
+function refuse({ error, status, fields, kind, id, part, revision, record_id }: StoreFailure): Response {
+  return apiError(error, status, { fields, kind, id, part, revision, record_id });
 }

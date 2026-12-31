@@ -23,7 +23,7 @@ const live = { shown_at: Date.UTC(2026, 0, 2, 20, 15), hide_at: Date.UTC(2036, 0
 function page(patch: Partial<WidgetView> = {}): WidgetView {
   return { id: 7, record_id: "record-a", revision: 3, kind: "web_page", name: "Seite", settings: { w: 800, h: 600 },
     place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed", overlay_outdated: false, overlay_denied: false,
-    address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch };
+    content_print: "abdruck", address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch };
 }
 const entered = (patch: Partial<WidgetView> = {}) => page({ address_host: "widget.example", address_revision: 2, ...patch });
 

@@ -1,7 +1,7 @@
 import type { ChangesCaller, ChatSlots } from "./changes-api";
 import { channelRequest } from "./channel-request";
+import { WIDGET_REQUEST_BYTES } from "./channel/constants";
 import { apiError, readApiJson } from "./channel/helpers";
-import { WIDGET_REQUEST_BYTES } from "./channel/widgets/routes";
 import { widgetKindInfo } from "./shared/widgets";
 
 /** What these routes need of the `ChannelObject`. */

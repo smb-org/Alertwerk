@@ -322,7 +322,7 @@ describe("Ein Aufruf", () => {
       expect(await raw(channel, overlay, { alerts: [base] }), overlay).toEqual(refused(404, "overlay_not_found"));
     }
     expect(await raw(channel, "main", { alerts: [base], doc: {} })).toEqual(invalid("doc", "unknown_key"));
-    expect(await raw(channel, "main", { alerts: "x".repeat(70_000) })).toEqual(refused(413, "body_too_large"));
+    expect(await raw(channel, "main", { alerts: "x".repeat(400_000) })).toEqual(refused(413, "body_too_large"));
     expect(await everything(channel)).toEqual(before);
   });
 

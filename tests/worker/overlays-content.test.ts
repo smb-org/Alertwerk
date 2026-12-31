@@ -651,7 +651,7 @@ describe("Anfrage", () => {
       [{ topfi: { x: change(1, 101) } }, "topfi.x", "range"], [{ topfi: { sw: change(1, 5) } }, "topfi.sw", "range"], [{ topfi: { y: change(1, 95) } }, "topfi.y", "range"]
     ];
     for (const [body, field, code] of cases) expect(await put(channel, "main", body), JSON.stringify(body).slice(0, 200)).toEqual(invalid(field, code));
-    expect(await put(channel, "main", { name: "x".repeat(70_000) })).toEqual(refused(413, "body_too_large"));
+    expect(await put(channel, "main", { name: "x".repeat(400_000) })).toEqual(refused(413, "body_too_large"));
     expect(await everything(channel)).toEqual(before);
   });
 

@@ -188,6 +188,11 @@ export function apiError(error: string, status: number, extra: Record<string, un
   return apiJson({ error, ...extra }, status);
 }
 
+/** Whether `value` is an object without any other keys than these. */
+export function hasOnly(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return isRecord(value) && Object.keys(value).every((key) => keys.includes(key));
+}
+
 export function apiValidation(fields: Array<{ field: string; code: string }>): Response {
   return apiJson({ error: "validation_failed", fields }, 400);
 }

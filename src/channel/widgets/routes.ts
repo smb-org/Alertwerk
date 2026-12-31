@@ -1,13 +1,12 @@
 import type { ChangeActor } from "../../shared/changes";
 import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "../changes/chat-activation";
+import { WIDGET_REQUEST_BYTES } from "../constants";
 import { apiError, apiJson, apiValidation, noStoreHeaders, readApiJson } from "../helpers";
 import { identityConflict } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { hideWidget, sendWidgets, showWidget } from "./live";
 import { createWidget, deleteWidget, listWidgets, readWidgets, updateWidget, type WidgetResult } from "./store";
-
-export const WIDGET_REQUEST_BYTES = 16 * 1024;
 
 export interface WidgetRouteContext extends WidgetContext, RuleNeedsContext {
   invalidateRuleCache(): void;

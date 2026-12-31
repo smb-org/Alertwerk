@@ -65,6 +65,8 @@ export interface WidgetView {
   kind: string;
   name: string;
   settings: Record<string, unknown>;
+  /** Fingerabdruck von Name und Einstellungen; Platz, Auge und Adresse zählen nicht. */
+  content_print: string;
   /** Platz in der ersten Szene; ohne einen dort der Standardplatz. */
   place: WidgetPlace;
   /** Die Szenen, in denen es liegt, die erste vorn. */

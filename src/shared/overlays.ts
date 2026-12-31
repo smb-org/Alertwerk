@@ -69,8 +69,18 @@ export interface AlertContentChange extends PlaceChange { id: number; record_id:
 /**
  * Ein Widget in `SceneContent`. `placed`: ob es hier liegen soll. Ein neu hinzugefügtes liegt auf `DEFAULT_WIDGET_PLACE`,
  * soweit kein Feld etwas anderes nennt; `from` zählt dann nicht. `shown`: ob es hier eingeblendet sein soll.
+ * `content` und `address` gelten in allen Szenen und gehen nur, wenn das Widget hier liegt oder mit `placed: true` kommt.
  */
-export interface WidgetContentChange extends PlaceChange { id: number; record_id: string; placed?: boolean; shown?: boolean }
+export interface WidgetContentChange extends PlaceChange {
+  id: number;
+  record_id: string;
+  placed?: boolean;
+  shown?: boolean;
+  /** `from`: der `content_print`, den der Sender sah. `settings` ersetzt die Einstellungen als Ganzes. */
+  content?: { from: string; name?: string; settings?: Record<string, unknown> };
+  /** Nur bei einer fremden Seite. `from_revision`: die `address_revision`, die der Sender sah. */
+  address?: { to: string; from_revision: number | null };
+}
 
 /** Körper von `PUT /overlays/:key/content`: alle Änderungen an einer Szene, mindestens eine. Es gelten alle oder keine. */
 export interface SceneContent {
@@ -87,6 +97,8 @@ export interface SceneContentFailure {
   kind?: "alert" | "widget" | "topfi";
   /** Nur für Alert und Widget. */
   id?: number;
+  /** Nur bei `revision_conflict` zum Inhalt oder zur Adresse eines Widgets; ohne `part` geht es um den Platz. */
+  part?: "content" | "address";
   /** Nur bei `validation_failed`. */
   fields?: Array<{ field: string; code: string }>;
 }
