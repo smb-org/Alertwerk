@@ -53,6 +53,7 @@ interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hol
   onSelect: (target: SceneTarget) => void;
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
+  onOpenWidget: (id: number) => void;
 }
 
 interface DragPart { id: string; held: HeldElement; original: Geometry; current: Geometry }
@@ -77,7 +78,7 @@ interface ActiveDrag {
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
 export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral,
   onTargets, stageTargets, positions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isLocked, dragPreview, onDragPreview,
-  onSelect, onToggle, onOpen, hold, place }: SceneStageProps) {
+  onSelect, onToggle, onOpen, onOpenWidget, hold, place }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const activeDrag = useRef<ActiveDrag | null>(null);
   const suppressNextClick = useRef(false);
@@ -253,7 +254,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
           width: `${String(dragGeometry?.w ?? frame.sw)}%`,
           aspectRatio: `${String(frame.w)} / ${String(frame.h)}`, zIndex: selected ? 10 : 1 }}
         onClick={(event) => click(event, alert.id)} onKeyDown={(event) => onKey(event, alert.id)}
-        onDoubleClick={(event) => { if (!isLocked && !toggles(event, alert.id)) onOpen(alert); }}>
+        onDoubleClick={(event) => { if (!isLocked && !event.altKey && !toggles(event, alert.id)) onOpen(alert); }}>
         {selected && active && <AlertContent alert={alert} media={media} mainSize={mainSize} />}
         {selected && selection.length === 1 && <CornerHandles name={alert.name} disabled={frameDisabled} />}
         <span className="sr-only" data-scene-frame-geometry>{geometry.x},{geometry.y},{geometry.w},{geometry.h}</span>
@@ -281,7 +282,8 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
         role="group" aria-label={`${widget.name} in der Szene`} aria-disabled={disabled} tabIndex={disabled ? -1 : 0}
         style={{ left: `${String(dragGeometry?.x ?? place.x)}%`, top: `${String(dragGeometry?.y ?? place.y)}%`,
           width: `${String(dragGeometry?.w ?? place.sw)}%`, aspectRatio: String(aspectOfWidget(widget)), zIndex: selected ? 10 : 0 }}
-        onClick={(event) => click(event, target)} onKeyDown={(event) => onKey(event, target)}>
+        onClick={(event) => click(event, target)} onKeyDown={(event) => onKey(event, target)}
+        onDoubleClick={(event) => { if (!isLocked && !event.altKey && !event.shiftKey) onOpenWidget(widget.id); }}>
         {widget.kind === "web_page" ? <WebPagePlaceholder name={widget.name} host={widget.address_host} />
           : isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>
           : active && <WidgetScenePreview id={widget.id} kind={widget.kind} name={widget.name} settings={widget.settings} media={media} />}

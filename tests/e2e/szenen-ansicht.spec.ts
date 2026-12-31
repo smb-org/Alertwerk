@@ -428,6 +428,39 @@ test("a widget in two scenes says where it is shown, and „Überall einblenden�
   await expect(shownOn(further.overlay)).toHaveCount(0);
 });
 
+test("„Hinzufügen zu“ puts a widget into the draft of a second scene, its page gets it with „Speichern“", async ({ page, context }) => {
+  await signIn(page);
+  const scene = await addScene(page, `${MARK} Ecke`);
+  const widget = await addWidget(page, `${MARK} Wörter`, ["main"]);
+  const further = await openOverlay(context, scene.url!);
+  const shown = further.overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
+  const liesIn = async () => (await widgetsOf(page)).find(({ id }) => id === widget.id)!.places.map(({ overlay }) => overlay);
+  await page.reload();
+  await openView(page, "widgets");
+
+  await page.getByRole("button", { name: `Zu ${scene.name} hinzufügen`, exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: scene.name, exact: true })).toBeVisible();
+  const frame = page.locator(`[data-scene-stage] [data-scene-id="widget:${String(widget.id)}"]`);
+  await expect(frame).toBeFocused();
+  await eye(page, `${widget.name} in ${scene.name} einblenden`).click();
+  // Alles liegt erst im Entwurf.
+  expect(await liesIn()).toEqual(["main"]);
+  await expect(shown).toHaveCount(0);
+
+  await saveScene(page);
+  await expect(shown).toBeVisible();
+  expect(await liesIn()).toEqual(["main", scene.key]);
+
+  // Aus der Szene zu seinen Einstellungen und zurück.
+  const name = page.locator('[data-panel="widgets"] [data-widget-name]');
+  await page.getByRole("button", { name: `${widget.name} bearbeiten`, exact: true }).click();
+  await expect(name).toHaveValue(widget.name);
+  await page.goBack();
+  await waitForPlacements(page);
+  await frame.dblclick();
+  await expect(name).toHaveValue(widget.name);
+});
+
 test("the desk stage shows the chosen scene, replay plays in every scene, and the event names them", async ({ page, context }) => {
   test.setTimeout(90_000);
   await signIn(page);

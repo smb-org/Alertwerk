@@ -26,7 +26,7 @@ export interface SceneRename { scene: SceneIdentity; name: string }
 /** `onDeleted` läuft, sobald der Server gelöscht hat und bevor die Szene aus der Liste fällt. */
 export interface SceneDelete { scene: SceneIdentity; onDeleted?: () => void }
 
-const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
+export const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
 
 const readScenes = async (channelId: string, signal?: AbortSignal): Promise<OverlayInfo[]> =>
   (await request<{ overlays?: OverlayInfo[] }>(`${channelApi(channelId)}/overlays`, { signal })).overlays ?? [];

@@ -150,22 +150,68 @@ describe("team", () => {
     expect(input).toHaveValue("helper");
   });
 
-  it("does not ask for the team without the right to see it", () => {
-    const calls = stub(() => undefined);
+  it("shows a manager the team and the rights, without a way to change it", async () => {
+    stub((path) => path.endsWith("/members")
+      ? Response.json({ members: [{ login: "helper", role: "manager" }, { login: "caster", role: "owner" }] }) : undefined);
     renderDashboard(<TeamSection channelId="1" role="manager" />);
-    expect(screen.getByText("Das Team sieht und ändert nur der Besitzer.")).toBeInTheDocument();
-    expect(calls).toHaveLength(0);
+    expect(await screen.findByText("@helper")).toBeInTheDocument();
+    expect(screen.getByText("@caster")).toBeInTheDocument();
+    expect(screen.getByText("2 im Team")).toBeInTheDocument();
+    expect(screen.getByText("Einladen und Entfernen liegt beim Besitzer.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Manager dürfen" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Login einladen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });
 
 describe("connection", () => {
-  it("offers reconcile and new addresses only to the owner", async () => {
-    const calls = stub(() => undefined);
+  it("lets a manager see and reconcile the Twitch events, but not create new addresses", async () => {
+    const calls = stub((path) => path.endsWith("/subscriptions")
+      ? Response.json({ subscriptions: { ids: [] }, sync: { status: "ok" } })
+      : path.endsWith("/links") ? Response.json({ links: { goal: "https://alertwerk.test/goal/fixture" } }) : undefined);
     renderDashboard(<ConnectionSection channelId="1" role="manager" />);
-    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/status"))).toBe(true));
-    expect(document.querySelector("[data-reconcile]")).toBeNull();
+    expect(await screen.findByText("Kommen an")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Goal-Browserquellen-URL" })).toBeInTheDocument();
+    expect(document.querySelector("[data-reconcile]")).toBeEnabled();
     expect(document.querySelector("[data-rotate]")).toBeNull();
-    expect(calls.some((call) => call.path.includes("/subscriptions"))).toBe(false);
+    expect(calls.some((call) => call.path.endsWith("/subscriptions"))).toBe(true);
+  });
+
+  const summary = () => document.querySelector("[data-connection-summary]");
+
+  it.each([
+    { what: "nothing else is open", socket: true, text: "Abos nicht abrufbar" },
+    { what: "something else is open", socket: false, text: "1 Punkt offen, Abos nicht abrufbar" }
+  ])("names the failed subscriptions and keeps the rest when $what", async ({ socket, text }) => {
+    stub((path) => path.endsWith("/subscriptions") ? fail("internal", 500)
+      : path.endsWith("/status") ? Response.json({ configured: {}, overlay_socket: { connected: socket } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" />);
+    await waitFor(() => expect(summary()).toHaveTextContent(text));
+    expect(track()).toHaveTextContent("Abos nicht abrufbar");
+    expect(track()).toHaveTextContent(socket ? "Verbunden" : "Keine Szene verbunden");
+  });
+
+  it.each([
+    { what: "in a foreign channel", foreign: true, sentences: 1 },
+    { what: "in the own channel, which has the button", foreign: false, sentences: 0 }
+  ])("says who has to authorize again $what", async ({ foreign, sentences }) => {
+    stub((path) => path.endsWith("/subscriptions")
+      ? Response.json({ subscriptions: { ids: [] }, sync: { status: "reauthorize" } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" foreign={foreign} />);
+    const station = () => within(track()).getByText("Ereignisse von Twitch").closest("li")!;
+    await waitFor(() => expect(station()).toHaveTextContent("Neue Autorisierung nötig"));
+    expect(within(track()).queryAllByText("Der Besitzer muss neu autorisieren.")).toHaveLength(sentences);
+  });
+
+  it("does not say twice who has to authorize again", async () => {
+    stub((path) => path === "/auth/me"
+      ? list([channel({ role: "manager", oauth: { status: "missing_scopes", scopes: [] } })])
+      : path.endsWith("/subscriptions") ? Response.json({ subscriptions: { ids: [] }, sync: { status: "reauthorize" } })
+      : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" foreign />);
+    await waitFor(() => expect(track()).toHaveTextContent("Neue Autorisierung nötig"));
+    await waitFor(() => expect(track()).toHaveTextContent("Autorisierung fehlt"));
+    expect(within(track()).getAllByText("Der Besitzer muss neu autorisieren.")).toHaveLength(1);
   });
 
   const oauth = () => Response.json({ user_id: "1", channels: [

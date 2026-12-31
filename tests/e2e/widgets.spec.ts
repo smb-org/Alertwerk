@@ -356,7 +356,7 @@ for (const [width, height] of [[1280, 470], [1280, 610], [1280, 620], [1519, 739
     await page.setViewportSize({ width, height });
     const isWide = width >= 900;
     const rail = page.locator(".rail");
-    await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
+    await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Szenen", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
     // Schmal liegen „Änderungen“ und „Suchen“ im Kopf.
     const places = rail.locator("[data-place]:visible");
     await expect(places).toHaveCount(isWide ? 8 : 7);

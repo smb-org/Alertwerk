@@ -86,12 +86,12 @@ describe("Auge eines Widgets", () => {
     expect(eye("widget:7")).not.toHaveAttribute("aria-disabled");
     expect(row("widget:7")).toHaveTextContent("eingeblendet");
     fireEvent.click(eye("widget:7"));
-    expect(row("widget:7")).toHaveTextContent(chatStateText("no_slot", true).text);
+    expect(row("widget:7")).toHaveTextContent(chatStateText("no_slot").text);
     await save();
     expect(server.widgets[0]!.shown_in).toEqual([]);
     // Gespeichert ausgeblendet lässt es sich nicht mehr einblenden.
     expect(eye("widget:7")).toHaveAttribute("aria-disabled", "true");
-    expect(eye("widget:7")).toHaveAccessibleDescription(chatStateText("no_slot", true).text);
+    expect(eye("widget:7")).toHaveAccessibleDescription(chatStateText("no_slot").text);
   });
 
   it("nimmt ein nur im Entwurf ausgeblendetes Widget mit dem zweiten Klick zurück, auch ohne Chat", async () => {
@@ -278,6 +278,7 @@ describe("Topfi", () => {
     expect(row("topfi")).toHaveTextContent("erscheint, wenn Topfi spricht");
     const link = screen.getByRole("link", { name: "Einstellung von Topfi" });
     expect(link).toHaveAttribute("href", expect.stringContaining("topfi"));
+    expect(link).toHaveAttribute("title", "Einstellung von Topfi");
     fireEvent.click(link);
     expect(server.topfiSettingsOpened).toBe(1);
     expect(row("topfi")).not.toHaveAttribute("aria-current");

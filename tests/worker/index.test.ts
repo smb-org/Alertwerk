@@ -35,6 +35,7 @@ interface DirectoryFixtureRpc {
   addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
     addedAt?: number): Promise<boolean>;
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
+  removeMember(channelId: string, userId: string): Promise<string | null>;
   sessionIsCurrent(userId: string, epoch: number): Promise<boolean>;
   authorize(userId: string, epoch: number, channelId: string): Promise<string | null>;
   claimChatSlot(channelId: string): Promise<boolean>;
@@ -967,7 +968,7 @@ describe("multichannel Worker routes", () => {
     expect(mediaGet).toHaveBeenCalledOnce();
   });
 
-  it("lists and owner-reconciles EventSub subscriptions through the channel API", async () => {
+  it("lets owners and managers list and reconcile EventSub subscriptions, nobody else", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
     const managerId = nextNumericId();
@@ -990,17 +991,37 @@ describe("multichannel Worker routes", () => {
       method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
     }), env);
     const listed = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, cookie), env);
-    const managerAttempt = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, managerCookie, {
-      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
-    }), env);
+    const post = { method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: "{}" };
+    const attempt = async (cookie: string) => [
+      (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, cookie), env)).status,
+      (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, post), env)).status
+    ];
+    const listedForManager = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, managerCookie), env);
+    const byManager = await attempt(managerCookie);
+    const stored = await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).getEventSubState();
+    const other = await addActiveChannel();
+    const strangerId = nextNumericId();
+    await directory().touchUser(strangerId, "other_manager");
+    await directory().addMember(other.channelId, strangerId, "other_manager", "manager", other.channelId);
+    const byStranger = await attempt(await sessionCookie(strangerId, "other_manager"));
+    expect(await directory().removeMember(channelId, managerId)).toBe(managerLogin);
+    const byRemoved = await attempt(managerCookie);
 
     expect(reconciled.status).toBe(200);
     expect(await reconciled.json()).toMatchObject({ ok: true, created: 15, subscriptionCount: 15 });
-    expect(await listed.json()).toMatchObject({
-      subscriptions: { ids: Array.from({ length: 15 }, (_, index) => `fixture-sub-${index + 1}`) },
-      sync: { status: "ok" }
-    });
-    expect(managerAttempt.status).toBe(403);
+    // The stored state also holds fingerprints of the installation-wide secret; they stay inside the server.
+    expect(stored).toHaveProperty("secretVersions");
+    for (const response of [listed, listedForManager]) {
+      expect(await response.json()).toEqual({
+        subscriptions: { ids: Array.from({ length: 15 }, (_, index) => `fixture-sub-${index + 1}`) },
+        sync: { status: "ok", updatedAt: expect.any(Number), failedTypes: [] }
+      });
+    }
+    expect(byManager).toEqual([200, 200]);
+    // Without a role in this channel, the channel does not exist for them.
+    expect(byStranger).toEqual([404, 404]);
+    expect(byRemoved).toEqual([404, 404]);
   });
 
   it("refreshes persisted EventSub coverage after verification-pending subscriptions are enabled", async () => {
@@ -1615,7 +1636,7 @@ describe("multichannel Worker routes", () => {
     expect(overlay.headers.get("content-security-policy")).toContain(`style-src 'nonce-${overlayNonce}'`);
   });
 
-  it("lets only channel owners add and remove managers through the injected Helix resolver", async () => {
+  it("lets managers read the team, and only channel owners add and remove managers", async () => {
     const { channelId, login } = await addActiveChannel();
     expect((await directory().allChannels()).find((channel) => channel.channelId === channelId)?.status).toBe("active");
     const managerId = nextNumericId();
@@ -1638,6 +1659,17 @@ describe("multichannel Worker routes", () => {
       headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
       body: JSON.stringify({ login: "another" })
     }), env, managerResolver);
+    const managerRemove = await handleRequest(sessionRequest(`/api/c/${channelId}/members/${managerId}`, managerCookie, {
+      method: "DELETE",
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" }
+    }), env);
+    const ownerList = await handleRequest(sessionRequest(`/api/c/${channelId}/members`, ownerCookie), env);
+    const other = await addActiveChannel();
+    const strangerId = nextNumericId();
+    await directory().touchUser(strangerId, "other_manager");
+    await directory().addMember(other.channelId, strangerId, "other_manager", "manager", other.channelId);
+    const strangerList = await handleRequest(sessionRequest(`/api/c/${channelId}/members`,
+      await sessionCookie(strangerId, "other_manager")), env);
     const removed = await handleRequest(sessionRequest(`/api/c/${channelId}/members/${managerId}`, ownerCookie, {
       method: "DELETE",
       headers: { origin: "https://alertwerk.test", "content-type": "application/json" }
@@ -1646,10 +1678,18 @@ describe("multichannel Worker routes", () => {
     expect(managerResolver).toHaveBeenCalledTimes(1);
     expect(added.status, await added.clone().text()).toBe(201);
     expect(await added.json()).toMatchObject({ user_id: managerId, login: "helper", role: "manager" });
-    expect(managerList.status).toBe(403);
+    // A manager reads login, role and time, no ids.
+    const addedAt = expect.any(Number);
+    expect(await managerList.json()).toEqual({ members: [
+      { login: "helper", role: "manager", addedAt }, { login, role: "owner", addedAt }] });
+    expect(await ownerList.json()).toEqual({ members: [
+      { userId: managerId, login: "helper", role: "manager", addedAt }, { userId: channelId, login, role: "owner", addedAt }] });
     expect(managerAdd.status).toBe(403);
+    expect(managerRemove.status).toBe(403);
+    expect(strangerList.status).toBe(404);
     expect(removed.status).toBe(204);
     expect(await directory().authorize(managerId, 0, channelId)).toBeNull();
+    expect((await handleRequest(sessionRequest(`/api/c/${channelId}/members`, managerCookie), env)).status).toBe(404);
   });
 
   it("uses manual redirects for Helix requests and reports a 302 as unavailable", async () => {

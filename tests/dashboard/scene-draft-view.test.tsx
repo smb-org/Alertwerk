@@ -99,7 +99,7 @@ describe("Zeilen der Liste", () => {
     server.widgets = [{ ...server.widgets[0]!, chat: "no_slot" }];
     await openScene("main");
     fireEvent.click(eye("widget:7"));
-    const reason = chatStateText("no_slot", true).text;
+    const reason = chatStateText("no_slot").text;
     expect(mark(sub("widget:7"))).toBe("wird ausgeblendet");
     expect(sub("widget:7")).toHaveTextContent(reason);
     expect(row("widget:7")).toHaveAccessibleName(`Wortliste, wird ausgeblendet, ${reason}`);

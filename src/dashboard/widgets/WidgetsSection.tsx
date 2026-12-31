@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { OverlayInfo } from "../../shared/overlays";
 import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
 import { toastDeleted } from "../changes/restore";
 import { clearConflictToast } from "../data/writes";
@@ -24,12 +25,12 @@ const noWidgets: WidgetView[] = [];
 const kinds = Object.keys({ hot_words: true, text_image: true, web_page: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
-export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene = () => undefined }: {
+export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () => undefined }: {
   channelId: string;
   active: boolean;
-  role: string;
   jump?: Jump;
-  onPlaceInScene?: (id: number, scene?: string) => void;
+  /** Öffnet eine Szene mit diesem Widget; mit `add`, seiner `record_id`, kommt es dort in den Entwurf. */
+  onPlaceInScene?: (id: number, scene?: string, add?: string) => void;
 }) {
   const query = useWidgets(channelId, { enabled: active, poll: true });
   const { createWidget, deleteWidget } = useWidgetWrites(channelId);
@@ -49,6 +50,9 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
   const scenes = useScenes(channelId, { enabled: active && widgets.length > 0 }).data;
   const places = widget && widgetScenes(widget, scenes);
   const isNowhere = places?.isNowhere === true && widget?.live === null;
+  // Erst, wenn die Liste jede Szene des Widgets kennt: Sonst stünde eine davon unter „Hinzufügen zu“.
+  const others = widget && places?.isMulti && (places.named.length > 0 || widget.places.length === 0)
+    ? (scenes ?? []).filter(({ key }) => !widget.places.some(({ overlay }) => overlay === key)) : [];
   /** Mit einer Szene steht der Sprung im Kopf, ab zwei in der Zeile darunter. */
   const hasHeadJump = places?.isMulti === false && !isNowhere;
   const currentKey = current && `${current.kind}:${String(current.id)}`;
@@ -127,19 +131,15 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
               onClick={() => { void remove(widget); }}>Widget löschen</button>
           </>}
         </div>
-        {/* Liegt es nirgends, steht der Sprung neben dem gesperrten Schalter. */}
-        {widget && places?.isMulti && !isNowhere && <div className="wg-scenes">
-          {places.named.length > 0 ? <>
-            <span id="wg-scenes-label" className="wg-label">Platzieren in</span>
-            <ul aria-labelledby="wg-scenes-label">
-              {places.named.map(({ key, name }) => <li key={key}><button type="button" title={name}
-                aria-label={`In ${name} platzieren`} onClick={() => onPlaceInScene(widget.id, key)}>{name}</button></li>)}
-            </ul>
-          </> : <button type="button" onClick={() => onPlaceInScene(widget.id)}>In einer Szene platzieren</button>}
-        </div>}
+        {widget && places?.isMulti && (places.named.length > 0
+          ? <SceneChoice label="Platzieren in" scenes={places.named} name={(scene) => `In ${scene} platzieren`}
+            onPick={(key) => onPlaceInScene(widget.id, key)} />
+          : !isNowhere && <div className="wg-scenes"><button type="button" onClick={() => onPlaceInScene(widget.id)}>In einer Szene platzieren</button></div>)}
+        {widget && others.length > 0 && <SceneChoice label="Hinzufügen zu" isAdd scenes={others} name={(scene) => `Zu ${scene} hinzufügen`}
+          onPick={(key) => onPlaceInScene(widget.id, key, widget.record_id)} />}
         {widget
-          ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} scenes={scenes}
-            onPlace={() => onPlaceInScene(widget.id)} />
+          ? <WidgetSwitch channelId={channelId} widget={widget} scenes={scenes}
+            onPlace={others.length > 0 ? undefined : () => onPlaceInScene(widget.id)} />
           : <p className="wg-switch" role="status">{widgetGoneText}</p>}
         <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />
       </article>
@@ -155,6 +155,21 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
       {addMenu}
       <p className="mt-feedback" data-kind={addError ? "error" : "ok"} aria-live="polite">{addError}</p>
     </section>}
+  </div>;
+}
+
+/** Eine Zeile Szenen unter dem Namen des Widgets: Sprünge oder, mit `isAdd`, Knöpfe zum Hinzufügen. */
+function SceneChoice({ label, scenes, name, isAdd, onPick }: {
+  label: string; scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">>; name: (scene: string) => string; isAdd?: boolean;
+  onPick: (key: string) => void;
+}) {
+  const id = useId();
+  return <div className="wg-scenes" data-add={isAdd || undefined}>
+    <span id={id} className="wg-label">{label}</span>
+    <ul aria-labelledby={id}>
+      {scenes.map((scene) => <li key={scene.key}><button type="button" title={scene.name} aria-label={name(scene.name)}
+        onClick={() => onPick(scene.key)}>{scene.name}</button></li>)}
+    </ul>
   </div>;
 }
 

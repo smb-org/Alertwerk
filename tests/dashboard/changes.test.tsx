@@ -347,15 +347,15 @@ const pageApi = (role: "manager" | "owner" | "admin", restorePlan: RestorePlan =
 });
 
 describe("Rollen", () => {
-  for (const [role, purges] of [["manager", false], ["owner", true], ["admin", true]] as const) {
-    it(`${role}: restores from the media trash, purging ${purges ? "too" : "not"}`, async () => {
+  for (const role of ["manager", "owner", "admin"] as const) {
+    it(`${role}: restores from the media trash, purging too`, async () => {
       pageApi(role);
       window.location.hash = "#material/medien";
       renderDashboard(<SettingsPage channelId="1234" />);
       await screen.findByText("Karte");
       const trash = within(document.querySelector<HTMLElement>(".media-trash")!);
       expect(trash.getByRole("button", { name: /Zurückholen/u })).toBeEnabled();
-      expect(trash.queryByRole("button", { name: /Endgültig löschen/u }) !== null).toBe(purges);
+      expect(trash.getByRole("button", { name: /Endgültig löschen/u })).toBeEnabled();
     });
 
     it(`${role}: restores from the history`, async () => {

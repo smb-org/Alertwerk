@@ -158,7 +158,8 @@ describe("Kopf der Szene", () => {
     expect(button("Umbenennen")).toBeInTheDocument();
     expect(button("URL kopieren")).toBeInTheDocument();
     expect(Boolean(button("Neue Adresse"))).toBe(owns);
-    expect(Boolean(button("Szene löschen"))).toBe(owns);
+    // Löschen dürfen alle drei.
+    expect(button("Szene löschen")).toBeEnabled();
   });
 
   it("hat in der ersten Szene kein Löschen und nennt ihren Namen", async () => {
@@ -167,6 +168,21 @@ describe("Kopf der Szene", () => {
     expect(button("Neue Adresse")).toBeInTheDocument();
     expect(button("Szene löschen")).toBeNull();
   });
+
+  it.each(["owner", "manager"])("sagt %s in der ersten Szene, warum es dort kein Löschen gibt", async (as) => {
+    role = as;
+    open("#szenen/main");
+    await ready("Gaming");
+    expect(head()).toHaveTextContent("Die erste Szene lässt sich nicht löschen.");
+  });
+
+  it.each([["in einer weiteren", "irl", "IRL", 3], ["solange es nur eine gibt", "main", "Gaming", 1]] as const)(
+    "sagt das nicht %s", async (_, key, name, count) => {
+      scenes = scenes.slice(0, count);
+      open(`#szenen/${key}`);
+      await ready(name);
+      expect(head()).not.toHaveTextContent("lässt sich nicht löschen");
+    });
 
   it("nennt in der Hilfe, wie man mehrere Alerts wählt", async () => {
     open("#szenen/irl");
@@ -535,13 +551,28 @@ describe("Löschen", () => {
       "Szene zurückgeholt. Sie hat eine neue Adresse: In OBS neu eintragen."));
   });
 
-  it("nennt ohne geladene Alerts keine Zahl", async () => {
+  it("löscht auch als Manager, holt zurück und lässt die neue Adresse kopieren", async () => {
+    role = "manager";
+    open("#szenen/irl");
+    await ready("IRL");
+    fireEvent.click(button("Szene löschen")!);
+    await waitFor(() => expect(toasts()).toHaveTextContent("Szene gelöscht."));
+    expect(write("/overlays/irl", "DELETE")).toBeDefined();
+    scenes = [main, { ...irl, url: "https://x.test/o/irl-neu" }, bar];
+    fireEvent.click(within(toasts()).getByRole("button", { name: "Rückgängig" }));
+    await waitFor(() => expect(toasts()).toHaveTextContent("Szene zurückgeholt."));
+    fireEvent.click(await within(panel()).findByRole("button", { name: "URL von IRL kopieren" }));
+    await waitFor(() => expect(copied).toEqual(["https://x.test/o/irl-neu"]));
+  });
+
+  it("sagt ohne geladene Alerts, dass sich das nicht prüfen ließ", async () => {
     alertsFail = true;
     answer = false;
     open("#szenen/irl");
     await ready("IRL");
     fireEvent.click(button("Szene löschen")!);
-    expect(asked).toEqual([question]);
+    await waitFor(() => expect(asked).toEqual([
+      `${question}\nOb Alerts nur hier laufen und dann nirgends zu sehen sind, ließ sich nicht prüfen.`]));
     expect(writes).toEqual([]);
   });
 

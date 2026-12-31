@@ -55,7 +55,7 @@ const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
 export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, role = "manager", sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
-  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
+  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenWidget = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts", jump }: {
   channelId: string;
   active?: boolean;
@@ -73,6 +73,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   onOpenAlerts?: () => void;
   canOpenAlerts?: () => boolean;
   onOpenTopfiSettings?: () => void;
+  onOpenWidget?: (id: number) => void;
   onOpenMedia?: () => void;
   /** True while the user is away in Medien on the editor's own link; the open draft then comes back on return. */
   resumeDraft?: boolean;
@@ -634,7 +635,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
       alerts={sceneAlerts} media={media}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} edits={sceneEdits}
-      onOpenTopfiSettings={onOpenTopfiSettings}
+      onOpenTopfiSettings={onOpenTopfiSettings} onOpenWidget={onOpenWidget}
       onOpenAlert={(alert) => {
         if (canOpenAlerts()) open(alert, onOpenAlerts);
       }} />

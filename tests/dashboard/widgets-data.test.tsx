@@ -34,7 +34,7 @@ describe("the place for widgets", () => {
 
   it("has eight places and its own address", () => {
     expect(places.map((place) => place.label))
-      .toEqual(["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
+      .toEqual(["Live", "Regeln", "Szenen", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
     expect(viewFromHash("#widgets")).toBe("widgets");
   });
 
@@ -59,29 +59,27 @@ describe("the place for widgets", () => {
     fireEvent.keyDown(link("Alerts"), { key: "ArrowDown" });
     expect(link("Widgets")).toHaveFocus();
     fireEvent.keyDown(link("Widgets"), { key: "ArrowRight" });
+    expect(link("Material")).toHaveFocus();
+    fireEvent.keyDown(link("Material"), { key: "Escape" });
+    fireEvent.keyDown(link("Alerts"), { key: "ArrowUp" });
     expect(link("Szenen")).toHaveFocus();
-    fireEvent.keyDown(link("Szenen"), { key: "ArrowUp" });
-    expect(link("Widgets")).toHaveFocus();
   });
 });
 
 describe("texts", () => {
-  const retryText = "Erneut versuchen kann nur der Besitzer.";
   const noSlot = "Kein Chat-Platz frei. Höchstens zwei Kanäle nutzen den Chat.";
   const failed = "Chat-Abo fehlgeschlagen. Einzelheiten unter „Verbindung“.";
 
-  it.each<[WidgetChatState, boolean, string, "retry" | null, boolean]>([
-    ["not_needed", true, "", null, false],
-    ["ok", true, "Chat verbunden", null, false],
-    ["local", true, "Ohne Twitch-Abo (lokal)", null, false],
-    ["pending", true, "Chat wird eingerichtet …", null, true],
-    ["unauthorized", true, "Kanal ist nicht autorisiert", null, true],
-    ["no_slot", true, noSlot, "retry", true],
-    ["no_slot", false, `${noSlot} ${retryText}`, null, true],
-    ["error", true, failed, "retry", true],
-    ["error", false, `${failed} ${retryText}`, null, true]
-  ])("says what %s means (retry allowed: %s)", (state, canRetry, text, action, blocksShow) => {
-    expect(chatStateText(state, canRetry)).toEqual({ text, action, blocksShow });
+  it.each<[WidgetChatState, string, "retry" | null, boolean]>([
+    ["not_needed", "", null, false],
+    ["ok", "Chat verbunden", null, false],
+    ["local", "Ohne Twitch-Abo (lokal)", null, false],
+    ["pending", "Chat wird eingerichtet …", null, true],
+    ["unauthorized", "Kanal ist nicht autorisiert", null, true],
+    ["no_slot", noSlot, "retry", true],
+    ["error", failed, "retry", true]
+  ])("says what %s means", (state, text, action, blocksShow) => {
+    expect(chatStateText(state)).toEqual({ text, action, blocksShow });
   });
 
   it.each([

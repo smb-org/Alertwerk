@@ -1,4 +1,4 @@
-import type { ChangeActor } from "../../shared/changes";
+import type { ChangeActor, ChangeActorRole } from "../../shared/changes";
 import type { OverlayInfo } from "../../shared/overlays";
 import { AuthorizationError } from "../changes/authorize";
 import { MAIN_OVERLAY } from "../constants";
@@ -20,8 +20,11 @@ const OVERLAY_REQUEST_BYTES = 2 * 1024;
 const CONTENT_REQUEST_BYTES = 64 * 1024;
 
 export interface OverlayRouteContext extends SaveContentContext {
-  /** Asks the directory a second time who acts, for what managers may not do; throws an `AuthorizationError`. */
-  confirmOwner(actor: ChangeActor): Promise<ChangeActor>;
+  /**
+   * Asks the directory a second time who acts, before what cannot be taken back with a role that was taken away; throws an
+   * `AuthorizationError`.
+   */
+  confirmRole(actor: ChangeActor, roles: readonly ChangeActorRole[]): Promise<ChangeActor>;
   refreshOverlayTokens(): Promise<void>;
   /** Brings the open pages in line with the settings of Topfi. */
   notifyTopfi(prepared?: PreparedTopfi | null): void;
@@ -72,10 +75,10 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     if (body instanceof Response) return body;
     const key = overlay[1]!;
     // The last `await` before the transaction, here and below.
-    const owner = await confirm(ctx, actor);
-    if (owner instanceof Response) return owner;
+    const person = await confirm(ctx, actor, ["owner", "manager", "admin"]);
+    if (person instanceof Response) return person;
     const expected = { expected_revision: body.expected_revision, expected_record_id: body.expected_record_id };
-    const deleted = deleteOverlay(ctx, key, expected, owner, Date.now());
+    const deleted = deleteOverlay(ctx, key, expected, person, Date.now());
     if (!deleted.ok) return refuse(deleted);
     closePages(ctx, key);
     if (deleted.hidden) sendWidgets(ctx);
@@ -92,7 +95,7 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
   const rotate = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})\/rotate$/u);
   if (rotate && request.method === "POST") {
     const key = rotate[1]!;
-    const owner = await confirm(ctx, actor);
+    const owner = await confirm(ctx, actor, ["owner", "admin"]);
     if (owner instanceof Response) return owner;
     if (ctx.isSuspended()) return apiError("channel_not_active", 409);
     const rotated = rotateOverlayLink(ctx, key, owner, Date.now());
@@ -117,8 +120,9 @@ function closePages(ctx: OverlayRouteContext, key: string): void {
   for (const socket of ctx.widgetSockets()) if (socketOverlay(socket) === key) closeSocket(socket, "link_rotated");
 }
 
-async function confirm(ctx: OverlayRouteContext, actor: ChangeActor): Promise<ChangeActor | Response> {
-  try { return await ctx.confirmOwner(actor); } catch (error) {
+async function confirm(ctx: OverlayRouteContext, actor: ChangeActor,
+  roles: readonly ChangeActorRole[]): Promise<ChangeActor | Response> {
+  try { return await ctx.confirmRole(actor, roles); } catch (error) {
     if (error instanceof AuthorizationError) return apiError(error.code, error.status);
     throw error;
   }
