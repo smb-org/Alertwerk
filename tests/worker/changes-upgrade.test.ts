@@ -197,6 +197,13 @@ describe("upgradeState", () => {
     expect(placesOf([before], 22)).toEqual([before]);
   });
 
+  it("lehnt Plätze mit kaputten Einträgen ab, statt zu werfen", () => {
+    for (const places of [[null], [["irl", 1, 2, 3, 1], null], [null, null], [5, "main"]]) {
+      expect(upgrade("alert", { ...example("alert"), places }, 21), JSON.stringify(places)).toEqual(OLD_FORMAT);
+      expect(upgrade("alert", { ...example("alert"), places }), JSON.stringify(places)).toEqual(CORRUPT);
+    }
+  });
+
   describe("mit späteren Versionen", () => {
     const later = SCHEMA_VERSION + 3;
     const label = (suffix: string): StateUpgrade["upgrade"] =>

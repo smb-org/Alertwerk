@@ -83,6 +83,9 @@ export function withMainPlace(places: readonly StoredAlertPlace[]): StoredAlertP
  * The short form of places, only for the print of an alert: what differs from one that is on in the first scene only. It is
  * part of stored prints, so it must never change; that an alert is not in the first scene has to be said beside it. Never
  * write it to the table and never put it into an export.
+ *
+ * A row of a further scene that is off and has no place drops out, so the print does not tell it from no row. Nothing may
+ * therefore write such a row.
  */
 export function effectiveAlertPlaces(places: readonly StoredAlertPlace[]): StoredAlertPlace[] {
   return places.flatMap(([overlay, x, y, sw, on]): StoredAlertPlace[] => {

@@ -191,6 +191,12 @@ describe("Sprung „Zu den Szenen“", () => {
     expect(app.calls.filter(({ method }) => method !== "GET")).toEqual([]);
   });
 
+  it("lässt den Fokus auf seiner gewählten Zeile, wenn er in der Szene liegt und aus ist", async () => {
+    renderSceneSection({ ...sceneAlert(), places: [{ overlay: "main", on: false, place: null }] } as EditorAlert);
+    fireEvent.click(await screen.findByRole("button", { name: "Zu den Szenen: Raid" }));
+    await waitFor(() => expect(document.querySelector('.scene-list-row[data-target-id="41"]')).toHaveFocus());
+  });
+
   it("führt zu seiner Zeile unter „Nicht in dieser Szene“, wenn er in keiner liegt", async () => {
     renderSceneSection({ ...sceneAlert(), places: [] } as EditorAlert);
     fireEvent.click(await screen.findByRole("button", { name: "Zu den Szenen: Raid" }));

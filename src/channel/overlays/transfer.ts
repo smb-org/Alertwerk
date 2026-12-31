@@ -138,6 +138,7 @@ export function readWidgetPlaces(input: unknown, path: string, keys: OverlayImpo
 /**
  * Like `readWidgetPlaces` for an alert, as all rows of its `record_id`. An export of version 2 lists every scene the alert
  * is in. In one of version 1 it is on in the first scene unless the file says otherwise, and the list may be missing.
+ * One that is off in a further scene and has no place there is left out, see `effectiveAlertPlaces`.
  */
 export function readAlertPlaceSection(input: unknown, path: string, keys: OverlayImport["keys"], report: Report,
   skip: (overlay: string) => void, isFirstVersion: boolean): StoredAlertPlace[] {
@@ -151,7 +152,9 @@ export function readAlertPlaceSection(input: unknown, path: string, keys: Overla
   });
   const rows = places.flatMap(({ overlay, place: { on, own } }): StoredAlertPlace[] => {
     const key = keys.get(overlay);
-    if (key !== undefined) return [[key, own?.x ?? null, own?.y ?? null, own?.sw ?? null, on ? 1 : 0]];
+    if (key !== undefined) {
+      return key !== MAIN_OVERLAY && !on && !own ? [] : [[key, own?.x ?? null, own?.y ?? null, own?.sw ?? null, on ? 1 : 0]];
+    }
     skip(overlay);
     return [];
   });

@@ -171,15 +171,15 @@ describe("adding and taking out an alert", () => {
   const irl = () => emptyDraft("irl");
   const shown = (draft: SceneDraft, stand: SceneData = saved) => applyDraft(freeze(draft), stand).alerts!;
 
-  it("adds it switched on at its frame, sends only placed, and takes it out again to an empty draft", () => {
+  it("adds it switched on at its frame, sends placed with the switch, and takes it out again to an empty draft", () => {
     let draft = setAlertPlaced(irl(), saved, "a", true);
-    expect(requestBody(draft, saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true }] });
+    expect(requestBody(draft, saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, on: true }] });
     expect(shown(draft)[0]!.places).toEqual([...onlyMain, { overlay: "irl", on: true, place: null }]);
     draft = placeAlert(draft, saved, "a", { x: 40 });
     draft = setAlertOn(draft, saved, "a", false);
     expect(requestBody(draft, saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, on: false, x: { from: 10, to: 40 } }] });
     expect(shown(draft)[0]!.places![1]).toEqual({ overlay: "irl", on: false, place: { x: 40, y: 20, sw: 30 } });
-    expect(requestBody(setAlertOn(draft, saved, "a", true), saved)!.alerts![0]).not.toHaveProperty("on");
+    expect(requestBody(setAlertOn(draft, saved, "a", true), saved)!.alerts![0]).toHaveProperty("on", true);
     expect(isEmptyDraft(setAlertPlaced(draft, saved, "a", false))).toBe(true);
   });
 
@@ -230,6 +230,35 @@ describe("adding and taking out an alert", () => {
   });
 });
 
+describe("an added alert that is discarded in the middle of a gesture", () => {
+  const saved = freeze(data({ alerts: [alert(1, "a", { places: [{ overlay: "main", on: true, place: null }] })] }));
+
+  it("is not taken for one that someone else took out", () => {
+    const added = setAlertPlaced(emptyDraft("irl"), saved, "a", true);
+    const held = holdElement("irl", saved, { kind: "alert", record_id: "a" })!;
+    for (const discarded of [setAlertPlaced(added, saved, "a", false), emptyDraft("irl")]) {
+      expect(placeElement(discarded, saved, held, { x: 40 })).toBe(discarded);
+    }
+    expect(placeElement(added, saved, held, { x: 40 }).alerts.a!.x).toEqual({ from: 10, to: 40 });
+  });
+});
+
+describe("an added alert that someone else added switched off meanwhile", () => {
+  const saved = freeze(data({ alerts: [alert(1, "a", { places: [] })] }));
+  const added = freeze(setAlertPlaced(emptyDraft("irl"), saved, "a", true));
+  const there = (on: boolean) => freeze(data({ alerts: [alert(1, "a", { places: [{ overlay: "irl", on, place: null }] })] }));
+
+  it("keeps the switch it shows until that is saved", () => {
+    for (const draft of [pruneDraft(added, there(false)), reconcileDraft(added, there(false)).draft]) {
+      expect(requestBody(draft, there(false))).toEqual({ alerts: [{ id: 1, record_id: "a", on: true }] });
+      expect(rowChange(draft, there(false), { kind: "alert", record_id: "a" })).toBe("switched_on");
+      expect(applyDraft(draft, there(false)).alerts![0]!.places![0]!.on).toBe(true);
+    }
+    expect(requestBody(added, there(false))).toEqual({ alerts: [{ id: 1, record_id: "a", on: true }] });
+    expect(isEmptyDraft(pruneDraft(added, there(true)))).toBe(true);
+  });
+});
+
 describe("an alert that someone else took out while it was changed here", () => {
   const saved = freeze(data());
   const changed = freeze(setAlertOn(placeAlert(emptyDraft("irl"), saved, "a", { x: 40 }), saved, "a", true));
@@ -257,7 +286,7 @@ describe("an alert that someone else took out while it was changed here", () => 
 
   it("comes back with its changes only when it is added, and is forgotten when it is taken out", () => {
     const added = setAlertPlaced(changed, gone, "a", true);
-    expect(requestBody(added, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, x: { from: 10, to: 40 } }] });
+    expect(requestBody(added, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, on: true, x: { from: 10, to: 40 } }] });
     expect(isEmptyDraft(setAlertPlaced(changed, gone, "a", false))).toBe(true);
   });
 

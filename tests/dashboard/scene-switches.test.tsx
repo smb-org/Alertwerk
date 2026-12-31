@@ -305,7 +305,7 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     await waitFor(() => expect(row("42")).toHaveFocus());
     expect(server.sent).toEqual([]);
     await save();
-    expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: true }] }]);
+    expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: true, on: true }] }]);
     expect(server.alerts[1]!.places).toMatchObject([{ overlay: "main", on: true }]);
     expect(row("42")).toHaveAccessibleName("Sub, läuft hier");
   });

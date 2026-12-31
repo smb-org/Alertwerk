@@ -475,6 +475,18 @@ describe("GET /changes/<seq>", () => {
     expect(await logins(second.seq)).toEqual([[], ["gast_72"]]);
   });
 
+  it("öffnet das Detail, wenn ein alter Stand oder der der nächsten Änderung kaputte Plätze nennt", async () => {
+    const channel = await addChannel();
+    await clearHistory(channel);
+    const broken = JSON.stringify({ record_id: "k", id: 1, name: "Alt", doc: "{}", revision: 1, places: [null] });
+    const first = await insertEntry(channel);
+    await insertElement(channel, first, { state_version: 21, before: "{}", after_print: "x" });
+    const second = await insertEntry(channel);
+    await insertElement(channel, second, { state_version: 21, before: broken, after_print: "x" });
+    expect((await detail(channel, first)).elements[0]).toMatchObject({ after: null, available: false });
+    expect((await detail(channel, second)).elements[0]).toMatchObject({ before: { name: "Alt", places: [null] } });
+  });
+
   it("liefert defekte Stände als Text und verträgt refs in alter Form", async () => {
     const channel = await addChannel();
     await clearHistory(channel);

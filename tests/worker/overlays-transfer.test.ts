@@ -222,6 +222,17 @@ describe("Sicherungen der Version 1", () => {
   });
 });
 
+describe("Aus in einer weiteren Szene ohne Platz", () => {
+  it.each([1, 2])("wird aus Version %i nicht übernommen; alles andere bleibt", async (version) => {
+    const { channel: source, irl, pause } = await setup();
+    const body = await exportOf(source);
+    alertCalled(body, "Tanz").places = [{ overlay: "main", on: false }, { overlay: irl.key, on: false }, { overlay: pause.key, on: true }];
+    const channel = await addChannel();
+    await accepted(importInto(channel, { ...body, version }));
+    expect(await rowsOf(channel, "Tanz")).toEqual([row("Pause", 1), row("main", 0)]);
+  });
+});
+
 describe("Version der Datei", () => {
   it.each<[string, (body: Json) => Json, string]>([
     ["keine Szenen", (body) => ({ ...body, overlays: undefined }), "overlays"],

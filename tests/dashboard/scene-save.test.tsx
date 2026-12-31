@@ -211,7 +211,7 @@ describe("Jemand anderes war schneller", () => {
       fireEvent.click(button("Hinzufügen: Raid"));
       expect(target("41")).toHaveStyle({ left: "15%" });
       await save();
-      expect(contents()[1]).toEqual({ alerts: [{ ...raid, placed: true, x: { from: 10, to: 15 } }] });
+      expect(contents()[1]).toEqual({ alerts: [{ ...raid, placed: true, on: true, x: { from: 10, to: 15 } }] });
       expect(server.alerts[0]!.doc.frame!.x).toBe(15);
       clean();
     });

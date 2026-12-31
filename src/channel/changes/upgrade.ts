@@ -1,7 +1,7 @@
 import type { ChangeElementKind } from "../../shared/changes";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
-import { isAlertPlaceList, withMainPlace, type StoredAlertPlace } from "../overlays/alert-places";
+import { isAlertPlaceList, withMainPlace } from "../overlays/alert-places";
 import { SCHEMA_VERSION } from "../schema";
 import { alertReferences, ruleReferences } from "./references";
 import { statePrint } from "./state";
@@ -34,7 +34,8 @@ const MAIN_PLACE_VERSION = 22;
 
 /** A state that names no places at all, from before the scenes, still names none. */
 function nameMainPlace(row: StateRow): StateRow {
-  return Array.isArray(row.places) ? { ...row, places: withMainPlace(row.places as StoredAlertPlace[]) } : row;
+  // A damaged list stays as it is, for `hasForm` to refuse.
+  return isAlertPlaceList(row.places) ? { ...row, places: withMainPlace(row.places) } : row;
 }
 
 /**

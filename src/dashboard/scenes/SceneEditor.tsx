@@ -151,10 +151,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   useEffect(() => {
     if (!active || !request || focusedRequestId.current === request.id) return;
     if (typeof request.target === "number") {
-      // Ein Alert ist in der Liste gewählt. Nur wenn er nicht in dieser Szene liegt, geht der Fokus auf seine Zeile dort.
+      // Ein Alert ist in der Liste gewählt. Der Fokus geht auf seine Zeile, ob er in dieser Szene liegt oder nicht.
       if (requestLoading) return;
       focusedRequestId.current = request.id;
-      focusAwayRow(request.target);
+      if (!focusAwayRow(request.target)) {
+        document.querySelector<HTMLElement>(`[data-scene-list] .scene-list-row[data-target-id="${request.target}"]`)?.focus();
+      }
       return;
     }
     // Abgelehnt: Der Fokus bleibt, wo er ist.
