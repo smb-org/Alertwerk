@@ -518,6 +518,56 @@ describe("Verlegen über PUT /topfi/overlay", () => {
   });
 });
 
+describe("Verlegen mit der gesehenen Szene", () => {
+  it("zieht aus ihr um, ist am Ziel schon fertig und lehnt jede andere ab", async () => {
+    const test = await channel("main");
+    const put = (body: unknown, status: number): Promise<unknown> => test.request("/topfi/overlay", "PUT", body, status);
+    const before = await test.stored();
+    expect(await put({ overlay: test.irl.key, expected: test.gaming.key }, 409)).toEqual({ error: "revision_conflict", kind: "topfi" });
+    expect(await test.stored()).toEqual(before);
+    expect(await put({ overlay: test.irl.key, expected: "main" }, 200)).toEqual({ overlay: test.irl.key });
+    const moved = await test.stored();
+    expect(moved).not.toEqual(before);
+    expect(await put({ overlay: test.irl.key, expected: "main" }, 200)).toEqual({ overlay: test.irl.key });
+    expect(await test.stored()).toEqual(moved);
+    for (const expected of [7, "", null]) {
+      expect(await put({ overlay: "main", expected }, 400))
+        .toEqual({ error: "validation_failed", fields: [{ field: "expected", code: "text" }] });
+    }
+    expect(await test.stored()).toEqual(moved);
+  });
+
+  it("speichert nichts, solange er beschäftigt ist, auch nicht das Widget daneben", async () => {
+    const test = await channel("main");
+    const widget = await test.request("/widgets", "POST", { kind: "text_image", name: "Banner" }, 201) as { id: number; record_id: string };
+    const [main, irl] = [await test.open(test.mainToken), await test.open(test.irl.token)];
+    await test.delegate("job");
+    await test.settle(main, irl);
+    const all = (): Promise<unknown> => test.inObject((_object, { storage }) => ["kv WHERE key LIKE 'topfi%'", "widget", "widget_place",
+      "change_entry"].map((table) => storage.sql.exec(`SELECT * FROM ${table}`).toArray()));
+    const before = await all();
+    main.messages.length = 0;
+    irl.messages.length = 0;
+    const body = { widgets: [{ id: widget.id, record_id: widget.record_id, placed: true }], topfi: { placed: true, from: "main" } };
+    expect(await test.request(`/overlays/${test.irl.key}/content`, "PUT", body, 409)).toEqual({ error: "topfi_busy" });
+    await test.settle(main, irl);
+    expect(await all()).toEqual(before);
+    expect([main.messages, irl.messages]).toEqual([[], []]);
+    expect(await test.request("/topfi/overlay", "PUT", { overlay: test.irl.key, expected: "main" }, 409)).toEqual({ error: "topfi_busy" });
+    expect(await all()).toEqual(before);
+  });
+
+  it("gibt beim Speichern der Szene beiden Seiten ihre Nachricht", async () => {
+    const test = await channel("main");
+    const [main, irl] = [await test.open(test.mainToken), await test.open(test.irl.token)];
+    topfiOf(main); topfiOf(irl);
+    await test.request(`/overlays/${test.irl.key}/content`, "PUT", { topfi: { placed: true, from: "main" } }, 204);
+    await test.settle(main, irl);
+    expect(topfiOf(main)).toEqual(removal(IRL_SIZE));
+    expect(topfiOf(irl)).toEqual(widget(IRL_SIZE));
+  });
+});
+
 describe("Lesen", () => {
   it.each<[string, unknown, boolean]>([
     ["offene Aktion", { actions: [{ type: "counter" }, { type: "topfi" }] }, true],

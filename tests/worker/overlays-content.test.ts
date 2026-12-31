@@ -587,6 +587,101 @@ describe("Alerts", () => {
   });
 });
 
+describe("Topfi verlegen", () => {
+  const moving = (from: string, fields: Json = {}): Json => ({ topfi: { placed: true, from, ...fields } });
+  const storedIn = async (channel: Channel): Promise<unknown> => JSON.parse(String((await sql(channel,
+    "SELECT value FROM kv WHERE key = 'topfi'"))[0]!.value)).overlay ?? "main";
+  const configs = (messages: Json[]): Json[] => messages.filter(({ t }) => t === "topfi_config");
+
+  it.each(["main", "irl"] as const)("zieht aus der gesehenen Szene her, ohne Platzfelder wie über die eigene Route (aus %s)", async (source) => {
+    const { channel, irl } = await stage();
+    const [from, to] = source === "main" ? ["main", irl.key] : [irl.key, "main"];
+    await withTopfi(channel, from);
+    const [mainPage, irlPage] = [await pageOf(channel, "main"), await pageOf(channel, irl)];
+    const seq = await lastSeq(channel);
+    await save(channel, to, moving(from));
+    expect(await storedIn(channel)).toBe(to);
+    expect((await topfiOf(channel)).embed).toEqual(EMBED);
+    expect((await entriesAfter(channel, seq)).map((entry) => [entry.action, entry.kind, entry.key]))
+      .toEqual([["update", "settings", "topfi"]]);
+    const [old, now] = source === "main" ? [await mainPage(), await irlPage()] : [await irlPage(), await mainPage()];
+    expect(configs(old).map(({ src }) => src)).toEqual([null]);
+    const size = to === "main" ? MAIN_SIZE : { w: irl.w, h: irl.h };
+    expect(configs(now)).toEqual([expect.objectContaining({ src: srcFor(EMBED, size), scene: size })]);
+  });
+
+  it("nimmt Platz und neue Größe der Zielszene im selben Auftrag mit, in einem Eintrag", async () => {
+    const { channel, irl, first } = await stage();
+    await withTopfi(channel, "main");
+    const page = await pageOf(channel, irl);
+    const seq = await lastSeq(channel);
+    await save(channel, irl.key, { size: { from: { w: irl.w, h: irl.h }, to: SQUARE },
+      widgets: [meant(first, move(PLACED, { x: 9 }))], ...moving("main", move(topfiPlace(), { x: 10 })) });
+    const embed = { ...EMBED, x: 192 };
+    expect(await storedIn(channel)).toBe(irl.key);
+    expect(await topfiOf(channel)).toMatchObject({ embed, scene_place: topfiScenePlacement(embed, SQUARE) });
+    const entries = await entriesAfter(channel, seq);
+    expect(new Set(entries.map((entry) => entry.seq)).size).toBe(1);
+    expect(entries.map((entry) => entry.kind)).toEqual(["overlay", "widget", "settings"]);
+    expect(configs(await page())).toEqual([expect.objectContaining({ src: srcFor(embed, SQUARE), scene: SQUARE })]);
+  });
+
+  it("vergleicht die Platzfelder auch beim Umzug: Ein inzwischen anderer Platz ist ein Konflikt", async () => {
+    const { channel, irl } = await stage();
+    await withTopfi(channel, "main");
+    const seen = topfiPlace();
+    await save(channel, "main", { topfi: move(seen, { x: 25 }) });
+    const before = await everything(channel);
+    expect(await put(channel, irl.key, moving("main", move(seen, { x: 10 }))))
+      .toEqual(refused(409, "revision_conflict", { kind: "topfi" }));
+    expect(await everything(channel)).toEqual(before);
+    // Another field than the one moved meanwhile: both stand.
+    await save(channel, irl.key, moving("main", move(seen, { sw: 30 })));
+    expect((await topfiOf(channel)).embed).toEqual({ ...EMBED, x: 480, size: 576, foot: 884 });
+  });
+
+  it("liegt er schon hier, gibt es nichts zu verlegen, und die Platzfelder gelten wie sonst", async () => {
+    const { channel, irl } = await stage();
+    await withTopfi(channel, irl.key);
+    const page = await pageOf(channel, irl);
+    const before = await everything(channel);
+    // A repeated request names the scene it was in before.
+    for (const from of ["main", irl.key, "weg"]) await save(channel, irl.key, moving(from));
+    expect(await everything(channel)).toEqual(before);
+    expect(await page()).toEqual([]);
+    await save(channel, irl.key, moving("main", move(topfiPlace(), { x: 10 })));
+    expect((await topfiOf(channel)).embed).toEqual({ ...EMBED, x: 192 });
+    expect(await storedIn(channel)).toBe(irl.key);
+  });
+
+  it("liegt er weder hier noch in der gesehenen Szene, ist das ein Konflikt", async () => {
+    const { channel, irl, first } = await stage();
+    const gaming = await addOverlay(channel.id, { name: "Gaming" });
+    await withTopfi(channel, gaming.key);
+    const gone = await addOverlay(channel.id, { name: "Weg" });
+    await removeOverlay(channel.id, gone.key);
+    const before = await everything(channel);
+    for (const from of ["main", irl.key, gone.key, "unbekannt"]) {
+      expect(await put(channel, irl.key, { widgets: [meant(first, { shown: true })], ...moving(from) }), from)
+        .toEqual(refused(409, "revision_conflict", { kind: "topfi" }));
+    }
+    expect(await everything(channel)).toEqual(before);
+  });
+
+  it("verlangt `placed: true` zusammen mit der gesehenen Szene", async () => {
+    const { channel, irl } = await stage();
+    await withTopfi(channel, "main");
+    const before = await everything(channel);
+    const cases: Array<[Json, string, string]> = [
+      [{ placed: true }, "topfi.from", "text"], [{ placed: true, from: 7 }, "topfi.from", "text"],
+      [{ placed: true, from: "" }, "topfi.from", "text"], [{ from: "main" }, "topfi.placed", "required"],
+      [{ placed: false, from: "main" }, "topfi.placed", "required"], [{ placed: "yes", from: "main" }, "topfi.placed", "required"]
+    ];
+    for (const [topfi, field, code] of cases) expect(await put(channel, irl.key, { topfi }), JSON.stringify(topfi)).toEqual(invalid(field, code));
+    expect(await everything(channel)).toEqual(before);
+  });
+});
+
 describe("Größe einer weiteren Szene", () => {
   it("steht mit dem alten Stand in einem Eintrag und lässt Adresse und Plätze, wie sie sind", async () => {
     const { channel, irl, one } = await stage();

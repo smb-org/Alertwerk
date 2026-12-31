@@ -1,5 +1,5 @@
 import type { ChangeActor } from "../../shared/changes";
-import type { FieldChange, PlaceChange, SceneContent, SceneContentResult } from "../../shared/overlays";
+import type { FieldChange, PlaceChange, SceneContent, SceneContentResult, TopfiContentChange } from "../../shared/overlays";
 import { DEFAULT_WIDGET_PLACE, isWidgetPlaceValue, WIDGET_LIMIT, WIDGET_PLACE_LIMIT } from "../../shared/widgets";
 import { changeElements, type SingleChange } from "../changes/element";
 import { ALERT_LIMIT, MAIN_OVERLAY } from "../constants";
@@ -13,10 +13,11 @@ import {
   placeOf, raiseWidgetRevision, readWidgets, removePlace, writePlace, writeWidgetUpdate, type WidgetRow, type WidgetUpdate
 } from "../widgets/store";
 import type { OverlayPlace } from "./alert-places";
+import { planTopfiMove, topfiSettingsIn } from "./move-topfi";
 import { alertChange, alertRemoval, alertState, readAlertRows, writeAlertChange, type AlertChange } from "./place-alerts";
 import { readOverlay } from "./read";
 import { sizeProblems, writeOverlaySize } from "./store";
-import { isTopfiPlaceValue, storedTopfi, topfiEmbed, topfiEmbedAt, topfiOverlay, topfiPixels } from "./topfi";
+import { isTopfiPlaceValue, topfiEmbed, topfiEmbedAt, topfiOverlay, topfiPixels } from "./topfi";
 import { contentShapeProblems, namesContent, planWidgetContent } from "./widget-content";
 
 /*
@@ -234,22 +235,24 @@ function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<S
   return changes;
 }
 
-/** The new text for the settings, null if Topfi is there already. */
-function planTopfi(ctx: SaveContentContext, key: string, wanted: PlaceChange, size: Size): string | null | StoreFailure {
+/** The new text for the settings, null if Topfi is as wanted already. `size` is that of the scene at the end. */
+function planTopfi(ctx: SaveContentContext, key: string, wanted: TopfiContentChange, size: Size): string | null | StoreFailure {
   const conflict: StoreFailure = { ...failure("revision_conflict", 409), kind: "topfi" };
-  if (topfiOverlay(ctx) !== key) return conflict;
-  const settings = parseJson(ctx.readKv("topfi"));
-  const { x, foot, size: sw, subtitles } = topfiEmbed(settings);
+  let moves = false;
+  if (wanted.placed) {
+    const move = planTopfiMove(ctx, key, wanted.from);
+    if (!move.ok) return move;
+    moves = move.moves;
+  } else if (topfiOverlay(ctx) !== key) return conflict;
+  const { x, foot, size: sw, subtitles } = topfiEmbed(parseJson(ctx.readKv("topfi")));
   const today = { x, y: foot - sw, sw };
   // Only whole pixels are stored, so they are what can be compared.
   const place = mergePlace(today, inPixels(wanted));
   if (!place) return conflict;
-  if (isSamePlace(place, today)) return null;
+  if (isSamePlace(place, today)) return moves ? topfiSettingsIn(ctx, key, size) : null;
   const embed = topfiEmbedAt(place, subtitles);
   // Each number may be; together with those stored meanwhile they do not fit.
-  if (!embed) return conflict;
-  const { overlay = MAIN_OVERLAY, ...content } = isRecord(settings) ? settings : {};
-  return storedTopfi({ ...content, embed }, overlay, size);
+  return embed ? topfiSettingsIn(ctx, key, size, { embed }) : conflict;
 }
 
 function inPixels(change: PlaceChange): PlaceChange {
@@ -350,11 +353,19 @@ function listProblems(name: string, list: unknown, limit: number, limitCode: str
 
 function topfiProblems(value: unknown): Problem[] {
   if (!isRecord(value)) return [{ field: "topfi", code: "object_required" }];
-  const problems = [...unknownKeys("topfi", value, FIELDS), ...placeProblems("topfi", value, isTopfiPlaceValue)];
+  const problems = [...unknownKeys("topfi", value, ["placed", "from", ...FIELDS]), ...moveProblems(value),
+    ...placeProblems("topfi", value, isTopfiPlaceValue)];
   if (problems.length > 0) return problems;
   const { y, sw } = inPixels(value);
   // Too low for its own size: nothing that is stored could make that fit.
   return y && sw && !topfiEmbedAt({ x: 0, y: y.to, sw: sw.to }, true) ? [{ field: "topfi", code: "range" }] : [];
+}
+
+/** `placed: true` and `from` only go together. */
+function moveProblems({ placed, from }: Record<string, unknown>): Problem[] {
+  if (placed === undefined && from === undefined) return [];
+  if (placed !== true) return [{ field: "topfi.placed", code: "required" }];
+  return typeof from === "string" && from !== "" ? [] : [{ field: "topfi.from", code: "text" }];
 }
 
 /** `from` only has to be a number: whatever is stored, it must be possible to change it. */

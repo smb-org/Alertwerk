@@ -39,7 +39,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` (Zeile heißt: liegt dort) lesen und als Ganzes schreiben (Zurückholen, Duplikat); welche Alerts in einer Szene eingeschaltet sind; was die API je Alert darüber sagt (`places`).
     - `place-alerts.ts`: einen Alert in eine Szene legen oder herausnehmen, seinen Schalter und Platz dort lesen, vergleichen und schreiben (für `save-content.ts`; in `main` schreibt der Platz `doc.frame`); Zeilen für ein Duplikat (`copy_of`).
     - `transfer.ts`: Szenen und Plätze in Export und Import: ausgeben, prüfen, den Szenen des Kanals zuordnen, schreiben.
-    - `move-topfi.ts`: Topfi in eine andere Szene legen (`moveTopfi`): Beschäftigt-Prüfung, Schreiben, Eintrag im Verlauf und neue Version in einer Transaktion.
+    - `move-topfi.ts`: Topfi in eine andere Szene legen (`moveTopfi`): gesehene Szene und Beschäftigt-Prüfung (`planTopfiMove`), Text der Einstellungen (`topfiSettingsIn`), beides auch für `save-content.ts`; Eintrag im Verlauf und neue Version in einer Transaktion.
     - `status.ts`: was `GET /status`, Ereignisliste und Ereignisdetail über Szenen sagen.
     - `topfi.ts`: in welcher Szene Topfi liegt und wie groß sie ist, ob Topfi ein Ereignis noch übernehmen kann, welche Ereignisse Topfi nutzen; `storedTopfi`: Ablageform der Topfi-Einstellungen samt `scene_place`, in der ersten Szene ohne `overlay`.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).

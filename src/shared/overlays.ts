@@ -84,13 +84,20 @@ export interface WidgetContentChange extends PlaceChange {
   address?: { to: string; from_revision: number | null };
 }
 
+/**
+ * Topfi in `SceneContent`. `placed: true` mit `from`, dem Schlüssel der Szene, in der der Sender Topfi sah: Er soll hier
+ * liegen. Liegt er noch dort, zieht er um, und die Platzfelder gelten wie sonst; liegt er schon hier, ist nichts zu
+ * verlegen. Liegt er weder hier noch dort, ist das ein Konflikt. Beide Angaben gehen nur zusammen.
+ */
+export interface TopfiContentChange extends PlaceChange { placed?: true; from?: string }
+
 /** Körper von `PUT /overlays/:key/content`: alle Änderungen an einer Szene, mindestens eine. Es gelten alle oder keine. */
 export interface SceneContent {
   size?: { from: { w: number; h: number }; to: { w: number; h: number } };
   alerts?: AlertContentChange[];
   widgets?: WidgetContentChange[];
-  /** Nur, wenn Topfi in dieser Szene liegt. */
-  topfi?: PlaceChange;
+  /** Ohne `placed` nur, wenn Topfi in dieser Szene liegt. */
+  topfi?: TopfiContentChange;
 }
 
 /**

@@ -180,14 +180,14 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 | `GET /overlays` | `owner`, `manager`, `admin` | je Szene: Schlüssel, Revision, Name, Größe, Adresse, Zahl der Alerts und Widgets, ob Topfi darin liegt, Zahl der verbundenen Seiten |
 | `POST /overlays` | dieselben | Name, Größe, optional `copy_of`; Fehler `overlay_limit`, `validation_failed`, `overlay_not_found` |
 | `PUT /overlays/:key` | dieselben | nur Name |
-| `PUT /overlays/:key/content` | dieselben | alles Geänderte einer Szene, alles oder nichts; `placed` legt einen Alert oder ein Widget hinein oder nimmt es heraus; Vertrag in der Spec |
+| `PUT /overlays/:key/content` | dieselben | alles Geänderte einer Szene, alles oder nichts; `placed` legt einen Alert oder ein Widget hinein oder nimmt es heraus und holt Topfi aus der gesehenen Szene her; dazu Name, Einstellungen und Adresse von Widgets und `shown: "auto"`; Vertrag in der Spec |
 | `POST /overlays/:key/rotate` | `owner`, `admin` **(N)** | neue Adresse |
 | `DELETE /overlays/:key` | `owner`, `manager`, `admin` **(N)** | einziger Weg, eine Szene zu löschen; Fehler `topfi_inside`, `overlay_required` (erste Szene), `overlay_not_found` |
 | `POST /alerts` | wie heute | der Alert liegt in keiner Szene; optional `copy_of` (`record_id` des Originals) übernimmt Szenen, Zustand und Plätze |
 | `PUT /widgets/:id` | wie heute | Name und Einstellungen |
 | `POST /widgets/:id/show`, `…/hide` | wie heute | alle Szenen, in denen das Widget liegt; optional `expected_record_id` |
 | `PUT /topfi` | wie heute | Einstellungen; den Platz ändert `…/content` |
-| `PUT /topfi/overlay` | wie Topfi-Einstellungen | verlegt Topfi; liegt er schon dort, geschieht nichts; Fehler `topfi_busy`, `overlay_not_found` |
+| `PUT /topfi/overlay` | wie Topfi-Einstellungen | verlegt Topfi, optional nur aus der erwarteten Szene (`expected`); liegt er schon dort, geschieht nichts; Fehler `topfi_busy`, `overlay_not_found`, `revision_conflict` |
 | `GET /alerts`, `GET /widgets` | wie heute | je Alert: Platz und Zustand je Szene, in der er liegt; je Widget: Platz je Szene und `shown_in` |
 | `GET /status` | wie heute | `overlay_socket.connected` heißt: mindestens eine Szene ist verbunden; neu `scenes` je Szene |
 

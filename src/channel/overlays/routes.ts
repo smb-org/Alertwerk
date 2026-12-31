@@ -53,9 +53,13 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     return apiJson(describer(ctx)(made.overlay), 201);
   }
   if (path === "/topfi/overlay" && request.method === "PUT") {
-    const body = await readBody(request, ["overlay"]);
+    const body = await readBody(request, ["overlay", "expected"]);
     if (body instanceof Response) return body;
-    const moved = moveTopfi(ctx, body.overlay, actor, Date.now());
+    const { overlay, expected } = body;
+    if (expected !== undefined && (typeof expected !== "string" || expected === "")) {
+      return apiValidation([{ field: "expected", code: "text" }]);
+    }
+    const moved = moveTopfi(ctx, overlay, actor, Date.now(), expected);
     if (!moved.ok) return refuse(moved);
     if (moved.moved) ctx.notifyTopfi();
     return apiJson({ overlay: moved.overlay });
@@ -120,8 +124,10 @@ function contentRequestBytes(): number {
   const place = { x: change, y: change, sw: change };
   const element = { id: Number.MAX_SAFE_INTEGER, record_id: "0".repeat(36), placed: false, ...place };
   const size = { w: number, h: number };
+  // No key of a scene is longer than the routes take.
+  const topfi = { ...place, placed: true as const, from: "0".repeat(40) };
   const longest: SceneContent = { size: { from: size, to: size }, alerts: Array(ALERT_LIMIT).fill({ ...element, on: false }),
-    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: "auto" }), topfi: place };
+    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: "auto" }), topfi };
   return JSON.stringify(longest).length + WIDGET_LIMIT * WIDGET_REQUEST_BYTES;
 }
 
