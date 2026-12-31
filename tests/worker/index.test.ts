@@ -998,6 +998,8 @@ describe("multichannel Worker routes", () => {
       (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, post), env)).status
     ];
     const byManager = await attempt(managerCookie);
+    const listedForManager = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, managerCookie), env);
+    const stored = await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).getEventSubState();
     const other = await addActiveChannel();
     const strangerId = nextNumericId();
     await directory().touchUser(strangerId, "other_manager");
@@ -1008,10 +1010,14 @@ describe("multichannel Worker routes", () => {
 
     expect(reconciled.status).toBe(200);
     expect(await reconciled.json()).toMatchObject({ ok: true, created: 15, subscriptionCount: 15 });
-    expect(await listed.json()).toMatchObject({
-      subscriptions: { ids: Array.from({ length: 15 }, (_, index) => `fixture-sub-${index + 1}`) },
-      sync: { status: "ok" }
-    });
+    // The stored state also holds fingerprints of the installation-wide secret; they stay inside the server.
+    expect(stored).toHaveProperty("secretVersions");
+    for (const response of [listed, listedForManager]) {
+      expect(await response.json()).toEqual({
+        subscriptions: { ids: Array.from({ length: 15 }, (_, index) => `fixture-sub-${index + 1}`) },
+        sync: { status: "ok", updatedAt: expect.any(Number), failedTypes: [] }
+      });
+    }
     expect(byManager).toEqual([200, 200]);
     // Without a role in this channel, the channel does not exist for them.
     expect(byStranger).toEqual([404, 404]);

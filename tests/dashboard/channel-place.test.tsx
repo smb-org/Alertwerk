@@ -177,6 +177,43 @@ describe("connection", () => {
     expect(calls.some((call) => call.path.endsWith("/subscriptions"))).toBe(true);
   });
 
+  const summary = () => document.querySelector("[data-connection-summary]");
+
+  it.each([
+    { what: "nothing else is open", socket: true, text: "Abos nicht abrufbar" },
+    { what: "something else is open", socket: false, text: "1 Punkt offen, Abos nicht abrufbar" }
+  ])("names the failed subscriptions and keeps the rest when $what", async ({ socket, text }) => {
+    stub((path) => path.endsWith("/subscriptions") ? fail("internal", 500)
+      : path.endsWith("/status") ? Response.json({ configured: {}, overlay_socket: { connected: socket } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" />);
+    await waitFor(() => expect(summary()).toHaveTextContent(text));
+    expect(track()).toHaveTextContent("Abos nicht abrufbar");
+    expect(track()).toHaveTextContent(socket ? "Verbunden" : "Keine Szene verbunden");
+  });
+
+  it.each([
+    { what: "in a foreign channel", foreign: true, sentences: 1 },
+    { what: "in the own channel, which has the button", foreign: false, sentences: 0 }
+  ])("says who has to authorize again $what", async ({ foreign, sentences }) => {
+    stub((path) => path.endsWith("/subscriptions")
+      ? Response.json({ subscriptions: { ids: [] }, sync: { status: "reauthorize" } }) : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" foreign={foreign} />);
+    const station = () => within(track()).getByText("Ereignisse von Twitch").closest("li")!;
+    await waitFor(() => expect(station()).toHaveTextContent("Neue Autorisierung nötig"));
+    expect(within(track()).queryAllByText("Der Besitzer muss neu autorisieren.")).toHaveLength(sentences);
+  });
+
+  it("does not say twice who has to authorize again", async () => {
+    stub((path) => path === "/auth/me"
+      ? list([channel({ role: "manager", oauth: { status: "missing_scopes", scopes: [] } })])
+      : path.endsWith("/subscriptions") ? Response.json({ subscriptions: { ids: [] }, sync: { status: "reauthorize" } })
+      : undefined);
+    renderDashboard(<ConnectionSection channelId="1" role="manager" foreign />);
+    await waitFor(() => expect(track()).toHaveTextContent("Neue Autorisierung nötig"));
+    await waitFor(() => expect(track()).toHaveTextContent("Autorisierung fehlt"));
+    expect(within(track()).getAllByText("Der Besitzer muss neu autorisieren.")).toHaveLength(1);
+  });
+
   const oauth = () => Response.json({ user_id: "1", channels: [
     channel({ role: "owner", oauth: { status: "authorized", scopes: [] } })] });
   const track = () => screen.getByRole("list", { name: "Weg eines Ereignisses" });

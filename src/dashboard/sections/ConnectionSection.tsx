@@ -205,6 +205,14 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
   // Nur was wirklich bekannt ist, zählt als offen.
   const open = [authBroken, syncBroken, missing.length > 0, overlayDown || overlayUnready || outdated].filter(Boolean).length;
   const known = status.data !== undefined && subscriptions.data !== undefined;
+  // Endgültig gescheitert, nicht nur noch unterwegs.
+  const subscriptionsFailed = subscriptions.isError && !subscriptions.data;
+  const summary = known ? (open === 0 ? "Alles bereit" : open === 1 ? "1 Punkt offen" : `${String(open)} Punkte offen`)
+    : status.isError && !status.data ? "Status nicht abrufbar"
+    : !subscriptionsFailed ? "Wird geprüft …"
+    : open === 0 ? "Abos nicht abrufbar"
+    : `${open === 1 ? "1 Punkt" : `${String(open)} Punkte`} offen, Abos nicht abrufbar`;
+  const ownerMustAuthorize = "Der Besitzer muss neu autorisieren.";
 
   const detailLines: Array<{ title: string; detail: string; state?: "ok" | "error" | "warning" }> = [
     { title: "Kanalinhaber", detail: typeof owner?.login === "string" ? owner.login : "Kanal verbunden" },
@@ -258,8 +266,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
   return <div className="ch-page">
     <h1 className="sr-only" data-panel-heading="connection">Verbindung und Status</h1>
     <div className="ch-summary">
-      <h2 data-connection-summary>{!known ? (status.isError ? "Status nicht abrufbar" : "Wird geprüft …")
-        : open === 0 ? "Alles bereit" : open === 1 ? "1 Punkt offen" : `${String(open)} Punkte offen`}</h2>
+      <h2 data-connection-summary>{summary}</h2>
       <p>Warteschlange: <span data-aside-queue>{Number.isFinite(queueSize) ? queueSize : "—"}</span>
         {" · "}Letzter Alert: <span data-aside-last-alert>{lastAlertText}</span></p>
     </div>
@@ -268,14 +275,15 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
       <Station label="Twitch" state={twitchState} next={eventsState}>
         <span>{authBroken ? "Autorisierung fehlt" : "Angemeldet"}</span>
         {authBroken && (foreign ? <span>{neverAuthorized ? "Der Besitzer muss den Kanal mit Twitch verbinden."
-          : "Der Besitzer muss neu autorisieren."}</span> : authorizeLink("ch-primary"))}
+          : ownerMustAuthorize}</span> : authorizeLink("ch-primary"))}
       </Station>
       <Station label="Ereignisse von Twitch" state={eventsState} next={alertwerkState} path={twitchState}>
-        <span>{syncBroken
+        <span>{subscriptionsFailed ? "Abos nicht abrufbar" : syncBroken
           ? failedTypes.length ? `Nicht eingerichtet: ${failedTypes.join(", ")}` : syncLabels[sync!]
           : sync === "ok" ? "Kommen an" : syncLabels[sync ?? "unknown"] ?? "Status nicht verfügbar"}</span>
         {syncBroken && (sync === "reauthorize" ? authorizeLink(authBroken ? "ch-button" : "ch-primary")
           : reconcileButton(authBroken ? "ch-button" : "ch-primary"))}
+        {sync === "reauthorize" && foreign && !authBroken && <span>{ownerMustAuthorize}</span>}
       </Station>
       <Station label="Alertwerk" state={alertwerkState} next={obsState}>
         <span>{missing.length ? `Ohne ${missing.join(", ")}: auf dem Server nicht eingerichtet`

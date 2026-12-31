@@ -1200,7 +1200,10 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (channelPath === "/subscriptions" && request.method === "GET") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     const channel = env.CHANNEL.getByName(channelId);
-    return Response.json({ subscriptions: await channel.getEventSubState(), sync: await channel.getEventSubSyncStatus() }, {
+    // Nur diese Felder: Der gespeicherte Stand enthält auch Fingerabdrücke des installationsweiten Secrets.
+    const { ids } = await channel.getEventSubState();
+    const { status, updatedAt, failedTypes } = await channel.getEventSubSyncStatus();
+    return Response.json({ subscriptions: { ids }, sync: { status, updatedAt, failedTypes } }, {
       headers: noStoreHeaders()
     });
   }
