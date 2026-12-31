@@ -43,7 +43,7 @@ const storeVersion = (sql: SqlStorage, version: number): void => {
 export async function raiseToSchema19(stub: DurableObjectStub): Promise<void> {
   await runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) => {
     const sql = state.storage.sql;
-    if (storedVersion(sql) === 19) return;
+    if (storedVersion(sql) >= 19) return;
     state.storage.transactionSync(() => {
       for (const statement of SCHEMA_19_STATEMENTS) sql.exec(statement);
       sql.exec(`INSERT INTO widget_live_overlay (widget_id, overlay, shown_at, run_at)

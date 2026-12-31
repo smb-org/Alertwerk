@@ -30,7 +30,7 @@ export interface MediaStep extends Step {
   kind: "media";
   id: number;
   untrash: boolean;
-  values: { name: string; trim_start_ms: number | null; trim_end_ms: number | null } | null;
+  values: { name: string; trim_start_ms: number | null; trim_end_ms: number | null; volume: number | null } | null;
 }
 
 /**

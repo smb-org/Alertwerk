@@ -15,7 +15,7 @@ import { toast } from "../shell/toast";
 import { personalPeople, type PersonName } from "./personal-media-draft";
 import type { PersonalLibraryMedia, PersonalMediaLibrary } from "./personal-media-notes";
 
-export interface LibraryItem extends PersonalLibraryMedia { id: number; url: string }
+export interface LibraryItem extends PersonalLibraryMedia { id: number; url: string; volume?: number | null }
 
 export interface PersonalMediaSource {
   /** `null`, bis Medien und Papierkorb beide da sind: Sonst gälte ein Video zu Unrecht als fehlend. */

@@ -644,7 +644,7 @@ test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
   await page.locator("[data-media-upload]").setInputFiles({ name: "zuschnitt.webm", mimeType: "video/webm", buffer: body });
   await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
   await pickMedium(page, "zuschnitt.webm");
-  const trigger = page.getByRole("button", { name: "zuschnitt.webm zuschneiden" });
+  const trigger = page.getByRole("button", { name: "zuschnitt.webm: Zuschnitt und Ton" });
   const card = page.locator(".media-card").filter({ has: trigger });
   const label = card.locator("[data-trim-label]");
   const stored = () => page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
@@ -653,7 +653,7 @@ test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
   await expect(label).toHaveCount(0);
 
   await trigger.click();
-  const dialog = page.getByRole("dialog", { name: "Video zuschneiden" });
+  const dialog = page.getByRole("dialog", { name: "Zuschnitt und Ton" });
   const start = dialog.getByRole("spinbutton", { name: "Start bei" });
   const end = dialog.getByRole("spinbutton", { name: "Ende bei" });
   await expect(dialog).toBeVisible();
@@ -698,7 +698,7 @@ test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
   expect(await stored()).toEqual([{ trim_start_ms: 300, trim_end_ms: 1_300 }]);
 
   await trigger.click();
-  await dialog.getByRole("button", { name: "Zurücksetzen" }).click();
+  await dialog.getByRole("button", { name: "Zuschnitt zurücksetzen" }).click();
   await expect(start).toHaveValue("");
   await expect(end).toHaveValue("");
   await expect(dialog).toContainText("Ausschnitt: ganzes Video");

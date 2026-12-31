@@ -9,6 +9,7 @@ import { otherListLayer, selectedMediaIds, setLayerMedia } from "./media-selecti
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 import { ReplaceMediaFile } from "../sections/ReplaceMediaFile";
+import { mediaVolumeLabel } from "../../shared/media-volume";
 import { trimRangeLabel, VideoTrimDialog } from "../sections/VideoTrimDialog";
 
 type Filter = "all" | "video" | "image";
@@ -124,10 +125,16 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
 
   function meta(item: EditorMedia): string {
     if (item.file_missing) return `${kindLabel(item)} · Datei fehlt`;
+    const volume = quietLabel(item);
+    const loudness = volume ? ` · ${volume}` : "";
     const trim = mediaTrim(item);
-    if (trim) return `${kindLabel(item)} · ${trimRangeLabel(trim)}`;
+    if (trim) return `${kindLabel(item)} · ${trimRangeLabel(trim)}${loudness}`;
     const length = item.kind === "video" ? effectiveDurationMs(item) : null;
-    return `${kindLabel(item)}${length !== null && length > 0 ? ` · ${seconds(length)} s` : ""}`;
+    return `${kindLabel(item)}${length !== null && length > 0 ? ` · ${seconds(length)} s` : ""}${loudness}`;
+  }
+
+  function quietLabel(item: EditorMedia): string | null {
+    return item.kind === "video" ? mediaVolumeLabel(item.volume) : null;
   }
 
   const trimmingMedia = trimming === null ? undefined : media.find((item) => item.id === trimming && item.kind === "video");
@@ -168,7 +175,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
           const text = note(item);
           const previewing = previewMedia?.layerId === layer.id && previewMedia.mediaId === item.id;
           const describedBy = `${ids}-meta-${String(item.id)}${text ? ` ${ids}-note-${String(item.id)}` : ""}`;
-          return <li key={item.id} className={`media-checklist-row${item.file_missing ? " is-nofile" : mediaTrim(item) ? " is-trimmed" : ""}${previewing ? " is-shown" : ""}`}>
+          return <li key={item.id} className={`media-checklist-row${item.file_missing ? " is-nofile" : mediaTrim(item) ? " is-trimmed" : quietLabel(item) ? " is-quiet" : ""}${previewing ? " is-shown" : ""}`}>
             <label className="media-checklist-pick">
               <input type="checkbox" data-media-option={item.id} checked={selectedSet.has(item.id)}
                 disabled={full && !selectedSet.has(item.id)}
@@ -182,7 +189,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
               onClick={() => togglePreview(item.id)}><EditorIcon name="shown" /></button>
             {item.kind === "video"
               ? <button type="button" className="media-checklist-trim" data-media-trim={item.id}
-                aria-label={`${item.name} zuschneiden`} title="Zuschneiden"
+                aria-label={`${item.name}: Zuschnitt und Ton`} title="Zuschnitt und Ton"
                 onClick={(event) => {
                   // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
                   event.currentTarget.focus();

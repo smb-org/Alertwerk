@@ -10,6 +10,7 @@ import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
+import { mediaVolumeLabel } from "../../shared/media-volume";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
 import { MediaTrash, trashHeadingId, useLoadedTrash } from "./MediaTrash";
 import { MediaUsage, type ReportedUsage } from "./MediaUsage";
@@ -40,6 +41,7 @@ interface MediaItem {
   duration_ms?: number | null;
   trim_start_ms?: number | null;
   trim_end_ms?: number | null;
+  volume?: number | null;
   url: string;
   used_by?: MediaUse[];
   file_missing?: boolean;
@@ -437,6 +439,7 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDe
   const length = itemLength(item);
   const duration = length ? ` · ${length}` : "";
   const trim = mediaTrim(item);
+  const volume = item.kind === "video" ? mediaVolumeLabel(item.volume) : null;
 
   return <article className="media-card" data-kind={item.kind} hidden={hidden}>
     {item.file_missing
@@ -455,14 +458,15 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDe
       ? <UsedBy uses={item.used_by} onJump={onJump} />
       : <p className="mt-muted">Nicht verwendet</p>}
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
+    {volume && <div className="media-trim-label" data-volume-label>{volume}</div>}
     <div className="mt-actions">
       {item.file_missing && <ReplaceMediaFile channelId={channelId} media={item} className="btn-small mt-replace" />}
-      {item.kind === "video" && !item.file_missing && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
+      {item.kind === "video" && !item.file_missing && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name}: Zuschnitt und Ton`}
         onClick={(event) => {
           // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
           event.currentTarget.focus();
           setTrimming(true);
-        }}>Zuschneiden</button>}
+        }}>Zuschnitt und Ton</button>}
       <button type="button" className="mt-link mt-danger media-card-delete" disabled={deleteWrite.isPending}
         aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>Löschen</button>
       <button type="button" className="mt-link mt-push" onClick={onClose}>Schließen</button>

@@ -362,8 +362,8 @@ describe("Zuschneiden aus der Medienliste", () => {
     expect(before.dirty).toBe(true);
     expect(before.canUndo).toBe(true);
 
-    const trigger = screen.getByRole("button", { name: "feuerwerk.mp4 zuschneiden" });
-    expect(trigger.getAttribute("title")).toBe("Zuschneiden");
+    const trigger = screen.getByRole("button", { name: "feuerwerk.mp4: Zuschnitt und Ton" });
+    expect(trigger.getAttribute("title")).toBe("Zuschnitt und Ton");
     expect(trigger.closest("li")!.querySelector("[data-media-preview]")).not.toBeNull();
     // Image rows keep an empty cell, so the buttons stay in one column.
     const imageRow = option(2).closest("li")!;
@@ -372,7 +372,7 @@ describe("Zuschneiden aus der Medienliste", () => {
     expect(document.querySelectorAll("[data-media-trim]")).toHaveLength(3);
 
     act(() => { fireEvent.click(trigger); });
-    const dialog = await screen.findByRole("dialog", { name: "Video zuschneiden" });
+    const dialog = await screen.findByRole("dialog", { name: "Zuschnitt und Ton" });
     expect(dialog.textContent).toContain("feuerwerk.mp4");
     fireEvent.change(screen.getByRole("spinbutton", { name: "Start bei" }), { target: { value: "2" } });
     fireEvent.change(screen.getByRole("spinbutton", { name: "Ende bei" }), { target: { value: "8" } });
@@ -392,6 +392,16 @@ describe("Zuschneiden aus der Medienliste", () => {
     expect(after.savedSnapshot).toBe(before.savedSnapshot);
     expect(store.actions.undo()).toBe(true);
     expect(store.getSnapshot().canUndo).toBe(false);
+  });
+
+  it("marks quieter videos in their row", () => {
+    setup([video("a", 3)], { media: [{ ...item(3, "video", "leise.webm", 5_000), volume: 0.5 },
+      { ...trimmed(7, "beides.webm", 40_000, 5_000, 20_000), volume: 0 }, item(8, "video", "voll.webm", 5_000)] });
+    const row = (id: number) => option(id).closest("li")!;
+    expect(row(3).textContent).toContain("· 50 % Lautstärke");
+    expect(row(3).classList.contains("is-quiet")).toBe(true);
+    expect(row(7).textContent).toContain("zugeschnitten · stumm");
+    expect(row(8).textContent).not.toContain("Lautstärke");
   });
 
   it("marks trimmed videos and warns by the clip length", () => {

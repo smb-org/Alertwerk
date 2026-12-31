@@ -50,7 +50,7 @@ export interface ResolveSceneOptions {
   clipLengths?: ReadonlyMap<number, ClipLength>;
   /** The media choice already applied to the document. */
   choice?: MediaChoice | null;
-  mediaUrls?: ReadonlyMap<number, { url: string; kind: "image" | "video" }>;
+  mediaUrls?: ReadonlyMap<number, { url: string; kind: "image" | "video"; volume?: number }>;
   /** Trims by media id; only video layers showing a video carry them. */
   mediaTrims?: ReadonlyMap<number, MediaTrim>;
   /** The clip that decides an exact duration may end earlier (see `exactVisual`). */

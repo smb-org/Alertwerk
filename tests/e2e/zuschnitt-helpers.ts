@@ -236,9 +236,9 @@ export function probe(overlay: Page): Promise<OverlayProbe> {
 }
 
 interface AlertMessage { at: number; id: string; delivery_id: string; deadline_ms: number;
-  scene: { visual_ms: number; visible_ms: number; start_wait_ms?: number; audio_end_ms?: number;
+  scene: { volume: number; visual_ms: number; visible_ms: number; start_wait_ms?: number; audio_end_ms?: number;
     sound: { url: string; ms?: number } | null;
-    layers: Array<{ id: string; type: string; media?: { url: string; trim?: { start_ms: number; end_ms: number | null } } | null }> } }
+    layers: Array<{ id: string; type: string; media?: { url: string; volume?: number; trim?: { start_ms: number; end_ms: number | null } } | null }> } }
 
 /** Alle Zustellungen eines Ereignisses (`id` ist die seq) mit `started` und `done` der Seite. */
 export async function deliveries(overlay: Page, seq: number): Promise<Array<{ alert: AlertMessage; started?: number;

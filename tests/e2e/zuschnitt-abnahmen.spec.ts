@@ -70,12 +70,19 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
   expect(listLayer.loop).toBe(true);
 
   // Zuschneiden über den Dialog aus der Medienliste.
-  await checklist.getByRole("button", { name: `${name} zuschneiden` }).click();
-  const dialog = page.getByRole("dialog", { name: "Video zuschneiden" });
+  await checklist.getByRole("button", { name: `${name}: Zuschnitt und Ton` }).click();
+  const dialog = page.getByRole("dialog", { name: "Zuschnitt und Ton" });
   await dialog.getByRole("spinbutton", { name: "Start bei" }).fill("0.3");
   await dialog.getByRole("spinbutton", { name: "Ende bei" }).fill("1.3");
+  // Lautstärke: per Tastatur, sofort am Video des Dialogs, und der Dialog braucht auch damit keinen eigenen Scroll.
+  const slider = dialog.getByRole("slider", { name: "Lautstärke" });
+  await slider.fill("51");
+  await slider.press("ArrowLeft");
+  await expect(slider).toHaveValue("50");
+  expect(await dialog.locator("video").evaluate((video: HTMLVideoElement) => [video.volume, video.muted])).toEqual([0.5, false]);
+  expect(await dialog.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(0);
   await dialog.getByRole("button", { name: "Speichern" }).click();
-  await expect(page.locator("[data-toast]")).toContainText("Zuschnitt gespeichert.");
+  await expect(page.locator("[data-toast]")).toContainText("Zuschnitt und Ton gespeichert.");
   await expect(dialog).toHaveCount(0);
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 
@@ -91,6 +98,9 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
   }, { timeout: 10_000 }).toBeGreaterThan(0);
   const played = await playedOnce(overlay, seq, 15_000);
   expect(videoLayerOf(played.alert).media?.trim).toEqual({ start_ms: 300, end_ms: 1_300 });
+  // Alert 80 % mal Video 50 %; der Alert selbst bleibt bei 80 %.
+  expect(videoLayerOf(played.alert).media?.volume).toBe(0.5);
+  expect(played.alert.scene.volume).toBe(0.8);
   expectInsideClip(played.frames, 0.3, 1.3);
   const overlayShown = shown(played.frames);
   expect(overlayShown[0]!.time).toBeLessThan(0.3 + frameSlack);
@@ -103,6 +113,7 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
   const canvasVideo = page.locator("[data-canvas] video");
   await expect(canvasVideo).toHaveAttribute("data-trim-start-ms", "300");
   await expect(canvasVideo).toHaveAttribute("data-trim-end-ms", "1300");
+  expect(await canvasVideo.evaluate((video: HTMLVideoElement) => video.volume)).toBeCloseTo(0.4);
   await page.evaluate(() => {
     const samples: Array<{ time: number; visible: boolean }> = [];
     (window as unknown as { previewSamples: typeof samples }).previewSamples = samples;

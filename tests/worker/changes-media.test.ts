@@ -764,3 +764,47 @@ describe("Papierkorb", () => {
     });
   }
 });
+
+describe("Lautstärke eines Videos im Verlauf", () => {
+  const volumeOf = async (channel: Channel, id: number): Promise<unknown> =>
+    (await sql(channel, "SELECT volume FROM media WHERE id = ?", id))[0]!.volume;
+  const newVideo = async (channel: Channel): Promise<number> => (await sql(channel,
+    "INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, name, created_at) VALUES (?, 'video', 'video/webm', 4, 5000, 'clip', 1) RETURNING id",
+    `c/${channel.id}/media/clip`))[0]!.id as number;
+  const newest = async (channel: Channel): Promise<Json> =>
+    ((await call(channel, "GET", "/changes?limit=1")).entries as Json[])[0]!;
+  const restore = async (channel: Channel, seq: unknown): Promise<void> => {
+    const plan = await call(channel, "POST", "/changes/restore/plan", { seqs: [seq] });
+    await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: plan.plan_id });
+  };
+
+  it("steht als eigenes Feld im Eintrag und lässt sich zurückholen", async () => {
+    const channel = await addChannel();
+    const id = await newVideo(channel);
+    await clearHistory(channel);
+    await call(channel, "PATCH", `/media/${String(id)}`, { volume: 0.5 });
+    const first = await newest(channel);
+    expect(first).toMatchObject({ elements: [{ kind: "media", summary: { fields: ["volume"] } }] });
+    await call(channel, "PATCH", `/media/${String(id)}`, { volume: 0 });
+
+    await restore(channel, (await newest(channel)).seq);
+    expect(await volumeOf(channel, id)).toBe(0.5);
+    await restore(channel, first.seq);
+    expect(await volumeOf(channel, id)).toBe(null);
+  });
+
+  it("lässt Stände aus Schema 19 lesbar und zurückholbar", async () => {
+    const channel = await addChannel();
+    const id = await newVideo(channel);
+    await clearHistory(channel);
+    await call(channel, "PATCH", `/media/${String(id)}`, { name: "neu" });
+    // As schema 19 stored it: no such column.
+    await sql(channel, "UPDATE change_element SET state_version = 19, before = json_remove(before, '$.volume')");
+    const rename = await newest(channel);
+
+    const plan = await call(channel, "POST", "/changes/restore/plan", { seqs: [rename.seq] });
+    expect(plan.elements).toMatchObject([{ status: "full", issues: [] }]);
+    await call(channel, "POST", "/changes/restore", { seqs: [rename.seq], plan_id: plan.plan_id });
+    expect(await sql(channel, "SELECT name, volume FROM media WHERE id = ?", id)).toEqual([{ name: "clip", volume: null }]);
+  });
+});

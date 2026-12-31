@@ -371,8 +371,8 @@ function writeMedia(ctx: ChangeContext, step: MediaStep, now: number): ElementSt
   if (step.untrash && !restoreMedia(ctx, step.id, now)) throw new Error("media_not_in_trash");
   if (!step.values) return null;
   const before = recording(() => readElementState(ctx, "media", step.key));
-  ctx.sql.exec("UPDATE media SET name = ?, trim_start_ms = ?, trim_end_ms = ? WHERE id = ?",
-    step.values.name, step.values.trim_start_ms, step.values.trim_end_ms, step.id);
+  ctx.sql.exec("UPDATE media SET name = ?, trim_start_ms = ?, trim_end_ms = ?, volume = ? WHERE id = ?",
+    step.values.name, step.values.trim_start_ms, step.values.trim_end_ms, step.values.volume, step.id);
   return before;
 }
 

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import { PERSONAL_MEDIA_MAX_VIDEOS } from "../../shared/personal-media";
 import { mediaSeconds } from "../sections/MediaPreview";
+import { mediaVolumeLabel } from "../../shared/media-volume";
 import { trimRangeLabel } from "../sections/VideoTrimDialog";
 import { Icon } from "../shell/icons";
 import { hashOf } from "../shell/views";
@@ -179,7 +180,12 @@ function start(video: HTMLVideoElement, failed: () => void): void {
   });
 }
 
+/** Length or clip of a video, and its volume if it was set quieter. */
 function lengthText(item: LibraryItem): string {
+  return [clipText(item), mediaVolumeLabel(item.volume)].filter(Boolean).join(" · ");
+}
+
+function clipText(item: LibraryItem): string {
   const trim = mediaTrim(item);
   if (trim) return trimRangeLabel(trim);
   const length = effectiveDurationMs(item);

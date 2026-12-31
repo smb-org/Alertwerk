@@ -5,12 +5,12 @@ import { VideoPickerDialog } from "../../src/dashboard/rules/VideoPickerDialog";
 import { usePersonalMediaLibrary } from "../../src/dashboard/rules/personal-media-library";
 import { renderDashboard } from "./test-utils";
 
-interface Item { id: number; kind: string; name: string; duration_ms?: number | null; trim_start_ms?: number; trim_end_ms?: number; file_missing?: boolean }
+interface Item { id: number; kind: string; name: string; duration_ms?: number | null; trim_start_ms?: number; trim_end_ms?: number; volume?: number; file_missing?: boolean }
 
 const clip = (id: number, name: string, values: Partial<Item> = {}): Item => ({ id, kind: "video", name, duration_ms: 4_000, ...values });
 const library = (): Item[] => [
   clip(12, "a-1.mp4", { duration_ms: 12_000 }), clip(30, "neu.webm", { duration_ms: 9_500, trim_start_ms: 2_000, trim_end_ms: 8_000 }),
-  clip(15, "a-2.mp4"), clip(18, "b-1.mp4"), { id: 40, kind: "image", name: "logo.png" }, { id: 41, kind: "audio", name: "gong.ogg", duration_ms: 900 }
+  clip(15, "a-2.mp4", { volume: 0.5 }), clip(18, "b-1.mp4"), { id: 40, kind: "image", name: "logo.png" }, { id: 41, kind: "audio", name: "gong.ogg", duration_ms: 900 }
 ];
 
 let media: Item[];
@@ -92,6 +92,8 @@ describe("VideoPickerDialog: Liste", () => {
     await openReady();
     expect(box("a-1.mp4").closest("li")).toHaveTextContent("12,0 s");
     expect(box("neu.webm").closest("li")).toHaveTextContent("0:02–0:08 · zugeschnitten");
+    expect(box("a-2.mp4").closest("li")).toHaveTextContent("50 % Lautstärke");
+    expect(box("neu.webm").closest("li")).not.toHaveTextContent("Lautstärke");
   });
 
   it("sucht nach dem Namen und behält die Wahl", async () => {

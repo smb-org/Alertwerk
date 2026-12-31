@@ -729,7 +729,7 @@ describe("composition editor regression behavior", () => {
       .toBe("Ungespeicherte Änderungen"));
 
     const trigger = query<HTMLButtonElement>(window.document, '[data-media-trim="3"]')!;
-    expect(trigger.getAttribute("aria-label")).toBe("Clip zuschneiden");
+    expect(trigger.getAttribute("aria-label")).toBe("Clip: Zuschnitt und Ton");
     trigger.click();
     // The dialog lives in a portal of the test document.
     const dialog = await vi.waitFor(() => {
