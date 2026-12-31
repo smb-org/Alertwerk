@@ -1,5 +1,7 @@
 import { hasControlCharacters } from "./helpers";
+import type { MediaLoudness } from "../shared/loudness";
 import { isMediaVolume, normalizeMediaVolume } from "../shared/media-volume";
+import { publicMedia, type LoudnessRow } from "./media-loudness";
 import { normalizeMediaTrim, validateMediaTrim, type MediaTrimInput } from "../shared/media-trim";
 
 /** A media row as the API shows it after an update. */
@@ -12,6 +14,7 @@ export type MediaRecordJson = {
   trim_start_ms: number | null;
   trim_end_ms: number | null;
   volume: number | null;
+  loudness: MediaLoudness | null;
 };
 
 export interface MediaFieldError { field: string; code: string }
@@ -22,7 +25,7 @@ export type MediaUpdateResult =
   | { ok: false; status: 400; fields: MediaFieldError[] };
 
 const ALLOWED_KEYS = new Set(["name", "trim_start_ms", "trim_end_ms", "volume"]);
-const MEDIA_COLUMNS = "id, name, kind, bytes, duration_ms, trim_start_ms, trim_end_ms, volume";
+const MEDIA_COLUMNS = "id, name, kind, bytes, duration_ms, trim_start_ms, trim_end_ms, volume, r2_key, loudness";
 
 /**
  * `PATCH /media/:id`: renames and/or sets the trim or the volume of one video. Everything is checked before anything is
@@ -61,7 +64,7 @@ export function updateMediaRecord(sql: SqlStorage, id: number, body: Record<stri
   if (hasVolume && !isMediaVolume(body.volume)) errors.push({ field: "volume", code: "range" });
   if (errors.length > 0) return invalid(errors);
 
-  const row = sql.exec<MediaRecordJson>(
+  const row = sql.exec<Omit<MediaRecordJson, "loudness"> & LoudnessRow & { [column: string]: SqlStorageValue }>(
     `SELECT ${MEDIA_COLUMNS} FROM media WHERE id = ? AND pending_deletion = 0`, id).toArray()[0];
   if (!row) return { ok: false, status: 404, error: "media_not_found" };
   if (hasVolume && row.kind !== "video") return invalid([{ field: "volume", code: "not_video" }]);
@@ -80,7 +83,7 @@ export function updateMediaRecord(sql: SqlStorage, id: number, body: Record<stri
     next.name, next.trim_start_ms, next.trim_end_ms, next.volume, id);
   return {
     ok: true,
-    media: { ...row, ...next },
+    media: publicMedia({ ...row, ...next }),
     trimChanged: next.trim_start_ms !== row.trim_start_ms || next.trim_end_ms !== row.trim_end_ms
   };
 }

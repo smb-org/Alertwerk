@@ -36,7 +36,7 @@ async function otherTables(channel: Channel): Promise<Record<string, Json[]>> {
   for (const name of names) {
     result[name] = (await sql(channel, `SELECT * FROM ${name} ORDER BY 1, 2`)).filter((row) => row.key !== "schema_version")
       // Added by migration 20.
-      .map((row) => Object.fromEntries(Object.entries(row).filter(([column]) => column !== "volume")));
+      .map((row) => Object.fromEntries(Object.entries(row).filter(([column]) => column !== "volume" && column !== "loudness")));
   }
   return result;
 }
@@ -51,7 +51,7 @@ describe("Migration 19", () => {
   it("Migration 19 ergibt genau den Vertrag aus dem Rückfallstand", async () => {
     const fresh = await addChannel();
     const freshSchema = await schemaOfScenes(fresh);
-    expect(await version(fresh)).toBe("20");
+    expect(await version(fresh)).toBe("21");
 
     const reference = await addChannel();
     await reference.rpc.prepareSchema18ForTest!();
@@ -63,7 +63,7 @@ describe("Migration 19", () => {
     const migrated = await addChannel();
     await migrated.rpc.prepareSchema18ForTest!();
     await migrate(migrated);
-    expect(await version(migrated)).toBe("20");
+    expect(await version(migrated)).toBe("21");
     expect(await schemaOfScenes(migrated)).toEqual(contract);
     expect(freshSchema).toEqual(contract);
   });
@@ -95,7 +95,7 @@ describe("Migration 19", () => {
       await evictDurableObject(env.CHANNEL.getByName(channel.id));
       await channel.rpc.suppressAlarmsForTest!(true);
       const first = await stored();
-      expect(first[0]).toBe("20");
+      expect(first[0]).toBe("21");
       expect(await rowsPerScene(channel)).toEqual(expected(await live(channel)));
       expect(await rowsPerScene(channel)).toHaveLength(isShown ? 1 : 0);
 
@@ -169,7 +169,7 @@ describe("Zeilen je Szene", () => {
         SELECT widget_id, shown_at + ?, hide_at + ?, saved_at + ?, data FROM widget_live`, shift, shift, shift);
       await evictDurableObject(env.CHANNEL.getByName(channel.id));
       await channel.rpc.suppressAlarmsForTest!(true);
-      expect(await version(channel)).toBe("20");
+      expect(await version(channel)).toBe("21");
       expect(await rowsPerScene(channel)).toEqual(old);
       expect(old[0]!.run_at).not.toBe((await live(channel))[0]!.shown_at);
 

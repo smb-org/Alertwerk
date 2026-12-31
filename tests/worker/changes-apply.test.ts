@@ -307,11 +307,11 @@ describe("Berechtigung und Zustand des Kanals", () => {
     const channel = await addChannel();
     const seqs = [await remove(channel, "/alerts", await newAlert(channel, "Tanz"))];
     const { plan_id } = await check(channel, seqs);
-    await sql(channel, "UPDATE kv SET value = '21' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '22' WHERE key = 'schema_version'");
     const before = await snapshot(channel);
     expect(await refused(post(channel, { seqs, plan_id }))).toEqual([503, { error: "delete_locked" }]);
     expect(await snapshot(channel)).toEqual(before);
-    await sql(channel, "UPDATE kv SET value = '20' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '21' WHERE key = 'schema_version'");
   });
 
   it("im gesperrten Kanal ist der Ablauf des Eintrags geplant", async () => {

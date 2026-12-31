@@ -106,6 +106,7 @@ describe("Migration 20", () => {
     const test = await setupPersonalMedia();
     const id = await test.video("alt");
     await test.sql("ALTER TABLE media DROP COLUMN volume");
+    await test.sql("ALTER TABLE media DROP COLUMN loudness");
     await test.sql("UPDATE kv SET value = '19' WHERE key = 'schema_version'");
     await evictDurableObject(env.CHANNEL.getByName(test.channelId), { webSockets: "close" });
 

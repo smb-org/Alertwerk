@@ -6,6 +6,7 @@ import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { changeElement } from "./changes/element";
 import type { ChangeContext } from "./changes/context";
 import { apiError, apiJson, isTwitchId } from "./helpers";
+import { mediaUrl, publicMedia } from "./media-loudness";
 import { runUpload } from "./media-upload";
 
 /** `reason` of the history entry. The old file is gone, so there is nothing to bring back. */
@@ -135,11 +136,11 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
     // The file is missing; should it turn up again, nothing refers to it any more.
     try { await env.MEDIA.delete(row.r2_key); }
     catch { /* The medium is replaced; an unused key is all that stays. */ }
-    const { r2_key: key, ...updated } = changes.sql.exec<{ id: number; r2_key: string; kind: string; mime: string;
-      bytes: number; duration_ms: number | null; name: string; created_at: number; trim_start_ms: number | null;
-      trim_end_ms: number | null; volume: number | null }>(
-      `SELECT id, r2_key, kind, mime, bytes, duration_ms, name, created_at, trim_start_ms, trim_end_ms, volume
+    const updated = changes.sql.exec<{ id: number; r2_key: string; kind: string; mime: string; bytes: number;
+      duration_ms: number | null; name: string; created_at: number; trim_start_ms: number | null;
+      trim_end_ms: number | null; volume: number | null; loudness: string | null }>(
+      `SELECT id, r2_key, kind, mime, bytes, duration_ms, name, created_at, trim_start_ms, trim_end_ms, volume, loudness
        FROM media WHERE id = ?`, id).one();
-    return apiJson({ ...updated, url: `/media/${encodeURIComponent(key)}`, used_by: input.usedBy() });
+    return apiJson({ ...publicMedia(updated), url: mediaUrl(updated.r2_key), used_by: input.usedBy() });
   });
 }

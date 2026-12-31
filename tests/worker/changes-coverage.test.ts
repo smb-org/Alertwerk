@@ -123,6 +123,7 @@ const CHANNEL_ROUTES: Record<string, Coverage> = {
   "POST /rules/(*/)?preview": { not: "prüft eine Regel oder einen Entwurf, speichert nichts" },
   "POST /lists": logged("Liste anlegen"), "PUT /lists/*": logged("Liste umbenennen"), "DELETE /lists/*": logged("Liste löschen"),
   "POST /lists/*/members": logged("Mitglied hinzufügen", "Mitglieder hinzufügen"), "DELETE /lists/*/members/*": logged("Mitglied entfernen"),
+  "PUT /media/*/loudness": { not: "abgeleiteter Messwert aus Datei und Zuschnitt, keine Einstellung; weder Eintrag noch Fingerabdruck (docs/designs/videolautheit.md)" },
   "PUT /config": logged("Einstellungen"), "PUT /voices": logged("Stimme"), "PUT /topfi": logged("Topfi-Einstellungen"),
   "POST /voices/preview": { not: "spielt eine Stimme vor, speichert nur die Zahl der Abrufe" },
   "POST /events/*/replay": EVENT,
@@ -862,6 +863,8 @@ describe("Wirkung", () => {
     const missing = silent.flatMap(([table, rows]) => ROUTES[table].filter((route) => "not" in rows[route.key]! &&
       !["GET", "ANY"].includes(route.method) && ![...sent].some((item) => route.matches(item.slice("POST ".length)))))
       .map((route) => route.key);
-    expect(missing).toEqual(["POST /__test/chat", "POST /__test/session", "POST /admin/channels", "POST /auth/logout"]);
+    // A measured loudness is stored in the row of the medium, but is no configuration: `media-loudness.test.ts` covers it.
+    expect(missing).toEqual(["POST /__test/chat", "POST /__test/session", "POST /admin/channels", "POST /auth/logout",
+      "PUT /media/*/loudness"]);
   });
 });

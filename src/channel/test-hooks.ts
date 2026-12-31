@@ -403,7 +403,10 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   private dropSchema20ForTest(): void {
     const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(media)").toArray()
       .map((column) => column.name);
-    if (columns.includes("volume")) this.ctx.storage.sql.exec("ALTER TABLE media DROP COLUMN volume");
+    // The columns of the migrations 20 and 21 on the same table.
+    for (const name of ["volume", "loudness"]) {
+      if (columns.includes(name)) this.ctx.storage.sql.exec(`ALTER TABLE media DROP COLUMN ${name}`);
+    }
   }
 
   private dropSchema17ForTest(): void {
@@ -483,11 +486,11 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   /**
    * Turns schema 16 into schema 17 without the migration: both change tables with their indexes, `media.trashed_at` and
    * the three activation columns on rule. This is the fixed contract of schema 17 that migration 17 is compared with,
-   * not a draft of it. Does nothing on a channel that already is on version 17 to 20.
+   * not a draft of it. Does nothing on a channel that already is on version 17 to 21.
    */
   async prepareSchema17ForTest(): Promise<void> {
     this.requireTestMode();
-    if (["17", "18", "19", "20"].includes(this.readKv("schema_version") ?? "")) return;
+    if (["17", "18", "19", "20", "21"].includes(this.readKv("schema_version") ?? "")) return;
     this.ctx.storage.transactionSync(() => {
       for (const statement of [
         `CREATE TABLE change_entry (
