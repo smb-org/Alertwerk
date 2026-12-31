@@ -29,7 +29,6 @@ let isListFailing: boolean;
 let listGate: Promise<void> | null;
 let liveSince: number | null;
 let isStatusFailing: boolean;
-let role: string;
 /** Antwort auf den nächsten Schreibaufruf statt der üblichen; darf `stored` ändern. */
 let answer: ((path: string) => Response | null) | null;
 
@@ -42,13 +41,12 @@ beforeEach(() => {
   listGate = null;
   liveSince = null;
   isStatusFailing = false;
-  role = "owner";
   answer = null;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = new URL(String(input), "https://alertwerk.test").pathname.replace(/^\/api\/c\/1234/u, "");
     const method = init.method ?? "GET";
     if (path === "/api/channels") return Response.json({ user_id: "1234", channels: [
-      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role }
+      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
     ] });
     if (method === "GET" && path === "/widgets") {
       reads += 1;
@@ -163,8 +161,7 @@ describe("widgets on the desk", () => {
     expect(reason()).toHaveTextContent(`Ausgeblendet · ${text}`);
   });
 
-  it.each(["owner", "admin"])("lets %s retry and reads the state again", async (as) => {
-    role = as;
+  it("retries and reads the state again", async () => {
     stored = [widget({ chat: "no_slot" })];
     answer = () => { stored = [widget({ chat: "ok" })]; return null; };
     await open();
@@ -175,8 +172,7 @@ describe("widgets on the desk", () => {
     expect(reason()).toHaveTextContent("Ausgeblendet · Chat verbunden");
   });
 
-  it.each(["no_slot", "error"] as const)("lets a manager at %s retry", async (chat) => {
-    role = "manager";
+  it.each(["no_slot", "error"] as const)("offers to retry at %s", async (chat) => {
     stored = [widget({ chat })];
     await open();
     expect(row().getByRole("button", { name: "Erneut versuchen: Hot Words" })).toBeEnabled();

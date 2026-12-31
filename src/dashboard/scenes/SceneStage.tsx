@@ -254,7 +254,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
           width: `${String(dragGeometry?.w ?? frame.sw)}%`,
           aspectRatio: `${String(frame.w)} / ${String(frame.h)}`, zIndex: selected ? 10 : 1 }}
         onClick={(event) => click(event, alert.id)} onKeyDown={(event) => onKey(event, alert.id)}
-        onDoubleClick={(event) => { if (!isLocked && !toggles(event, alert.id)) onOpen(alert); }}>
+        onDoubleClick={(event) => { if (!isLocked && !event.altKey && !toggles(event, alert.id)) onOpen(alert); }}>
         {selected && active && <AlertContent alert={alert} media={media} mainSize={mainSize} />}
         {selected && selection.length === 1 && <CornerHandles name={alert.name} disabled={frameDisabled} />}
         <span className="sr-only" data-scene-frame-geometry>{geometry.x},{geometry.y},{geometry.w},{geometry.h}</span>
@@ -283,7 +283,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
         style={{ left: `${String(dragGeometry?.x ?? place.x)}%`, top: `${String(dragGeometry?.y ?? place.y)}%`,
           width: `${String(dragGeometry?.w ?? place.sw)}%`, aspectRatio: String(aspectOfWidget(widget)), zIndex: selected ? 10 : 0 }}
         onClick={(event) => click(event, target)} onKeyDown={(event) => onKey(event, target)}
-        onDoubleClick={(event) => { if (!isLocked && !event.shiftKey) onOpenWidget(widget.id); }}>
+        onDoubleClick={(event) => { if (!isLocked && !event.altKey && !event.shiftKey) onOpenWidget(widget.id); }}>
         {widget.kind === "web_page" ? <WebPagePlaceholder name={widget.name} host={widget.address_host} />
           : isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>
           : active && <WidgetScenePreview id={widget.id} kind={widget.kind} name={widget.name} settings={widget.settings} media={media} />}
