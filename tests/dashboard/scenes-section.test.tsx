@@ -20,6 +20,9 @@ let posted: unknown[];
 let refusal: { status: number; body: unknown } | null;
 let copied: string[];
 let alerts: unknown[];
+/** Hält die Alerts auf. */
+let alertsGate: Promise<void> | null;
+let isAlertsFailing: boolean;
 
 beforeEach(() => {
   scenes = [main, irl];
@@ -30,6 +33,8 @@ beforeEach(() => {
   refusal = null;
   copied = [];
   alerts = [];
+  alertsGate = null;
+  isAlertsFailing = false;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(navigator, "clipboard", { configurable: true,
     value: { writeText: vi.fn(async (text: string) => { copied.push(text); }) } });
@@ -51,7 +56,9 @@ beforeEach(() => {
         return isListFailing ? Response.json({ error: "link_signing_unavailable" }, { status: 503 })
           : Response.json({ overlays: scenes });
       case "/status": return status === null ? Response.json({ error: "internal" }, { status: 500 }) : Response.json(status);
-      case "/alerts": return Response.json({ alerts });
+      case "/alerts":
+        await alertsGate;
+        return isAlertsFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ alerts });
       case "/widgets": return Response.json({ widgets: [] });
       case "/config": return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
       case "/rules": return Response.json({ rules: [] });
@@ -213,6 +220,62 @@ describe("Liste der Szenen", () => {
         await remove("irl", "IRL");
         expect(asked.at(-1)).toBe(`${question}\n1 Alert läuft nur hier und ist dann nirgends zu sehen.`);
       });
+    });
+
+    it("wartet auf die Alerts und fragt auch nach einem Doppelklick nur einmal", async () => {
+      let finish!: () => void;
+      alertsGate = new Promise((resolve) => { finish = resolve; });
+      alerts = [{ ...sceneAlert(), places: [{ overlay: "irl", on: true, place: null }] }];
+      open();
+      await remove("irl", "IRL");
+      await remove("irl", "IRL");
+      expect(asked).toEqual([]);
+      await act(async () => { finish(); });
+      await gone("irl");
+      expect(asked).toEqual([`${question}\n1 Alert läuft nur hier und ist dann nirgends zu sehen.`]);
+      expect(posted).toHaveLength(1);
+    });
+
+    it("sagt, dass sich die Alerts nicht prüfen ließen, wenn ihr Abruf scheitert", async () => {
+      answer = false;
+      isAlertsFailing = true;
+      open();
+      await remove("irl", "IRL");
+      await waitFor(() => expect(asked).toEqual([
+        `${question}\nOb Alerts nur hier laufen und dann nirgends zu sehen sind, ließ sich nicht prüfen.`]));
+      expect(posted).toEqual([]);
+    });
+
+    it("fragt nicht mehr, wenn man während des Ladens weggeht", async () => {
+      let finish!: () => void;
+      alertsGate = new Promise((resolve) => { finish = resolve; });
+      const { browser } = open();
+      await remove("irl", "IRL");
+      await browser.type("#live");
+      await act(async () => { finish(); await new Promise((done) => { setTimeout(done, 0); }); });
+      expect(asked).toEqual([]);
+      expect(posted).toEqual([]);
+    });
+
+    it("ist wie im Editor gesperrt, solange eine Szene gespeichert wird", async () => {
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const serve = fetch;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        if (String(input).endsWith("/content")) { await gate; return new Response(null, { status: 204 }); }
+        return serve(input, init);
+      }));
+      vi.stubGlobal("confirm", vi.fn(() => true));
+      const { browser } = open("#szenen/irl");
+      const preset = () => document.querySelector<HTMLSelectElement>("[data-box-preset]")!;
+      await waitFor(() => expect(preset()).toBeEnabled());
+      fireEvent.change(preset(), { target: { value: "1:1" } });
+      await act(async () => { fireEvent.click(document.querySelector("[data-page-save]")!); });
+      await browser.type("#szenen");
+      const button = within(await row("irl")).getByRole("button", { name: "IRL löschen" });
+      expect(button).toBeDisabled();
+      await act(async () => { finish(); });
+      await waitFor(() => expect(button).toBeEnabled());
     });
 
     it("gibt den Fokus nach der letzten Zeile der Überschrift", async () => {

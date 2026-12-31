@@ -45,7 +45,8 @@ export function ScenesSection({ scene, list, listError, onReloadList, onOpenScen
 
   return <section className="panel scene-route-panel" id="panel-scene" aria-label="Szenen" data-panel="scene" hidden={!active}
     ref={panelRef}>
-    {isList ? <SceneOverview channelId={channelId} active={active} list={list} onOpenScene={onOpenScene} onOpenMain={onOpenMain} />
+    {isList ? <SceneOverview channelId={channelId} active={active} list={list} onOpenScene={onOpenScene} onOpenMain={onOpenMain}
+      isLocked={editor.edits.isBusy} />
       : scene.state === "ready" ? <SceneEditor {...editor} sceneKey={scene.key}
         info={list.data?.find(({ key }) => key === scene.key)} />
       : scene.state === "gone" ? <NoScene key="gone" focused={active} message={sceneMessages.overlay_not_found}>
@@ -65,8 +66,10 @@ function MainSceneLink({ onOpen }: { onOpen: () => void }) {
 }
 
 /** Alle Szenen mit Größe, Inhalt und Zustand, die Hauptaktion daneben und darunter der Weg nach OBS. */
-function SceneOverview({ channelId, active, list, onOpenScene, onOpenMain }: {
+function SceneOverview({ channelId, active, list, onOpenScene, onOpenMain, isLocked }: {
   channelId: string;
+  /** Wie im Editor: Eine Szene wird gerade gespeichert oder neu geladen, ihre Revision ist dann vielleicht überholt. */
+  isLocked: boolean;
   active: boolean;
   list: UseQueryResult<OverlayInfo[]>;
   onOpenScene: (key: string) => void;
@@ -112,7 +115,7 @@ function SceneOverview({ channelId, active, list, onOpenScene, onOpenMain }: {
     {scenes ? <ul className="sc-list" aria-label="Alle Szenen" ref={rowsRef}>
       {scenes.map((item, index) => <SceneRow key={item.key} channelId={channelId} scene={item}
         connection={connectionOf(item, status.data, isUnknown)} onOpen={onOpenScene} hasDeletes={scenes.length > 1}
-        isDeleting={isDeleting} onDelete={() => {
+        isDeleting={isDeleting || isLocked} onDelete={() => {
           void remove(item, () => { removed.current = { key: item.key, next: scenes[index + 1]?.key }; });
         }} />)}
     </ul> : hasFailed ? <section className="mt-state" role="alert">

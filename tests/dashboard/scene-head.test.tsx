@@ -565,13 +565,14 @@ describe("Löschen", () => {
     await waitFor(() => expect(copied).toEqual(["https://x.test/o/irl-neu"]));
   });
 
-  it("nennt ohne geladene Alerts keine Zahl", async () => {
+  it("sagt ohne geladene Alerts, dass sich das nicht prüfen ließ", async () => {
     alertsFail = true;
     answer = false;
     open("#szenen/irl");
     await ready("IRL");
     fireEvent.click(button("Szene löschen")!);
-    expect(asked).toEqual([question]);
+    await waitFor(() => expect(asked).toEqual([
+      `${question}\nOb Alerts nur hier laufen und dann nirgends zu sehen sind, ließ sich nicht prüfen.`]));
     expect(writes).toEqual([]);
   });
 

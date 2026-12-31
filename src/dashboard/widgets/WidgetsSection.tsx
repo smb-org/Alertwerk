@@ -29,8 +29,8 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
   channelId: string;
   active: boolean;
   jump?: Jump;
-  /** Öffnet eine Szene mit diesem Widget; mit `add` kommt es dort in den Entwurf. */
-  onPlaceInScene?: (id: number, scene?: string, add?: boolean) => void;
+  /** Öffnet eine Szene mit diesem Widget; mit `add`, seiner `record_id`, kommt es dort in den Entwurf. */
+  onPlaceInScene?: (id: number, scene?: string, add?: string) => void;
 }) {
   const query = useWidgets(channelId, { enabled: active, poll: true });
   const { createWidget, deleteWidget } = useWidgetWrites(channelId);
@@ -136,7 +136,7 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
             onPick={(key) => onPlaceInScene(widget.id, key)} />
           : !isNowhere && <div className="wg-scenes"><button type="button" onClick={() => onPlaceInScene(widget.id)}>In einer Szene platzieren</button></div>)}
         {widget && others.length > 0 && <SceneChoice label="Hinzufügen zu" isAdd scenes={others} name={(scene) => `Zu ${scene} hinzufügen`}
-          onPick={(key) => onPlaceInScene(widget.id, key, true)} />}
+          onPick={(key) => onPlaceInScene(widget.id, key, widget.record_id)} />}
         {widget
           ? <WidgetSwitch channelId={channelId} widget={widget} scenes={scenes}
             onPlace={others.length > 0 ? undefined : () => onPlaceInScene(widget.id)} />

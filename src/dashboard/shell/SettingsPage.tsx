@@ -133,7 +133,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   }
 
   /** Öffnet den Editor einer Szene, mit `target` ist es dort gewählt. */
-  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false, add = false): void {
+  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false, add?: string): void {
     if (scene === null) {
       const from = window.location.href;
       void queryClient.fetchQuery(scenesQueryOptions(channelId)).catch(() => undefined).then((scenes) => {

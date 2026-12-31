@@ -357,6 +357,35 @@ describe("Sprünge in die Szenen", () => {
       expect(isDirty()).toBe(true);
     });
 
+    it.each([
+      { what: "die Nummer ein anderes Widget meint", now: [{ ...widget([inScene("main"), inScene("irl")]), record_id: "record-b", name: "Banner" }] },
+      { what: "es das Widget nicht mehr gibt", now: [] }
+    ])("legt nichts hinein und wählt nichts, wenn $what", async ({ now }) => {
+      widgets = [widget([])];
+      vi.stubGlobal("confirm", vi.fn(() => true));
+      const { client } = open("#widgets");
+      await add("IRL");
+      await added();
+      let finish!: () => void;
+      writeGate = new Promise((resolve) => { finish = resolve; });
+      await act(async () => { fireEvent.click(document.querySelector("[data-page-save]")!); });
+      await waitFor(() => expect(puts).toHaveLength(1));
+      // Der Auftrag wartet am gesperrten Editor; bis dahin wird die Nummer neu vergeben.
+      openView("Widgets");
+      await add("Gaming");
+      widgets = now;
+      await act(() => client.invalidateQueries({ queryKey: keys.widgets("1234") }));
+      await act(async () => { finish(); });
+      await shows("1920 / 1080");
+      expect(await screen.findByText("Das Widget gibt es nicht mehr.")).toBeInTheDocument();
+      await pause(30);
+      expect(row("41")).toHaveAttribute("aria-current", "true");
+      if (now.length > 0) {
+        expect(row("widget:7")).not.toHaveAttribute("aria-current");
+        expect(target("widget:7")).not.toHaveFocus();
+      }
+    });
+
     it("wählt nur, wenn das Widget inzwischen doch dort liegt", async () => {
       widgets = [widget([inScene("main")])];
       open("#widgets");

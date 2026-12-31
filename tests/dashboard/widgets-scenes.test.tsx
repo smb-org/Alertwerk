@@ -192,7 +192,7 @@ describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
     if (place === "page" && list?.length === 2) {
       absent(/platzieren/u);
       fireEvent.click(button("Zu IRL hinzufügen"));
-      expect(onPlace.mock.calls).toEqual([[7, "s1", true]]);
+      expect(onPlace.mock.calls).toEqual([[7, "s1", "record-a"]]);
       return;
     }
     expect(screen.getAllByRole("button", { name: /platzieren/u })).toHaveLength(1);
@@ -278,7 +278,7 @@ describe("scenes of a widget: the jumps of the page", () => {
     expect(buttons.map((item) => item.getAttribute("aria-label"))).toEqual(["Zu Gaming hinzufügen", "Zu Pause hinzufügen"]);
     expect(jumpNames()).toEqual(["In IRL platzieren"]);
     fireEvent.click(screen.getByRole("button", { name: "Zu Pause hinzufügen" }));
-    expect(onPlace.mock.calls).toEqual([[7, "s2", true]]);
+    expect(onPlace.mock.calls).toEqual([[7, "s2", "record-a"]]);
   });
 
   it("offers nothing to add while the widget lies everywhere", async () => {

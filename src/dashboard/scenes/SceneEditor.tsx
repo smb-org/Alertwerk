@@ -7,6 +7,8 @@ import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import { SceneBackgroundControl, type SceneBackground } from "../editor/SceneBackground";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
+import { toast } from "../shell/toast";
+import { widgetGoneText } from "../widgets/widget-texts";
 import "../styles/scene.css";
 import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, widgetTarget,
   type SceneRequest, type SceneTarget } from "./scene-geometry";
@@ -94,12 +96,15 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const selectedId = here.at(-1) ?? first;
   const selection = useMemo<SceneSelection>(() => here.length > 0 ? here : first === null ? [] : [first], [first, here]);
   if (seenTargets !== targets) setSeenTargets(targets);
+  /** „Hinzufügen zu“, aber die Nummer meint nicht mehr das Widget, das beim Klick zu sehen war. */
+  const isRefused = request?.add !== undefined && !requestLoading &&
+    allWidgets.find((widget) => widgetTarget(widget) === request.target)?.record_id !== request.add;
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
-    // Ein hinzuzufügendes Widget wird gewählt, sobald es in der Szene liegt.
-    setComing(request.add ? request.target : null);
+    setComing(null);
     setPicksSeveral(false);
-    setSelected([request.target]);
+    // Ein hinzuzufügendes Widget wird erst gewählt, wenn feststeht, dass es noch dasselbe ist.
+    setSelected(request.add === undefined ? [request.target] : []);
   } else if (coming !== null && targets.includes(coming)) {
     setComing(null);
     setSelected([coming]);
@@ -118,16 +123,24 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     [isSolo, onTargets, selection]);
 
   /** Das verlangte Widget liegt noch nicht in der Szene, kommt aber dazu. */
-  const isAwaitingAdd = request?.add === true && !targets.includes(request.target);
+  const isAwaitingAdd = request?.add !== undefined && !isRefused && !targets.includes(request.target);
   const { isReady, putWidget } = edits;
   useEffect(() => {
-    if (!active || !request?.add || request.scene !== sceneKey || addedRequests.has(request) || !isReady(request.target)) return;
+    if (!active || request?.add === undefined || request.scene !== sceneKey || addedRequests.has(request)) return;
+    if (isRefused) {
+      addedRequests.add(request);
+      setComing(null);
+      toast(widgetGoneText, "hint");
+      return;
+    }
     const widget = allWidgets.find((item) => widgetTarget(item) === request.target);
-    if (!widget) return;
+    if (!widget || !isReady(request.target)) return;
     addedRequests.add(request);
     // Liegt es inzwischen doch hier, ändert das nichts.
     putWidget(widget, true);
-  }, [active, allWidgets, isReady, putWidget, request, sceneKey]);
+    // Gewählt wird es, sobald es in der Szene liegt.
+    setComing(request.target);
+  }, [active, allWidgets, isReady, isRefused, putWidget, request, sceneKey]);
 
   const focusedRequestId = useRef<number | undefined>(undefined);
   const waitingRequestId = useRef<number | undefined>(undefined);
@@ -135,6 +148,8 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   useEffect(() => {
     if (!active || !request || typeof request.target === "number" || focusedRequestId.current === request.id) return;
+    // Abgelehnt: Der Fokus bleibt, wo er ist.
+    if (isRefused) { focusedRequestId.current = request.id; return; }
     // Solange das Ziel lädt, hält die Überschrift den Fokus. Steht er danach woanders, bleibt er dort.
     const isTaken = waitingRequestId.current === request.id && document.activeElement !== headingRef.current;
     const isWaiting = requestLoading || isAwaitingAdd;
@@ -155,7 +170,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (stage) scrollToStage(stage);
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
     (locked ? headingRef.current : frame)?.focus({ preventScroll: true });
-  }, [active, isAwaitingAdd, request, requestLoading]);
+  }, [active, isAwaitingAdd, isRefused, request, requestLoading]);
 
   useEffect(() => {
     if (landing === 0) return;
