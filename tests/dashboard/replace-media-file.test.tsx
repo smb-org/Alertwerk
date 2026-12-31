@@ -24,7 +24,7 @@ function choose(): File {
 
 describe("ReplaceMediaFile", () => {
   it("bietet bei zu kurzer Datei beide Wege und ersetzt dieselbe Datei ohne Zuschnitt", async () => {
-    vi.mocked(sendUpload).mockRejectedValueOnce(new Error("trim_exceeds_file")).mockResolvedValue(undefined);
+    vi.mocked(sendUpload).mockRejectedValueOnce(new Error("trim_exceeds_file")).mockResolvedValue(null);
     const file = choose();
     expect(await screen.findByRole("button", { name: "Andere Datei wählen" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Ohne Zuschnitt ersetzen" }));

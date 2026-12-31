@@ -22,6 +22,11 @@ import { toastDeleted } from "../changes/restore";
 import { acceptedTypes, readDuration, sendUpload } from "./media-upload";
 import { uploadMessages } from "./upload-messages";
 import { ReplaceMediaFile } from "./ReplaceMediaFile";
+import { measureUploaded } from "../loudness/after-upload";
+import { LibraryBar } from "../loudness/LibraryBar";
+import { LoudnessMark } from "../loudness/LoudnessMark";
+import { queueLoudness, useLoudnessProgress } from "../loudness/queue";
+import { isTooLoud, loudnessReference, type MediaLoudness } from "../../shared/loudness";
 
 /** Eine Stelle, die das Medium nutzt; ein Alert kommt je Ebene einmal. */
 interface MediaUse {
@@ -45,6 +50,7 @@ interface MediaItem {
   url: string;
   used_by?: MediaUse[];
   file_missing?: boolean;
+  loudness?: MediaLoudness | null;
 }
 
 interface MediaResponse {
@@ -158,7 +164,8 @@ export function MediaSection({ channelId, active = false, jump, onJump = () => u
         const duration = file.type.startsWith("video/") || file.type.startsWith("audio/")
           ? await readDuration(file)
           : 0;
-        await sendUpload(`${channelApi(channelId, "/media")}`, file, duration, onProgress);
+        const saved = await sendUpload(`${channelApi(channelId, "/media")}`, file, duration, onProgress);
+        measureUploaded(queryClient, channelId, saved, file);
         return { ok: true };
       } catch (error) {
         return { ok: false, error };
@@ -233,6 +240,7 @@ export function MediaSection({ channelId, active = false, jump, onJump = () => u
   }
 
   const media = mediaQuery.data?.media ?? [];
+  const reference = loudnessReference(media);
   const isUploading = uploading || queuedCount > 0;
   // Missing with the worker of the fallback version, which has no routes for the trash.
   const trashedCount = mediaQuery.data?.usage?.trashed?.count ?? 0;
@@ -269,6 +277,7 @@ export function MediaSection({ channelId, active = false, jump, onJump = () => u
       : item.kind === "video" ? <VideoPreview url={item.url} controls={false} />
       : item.kind === "image" ? <img loading="lazy" src={item.url} className="media-preview" alt="" /> : null}
     <span className="mt-pick-name" title={item.name}>{item.name}</span>
+    {isTooLoud(item, reference) && <span className="mt-loud" data-loudness-tile><LoudnessMark />deutlich lauter</span>}
     {item.kind === "audio" && <span className="mt-muted mono">{itemLength(item) || mediaSize(item.bytes)}</span>}
   </button>;
 
@@ -304,6 +313,7 @@ export function MediaSection({ channelId, active = false, jump, onJump = () => u
 
     <div className="mt-split" data-picked={selectedShown || undefined}>
       <div className="mt-library" data-media-list>
+        <LibraryBar channelId={channelId} media={media} />
         {visual.length > 0 && <ul className="media-grid">
           {visual.map((item) => <li key={item.id} className="media-tile" data-kind={item.kind}>{tile(item)}</li>)}
         </ul>}
@@ -318,7 +328,7 @@ export function MediaSection({ channelId, active = false, jump, onJump = () => u
           <button type="button" className="btn-small" onClick={() => { void refetchMedia(); }}>Erneut laden</button></p>}
       </div>
       <aside ref={detailRef} className="mt-detail" aria-label="Ausgewählte Datei">
-        {details.map((item) => <MediaCard key={item.id} item={item} hidden={item.id !== selected} channelId={channelId}
+        {details.map((item) => <MediaCard key={item.id} item={item} library={media} hidden={item.id !== selected} channelId={channelId}
           onNameState={reportName} onClose={() => setSelected(null)} onJump={onJump}
           onDeletePending={() => { beginDelete(); setDeletingIds((ids) => new Set(ids).add(item.id)); }}
           onDeleteEnd={() => setDeletingIds((ids) => new Set([...ids].filter((id) => id !== item.id)))}
@@ -394,8 +404,9 @@ function UsedBy({ uses, onJump }: { uses: MediaUse[]; onJump: (target: JumpTarge
   </div>;
 }
 
-function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDeletePending, onDeleteEnd, onDeleteFailure, onDeleteSuccess }: {
+function MediaCard({ item, library, hidden, channelId, onNameState, onClose, onJump, onDeletePending, onDeleteEnd, onDeleteFailure, onDeleteSuccess }: {
   item: MediaItem;
+  library: readonly MediaItem[];
   hidden: boolean;
   channelId: string;
   onNameState: (id: number, state: NameState | null) => void;
@@ -459,6 +470,7 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDe
       : <p className="mt-muted">Nicht verwendet</p>}
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
     {volume && <div className="media-trim-label" data-volume-label>{volume}</div>}
+    <CardLoudness item={item} library={library} channelId={channelId} />
     <div className="mt-actions">
       {item.file_missing && <ReplaceMediaFile channelId={channelId} media={item} className="btn-small mt-replace" />}
       {item.kind === "video" && !item.file_missing && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name}: Zuschnitt und Ton`}
@@ -471,8 +483,28 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDe
         aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>Löschen</button>
       <button type="button" className="mt-link mt-push" onClick={onClose}>Schließen</button>
     </div>
-    {trimming && <VideoTrimDialog channelId={channelId} media={item} onClose={() => setTrimming(false)} />}
+    {trimming && <VideoTrimDialog channelId={channelId} media={item} library={library} onClose={() => setTrimming(false)} />}
   </article>;
+}
+
+/** What the card says about the loudness of a video: only what stands out. */
+function CardLoudness({ item, library, channelId }: { item: MediaItem; library: readonly MediaItem[]; channelId: string }) {
+  const queryClient = useQueryClient();
+  const measuring = useLoudnessProgress(channelId)?.ids.has(item.id) === true;
+  if (item.kind !== "video" || item.file_missing) return null;
+  const loud = isTooLoud(item, loudnessReference(library));
+  const state = item.loudness?.state;
+  if (!loud && state !== "silent" && state !== "unreadable") return null;
+  return <div className="media-trim-label media-loudness-label" data-loudness-label>
+    {loud && <LoudnessMark />}
+    <span>{loud ? "Deutlich lauter als die anderen Videos" : state === "silent" ? "Ohne Ton" : "Lautstärke nicht messbar"}</span>
+    {state === "unreadable" && <button type="button" className="mt-link" aria-disabled={measuring}
+      aria-label={`${item.name}: Lautstärke erneut messen`} onClick={() => {
+        if (measuring) return;
+        queueLoudness(queryClient, [{ channelId, mediaId: item.id, url: item.url,
+          trim_start_ms: item.trim_start_ms ?? null, trim_end_ms: item.trim_end_ms ?? null }]);
+      }}>Erneut messen</button>}
+  </div>;
 }
 
 /** The buttons cover the details in `children` while a name is being edited, so the card keeps its height. */
