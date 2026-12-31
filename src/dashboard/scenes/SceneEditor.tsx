@@ -82,8 +82,8 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   const [selected, setSelected] = useState<SceneSelection>([]);
   const [picksSeveral, setPicksSeveral] = useState(false);
-  /** Wird gewählt, sobald es in der Szene liegt. */
-  const [coming, setComing] = useState<SceneTarget | null>(null);
+  /** Wird gewählt, sobald es in der Szene liegt; mit `add` nur, wenn die Nummer noch dieses Widget meint. */
+  const [coming, setComing] = useState<{ target: SceneTarget; add?: string } | null>(null);
   /** Zählt hoch, wenn der Fokus auf die gewählte Zeile soll. */
   const [landing, setLanding] = useState(0);
   const [isSolo, setIsSolo] = useState(false);
@@ -96,19 +96,22 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const selectedId = here.at(-1) ?? first;
   const selection = useMemo<SceneSelection>(() => here.length > 0 ? here : first === null ? [] : [first], [first, here]);
   if (seenTargets !== targets) setSeenTargets(targets);
+  const recordOf = (target: SceneTarget): string | undefined =>
+    allWidgets.find((widget) => widgetTarget(widget) === target)?.record_id;
   /** „Hinzufügen zu“, aber die Nummer meint nicht mehr das Widget, das beim Klick zu sehen war. */
-  const isRefused = request?.add !== undefined && !requestLoading &&
-    allWidgets.find((widget) => widgetTarget(widget) === request.target)?.record_id !== request.add;
+  const isRefused = request?.add !== undefined && !requestLoading && recordOf(request.target) !== request.add;
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
-    setComing(null);
+    setComing(request.add === undefined ? null : { target: request.target, add: request.add });
     setPicksSeveral(false);
-    // Ein hinzuzufügendes Widget wird erst gewählt, wenn feststeht, dass es noch dasselbe ist.
+    // Ein hinzuzufügendes Widget wird erst gewählt, wenn es in der Szene liegt und noch dasselbe ist.
     setSelected(request.add === undefined ? [request.target] : []);
-  } else if (coming !== null && targets.includes(coming)) {
+  } else if (coming !== null && targets.includes(coming.target)) {
     setComing(null);
-    setSelected([coming]);
-    setLanding((count) => count + 1);
+    if (coming.add === undefined || recordOf(coming.target) === coming.add) {
+      setSelected([coming.target]);
+      setLanding((count) => count + 1);
+    }
   } else if (!edits.isPeeking && settled && here.length > 0 && here.length < selected.length) {
     setSelected(here);
     // Der gespeicherte Stand ist nur ein Blick: Die Auswahl des Entwurfs bleibt dabei stehen.
@@ -129,7 +132,6 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (!active || request?.add === undefined || request.scene !== sceneKey || addedRequests.has(request)) return;
     if (isRefused) {
       addedRequests.add(request);
-      setComing(null);
       toast(widgetGoneText, "hint");
       return;
     }
@@ -138,8 +140,6 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     addedRequests.add(request);
     // Liegt es inzwischen doch hier, ändert das nichts.
     putWidget(widget, true);
-    // Gewählt wird es, sobald es in der Szene liegt.
-    setComing(request.target);
   }, [active, allWidgets, isReady, isRefused, putWidget, request, sceneKey]);
 
   const focusedRequestId = useRef<number | undefined>(undefined);
@@ -193,7 +193,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   function addWidget(widget: WidgetView): void {
     edits.putWidget(widget, true);
-    setComing(widgetTarget(widget));
+    setComing({ target: widgetTarget(widget) });
   }
 
   function takeOut(widget: WidgetView): void {
@@ -250,7 +250,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} edits={edits}
         onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
         onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
-        onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
+        onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing({ target: "topfi" }); }); }} />
     </SceneWorkspace>
   </div>;
 }

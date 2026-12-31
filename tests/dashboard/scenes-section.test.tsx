@@ -267,7 +267,7 @@ describe("Liste der Szenen", () => {
       }));
       vi.stubGlobal("confirm", vi.fn(() => true));
       const { browser } = open("#szenen/irl");
-      const preset = () => document.querySelector<HTMLSelectElement>("[data-box-preset]")!;
+      const preset = () => document.querySelector<HTMLElement>("[data-box-preset]")!;
       await waitFor(() => expect(preset()).toBeEnabled());
       fireEvent.change(preset(), { target: { value: "1:1" } });
       await act(async () => { fireEvent.click(document.querySelector("[data-page-save]")!); });

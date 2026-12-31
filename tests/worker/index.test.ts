@@ -997,8 +997,8 @@ describe("multichannel Worker routes", () => {
       (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, cookie), env)).status,
       (await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, post), env)).status
     ];
-    const byManager = await attempt(managerCookie);
     const listedForManager = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, managerCookie), env);
+    const byManager = await attempt(managerCookie);
     const stored = await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).getEventSubState();
     const other = await addActiveChannel();
     const strangerId = nextNumericId();
