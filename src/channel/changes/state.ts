@@ -83,7 +83,7 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
 /**
  * Columns that say when, where or in which revision a record is, not what it contains. A content column added later may
  * enter the print only if it differs from its default, so that prints stored before stay valid. The scenes of an alert
- * and of Topfi do that, see `elementContent`.
+ * and of Topfi and the volume of a video do that, see `elementContent`.
  */
 const NOT_CONTENT = ["id", "position", "revision", "updated_at", "created_at", "trashed_at",
   "activation_state", "activation_revision", "activation_operation"];
@@ -253,7 +253,8 @@ function elementContent(kind: ChangeElementKind, row: Record<string, unknown>): 
   const json = RECORD_KINDS[kind]?.json ?? [];
   const content = Object.fromEntries(Object.entries(row)
     .filter(([column]) => !NOT_CONTENT.includes(column) && !(kind === "counter" && column === "value") &&
-      !(kind === "settings" && DERIVED_SETTINGS.includes(column)))
+      !(kind === "settings" && DERIVED_SETTINGS.includes(column)) &&
+      !(kind === "media" && column === "volume" && row.volume === null))
     .map(([column, value]) => [column, json.includes(column) ? readableJson(value) : value]));
   if (kind === "list" || kind === "list_members") content.members = (row.members as StoredListMember[])
     .map(([userId, login, displayName]) => [userId, login, displayName]);

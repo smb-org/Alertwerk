@@ -739,7 +739,7 @@ await check("play() rejected after the stop", async () => {
 });
 await check("hello", async () => {
   const page = await open(compose());
-  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "web_page", "obs"]);
+  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "volume", "web_page", "obs"]);
   await page.close();
 });
 assert.equal(failures.length, 0, `${String(failures.length)} failed:\n\n${failures.join("\n\n")}`);

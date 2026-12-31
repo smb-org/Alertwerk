@@ -17,7 +17,8 @@ interface CapsChannel {
   ownerHelloAtForTest(role: "overlay" | "goal"): Promise<number | null>;
   insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number>;
   setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
-  actionStatus(): Promise<{ overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean } }>;
+  actionStatus(): Promise<{ overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean;
+    volume_outdated: boolean } }>;
 }
 
 const workerEnv = env as unknown as WorkerEnvironment;
@@ -113,6 +114,31 @@ describe("overlay capabilities", () => {
       body: JSON.stringify({ trim_start_ms: null, trim_end_ms: null })
     }));
     expect(response.status).toBe(200);
+    expect(await outdated()).toBe(false);
+  });
+
+  it("reports an outdated overlay while a video has a volume of its own", async () => {
+    const { stub, hello, instance } = await setup();
+    const outdated = async () => (await instance.actionStatus()).overlay_socket.volume_outdated;
+    const volume = async (id: number, value: number | null) => {
+      const response = await instance.fetch(new Request(`https://channel.internal/media/${String(id)}`, {
+        method: "PATCH", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ volume: value })
+      }));
+      expect(response.status, await response.clone().text()).toBe(200);
+    };
+    const id = await instance.insertMediaForTest("video", "clip", 10_000);
+    await volume(id, 0.5);
+    expect(await outdated()).toBe(false); // no owner
+    await hello("overlay", { caps: ["trim", "after_voice", "voice_parts", "widgets", "text_image", "web_page", "obs"] });
+    expect(await outdated()).toBe(true);
+    await volume(id, 0); // muted counts as well
+    expect(await outdated()).toBe(true);
+    await evictDurableObject(stub);
+    expect(await outdated()).toBe(true);
+    await volume(id, null);
+    expect(await outdated()).toBe(false);
+    await volume(id, 0.5);
+    await hello("overlay", { caps: ["volume"] });
     expect(await outdated()).toBe(false);
   });
 
@@ -301,7 +327,7 @@ describe("overlay capability widgets", () => {
     await hello("overlay", { caps: ["text_image"] });
     expect(await outdated()).toEqual([false, true, true, false]);
     // All that a page sends has to fit into the limits for `caps`.
-    await hello("overlay", { caps: [...KNOWN_OVERLAY_CAPS] });
+    await hello("overlay", { caps: KNOWN_OVERLAY_CAPS.filter((cap) => cap !== "web_page_denied") });
     expect(await outdated()).toEqual([false, false, false, true]);
     await evictDurableObject(stub);
     expect(await outdated()).toEqual([false, false, false, true]);
@@ -325,9 +351,9 @@ describe("overlay capabilities for web pages", () => {
     expect(overlayWidgetDenied(page("widgets", "web_page_denied"), "hot_words")).toBe(false);
   });
 
-  it("takes the seven that a page sends at most", () => {
+  it("takes the eight that a page sends at most", () => {
     const sent = KNOWN_OVERLAY_CAPS.filter((cap) => cap !== "web_page_denied");
-    expect(sent).toHaveLength(7);
+    expect(sent).toHaveLength(8);
     for (const caps of [sent, KNOWN_OVERLAY_CAPS.filter((cap) => cap !== "web_page")]) {
       expect(isValidCaps(caps)).toBe(true);
       expect(knownCaps(caps)).toEqual(caps);

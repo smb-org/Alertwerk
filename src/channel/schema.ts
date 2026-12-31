@@ -1,7 +1,7 @@
 /** Version the migrations of this state lead to. */
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 /** Highest stored version this state starts on without migrating. It tolerates none above its own. */
-export const SCHEMA_TOLERATED_VERSION = 19;
+export const SCHEMA_TOLERATED_VERSION = 20;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,
@@ -429,6 +429,9 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
     // What is shown already is shown in the first scene.
     `INSERT INTO widget_live_overlay (widget_id, overlay, shown_at, run_at)
       SELECT widget_id, 'main', shown_at, shown_at FROM widget_live`
+  ] },
+  { version: 20, statements: [
+    "ALTER TABLE media ADD COLUMN volume REAL"
   ] }
 ];
 

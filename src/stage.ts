@@ -378,7 +378,9 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       // A trimmed video repeats only its clip: the native loop would jump to 0, the guard repeats instead.
       video.loop = layer.loop === true && trim === null;
       video.muted = clock.muted === true || layer.audio !== true || held;
-      video.volume = scene.volume;
+      // The video's own volume on top of that of the alert; sound and voice keep the alert's.
+      const own = layer.media.volume;
+      video.volume = scene.volume * (typeof own === "number" && own >= 0 && own <= 1 ? own : 1);
       video.preload = clock.videoPreload ?? "auto";
       Object.assign(video.style, { width: "100%", height: "100%", objectFit: layer.fit ?? "contain" });
       markTrim(video, trim, layer.loop === true, reused);
@@ -2120,7 +2122,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     client=createSocketClient(token,'overlay',{
       onOpen:(_socket,sendSocket)=>{
         const hello=()=>{
-          sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]});
+          sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image','volume',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]});
           if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
           if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
         };

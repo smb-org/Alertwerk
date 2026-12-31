@@ -1,5 +1,6 @@
 import { MEDIA_TRASH_RETENTION_MS, type ChangeElementKind, type RestoreElement, type RestoreIssue,
   type RestoreIssueCode, type RestoreLastChange } from "../../shared/changes";
+import { isMediaVolume } from "../../shared/media-volume";
 import { validateMediaTrim } from "../../shared/media-trim";
 import { OVERLAY_LIMIT, OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN } from "../../shared/overlays";
 import { isGoogleTtsVoice } from "../../shared/voice";
@@ -354,8 +355,8 @@ export class TargetState implements ReferenceLookup, RuleTargets {
   private planMedia(key: string, changes: readonly HistoryElement[] | null): void {
     const id = Number(key);
     const row = this.ctx.sql.exec<{ id: number; name: string; kind: string; duration_ms: number | null; trim_start_ms: number | null;
-      trim_end_ms: number | null; pending_deletion: number; trashed_at: number | null }>(
-      `SELECT id, name, kind, duration_ms, trim_start_ms, trim_end_ms, pending_deletion, trashed_at FROM media WHERE id = ?`,
+      trim_end_ms: number | null; volume: number | null; pending_deletion: number; trashed_at: number | null }>(
+      `SELECT id, name, kind, duration_ms, trim_start_ms, trim_end_ms, volume, pending_deletion, trashed_at FROM media WHERE id = ?`,
       Number.isSafeInteger(id) ? id : 0).toArray()[0];
     const inTrash = row !== undefined && row.trashed_at !== null && row.trashed_at > this.ctx.now - MEDIA_TRASH_RETENTION_MS;
     const current = row?.pending_deletion === 0 ? readElementState(this.ctx, "media", key) : null;
@@ -392,9 +393,14 @@ export class TargetState implements ReferenceLookup, RuleTargets {
         ? "trim_exceeds_file" : "old_format");
       return;
     }
-    const wanted = typeof goal === "string" || !trim ? null : { name: String(goal.row.name), ...trim };
+    const wanted = typeof goal === "string" || !trim ? null
+      : { name: String(goal.row.name), ...trim, volume: (goal.row.volume ?? null) as number | null };
+    if (wanted && !isMediaVolume(wanted.volume)) {
+      this.refuse(changes, "corrupt");
+      return;
+    }
     const values = wanted && (wanted.name !== row.name || wanted.trim_start_ms !== row.trim_start_ms ||
-      wanted.trim_end_ms !== row.trim_end_ms) ? wanted : null;
+      wanted.trim_end_ms !== row.trim_end_ms || wanted.volume !== row.volume) ? wanted : null;
     this.media.set(id, row.kind);
     // A deletion alone changes nothing that could be lost, another change does.
     const isLost = goal === "state_lost" && changes.some((change) => change.action !== "delete" && change.stateVersion !== null);

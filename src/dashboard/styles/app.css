@@ -360,7 +360,7 @@ body {
 /* Zuschnitt auf der Medienkarte: Bereich über dem Knopf, Zeiten in Mono. */
 .media-card .media-trim-label{margin:6px 0 0;color:var(--color-muted);font-size:12px;overflow-wrap:anywhere}
 
-/* Dialog „Video zuschneiden“. Bei 1519 × 739 passt er ohne eigenen Scroll; nur bei sehr niedrigen Fenstern scrollt er in sich. */
+/* Dialog „Zuschnitt und Ton“. Bei 1519 × 739 passt er ohne eigenen Scroll; nur bei sehr niedrigen Fenstern scrollt er in sich. */
 .trim-dialog{width:min(640px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);margin:auto;padding:16px;overflow:auto;overscroll-behavior:contain;border-radius:8px;background:var(--color-deck);color:var(--color-ink);font-size:13px;line-height:1.45}
 .trim-dialog::backdrop{background:var(--color-scrim)}
 .trim-dialog:focus{outline:none}
@@ -379,6 +379,10 @@ body {
 .trim-dialog-unit{position:absolute;top:50%;right:8px;transform:translateY(-50%);color:var(--color-muted);font:11px "Commit Mono","Commit Mono Fallback",ui-monospace,monospace;pointer-events:none}
 .trim-dialog-row .btn-small{flex:none;white-space:nowrap}
 .trim-dialog-play{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.trim-dialog-volume{display:grid;grid-template-columns:auto minmax(0,1fr) 5ch;align-items:center;gap:12px}
+.trim-dialog-volume label{color:var(--color-muted);font-size:12px}
+.trim-dialog-volume input{width:100%;margin:0}
+.trim-dialog-volume output{text-align:right}
 .trim-dialog-hint{color:var(--color-muted);font-size:12px}
 .trim-dialog-error{min-height:18px;color:var(--color-danger);font-size:12px;line-height:18px}
 .trim-dialog-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}

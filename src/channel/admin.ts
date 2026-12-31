@@ -1259,15 +1259,15 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const rows = this.ctx.storage.sql.exec<{
       id: number; r2_key: string; kind: "image" | "video" | "audio"; mime: string; bytes: number;
       duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
-      trim_start_ms: number | null; trim_end_ms: number | null;
-    }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
+      trim_start_ms: number | null; trim_end_ms: number | null; volume: number | null;
+    }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms, volume FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
       .toArray();
     const missing = await missingMediaKeys(this.env.MEDIA, this.readKv("channel_id"), rows.map((row) => row.r2_key));
     const references = mediaReferences(this.changeContext());
     return apiJson({ media: rows.map((row) => ({
       id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
-      trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms,
+      trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms, volume: row.volume,
       url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? [],
       // Left out if R2 could not be asked.
       ...(missing ? { file_missing: missing.has(row.r2_key) } : {})
@@ -1302,7 +1302,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const row = this.ctx.storage.sql.exec<{
         id: number; kind: string; mime: string; bytes: number; duration_ms: number | null; name: string; created_at: number;
       }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", media.key).one();
-      return apiJson({ ...row, trim_start_ms: null, trim_end_ms: null,
+      return apiJson({ ...row, trim_start_ms: null, trim_end_ms: null, volume: null,
         url: `/media/${encodeURIComponent(media.key)}`, used_by: [] }, 201);
     });
   }
@@ -1357,8 +1357,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const references = mediaReferences(this.changeContext());
     const { r2_key, ...row } = this.ctx.storage.sql.exec<{ id: number; r2_key: string; kind: string; mime: string; bytes: number;
       duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
-      trim_start_ms: number | null; trim_end_ms: number | null }>(
-      `SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms
+      trim_start_ms: number | null; trim_end_ms: number | null; volume: number | null }>(
+      `SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms, volume
        FROM media WHERE id = ?`, id).one();
     return apiJson({ ...row, url: `/media/${encodeURIComponent(r2_key)}`, used_by: references.get(id) ?? [] });
   }

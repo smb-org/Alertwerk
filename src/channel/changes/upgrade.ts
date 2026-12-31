@@ -33,7 +33,10 @@ export interface StateUpgrade {
  * `tests/fixtures/changes` has an example of every version. The actions in `change_element.removed` have no version of
  * their own: a step that changes actions of rules has to be applied to them too.
  */
-const STATE_UPGRADES: readonly StateUpgrade[] = [];
+const STATE_UPGRADES: readonly StateUpgrade[] = [
+  // Videos got their own volume; before, every one played unchanged.
+  { version: 20, upgrade: (kind, row) => kind === "media" ? { ...row, volume: null } : row }
+];
 
 export type UpgradedState = { ok: true; state: StateRow } | { ok: false; reason: "old_format" | "corrupt" };
 
@@ -97,7 +100,7 @@ function hasForm(kind: ChangeElementKind, row: StateRow): boolean {
       // Of the first scene there is only the name.
       return texts("record_id", "name") && (row.record_id === MAIN_OVERLAY || numbers("id", "w", "h", "revision"));
     case "media":
-      return texts("name", "kind") && numbers("id") && optional("number", "trim_start_ms", "trim_end_ms");
+      return texts("name", "kind") && numbers("id") && optional("number", "trim_start_ms", "trim_end_ms", "volume");
     case "settings":
       // `readSettings` keeps a broken setting like this. No group has a setting with this name.
       return !Object.hasOwn(row, "unreadable") && (row.overlay === undefined || typeof row.overlay === "string");

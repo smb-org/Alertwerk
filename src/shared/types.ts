@@ -329,7 +329,8 @@ export interface ResolvedLayer {
   fx?: LayerFx;
   fit?: LayerFit;
   /** `trim` only on a video layer, and only in the scene for an overlay page that can trim. */
-  media?: { url: string; kind: "image" | "video"; trim?: MediaTrim } | null;
+  /** `volume` only for a video that was set quieter than its file; missing means 1. */
+  media?: { url: string; kind: "image" | "video"; trim?: MediaTrim; volume?: number } | null;
   text?: string;
   /** Eingesetzte Werte in `text` mit eigener Farbe. Ältere Overlay-Seiten lesen das Feld nicht und zeigen `text` einfarbig. */
   inserted?: { color: string; ranges: TextRange[] };

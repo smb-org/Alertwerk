@@ -9,7 +9,8 @@ import { addOverlay, openPage, placeAlert, removeOverlay } from "./overlays-fixt
 afterEach(cleanupDeliveryTests);
 
 interface Status {
-  overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
+  overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean;
+    volume_outdated: boolean };
   scenes: Array<{ key: string; name: string; connected: boolean; count: number }>;
 }
 
@@ -38,7 +39,7 @@ async function channel() {
 }
 
 const socket = (connected: boolean, count: number, ready: boolean, outdated = false) =>
-  ({ connected, count, ready, trim_outdated: outdated, order_outdated: outdated });
+  ({ connected, count, ready, trim_outdated: outdated, order_outdated: outdated, volume_outdated: false });
 const main = (count: number) => ({ key: "main", name: "Hauptszene", connected: count > 0, count });
 
 describe("GET /status", () => {

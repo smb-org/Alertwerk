@@ -2,12 +2,13 @@
 import { MAIN_OVERLAY } from "../constants";
 import { deliveryStates, socketOverlay, type DeliveryState } from "../delivery";
 import { isRecord } from "../helpers";
-import { overlayOrderOutdated, overlayTrimOutdated } from "../overlay-caps";
+import { overlayOrderOutdated, overlayTrimOutdated, overlayVolumeOutdated } from "../overlay-caps";
 import { readPlace, type OverlayPlace } from "./alert-places";
 import { readOverlays, type OverlayContext } from "./read";
 
 export interface OverlayStatus {
-  overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
+  overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean;
+    volume_outdated: boolean };
   scenes: Array<{ key: string; name: string; connected: boolean; count: number }>;
 }
 
@@ -31,7 +32,8 @@ export function overlayStatus(ctx: OverlayContext & { sql: SqlStorage }, sockets
   return {
     overlay_socket: { connected: count > 0, count, ready: pages.length > 0,
       trim_outdated: pages.some((page) => overlayTrimOutdated(ctx.sql, page)),
-      order_outdated: pages.some((page) => overlayOrderOutdated(ctx.sql, page)) },
+      order_outdated: pages.some((page) => overlayOrderOutdated(ctx.sql, page)),
+      volume_outdated: pages.some((page) => overlayVolumeOutdated(ctx.sql, page)) },
     scenes
   };
 }

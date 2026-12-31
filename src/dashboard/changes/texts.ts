@@ -195,7 +195,7 @@ const fieldLabels: Record<string, string> = {
   alert_box: "Größe", scene_bg: "Hintergrund", timezone: "Zeitzone", follow_wave: "Follow-Welle",
   platform_gift_user_id: "Geschenkkonto der Plattform", suppress_anonymous_gifts: "Anonyme Geschenke unterdrücken",
   queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
-  trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
+  trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", volume: "Lautstärke", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
   ...hotWordsLabels, ...textImageLabels, places: "Platz", settings: "Einstellungen",
   overlay: "Szene", w: "Breite", h: "Höhe", address: "Adresse"
 };
@@ -320,6 +320,8 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (!record(state)) return state === null ? "–" : "nicht lesbar";
   const value = field.startsWith("doc.") ? (record(state.doc) ? state.doc[field.slice(4)] : undefined) : state[field];
   if (field === "auto_hide_min") return typeof value === "number" ? counted(value, "Minute", "Minuten") : hideLimitText;
+  // Missing in a state from before videos had their own volume.
+  if (field === "volume") return value === 0 ? "stumm" : percent(typeof value === "number" ? Math.round(value * 100) : 100);
   if (field === "schedule") return record(value) ? scheduleText(value as unknown as TextImageSchedule) : "dauernd";
   if (value === null || value === undefined || value === "") return "keine Angabe";
   if (field === "min_persons") return counted(value, "Person", "Personen");

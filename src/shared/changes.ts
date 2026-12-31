@@ -41,6 +41,7 @@ export interface TrashedMedia {
   duration_ms: number | null;
   trim_start_ms: number | null;
   trim_end_ms: number | null;
+  volume?: number | null;
   trashed_at: number;
   /** When it is deleted for good. */
   expires_at: number;

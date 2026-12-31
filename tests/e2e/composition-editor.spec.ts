@@ -1489,10 +1489,10 @@ test("Medienliste: Video zuschneiden, Vorschau und Liste folgen", async ({ page 
   const canvasVideo = page.locator("[data-canvas] video");
   await expect(canvasVideo).not.toHaveAttribute("data-trim-start-ms", /./u);
 
-  const trigger = checklist.getByRole("button", { name: "e2e-schnitt.webm zuschneiden" });
-  await expect(trigger).toHaveAttribute("title", "Zuschneiden");
+  const trigger = checklist.getByRole("button", { name: "e2e-schnitt.webm: Zuschnitt und Ton" });
+  await expect(trigger).toHaveAttribute("title", "Zuschnitt und Ton");
   await trigger.click();
-  const dialog = page.getByRole("dialog", { name: "Video zuschneiden" });
+  const dialog = page.getByRole("dialog", { name: "Zuschnitt und Ton" });
   const start = dialog.getByRole("spinbutton", { name: "Start bei" });
   await expect(start).toBeFocused();
   await expect(dialog).toContainText("Video: 1,5 s");
@@ -1511,7 +1511,7 @@ test("Medienliste: Video zuschneiden, Vorschau und Liste folgen", async ({ page 
   await expect(trigger).toBeFocused();
 
   // Liste und Vorschau folgen dem Zuschnitt, der Alert selbst bleibt unverändert.
-  const row = checklist.locator("li").filter({ has: page.getByRole("button", { name: "e2e-schnitt.webm zuschneiden" }) });
+  const row = checklist.locator("li").filter({ has: page.getByRole("button", { name: "e2e-schnitt.webm: Zuschnitt und Ton" }) });
   await expect(row.locator(".media-checklist-meta")).toHaveText("Video · 0:00,3–0:01,3 · zugeschnitten");
   await expect(canvasVideo).toHaveAttribute("data-trim-start-ms", "300");
   await expect(page.locator("[data-timeline-readout]")).toContainText("sichtbar 1,0 s");

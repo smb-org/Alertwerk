@@ -21,13 +21,18 @@ export interface TrimDialogMedia {
   duration_ms?: number | null;
   trim_start_ms?: number | null;
   trim_end_ms?: number | null;
+  volume?: number | null;
 }
 
 interface SavedMedia {
   id: number;
   trim_start_ms: number | null;
   trim_end_ms: number | null;
+  volume?: number | null;
 }
+
+/** What „Speichern“ sends: only the parts that changed, so the other one stays as it is stored. */
+type MediaPatch = Partial<MediaTrimInput> & { volume?: number | null };
 
 /** Text of a field; `bad` is the browser's own verdict on a number field whose text is no number. */
 interface FieldState {
@@ -57,7 +62,7 @@ interface Metadata {
 }
 
 /**
- * Dialog „Video zuschneiden“: start and end of a video, stored at the medium for every alert that shows it.
+ * Dialog „Zuschnitt und Ton“: start, end and volume of a video, stored at the medium for every alert that shows it.
  * Saves at once with its own buttons, not through the save bar. Opens as a modal `<dialog>` in `document.body`; key
  * presses stay inside it, so Ctrl+Z never reaches the undo of an editor behind it. The focus goes back to the element
  * that had it when the dialog opened.
@@ -72,6 +77,7 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const titleId = useId();
   const startId = useId();
   const endId = useId();
+  const volumeId = useId();
   const errorId = useId();
   // Read during the first render: the trigger still has the focus then, also when effects run twice.
   const [returnFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -79,6 +85,8 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const [initialEnd] = useState(() => initialField(media.trim_end_ms));
   const [start, setStart] = useState<FieldState>({ text: initialStart.text, bad: false });
   const [end, setEnd] = useState<FieldState>({ text: initialEnd.text, bad: false });
+  const [initialPercent] = useState(() => Math.round((media.volume ?? 1) * 100));
+  const [percent, setPercent] = useState(initialPercent);
   const [meta, setMeta] = useState<Metadata>({ ready: false, lengthMs: null });
   const [playing, setPlaying] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -91,28 +99,35 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const evaluation = evaluate(startMs, endMs, source, meta.lengthMs);
   const body = evaluation.body;
   const normalized = body ? normalizeMediaTrim(body, source) : null;
-  const changed = normalized !== null &&
+  const fieldsInvalid = evaluation.errors.length > 0;
+  // A stored trim can turn out invalid once the real length is known. Untouched fields then leave it as it is, so the
+  // volume can still be saved.
+  const trimUntouched = !start.bad && !end.bad && start.text === initialStart.text && end.text === initialEnd.text;
+  const trimChanged = !(trimUntouched && fieldsInvalid) && normalized !== null &&
     (normalized.trim_start_ms !== stored.trim_start_ms || normalized.trim_end_ms !== stored.trim_end_ms);
+  // The slider shows whole percents; an untouched one keeps what is stored.
+  const volumeChanged = percent !== initialPercent;
+  const changed = trimChanged || volumeChanged;
   const deleting = useIsDeleting(channelId, media.id);
   const problem: Problem = evaluation.errors.length > 0 ? { errors: evaluation.errors }
     : deleting ? { errors: [], message: "Das Video wird gerade gelöscht." } : refused ?? { errors: [] };
   const invalid = (field: TrimField) => problem.errors.some((error) => error.field === field);
   const errorText = problem.errors[0] ? errorMessage(problem.errors[0]) : problem.message ?? "";
-  const fieldsInvalid = evaluation.errors.length > 0;
-  const canSave = !saving && !deleting && !fieldsInvalid && changed && refused?.blocking !== true;
+  const canSave = !saving && !deleting && (!fieldsInvalid || trimUntouched) && changed && refused?.blocking !== true;
 
-  const write = useWrite<MediaTrimInput, SavedMedia>({
+  const write = useWrite<MediaPatch, SavedMedia>({
     channelId,
     resource: "media",
     parallel: true,
-    fn: async (trim) => {
+    fn: async (patch) => {
       const saved = await request<SavedMedia>(`/api/c/${encodeURIComponent(channelId)}/media/${String(media.id)}`, {
-        method: "PATCH", body: trim
+        method: "PATCH", body: patch
       });
-      // The cards and the editor show the new trim even if the list cannot be reloaded afterwards.
+      // The cards and the editor show the new trim and volume even if the list cannot be reloaded afterwards.
       queryClient.setQueryData<{ media: TrimDialogMedia[] }>(keys.media(channelId), (current) => current && {
         ...current, media: current.media.map((entry) => entry.id === saved.id
-          ? { ...entry, trim_start_ms: saved.trim_start_ms, trim_end_ms: saved.trim_end_ms } : entry)
+          ? { ...entry, trim_start_ms: saved.trim_start_ms, trim_end_ms: saved.trim_end_ms, volume: saved.volume ?? null }
+          : entry)
       });
       return saved;
     },
@@ -132,6 +147,11 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
       if (returnFocus?.isConnected) returnFocus.focus();
     };
   }, [returnFocus]);
+
+  // The video plays as loud as the slider says, at once.
+  useLayoutEffect(() => {
+    if (videoRef.current) videoRef.current.volume = percent / 100;
+  }, [percent]);
 
   function close(): void {
     if (!saving) onClose();
@@ -202,10 +222,12 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
     setRefused(null);
     stopClip();
     try {
-      const saved = await write.run(body, true);
+      const saved = await write.run({ ...(trimChanged ? body : {}),
+        ...(volumeChanged ? { volume: percent === 100 ? null : percent / 100 } : {}) }, true);
       if (!saved) return;
       void refreshConnectionStatus(queryClient, channelId);
-      toast(saved.trim_start_ms !== null || saved.trim_end_ms !== null ? "Zuschnitt gespeichert." : "Zuschnitt entfernt.");
+      toast(!trimChanged ? "Lautstärke gespeichert." : volumeChanged ? "Zuschnitt und Ton gespeichert."
+        : saved.trim_start_ms !== null || saved.trim_end_ms !== null ? "Zuschnitt gespeichert." : "Zuschnitt entfernt.");
       onClose();
     } catch {
       // onError has put the reason into the dialog.
@@ -245,11 +267,11 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
     onCancel={(event) => { event.preventDefault(); close(); }}>
     <form className="trim-dialog-form" noValidate onSubmit={(event) => { void submit(event); }}>
       <div className="trim-dialog-head">
-        <h2 id={titleId}>Video zuschneiden</h2>
+        <h2 id={titleId}>Zuschnitt und Ton</h2>
         <p className="trim-dialog-name">{media.name}</p>
       </div>
-      <video ref={videoRef} className="trim-dialog-video" src={media.url} aria-label={media.name} controls muted playsInline
-        preload="metadata"
+      <video ref={videoRef} className="trim-dialog-video" src={media.url} aria-label={media.name} controls playsInline
+        preload="metadata" onPlay={(event) => { event.currentTarget.volume = percent / 100; }}
         onLoadedMetadata={(event) => setMeta(readMetadata(event.currentTarget))}
         onDurationChange={(event) => setMeta(readMetadata(event.currentTarget))}
         onError={() => { stopClip(); setMeta({ ready: false, lengthMs: null }); }}
@@ -266,11 +288,20 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
           {playing ? "Anhalten" : "Ausschnitt abspielen"}</button>
         <p className="trim-dialog-result">{clipText(evaluation, source, meta.lengthMs)}</p>
       </div>
+      <div className="trim-dialog-volume">
+        <label htmlFor={volumeId}>Lautstärke</label>
+        <input id={volumeId} type="range" min={0} max={100} step={1} value={percent} disabled={saving}
+          aria-valuetext={`${String(percent)} %`} onChange={(event) => {
+            setPercent(Number(event.currentTarget.value));
+            setRefused(null);
+          }} />
+        <output htmlFor={volumeId} className="mono">{percent} %</output>
+      </div>
       <p className="trim-dialog-hint">Gilt in allen Alerts, die dieses Video zeigen. Die Datei bleibt unverändert.</p>
       <p id={errorId} className="trim-dialog-error" role="alert" data-trim-error-line>{errorText}</p>
       <div className="trim-dialog-actions">
         <button type="button" disabled={saving || (start.text === "" && end.text === "" && !start.bad && !end.bad)}
-          onClick={reset}>Zurücksetzen</button>
+          onClick={reset}>Zuschnitt zurücksetzen</button>
         <span className="trim-dialog-actions-end">
           <button type="button" disabled={saving} onClick={close}>Abbrechen</button>
           <button type="submit" className="btn-primary" disabled={!canSave}>{saving ? "Speichert …" : "Speichern"}</button>

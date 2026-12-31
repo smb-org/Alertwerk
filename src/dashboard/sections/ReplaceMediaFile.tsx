@@ -17,7 +17,7 @@ const messages: Record<string, string> = {
   media_not_found: "Das Medium wurde inzwischen gelöscht."
 };
 
-/** Lädt für ein Medium, dessen Datei fehlt, eine neue hoch. Name, Zuschnitt und Verwendungen bleiben. */
+/** Lädt für ein Medium, dessen Datei fehlt, eine neue hoch. Name, Zuschnitt, Lautstärke und Verwendungen bleiben. */
 export function ReplaceMediaFile({ channelId, media, className }: {
   channelId: string;
   media: { id: number; name: string; kind: string };

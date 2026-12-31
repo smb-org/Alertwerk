@@ -104,7 +104,7 @@ function TrashItem({ item, loadedAt, channelId, onGone, onPurged }: { item: Tras
   const length = effectiveDurationMs(item);
   const duration = length ? ` · ${mediaSeconds(length)}` : "";
   return <li className="media-trash-item" data-kind={item.kind}>
-    {item.kind === "video" ? <VideoPreview url={url} />
+    {item.kind === "video" ? <VideoPreview url={url} volume={item.volume} />
       : item.kind === "image" ? <img loading="lazy" src={url} className="media-preview" alt={item.name} />
         : <AudioPreview url={url} />}
     <h3 id={itemHeadingId(item.id)} tabIndex={-1} title={item.name}>{item.name}</h3>

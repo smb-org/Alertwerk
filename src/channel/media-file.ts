@@ -79,7 +79,7 @@ interface FileReplacement {
 }
 
 /**
- * `POST /media/<id>/file`: a new file for a medium whose file is gone. Id, name, trim and every use stay. The new file
+ * `POST /media/<id>/file`: a new file for a medium whose file is gone. Id, name, trim, volume and every use stay. The new file
  * gets a new key, so no cache can ever answer with other content.
  */
 export async function replaceMediaFile(input: FileReplacement): Promise<Response> {
@@ -137,8 +137,8 @@ export async function replaceMediaFile(input: FileReplacement): Promise<Response
     catch { /* The medium is replaced; an unused key is all that stays. */ }
     const { r2_key: key, ...updated } = changes.sql.exec<{ id: number; r2_key: string; kind: string; mime: string;
       bytes: number; duration_ms: number | null; name: string; created_at: number; trim_start_ms: number | null;
-      trim_end_ms: number | null }>(
-      `SELECT id, r2_key, kind, mime, bytes, duration_ms, name, created_at, trim_start_ms, trim_end_ms
+      trim_end_ms: number | null; volume: number | null }>(
+      `SELECT id, r2_key, kind, mime, bytes, duration_ms, name, created_at, trim_start_ms, trim_end_ms, volume
        FROM media WHERE id = ?`, id).one();
     return apiJson({ ...updated, url: `/media/${encodeURIComponent(key)}`, used_by: input.usedBy() });
   });

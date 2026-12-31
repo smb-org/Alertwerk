@@ -240,6 +240,19 @@ describe("POST /media/<id>/file", () => {
     expect(JSON.stringify(plan)).not.toContain("old_format");
   });
 
+  it("behält die Lautstärke beim Ersetzen, auch ohne den Zuschnitt", async () => {
+    const channel = await addChannel();
+    const clip = await medium(channel, video(5_000), false);
+    const id = clip.id as number;
+    expect((await api(channel, "PATCH", `/media/${String(id)}`, { trim_start_ms: 500, trim_end_ms: 4_000, volume: 0.4 }))
+      .status).toBe(200);
+    await env.MEDIA.delete(keyOf(clip));
+    const response = await replace(channel, id, { ...video(3_000), dropTrim: true });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({ trim_start_ms: null, trim_end_ms: null, volume: 0.4 });
+    expect(await listed(channel, id)).toMatchObject({ volume: 0.4 });
+  });
+
   it("gibt abgespielten Ereignissen die neue Adresse", async () => {
     const channel = await addChannel();
     const lost = await medium(channel);

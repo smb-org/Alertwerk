@@ -243,7 +243,7 @@ describe("Medien usage", () => {
     fireEvent.change(field, { target: { value: "Neu" } });
     fireEvent.submit(field.closest("form")!);
 
-    fireEvent.click(screen.getByRole("button", { name: "Clip.mp4 zuschneiden" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clip.mp4: Zuschnitt und Ton" }));
     fireEvent.change(screen.getByRole("spinbutton", { name: "Start bei" }), { target: { value: "0,5" } });
     expect(document.querySelector("[data-trim-error-line]")).toHaveTextContent("Das Video wird gerade gelöscht.");
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
@@ -587,7 +587,7 @@ describe("Medien trim", () => {
       return screen.getByRole("button", { name: `Medium ${name} löschen` }).closest(".media-card")!;
     };
     await pick("Clip.mp4");
-    expect(screen.getByRole("button", { name: "Clip.mp4 zuschneiden" })).toHaveTextContent("Zuschneiden");
+    expect(screen.getByRole("button", { name: "Clip.mp4: Zuschnitt und Ton" })).toHaveTextContent("Zuschnitt und Ton");
     expect((await card("Clip.mp4")).querySelector("[data-trim-label]")).toBeNull();
     expect((await card("Clip.mp4")).querySelector(".media-meta")).toHaveTextContent("18,0 s");
     expect((await card("Bild.png")).querySelector(".media-trim-button")).toBeNull();
@@ -597,12 +597,12 @@ describe("Medien trim", () => {
     expect(sound.querySelector(".media-meta")).toHaveTextContent("4,0 s");
     expect(sound.querySelector(".media-trim-button")).toBeNull();
     const open = await card("Offen.webm");
-    expect(screen.getByRole("button", { name: "Offen.webm zuschneiden" })).toHaveClass("btn-small");
+    expect(screen.getByRole("button", { name: "Offen.webm: Zuschnitt und Ton" })).toHaveClass("btn-small");
     expect(open.querySelector("[data-trim-label]")).toHaveTextContent("0:02,5–Ende · zugeschnitten");
     expect(open.querySelector(".media-meta")).toHaveTextContent("15,5 s");
 
     const short = await card("Kurz.webm");
-    const trimButton = screen.getByRole("button", { name: "Kurz.webm zuschneiden" });
+    const trimButton = screen.getByRole("button", { name: "Kurz.webm: Zuschnitt und Ton" });
     expect(short.querySelector("[data-trim-label]")).toHaveTextContent("0:02–0:08 · zugeschnitten");
     expect(short.querySelector("[data-trim-label] .mono")).toHaveTextContent("0:02–0:08");
     expect(short.querySelector(".media-meta")).toHaveTextContent("6,0 s");
@@ -615,12 +615,41 @@ describe("Medien trim", () => {
     (document.activeElement as HTMLElement | null)?.blur();
     expect(trimButton).not.toHaveFocus();
     fireEvent.click(trimButton);
-    const dialog = screen.getByRole("dialog", { name: "Video zuschneiden" });
+    const dialog = screen.getByRole("dialog", { name: "Zuschnitt und Ton" });
     expect(dialog).toHaveTextContent("Kurz.webm");
     expect(screen.getByRole("spinbutton", { name: "Start bei" })).toHaveValue(2);
     fireEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(trimButton).toHaveFocus();
+  });
+});
+
+describe("Medien volume", () => {
+  it("spielt ein Video nach dem Aufheben der Stummschaltung so laut wie eingestellt, auch aus dem Papierkorb", async () => {
+    stubApi((_method, path) => Response.json(path === "/media/trash"
+      ? { media: [{ id: 21, name: "weg.mp4", kind: "video", bytes: MB, duration_ms: 4_000, trim_start_ms: null, trim_end_ms: null,
+        volume: 0.2, trashed_at: Date.now(), expires_at: Date.now() + 86_400_000,
+        actor: { kind: "system", id: null, login: null, role: null } }] }
+      : { media: [clip({ name: "Leise.mp4", volume: 0.5 })], usage: usage({ trashed: { count: 1, bytes: MB } }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await pick("Leise.mp4");
+    const card = screen.getByRole("button", { name: "Medium Leise.mp4 löschen" }).closest(".media-card")!;
+    expect(card.querySelector("video")!.volume).toBe(0.5);
+    const trashed = (await screen.findByRole("heading", { name: "weg.mp4" })).closest("li")!;
+    expect(trashed.querySelector("video")!.volume).toBe(0.2);
+  });
+
+  it("marks quieter videos on the card", async () => {
+    stubApi(() => Response.json({ media: [
+      clip({ name: "Leise.mp4", volume: 0.5 }), clip({ id: 15, name: "Stumm.mp4", volume: 0 }),
+      clip({ id: 16, name: "Voll.mp4", volume: null })
+    ], usage: usage() }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    for (const [name, label] of [["Leise.mp4", "50 % Lautstärke"], ["Stumm.mp4", "stumm"], ["Voll.mp4", null]] as const) {
+      await pick(name);
+      const card = screen.getByRole("button", { name: `Medium ${name} löschen` }).closest(".media-card")!;
+      expect(card.querySelector("[data-volume-label]")?.textContent ?? null).toBe(label);
+    }
   });
 });
 

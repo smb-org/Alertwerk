@@ -109,7 +109,7 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 - **Cache:** Medien werden mit `private, max-age` von bis zu 7 Tagen ausgeliefert. Browser und OBS können einen schon geladenen Clip so lange weiter zeigen, wie heute nach dem Löschen auch. Neue Abrufe enden sofort. Die Frist bleibt, weil sonst jeder Alert sein Video neu laden müsste.
 - Die Vorschau aus dem Papierkorb läuft allein über `GET /changes/media/<id>` (Session und Rolle, `no-store`), nie über einen Overlay-Link.
 
-**Fehlende Datei ersetzen.** `GET /media` meldet `file_missing`, wenn zu einem eigenen Medium kein Objekt in R2 liegt; antwortet R2 nicht binnen 2 s oder mit Fehler, fehlt das Feld und die Liste kommt trotzdem. Nur dann nimmt `POST /media/<id>/file` eine neue Datei an: gleiche Art, Prüfungen wie beim Upload, der Zuschnitt muss hineinpassen oder wird mit `x-aw-drop-trim: 1` in derselben Transaktion aufgehoben (`reason = "media_file_untrimmed"`). Gespielte Ereignisse bekommen in ihrer gespeicherten Szene die neue Adresse. Id, Name, Zuschnitt und Verwendungen bleiben; die Datei bekommt einen neuen Schlüssel und damit eine neue Adresse, damit kein Zwischenspeicher einen anderen Inhalt liefert. Der Verlauf hält `update` mit `reason = "media_file"` fest, ohne Rückweg, denn die alte Datei gibt es nicht.
+**Fehlende Datei ersetzen.** `GET /media` meldet `file_missing`, wenn zu einem eigenen Medium kein Objekt in R2 liegt; antwortet R2 nicht binnen 2 s oder mit Fehler, fehlt das Feld und die Liste kommt trotzdem. Nur dann nimmt `POST /media/<id>/file` eine neue Datei an: gleiche Art, Prüfungen wie beim Upload, der Zuschnitt muss hineinpassen oder wird mit `x-aw-drop-trim: 1` in derselben Transaktion aufgehoben (`reason = "media_file_untrimmed"`). Gespielte Ereignisse bekommen in ihrer gespeicherten Szene die neue Adresse. Id, Name, Zuschnitt, Lautstärke und Verwendungen bleiben; die Datei bekommt einen neuen Schlüssel und damit eine neue Adresse, damit kein Zwischenspeicher einen anderen Inhalt liefert. Der Verlauf hält `update` mit `reason = "media_file"` fest, ohne Rückweg, denn die alte Datei gibt es nicht.
 
 ### 3.3 Module (F)
 
@@ -139,7 +139,7 @@ Neue Logik liegt unter `src/channel/changes/` als freie Funktionen mit schmalem 
 | Widget ein- oder ausblenden, auch von selbst | nein, Betrieb | – | – |
 | Konfiguration importieren (`POST /admin/c/<id>/import`) | ja, **ein** Eintrag mit allen vorherigen Ständen **(I)** | ja, siehe 6.7 | – |
 | Medium hochladen | ja | nein | R2-Schlüssel |
-| Medium umbenennen, zuschneiden | ja | ja | R2-Schlüssel |
+| Medium umbenennen, zuschneiden, Lautstärke | ja | ja | R2-Schlüssel |
 | Medium löschen | ja | ja, 30 Tage **(N)** | R2-Schlüssel |
 | Zurückholen selbst | ja, ein Eintrag je Vorgang | ja, was dabei überschrieben wurde | – |
 | Medium endgültig löschen (von Hand oder nach Frist) | ja | nein | R2-Schlüssel |

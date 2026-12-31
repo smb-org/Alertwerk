@@ -28,6 +28,8 @@ export interface EditorMedia {
   /** Trim of a video (`GET /media`); missing or `null` means the edge is not set. */
   trim_start_ms?: number | null;
   trim_end_ms?: number | null;
+  /** Volume of a video (`GET /media`), 0..1; missing or `null` means unchanged. */
+  volume?: number | null;
   url: string;
   used_by?: Array<{ name: string }>;
   /** `GET /media`: die Datei ist nicht mehr gespeichert. */
@@ -164,7 +166,8 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   if (extreme && type !== CHAT) placeholders.event = eventPhrase(type, placeholders);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
-    .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
+    .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video",
+      ...(item.kind === "video" && typeof item.volume === "number" ? { volume: item.volume } : {}) }]));
   const mediaDurations = new Map(media.filter((item) => item.duration_ms !== null)
     .map((item) => [item.id, item.duration_ms!]));
   const sound = media.find((item) => item.id === doc.sound_media_id && item.kind === "audio");

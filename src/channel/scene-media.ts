@@ -11,11 +11,12 @@ interface SceneMediaRow {
   duration_ms: number | null;
   trim_start_ms: number | null;
   trim_end_ms: number | null;
+  volume?: number | null;
 }
 
 /** Media of one alert as the scene needs them: URLs, stored lengths and trims, read in one go. */
 export interface SceneMedia {
-  urls: Map<number, { url: string; kind: "image" | "video" }>;
+  urls: Map<number, { url: string; kind: "image" | "video"; volume?: number }>;
   available: Set<number>;
   soundUrl: string | null;
   /** Stored file lengths (`duration_ms`), as before trimming existed. */
@@ -37,7 +38,7 @@ export function readImageUrl(sql: SqlStorage, id: number, linkToken: string | nu
 }
 
 /**
- * Reads URL, length and trim of every medium the document shows. Synchronous: the caller reads them in the same
+ * Reads URL, length, trim and volume of every medium the document shows. Synchronous: the caller reads them in the same
  * section in which it builds, stores and sends the scene, so a trim saved before that section counts.
  */
 export function readSceneMedia(sql: SqlStorage, doc: AlertDocument, linkToken: string | null): SceneMedia {
@@ -50,14 +51,16 @@ export function readSceneMedia(sql: SqlStorage, doc: AlertDocument, linkToken: s
   if (doc.sound_media_id !== null) ids.add(doc.sound_media_id);
   for (const id of ids) {
     const row = sql.exec<SceneMediaRow & Record<string, SqlStorageValue>>(
-      "SELECT r2_key, kind, duration_ms, trim_start_ms, trim_end_ms FROM media WHERE id = ?", id).toArray()[0];
+      "SELECT r2_key, kind, duration_ms, trim_start_ms, trim_end_ms, volume FROM media WHERE id = ?", id).toArray()[0];
     if (!row) continue;
     media.rows.set(id, row);
     const url = overlayMediaUrl(row.r2_key, linkToken);
     if (row.kind === "audio" && id === doc.sound_media_id) media.soundUrl = url;
     if (row.kind === "image" || row.kind === "video") {
       media.available.add(id);
-      media.urls.set(id, { url, kind: row.kind });
+      // Without its own volume the scene stays as it was before videos had one.
+      media.urls.set(id, { url, kind: row.kind,
+        ...(row.kind === "video" && typeof row.volume === "number" ? { volume: row.volume } : {}) });
     }
     if (row.duration_ms !== null) media.fileDurations.set(id, row.duration_ms);
   }

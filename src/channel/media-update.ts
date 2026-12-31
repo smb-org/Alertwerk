@@ -1,4 +1,5 @@
 import { hasControlCharacters } from "./helpers";
+import { isMediaVolume, normalizeMediaVolume } from "../shared/media-volume";
 import { normalizeMediaTrim, validateMediaTrim, type MediaTrimInput } from "../shared/media-trim";
 
 /** A media row as the API shows it after an update. */
@@ -10,6 +11,7 @@ export type MediaRecordJson = {
   duration_ms: number | null;
   trim_start_ms: number | null;
   trim_end_ms: number | null;
+  volume: number | null;
 };
 
 export interface MediaFieldError { field: string; code: string }
@@ -19,13 +21,13 @@ export type MediaUpdateResult =
   | { ok: false; status: 404; error: "media_not_found" }
   | { ok: false; status: 400; fields: MediaFieldError[] };
 
-const ALLOWED_KEYS = new Set(["name", "trim_start_ms", "trim_end_ms"]);
-const MEDIA_COLUMNS = "id, name, kind, bytes, duration_ms, trim_start_ms, trim_end_ms";
+const ALLOWED_KEYS = new Set(["name", "trim_start_ms", "trim_end_ms", "volume"]);
+const MEDIA_COLUMNS = "id, name, kind, bytes, duration_ms, trim_start_ms, trim_end_ms, volume";
 
 /**
- * `PATCH /media/:id`: renames and/or sets the trim of one video. Everything is checked before anything is
- * written; name and trim go in one statement. `trimChanged` tells the caller whether the stored trim differs
- * from before. The trim fields only come together: both `null` clears the trim.
+ * `PATCH /media/:id`: renames and/or sets the trim or the volume of one video. Everything is checked before anything is
+ * written; all of it goes in one statement, and what the body does not name stays. `trimChanged` tells the caller whether
+ * the stored trim differs from before. The trim fields only come together: both `null` clears the trim.
  */
 export function updateMediaRecord(sql: SqlStorage, id: number, body: Record<string, unknown>): MediaUpdateResult {
   const unknown = Object.keys(body).find((key) => !ALLOWED_KEYS.has(key));
@@ -36,9 +38,10 @@ export function updateMediaRecord(sql: SqlStorage, id: number, body: Record<stri
   const hasEnd = "trim_end_ms" in body;
   const hasTrim = hasStart || hasEnd;
   const hasName = "name" in body;
+  const hasVolume = "volume" in body;
 
   let name: string | null = null;
-  if (hasName || !hasTrim) {
+  if (hasName || !hasTrim && !hasVolume) {
     const candidate = typeof body.name === "string" ? body.name.trim() : "";
     if (!candidate || candidate.length > 120 || hasControlCharacters(candidate)) errors.push({ field: "name", code: "name" });
     else name = candidate;
@@ -55,11 +58,13 @@ export function updateMediaRecord(sql: SqlStorage, id: number, body: Record<stri
       trim = { trim_start_ms: body.trim_start_ms as number | null, trim_end_ms: body.trim_end_ms as number | null };
     }
   }
+  if (hasVolume && !isMediaVolume(body.volume)) errors.push({ field: "volume", code: "range" });
   if (errors.length > 0) return invalid(errors);
 
   const row = sql.exec<MediaRecordJson>(
     `SELECT ${MEDIA_COLUMNS} FROM media WHERE id = ? AND pending_deletion = 0`, id).toArray()[0];
   if (!row) return { ok: false, status: 404, error: "media_not_found" };
+  if (hasVolume && row.kind !== "video") return invalid([{ field: "volume", code: "not_video" }]);
 
   let stored: MediaTrimInput | null = null;
   if (trim) {
@@ -69,9 +74,10 @@ export function updateMediaRecord(sql: SqlStorage, id: number, body: Record<stri
   }
 
   const next = { name: name ?? row.name, trim_start_ms: stored ? stored.trim_start_ms : row.trim_start_ms,
-    trim_end_ms: stored ? stored.trim_end_ms : row.trim_end_ms };
-  sql.exec("UPDATE media SET name = ?, trim_start_ms = ?, trim_end_ms = ? WHERE id = ?",
-    next.name, next.trim_start_ms, next.trim_end_ms, id);
+    trim_end_ms: stored ? stored.trim_end_ms : row.trim_end_ms,
+    volume: hasVolume ? normalizeMediaVolume(body.volume as number | null) : row.volume };
+  sql.exec("UPDATE media SET name = ?, trim_start_ms = ?, trim_end_ms = ?, volume = ? WHERE id = ?",
+    next.name, next.trim_start_ms, next.trim_end_ms, next.volume, id);
   return {
     ok: true,
     media: { ...row, ...next },

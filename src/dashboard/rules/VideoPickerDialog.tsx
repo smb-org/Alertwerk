@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import { PERSONAL_MEDIA_MAX_VIDEOS } from "../../shared/personal-media";
 import { mediaSeconds } from "../sections/MediaPreview";
+import { mediaVolumeLabel } from "../../shared/media-volume";
 import { trimRangeLabel } from "../sections/VideoTrimDialog";
 import { Icon } from "../shell/icons";
 import { hashOf } from "../shell/views";
@@ -54,6 +55,11 @@ export function VideoPickerDialog({ channelId, personName, source, selected, onA
 
   const shown = videos.find((item) => item.id === shownId && item.file_missing !== true);
   const playId = shown?.id;
+  // Vor dem Start gesetzt: Das Video klingt so laut wie eingestellt.
+  const volume = shown?.volume ?? 1;
+  useLayoutEffect(() => {
+    if (videoRef.current) videoRef.current.volume = volume;
+  }, [playId, volume]);
   useLayoutEffect(() => {
     const video = videoRef.current;
     if (playId === undefined || !video) return;
@@ -179,7 +185,12 @@ function start(video: HTMLVideoElement, failed: () => void): void {
   });
 }
 
+/** Length or clip of a video, and its volume if it was set quieter. */
 function lengthText(item: LibraryItem): string {
+  return [clipText(item), mediaVolumeLabel(item.volume)].filter(Boolean).join(" · ");
+}
+
+function clipText(item: LibraryItem): string {
   const trim = mediaTrim(item);
   if (trim) return trimRangeLabel(trim);
   const length = effectiveDurationMs(item);

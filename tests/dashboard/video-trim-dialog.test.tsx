@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { trimRangeLabel, VideoTrimDialog, type TrimDialogMedia } from "../../src/dashboard/sections/VideoTrimDialog";
 import { keys } from "../../src/dashboard/data/keys";
@@ -91,7 +91,7 @@ describe("VideoTrimDialog", () => {
   it("opens with the stored trim and focuses Start bei", () => {
     savingApi();
     const { trigger } = openDialog(video({ trim_start_ms: 2_000, trim_end_ms: 8_000 }));
-    const dialog = screen.getByRole("dialog", { name: "Video zuschneiden" });
+    const dialog = screen.getByRole("dialog", { name: "Zuschnitt und Ton" });
     expect(dialog.parentElement).toBe(document.body);
     expect(dialog).toHaveAttribute("open");
     expect(dialog).toHaveTextContent("Clip.webm");
@@ -102,7 +102,9 @@ describe("VideoTrimDialog", () => {
     expect(start()).toHaveAttribute("placeholder", "0,0");
     expect(end()).toHaveAttribute("placeholder", "Ende");
     const player = screen.getByLabelText("Clip.webm", { selector: "video" }) as HTMLVideoElement;
-    expect(player.muted).toBe(true);
+    // Not muted: the video plays with the volume of the slider.
+    expect(player.muted).toBe(false);
+    expect(player.volume).toBe(1);
     expect(player).toHaveAttribute("controls");
     expect(dialog).toHaveTextContent("Video: 18,0 s");
     expect(dialog).toHaveTextContent("Ausschnitt: 6,0 s");
@@ -329,7 +331,7 @@ describe("VideoTrimDialog", () => {
   it("resets to the full video", async () => {
     const fetchMock = savingApi();
     openDialog(video({ trim_start_ms: 2_000, trim_end_ms: 8_000 }));
-    const reset = screen.getByRole("button", { name: "Zurücksetzen" });
+    const reset = screen.getByRole("button", { name: "Zuschnitt zurücksetzen" });
     fireEvent.click(reset);
     expect(start()).toHaveValue(null);
     expect(end()).toHaveValue(null);
@@ -382,5 +384,84 @@ describe("VideoTrimDialog", () => {
     expect(trimRangeLabel({ start_ms: 0, end_ms: 8_000 })).toBe("0:00–0:08 · zugeschnitten");
     expect(trimRangeLabel({ start_ms: 62_000, end_ms: 75_300 })).toBe("1:02–1:15,3 · zugeschnitten");
     expect(trimRangeLabel({ start_ms: 599_950, end_ms: 3_600_000 })).toBe("10:00–60:00 · zugeschnitten");
+  });
+});
+
+describe("Lautstärke je Video", () => {
+  const slider = () => screen.getByRole("slider", { name: "Lautstärke" });
+
+  it("spielt sofort mit der eingestellten Lautstärke und speichert nur sie", async () => {
+    const api = savingApi();
+    openDialog(video({ volume: 0.8, trim_start_ms: 1_000 }));
+    const { element } = loadVideo();
+    expect(slider()).toHaveValue("80");
+    expect(element.volume).toBe(0.8);
+    expect(save()).toBeDisabled();
+
+    type(slider(), "50");
+    expect(element.volume).toBe(0.5);
+    expect(slider()).toHaveAttribute("aria-valuetext", "50 %");
+    fireEvent.click(save());
+    await waitFor(() => expect(getToastSnapshot()?.content).toBe("Lautstärke gespeichert."));
+    expect(patches(api)).toEqual([{ volume: 0.5 }]);
+  });
+
+  it("schickt 100 % als null und 0 % als 0", async () => {
+    for (const [percent, volume] of [["100", null], ["0", 0]] as const) {
+      const api = savingApi();
+      openDialog(video({ volume: 0.4 }));
+      loadVideo();
+      type(slider(), percent);
+      fireEvent.click(save());
+      await waitFor(() => expect(patches(api)).toEqual([{ volume }]));
+      cleanup();
+    }
+  });
+
+  it("schickt Zuschnitt und Lautstärke zusammen, wenn beides geändert ist", async () => {
+    const api = savingApi();
+    openDialog(video());
+    loadVideo();
+    type(start(), "2");
+    type(slider(), "30");
+    fireEvent.click(save());
+    await waitFor(() => expect(getToastSnapshot()?.content).toBe("Zuschnitt und Ton gespeichert."));
+    expect(patches(api)).toEqual([{ trim_start_ms: 2_000, trim_end_ms: null, volume: 0.3 }]);
+  });
+
+  it.each([
+    // The stored length is unknown; only the metadata say that the stored end is behind the file.
+    [{ duration_ms: null, trim_start_ms: 2_000, trim_end_ms: 30_000 }],
+    [{ duration_ms: null, trim_start_ms: 19_000, trim_end_ms: null }]
+  ])("speichert die Lautstärke trotz eines ungültig gewordenen Zuschnitts %o", async (trim) => {
+    const api = savingApi();
+    openDialog(video(trim));
+    loadVideo();
+    expect(errorLine()).toHaveTextContent("hinter dem Ende");
+    expect(save()).toBeDisabled();
+    type(slider(), "40");
+    expect(save()).toBeEnabled();
+    fireEvent.click(save());
+    await waitFor(() => expect(patches(api)).toEqual([{ volume: 0.4 }]));
+    await waitFor(() => expect(getToastSnapshot()?.content).toBe("Lautstärke gespeichert."));
+  });
+
+  it("sperrt weiter, wenn ein geändertes Zuschnittfeld ungültig ist", () => {
+    savingApi();
+    openDialog(video({ duration_ms: null, trim_start_ms: 2_000, trim_end_ms: 30_000 }));
+    loadVideo();
+    type(slider(), "40");
+    type(end(), "25");
+    expect(save()).toBeDisabled();
+  });
+
+  it("lässt die Lautstärke beim Zurücksetzen des Zuschnitts stehen", async () => {
+    const api = savingApi();
+    openDialog(video({ volume: 0.5, trim_start_ms: 2_000 }));
+    loadVideo();
+    fireEvent.click(screen.getByRole("button", { name: "Zuschnitt zurücksetzen" }));
+    expect(slider()).toHaveValue("50");
+    fireEvent.click(save());
+    await waitFor(() => expect(patches(api)).toEqual([{ trim_start_ms: null, trim_end_ms: null }]));
   });
 });

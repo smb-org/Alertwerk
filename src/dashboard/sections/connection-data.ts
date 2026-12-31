@@ -5,7 +5,8 @@ import { keys } from "../data/keys";
 export interface ConnectionStatus {
   configured?: Record<string, boolean>;
   unconfigured?: string[];
-  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean };
+  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean;
+    volume_outdated?: boolean };
   /** Je Szene; fehlt bei einem älteren Worker. */
   scenes?: Array<{ key: string; name: string; connected: boolean; count: number }>;
   live_since?: number;
@@ -63,16 +64,20 @@ const TRIM_OUTDATED_HINT =
 const ORDER_OUTDATED_HINT =
   "Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.";
 
+const VOLUME_OUTDATED_HINT =
+  "Die Overlay-Seite in OBS kennt die Lautstärke einzelner Videos noch nicht. Lade die Browserquelle in OBS neu, bis dahin spielen leiser oder stumm gestellte Videos in der Lautstärke des Alerts.";
+
 /** Texte an der Overlay-Zeile in "Verbindung und Status" und im Hinweis am Kopf, einer je Grund. Nur bei verbundenem Overlay; ein älterer Worker meldet die Felder nicht. */
 export function overlayOutdatedHints(socket: ConnectionStatus["overlay_socket"], failed: boolean): string[] {
   if (overlayState(socket, failed) !== "ready") return [];
   return [
     ...(socket?.trim_outdated === true ? [TRIM_OUTDATED_HINT] : []),
-    ...(socket?.order_outdated === true ? [ORDER_OUTDATED_HINT] : [])
+    ...(socket?.order_outdated === true ? [ORDER_OUTDATED_HINT] : []),
+    ...(socket?.volume_outdated === true ? [VOLUME_OUTDATED_HINT] : [])
   ];
 }
 
-/** Die Overlay-Seite in OBS kennt den Zuschnitt oder den eingestellten Ablauf der Sprachausgabe nicht. */
+/** Die Overlay-Seite in OBS kennt den Zuschnitt, die Videolautstärke oder den eingestellten Ablauf der Sprachausgabe nicht. */
 export function overlayOutdated(socket: ConnectionStatus["overlay_socket"], failed: boolean): boolean {
   return overlayOutdatedHints(socket, failed).length > 0;
 }
