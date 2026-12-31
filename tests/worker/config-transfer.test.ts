@@ -180,9 +180,9 @@ describe("channel export and import", () => {
     for (const secret of ["api-secret", "widget-secret", "topfi.example", "secret-hook-token", "discord.com",
       "\"kid\"", "\"iv\"", "r2_key", "access_token"]) expect(text).not.toContain(secret);
     const exported = JSON.parse(text) as Json;
-    expect(Object.keys(exported).sort()).toEqual(["alerts", "counters", "format", "lists", "media", "rules", "settings",
-      "version", "webhook_targets"]);
-    expect(exported).toMatchObject({ format: "alertwerk-channel-export", version: 1,
+    expect(Object.keys(exported).sort()).toEqual(["alerts", "counters", "format", "lists", "media", "overlays", "rules",
+      "settings", "version", "webhook_targets"]);
+    expect(exported).toMatchObject({ format: "alertwerk-channel-export", version: 2,
       webhook_targets: [{ name: "Discord" }], counters: [{ label: "Tode" }] });
     expect(Object.keys(exported.webhook_targets[0]).sort()).toEqual(["id", "name"]);
     expect(exported.settings).toMatchObject({ timezone: "Europe/Vienna", block_terms: ["spoiler"],
@@ -404,13 +404,13 @@ describe("channel export and import", () => {
 
     const exported = await exportJson(source.id);
     const before = (await exportOf(source.id)).text;
-    for (const mutation of [{ version: 2 }, { version: undefined }, { format: "something-else" }, { extra: [] },
+    for (const mutation of [{ version: 3 }, { version: undefined }, { format: "something-else" }, { extra: [] },
       { rules: {} }]) {
       const response = await importInto(source.id, { ...exported, ...mutation });
       expect(response.status, JSON.stringify(mutation)).toBe(400);
     }
-    const mismatch = await importInto(source.id, { ...exported, version: 2 });
-    expect(await mismatch.json()).toMatchObject({ error: "unsupported_version", supported: [1] });
+    const mismatch = await importInto(source.id, { ...exported, version: 3 });
+    expect(await mismatch.json()).toMatchObject({ error: "unsupported_version", supported: [1, 2] });
     const oversized = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/import`, {
       method: "POST", headers: { ...adminHeaders(), "content-length": String(9 * 1024 * 1024) }, body: "{}" }), testEnv);
     expect(oversized.status).toBe(413);

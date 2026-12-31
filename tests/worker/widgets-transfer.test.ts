@@ -37,7 +37,7 @@ describe("an export", () => {
     await sql(channel, "UPDATE widget SET settings = '{\"entries\":5,\"v\":1}'");
     await sql(channel, "UPDATE widget_live SET data = '{\"geheim\":1}'");
     const { version, widgets: list } = await exportOf(channel);
-    expect(version).toBe(1);
+    expect(version).toBe(2);
     expect(list).toEqual([{ kind: "hot_words", name: "Wörter", settings: { entries: 5 },
       places: expect.arrayContaining([{ overlay: "main", ...PLACE }, { overlay: key, x: 1, y: 2, sw: 3 }]) }]);
     expect((list as Json[])[0]!.places).toHaveLength(2);
@@ -189,7 +189,7 @@ describe("an import", () => {
     const elements = await sql(channel, `SELECT element_key, element_name, before, after_print, state_version, guarded FROM change_element
       WHERE seq = ? AND element_kind = 'widget' ORDER BY id`, seq);
     expect(elements).toMatchObject([
-      { element_key: widget.record_id, element_name: "Wörter", after_print: null, state_version: 21, guarded: 1 },
+      { element_key: widget.record_id, element_name: "Wörter", after_print: null, state_version: 22, guarded: 1 },
       { element_key: now!.record_id, element_name: "Importiert", before: null, after_print: expect.any(String), state_version: null }]);
     expect(JSON.parse(elements[0]!.before as string)).toMatchObject({ name: "Wörter", places: [["main", PLACE.x, PLACE.y, PLACE.sw]] });
   });

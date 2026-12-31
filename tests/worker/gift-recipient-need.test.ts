@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { ruleUsesPlaceholder } from "../../src/channel/placeholder-usage";
+import { alertInFirstScene } from "./first-scene";
 import { addChannel, call, chat, check, directory, IGNORE, identity, lastSeq, manageChannels, newRule, play, remove, save, sql,
   type Channel, type Json } from "./restore-fixtures";
 import { exportOf, importInto } from "./widget-fixtures";
@@ -22,8 +23,8 @@ const docWith = (text: string): Json => {
   message.text = text;
   return doc as unknown as Json;
 };
-const alertWith = (channel: Channel, name: string, text: string): Promise<Json> =>
-  call(channel, "POST", "/alerts", { name, doc: docWith(text), expected_revision: 0 });
+const alertWith = async (channel: Channel, name: string, text: string): Promise<Json> =>
+  alertInFirstScene(channel.id, await call(channel, "POST", "/alerts", { name, doc: docWith(text), expected_revision: 0 }));
 const saveAlert = async (channel: Channel, alert: Json, text: string): Promise<Json> =>
   call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: alert.name, doc: docWith(text), ...identity(alert) });
 const giftRule = (channel: Channel, choices: Json[], values: Json = {}): Promise<Json> =>

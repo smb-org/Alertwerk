@@ -7,7 +7,9 @@ import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { listFilter, listPeople } from "./list-filter";
 import { readSettings } from "./settings";
+import { isInMain } from "../overlays/alert-places";
 import { readElementState, readMembersState, statePrint, type StoredListMember } from "./state";
+import { readableState } from "./upgrade";
 
 // Reading the history. Nothing here writes, and whatever has expired is left out although it may still be stored.
 
@@ -293,7 +295,7 @@ function detailElement(ctx: ReadContext, entry: EntryRow, row: ElementRow): Chan
     "SELECT refs, state_version, before, after_print FROM change_element WHERE id = ?", row.id).one();
   const kind = row.element_kind;
   const isLost = stored.state_version !== null && stored.before === null;
-  const before = stored.before === null ? null : publicState(kind, stored.before);
+  const before = stored.before === null ? null : publicState(kind, stored.before, stored.state_version);
   // Without a print there is nothing afterwards: a deletion, or an entry that only names the element.
   const after = stored.after_print === null ? NOTHING : stateAfter(ctx, entry, row, before, stored.after_print);
   return {
@@ -305,17 +307,19 @@ function detailElement(ctx: ReadContext, entry: EntryRow, row: ElementRow): Chan
 }
 
 /** A stored state as it is answered: what cannot be parsed stays text. */
-function publicState(kind: string, text: string): ChangeState {
+function publicState(kind: string, text: string, version: number | null): ChangeState {
   const row = parseJson(text);
-  return isRecord(row) ? parsedColumns(kind, row) : text;
+  return isRecord(row) ? publicRow(kind, readableState(kind as ChangeElementKind, row, version)) : text;
 }
 
-function parsedColumns(kind: string, row: Record<string, unknown>): Record<string, unknown> {
+/** With JSON columns parsed. `in_main: false` says that an alert is not in the first scene, as in `summary.fields`. */
+function publicRow(kind: string, row: Record<string, unknown>): Record<string, unknown> {
   const columns = JSON_COLUMNS[kind] ?? [];
-  return Object.fromEntries(Object.entries(row).map(([column, value]) => {
+  const parsed = Object.fromEntries(Object.entries(row).map(([column, value]) => {
     if (!columns.includes(column) || typeof value !== "string") return [column, value];
     try { return [column, JSON.parse(value) as unknown]; } catch { return [column, value]; }
   }));
+  return kind === "alert" && Array.isArray(row.places) && !isInMain(row.places) ? { ...parsed, in_main: false } : parsed;
 }
 
 /**
@@ -328,12 +332,13 @@ function stateAfter(ctx: ReadContext, entry: EntryRow, element: ElementRow, befo
   const { element_kind: kind, element_key: key } = element;
   const { seq } = entry;
   if (kind === "list_members") return membersAfter(ctx, seq, key, before, print);
-  const proven = (row: unknown): Known => {
-    if (!isRecord(row)) return UNKNOWN;
+  const proven = (stored: unknown, version: number | null): Known => {
+    if (!isRecord(stored)) return UNKNOWN;
+    const row = readableState(kind as ChangeElementKind, stored, version);
     try {
       if (statePrint(kind as ChangeElementKind, row) !== print) return UNKNOWN;
     } catch { return UNKNOWN; }
-    const state = parsedColumns(kind, row);
+    const state = publicRow(kind, row);
     // The value of a counter is no part of the print and moves with events: only what the entry itself tells.
     if (kind === "counter") {
       const value = entry.action === "reset" ? 0 : readSummary(element.summary).value;
@@ -349,9 +354,9 @@ function stateAfter(ctx: ReadContext, entry: EntryRow, element: ElementRow, befo
      WHERE element.element_kind = ? AND element.element_key = ? AND element.seq > ?
        AND (element.state_version IS NOT NULL OR element.after_print IS NOT NULL OR entry.origin = 'rollback')
      ORDER BY element.seq LIMIT 1`, kind, key, seq).toArray()[0];
-  if (next) return proven(parseJson(next.before));
+  if (next) return proven(parseJson(next.before), next.state_version);
   if (!READABLE.includes(kind) || (kind === "settings" && readSettings(ctx, key) === null)) return UNKNOWN;
-  return proven(readElementState(ctx, kind as ChangeElementKind, key)?.row);
+  return proven(readElementState(ctx, kind as ChangeElementKind, key)?.row, null);
 }
 
 /**

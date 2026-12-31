@@ -16,6 +16,7 @@ import {
 import { MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelAdmin } from "./admin";
 import type { DeliveryOverlay } from "./delivery";
+import { putInMain } from "./overlays/alert-places";
 import type { WidgetTiming } from "./widgets/chat-tap";
 import { parseSevenTvEmotes, SEVENTV_CHANNEL_KEY, SEVENTV_TEST_KEY, storeSevenTv } from "./widgets/seventv";
 
@@ -68,8 +69,10 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       const alertCount = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
       for (let index = alertCount; index < ALERT_LIMIT; index += 1) {
+        const recordId = crypto.randomUUID();
         this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-          `limit-fixture-alert-${index}`, JSON.stringify(standardDocument()), Date.now(), crypto.randomUUID());
+          `limit-fixture-alert-${index}`, JSON.stringify(standardDocument()), Date.now(), recordId);
+        putInMain(this.ctx.storage, recordId);
       }
       const listCount = this.ctx.storage.sql.exec<{ n: number }>(
         "SELECT COUNT(*) AS n FROM user_list WHERE system = 0").one().n;
@@ -486,11 +489,11 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   /**
    * Turns schema 16 into schema 17 without the migration: both change tables with their indexes, `media.trashed_at` and
    * the three activation columns on rule. This is the fixed contract of schema 17 that migration 17 is compared with,
-   * not a draft of it. Does nothing on a channel that already is on version 17 to 21.
+   * not a draft of it. Does nothing on a channel that already is on version 17 to 22.
    */
   async prepareSchema17ForTest(): Promise<void> {
     this.requireTestMode();
-    if (["17", "18", "19", "20", "21"].includes(this.readKv("schema_version") ?? "")) return;
+    if (["17", "18", "19", "20", "21", "22"].includes(this.readKv("schema_version") ?? "")) return;
     this.ctx.storage.transactionSync(() => {
       for (const statement of [
         `CREATE TABLE change_entry (

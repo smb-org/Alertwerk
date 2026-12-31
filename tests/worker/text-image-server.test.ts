@@ -7,6 +7,7 @@ import type { WidgetContext } from "../../src/channel/widgets/context";
 import { startRound, countWord } from "../../src/channel/widgets/hot-words-round";
 import { handleRequest } from "../../src/index";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
+import { widgetInFirstScene } from "./first-scene";
 import { addChannel, call, identity, manageChannels, openOverlay, remove, send, sql, testEnv, video, type Channel, type Json } from "./restore-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import {
@@ -21,8 +22,8 @@ const CHAT = "channel.chat.message";
 
 const settingsWith = (...items: Json[]): Json =>
   ({ ...defaultTextImageSettings(), items: items.map((item) => ({ ...defaultTextImageItem(), ...item })) });
-const newBanner = (channel: Channel, settings: Json = settingsWith({ text: "Hallo" }), name = "Banner"): Promise<Json> =>
-  call(channel, "POST", "/widgets", { kind: "text_image", name, settings });
+const newBanner = async (channel: Channel, settings: Json = settingsWith({ text: "Hallo" }), name = "Banner"): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name, settings }));
 const image = (channel: Channel, name: string): Promise<number> => channel.rpc.insertMediaForTest!("image", name) as Promise<number>;
 const hide = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
 const tokenOf = (channel: Channel): Promise<string> => channel.rpc.overlayMediaTokenForTest!() as Promise<string>;

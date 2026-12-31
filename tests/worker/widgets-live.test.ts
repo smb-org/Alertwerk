@@ -11,6 +11,7 @@ import { ChannelObject } from "../../src/channel";
 import { deleteWidget, listWidgets } from "../../src/channel/widgets/store";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
+import { widgetInFirstScene } from "./first-scene";
 import {
   addChannel, addManager, call, identity, manageChannels, newAlert, newRule, openOverlay, person, play, send, sql,
   type Channel, type Json
@@ -32,7 +33,8 @@ const within = <T>(channel: Channel, check: (ctx: WidgetContext, state: DurableO
   runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, state: DurableObjectState) =>
     check((instance as { widgetContext(): WidgetContext }).widgetContext(), state));
 
-const newWidget = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
+const newWidget = async (channel: Channel): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" }));
 const live = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
 const history = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM change_entry ORDER BY seq");
 const alarmAt = (channel: Channel): Promise<number | null> => channel.rpc.getAlarmForTest!() as Promise<number | null>;
@@ -197,11 +199,11 @@ describe("hiding by itself", () => {
     const channel = await addChannel();
     await within(channel, (ctx) => {
       insertShown(ctx, NOW);
-      for (const [version, at] of [["17", null], ["18", NOW], ["19", NOW], ["20", NOW], ["21", NOW]] as const) {
+      for (const [version, at] of [["17", null], ["18", NOW], ["19", NOW], ["20", NOW], ["21", NOW], ["22", NOW]] as const) {
         ctx.writeKv("schema_version", version);
         expect(nextWidgetDueAt(ctx), version).toBe(at);
       }
-      ctx.writeKv("schema_version", "21");
+      ctx.writeKv("schema_version", "22");
     });
   });
 
@@ -219,10 +221,10 @@ describe("hiding by itself", () => {
       return real.apply(this as typeof prototype, args);
     });
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "21" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "22" }]);
     await channel.rpc.drainBackgroundWorkForTest!();
     expect(versions).toContain("12");
-    expect(versions).toContain("21");
+    expect(versions).toContain("22");
     expect(new Set(nextWake.mock.settledResults.map((result) => result.type))).toEqual(new Set(["fulfilled"]));
   });
 

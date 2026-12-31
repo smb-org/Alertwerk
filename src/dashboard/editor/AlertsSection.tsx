@@ -26,8 +26,8 @@ import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
 import type { SceneRequest, SceneTarget } from "../scenes/scene-geometry";
 import { useScenes } from "../scenes/scene-data";
-import { MAIN_SCENE, scenesOfAlert } from "../scenes/scene-places";
-import { cropElsewhereText } from "../scenes/scene-texts";
+import { MAIN_SCENE, sceneToShow, scenesOfAlert } from "../scenes/scene-places";
+import { alertNowhereText, cropElsewhereText } from "../scenes/scene-texts";
 import { ScenesSection } from "../scenes/ScenesSection";
 import { useShownScene } from "../scenes/use-shown-scene";
 import { useSceneConfig, type ConfigResponse } from "../scenes/use-scene-config";
@@ -619,9 +619,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }}
       onDelete={(alert) => { if (!deleteInFlight.current && !pendingIdsRef.current.has(alert.id)) setDeleteTarget(alert); }}
       onPlaceTopfi={() => onOpenScene("topfi")} onOpenTopfiSettings={onOpenTopfiSettings}
-      scenes={scenesQuery.data} onShowInScene={(alert) => onOpenScene(alert.id, MAIN_SCENE)}>
+      scenes={scenesQuery.data} onShowInScene={(alert) => onOpenScene(alert.id, sceneToShow(alert))}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
         store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()} cropNotice={cropNotice}
+        nowhere={editedAlert && alertNowhereText(editedAlert)} onShowInScene={() => { if (editedAlert) onOpenScene(editedAlert.id, sceneToShow(editedAlert)); }}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
         testSending={alertTestWrite.isPending} onSendTest={(type) => { void sendEditorTest(type); }}
@@ -632,7 +633,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onOpenScene={(key) => onOpenScene(undefined, key)}
       onReloadList={() => { void scenesQuery.refetch(); }} onOpenList={onOpenScenes} onOpenMain={() => onOpenScene(undefined, MAIN_SCENE)}
       role={role} active={activeSection === "scene"} request={sceneRequest}
-      requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery : widgetsQuery).isPending}
+      requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery
+        : typeof sceneRequest?.target === "number" ? alertsQuery : widgetsQuery).isPending}
       alerts={sceneAlerts} media={media}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} edits={sceneEdits}
       onOpenTopfiSettings={onOpenTopfiSettings} onOpenWidget={onOpenWidget}

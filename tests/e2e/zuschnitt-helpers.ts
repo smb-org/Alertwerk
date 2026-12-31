@@ -4,6 +4,7 @@ import { expect, test } from "./fixtures";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import { rangeMedia, recordWebm } from "./recorded-video";
+import { switchAlert } from "./scene-content";
 import { settingsPath, type E2ESession } from "./session";
 
 const port = process.env.E2E_PORT ?? "22175";
@@ -109,11 +110,13 @@ export function videoAlertDoc(mediaId: number, options: { loop: boolean; duratio
     layers: [...doc.layers.filter((layer) => layer.type !== "avatar" && layer.type !== "speaking"), video] };
 }
 
+/** Der Alert liegt in der ersten Szene, sonst spielte er nirgends. */
 export async function createAlert(page: Page, doc: AlertDocument): Promise<number> {
   const result = await call<{ id?: number; error?: string }>(page, "POST", "/alerts",
     { name: uniqueName("Zuschnitt-Abnahme"), doc, expected_revision: 0 });
   expect(result.status, JSON.stringify(result.body)).toBe(201);
   createdByPage.get(page)!.alerts.push(result.body.id!);
+  await switchAlert(page, "main", result.body.id!, true);
   return result.body.id!;
 }
 

@@ -1,6 +1,8 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
+import { keys } from "../../src/dashboard/data/keys";
+import type { AlertPlaceInfo } from "../../src/shared/overlays";
 import { chatStateText } from "../../src/dashboard/widgets/widget-texts";
 import { DEFAULT_WIDGET_PLACE } from "../../src/shared/widgets";
 import { alertWith, contents, drag, irl, openScene, row, rowNames, save, scene, server, startServer, target, type, widget } from "./scene-editor-utils";
@@ -262,12 +264,95 @@ describe("Hinzufügen und Herausnehmen", () => {
     expect(rowNames()).toEqual(["Zitat", "Raid"]);
   });
 
-  it("gibt es für Alerts und Topfi nicht", async () => {
+  it("gibt es für Topfi nicht", async () => {
     await openScene("main");
-    for (const id of ["41", "topfi"]) {
-      fireEvent.click(row(id)!);
-      expect(screen.queryByRole("button", { name: /^Herausnehmen/u })).toBeNull();
-    }
+    fireEvent.click(row("topfi")!);
+    expect(screen.queryByRole("button", { name: /^Herausnehmen/u })).toBeNull();
+  });
+});
+
+describe("Hinzufügen und Herausnehmen eines Alerts", () => {
+  const inMain = { overlay: "main", on: true, place: null };
+  const sub = (places: AlertPlaceInfo[]) => ({ ...alertWith(frame), id: 42, record_id: "rec-sub", name: "Sub", places });
+
+  it("trennt, was hier liegt, von dem, was nicht; ausgeschaltet liegt er trotzdem hier", async () => {
+    server.alerts = [alertWith(frame, [{ overlay: "irl", on: false, place: null }]), sub([inMain])];
+    await openScene("irl");
+    expect(rowNames()).toEqual(["Wortliste", "Raid"]);
+    expect(row("41")).toHaveAccessibleName("Raid, aus");
+    expect(away("42")).toHaveTextContent("Alert");
+    expect(away("42")!.querySelector("[aria-pressed]")).toBeNull();
+    expect(target("42")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "sub" } });
+    expect(rowNames()).toEqual([]);
+    expect(away("42")).not.toBeNull();
+    fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "raid" } });
+    expect(rowNames()).toEqual(["Raid"]);
+    expect(away("42")).toBeNull();
+  });
+
+  it("legt ihn eingeschaltet an seinen Platz, wählt ihn und gibt der Zeile den Fokus", async () => {
+    server.alerts = [alertWith(frame), sub([])];
+    await openScene("main");
+    const add = button("Hinzufügen: Sub");
+    add.focus();
+    fireEvent.click(add);
+    expect(row("42")).toHaveAttribute("aria-current", "true");
+    expect(row("42")).toHaveAccessibleName("Sub, kommt dazu");
+    expect(eye("42")).toHaveAttribute("aria-pressed", "true");
+    expect(target("42")).toHaveStyle({ left: "10%", width: "40%" });
+    expect(away("42")).toBeNull();
+    await waitFor(() => expect(row("42")).toHaveFocus());
+    expect(server.sent).toEqual([]);
+    await save();
+    expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: true, on: true }] }]);
+    expect(server.alerts[1]!.places).toMatchObject([{ overlay: "main", on: true }]);
+    expect(row("42")).toHaveAccessibleName("Sub, läuft hier");
+  });
+
+  it("nimmt ihn nur aus dieser Szene, wählt die nächste Zeile und lässt sich vor dem Speichern zurücknehmen", async () => {
+    server.alerts = [alertWith(frame), sub([inMain, { overlay: "irl", on: true, place: null }])];
+    await openScene("main");
+    fireEvent.click(row("42")!);
+    const out = button("Herausnehmen: Sub");
+    out.focus();
+    fireEvent.click(out);
+    expect(away("42")).toHaveAccessibleName("Sub, nicht in dieser Szene, wird herausgenommen");
+    expect(row("41")).toHaveAttribute("aria-current", "true");
+    await waitFor(() => expect(row("41")).toHaveFocus());
+    fireEvent.click(button("Hinzufügen: Sub"));
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
+    fireEvent.click(button("Herausnehmen: Sub"));
+    await save();
+    expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: false }] }]);
+    expect(server.alerts[1]!.places).toEqual([{ overlay: "irl", on: true, place: null }]);
+  });
+
+  it("nimmt einen Herausgenommenen aus der Mehrfachauswahl", async () => {
+    server.alerts = [alertWith(frame), sub([inMain]), { ...sub([inMain]), id: 43, record_id: "rec-bits", name: "Bits" }];
+    const { client } = await openScene("main");
+    fireEvent.click(row("41")!);
+    for (const id of ["42", "43"]) fireEvent.click(row(id)!, { shiftKey: true });
+    server.alerts = server.alerts.map((alert) => alert.id === 42 ? { ...alert, places: [], revision: 9 } : alert);
+    await act(async () => { await client.invalidateQueries({ queryKey: keys.alerts("1234") }); });
+    await waitFor(() => expect(row("42")).toBeNull());
+    expect(screen.getByRole("heading", { name: "2 Alerts gewählt" })).toBeInTheDocument();
+  });
+
+  it("sagt an der Zeile, wenn er danach nirgends mehr zu sehen ist", async () => {
+    server.alerts = [alertWith(frame), sub([inMain, { overlay: "irl", on: true, place: null }]), { ...sub([]), id: 43, record_id: "rec-bits", name: "Bits" }];
+    await openScene("main");
+    expect(away("43")).toHaveTextContent("Alert · nirgends zu sehen");
+    fireEvent.click(eye("42"));
+    expect(row("42")).not.toHaveTextContent("nirgends");
+    fireEvent.click(eye("41"));
+    expect(row("41")).toHaveTextContent("wird ausgeschaltet · dann nirgends zu sehen");
+    expect(row("41")).toHaveAccessibleName("Raid, wird ausgeschaltet, dann nirgends zu sehen");
+    fireEvent.click(row("41")!);
+    fireEvent.click(button("Herausnehmen: Raid"));
+    expect(away("41")).toHaveTextContent("wird herausgenommen · dann nirgends zu sehen");
+    await save();
+    expect(away("41")).toHaveTextContent("Alert · nirgends zu sehen");
   });
 });
 

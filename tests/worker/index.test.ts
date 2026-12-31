@@ -15,6 +15,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { waitForAbortableGate } from "../abort-aware-gate";
 import { CHANGE_RETENTION_MS, type ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -2789,7 +2790,7 @@ describe("multichannel Worker routes", () => {
         media_list: { ids: listIds } }] }
     }), env);
     expect(listAlertResponse.status, await listAlertResponse.clone().text()).toBe(201);
-    const listAlertId = (await listAlertResponse.json() as { id: number }).id;
+    const listAlertId = (await alertInFirstScene(first.channelId, await listAlertResponse.json() as { id: number })).id;
     const forcedMedia = await alertTest({ force_alert_id: listAlertId, force_media_id: listIds[1] });
     expect(forcedMedia.status).toBe(202);
     const forcedMediaBody = await forcedMedia.json() as { accepted: boolean; message_id: string };

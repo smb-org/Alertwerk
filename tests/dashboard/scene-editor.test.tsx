@@ -133,7 +133,7 @@ describe("Zwei Personen", () => {
   it.each(["revision_conflict", "record_identity_conflict", "widget_not_placed"])("lädt nach %s alles neu und speichert nichts", async (error) => {
     await openScene("irl");
     server.alerts = [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: true, place: { x: 70, y: 5, sw: 25 } }], { revision: 8 }),
-      alertWith(undefined, [], { id: 42, record_id: "other", name: "Neu dazu" })];
+      alertWith(undefined, [{ overlay: "irl", on: true, place: null }], { id: 42, record_id: "other", name: "Neu dazu" })];
     server.refuse = () => { server.refuse = null; return Response.json({ error, kind: "alert", id: 41 }, { status: 409 }); };
     drag("41", [50, 0]);
     await save();

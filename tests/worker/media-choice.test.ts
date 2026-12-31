@@ -10,6 +10,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -117,7 +118,7 @@ async function setup() {
   const createAlert = async (doc: AlertDocument): Promise<number> => {
     const response = await request("/alerts", "POST", { name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 });
     expect(response.status, await response.clone().text()).toBe(201);
-    return (await response.json() as { id: number }).id;
+    return (await alertInFirstScene(channelId, await response.json() as { id: number })).id;
   };
   const useActions = async (actions: unknown[], always: unknown[] = []): Promise<void> => {
     const rule = (await sql<{ id: number }>(
@@ -1216,6 +1217,7 @@ describe("alert test without rules", () => {
     // Another editor deleted the alert with the highest id and created a new one: the id is handed out again.
     await test.sql("DELETE FROM alert WHERE id = ?", alertId);
     await test.sql("INSERT INTO alert (id, name, doc, updated_at, record_id) VALUES (?, 'Replacement', '{}', 0, 'other-record')", alertId);
+    await test.sql(`INSERT INTO overlay_alert (overlay, alert_record_id, "on") VALUES ('main', 'other-record', 1)`);
     expect(await alertTest(test, "r5", { forceAlertId: alertId, forceAlertRecordId: recordId })).toBe("force_alert_missing");
     expect(await test.instance.eventByMessageIdForTest("r5")).toBeNull();
     expect(await alertTest(test, "r6", { forceAlertId: alertId, forceAlertRecordId: "other-record" })).toBe("accepted");

@@ -51,7 +51,7 @@ describe("Migration 19", () => {
   it("Migration 19 ergibt genau den Vertrag aus dem Rückfallstand", async () => {
     const fresh = await addChannel();
     const freshSchema = await schemaOfScenes(fresh);
-    expect(await version(fresh)).toBe("21");
+    expect(await version(fresh)).toBe("22");
 
     const reference = await addChannel();
     await reference.rpc.prepareSchema18ForTest!();
@@ -63,7 +63,7 @@ describe("Migration 19", () => {
     const migrated = await addChannel();
     await migrated.rpc.prepareSchema18ForTest!();
     await migrate(migrated);
-    expect(await version(migrated)).toBe("21");
+    expect(await version(migrated)).toBe("22");
     expect(await schemaOfScenes(migrated)).toEqual(contract);
     expect(freshSchema).toEqual(contract);
   });
@@ -81,7 +81,11 @@ describe("Migration 19", () => {
     expect(runs.map((run) => run.widget_id)).toEqual([shown.id]);
     expect(await rowsPerScene(channel)).toEqual(expected(runs));
     expect(await sql(channel, "SELECT * FROM overlay")).toEqual([]);
-    expect(await sql(channel, "SELECT * FROM overlay_alert")).toEqual([]);
+    // Migration 22, which follows in the same start: every alert lies in the first scene.
+    const alerts = await sql(channel, "SELECT record_id FROM alert ORDER BY record_id");
+    expect(alerts).not.toEqual([]);
+    expect(await sql(channel, "SELECT * FROM overlay_alert ORDER BY alert_record_id")).toEqual(alerts.map(({ record_id }) =>
+      ({ overlay: "main", alert_record_id: record_id, x: null, y: null, sw: null, on: 1 })));
   });
 
   it.each([["ohne Widgets", false], ["mit laufendem Widget", true]])(
@@ -95,7 +99,7 @@ describe("Migration 19", () => {
       await evictDurableObject(env.CHANNEL.getByName(channel.id));
       await channel.rpc.suppressAlarmsForTest!(true);
       const first = await stored();
-      expect(first[0]).toBe("21");
+      expect(first[0]).toBe("22");
       expect(await rowsPerScene(channel)).toEqual(expected(await live(channel)));
       expect(await rowsPerScene(channel)).toHaveLength(isShown ? 1 : 0);
 
@@ -169,7 +173,7 @@ describe("Zeilen je Szene", () => {
         SELECT widget_id, shown_at + ?, hide_at + ?, saved_at + ?, data FROM widget_live`, shift, shift, shift);
       await evictDurableObject(env.CHANNEL.getByName(channel.id));
       await channel.rpc.suppressAlarmsForTest!(true);
-      expect(await version(channel)).toBe("21");
+      expect(await version(channel)).toBe("22");
       expect(await rowsPerScene(channel)).toEqual(old);
       expect(old[0]!.run_at).not.toBe((await live(channel))[0]!.shown_at);
 

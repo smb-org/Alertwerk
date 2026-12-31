@@ -10,6 +10,7 @@ import { handleRequest } from "../../src/index";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { DEFAULT_WIDGET_PLACE, WIDGET_PLACE_LIMIT } from "../../src/shared/widgets";
 import { testActor } from "./actor";
+import { widgetInFirstScene } from "./first-scene";
 import { addOverlay, openPage, removeOverlay, type TestOverlay } from "./overlays-fixtures";
 import {
   addChannel, call, check, identity, lastSeq, manageChannels, remove, send, sockets, sql, testEnv, type Channel, type Json
@@ -372,8 +373,8 @@ describe("Platz weg", () => {
 
   it("gilt auch für eine gelöschte Szene, für alle Widgets zugleich; ihr ruhender Platz zählt nicht", async () => {
     const { channel, irl, widget } = await setup();
-    const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
-      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
+    const banner = await widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }));
     await addPlace(channel, banner, irl.key);
     await showIn(channel, widget, irl.key);
     await show(channel, banner);
@@ -468,8 +469,8 @@ describe("Nachrichten je Szene", () => {
   it("tragen in Bildadressen nur das Token der eigenen Szene, und keine ohne Token", async () => {
     const { channel, irl, gaming } = await setup();
     const logo = await channel.rpc.insertMediaForTest!("image", "logo") as number;
-    const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
-      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), media_id: logo }] } });
+    const banner = await widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), media_id: logo }] } }));
     for (const scene of [irl, gaming]) await addPlace(channel, banner, scene.key);
     const mainToken = await channel.rpc.overlayMediaTokenForTest!() as string;
     const pages = [["main", mainToken], [irl, irl.token], [gaming, gaming.token]] as const;
@@ -717,8 +718,8 @@ describe("über die API", () => {
 
   it("nennt die Seite veraltet, sobald eine Szene, in der es zu sehen ist, die Art nicht kann", async () => {
     const { channel, irl } = await setup();
-    const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
-      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
+    const banner = await widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }));
     const placed = await placeWidget(channel, banner, irl.key, PLACE);
     const outdated = async (): Promise<unknown> => (await widgets(channel)).find(({ id }) => id === banner.id)!.overlay_outdated;
     await pageOf(channel, "main");
@@ -744,7 +745,8 @@ describe("eine fremde Seite", () => {
   /** A web page in the first scene and in „IRL“, not shown yet. */
   async function webSetup(): Promise<Setup> {
     const channel = await addChannel();
-    const widget = await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS });
+    const widget = await widgetInFirstScene(channel.id,
+      await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS }));
     const irl = await addOverlay(channel.id, { name: "IRL", ...IRL_SIZE });
     const gaming = await addOverlay(channel.id, { name: "Gaming" });
     await addPlace(channel, widget, irl.key);

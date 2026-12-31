@@ -9,9 +9,9 @@ import { hashOf } from "../shell/views";
 import { showBlockedText } from "../widgets/widget-texts";
 import { onceClicked } from "./once-clicked";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
-import { widgetInScene } from "./scene-places";
+import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
 import type { SceneSelection } from "./scene-selection";
-import { rowChange, type ElementRef } from "./scene-draft";
+import { isTakenOutElsewhere, rowChange, type ElementRef } from "./scene-draft";
 import { inSceneText, rowChangeText } from "./scene-texts";
 import { selectOnKey } from "./SceneStage";
 import type { SceneEdits } from "./use-scene-draft";
@@ -19,6 +19,7 @@ import type { SceneEdits } from "./use-scene-draft";
 interface SceneListProps {
   sceneKey: string;
   scenes: readonly OverlayInfo[] | undefined;
+  /** Auch die, die nicht in dieser Szene liegen. */
   alerts: readonly EditorAlert[];
   /** Auch die, die nicht in dieser Szene liegen. */
   widgets: readonly WidgetView[];
@@ -39,6 +40,7 @@ interface SceneListProps {
   onOpenWidget: (id: number) => void;
   onSolo: (isSolo: boolean) => void;
   onAddWidget: (widget: WidgetView) => void;
+  onAddAlert: (alert: EditorAlert) => void;
   onMoveTopfi: () => void;
   onOpenTopfiSettings: () => void;
 }
@@ -47,9 +49,9 @@ interface SceneListProps {
  * Was in der Szene liegt und was nicht. Das Auge schaltet nur im Entwurf; ein Klick auf die Zeile wählt aus.
  */
 export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, isSolo, edits,
-  onSelect, onToggle, onPicksSeveral, onOpen, onOpenWidget, onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
+  onSelect, onToggle, onPicksSeveral, onOpen, onOpenWidget, onSolo, onAddWidget, onAddAlert, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
   const [query, setQuery] = useState("");
-  const { isReady, isLocked, switchOn, topfiMoving } = edits;
+  const { isReady, isLocked, switchOn, putAlert, topfiMoving } = edits;
   /** Was sich an einer Zeile beim Speichern ändert, in Worten; der gespeicherte Stand trägt nichts davon. */
   const changeOf = (ref: ElementRef) => {
     const change = edits.isPeeking ? null : rowChange(edits.draft, edits.saved, ref);
@@ -65,13 +67,18 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   const found = widgets.filter(({ name }) => matches(name));
   const here = found.filter((widget) => widgetInScene(widget, sceneKey).place !== null);
   const away = found.filter((widget) => widgetInScene(widget, sceneKey).place === null);
-  const foundAlerts = alerts.filter(({ name }) => matches(name));
+  const isAlertHere = (alert: EditorAlert) => alertInScene(alert, sceneKey).isPlaced;
+  const hereAlerts = alerts.filter((alert) => isAlertHere(alert) && matches(alert.name));
+  const awayAlerts = alerts.filter((alert) => !isAlertHere(alert) && matches(alert.name));
+  /** Steht an der Zeile, wenn der Alert mit dem Entwurf in keiner Szene an ist. */
+  const nowhereText = (alert: EditorAlert, isChanged: boolean) =>
+    scenesOfAlert(alert).length > 0 ? null : isChanged ? "dann nirgends zu sehen" : "nirgends zu sehen";
   const isTopfiHere = topfiScene === sceneKey;
   const topfiChange = changeOf({ kind: "topfi" });
   const topfiText = topfiChange ?? "erscheint, wenn Topfi spricht";
   const showsTopfi = matches("Topfi");
-  const isAwayEmpty = away.length === 0 && (isTopfiHere || !showsTopfi);
-  const isEmpty = here.length === 0 && foundAlerts.length === 0 && !(isTopfiHere && showsTopfi);
+  const isAwayEmpty = away.length === 0 && awayAlerts.length === 0 && (isTopfiHere || !showsTopfi);
+  const isEmpty = here.length === 0 && hereAlerts.length === 0 && !(isTopfiHere && showsTopfi);
 
   /** Was jede wählbare Zeile hat. */
   const pick = (event: Parameters<typeof addsToSelection>[0], target: SceneTarget): void => {
@@ -88,7 +95,7 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
 
   return <>
     <div className="scene-list-head"><h2>In dieser Szene</h2>
-      {alerts.length > 1 && <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
+      {alerts.filter(isAlertHere).length > 1 && <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
         title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => onPicksSeveral(!picksSeveral)}>Mehrere wählen</button>}
     </div>
     <div className="scene-list-tools">
@@ -123,25 +130,25 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
           followView(event, onOpenTopfiSettings);
         }}><EditIcon /></a>
       </div>}
-      {foundAlerts.length > 0 && <h3>Alerts</h3>}
-      {foundAlerts.map((alert) => {
+      {hereAlerts.length > 0 && <h3>Alerts</h3>}
+      {hereAlerts.map((alert) => {
         const { id, name } = alert;
         const isOn = onTargets.has(id);
         const rule = alert.used_by?.[0] as { name: string; event?: string } | undefined;
         const onText = isOn ? "läuft hier" : "aus";
         const change = changeOf({ kind: "alert", record_id: alert.record_id });
         const status = change ?? onText;
-        const ruleText = rule?.name ?? "in keiner Regel";
+        const nowhere = nowhereText(alert, change !== null);
+        const detail = nowhere ?? rule?.name ?? "in keiner Regel";
         const isMarked = selection.includes(id) && (picksSeveral || selection.length > 1);
-        return <div key={id} {...row(id)} role="group" aria-label={`${name}, ${status}${isMarked ? ", gewählt" : ""}`}>
+        return <div key={id} {...row(id)} role="group" aria-label={`${name}, ${status}${nowhere ? `, ${nowhere}` : ""}${isMarked ? ", gewählt" : ""}`}>
           <Eye isOn={isOn} isLocked={isLocked} label={`${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`}
             onSwitch={(on) => switchOn([id], on)} />
           {rule ? <EventIcon type={rule.event} /> : <span className="ev-icon" aria-hidden="true" />}
           <div className="scene-list-title"><strong title={name}>{name}</strong>
-            <span className="scene-list-sub" title={`${status} · ${ruleText}`}>
-              {change ? <Mark text={status} /> : status}{` · ${ruleText}`}</span></div>
-          <button type="button" className="scene-open" data-scene-open={id} aria-label="Öffnen" title="Öffnen" aria-disabled={isLocked || undefined}
-            onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(alert); }}><EditIcon /></button>
+            <span className={`scene-list-sub${nowhere ? " scene-list-wrap" : ""}`} title={`${status} · ${detail}`}>
+              {change ? <Mark text={status} /> : status}{` · ${detail}`}</span></div>
+          <AlertOpen alert={alert} isLocked={isLocked} onOpen={onOpen} />
         </div>;
       })}
       {isEmpty && <p className="scene-list-none">{query.trim() === "" ? "Hier liegt noch nichts." : "Nichts gefunden."}</p>}
@@ -170,7 +177,29 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
           {/* Ohne Stift: Der Platz bleibt frei, damit die Knöpfe davor bündig stehen. */}
           <span className="scene-open" aria-hidden="true" />
         </div>}
-        {isAwayEmpty && <p className="scene-list-none">Alle Widgets und Topfi liegen hier.</p>}
+        {awayAlerts.map((alert) => {
+          const { id, name } = alert;
+          const change = changeOf({ kind: "alert", record_id: alert.record_id });
+          const isTakenOut = !edits.isPeeking && isTakenOutElsewhere(edits.draft, edits.saved, alert.record_id);
+          const detail = isTakenOut ? "deine Änderung ist nicht gespeichert" : nowhereText(alert, change !== null);
+          return <div key={id} className="scene-away-row" data-away-id={id} data-taken-out={isTakenOut || undefined} role="group"
+            aria-label={`${name}, nicht in dieser Szene${change ? `, ${change}` : ""}${detail ? `, ${detail}` : ""}`} tabIndex={-1}>
+            <div className="scene-list-title"><strong title={name}>{name}</strong>
+              <span className={`scene-list-sub${detail ? " scene-list-wrap" : ""}`}>
+                {change ? <Mark text={change} /> : "Alert"}{detail && ` · ${detail}`}</span></div>
+            <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${name}`} aria-disabled={isLocked || undefined}
+              {...onceClicked(() => { if (!isLocked) onAddAlert(alert); })}>Hinzufügen</button>
+            {isTakenOut && <button type="button" className="scene-list-action" aria-label={`Änderung verwerfen: ${name}`}
+              aria-disabled={isLocked || undefined} {...onceClicked(() => {
+                if (isLocked) return;
+                // Der Knopf verschwindet, die Zeile bleibt.
+                document.querySelector<HTMLElement>(`[data-scene-list] [data-away-id="${String(id)}"]`)?.focus({ preventScroll: true });
+                putAlert(alert, false);
+              })}>Verwerfen</button>}
+            <AlertOpen alert={alert} isLocked={isLocked} onOpen={onOpen} />
+          </div>;
+        })}
+        {isAwayEmpty && <p className="scene-list-none">Alle Alerts, Widgets und Topfi liegen hier.</p>}
       </div>
     </>}
   </>;
@@ -197,6 +226,12 @@ function WidgetEye({ widget, isOn, isSavedOn, isLocked, inScene, change, onSwitc
         {change ? <><Mark text={change} />{!isOn && reason !== null && <> · <span id={stateId}>{reason}</span></>}</>
           : <span id={stateId}>{isOn ? "eingeblendet" : reason ?? "ausgeblendet"}</span>}</span></span></div>
   </>;
+}
+
+/** Der Stift eines Alerts führt in den Alert-Editor. */
+function AlertOpen({ alert, isLocked, onOpen }: { alert: EditorAlert; isLocked: boolean; onOpen: (alert: EditorAlert) => void }) {
+  return <button type="button" className="scene-open" data-scene-open={alert.id} aria-label="Öffnen" title="Öffnen" aria-disabled={isLocked || undefined}
+    onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(alert); }}><EditIcon /></button>;
 }
 
 /** Der Stift eines Widgets führt zu seinen Einstellungen unter „Widgets“. */

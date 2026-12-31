@@ -26,12 +26,19 @@ export async function putContent(page: Page, overlay: string, content: SceneCont
 const changes = (from: Partial<WidgetPlace> & WidgetPlace, to: Partial<WidgetPlace>) => Object.fromEntries(
   Object.entries(to).map(([field, value]) => [field, { from: from[field as keyof WidgetPlace], to: value }]));
 
-/** Schaltet einen Alert in einer Szene, auf Wunsch samt Platz. */
+/** Schaltet einen Alert in einer Szene, auf Wunsch samt Platz. Liegt er dort noch nicht, legt ihn dieser Aufruf hinein. */
 export async function switchAlert(page: Page, overlay: string, id: number, on: boolean, place?: WidgetPlace): Promise<void> {
   const { record_id, doc, places } = await read<{ record_id: string; doc: { frame?: WidgetPlace };
     places: Array<{ overlay: string; place: WidgetPlace | null }> }>(page, `/alerts/${String(id)}`);
-  const now = places.find((item) => item.overlay === overlay)?.place ?? doc.frame ?? { x: 0, y: 0, sw: 100 };
-  await putContent(page, overlay, { alerts: [{ id, record_id, on, ...(place ? changes(now, place) : {}) }] });
+  const here = places.find((item) => item.overlay === overlay);
+  const now = here?.place ?? doc.frame ?? { x: 0, y: 0, sw: 100 };
+  await putContent(page, overlay, { alerts: [{ id, record_id, ...(here ? {} : { placed: true }), on, ...(place ? changes(now, place) : {}) }] });
+}
+
+/** Ein neuer Alert liegt nirgends. Schaltet den mit diesem Namen in der ersten Szene ein. */
+export async function alertIntoFirstScene(page: Page, name: string): Promise<void> {
+  const { alerts } = await read<{ alerts: Array<{ id: number; name: string }> }>(page, "/alerts");
+  await switchAlert(page, "main", alerts.find((alert) => alert.name === name)!.id, true);
 }
 
 async function widgetNow(page: Page, id: number): Promise<WidgetView> {
@@ -45,6 +52,12 @@ export async function placeWidget(page: Page, overlay: string, id: number, place
   const now = widget.places.find((item) => item.overlay === overlay)?.place;
   await putContent(page, overlay, { widgets: [{ id, record_id: widget.record_id, ...(now ? {} : { placed: true }),
     ...changes(now ?? DEFAULT_WIDGET_PLACE, place) }] });
+}
+
+/** Ein neues Widget liegt nirgends. Legt es an den üblichen Platz der ersten Szene und liefert den Stand danach. */
+export async function intoFirstScene(page: Page, { id }: WidgetView): Promise<WidgetView> {
+  await placeWidget(page, "main", id, DEFAULT_WIDGET_PLACE);
+  return widgetNow(page, id);
 }
 
 /** Blendet ein Widget in nur dieser Szene ein oder aus. */

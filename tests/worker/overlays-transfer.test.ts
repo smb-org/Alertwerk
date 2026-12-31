@@ -6,10 +6,18 @@ import {
   addChannel, addManager, call, check, lastSeq, manageChannels, newAlert, sockets, sql, testEnv, type Channel, type Json, type Person
 } from "./restore-fixtures";
 import {
-  addPlace, exported, exportOf, importInto, newWidget, PLACE, show, unplace, widgets, withoutReconciliation, placeWidget
+  addPlace, exported, exportOf, importInto, newWidget, PLACE, show, widgets, withoutReconciliation, placeWidget
 } from "./widget-fixtures";
+import plainV1 from "../fixtures/export-v1/plain.json";
+import scenesV1 from "../fixtures/export-v1/scenes.json";
 
 // Scenes in an export, and what an import makes of them.
+
+/** Every alert of the channel lies in the first scene, is on there and lies nowhere else. */
+const expectOnlyInMain = async (channel: Channel): Promise<void> => {
+  const rows = await sql(channel, `SELECT overlay, x, y, sw, "on" FROM alert LEFT JOIN overlay_alert ON alert_record_id = record_id`);
+  expect(rows).toEqual((await sql(channel, "SELECT id FROM alert")).map(() => ({ overlay: "main", x: null, y: null, sw: null, on: 1 })));
+};
 
 manageChannels();
 withoutReconciliation();
@@ -105,43 +113,26 @@ async function played(channel: Channel, alertName: string, ...pages: OverlayPage
   return pages.map((page) => page.messages.filter(({ t }) => t === "alert") as Json[]);
 }
 
-/**
- * What version 0.11.0 takes, written down from its `config-import.ts`, `config-transfer.ts` and `widgets.ts`: that is what an
- * export has to keep to as long as it needs no scenes, so it must not be read from the code of today.
- */
-function refusedBy0110(body: Json): string[] {
-  const top = ["format", "version", "rules", "alerts", "lists", "counters", "webhook_targets", "media", "widgets", "settings"];
-  const rule = ["id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
-    "priority", "is_fallback", "is_legacy_fallback", "include_gifts", "always_actions", "choices", "tts_user_text"];
-  const unknown = (item: Json, known: string[]): string[] => Object.keys(item).filter((key) => !known.includes(key));
-  return [...unknown(body, top).map((key) => `${key}: unknown_key`),
-    ...body.format === "alertwerk-channel-export" && body.version === 1 ? [] : ["version"],
-    ...(body.rules as Json[]).flatMap((item) => unknown(item, rule)),
-    // It would ignore more about an alert, and so lose it.
-    ...(body.alerts as Json[]).flatMap((item) => unknown(item, ["id", "name", "doc"])),
-    ...((body.widgets ?? []) as Json[]).flatMap((item) => {
-      const places = item.places as Json[];
-      return [...unknown(item, ["kind", "name", "settings", "places"]),
-        ...["hot_words", "text_image"].includes(item.kind as string) ? [] : ["widget_kind_unknown"],
-        ...places.some(({ overlay }) => overlay === "main") ? [] : ["main_required"],
-        ...places.length > 10 ? ["place_limit"] : [],
-        ...places.flatMap((place) => unknown(place, ["overlay", "x", "y", "sw"]))];
-    })];
-}
+/** The rows of the alert of this name, in the order of the scenes' names. */
+const rowsOf = async (channel: Channel, name: string): Promise<Json[]> =>
+  sql(channel, `SELECT CASE WHEN overlay = 'main' THEN overlay ELSE (SELECT name FROM overlay WHERE record_id = overlay_alert.overlay) END
+    AS scene, x, y, sw, "on" FROM overlay_alert JOIN alert ON record_id = alert_record_id WHERE name = ? ORDER BY 1`, name);
+const row = (scene: string, on: number, place: Json = { x: null, y: null, sw: null }): Json => ({ scene, ...place, on });
+const IN_MAIN = [{ overlay: "main", on: true }];
 
 describe("Export", () => {
-  it("nennt die Szenen, je Alert Platz und Zustand und je Widget die Plätze", async () => {
+  it("nennt Version 2, die Szenen, je Alert jede Szene samt der ersten und je Widget die Plätze", async () => {
     const { channel, irl, pause } = await setup();
     const body = await exportOf(channel);
-    expect(body.version).toBe(1);
+    expect(body.version).toBe(2);
     expect(body.overlays).toEqual([{ key: "main", name: "Stream" }, { key: irl.key, ...IRL }, { key: pause.key, ...PAUSE }]);
     const sorted = (places: Json[]): Json[] => [...places].sort((a, b) => (a.overlay as string) < (b.overlay as string) ? -1 : 1);
     expect(sorted(alertCalled(body, "Tanz").places)).toEqual(sorted([{ overlay: "main", on: false },
       { overlay: irl.key, x: 5, y: 60.5, sw: 30, on: true }, { overlay: pause.key, x: 1, y: 2, sw: 3, on: false }]));
-    expect(alertCalled(body, "Raid 2").places).toEqual([{ overlay: pause.key, on: true }]);
+    expect(sorted(alertCalled(body, "Raid 2").places)).toEqual(sorted([...IN_MAIN, { overlay: pause.key, on: true }]));
     const others = (body.alerts as Json[]).filter(({ name }) => name !== "Tanz" && name !== "Raid 2");
     expect(others.length).toBeGreaterThan(0);
-    for (const alert of others) expect(alert.places).toEqual([]);
+    for (const alert of others) expect(alert.places).toEqual(IN_MAIN);
     expect((body.widgets as Json[])[0]!.places).toEqual([{ overlay: irl.key, x: 1, y: 2, sw: 3 }]);
   });
 
@@ -157,18 +148,18 @@ describe("Export", () => {
     for (const key of [irl.key, "gibt-es-nicht", "gelöscht"]) expect(JSON.stringify(body)).not.toContain(key);
   });
 
-  it("mit nur der ersten Szene ist er wie bisher und hält den Vertrag von 0.11.0 ein", async () => {
+  it("nennt die Szenen und je Alert die erste auch dann, wenn es nur diese gibt", async () => {
     const channel = await addChannel();
     const alert = await newAlert(channel, "Tanz");
     await placeWidget(channel, await newWidget(channel), "main", PLACE);
     const before = await exportOf(channel);
-    expect(refusedBy0110(before)).toEqual([]);
-    expect(Object.keys(before)).toEqual(["format", "version", "rules", "alerts", "lists", "counters", "webhook_targets", "media",
-      "widgets", "settings"]);
-    expect(alertCalled(before, "Tanz")).toEqual({ id: alert.id, name: "Tanz", doc: alert.doc });
+    expect(Object.keys(before)).toEqual(["format", "version", "rules", "overlays", "alerts", "lists", "counters", "webhook_targets",
+      "media", "widgets", "settings"]);
+    expect(before.overlays).toEqual([{ key: "main", name: "Hauptszene" }]);
+    expect(alertCalled(before, "Tanz")).toEqual({ id: alert.id, name: "Tanz", doc: alert.doc, places: IN_MAIN });
     expect(before.widgets).toMatchObject([{ places: [{ overlay: "main", ...PLACE }] }]);
 
-    // None of this makes a scene: the default as its written name, a row that says what holds anyway, and what a scene left behind.
+    // None of this is in the file: the default as its written name, a place in the first row, and what a scene left behind.
     await nameMain(channel, "Hauptszene");
     await placeAlert(channel.id, "main", alert.id as number, { on: true, x: 1, y: 2, sw: 3 });
     const gone = await addOverlay(channel.id, IRL);
@@ -179,23 +170,91 @@ describe("Export", () => {
     expect(await exportOf(channel)).toEqual(before);
   });
 
-  it.each<[string, (channel: Channel) => Promise<unknown>]>([
-    ["eine weitere Szene", (channel) => addOverlay(channel.id, IRL)],
-    ["ein eigener Name der ersten Szene", (channel) => nameMain(channel, "Stream")],
-    ["ein in der ersten Szene ausgeschalteter Alert", async (channel) =>
-      placeAlert(channel.id, "main", (await newAlert(channel, "Tanz")).id as number, { on: false })],
-    ["ein Widget ohne Platz in der ersten Szene", async (channel) => unplace(channel, await newWidget(channel))]
-  ])("braucht die Szenen: %s", async (_what, prepare) => {
+  it.each<[string, (channel: Channel, id: number) => Promise<unknown>, Json[], Json[]]>([
+    ["nur in der ersten Szene an", async () => undefined, IN_MAIN, [row("main", 1)]],
+    ["in der ersten Szene aus", (channel, id) => placeAlert(channel.id, "main", id, { on: false }),
+      [{ overlay: "main", on: false }], [row("main", 0)]],
+    ["nirgends", (channel) => sql(channel, "DELETE FROM overlay_alert WHERE alert_record_id IN (SELECT record_id FROM alert WHERE name = 'Tanz')"),
+      [], []],
+    ["in zwei Szenen", async (channel, id) => placeAlert(channel.id, (await addOverlay(channel.id, IRL)).key, id, { x: 5, y: 60.5, sw: 30 }),
+      [{ overlay: "<IRL>", x: 5, y: 60.5, sw: 30, on: true }, ...IN_MAIN],
+      [row("IRL", 1, { x: 5, y: 60.5, sw: 30 }), row("main", 1)]]
+  ])("hin und zurück ohne Verlust: %s", async (_what, prepare, places, rows) => {
+    const [source, target] = [await addChannel(), await addChannel()];
+    await prepare(source, (await newAlert(source, "Tanz")).id as number);
+    expect(await rowsOf(source, "Tanz")).toEqual(rows);
+    const body = await exportOf(source);
+    expect(alertCalled(semantic(body), "Tanz").places).toEqual(places);
+    for (const channel of [target, source]) {
+      await accepted(importInto(channel, body));
+      expect(await rowsOf(channel, "Tanz")).toEqual(rows);
+      expect(semantic(await exportOf(channel))).toEqual(semantic(body));
+    }
+  });
+});
+
+describe("Sicherungen der Version 1", () => {
+  // Frozen files as they were written before version 2; never write them anew from the code of today.
+  it("ohne Szenen: jeder Alert liegt danach in der ersten Szene und ist an", async () => {
+    const { channel } = await setup();
+    const before = await scenes(channel);
+    await accepted(importInto(channel, plainV1));
+    expect(await scenes(channel)).toEqual(before);
+    await expectOnlyInMain(channel);
+    expect((await exportOf(channel)).version).toBe(2);
+  });
+
+  it("mit Szenen: ohne Angabe in der ersten Szene an, eine genannte schaltet dort aus", async () => {
     const channel = await addChannel();
-    await prepare(channel);
-    const body = await exportOf(channel);
-    expect((body.overlays as Json[])[0]).toEqual({ key: "main", name: expect.any(String) });
-    for (const alert of body.alerts as Json[]) expect(alert.places).toEqual(expect.any(Array));
-    // Refused as a whole and for a clear reason.
-    expect(refusedBy0110(body)[0]).toBe("overlays: unknown_key");
-    // And this version takes it back.
-    await accepted(importInto(channel, body));
-    expect(semantic(await exportOf(channel))).toEqual(semantic(body));
+    await accepted(importInto(channel, scenesV1));
+    expect(await rowsOf(channel, "Tanz")).toEqual([row("IRL", 1, { x: 5, y: 60.5, sw: 30 }),
+      row("Pause", 0, { x: 1, y: 2, sw: 3 }), row("main", 0)]);
+    expect(await rowsOf(channel, "Raid 2")).toEqual([row("Pause", 1), row("main", 1)]);
+    expect(await rowsOf(channel, "Standard")).toEqual([row("main", 1)]);
+  });
+
+  it("nimmt auch einen Alert ohne „places“ und eine ausdrücklich genannte erste Szene", async () => {
+    const channel = await addChannel();
+    const [first, second, ...rest] = scenesV1.alerts as Json[];
+    await accepted(importInto(channel, { ...scenesV1,
+      alerts: [{ ...first, places: undefined }, { ...second, places: IN_MAIN }, ...rest] }));
+    for (const { name } of [first!, second!]) expect(await rowsOf(channel, name as string)).toEqual([row("main", 1)]);
+  });
+});
+
+describe("Aus in einer weiteren Szene ohne Platz", () => {
+  it.each([1, 2])("wird aus Version %i nicht übernommen; alles andere bleibt", async (version) => {
+    const { channel: source, irl, pause } = await setup();
+    const body = await exportOf(source);
+    alertCalled(body, "Tanz").places = [{ overlay: "main", on: false }, { overlay: irl.key, on: false }, { overlay: pause.key, on: true }];
+    const channel = await addChannel();
+    await accepted(importInto(channel, { ...body, version }));
+    expect(await rowsOf(channel, "Tanz")).toEqual([row("Pause", 1), row("main", 0)]);
+  });
+});
+
+describe("Version der Datei", () => {
+  it.each<[string, (body: Json) => Json, string]>([
+    ["keine Szenen", (body) => ({ ...body, overlays: undefined }), "overlays"],
+    ["ein Alert ohne Plätze", ({ alerts: [first, ...rest], ...body }) =>
+      ({ ...body, alerts: [{ ...(first as Json), places: undefined }, ...rest] }), "alerts[0].places"]
+  ])("Version 2 verlangt sie: %s", async (_what, broken, field) => {
+    const channel = await addChannel();
+    const body = broken({ ...await exportOf(channel), counters: [{ name: "neu", label: "Neu", value: 1, goal: null }] });
+    const before = await everything(channel);
+    const result = await importInto(channel, body);
+    expect(result).toMatchObject({ status: 400, body: { error: "validation_failed" } });
+    expect(result.body.fields).toEqual([{ field, code: "array_required" }]);
+    expect(await everything(channel)).toEqual(before);
+  });
+
+  // Also the reader before version 2 refuses by this check, before anything else it looks at.
+  it.each([3, 0, "2", null])("eine andere Version ändert nichts: %s", async (version) => {
+    const channel = await addChannel();
+    const body = { ...await exportOf(channel), version, counters: [{ name: "neu", label: "Neu", value: 1, goal: null }] };
+    const before = await everything(channel);
+    expect(await importInto(channel, body)).toEqual({ status: 400, body: { error: "unsupported_version", supported: [1, 2] } });
+    expect(await everything(channel)).toEqual(before);
   });
 });
 
@@ -279,21 +338,21 @@ describe("Import", () => {
   });
 
   it("eine Sicherung ohne Szenen schaltet alle Alerts nur in der ersten ein und lässt die Szenen stehen", async () => {
-    const old = await exportOf(await addChannel());
+    const old = plainV1 as Json;
     expect(old).not.toHaveProperty("overlays");
     const { channel } = await setup();
     const before = await scenes(channel);
     await accepted(importInto(channel, old));
     expect(await scenes(channel)).toEqual(before);
     expect(await kv(channel, "overlay_main_name")).toBe("Stream");
-    expect(await sql(channel, "SELECT 1 FROM alert JOIN overlay_alert ON alert_record_id = record_id")).toEqual([]);
+    await expectOnlyInMain(channel);
 
     // Such a file with places was made by hand: they mean nothing without the scenes.
     const [first, ...rest] = old.alerts as Json[];
     const { skipped } = await accepted(importInto(channel, { ...old,
       alerts: [{ ...first, places: [{ overlay: "main", on: false }, { overlay: "x", on: true }] }, ...rest] }));
     expect(skipped).toEqual({ widgets: [], places: ["main", "x"].map((overlay) => ({ kind: "alert", name: first!.name, overlay })) });
-    expect(await sql(channel, "SELECT 1 FROM alert JOIN overlay_alert ON alert_record_id = record_id")).toEqual([]);
+    await expectOnlyInMain(channel);
   });
 
   it("lässt Plätze in unbekannten Szenen und Widgets unbekannter Art weg und nennt sie", async () => {
@@ -301,13 +360,13 @@ describe("Import", () => {
     const body = await exportOf(channel);
     const [first, ...rest] = body.alerts as Json[];
     const { skipped, imported } = await accepted(importInto(channel, { ...body, overlays: [MAIN],
-      alerts: [{ ...first, places: [{ overlay: "weg", x: 1, y: 2, sw: 3, on: true }] }, ...rest],
+      alerts: [{ ...first, places: [...IN_MAIN, { overlay: "weg", x: 1, y: 2, sw: 3, on: true }] }, ...rest],
       widgets: [exported({ places: [{ overlay: "main", ...PLACE }, { overlay: "weg", ...PLACE }] }),
         { kind: "poll", name: "Umfrage", settings: 5, places: "?", more: true }] }));
     expect(imported).toMatchObject({ widgets: 1, overlays: 1 });
     expect(skipped).toEqual({ widgets: [{ name: "Umfrage", kind: "poll" }],
       places: [{ kind: "alert", name: first!.name, overlay: "weg" }, { kind: "widget", name: "Importiert", overlay: "weg" }] });
-    expect(await sql(channel, "SELECT * FROM overlay_alert")).toEqual([]);
+    await expectOnlyInMain(channel);
     expect(await sql(channel, "SELECT overlay FROM widget_place")).toEqual([{ overlay: "main" }]);
     expect(await widgets(channel)).toHaveLength(1);
   });
@@ -430,7 +489,7 @@ describe("Verlauf eines Imports mit Szenen", () => {
     const [, irl] = body.overlays as Json[];
     const added = { key: "neu", ...PAUSE, name: "Neu" };
     await accepted(importInto(test.channel, { ...body, overlays: [{ key: "main", name: "Umbenannt" }, { ...irl, w: 720, h: 1280 }, added],
-      alerts: (body.alerts as Json[]).map((alert) => ({ ...alert, places: [{ overlay: "neu", on: true }] })),
+      alerts: (body.alerts as Json[]).map((alert) => ({ ...alert, places: [...IN_MAIN, { overlay: "neu", on: true }] })),
       widgets: (body.widgets as Json[]).map((widget) => ({ ...widget, places: [{ overlay: "neu", ...PLACE }] })) }));
     return { ...test, seq: await lastSeq(test.channel), before };
   }
@@ -459,7 +518,8 @@ describe("Verlauf eines Imports mit Szenen", () => {
     expect(await sql(channel, "SELECT 1 FROM alert JOIN overlay_alert ON alert_record_id = record_id WHERE overlay = ?", added.record_id as string))
       .toEqual([]);
     expect(await sql(channel, "SELECT 1 FROM widget_place WHERE overlay = ?", added.record_id as string)).toEqual([]);
-    const places = await sql(channel, "SELECT * FROM overlay_alert WHERE overlay <> ? ORDER BY alert_record_id, overlay", added.record_id as string);
+    const places = await sql(channel, `SELECT overlay_alert.* FROM overlay_alert JOIN alert ON record_id = alert_record_id
+      WHERE overlay <> ? ORDER BY alert_record_id, overlay`, added.record_id as string);
     expect(places).toEqual(before.places);
 
     // „Raid 2“ is on in the first scene and in „Pause“, „Tanz“ is off in both.

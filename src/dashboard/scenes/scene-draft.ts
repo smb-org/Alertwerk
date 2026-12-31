@@ -15,7 +15,8 @@ export interface Change<T> { from: T; to: T }
 export type PlaceDraft = { [Field in keyof WidgetPlace]?: Change<number> };
 /** `name` nennt das Element auch dann noch, wenn es gelöscht ist. */
 interface ElementDraft extends PlaceDraft { id: number; record_id: string; name: string }
-export interface AlertDraft extends ElementDraft { on?: boolean }
+/** Ohne `placed` und nicht mehr in der Szene: nebenan herausgenommen. Was geändert war, bleibt stehen, bis jemand entscheidet. */
+export interface AlertDraft extends ElementDraft { on?: boolean; placed?: boolean }
 export interface WidgetDraft extends ElementDraft { shown?: boolean; placed?: boolean }
 
 export interface SceneDraft {
@@ -40,14 +41,19 @@ export interface SceneData {
 }
 
 export type ElementRef = { kind: "alert" | "widget"; record_id: string } | { kind: "topfi" };
-/** Ein Element und sein gespeicherter Platz zu Beginn einer Geste oder Eingabe. Ein neuer Stand mittendrin ändert daran nichts. */
-export interface HeldElement { scene: string; element: ElementRef; start: WidgetPlace }
+/**
+ * Ein Element und sein gespeicherter Platz zu Beginn einer Geste oder Eingabe. Ein neuer Stand mittendrin ändert daran nichts.
+ * `wasPlaced`, nur bei Alerts: ob er da gespeichert in der Szene lag.
+ */
+export interface HeldElement { scene: string; element: ElementRef; start: WidgetPlace; wasPlaced?: boolean }
 export type RemovedElement = ElementRef & { name: string; reason: "gone" | "not_here" };
 export type ChangedElement = (ElementRef & { name: string }) | { kind: "size" };
-export interface Reconciled { draft: SceneDraft; removed: RemovedElement[]; changed: ChangedElement[] }
+/** `takenOut`: Namen aus `takenOutAlerts`. */
+export interface Reconciled { draft: SceneDraft; removed: RemovedElement[]; changed: ChangedElement[]; takenOut: string[] }
 
 /** Was sich an einer Zeile der Liste beim Speichern ändert. `moved_…` nennt den Zustand, der dabei bleibt. */
-export type RowChange = "switched_on" | "switched_off" | "shown" | "hidden" | "added" | "added_shown" | "taken_out" |
+export type RowChange = "switched_on" | "switched_off" | "shown" | "hidden" | "added" | "added_shown" | "added_off" | "taken_out" |
+  "taken_out_elsewhere" |
   "moved_on" | "moved_off" | "moved_shown" | "moved_hidden" | "moved";
 
 const FIELDS = ["x", "y", "sw"] as const;
@@ -135,13 +141,20 @@ function sweep(draft: SceneDraft, saved: SceneData, refresh: boolean): Reconcile
       else alerts[record_id] = entry;
       continue;
     }
-    const { on, place } = alertInScene(alert, draft.scene);
+    const { isPlaced: isHere, on, place } = alertInScene(alert, draft.scene);
+    if (!isHere && entry.placed === false) continue;
+    if (!isHere && entry.placed === undefined) {
+      alerts[record_id] = entry.id === alert.id ? entry : { ...entry, id: alert.id };
+      continue;
+    }
     const { entry: next, isStale } = sweepPlace(entry, place, refresh);
     // Zurückgeholt kann derselbe Datensatz eine andere Nummer haben.
     next.id = alert.id;
-    if (next.on === on) delete next.on;
+    if (next.placed === isHere) delete next.placed;
+    // Solange er nicht gespeichert hier liegt, bleibt der Schalter stehen: Ihn kann nebenan jemand ausgeschaltet hinzufügen.
+    if (isHere && next.on === on) delete next.on;
     if (isStale) changed.push({ kind: "alert", record_id, name: alert.name });
-    if (next.on !== undefined || hasPlace(next)) alerts[record_id] = next;
+    if (next.placed !== undefined || next.on !== undefined || hasPlace(next)) alerts[record_id] = next;
   }
 
   for (const [record_id, entry] of Object.entries(draft.widgets)) {
@@ -184,8 +197,19 @@ function sweep(draft: SceneDraft, saved: SceneData, refresh: boolean): Reconcile
 
   result.alerts = alerts;
   result.widgets = widgets;
-  return { draft: JSON.stringify(result) === JSON.stringify(draft) ? draft : result, removed, changed };
+  return { draft: JSON.stringify(result) === JSON.stringify(draft) ? draft : result, removed, changed, takenOut: takenOutAlerts(result, saved) };
 }
+
+/** Ob ein Alert nebenan aus der Szene genommen wurde, während er hier geändert ist. Das Speichern lehnt der Server dann ab. */
+export function isTakenOutElsewhere(draft: SceneDraft, saved: SceneData, recordId: string): boolean {
+  const entry = draft.alerts[recordId];
+  const alert = saved.alerts?.find(({ record_id }) => record_id === recordId);
+  return entry !== undefined && entry.placed === undefined && alert !== undefined && !alertInScene(alert, draft.scene).isPlaced;
+}
+
+/** Die Namen aller Alerts, für die `isTakenOutElsewhere` gilt. */
+export const takenOutAlerts = (draft: SceneDraft, saved: SceneData): string[] =>
+  Object.values(draft.alerts).filter(({ record_id }) => isTakenOutElsewhere(draft, saved, record_id)).map(({ name }) => name);
 
 /**
  * Lässt fallen, was dem gespeicherten Stand gleicht, und ergänzt nie etwas. Elemente, die es nicht mehr gibt, bleiben; sie
@@ -211,12 +235,53 @@ export function dropRemoved(draft: SceneDraft, saved: SceneData): Pick<Reconcile
   return { draft: result, removed };
 }
 
+/** Der Alert, sein Entwurf und sein Platz hier; `null`, wenn er mit dem Entwurf nicht in der Szene liegt. */
+function alertHere(draft: SceneDraft, saved: SceneData, recordId: string) {
+  const alert = saved.alerts?.find((item) => item.record_id === recordId);
+  if (!alert) return null;
+  const { id, record_id, name } = alert;
+  const entry: AlertDraft = draft.alerts[record_id] ?? { id, record_id, name };
+  const { isPlaced, place } = alertInScene(alert, draft.scene);
+  return (entry.placed ?? isPlaced) ? { entry, base: place } : null;
+}
+
+/** Wie `alertHere` für einen Alert, den jemand nebenan mitten in einer Geste herausgenommen hat: Was sie ändert, geht nicht verloren. */
+function caughtOut(draft: SceneDraft, saved: SceneData, recordId: string, start: WidgetPlace) {
+  const alert = saved.alerts?.find((item) => item.record_id === recordId);
+  if (!alert || draft.alerts[recordId]?.placed === false) return null;
+  const { id, record_id, name } = alert;
+  return { entry: draft.alerts[record_id] ?? { id, record_id, name }, base: start };
+}
+
+const withAlert = (draft: SceneDraft, saved: SceneData, entry: AlertDraft): SceneDraft =>
+  pruneDraft({ ...draft, alerts: { ...draft.alerts, [entry.record_id]: entry } }, saved);
+
 export function setAlertOn(draft: SceneDraft, saved: SceneData, recordId: string, on: boolean): SceneDraft {
+  const here = alertHere(draft, saved, recordId);
+  return here ? withAlert(draft, saved, { ...here.entry, on }) : draft;
+}
+
+/**
+ * `true` legt einen Alert in die Szene, eingeschaltet an seinem Platz aus `frame`; `false` nimmt ihn heraus. Wurde er
+ * nebenan herausgenommen, kommt er mit dem zurück, was hier geändert war, oder das wird vergessen.
+ */
+export function setAlertPlaced(draft: SceneDraft, saved: SceneData, recordId: string, placed: boolean): SceneDraft {
   const alert = saved.alerts?.find((item) => item.record_id === recordId);
   if (!alert) return draft;
   const { id, record_id, name } = alert;
-  const entry = { ...draft.alerts[record_id] ?? { id, record_id, name }, on };
-  return pruneDraft({ ...draft, alerts: { ...draft.alerts, [record_id]: entry } }, saved);
+  const isHere = alertInScene(alert, draft.scene).isPlaced;
+  const entry = draft.alerts[record_id];
+  const isTakenOut = isTakenOutElsewhere(draft, saved, record_id);
+  if (!isTakenOut && (entry?.placed ?? isHere) === placed) return draft;
+  if (placed === isHere) {
+    const alerts = { ...draft.alerts };
+    delete alerts[record_id];
+    return pruneDraft({ ...draft, alerts }, saved);
+  }
+  const next: AlertDraft = { ...(isTakenOut ? entry! : { id, record_id, name }), placed };
+  // Der Schalter geht mit, wie er angezeigt wird: Liegt der Alert inzwischen ausgeschaltet hier, ginge er sonst nicht an.
+  if (placed) next.on ??= true;
+  return withAlert(draft, saved, next);
 }
 
 /** Hält fest, wovon eine Geste ausgeht; `null`, wenn es das Element nicht gibt oder sein Platz nicht geladen ist. */
@@ -224,33 +289,34 @@ export function holdElement(scene: string, saved: SceneData, element: ElementRef
   if (element.kind === "topfi") return saved.topfi ? { scene, element, start: saved.topfi } : null;
   if (element.kind === "alert") {
     const alert = saved.alerts?.find(({ record_id }) => record_id === element.record_id);
-    return alert ? { scene, element, start: alertInScene(alert, scene).place } : null;
+    if (!alert) return null;
+    const { isPlaced, place } = alertInScene(alert, scene);
+    return { scene, element, start: place, wasPlaced: isPlaced };
   }
   const widget = saved.widgets?.find(({ record_id }) => record_id === element.record_id);
   return widget ? { scene, element, start: widgetInScene(widget, scene).place ?? DEFAULT_WIDGET_PLACE } : null;
 }
 
 /** Trägt eine Geste ein. Gibt es das Element nicht mehr oder gehört es zu einer anderen Szene, bleibt der Entwurf, wie er ist. */
-export function placeElement(draft: SceneDraft, saved: SceneData, { scene, element, start }: HeldElement,
+export function placeElement(draft: SceneDraft, saved: SceneData, { scene, element, start, wasPlaced }: HeldElement,
   patch: Partial<WidgetPlace>): SceneDraft {
   if (scene !== draft.scene) return draft;
   if (element.kind === "topfi") return placeTopfi(draft, saved, patch, start);
-  return (element.kind === "alert" ? placeAlert : placeWidget)(draft, saved, element.record_id, patch, start);
+  if (element.kind === "alert") return placeAlert(draft, saved, element.record_id, patch, start, wasPlaced);
+  return placeWidget(draft, saved, element.record_id, patch, start);
 }
 
 /**
  * `patch` nennt nur, was die Geste geändert hat; was schon so angezeigt wird, zählt nicht als angefasst. `start` ist der
- * gespeicherte Platz zu Beginn der Geste, ohne ihn der jetzige.
+ * gespeicherte Platz zu Beginn der Geste, ohne ihn der jetzige. Nur mit `wasPlaced` legt eine Geste den Eintrag für einen
+ * inzwischen herausgenommenen Alert an.
  */
 export function placeAlert(draft: SceneDraft, saved: SceneData, recordId: string, patch: Partial<WidgetPlace>,
-  start?: WidgetPlace): SceneDraft {
-  const alert = saved.alerts?.find((item) => item.record_id === recordId);
-  if (!alert) return draft;
-  const { id, record_id, name } = alert;
-  const entry = draft.alerts[record_id] ?? { id, record_id, name };
-  const base = alertInScene(alert, draft.scene).place;
-  const next = withPlace(entry, base, clampWidgetPlace({ ...drafted(base, entry), ...patch }), start);
-  return pruneDraft({ ...draft, alerts: { ...draft.alerts, [record_id]: next } }, saved);
+  start?: WidgetPlace, wasPlaced = false): SceneDraft {
+  const here = alertHere(draft, saved, recordId) ?? (start && wasPlaced ? caughtOut(draft, saved, recordId, start) : null);
+  if (!here) return draft;
+  const { entry, base } = here;
+  return withAlert(draft, saved, withPlace(entry, base, clampWidgetPlace({ ...drafted(base, entry), ...patch }), start));
 }
 
 /** Das Widget, sein Entwurf und sein Platz hier; `null`, wenn es mit dem Entwurf nicht in der Szene liegt. */
@@ -327,12 +393,15 @@ export function applyDraft(draft: SceneDraft, saved: SceneData): SceneData {
 }
 
 function applyAlert(alert: EditorAlert, scene: string, entry: AlertDraft): EditorAlert {
-  const { on, place } = alertInScene(alert, scene);
+  const { isPlaced, on, place } = alertInScene(alert, scene);
   // Ohne `places` ist der Alert nur in der ersten Szene an; das muss beim Ergänzen so bleiben.
   const places = alert.places ?? [{ overlay: MAIN_SCENE, on: true, place: null }];
   const found = places.find((item) => item.overlay === scene);
-  const next = { overlay: scene, on: entry.on ?? on, place: hasPlace(entry) ? drafted(place, entry) : found?.place ?? null };
-  return { ...alert, places: found ? places.map((item) => item === found ? next : item) : [...places, next] };
+  if (!(entry.placed ?? isPlaced)) return found ? { ...alert, places: places.filter((item) => item !== found) } : alert;
+  const next = { overlay: scene, on: entry.on ?? (isPlaced ? on : true),
+    place: hasPlace(entry) ? drafted(place, entry) : found?.place ?? null };
+  return { ...alert, places: found ? places.map((item) => item === found ? next : item)
+    : scene === MAIN_SCENE ? [next, ...places] : [...places, next] };
 }
 
 function applyWidget(widget: WidgetView, scene: string, entry: WidgetDraft): WidgetView {
@@ -374,8 +443,10 @@ export function rowChange(draft: SceneDraft, saved: SceneData, target: ElementRe
   if (target.kind === "alert") {
     const entry = pruned.alerts[target.record_id];
     if (!entry) return null;
-    if (entry.on !== undefined) return entry.on ? "switched_on" : "switched_off";
+    if (entry.placed !== undefined) return !entry.placed ? "taken_out" : entry.on === false ? "added_off" : "added";
     const alert = saved.alerts?.find((item) => item.record_id === target.record_id);
+    if (isTakenOutElsewhere(pruned, saved, target.record_id)) return "taken_out_elsewhere";
+    if (entry.on !== undefined) return entry.on ? "switched_on" : "switched_off";
     return alert && alertInScene(alert, pruned.scene).on ? "moved_on" : "moved_off";
   }
   const entry = pruned.widgets[target.record_id];

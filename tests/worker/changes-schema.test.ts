@@ -120,7 +120,7 @@ describe("migration to schema 17", () => {
     expect(Object.keys(expected.change_element!.indexes).sort())
       .toEqual(["change_element_evictable", "change_element_key", "change_element_seq"]);
     expect(await schemaWithoutWidgets(migrated)).toEqual(expected);
-    expect(await schemaVersion(migrated)).toBe("21");
+    expect(await schemaVersion(migrated)).toBe("22");
     expect(await schemaVersion(reference)).toBe("17");
   });
 
@@ -155,7 +155,7 @@ describe("migration to schema 17", () => {
 
     // A real start, as after a deploy.
     await evictDurableObject(env.CHANNEL.getByName(id));
-    expect(await schemaVersion(id)).toBe("21");
+    expect(await schemaVersion(id)).toBe("22");
     expect(await configuration(id)).toEqual(before);
     expect(await sql(id, `SELECT id FROM rule WHERE activation_state IS NOT NULL OR activation_revision IS NOT NULL
       OR activation_operation IS NOT NULL`)).toEqual([]);
@@ -186,7 +186,7 @@ describe("migration to schema 17", () => {
 
     await sql(id, "ALTER TABLE rule DROP COLUMN activation_operation");
     await channelStub(id).runMigrationsForTest(false);
-    expect(await schemaVersion(id)).toBe("21");
+    expect(await schemaVersion(id)).toBe("22");
     expect(await configuration(id)).toEqual(before);
   });
 
@@ -202,7 +202,7 @@ describe("migration to schema 17", () => {
     const schemaBefore = await schemaOf(id);
 
     await evictDurableObject(env.CHANNEL.getByName(id));
-    expect(await schemaVersion(id)).toBe("21");
+    expect(await schemaVersion(id)).toBe("22");
     expect(await schemaWithoutWidgets(id)).toEqual(schemaBefore);
     expect(Object.keys(await schemaOf(id))).toEqual(expect.arrayContaining(["widget", "widget_live", "widget_place"]));
     expect(await sql(id, "SELECT pending_deletion, trashed_at FROM media WHERE name = 'Clip'"))

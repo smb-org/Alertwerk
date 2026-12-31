@@ -9,7 +9,7 @@ import { renderDashboard, testClient } from "./test-utils";
 
 type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
 
-function api(events: unknown[] = [], rules?: unknown[]) {
+function api(events: unknown[] = [], rules?: unknown[], alerts?: unknown[]) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
@@ -17,6 +17,7 @@ function api(events: unknown[] = [], rules?: unknown[]) {
       ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
     if (url.pathname.endsWith("/events")) return Response.json({ events });
     if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+    if (alerts && url.pathname.endsWith("/alerts")) return Response.json({ alerts });
     if (rules && url.pathname.endsWith("/rules")) return Response.json({ rules });
     return Response.json({});
   }));
@@ -101,6 +102,48 @@ describe("Pult", () => {
         .toHaveAccessibleDescription(hint);
       view.unmount();
     }
+  });
+
+  describe("Alerts, die niemand sieht", () => {
+    const rule = (alertId: number, over: object = {}) => ({ id: alertId, enabled: true, always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }], ...over });
+    const alert = (id: number, name: string, places: unknown[]) => ({ id, name, places });
+    const off = [{ overlay: "irl", on: false, place: null }];
+    const unseen = () => document.querySelector<HTMLElement>("[data-desk-unseen]");
+
+    it("nennt die aus eingeschalteten Regeln mit Grund und Weg in eine Szene", async () => {
+      const onJump = vi.fn();
+      api([], [rule(1), rule(2), rule(3), rule(4, { enabled: false })], [alert(1, "Neu", []), alert(2, "Raid", off),
+        alert(3, "Sub", [{ overlay: "main", on: true, place: null }]), alert(4, "Bits", []), alert(5, "Ohne Regel", [])]);
+      renderDashboard(<LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={vi.fn()} onJump={onJump} />);
+      await waitFor(() => expect(unseen()).not.toBeNull());
+      expect(within(unseen()!).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+        "„Neu“: Liegt in keiner Szene, ist nirgends zu sehen. Zu den Szenen",
+        "„Raid“: In keiner Szene eingeschaltet, ist nirgends zu sehen. Zu den Szenen"]);
+      fireEvent.click(screen.getByRole("button", { name: "Zu den Szenen: Neu" }));
+      fireEvent.click(screen.getByRole("button", { name: "Zu den Szenen: Raid" }));
+      expect(onJump.mock.calls).toEqual([[{ kind: "scene", target: 1, scene: "main" }], [{ kind: "scene", target: 2, scene: "irl" }]]);
+    });
+
+    it("nennt höchstens zwei und zählt den Rest, auch Ersatz-Alerts; Varianten ohne Anteil zählen nicht", async () => {
+      const onOpenView = vi.fn();
+      const topfi = { choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 3 }] },
+        { weight_pct: 0, actions: [{ type: "alert", alert_id: 4 }] }] };
+      api([], [rule(1), rule(2), rule(3, topfi)], [1, 2, 3, 4].map((id) => alert(id, `A${String(id)}`, [])));
+      renderDashboard(<LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={onOpenView} />);
+      await waitFor(() => expect(unseen()).toHaveTextContent("Ein weiterer Alert ist nirgends zu sehen."));
+      expect(within(unseen()!).getAllByRole("listitem")).toHaveLength(3);
+      fireEvent.click(screen.getByRole("button", { name: "Zu den Alerts" }));
+      expect(onOpenView).toHaveBeenCalledWith("alerts");
+    });
+
+    it("sagt nichts, wenn alle irgendwo an sind", async () => {
+      const calls = api([], [rule(1)], [alert(1, "Sub", [{ overlay: "main", on: true, place: null }])]);
+      renderDashboard(desk());
+      await waitFor(() => expect(calls.some(({ path }) => path.endsWith("/alerts"))).toBe(true));
+      await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+      expect(unseen()).toBeNull();
+    });
   });
 
   describe("Testwerte eines Felds", () => {

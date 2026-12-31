@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { parsePersistedEvent } from "../../src/events";
 import type { EventType } from "../../src/shared/types";
+import { alertInFirstScene } from "./first-scene";
 import { addChannel, call, identity, IGNORE, newRule, play, save, sql, type Channel, type Json } from "./restore-fixtures";
 
 // Gifted subs and the chat notices that tell who got them. The time is fixed, `later` moves it on.
@@ -23,8 +24,8 @@ const docWith = (text: string): Json => {
   message.text = text;
   return doc as unknown as Json;
 };
-export const alertWith = (channel: Channel, name: string, text: string): Promise<Json> =>
-  call(channel, "POST", "/alerts", { name, doc: docWith(text), expected_revision: 0 });
+export const alertWith = async (channel: Channel, name: string, text: string): Promise<Json> =>
+  alertInFirstScene(channel.id, await call(channel, "POST", "/alerts", { name, doc: docWith(text), expected_revision: 0 }));
 export const saveAlert = (channel: Channel, alert: Json, text: string): Promise<Json> =>
   call(channel, "PUT", `/alerts/${String(alert.id)}`, { name: alert.name, doc: docWith(text), ...identity(alert) });
 

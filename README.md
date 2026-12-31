@@ -100,7 +100,7 @@ Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medie
 
 ## Szenen und OBS
 
-Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts dort laufen, welche Widgets dort liegen und wo alles steht; Topfi liegt in genau einer. Die Adresse steht in der Liste und im Kopf der Szene unter „URL kopieren“.
+Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Ein neuer Alert oder ein neues Widget liegt noch in keiner Szene: Öffne die Szene, wähle unter „Nicht in dieser Szene“ „Hinzufügen“ und speichere. Die Adresse steht in der Liste und im Kopf der Szene unter „URL kopieren“.
 
 Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, herausnehmen, Größe) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt alles zurück. Im Pult schaltet ein Widget weiter sofort.
 
@@ -108,7 +108,7 @@ Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gib
 
 In OBS bekommt jede Szene eine eigene Browserquelle in ihrer Größe, mit „Audio über OBS steuern“. Ohne den Haken ist der Ton je offener Szene einmal zu hören; mit ihm hörst du Alerts selbst nur über „Erweiterte Audioeigenschaften“ › „Monitor und Ausgabe“. Liegen zwei Szenen mit demselben Alert übereinander, siehst und hörst du ihn doppelt. „Neue Adresse“ (Besitzer und Super-Admins) macht die alte sofort ungültig.
 
-Ob für eine Szene gerade eine Seite offen ist, zeigen die Liste und **Kanal › Verbindung**; dort liegt auch der Goal-Link. Die Kopfzeile warnt erst, wenn keine Szene verbunden ist. Ein Alert, der in keiner Szene an ist, ist in der Galerie und im Regel-Editor so markiert.
+Ob für eine Szene gerade eine Seite offen ist, zeigen die Liste und **Kanal › Verbindung**; dort liegt auch der Goal-Link. Die Kopfzeile warnt erst, wenn keine Szene verbunden ist. Ein Alert, der in keiner Szene an ist, ist in der Galerie, im Alert-Editor, im Regel-Editor und, wenn eine Regel ihn nutzt, im Pult so markiert.
 
 ## Aktionen, Zielleiste und OBS
 

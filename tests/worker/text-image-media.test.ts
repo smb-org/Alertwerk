@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { widgetMedia } from "../../src/channel/changes/references";
 import { handleRequest } from "../../src/index";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
+import { widgetInFirstScene } from "./first-scene";
 import { addChannel, call, check, documentWith, element, lastSeq, manageChannels, planned, remove, send, sql,
   testEnv, video, type Channel, type Json } from "./restore-fixtures";
 import { changeWidget, exported, exportOf, importInto, newWidget, openPage, show, stored, widgets, withoutReconciliation } from "./widget-fixtures";
@@ -15,8 +16,8 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 
 const settingsWith = (...items: Json[]): Json =>
   ({ ...defaultTextImageSettings(), items: items.map((item) => ({ ...defaultTextImageItem(), ...item })) });
-const newBanner = (channel: Channel, settings: Json, name = "Banner"): Promise<Json> =>
-  call(channel, "POST", "/widgets", { kind: "text_image", name, settings });
+const newBanner = async (channel: Channel, settings: Json, name = "Banner"): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name, settings }));
 const image = (channel: Channel, name: string): Promise<number> => channel.rpc.insertMediaForTest!("image", name) as Promise<number>;
 const usedBy = async (channel: Channel, id: number): Promise<Json[]> =>
   ((await call(channel, "GET", "/media")).media as Json[]).find((item) => item.id === id)!.used_by as Json[];
@@ -112,7 +113,7 @@ describe("export and import", () => {
 
   it("make the same widget with the ids of the other channel", async () => {
     const { body, logo, photo } = await source();
-    expect(body.version).toBe(1);
+    expect(body.version).toBe(2);
     const { channel, ids } = await target("foto", "logo");
     // The ids of the source are other images here.
     expect([ids["fremd-a"], ids["fremd-b"]]).toEqual([logo, photo]);

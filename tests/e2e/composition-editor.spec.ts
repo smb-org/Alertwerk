@@ -4,6 +4,7 @@ import { expect, test } from "./fixtures";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { rangeMedia, recordWebm } from "./recorded-video";
+import { alertIntoFirstScene } from "./scene-content";
 import { settingsPath, type E2ESession } from "./session";
 import { openOverlay } from "./zuschnitt-helpers";
 
@@ -647,13 +648,15 @@ test("edits made while an alert save is pending remain dirty in the editor", asy
 test("editor preview and live overlay render the saved composition with matching rectangles", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   await createAlert(page);
-  await page.locator("[data-alert-name]").fill(uniqueName("Renderer parity"));
+  const name = uniqueName("Renderer parity");
+  await page.locator("[data-alert-name]").fill(name);
   await addLayer(page, "shape");
   await addLayer(page, "text");
   await property("text").fill("Parity marker");
   await page.locator("[data-preview-type]").selectOption("alertwerk.test");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await alertIntoFirstScene(page, name);
   await page.locator("[data-alert-back]").click();
   await openView(page, "rules");
   const alertId = Number(await page.locator("[data-alert-list] [data-alert-id]").first().getAttribute("data-alert-id"));
@@ -708,12 +711,14 @@ test("In OBS abspielen spielt im Overlay den geöffneten Alert ohne passende Reg
   const marker = uniqueName("Test-Marker");
   await createAlert(page);
   await expect(page.locator("[data-editor-test-send]")).toBeDisabled();
-  await page.locator("[data-alert-name]").fill(uniqueName("Test ohne Regel"));
+  const name = uniqueName("Test ohne Regel");
+  await page.locator("[data-alert-name]").fill(name);
   await addLayer(page, "text");
   await property("text").fill(marker);
   await page.locator("[data-preview-type]").selectOption("alertwerk.test");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await alertIntoFirstScene(page, name);
   await expect(page.locator("[data-editor-test-send]")).toBeEnabled();
   const overlayUrl = await page.evaluate(async () => {
     const links = await (await fetch("/api/c/4567/links")).json() as { links?: { overlay?: string } };
@@ -733,12 +738,14 @@ test("In OBS abspielen spielt im Overlay den geöffneten Alert ohne passende Reg
 test("eigene Testwerte stehen auf der Bühne und im Overlay", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   await createAlert(page);
-  await page.locator("[data-alert-name]").fill(uniqueName("Eigene Testwerte"));
+  const name = uniqueName("Eigene Testwerte");
+  await page.locator("[data-alert-name]").fill(name);
   await addLayer(page, "text");
   await property("text").fill("Gast: {name}");
   await page.locator("[data-preview-type]").selectOption("channel.follow");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await alertIntoFirstScene(page, name);
 
   await page.getByRole("button", { name: "Testwerte einstellen" }).click();
   const dialog = page.getByRole("dialog");
@@ -773,6 +780,7 @@ test("Zweite Textfarbe: Editor, Test und Wiederholen zeigen dasselbe, auch nach 
   await expect.poll(async () => (await colored(canvas)).map(([, color]) => color)).toEqual([mint, mint]);
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await alertIntoFirstScene(page, name);
 
   const overlayUrl = await page.evaluate(async () =>
     (await (await fetch("/api/c/4567/links")).json() as { links: { overlay: string } }).links.overlay);
@@ -1116,6 +1124,7 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
   await page.locator('[data-preview-state="normal"]').click();
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await alertIntoFirstScene(page, name);
 
   const saved = await page.evaluate(async (alertName) => {
     const response = await fetch("/api/c/4567/alerts");

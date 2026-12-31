@@ -12,6 +12,7 @@ import {
   EXPECTED_DELIVERY, EXPECTED_PLACED_DELIVERY, SPEECH_BASELINE, VOICE_BASELINE_MEDIA, VOICE_SCENE_BASELINE, type DeliveryText
 } from "../fixtures/voice-scene-baseline";
 import { actorHeaders } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -126,6 +127,7 @@ async function setup(options: { anchored?: boolean; trimmed?: boolean; caps?: st
   if (options.trimmed) await request(`/media/${String(mediaId)}`, "PATCH", { trim_start_ms: 2_000, trim_end_ms: 8_000 }, 200);
   const created = await request("/alerts", "POST",
     { name: "Stimme", doc: options.doc?.(mediaId) ?? voiceDocument(mediaId, options.anchored), expected_revision: 0 }, 201);
+  await alertInFirstScene(channelId, created);
   const ruleId = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ id: number }>(
     "SELECT id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1").one().id);
   await instance.setLegacyRuleActionsForTest(ruleId, [],

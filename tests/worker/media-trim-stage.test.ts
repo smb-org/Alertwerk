@@ -7,6 +7,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import { parseSceneTrim } from "../../src/shared/scene-trim";
 import type { AlertDocument, ResolvedScene, VideoLayer } from "../../src/shared/types";
 import { actorHeaders } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -125,7 +126,7 @@ async function setup(options: { canTrim?: boolean } = {}) {
   const createAlert = async (doc: AlertDocument): Promise<number> => {
     const response = await request("/alerts", "POST", { name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 });
     expect(response.status, await response.clone().text()).toBe(201);
-    const { id } = await response.json() as { id: number };
+    const { id } = await alertInFirstScene(channelId, await response.json() as { id: number });
     await setActions([{ type: "alert", alert_id: id }]);
     return id;
   };

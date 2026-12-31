@@ -1,6 +1,7 @@
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { openKind, openLine, openView } from "./navigation";
 import { expect, test } from "./fixtures";
+import { switchAlert } from "./scene-content";
 import { settingsPath, type E2ESession } from "./session";
 import { call, openOverlay } from "./zuschnitt-helpers";
 
@@ -814,6 +815,7 @@ test("eine Sub-Regel ohne Bedingungen spielt mit eigenen Testwerten als Resub im
   const alert = await call<{ id: number }>(page, "POST", "/alerts",
     { name: `Resub-Test ${crypto.randomUUID()}`, doc, expected_revision: 0 });
   expect(alert.status, JSON.stringify(alert.body)).toBe(201);
+  await switchAlert(page, "main", alert.body.id, true);
   const rule = await call<{ id: number }>(page, "POST", "/rules", {
     event_type: "alertwerk.sub", name: `Sub ohne Bedingungen ${crypto.randomUUID()}`, enabled: true, priority: 0,
     conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: [],

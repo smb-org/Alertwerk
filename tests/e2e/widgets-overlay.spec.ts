@@ -4,7 +4,7 @@ import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { widgetKindInfo, type WidgetItem, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
-import { placeWidget, showWidget } from "./scene-content";
+import { intoFirstScene, placeWidget, showWidget } from "./scene-content";
 import { settingsPath, type E2ESession } from "./session";
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
@@ -60,7 +60,7 @@ async function newWidget(page: Page, name: string, settings: Record<string, unkn
   const widget = await api(page, "POST", "/widgets", { kind: "hot_words", name,
     settings: { ...widgetKindInfo("hot_words")!.defaults(), ...settings } }) as WidgetView;
   await expect.poll(async () => (await api(page, "GET", "/widgets") as { widgets: WidgetView[] }).widgets[0]!.chat).toBe("local");
-  return widget;
+  return intoFirstScene(page, widget);
 }
 
 /** Eine Overlay-Seite. Jede geladene bekommt den Stand, auch den leeren; erst dann sagt „kein Widget“ etwas aus. */
@@ -175,8 +175,8 @@ async function newTextImage(page: Page, settings: { rotate_s: number; schedule: 
   await signIn(page);
   await removeWidgets(page);
   const items = ["Erster", "Zweiter"].map((text) => ({ ...defaultTextImageItem(), text }));
-  return await api(page, "POST", "/widgets", { kind: "text_image", name: "Wechsel im Test",
-    settings: { ...defaultTextImageSettings(), ...settings, items } }) as WidgetView;
+  return intoFirstScene(page, await api(page, "POST", "/widgets", { kind: "text_image", name: "Wechsel im Test",
+    settings: { ...defaultTextImageSettings(), ...settings, items } }) as WidgetView);
 }
 
 const entriesOf = (shown: Locator): [Locator, Locator] =>
@@ -229,8 +229,8 @@ test("a widget in two scenes is hidden in one and stays in the other", async ({ 
   await signIn(page);
   await removeWidgets(page);
   await removeScenes(page);
-  const widget = await api(page, "POST", "/widgets", { kind: "text_image", name: "In zwei Szenen",
-    settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }) as WidgetView;
+  const widget = await intoFirstScene(page, await api(page, "POST", "/widgets", { kind: "text_image", name: "In zwei Szenen",
+    settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }) as WidgetView);
   const scene = await api(page, "POST", "/overlays", { name: "Zweite im Test", w: 1080, h: 1920 }) as { key: string; url: string };
   await placeWidget(page, scene.key, widget.id, { x: 10, y: 10, sw: 40 });
   const first = await openOverlay(page, context, widget);

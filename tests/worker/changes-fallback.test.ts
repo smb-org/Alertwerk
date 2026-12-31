@@ -9,6 +9,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene, widgetInFirstScene } from "./first-scene";
 import { openOverlay, sockets, type Rpc } from "./restore-fixtures";
 import { leaveSchema19, raiseToSchema19 } from "./schema-19";
 import { uniqueTwitchId } from "./test-ids";
@@ -118,7 +119,7 @@ async function schema19Tables(channel: Channel): Promise<Json[][]> {
 async function showNewWidget(channel: Channel): Promise<Json> {
   // Without a subscription for the chat, as in local operation, so that the widget can be shown.
   await channelStub(channel.id).setEventSubSyncStatus(LOCAL_CHAT);
-  const widget = await apiJson(channel, "/widgets", "POST", { kind: "hot_words", name: "Wörter" }, 201);
+  const widget = await widgetInFirstScene(channel.id, await apiJson(channel, "/widgets", "POST", { kind: "hot_words", name: "Wörter" }, 201));
   expect((await api(channel, `/widgets/${widget.id}/show`, "POST", {})).status).toBe(204);
   return widget;
 }
@@ -134,7 +135,7 @@ async function addMedia(channel: Channel, name: string, pending = 0): Promise<{ 
 
 async function createAlert(channel: Channel, name: string): Promise<Json> {
   const { alerts } = await apiJson(channel, "/alerts");
-  return apiJson(channel, "/alerts", "POST", { name, doc: alerts[0].doc, expected_revision: 0 }, 201);
+  return alertInFirstScene(channel.id, await apiJson(channel, "/alerts", "POST", { name, doc: alerts[0].doc, expected_revision: 0 }, 201));
 }
 
 function createRule(channel: Channel, name: string, alertId: number): Promise<Json> {
@@ -200,7 +201,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    expect(await schemaVersion(channel)).toBe("21");
+    expect(await schemaVersion(channel)).toBe("22");
 
     const alert = await createAlert(channel, "Rückfall-Alert");
     const saved = await apiJson(channel, `/alerts/${alert.id}`, "PUT",
@@ -212,7 +213,7 @@ describe("schema 17 and the fallback from a later schema", () => {
       { isTest: true })).toBe("accepted");
     expect(await sql(channel, "SELECT status, rule_id FROM event WHERE message_id = 'fallback-event'"))
       .toEqual([{ status: "queued", rule_id: rule.id }]);
-    expect(await schemaVersion(channel)).toBe("21");
+    expect(await schemaVersion(channel)).toBe("22");
   });
 
   it("startet auf Schema 19 neu, ohne zu migrieren", async () => {
@@ -226,13 +227,15 @@ describe("schema 17 and the fallback from a later schema", () => {
     await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on")
       SELECT 'record-zweite', record_id, 1, 2, 3, 1 FROM alert WHERE id = ?`, alert.id);
     const before = await schema19Tables(channel);
-    expect(before.map((rows) => rows.length)).toEqual([1, 1, 1]);
+    // Of the alerts one row each in the first scene, and the one above.
+    const count = (await sql(channel, "SELECT COUNT(*) AS count FROM alert"))[0]!.count as number;
+    expect(before.map((rows) => rows.length)).toEqual([1, count + 1, 1]);
 
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
     const { alerts } = await apiJson(channel, "/alerts");
 
     expect((alerts as Json[]).map((item) => item.id)).toContain(alert.id);
-    expect(await schemaVersion(channel)).toBe("21");
+    expect(await schemaVersion(channel)).toBe("22");
     expect(await schema19Tables(channel)).toEqual(before);
   });
 
@@ -259,7 +262,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     };
     const onEighteen = await play("on-schema-18");
     await goToSchema19(channel);
-    await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, "on")
+    await sql(channel, `INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, "on")
       SELECT 'main', record_id, 0 FROM alert WHERE id = ?`, alert.id);
 
     const waiting = fixtureFor("channel.cheer", { broadcasterId: channel.id, actorId: "viewer-fallback" });
@@ -297,13 +300,13 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(Number((await sql(channel, "SELECT value FROM kv WHERE key = 'cleanup_next_at'"))[0]!.value))
       .toBeGreaterThan(later);
     expect(await sql(channel, "SELECT widget_id FROM widget_live")).toEqual([]);
-    expect(await schemaVersion(channel)).toBe("21");
+    expect(await schemaVersion(channel)).toBe("22");
   });
 
-  it("rejects schema 22", async () => {
+  it("rejects schema 23", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
-    await sql(channel, "UPDATE kv SET value = '22' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '23' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
     const outcome = await runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: unknown) => {
       try {
@@ -314,7 +317,7 @@ describe("schema 17 and the fallback from a later schema", () => {
       }
     });
     expect(outcome).toBe("invalid_schema_version");
-    await sql(channel, "UPDATE kv SET value = '21' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '22' WHERE key = 'schema_version'");
   });
 
   it("loses nothing while the history of a later version is out of reach", async () => {

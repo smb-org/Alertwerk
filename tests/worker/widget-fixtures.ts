@@ -5,6 +5,7 @@ import { countWord, type HotWordsRound } from "../../src/channel/widgets/hot-wor
 import { handleRequest } from "../../src/index";
 import { HOT_WORDS_LIMITS } from "../../src/shared/hot-words";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
+import { widgetInFirstScene } from "./first-scene";
 import { call, identity, openOverlay, send, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
 
 // Widgets, exports and pages for the tests of moving a configuration with widgets.
@@ -15,8 +16,9 @@ export const STORED_SETTINGS = JSON.stringify({ ...SETTINGS, v: 1 });
 export const PLACE = { x: 10, y: -20.5, sw: 40 };
 const TOKEN = { authorization: `Bearer ${testEnv.ADMIN_TOKEN!}` };
 
-export const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
-  call(channel, "POST", "/widgets", { kind: "hot_words", name });
+/** Hot Words in the first scene. */
+export const newWidget = async (channel: Channel, name = "Wörter"): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "hot_words", name }));
 export const changeWidget = (channel: Channel, widget: Json, patch: Json): Promise<Json> =>
   call(channel, "PUT", `/widgets/${String(widget.id)}`, { ...patch, ...identity(widget) });
 export const show = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/show`);

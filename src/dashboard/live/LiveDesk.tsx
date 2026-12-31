@@ -35,7 +35,8 @@ export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, admin = f
     <div className="lv-grid">
       <div className="lv-main">
         <Stage channelId={channelId} active={active} onOpenConnection={openConnection} />
-        <TestDesk channelId={channelId} active={active} />
+        <TestDesk channelId={channelId} active={active} onOpenAlerts={() => onOpenView("alerts")}
+          onShowInScene={(target, scene) => onJump({ kind: "scene", target, scene })} />
       </div>
       <div className="lv-side">
         <LiveCounters channelId={channelId} active={active} onOpenCounters={() => onOpenView("counters")} />

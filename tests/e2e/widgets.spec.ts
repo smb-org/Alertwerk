@@ -3,8 +3,8 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
-import { showWidget } from "./scene-content";
-import { saveScene } from "./scene-controls";
+import { intoFirstScene, showWidget } from "./scene-content";
+import { addFromWidgets, saveScene } from "./scene-controls";
 import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
 import { openView, openScene } from "./navigation";
 import { call, registerZuschnittHooks, uploadMedia } from "./zuschnitt-helpers";
@@ -48,7 +48,7 @@ async function newWidget(page: Page, name: string, settings: Record<string, unkn
     settings: { ...widgetKindInfo("hot_words")!.defaults(), ...settings } });
   expect(status, JSON.stringify(body)).toBe(201);
   await expect.poll(async () => (await widgetsOf(page))[0]!.chat).toBe("local");
-  return body;
+  return intoFirstScene(page, body);
 }
 
 const frameOf = (page: Page, { id }: WidgetView): Locator =>
@@ -93,7 +93,7 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await expect(panel).toContainText("Noch kein Widget.");
   await panel.locator("summary", { hasText: "Widget hinzufügen" }).click();
   await panel.getByRole("button", { name: "Hot Words" }).click();
-  await expect(panel.locator(".wg-state")).toContainText("Ausgeblendet · Ohne Twitch-Abo (lokal)");
+  await expect(panel.locator(".wg-state")).toContainText("Liegt in keiner Szene.");
   await panel.getByLabel("Name, auch im Overlay").fill("Wörter im Test");
   await page.locator("[data-page-save]").click();
   await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Wörter im Test");
@@ -101,7 +101,7 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   expect(created).toMatchObject({ kind: "hot_words", name: "Wörter im Test", live: null });
 
   // Mit der Maus ziehen. Alt schaltet das Einrasten aus, sonst zöge ein Alert des Testkanals den Rahmen zu sich.
-  await panel.getByRole("button", { name: "In der Szene platzieren" }).click();
+  await addFromWidgets(page, "Wörter im Test");
   const frame = frameOf(page, created!);
   await expect(frame).toHaveClass(/is-selected/);
   await expect(frame).toHaveAttribute("aria-disabled", "false");
@@ -191,7 +191,7 @@ test("text and image: created with a picture, placed, shown from the desk and hi
     items: [{ media_id: image.id, text: "Folgt uns" }, { media_id: null, text: "Bis bald" }] });
   const [created] = await widgetsOf(page);
 
-  await panel.getByRole("button", { name: "In der Szene platzieren" }).click();
+  await addFromWidgets(page, "Text und Bild");
   await expect(frameOf(page, created!)).toContainText("Folgt uns");
   const width = page.getByLabel("Text und Bild Breite %");
   await expect(width).toBeEnabled();

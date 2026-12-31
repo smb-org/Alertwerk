@@ -8,6 +8,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
 import { testActor } from "./actor";
 import { cleanupDeliveryTests, setup, type Page } from "./delivery-fixtures";
+import { alertInFirstScene } from "./first-scene";
 import { addOverlay, placeAlert, removeOverlay } from "./overlays-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 
@@ -38,8 +39,8 @@ async function channel(options: { further?: boolean } = {}) {
   const query = <T>(statement: string, ...values: Array<string | number>): Promise<T[]> =>
     runInDurableObject(test.stub, (_object, state) => state.storage.sql.exec(statement, ...values).toArray() as T[]);
   const [{ doc }] = await query<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", test.alertId) as [{ doc: string }];
-  const b = (await test.request("/alerts", "POST", { name: "Anderer", doc: JSON.parse(doc) as unknown, expected_revision: 0 },
-    201)).id as number;
+  const b = (await alertInFirstScene(test.channelId, await test.request("/alerts", "POST",
+    { name: "Anderer", doc: JSON.parse(doc) as unknown, expected_revision: 0 }, 201))).id as number;
   const a = test.alertId;
   const place = (overlay: string, alertId: number, on = true): Promise<void> => placeAlert(test.channelId, overlay, alertId, { on });
   /** The alert is only in the further scene. */

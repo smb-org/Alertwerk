@@ -11,6 +11,7 @@ import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { signLink, signSceneLink } from "../../src/crypto";
 import { topfiScenePlacement } from "../../src/stage";
 import { testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { openPage, placeAlert, type OverlayPage } from "./overlays-fixtures";
 import {
   addChannel, addManager, call, check, codes, element, identity as identityOf, insertElement, insertEntry, lastSeq, manageChannels,
@@ -117,7 +118,8 @@ describe("Szenen im Verlauf", () => {
     const elements = await detail(channel, copy);
     expect(elements[0]).toMatchObject({ kind: "overlay", key, before: null, after: { name: "Kopie" } });
     expect(elements.find((item) => item.key === alert.record_id)).toMatchObject({ kind: "alert", summary: { fields: ["places"] },
-      before: { places: [], revision: alert.revision }, after: { places: [[key, 0, 0, 100, 1]], revision: alert.revision }, available: true });
+      before: { places: [["main", null, null, null, 1]], revision: alert.revision },
+      after: { places: [[key, 0, 0, 100, 1], ["main", null, null, null, 1]], revision: alert.revision }, available: true });
     expect(elements.find((item) => item.key === widget.record_id)).toMatchObject({ kind: "widget", summary: { fields: ["places"] },
       after: { places: expect.arrayContaining([[key, widget.place.x, widget.place.y, widget.place.sw]]), revision: widget.revision },
       available: true });
@@ -649,10 +651,10 @@ describe("Eine auf einmal gespeicherte Szene zurückholen", () => {
     const key = where === "main" ? "main" : irl.key;
     if (key !== "main") await call(channel, "PUT", "/topfi/overlay", { overlay: key });
     const doc = (await call(channel, "GET", "/alerts")).alerts[0].doc as Json;
-    const alert = await call(channel, "POST", "/alerts", { name: "Tanz", doc: { ...doc, frame: FRAME }, expected_revision: 0 });
+    const alert = await alertInFirstScene(channel.id,
+      await call(channel, "POST", "/alerts", { name: "Tanz", doc: { ...doc, frame: FRAME }, expected_revision: 0 }));
     const words = await newWidget(channel);
     const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner" });
-    await sql(channel, "DELETE FROM widget_place WHERE widget_id = ?", banner.id as number);
     if (key !== "main") await addPlace(channel, words, key);
     await show(channel, words);
     const state = async (): Promise<Json> => ({
@@ -664,7 +666,7 @@ describe("Eine auf einmal gespeicherte Szene zurückholen", () => {
     const before = await state();
     await call(channel, "PUT", `/overlays/${key}/content`, {
       size: { from: key === "main" ? WIDE : SIZE, to: SQUARE },
-      alerts: [{ id: alert.id, record_id: alert.record_id, on: key !== "main", x: { from: 10, to: 50 } }],
+      alerts: [{ id: alert.id, record_id: alert.record_id, placed: true, on: key !== "main", x: { from: 10, to: 50 } }],
       widgets: [{ id: words.id, record_id: words.record_id, placed: false }, { id: banner.id, record_id: banner.record_id, placed: true }],
       topfi: { x: { from: 10, to: 20 } } });
     return { channel, key, alert, words, banner, before, state, seq: await lastSeq(channel) };
@@ -736,7 +738,7 @@ describe("Ruhende Plätze nach Ablauf der Frist", () => {
     expect(await dormant()).toEqual([[], [{ widget_id: widget.id }]]);
     await expire(channel, changed);
     expect(await dormant()).toEqual([[], []]);
-    expect(await alertPlaces(channel, tanz)).toMatchObject([{ overlay: other.key }]);
+    expect(await alertPlaces(channel, tanz)).toMatchObject([{ overlay: other.key }, { overlay: "main" }]);
     expect(await widgetPlaces(channel, widget)).toEqual(["main"]);
   });
 

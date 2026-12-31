@@ -1,4 +1,4 @@
-/** In which scenes an alert plays, and at which place: free functions that only read, but for `writeAlertPlaces`. */
+/** In which scenes an alert is and plays, and at which place: free functions that only read, but for `writeAlertPlaces` and `putInMain`. */
 import { placeInScene } from "../../shared/compose";
 import type { AlertPlaceInfo } from "../../shared/overlays";
 import type { AlertDocument, AlertFrame, ResolvedScene, ScenePlace } from "../../shared/types";
@@ -30,8 +30,13 @@ export interface ReplayAlert { record_id: string; overlays: Record<string, Overl
 /** A scene an event is switched on in, whether or not it can get it. `view` as in `DeliveryOverlay`, still without a token. */
 interface EnabledOverlay { key: string; view: Pick<OverlayView, "place"> | null }
 
-/** A row of `overlay_alert` in a stored state: scene, left, top, width in percent of the scene, whether it is on there. */
+/**
+ * A row of `overlay_alert` in a stored state: scene, left, top, width in percent of the scene, whether it is on there. An alert
+ * is only in the scenes it has a row for. In the first one that has no place, which is `frame` of the alert.
+ */
 export type StoredAlertPlace = [overlay: string, x: number | null, y: number | null, sw: number | null, on: number];
+
+const IN_MAIN: StoredAlertPlace = [MAIN_OVERLAY, null, null, null, 1];
 
 type PlaceRow = { overlay: string; x: number | null; y: number | null; sw: number | null; on: number };
 
@@ -60,7 +65,28 @@ export function writeAlertPlaces({ sql }: Pick<OverlayContext, "sql">, recordId:
   }
 }
 
-/** Only what differs from an alert without rows. In the first scene nothing but its switch counts, its place is `frame`. */
+/** Puts an alert into the first scene, on, unless it has a row there. In the transaction of the caller. */
+export function putInMain({ sql }: Pick<OverlayContext, "sql">, recordId: string): void {
+  sql.exec(`INSERT OR IGNORE INTO overlay_alert (overlay, alert_record_id, "on") VALUES (?, ?, 1)`, MAIN_OVERLAY, recordId);
+}
+
+export function isInMain(places: readonly unknown[]): boolean {
+  return places.some((place) => Array.isArray(place) && place[0] === MAIN_OVERLAY);
+}
+
+/** What places from before version 22 mean: without a row for the first scene the alert is there, and on. */
+export function withMainPlace(places: readonly StoredAlertPlace[]): StoredAlertPlace[] {
+  return isInMain(places) ? [...places] : [...places, IN_MAIN].sort(([a], [b]) => a < b ? -1 : 1);
+}
+
+/**
+ * The short form of places, only for the print of an alert: what differs from one that is on in the first scene only. It is
+ * part of stored prints, so it must never change; that an alert is not in the first scene has to be said beside it. Never
+ * write it to the table and never put it into an export.
+ *
+ * A row of a further scene that is off and has no place drops out, so the print does not tell it from no row. Nothing may
+ * therefore write such a row.
+ */
 export function effectiveAlertPlaces(places: readonly StoredAlertPlace[]): StoredAlertPlace[] {
   return places.flatMap(([overlay, x, y, sw, on]): StoredAlertPlace[] => {
     if (overlay === MAIN_OVERLAY) return on === 0 ? [[overlay, null, null, null, 0]] : [];
@@ -83,8 +109,8 @@ export function currentPlace(overlay: string, row: Record<"x" | "y" | "sw", numb
 }
 
 /**
- * Tells for each alert, by its `record_id` and its document, its switch and its place in the first scene and in every scene
- * that has a row for it. Reads the rows of all alerts that exist at once; those of deleted or replaced ones stay unread.
+ * Tells for each alert, by its `record_id` and its document, its switch and its place in every scene that has a row for it.
+ * Reads the rows of all alerts that exist at once; those of deleted or replaced ones stay unread.
  */
 export function alertPlaceViews(ctx: OverlayContext): (recordId: string, doc: unknown) => AlertPlaceInfo[] {
   const scenes = readOverlays(ctx).map(({ key }) => key);
@@ -97,8 +123,8 @@ export function alertPlaceViews(ctx: OverlayContext): (recordId: string, doc: un
   }
   return (recordId, doc) => scenes.flatMap((overlay): AlertPlaceInfo[] => {
     const row = rows.get(recordId)?.get(overlay);
-    if (overlay === MAIN_OVERLAY) return [{ overlay, on: row?.on !== 0, place: readPlace(isRecord(doc) ? doc.frame : null) }];
-    return row ? [{ overlay, on: row.on === 1, place: readPlace(row) }] : [];
+    const place = overlay === MAIN_OVERLAY ? isRecord(doc) ? doc.frame : null : row;
+    return row ? [{ overlay, on: row.on === 1, place: readPlace(place) }] : [];
   });
 }
 
@@ -128,32 +154,31 @@ function findAlert(ctx: Pick<OverlayContext, "sql">, column: "id" | "record_id",
   return row ? placedAlert(row.record_id, row.frame === null ? null : JSON.parse(row.frame)) : null;
 }
 
-/** The scenes an alert is switched on in: the first one unless a row says otherwise, a further one only with a row. */
+/** The scenes an alert is switched on in. */
 function alertOverlays(ctx: OverlayContext, { recordId, frame }: PlacedAlert): EnabledOverlay[] {
   const rows = new Map(ctx.sql.exec<PlaceRow>(
     `SELECT overlay, x, y, sw, "on" FROM overlay_alert WHERE alert_record_id = ?`, recordId
   ).toArray().map((row) => [row.overlay, row]));
   return readOverlays(ctx).flatMap(({ key, w, h }): EnabledOverlay[] => {
     const row = rows.get(key);
-    if (key === MAIN_OVERLAY) return row?.on === 0 ? [] : [{ key, view: null }];
-    return row?.on === 1 ? [{ key, view: { place: placeInScene({ w, h }, readPlace(row) ?? frame ?? WHOLE_WIDTH) } }] : [];
+    if (row?.on !== 1) return [];
+    return [{ key, view: key === MAIN_OVERLAY ? null : { place: placeInScene({ w, h }, readPlace(row) ?? frame ?? WHOLE_WIDTH) } }];
   });
 }
 
-/** The alerts that are switched on in a scene, as `alertOverlays` has it. Bind the scene and what counts without a row. */
-const ALERTS_IN = `FROM alert LEFT JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id AND place.overlay = ?
-  WHERE COALESCE(place."on", ?) = 1`;
-
+/** How many alerts are switched on in a scene, as `alertOverlays` has it. */
 export function alertCountIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): number {
-  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${ALERTS_IN}`, overlay, overlay === MAIN_OVERLAY ? 1 : 0).one().n;
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM alert JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id
+    WHERE place.overlay = ? AND place."on" = 1`, overlay).one().n;
 }
 
-/** These alerts, each with the place it has there. */
-export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace }> {
-  return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; frame: string | null }>(
-    `SELECT alert.record_id, place.x, place.y, place.sw, CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
-     ${ALERTS_IN} ORDER BY alert.id`, overlay, overlay === MAIN_OVERLAY ? 1 : 0).toArray()
-    .map((row) => ({ recordId: row.record_id, place: currentPlace(overlay, row, parseJson(row.frame)) }));
+/** All alerts that are in a scene, on or not, each with the place it has there. */
+export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace; on: number }> {
+  return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; on: number; frame: string | null }>(
+    `SELECT alert.record_id, place.x, place.y, place.sw, place."on", CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
+     FROM alert JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id
+     WHERE place.overlay = ? ORDER BY alert.id`, overlay).toArray()
+    .map((row) => ({ recordId: row.record_id, place: currentPlace(overlay, row, parseJson(row.frame)), on: row.on }));
 }
 
 /** Where a replay plays: like its alert today, or, once that is deleted, where the original ran and nowhere else. */

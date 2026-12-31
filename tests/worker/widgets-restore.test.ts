@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
+import { widgetInFirstScene } from "./first-scene";
 import { addChannel, call, check, codes, element, identity, lastSeq, manageChannels, newAlert, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
 import {
@@ -10,8 +11,8 @@ manageChannels();
 
 const PLACE = { x: 10, y: -20.5, sw: 40 };
 
-const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
-  call(channel, "POST", "/widgets", { kind: "hot_words", name });
+const newWidget = async (channel: Channel, name = "Wörter"): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "hot_words", name }));
 /** Changes the widget and returns it with the entry of the change. */
 /** A place in the first scene is saved as content of that scene, name and settings are a change of the widget. */
 const change = async (channel: Channel, widget: Json, { place, ...patch }: Json): Promise<Json> => ({

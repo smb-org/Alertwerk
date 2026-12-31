@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { readElementState, statePrint } from "../../src/channel/changes/state";
-import { upgradeState } from "../../src/channel/changes/upgrade";
+import { storedPrint, upgradeState } from "../../src/channel/changes/upgrade";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { topfiScenePlacement } from "../../src/stage";
 import type { ChangeElementKind } from "../../src/shared/changes";
@@ -28,8 +28,9 @@ const restore = async (channel: Channel, seqs: number[], more: Json = {}): Promi
   const { plan_id } = await check(channel, seqs, more);
   return call(channel, "POST", "/changes/restore", { seqs, ...more, plan_id });
 };
-/** All rows of all alerts. */
-const rows = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM overlay_alert ORDER BY alert_record_id, overlay");
+/** All rows of an alert, or of all. */
+const rows = (channel: Channel, alert?: Json): Promise<Json[]> => sql(channel, `SELECT * FROM overlay_alert
+  WHERE alert_record_id = COALESCE(?, alert_record_id) ORDER BY alert_record_id, overlay`, (alert?.record_id ?? null) as string | null);
 const alertRow = async (channel: Channel, alert: Json): Promise<Json> =>
   (await sql(channel, "SELECT * FROM alert WHERE record_id = ?", alert.record_id as string))[0]!;
 const rename = async (channel: Channel, alert: Json, name: string): Promise<number> => {
@@ -83,20 +84,20 @@ describe("Szenenangaben im Verlauf", () => {
     await call(channel, "PUT", "/topfi/secrets", TOPFI);
     await call(channel, "PUT", "/topfi", { enabled: true, embed: EMBED });
     await putTopfi(channel, irl.key);
-    const before = await rows(channel);
+    const before = await rows(channel, alert);
     expect(before).toHaveLength(3);
 
     const edited = await rename(channel, alert, "Tanz 2");
     expect((await storedBefore(channel, edited)).places).toEqual(placesIn(scenes));
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
     const deleted = await removeAlert(channel, alert);
     expect((await storedBefore(channel, deleted)).places).toEqual(placesIn(scenes));
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
 
     // Whatever happens to the rows of a missing alert, its state has them all.
     await sql(channel, `UPDATE overlay_alert SET "on" = 1 - "on", x = 50, y = 50, sw = 50`);
     expect(await restore(channel, [edited, deleted])).toMatchObject({ restored: 1 });
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
     expect(await alertRow(channel, alert)).toMatchObject({ name: "Tanz" });
 
     await call(channel, "PUT", "/topfi", { embed: { x: 900 } });
@@ -111,30 +112,30 @@ describe("Szenenangaben im Verlauf", () => {
 
   it("kommen auch zurück, wenn nur sie sich geändert haben, und stehen dann am Eintrag", async () => {
     const { channel, irl, alert } = await setup();
-    const before = await rows(channel);
+    const before = await rows(channel, alert);
     const edited = await rename(channel, alert, "Tanz 2");
     await rename(channel, alert, "Tanz");
     await placeAlert(channel.id, irl.key, alert.id as number, { on: false });
-    await sql(channel, "DELETE FROM overlay_alert WHERE overlay = 'main'");
+    await placeAlert(channel.id, "main", alert.id as number);
     const plan = await check(channel, [edited]);
     expect(plan).toMatchObject({ applicable: true, counts: { full: 1 } });
     const { seq } = await restore(channel, [edited]);
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
     expect(await sql(channel, "SELECT summary FROM change_element WHERE seq = ?", seq as number))
       .toEqual([{ summary: JSON.stringify({ fields: ["places"] }) }]);
     // The restore itself can be taken back.
     await restore(channel, [seq as number]);
-    expect((await rows(channel)).map((row) => row.on)).toEqual([0, 0]);
+    expect((await rows(channel, alert)).map((row) => row.on)).toEqual([0, 0, 1]);
   });
 
   it("ein Stand ohne diese Angabe lässt die Zeilen stehen", async () => {
     const { channel, alert } = await setup();
-    const before = await rows(channel);
+    const before = await rows(channel, alert);
     const edited = await rename(channel, alert, "Tanz 2");
     await forget(channel, edited, "places");
     await restore(channel, [edited]);
     expect(await alertRow(channel, alert)).toMatchObject({ name: "Tanz" });
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
     // Nothing is left to do, although the state does not know the places.
     expect(await check(channel, [edited])).toMatchObject({ applicable: false, counts: { full: 1 } });
 
@@ -142,14 +143,14 @@ describe("Szenenangaben im Verlauf", () => {
     await forget(channel, deleted, "places");
     expect(step(await planned(channel, { seqs: [deleted] }), alert.record_id as string)).toMatchObject({ op: "insert", places: null });
     await restore(channel, [deleted]);
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
   });
 
   it("das Löschen einer Szene ändert keinen Alert, und ihre Plätze bleiben im Stand", async () => {
     const scenes = await setup();
     const { channel, irl, alert } = scenes;
     const edited = await rename(channel, alert, "Tanz 2");
-    const [before, print] = [await rows(channel), await printOf(channel, alert)];
+    const [before, print] = [await rows(channel, alert), await printOf(channel, alert)];
     await removeOverlay(channel.id, irl.key);
     expect(await printOf(channel, alert)).toBe(print);
     expect((await check(channel, [edited])).elements[0]).not.toHaveProperty("overwrites");
@@ -158,20 +159,20 @@ describe("Szenenangaben im Verlauf", () => {
     const deleted = await removeAlert(channel, alert);
     await sql(channel, "DELETE FROM overlay_alert");
     await restore(channel, [deleted]);
-    expect(await rows(channel)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
   });
 
   it("ein zurückgenommener Import bringt die Alerts mit ihren Plätzen zurück", async () => {
     const { channel, alert } = await setup();
-    const before = await rows(channel);
+    const [before, everything] = [await rows(channel, alert), await rows(channel)];
     expect((await importInto(channel, await exportOf(channel))).status).toBe(200);
     const seq = await lastSeq(channel);
     // The rows of the old alert stay, and the new one has the same of its own.
     const all = await rows(channel);
-    expect(all).toHaveLength(2 * before.length);
-    expect(all).toEqual(expect.arrayContaining(before));
+    expect(all).toHaveLength(2 * everything.length);
+    expect(all).toEqual(expect.arrayContaining(everything));
     await restore(channel, [seq], { remove_imported: [{ seq }] });
-    expect((await rows(channel)).filter((row) => row.alert_record_id === alert.record_id)).toEqual(before);
+    expect(await rows(channel, alert)).toEqual(before);
     expect(await alertRow(channel, alert)).toMatchObject({ name: "Tanz" });
   });
 
@@ -249,11 +250,15 @@ describe("Fingerabdrücke", () => {
     "overlay szene-hochkant": "fd6e4-b30bc", "overlay main": "a5361-9ea15"
   };
 
+  /** The states that name other places than the first scene alone. */
+  const placed: Record<string, Record<string, string>> = { "22": { "alert alert-jubel": "7c8dc-47a40" } };
+
   it("aller Beispielstände sind die von vor den Szenen", () => {
     for (const { version, states } of Object.values(fixtures)) {
+      const expected = { ...known, ...placed[String(version)] };
       expect(Object.fromEntries(states.map(({ kind, key, before }) =>
-        [`${kind} ${key}`, statePrint(kind, before).slice(0, 10).replace(/^.{5}/u, "$&-")])), String(version))
-        .toEqual(Object.fromEntries(states.map(({ kind, key }) => [`${kind} ${key}`, known[`${kind} ${key}`]])));
+        [`${kind} ${key}`, storedPrint(kind, before, version).slice(0, 10).replace(/^.{5}/u, "$&-")])), String(version))
+        .toEqual(Object.fromEntries(states.map(({ kind, key }) => [`${kind} ${key}`, expected[`${kind} ${key}`]])));
     }
   });
 
@@ -263,13 +268,12 @@ describe("Fingerabdrücke", () => {
     const alert = await newAlert(channel, "Tanz");
     const id = alert.id as number;
     const { row, print } = await stateOf(channel, "alert", alert.record_id as string);
-    expect(row.places).toEqual([]);
+    expect(row.places).toEqual([["main", null, null, null, 1]]);
     const older = { ...row };
     delete older.places;
     expect(statePrint("alert", older)).toBe(print);
 
-    // What applies without a row as well.
-    await placeAlert(channel.id, "main", id);
+    // On in the first scene, off without a place in another one: the same as in a state that names no places.
     await placeAlert(channel.id, irl.key, id, { on: false });
     expect(await printOf(channel, alert)).toBe(print);
 

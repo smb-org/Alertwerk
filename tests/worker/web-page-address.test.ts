@@ -1,5 +1,6 @@
 import { env, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
+import { widgetInFirstScene } from "./first-scene";
 import {
   addChannel, addManager, call, check, codes, element, identity, lastSeq, manageChannels, remove, send, sql, type Channel, type Json
 } from "./restore-fixtures";
@@ -14,8 +15,8 @@ const HOST = "widget.example";
 const ADDRESS = `https://${HOST}/${SECRET}/overlay?k=eins#zwei`;
 const OTHER = `https://anders.example/${SECRET}`;
 
-const create = (channel: Channel, more: Json = {}): Promise<Json> =>
-  call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", ...more });
+const create = async (channel: Channel, more: Json = {}): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", ...more }));
 const addressesOf = async (channel: Channel): Promise<Json> =>
   JSON.parse((await sql(channel, "SELECT value FROM kv WHERE key = 'widget_addresses'"))[0]?.value as string | undefined ?? "{}") as Json;
 const listed = async (channel: Channel): Promise<Json> => (await widgets(channel))[0]!;
@@ -42,6 +43,7 @@ describe("die Adresse", () => {
       return text ? JSON.parse(text) as Json : {};
     };
     const made = await ask("POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS }, 201);
+    await widgetInFirstScene(channel.id, made);
     const path = `/widgets/${String(made.id)}`;
     const renamed = await ask("PUT", path, { name: "Neu", ...identity(made) });
     const sized = await ask("PUT", path, { address: `${ADDRESS}drei`, settings: { w: 400, h: 300 }, ...identity(renamed) });

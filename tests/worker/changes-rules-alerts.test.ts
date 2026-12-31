@@ -4,6 +4,7 @@ import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { CHANGE_RETENTION_MS, CHANGE_STATE_LIMIT_BYTES, type ChangeActor } from "../../src/shared/changes";
 import { actorHeaders } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -111,7 +112,7 @@ async function alertDoc(channel: Channel): Promise<Json> {
 }
 
 async function newAlert(channel: Channel, name: string): Promise<Json> {
-  return call(channel, "POST", "/alerts", { name, doc: await alertDoc(channel), expected_revision: 0 });
+  return alertInFirstScene(channel.id, await call(channel, "POST", "/alerts", { name, doc: await alertDoc(channel), expected_revision: 0 }));
 }
 
 const newRule = (channel: Channel, choices: Json[], name = "Regel"): Promise<Json> =>
@@ -228,7 +229,7 @@ describe("Alerts, Regeln und Reihenfolge im Verlauf", () => {
         actor_role: "manager", origin: null, reason: null, ...await expected[name]!() });
       expect(entries[0]!.at).toBeGreaterThanOrEqual(from);
       expect(entries[0]!.expires_at).toBe(entries[0]!.at + CHANGE_RETENTION_MS);
-      if (row) expect(entries[0]!.before, name).toEqual(write.path.startsWith("/rules") ? row : { ...row, places: [] });
+      if (row) expect(entries[0]!.before, name).toEqual(write.path.startsWith("/rules") ? row : { ...row, places: [["main", null, null, null, 1]] });
     }
     expect(await orderOf(channel, "channel.raid")).not.toEqual(order);
   });

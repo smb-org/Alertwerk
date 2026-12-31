@@ -36,6 +36,7 @@ import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { recordFallbackTrash } from "./channel/changes/trash";
 import { isValidCaps, knownCaps } from "./channel/overlay-caps";
+import { putInMain } from "./channel/overlays/alert-places";
 import { overlayStatus, type OverlayStatus } from "./channel/overlays/status";
 import { findLatestAlert } from "./channel/latest-alert";
 import { liveReportAt, reportLiveState, type LiveReportContext } from "./channel/live-report";
@@ -742,7 +743,10 @@ export class ChannelObject extends ChannelTestHooks {
       "INSERT OR IGNORE INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
       name, JSON.stringify(doc), now, crypto.randomUUID()
     );
-    return this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM alert WHERE name = ?", name).toArray()[0]!.id;
+    const alert = this.ctx.storage.sql.exec<{ id: number; record_id: string }>(
+      "SELECT id, record_id FROM alert WHERE name = ?", name).toArray()[0]!;
+    putInMain(this.ctx.storage, alert.record_id);
+    return alert.id;
   }
 
   private async copyDefaultAsset(key: string, mime: string): Promise<number> {

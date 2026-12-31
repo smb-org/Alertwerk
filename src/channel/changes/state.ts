@@ -2,7 +2,7 @@ import type { ChangeElementKind } from "../../shared/changes";
 import { stripInertMedia } from "../../shared/compose";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
-import { effectiveAlertPlaces, readAlertPlaces, type StoredAlertPlace } from "../overlays/alert-places";
+import { effectiveAlertPlaces, isInMain, readAlertPlaces, type StoredAlertPlace } from "../overlays/alert-places";
 import { mainOverlayName } from "../overlays/read";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
@@ -83,7 +83,8 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
 /**
  * Columns that say when, where or in which revision a record is, not what it contains. A content column added later may
  * enter the print only if it differs from its default, so that prints stored before stay valid. The scenes of an alert
- * and of Topfi and the volume of a video do that, see `elementContent`.
+ * and of Topfi and the volume of a video do that, see `elementContent`. That an alert is not in the first scene is `in_main`,
+ * a key no row has: no state from before version 22 can say so.
  */
 const NOT_CONTENT = ["id", "position", "revision", "updated_at", "created_at", "trashed_at",
   "activation_state", "activation_revision", "activation_operation"];
@@ -96,6 +97,7 @@ const DERIVED_SETTINGS = ["scene_place"];
 
 /**
  * The print of a state that was read before, to compare with a stored `after_print`; `row` as `ElementState.row` holds it.
+ * For the raw text of a stored state take `storedPrint`, which knows its version.
  * Throws if the row lacks what its kind needs.
  */
 export function statePrint(kind: ChangeElementKind, row: Record<string, unknown>): string {
@@ -262,6 +264,7 @@ function elementContent(kind: ChangeElementKind, row: Record<string, unknown>): 
     const places = effectiveAlertPlaces((row.places ?? []) as StoredAlertPlace[]);
     if (places.length > 0) content.places = places;
     else delete content.places;
+    if (Array.isArray(row.places) && !isInMain(row.places)) content.in_main = false;
   }
   if (kind === "settings" && content.overlay === MAIN_OVERLAY) delete content.overlay;
   return content;

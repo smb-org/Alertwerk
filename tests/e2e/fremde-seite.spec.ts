@@ -6,8 +6,8 @@ import { defaultWebPageSettings } from "../../src/shared/web-page";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { openScene, openView } from "./navigation";
-import { placeWidget, showWidget } from "./scene-content";
-import { saveScene } from "./scene-controls";
+import { intoFirstScene, placeWidget, showWidget, switchAlert } from "./scene-content";
+import { addFromWidgets, saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 /*
@@ -76,8 +76,12 @@ test.afterEach(async ({ page, context }) => {
   await removeOwn(page);
 });
 
+/** Legt ein Widget an, das in der ersten Szene liegt. */
+const addWidget = async (page: Page, body: { kind: string; name: string; settings: object; address?: string }): Promise<WidgetView> =>
+  intoFirstScene(page, await api<WidgetView>(page, "POST", "/widgets", body));
+
 const addPage = (page: Page, name: string, address: string): Promise<WidgetView> =>
-  api<WidgetView>(page, "POST", "/widgets", { kind: "web_page", name: `${MARK} ${name}`, settings: defaultWebPageSettings(), address });
+  addWidget(page, { kind: "web_page", name: `${MARK} ${name}`, settings: defaultWebPageSettings(), address });
 
 /** Ändert den gespeicherten Stand eines Widgets; was fehlt, bleibt. */
 async function change(page: Page, id: number, body: { name?: string; settings?: unknown; address?: string }): Promise<void> {
@@ -88,8 +92,10 @@ async function change(page: Page, id: number, body: { name?: string; settings?: 
 async function addAlert(page: Page): Promise<number> {
   const doc = createStandardAlertDocument();
   const layers = doc.layers.map((layer) => layer.type === "text" && layer.role === "main" ? { ...layer, text: ALERT_TEXT } : layer);
-  return (await api<{ id: number }>(page, "POST", "/alerts", { name: `${MARK} Alert`, expected_revision: 0,
-    doc: { ...doc, layers, tts: { ...doc.tts, enabled: false } } })).id;
+  const { id } = await api<{ id: number }>(page, "POST", "/alerts", { name: `${MARK} Alert`, expected_revision: 0,
+    doc: { ...doc, layers, tts: { ...doc.tts, enabled: false } } });
+  await switchAlert(page, "main", id, true);
+  return id;
 }
 
 /** Spielt den Alert auf dieser Seite, vom Anfang bis zum Ende. */
@@ -304,7 +310,7 @@ test("Alertwerk lässt sich nicht einbetten, auch nicht über eine Umleitung", a
 
 test("die Seite lädt nur neu, wenn sie soll", async ({ page, context }) => {
   test.setTimeout(60_000);
-  const words = await api<WidgetView>(page, "POST", "/widgets", { kind: "hot_words", name: `${MARK} Wörter`,
+  const words = await addWidget(page, { kind: "hot_words", name: `${MARK} Wörter`,
     settings: widgetKindInfo("hot_words")!.defaults() });
   // Bis die Abos abgeglichen sind, ließe sich Hot Words nicht einblenden.
   await expect.poll(async () => (await widgetsOf(page)).find(({ id }) => id === words.id)!.chat).toBe("local");
@@ -368,7 +374,7 @@ test("jede Szene lädt ihr eigenes Exemplar, und nur solange es dort eingeblende
   test.setTimeout(60_000);
   const scene = await api<OverlayInfo>(page, "POST", "/overlays", { name: `${MARK} Szene`, w: 1280, h: 720 });
   const widget = await addPage(page, "Je Szene", `${FOREIGN}je-szene`);
-  const text = await api<WidgetView>(page, "POST", "/widgets", { kind: "text_image", name: `${MARK} Text`,
+  const text = await addWidget(page, { kind: "text_image", name: `${MARK} Text`,
     settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
   for (const { id } of [widget, text]) await placeWidget(page, scene.key, id, { x: 10, y: 10, sw: 30 });
   const a = await openOverlay(context, await mainUrl(page));
@@ -434,7 +440,7 @@ for (const [name, level] of [["mit zu hohen Seitenberechtigungen in OBS", 4], ["
     await pretendObs(context, level);
     const alert = await addAlert(page);
     const widget = await addPage(page, "Verweigert", `${FOREIGN}stufe`);
-    const text = await api<WidgetView>(page, "POST", "/widgets", { kind: "text_image", name: `${MARK} Text`,
+    const text = await addWidget(page, { kind: "text_image", name: `${MARK} Text`,
       settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
     const { overlay, caps, helloDelay, loads, received, shown } = await openOverlay(context, await mainUrl(page));
     expect(caps().filter((cap) => cap.startsWith("web_page"))).toEqual(["web_page_denied"]);
@@ -470,7 +476,8 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   const panel = page.locator('[data-panel="widgets"]');
   await panel.locator("summary", { hasText: "Widget hinzufügen" }).click();
   await panel.getByRole("button", { name: "Fremde Seite", exact: true }).click();
-  await expect(panel.locator(".wg-state")).toContainText("Adresse fehlt.");
+  // Neu liegt es in keiner Szene. Das steht vor der fehlenden Adresse, denn ohne Szene hilft auch sie nicht.
+  await expect(panel.locator(".wg-state")).toContainText("Liegt in keiner Szene.");
   await panel.getByLabel("Name", { exact: true }).fill(name);
   await panel.getByLabel("Adresse", { exact: true }).fill(`${FOREIGN}geheimer-pfad?key=versteckt`);
   await panel.getByLabel("Breite in Pixeln", { exact: true }).fill("640");
@@ -482,6 +489,8 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   await expect(panel).not.toContainText("geheimer-pfad");
   const widget = (await widgetsOf(page)).find((item) => item.name === name)!;
   expect(widget).toMatchObject({ kind: "web_page", settings: { w: 640, h: 360 }, address_host: "widget.example", live: null });
+  await addFromWidgets(page, name);
+  await saveScene(page);
   expect(loads).toEqual([]);
 
   await openView(page, "desk");
