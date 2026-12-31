@@ -1,5 +1,5 @@
 import type { ChangeActor, ChangeActorRole } from "../../shared/changes";
-import type { OverlayInfo, SceneContent } from "../../shared/overlays";
+import type { OverlayInfo, SceneContent, SceneContentResult } from "../../shared/overlays";
 import { WIDGET_LIMIT } from "../../shared/widgets";
 import { AuthorizationError } from "../changes/authorize";
 import { ALERT_LIMIT, MAIN_OVERLAY, WIDGET_REQUEST_BYTES } from "../constants";
@@ -90,7 +90,8 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
     const body = await readBody(request, ["size", "alerts", "widgets", "topfi"], CONTENT_REQUEST_BYTES);
     if (body instanceof Response) return body;
     const saved = await saveContent(ctx, content[1]!, body, actor);
-    return saved.ok ? done() : refuse(saved);
+    if (!saved.ok) return refuse(saved);
+    return saved.notShown === null ? done() : apiJson({ not_shown: saved.notShown } satisfies SceneContentResult);
   }
   const rotate = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})\/rotate$/u);
   if (rotate && request.method === "POST") {
@@ -120,7 +121,7 @@ function contentRequestBytes(): number {
   const element = { id: Number.MAX_SAFE_INTEGER, record_id: "0".repeat(36), placed: false, ...place };
   const size = { w: number, h: number };
   const longest: SceneContent = { size: { from: size, to: size }, alerts: Array(ALERT_LIMIT).fill({ ...element, on: false }),
-    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: false }), topfi: place };
+    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: "auto" }), topfi: place };
   return JSON.stringify(longest).length + WIDGET_LIMIT * WIDGET_REQUEST_BYTES;
 }
 

@@ -1,5 +1,5 @@
 import type { ChangeActor } from "../../shared/changes";
-import type { FieldChange, PlaceChange, SceneContent } from "../../shared/overlays";
+import type { FieldChange, PlaceChange, SceneContent, SceneContentResult } from "../../shared/overlays";
 import { DEFAULT_WIDGET_PLACE, isWidgetPlaceValue, WIDGET_LIMIT, WIDGET_PLACE_LIMIT } from "../../shared/widgets";
 import { changeElements, type SingleChange } from "../changes/element";
 import { ALERT_LIMIT, MAIN_OVERLAY } from "../constants";
@@ -45,7 +45,8 @@ interface WidgetChange {
   update: WidgetUpdate | null;
   /** Where it goes, null if it is there already. */
   place: OverlayPlace | null;
-  show: boolean;
+  /** `if_possible`: it stays off if it cannot be shown, and the rest is saved. */
+  show: "required" | "if_possible" | null;
   hide: boolean;
   takeOut: boolean;
   /** Whether pages show what changes: its place here, or its content in any scene. */
@@ -73,10 +74,10 @@ const FIELDS = ["x", "y", "sw"] as const;
 /**
  * Saves `input`, a `SceneContent`, into the scene `key`. Tells the pages itself; the caller only calls `nextWake()`
  * afterwards: widgets are due at another time, and an alert that waits may have lost its last scene. If the entry cannot be
- * written, a `ChangeLogError` is thrown and nothing is changed.
+ * written, a `ChangeLogError` is thrown and nothing is changed. `notShown` is null if nothing is to be shown only if it can be.
  */
 export async function saveContent(ctx: SaveContentContext, key: string, input: Record<string, unknown>,
-  actor: ChangeActor): Promise<{ ok: true } | StoreFailure> {
+  actor: ChangeActor): Promise<{ ok: true; notShown: NotShown | null } | StoreFailure> {
   const problems = contentProblems(input);
   if (problems.length > 0) return invalid(problems);
   const content = input as SceneContent;
@@ -95,16 +96,19 @@ export async function saveContent(ctx: SaveContentContext, key: string, input: R
   }
   if (plan.size || switches.hasChanged || plan.widgets.some(({ isNews }) => isNews)) announceSwitches(ctx, switches.runs);
   if (plan.notifiesTopfi) ctx.notifyTopfi(prepared);
-  return { ok: true };
+  const isOptional = content.widgets?.some(({ shown }) => shown === "auto") === true;
+  return { ok: true, notShown: isOptional ? switches.notShown : null };
 }
 
+type NotShown = SceneContentResult["not_shown"];
+
 /** `runs`: the widgets whose run began anew or ended. */
-interface Switches { runs: number[]; hasChanged: boolean }
+interface Switches { runs: number[]; hasChanged: boolean; notShown: NotShown }
 
 /** Size, content, places, show, hide, take out: each counts for all that comes after it. */
 function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widgets, topfi, notifiesTopfi }: ContentPlan,
   actor: ChangeActor, now: number): Switches {
-  const switches: Switches = { runs: [], hasChanged: false };
+  const switches: Switches = { runs: [], hasChanged: false, notShown: [] };
   const note = (id: number, change: SwitchChange): void => {
     if (change === "run") switches.runs.push(id);
     if (change) switches.hasChanged = true;
@@ -127,10 +131,14 @@ function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widg
     }
     if (topfi !== null) ctx.writeKv("topfi", topfi);
     if (notifiesTopfi) ctx.bumpTopfiVersion();
-    for (const { id } of widgets.filter(({ show }) => show)) {
+    for (const { id, row, show } of widgets) {
+      if (!show) continue;
       const shown = writeShown(ctx, id, now, { overlay: key });
-      if (!shown.ok) throw new Refusal({ ...shown, kind: "widget", id });
-      note(id, shown.change);
+      if (shown.ok) note(id, shown.change);
+      // It has written nothing when it says so.
+      else if (show === "if_possible" && (shown.error === "chat_unavailable" || shown.error === "widget_empty")) {
+        switches.notShown.push({ id, record_id: row.record_id, reason: shown.error });
+      } else throw new Refusal({ ...shown, kind: "widget", id });
     }
     for (const { id } of widgets.filter(({ hide }) => hide)) note(id, writeHidden(ctx, id, key));
     for (const { id } of widgets.filter(({ takeOut }) => takeOut)) {
@@ -217,8 +225,10 @@ function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<S
     if ("ok" in content) return content;
     const { update } = content;
     const isMoved = !isPlaced || !isSamePlace(place, today);
+    // What was here before keeps its eye with `auto`.
+    const wish = shown === true ? "required" : shown === "auto" && !isPlaced ? "if_possible" : null;
     changes.push({ id, row, update, place: isMoved ? place : null,
-      show: shown === true && !shownOverlays(ctx, id, now).includes(key), hide: shown === false, takeOut: placed === false,
+      show: wish && !shownOverlays(ctx, id, now).includes(key) ? wish : null, hide: shown === false, takeOut: placed === false,
       isNews: isMoved && row.is_here === 1 || update !== null && row.shown_at !== null });
   }
   return changes;
@@ -301,9 +311,18 @@ function alertListProblems(list: unknown): Problem[] {
 }
 
 function widgetListProblems(list: unknown): Problem[] {
-  const problems = listProblems("widgets", list, WIDGET_LIMIT, "widget_limit", ["placed", "shown"], ["content", "address"]);
+  const problems = listProblems("widgets", list, WIDGET_LIMIT, "widget_limit", ["placed"], ["shown", "content", "address"]);
   if (problems.length > 0) return problems;
-  return (list as Array<Record<string, unknown>>).flatMap((item, index) => contentShapeProblems(`widgets[${String(index)}]`, item));
+  return (list as Array<Record<string, unknown>>).flatMap((item, index) => {
+    const at = `widgets[${String(index)}]`;
+    return [...shownProblems(at, item), ...contentShapeProblems(at, item)];
+  });
+}
+
+/** `auto` is only for what is added. */
+function shownProblems(at: string, { shown, placed }: Record<string, unknown>): Problem[] {
+  if (shown === "auto") return placed === true ? [] : [{ field: `${at}.placed`, code: "required" }];
+  return shown === undefined || typeof shown === "boolean" ? [] : [{ field: `${at}.shown`, code: "boolean" }];
 }
 
 /** `more`: keys that the caller checks. */
