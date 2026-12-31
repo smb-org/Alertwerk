@@ -66,7 +66,7 @@ const reserved = async (channel: Channel): Promise<string[]> =>
   JSON.parse(((await sql(channel, "SELECT value FROM kv WHERE key = 'counter_name_tombstones'"))[0]?.value ?? "[]") as string) as string[];
 const elements = (channel: Channel, seq: number): Promise<Json[]> => sql(channel, "SELECT * FROM change_element WHERE seq = ? ORDER BY id", seq);
 const importedOf = (plan: Json, seq: number): Json => (plan.imported as Json[]).find((item) => item.seq === seq)!;
-const importedAlert = (id: number, name: string, doc: unknown): Json => ({ id, name, doc });
+const importedAlert = (id: number, name: string, doc: unknown): Json => ({ id, name, doc, places: [{ overlay: "main", on: true }] });
 const importedRule = (id: number, choices: Json[], values: Json = {}): Json =>
   ({ id, position: id, is_fallback: false, is_legacy_fallback: false, include_gifts: false, ...ruleBody(choices, values) });
 

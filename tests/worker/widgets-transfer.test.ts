@@ -37,7 +37,7 @@ describe("an export", () => {
     await sql(channel, "UPDATE widget SET settings = '{\"entries\":5,\"v\":1}'");
     await sql(channel, "UPDATE widget_live SET data = '{\"geheim\":1}'");
     const { version, widgets: list } = await exportOf(channel);
-    expect(version).toBe(1);
+    expect(version).toBe(2);
     expect(list).toEqual([{ kind: "hot_words", name: "Wörter", settings: { entries: 5 },
       places: expect.arrayContaining([{ overlay: "main", ...PLACE }, { overlay: key, x: 1, y: 2, sw: 3 }]) }]);
     expect((list as Json[])[0]!.places).toHaveLength(2);

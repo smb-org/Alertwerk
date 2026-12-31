@@ -6,7 +6,12 @@ import { isRecord } from "./helpers";
 
 /** Format of the channel export (`GET /admin/c/<id>/export`) and the matching import. */
 export const EXPORT_FORMAT = "alertwerk-channel-export";
-export const EXPORT_VERSION = 1;
+export const EXPORT_VERSION = 2;
+/**
+ * The versions an import reads. Version 2 names every scene an alert is in, the first one too. In version 1 an alert was
+ * in the first scene, and on there, unless the file says that it is off.
+ */
+export const IMPORT_VERSIONS: readonly unknown[] = [1, EXPORT_VERSION];
 /** Upper bound for an import body: 100 alerts of 72 KiB each plus rules, lists and counters. */
 export const IMPORT_MAX_BYTES = 8 * 1024 * 1024;
 

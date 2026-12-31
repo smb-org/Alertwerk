@@ -13,6 +13,8 @@ interface Imported extends Missing { skipped?: Skipped; imported: { rules: numbe
 interface ExportFile { content: Record<string, unknown>; counts: string }
 
 const count = (value: unknown) => Array.isArray(value) ? value.length : 0;
+/** Ein Export nennt immer auch die erste Szene, oft ist sie die einzige. */
+const scenesText = (scenes: number) => `${String(scenes)} ${scenes === 1 ? "Szene" : "Szenen"}`;
 
 function missingText(missing: Missing): string {
   const media = (missing.missing_media ?? []).map((item) => item.name ?? `Medium ${String(item.id)}`);
@@ -87,7 +89,7 @@ export function ImportDialog({ channelId, login, name, active, liveSince, onClos
       if (turn !== choice.current) return;
       setFile({ content, counts: `${String(count(content.rules))} Regeln, ${String(count(content.alerts))} Alerts, ` +
         `${String(count(content.lists))} Listen, ${String(count(content.counters))} Zähler, ` +
-        `${String(count(content.widgets))} Widgets` + (content.overlays === undefined ? "" : `, ${String(count(content.overlays))} Szenen`) });
+        `${String(count(content.widgets))} Widgets` + (content.overlays === undefined ? "" : `, ${scenesText(count(content.overlays))}`) });
     } catch { if (turn === choice.current) setProblem("Die Datei ist kein Alertwerk-Export."); }
   }
 

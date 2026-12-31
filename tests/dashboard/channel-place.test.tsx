@@ -83,6 +83,7 @@ describe("channel list", () => {
 
   it.each([
     ['{"widgets":[{}]}', "1 Widgets"],
+    ['{"overlays":[{}]}', "0 Widgets, 1 Szene"],
     ['{"rules":[]}', "0 Widgets"]
   ])("names widgets in what an import replaces and in the file %s", async (content, counted) => {
     stub((path) => path === "/api/channels" ? list([channel({})]) : undefined);

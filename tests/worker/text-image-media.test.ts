@@ -112,7 +112,7 @@ describe("export and import", () => {
 
   it("make the same widget with the ids of the other channel", async () => {
     const { body, logo, photo } = await source();
-    expect(body.version).toBe(1);
+    expect(body.version).toBe(2);
     const { channel, ids } = await target("foto", "logo");
     // The ids of the source are other images here.
     expect([ids["fremd-a"], ids["fremd-b"]]).toEqual([logo, photo]);

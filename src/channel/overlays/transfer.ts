@@ -4,14 +4,14 @@ import { validateWidgetPlace, WIDGET_OVERLAY_MAX, WIDGET_PLACE_LIMIT, type Widge
 import type { ChangeContext } from "../changes/context";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord } from "../helpers";
-import { effectiveAlertPlaces, readAlertPlaces, withMainPlace, type StoredAlertPlace } from "./alert-places";
-import { MAIN_NAME, MAIN_NAME_KEY, mainOverlayName, readOverlays, type OverlayContext } from "./read";
+import { readAlertPlaces, withMainPlace, type StoredAlertPlace } from "./alert-places";
+import { MAIN_NAME_KEY, mainOverlayName, readOverlays, type OverlayContext } from "./read";
 import { insertOverlay, sizeProblems } from "./store";
 import { topfiOverlay } from "./topfi";
 
 /** A scene in an export. The size of the first one is among the settings. An address is never in it. */
 type ExportedOverlay = { key: typeof MAIN_OVERLAY; name: string } | { key: string; name: string; w: number; h: number };
-/** Without x, y and sw an alert has no place of its own in the scene. `main` is only named to say that it is off there. */
+/** Without x, y and sw an alert has no place of its own in the scene. In `main` its place is part of the alert itself. */
 type ExportedAlertPlace = { overlay: string; on: boolean } & Partial<WidgetPlace>;
 
 export type Report = (field: string, code: string) => void;
@@ -20,25 +20,22 @@ export type Report = (field: string, code: string) => void;
 export interface SkippedPlace { kind: "alert" | "widget"; name: string; overlay: string }
 
 /**
- * The scenes for an export and the places of each of these alerts, only in scenes that exist. Null while there is nothing
- * to say about scenes: then the export is one that versions before the scenes can import too. They need a place in the first
- * scene for each widget, so `widgetPlaces` counts as well.
+ * The scenes for an export and, for each of these alerts, every scene it is in, only in scenes that exist. An alert with an
+ * empty list is in none.
  */
-export function exportOverlays(ctx: OverlayContext, alertRecordIds: readonly string[],
-  widgetPlaces: ReadonlyArray<ReadonlyArray<{ overlay: string }>>): { overlays: ExportedOverlay[]; alertPlaces: Map<string, ExportedAlertPlace[]> } | null {
+export function exportOverlays(ctx: OverlayContext,
+  alertRecordIds: readonly string[]): { overlays: ExportedOverlay[]; alertPlaces: Map<string, ExportedAlertPlace[]> } {
   const overlays = readOverlays(ctx);
   const known = new Set(overlays.map(({ key }) => key));
-  const alertPlaces = new Map(alertRecordIds.map((recordId) => [recordId, effectiveAlertPlaces(readAlertPlaces(ctx, recordId))
+  const alertPlaces = new Map(alertRecordIds.map((recordId) => [recordId, readAlertPlaces(ctx, recordId)
     .filter(([overlay]) => known.has(overlay)).map(exportedPlace)]));
-  const isPlain = overlays.length === 1 && mainOverlayName(ctx) === MAIN_NAME &&
-    [...alertPlaces.values()].every((places) => places.length === 0) &&
-    widgetPlaces.every((places) => places.some(({ overlay }) => overlay === MAIN_OVERLAY));
-  return isPlain ? null : { alertPlaces, overlays: overlays.map(({ key, name, w, h }) =>
+  return { alertPlaces, overlays: overlays.map(({ key, name, w, h }) =>
     key === MAIN_OVERLAY ? { key, name } : { key, name, w, h }) };
 }
 
 function exportedPlace([overlay, x, y, sw, on]: StoredAlertPlace): ExportedAlertPlace {
-  return { overlay, ...(x === null || y === null || sw === null ? {} : { x, y, sw }), on: on === 1 };
+  const hasOwnPlace = overlay !== MAIN_OVERLAY && x !== null && y !== null && sw !== null;
+  return { overlay, ...(hasOwnPlace ? { x, y, sw } : {}), on: on === 1 };
 }
 
 /** What an import does to the scenes. It never deletes one. */
@@ -53,7 +50,7 @@ export interface OverlayImport {
   isOverLimit: boolean;
 }
 
-/** An export without scenes: it only knows the first one and leaves all as they are. */
+/** An export of version 1 without scenes: it only knows the first one and leaves all as they are. */
 export const NO_OVERLAYS: OverlayImport =
   { keys: new Map([[MAIN_OVERLAY, MAIN_OVERLAY]]), mainName: null, created: [], resized: [], isOverLimit: false };
 
@@ -138,10 +135,13 @@ export function readWidgetPlaces(input: unknown, path: string, keys: OverlayImpo
   });
 }
 
-/** Like `readWidgetPlaces` for an alert, as all rows of its `record_id`. Unless the export says otherwise it is on in the first scene. */
+/**
+ * Like `readWidgetPlaces` for an alert, as all rows of its `record_id`. An export of version 2 lists every scene the alert
+ * is in. In one of version 1 it is on in the first scene unless the file says otherwise, and the list may be missing.
+ */
 export function readAlertPlaceSection(input: unknown, path: string, keys: OverlayImport["keys"], report: Report,
-  skip: (overlay: string) => void): StoredAlertPlace[] {
-  if (input === undefined) return withMainPlace([]);
+  skip: (overlay: string) => void, isFirstVersion: boolean): StoredAlertPlace[] {
+  if (input === undefined && isFirstVersion) return withMainPlace([]);
   const places = readPlaces(input, path, report, (overlay, { on, ...rest }) => {
     if (typeof on !== "boolean") return null;
     if (Object.keys(rest).length === 0) return { on, own: null };
@@ -149,12 +149,13 @@ export function readAlertPlaceSection(input: unknown, path: string, keys: Overla
     const own = overlay === MAIN_OVERLAY ? null : validateWidgetPlace(rest);
     return own && { on, own };
   });
-  return withMainPlace(places.flatMap(({ overlay, place: { on, own } }): StoredAlertPlace[] => {
+  const rows = places.flatMap(({ overlay, place: { on, own } }): StoredAlertPlace[] => {
     const key = keys.get(overlay);
     if (key !== undefined) return [[key, own?.x ?? null, own?.y ?? null, own?.sw ?? null, on ? 1 : 0]];
     skip(overlay);
     return [];
-  }));
+  });
+  return isFirstVersion ? withMainPlace(rows) : rows;
 }
 
 /** One place for each scene, not more than there can be scenes. `read` gets all but the scene, and null is a mistake. */

@@ -1,0 +1,1526 @@
+{
+  "format": "alertwerk-channel-export",
+  "version": 1,
+  "rules": [
+    {
+      "id": 3,
+      "event_type": "alertwerk.follow_wave",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 3
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 4,
+      "event_type": "alertwerk.sub",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 15,
+      "event_type": "alertwerk.test",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 16,
+      "event_type": "channel.bits.use",
+      "position": 0,
+      "enabled": true,
+      "name": "Cheer-Duplikat ignorieren",
+      "conditions": {
+        "v": 1,
+        "all": [
+          {
+            "field": "twitch.type",
+            "op": "eq",
+            "value": "cheer"
+          }
+        ]
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": false,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [
+        {
+          "type": "ignore",
+          "count_as": null
+        }
+      ],
+      "choices": [],
+      "tts_user_text": null
+    },
+    {
+      "id": 7,
+      "event_type": "channel.bits.use",
+      "position": 1,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 8,
+      "event_type": "channel.channel_points_custom_reward_redemption.add",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 14,
+      "event_type": "channel.chat.message",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 5,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [
+        {
+          "type": "ignore",
+          "count_as": null
+        }
+      ],
+      "choices": [],
+      "tts_user_text": null
+    },
+    {
+      "id": 6,
+      "event_type": "channel.cheer",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 2,
+      "event_type": "channel.follow",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 86400,
+      "cooldown_scope": "user",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 11,
+      "event_type": "channel.hype_train.begin",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 13,
+      "event_type": "channel.hype_train.end",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 12,
+      "event_type": "channel.hype_train.progress",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [
+        {
+          "type": "ignore",
+          "count_as": null
+        }
+      ],
+      "choices": [],
+      "tts_user_text": null
+    },
+    {
+      "id": 1,
+      "event_type": "channel.raid",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 600,
+      "cooldown_scope": "user",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 2
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 9,
+      "event_type": "channel.shoutout.create",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [
+        {
+          "type": "ignore",
+          "count_as": null
+        }
+      ],
+      "choices": [],
+      "tts_user_text": null
+    },
+    {
+      "id": 10,
+      "event_type": "channel.shoutout.receive",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    },
+    {
+      "id": 5,
+      "event_type": "channel.subscription.gift",
+      "position": 0,
+      "enabled": true,
+      "name": "Sonst",
+      "conditions": {
+        "v": 1,
+        "all": []
+      },
+      "text_override": null,
+      "cooldown_s": 0,
+      "cooldown_scope": "rule",
+      "priority": 0,
+      "is_fallback": true,
+      "is_legacy_fallback": false,
+      "include_gifts": false,
+      "always_actions": [],
+      "choices": [
+        {
+          "weight_pct": 100,
+          "actions": [
+            {
+              "type": "alert",
+              "alert_id": 1
+            }
+          ]
+        }
+      ],
+      "tts_user_text": null
+    }
+  ],
+  "overlays": [
+    {
+      "key": "main",
+      "name": "Stream"
+    },
+    {
+      "key": "irl",
+      "name": "IRL",
+      "w": 1080,
+      "h": 1920
+    },
+    {
+      "key": "pause",
+      "name": "Pause",
+      "w": 1000,
+      "h": 500
+    }
+  ],
+  "alerts": [
+    {
+      "id": 1,
+      "name": "Standard",
+      "doc": {
+        "v": 2,
+        "volume": 0.8,
+        "sound_media_id": null,
+        "ai": {
+          "enabled": false,
+          "prompt": ""
+        },
+        "tts": {
+          "enabled": false,
+          "provider": "google",
+          "voice": "de-DE-Neural2-B",
+          "read_user_text": false
+        },
+        "duration": {
+          "mode": "fixed",
+          "min_ms": 4000,
+          "max_ms": 4000
+        },
+        "layers": [
+          {
+            "id": "fade",
+            "name": "Unterkante Verlauf",
+            "x": 0,
+            "y": 64,
+            "w": 100,
+            "h": 36,
+            "z": 0,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 0,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "shape",
+            "shape": "rect",
+            "fill": {
+              "gradient": {
+                "from": "#17181bf2",
+                "to": "#17181b00",
+                "angle": 0
+              }
+            },
+            "border": null,
+            "glow": null
+          },
+          {
+            "id": "panel",
+            "name": "Panel",
+            "x": 12,
+            "y": 66,
+            "w": 76,
+            "h": 26,
+            "z": 1,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 80,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "shape",
+            "shape": "rounded",
+            "radius_pct": 1.4,
+            "fill": {
+              "color": "#17181bf0"
+            },
+            "border": {
+              "color": "#e9a23b",
+              "width_pct": 0.28
+            },
+            "glow": null
+          },
+          {
+            "id": "avatar",
+            "name": "Profilbild",
+            "x": 15,
+            "y": 69.5,
+            "w": 10.4,
+            "h": 10.4,
+            "z": 2,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 160,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "avatar",
+            "shape": "circle",
+            "fit": "cover",
+            "ring": {
+              "color": "#e9a23b",
+              "width_pct": 0.55
+            }
+          },
+          {
+            "id": "title",
+            "name": "Titel",
+            "x": 27.5,
+            "y": 68.5,
+            "w": 40,
+            "h": 4.5,
+            "z": 3,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 240,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "text",
+            "text": "ALERT",
+            "role": null,
+            "font": "Schibsted Grotesk",
+            "weight": 800,
+            "size_pct": 3.7,
+            "color": "#ece9e2",
+            "stroke": null,
+            "shadow": {
+              "color": "#17181bcc",
+              "blur_pct": 1.2,
+              "dx_pct": 0,
+              "dy_pct": 0.2
+            },
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "name",
+            "name": "Name",
+            "x": 27.5,
+            "y": 73.5,
+            "w": 40,
+            "h": 7.5,
+            "z": 4,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 320,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "text",
+            "text": "{name}",
+            "role": null,
+            "font": "Schibsted Grotesk",
+            "weight": 700,
+            "size_pct": 5.9,
+            "color": "#e9a23b",
+            "stroke": {
+              "color": "#17181b",
+              "width_pct": 0.14
+            },
+            "shadow": null,
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "message",
+            "name": "Nachricht",
+            "x": 27.5,
+            "y": 81.5,
+            "w": 52,
+            "h": 10,
+            "z": 6,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 480,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "text",
+            "text": "{event}",
+            "role": "main",
+            "font": "Schibsted Grotesk",
+            "weight": 500,
+            "size_pct": 2.4,
+            "color": "#c7c4bc",
+            "stroke": null,
+            "shadow": null,
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 2,
+            "bg": {
+              "color": "#17181bdc",
+              "radius_pct": 1.2,
+              "pad_pct": 1
+            }
+          },
+          {
+            "id": "speech",
+            "name": "Sprechanzeige",
+            "x": 82.5,
+            "y": 83,
+            "w": 4,
+            "h": 7,
+            "z": 7,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 560,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "speaking",
+            "style": "bars",
+            "color": "#e9a23b"
+          }
+        ]
+      },
+      "places": []
+    },
+    {
+      "id": 2,
+      "name": "Raid",
+      "doc": {
+        "v": 2,
+        "volume": 0.8,
+        "sound_media_id": null,
+        "ai": {
+          "enabled": true,
+          "prompt": "Begrüße den Raider freundlich."
+        },
+        "tts": {
+          "enabled": true,
+          "provider": "google",
+          "voice": "de-DE-Neural2-B",
+          "read_user_text": false
+        },
+        "duration": {
+          "mode": "fixed",
+          "min_ms": 4000,
+          "max_ms": 4000
+        },
+        "layers": [
+          {
+            "id": "fade",
+            "name": "Unterkante Verlauf",
+            "x": 0,
+            "y": 64,
+            "w": 100,
+            "h": 36,
+            "z": 0,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 0,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "shape",
+            "shape": "rect",
+            "fill": {
+              "gradient": {
+                "from": "#17181bf2",
+                "to": "#17181b00",
+                "angle": 0
+              }
+            },
+            "border": null,
+            "glow": null
+          },
+          {
+            "id": "panel",
+            "name": "Panel",
+            "x": 12,
+            "y": 66,
+            "w": 76,
+            "h": 26,
+            "z": 1,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 80,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "shape",
+            "shape": "rounded",
+            "radius_pct": 1.4,
+            "fill": {
+              "color": "#17181bf0"
+            },
+            "border": {
+              "color": "#e9a23b",
+              "width_pct": 0.28
+            },
+            "glow": null
+          },
+          {
+            "id": "avatar",
+            "name": "Profilbild",
+            "x": 15,
+            "y": 69.5,
+            "w": 10.4,
+            "h": 10.4,
+            "z": 2,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 160,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "avatar",
+            "shape": "circle",
+            "fit": "cover",
+            "ring": {
+              "color": "#e9a23b",
+              "width_pct": 0.55
+            }
+          },
+          {
+            "id": "title",
+            "name": "Titel",
+            "x": 27.5,
+            "y": 68.5,
+            "w": 40,
+            "h": 4.5,
+            "z": 3,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 240,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "text",
+            "text": "RAID!",
+            "role": null,
+            "font": "Schibsted Grotesk",
+            "weight": 800,
+            "size_pct": 3.7,
+            "color": "#ece9e2",
+            "stroke": null,
+            "shadow": {
+              "color": "#17181bcc",
+              "blur_pct": 1.2,
+              "dx_pct": 0,
+              "dy_pct": 0.2
+            },
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "name",
+            "name": "Name",
+            "x": 27.5,
+            "y": 73.5,
+            "w": 40,
+            "h": 7.5,
+            "z": 4,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 320,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "text",
+            "text": "{name}",
+            "role": null,
+            "font": "Schibsted Grotesk",
+            "weight": 700,
+            "size_pct": 5.9,
+            "color": "#e9a23b",
+            "stroke": {
+              "color": "#17181b",
+              "width_pct": 0.14
+            },
+            "shadow": null,
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "viewers",
+            "name": "Zuschauerzahl",
+            "x": 70,
+            "y": 71,
+            "w": 24,
+            "h": 8,
+            "z": 5,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 400,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "text",
+            "text": "×{viewers}",
+            "role": null,
+            "font": "Commit Mono",
+            "weight": 500,
+            "size_pct": 6.7,
+            "color": "#ece9e2",
+            "stroke": null,
+            "shadow": null,
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "message",
+            "name": "Nachricht",
+            "x": 27.5,
+            "y": 81.5,
+            "w": 52,
+            "h": 10,
+            "z": 6,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 480,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "text",
+            "text": "{event}",
+            "role": "main",
+            "font": "Schibsted Grotesk",
+            "weight": 500,
+            "size_pct": 2.4,
+            "color": "#c7c4bc",
+            "stroke": null,
+            "shadow": null,
+            "align": "left",
+            "valign": "middle",
+            "max_lines": 2,
+            "bg": {
+              "color": "#17181bdc",
+              "radius_pct": 1.2,
+              "pad_pct": 1
+            }
+          },
+          {
+            "id": "speech",
+            "name": "Sprechanzeige",
+            "x": 82.5,
+            "y": 83,
+            "w": 4,
+            "h": 7,
+            "z": 7,
+            "opacity": 1,
+            "enter": {
+              "type": "slide",
+              "from": "bottom",
+              "delay_ms": 560,
+              "duration_ms": 400
+            },
+            "exit": {
+              "type": "fade",
+              "delay_ms": 0,
+              "duration_ms": 250
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "speaking",
+            "style": "bars",
+            "color": "#e9a23b"
+          }
+        ]
+      },
+      "places": []
+    },
+    {
+      "id": 3,
+      "name": "Follow-Welle",
+      "doc": {
+        "v": 2,
+        "volume": 0.8,
+        "sound_media_id": null,
+        "ai": {
+          "enabled": false,
+          "prompt": ""
+        },
+        "tts": {
+          "enabled": false,
+          "provider": "google",
+          "voice": "de-DE-Neural2-B",
+          "read_user_text": false
+        },
+        "duration": {
+          "mode": "fixed",
+          "min_ms": 4000,
+          "max_ms": 4000
+        },
+        "layers": [
+          {
+            "id": "frame",
+            "name": "Akzentrahmen",
+            "x": 30,
+            "y": 28,
+            "w": 40,
+            "h": 48,
+            "z": 0,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "shape",
+            "shape": "rounded",
+            "radius_pct": 4,
+            "fill": null,
+            "border": {
+              "color": "#e9a23b",
+              "width_pct": 0.35
+            },
+            "glow": {
+              "color": "#e9a23b33",
+              "blur_pct": 1,
+              "spread_pct": 0.5
+            }
+          },
+          {
+            "id": "panel",
+            "name": "Panel",
+            "x": 31,
+            "y": 30,
+            "w": 38,
+            "h": 44,
+            "z": 1,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "shape",
+            "shape": "rounded",
+            "radius_pct": 8,
+            "fill": {
+              "color": "#17181bf0"
+            },
+            "border": {
+              "color": "#ece9e233",
+              "width_pct": 0.15
+            },
+            "glow": null
+          },
+          {
+            "id": "avatar",
+            "name": "Profilbild",
+            "x": 42,
+            "y": 22,
+            "w": 16,
+            "h": 28.444444444444443,
+            "z": 2,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "avatar",
+            "shape": "circle",
+            "fit": "cover",
+            "ring": {
+              "color": "#ece9e2",
+              "width_pct": 0.45
+            }
+          },
+          {
+            "id": "title",
+            "name": "Titel",
+            "x": 32,
+            "y": 54.44444444444444,
+            "w": 36,
+            "h": 5,
+            "z": 3,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "text",
+            "text": "FOLLOW-WELLE",
+            "role": null,
+            "font": "Schibsted Grotesk",
+            "weight": 800,
+            "size_pct": 2.8,
+            "color": "#ece9e2",
+            "stroke": null,
+            "shadow": {
+              "color": "#17181bcc",
+              "blur_pct": 1.2,
+              "dx_pct": 0,
+              "dy_pct": 0.2
+            },
+            "align": "center",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "name",
+            "name": "Neue Follower",
+            "x": 32,
+            "y": 60,
+            "w": 36,
+            "h": 8,
+            "z": 4,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "text",
+            "text": "{count} neue Follower",
+            "role": "main",
+            "font": "Schibsted Grotesk",
+            "weight": 700,
+            "size_pct": 5.2,
+            "color": "#e9a23b",
+            "stroke": {
+              "color": "#17181b",
+              "width_pct": 0.12
+            },
+            "shadow": null,
+            "align": "center",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "event",
+            "name": "Ereignis",
+            "x": 32,
+            "y": 69,
+            "w": 36,
+            "h": 6,
+            "z": 5,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal",
+              "neutral"
+            ],
+            "type": "text",
+            "text": "heißen wir willkommen",
+            "role": null,
+            "font": "Schibsted Grotesk",
+            "weight": 500,
+            "size_pct": 2.4,
+            "color": "#c7c4bc",
+            "stroke": null,
+            "shadow": null,
+            "align": "center",
+            "valign": "middle",
+            "max_lines": 1,
+            "bg": null
+          },
+          {
+            "id": "speech",
+            "name": "Sprechanzeige",
+            "x": 64,
+            "y": 34,
+            "w": 4,
+            "h": 7,
+            "z": 7,
+            "opacity": 1,
+            "enter": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "exit": {
+              "type": "none",
+              "delay_ms": 0,
+              "duration_ms": 0
+            },
+            "states": [
+              "normal"
+            ],
+            "type": "speaking",
+            "style": "pulse",
+            "color": "#e9a23b"
+          }
+        ]
+      },
+      "places": []
+    },
+    {
+      "id": 4,
+      "name": "Tanz",
+      "doc": {
+        "v": 2,
+        "duration": {
+          "mode": "media",
+          "min_ms": 3000,
+          "max_ms": 20000
+        },
+        "volume": 0.8,
+        "sound_media_id": null,
+        "ai": {
+          "enabled": false,
+          "prompt": ""
+        },
+        "tts": {
+          "enabled": false,
+          "provider": "google",
+          "voice": "de-DE-Chirp3-HD-Kore",
+          "read_user_text": false
+        },
+        "layers": []
+      },
+      "places": [
+        {
+          "overlay": "irl",
+          "x": 5,
+          "y": 60.5,
+          "sw": 30,
+          "on": true
+        },
+        {
+          "overlay": "pause",
+          "x": 1,
+          "y": 2,
+          "sw": 3,
+          "on": false
+        },
+        {
+          "overlay": "main",
+          "on": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Raid 2",
+      "doc": {
+        "v": 2,
+        "duration": {
+          "mode": "media",
+          "min_ms": 3000,
+          "max_ms": 20000
+        },
+        "volume": 0.8,
+        "sound_media_id": null,
+        "ai": {
+          "enabled": false,
+          "prompt": ""
+        },
+        "tts": {
+          "enabled": false,
+          "provider": "google",
+          "voice": "de-DE-Chirp3-HD-Kore",
+          "read_user_text": false
+        },
+        "layers": []
+      },
+      "places": [
+        {
+          "overlay": "pause",
+          "on": true
+        }
+      ]
+    }
+  ],
+  "lists": [
+    {
+      "id": 1,
+      "name": "blocklist",
+      "system": true,
+      "members": []
+    }
+  ],
+  "counters": [],
+  "webhook_targets": [],
+  "media": [
+    {
+      "id": 1,
+      "name": "Standard",
+      "kind": "image",
+      "mime": "image/png",
+      "bytes": 104240
+    },
+    {
+      "id": 2,
+      "name": "Standard-Sound",
+      "kind": "audio",
+      "mime": "audio/mpeg",
+      "bytes": 5223
+    }
+  ],
+  "widgets": [
+    {
+      "kind": "hot_words",
+      "name": "Wörter",
+      "settings": {
+        "entries": 5,
+        "min_persons": 2,
+        "operators": "mods",
+        "auto_hide_min": null,
+        "extra_fillers": [],
+        "ignored_logins": [
+          "fossabot"
+        ]
+      },
+      "places": [
+        {
+          "overlay": "irl",
+          "x": 1,
+          "y": 2,
+          "sw": 3
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "alert_box": {
+      "preset": "16:9",
+      "w": 1920,
+      "h": 1080
+    },
+    "timezone": "Europe/Berlin",
+    "follow_wave": {
+      "threshold": 10,
+      "window_s": 60
+    },
+    "platform_gift_user_id": null,
+    "suppress_anonymous_gifts": false,
+    "queue_max": 20,
+    "chat_global_cap_per_min": 10,
+    "block_terms": [],
+    "voice": "de-DE-Neural2-B"
+  }
+}

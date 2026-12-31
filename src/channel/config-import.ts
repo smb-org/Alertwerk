@@ -20,7 +20,7 @@ import { widgetMedia } from "./changes/references";
 import { nextRestoredRevision, raiseRevisionHighWater } from "./changes/revision";
 import type { ChangeActor } from "../shared/changes";
 import {
-  docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult,
+  docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, IMPORT_VERSIONS, mapRuleActions, remapDocMedia, type TransferResult,
   remapPersonalMedia, remapWidgetMedia
 } from "./config-transfer";
 import { writeAlertPlaces } from "./overlays/alert-places";
@@ -110,7 +110,7 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
   }));
   const alerts = sql.exec<{ id: number; record_id: string; name: string; doc: string }>(
     "SELECT id, record_id, name, doc FROM alert ORDER BY id").toArray();
-  const scenes = exportOverlays(ctx, alerts.map((alert) => alert.record_id), widgets.map((widget) => widget.places));
+  const scenes = exportOverlays(ctx, alerts.map((alert) => alert.record_id));
   return { status: 200, body: {
     format: EXPORT_FORMAT, version: EXPORT_VERSION,
     rules: ctx.readRules().map((rule) => ({
@@ -120,9 +120,9 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
       is_legacy_fallback: rule.is_legacy_fallback, include_gifts: rule.include_gifts,
       always_actions: rule.always_actions, choices: rule.choices, tts_user_text: rule.tts_user_text
     })),
-    ...(scenes ? { overlays: scenes.overlays } : {}),
+    overlays: scenes.overlays,
     alerts: alerts.map((alert) => ({ id: alert.id, name: alert.name, doc: stripInertMedia(parseJson(alert.doc)),
-      ...(scenes ? { places: scenes.alertPlaces.get(alert.record_id) ?? [] } : {}) })),
+      places: scenes.alertPlaces.get(alert.record_id) ?? [] })),
     lists,
     counters: sql.exec("SELECT name, label, value, goal FROM counter ORDER BY name").toArray(),
     webhook_targets: ctx.readWebhookTargets().map((target) => ({ id: target.id, name: target.name })),
@@ -158,7 +158,8 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   if (runsOnNewerSchema(ctx)) return fail("delete_locked", 503);
   if (!isRecord(body)) return fail("invalid_export", 400);
   if (body.format !== EXPORT_FORMAT) return fail("unsupported_format", 400);
-  if (body.version !== EXPORT_VERSION) return fail("unsupported_version", 400, { supported: [EXPORT_VERSION] });
+  if (!IMPORT_VERSIONS.includes(body.version)) return fail("unsupported_version", 400, { supported: IMPORT_VERSIONS });
+  const isFirstVersion = body.version === 1;
   const unknownKey = Object.keys(body).find((key) => !(EXPORT_KEYS as readonly string[]).includes(key));
   if (unknownKey) return fail("validation_failed", 400, { fields: [{ field: unknownKey, code: "unknown_key" }] });
   if (ctx.readKv("seeded") !== "true") return fail("channel_not_activated", 409);
@@ -184,8 +185,8 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   const webhooksInput = section("webhook_targets");
   // An export without widgets does not have the key. It replaces everything all the same.
   const widgetsInput = body.widgets === undefined ? [] : section("widgets");
-  // One without scenes says nothing about them, not even about the first one.
-  const overlaysInput = body.overlays === undefined ? null : section("overlays");
+  // One of version 1 without scenes says nothing about them, not even about the first one. Version 2 always names them.
+  const overlaysInput = isFirstVersion && body.overlays === undefined ? null : section("overlays");
   if (errors.length > 0) return fail("validation_failed", 400, { fields: errors });
 
   const report: Report = (field, code) => { errors.push({ field, code }); };
@@ -245,9 +246,9 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
     const validation = validateAlertDocument(ctx.references, doc);
     if (!validation.valid) for (const issue of validation.errors) errors.push({ field: `${path}.doc.${issue.path}`, code: issue.code });
     const name = String(item.name).trim();
-    // Without scenes in the export its alerts are on in the first scene and nowhere else.
+    // Without scenes in an export of version 1 its alerts are on in the first scene and nowhere else.
     const places = readAlertPlaceSection(item.places, `${path}.places`, overlaysInput ? overlays.keys : new Map(), report,
-      (overlay) => { skipped.places.push({ kind: "alert", name, overlay }); });
+      (overlay) => { skipped.places.push({ kind: "alert", name, overlay }); }, isFirstVersion);
     return [{ id: item.id as number, name, doc, places }];
   });
 

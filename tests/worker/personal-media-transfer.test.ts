@@ -62,9 +62,9 @@ async function target(names: string[]): Promise<{ test: PersonalMediaFixture; id
 }
 
 describe("Export der Videos je Person", () => {
-  it("enthält die Tabelle unverändert und bleibt bei Version 1", async () => {
+  it("enthält die Tabelle unverändert, in einer Datei der Version 2", async () => {
     const { exported, a, b } = await source();
-    expect(exported.version).toBe(1);
+    expect(exported.version).toBe(2);
     const rule = (exported.rules as Json[]).find((item) => item.name === "Persönlich")!;
     expect(rule.conditions.all).toEqual([{ field: "twitch.user_id", op: "personal_media",
       value: { people: [person("1001", [a, b]), person("1002", [a, b])] } }]);

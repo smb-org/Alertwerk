@@ -261,19 +261,19 @@ describe("Plätze ab Migration 22", () => {
     await placeAlert(channel.id, irl.key, alert.id as number, { x: 1, y: 2, sw: 3 });
     expect(await rowsOf(channel, (await copyOf(alert, "Nur IRL")).record_id)).toEqual([[irl.key, 1, 2, 3, 1]]);
 
-    // An import without scenes, and one with alerts that say nothing, only `main`, or only a further scene.
+    // Version 1: an import without scenes, and one with alerts that say nothing, only `main`, or only a further scene.
     const exported = await exportOf(channel);
     const { overlays, ...plain } = exported;
     const doc = (exported.alerts as Json[])[0]!.doc as Json;
     const list = [["A", undefined], ["B", []], ["C", [{ overlay: "main", on: false }]], ["D", [{ overlay: irl.key, on: true, x: 1, y: 2, sw: 3 }]],
       ["E", [{ overlay: "main", on: true }]]].map(([name, places], index) => ({ id: index + 1, name, doc, ...(places ? { places } : {}) }));
-    const base = { ...exported, rules: [], alerts: list };
+    const base = { ...exported, version: 1, rules: [], alerts: list };
     expect((await importInto(channel, base)).status).toBe(200);
     const byName = async (): Promise<Record<string, unknown[][]>> => Object.fromEntries(await Promise.all((await alerts(channel))
       .map(async (item) => [item.name as string, await rowsOf(channel, item.record_id)] as const)));
     expect(await byName()).toEqual({ A: [IN_MAIN], B: [IN_MAIN], C: [OFF_IN_MAIN], D: sorted(IN_MAIN, [irl.key, 1, 2, 3, 1]), E: [IN_MAIN] });
     expect(overlays).toHaveLength(2);
-    expect((await importInto(channel, { ...plain, rules: [], alerts: list.slice(0, 1) })).status).toBe(200);
+    expect((await importInto(channel, { ...plain, version: 1, rules: [], alerts: list.slice(0, 1) })).status).toBe(200);
     expect(await byName()).toEqual({ A: [IN_MAIN] });
   });
 
