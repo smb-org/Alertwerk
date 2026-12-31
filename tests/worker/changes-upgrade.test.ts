@@ -178,6 +178,25 @@ describe("upgradeState", () => {
     }
   });
 
+  it("nennt in Alerts von vor Version 22 die erste Szene, wenn der Stand Plätze nennt", () => {
+    const main = ["main", null, null, null, 1];
+    const [off, before, after] = [["main", null, null, null, 0], ["irl", 5, 60.5, 30, 1], ["pause", 1, 2, 3, 0]];
+    const placesOf = (places: unknown, version: number): unknown => {
+      const result = upgrade("alert", { ...example("alert"), places }, version);
+      return result.ok ? result.state.places : result;
+    };
+    for (const version of [19, 20, 21]) {
+      expect(placesOf([], version), String(version)).toEqual([main]);
+      expect(placesOf([before, after], version), String(version)).toEqual([before, main, after]);
+      expect(placesOf([before, off], version), String(version)).toEqual([before, off]);
+      // Nothing was known of scenes: the places of today stay.
+      expect(placesOf(undefined, version), String(version)).toBeUndefined();
+    }
+    // Since then no row means that the alert is not in the first scene.
+    expect(placesOf([], 22)).toEqual([]);
+    expect(placesOf([before], 22)).toEqual([before]);
+  });
+
   describe("mit späteren Versionen", () => {
     const later = SCHEMA_VERSION + 3;
     const label = (suffix: string): StateUpgrade["upgrade"] =>

@@ -197,7 +197,7 @@ const fieldLabels: Record<string, string> = {
   queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
   trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", volume: "Lautstärke", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format",
   ...hotWordsLabels, ...textImageLabels, places: "Platz", settings: "Einstellungen",
-  overlay: "Szene", w: "Breite", h: "Höhe", address: "Adresse"
+  in_main: "Erste Szene", overlay: "Szene", w: "Breite", h: "Höhe", address: "Adresse"
 };
 
 export const fieldLabel = (field: string): string => fieldLabels[field] ?? (field.startsWith("doc.") ? field.slice(4) : field);
@@ -260,6 +260,8 @@ function sceneName(key: unknown, names: SceneNames): string {
   return names ? "gelöschte Szene" : "weitere Szene";
 }
 
+const notInMainText = "nicht in der ersten Szene";
+
 /** Ein Platz je Szene, gespeichert als Szene, X, Y und Breite; nur ein einziger in der ersten bleibt ohne Namen. */
 function placesText(places: unknown[], names: SceneNames): string {
   return places.map((place) => {
@@ -271,13 +273,14 @@ function placesText(places: unknown[], names: SceneNames): string {
 
 /**
  * In welchen Szenen ein Alert läuft: Szene, X, Y, Breite und ob er dort an ist. Ein Stand kennt nur die Schlüssel der
- * Szenen. Ohne eigene Angabe läuft der Alert in der ersten Szene und sonst in keiner.
+ * Szenen. Dass der Alert nicht in der ersten Szene liegt, sagt der Server eigens (`in_main`).
  */
-function alertPlacesText(places: unknown[], names: SceneNames): string {
+function alertPlacesText(places: unknown[], names: SceneNames, inMain: boolean): string {
   const rows = places.filter((place): place is unknown[] => Array.isArray(place));
   const further = rows.filter(([overlay]) => overlay !== MAIN_SCENE).map(([overlay, x, y, sw, on]) =>
     `${sceneName(overlay, names)} ${on === 1 ? "an" : "aus"}${typeof x === "number" && typeof y === "number" && typeof sw === "number"
       ? ` (X ${percent(x)}, Y ${percent(y)}, Breite ${percent(sw)})` : ""}`);
+  if (!inMain) return [notInMainText, ...further].join("; ");
   return [`${sceneName(MAIN_SCENE, names)} ${rows.some(([overlay, , , , on]) => overlay === MAIN_SCENE && on === 0) ? "aus" : "an"}`, ...further].join("; ");
 }
 
@@ -322,6 +325,8 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (field === "auto_hide_min") return typeof value === "number" ? counted(value, "Minute", "Minuten") : hideLimitText;
   // Missing in a state from before videos had their own volume.
   if (field === "volume") return value === 0 ? "stumm" : percent(typeof value === "number" ? Math.round(value * 100) : 100);
+  // Steht nur im Stand, wenn der Alert dort nicht liegt.
+  if (field === "in_main") return value === false ? notInMainText : "in der ersten Szene";
   if (field === "schedule") return record(value) ? scheduleText(value as unknown as TextImageSchedule) : "dauernd";
   if (value === null || value === undefined || value === "") return "keine Angabe";
   if (field === "min_persons") return counted(value, "Person", "Personen");
@@ -329,7 +334,7 @@ export function fieldValue(field: string, state: ChangeState | null, refs: unkno
   if (field === "format") return formatLabels[value as keyof typeof formatLabels] ?? String(value);
   if (field === "rotate_s") return `alle ${String(value)} s`;
   if (field === "items" && Array.isArray(value)) return itemsText(value);
-  if (field === "places" && Array.isArray(value)) return "doc" in state ? alertPlacesText(value, scenes) : placesText(value, scenes);
+  if (field === "places" && Array.isArray(value)) return "doc" in state ? alertPlacesText(value, scenes, state.in_main !== false) : placesText(value, scenes);
   if (field === "overlay") return sceneName(value, scenes);
   if (field === "settings" && typeof value === "string") return "nicht lesbar";
   const { alerts, lists } = refNames(refs);

@@ -216,7 +216,7 @@ describe("Import im Verlauf", () => {
     expect(old.rules.some((row) => row.is_fallback === 1)).toBe(true);
     const withoutQueue = (row: Json): Json => Object.fromEntries(Object.entries(row)
       .filter(([column]) => !["media_last_id", "media_next_id"].includes(column)));
-    expect(of("alert").map((item) => item.before)).toEqual(old.alerts.map((row) => ({ ...withoutQueue(row), places: [] })));
+    expect(of("alert").map((item) => item.before)).toEqual(old.alerts.map((row) => ({ ...withoutQueue(row), places: [["main", null, null, null, 1]] })));
     expect(of("list")).toMatchObject([{ element_key: list.record_id, element_name: "Gäste",
       before: { name: "Gäste", members: [["70", "gast", "GAST", expect.any(Number)]] } }]);
     // The rule was read while its alert and list were still there.
@@ -226,7 +226,7 @@ describe("Import im Verlauf", () => {
         counters: [counter.name] },
       removed: [{ index: 0, weight_pct: 100, alert_record_ids: [alert.record_id] }] });
     for (const kind of ["rule", "alert", "list"]) {
-      for (const item of of(kind)) expect(item, kind).toMatchObject({ guarded: 1, after_print: null, state_version: 21 });
+      for (const item of of(kind)) expect(item, kind).toMatchObject({ guarded: 1, after_print: null, state_version: 22 });
     }
 
     // Only what is different on the blocklist, among the counters and in the settings.

@@ -66,10 +66,11 @@ const invalid = (...fields: Array<[field: string, code: string]>) =>
 function addAlert(ctx: OverlayStoreContext, recordId: string, frame?: unknown): void {
   ctx.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)", recordId,
     JSON.stringify({ v: 2, layers: [], ...(frame === undefined ? {} : { frame }) }), NOW, recordId);
+  switchAlert(ctx, "main", recordId, 1);
 }
 const switchAlert = (ctx: OverlayStoreContext, overlay: string, recordId: string, on: number,
   [x, y, sw]: Array<number | null> = [null, null, null]): void => {
-  ctx.sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, ?)`,
+  ctx.sql.exec(`INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, ?)`,
     overlay, recordId, x!, y!, sw!, on);
 };
 /** A widget with a place in these scenes. */
@@ -159,7 +160,7 @@ describe("Szene kopieren", () => {
       expect(all).toHaveLength(1);
       expect(all[0]).toMatchObject({ action: "create", elements: [
         { kind: "overlay", key, name: "Kopie", before: null },
-        { kind: "alert", key: "a-rahmen", summary: { fields: ["places"] }, before: { places: [] } },
+        { kind: "alert", key: "a-rahmen", summary: { fields: ["places"] }, before: { places: [["main", null, null, null, 1]] } },
         { kind: "alert", key: "b-ohne", summary: { fields: ["places"] } },
         { kind: "alert", key: "d-kaputt", summary: { fields: ["places"] } },
         { kind: "widget", key: "widget-1", summary: { fields: ["places"] }, before: { places: [["main", 1, 5.5, 29]] } }] });

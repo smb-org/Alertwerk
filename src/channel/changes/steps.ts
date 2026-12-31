@@ -62,7 +62,10 @@ export interface ListStep extends Step, MemberChanges { kind: "list"; op: "inser
 /** Only members change; `user_ids` are all people it is about. The list exists. */
 export interface ListMembersStep extends Step, MemberChanges { kind: "list_members"; id: number; user_ids: string[] }
 
-/** `places` are all rows of the alert in `overlay_alert`; null leaves those there are, because the state does not tell. */
+/**
+ * `places` are all rows of the alert in `overlay_alert`; null leaves those there are, because the state does not tell. An
+ * `insert` is in the first scene then, unless a row that was left says otherwise.
+ */
 export interface AlertStep extends Step {
   kind: "alert";
   op: "insert" | "update";

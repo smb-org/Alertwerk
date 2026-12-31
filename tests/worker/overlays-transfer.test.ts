@@ -11,6 +11,12 @@ import {
 
 // Scenes in an export, and what an import makes of them.
 
+/** Every alert of the channel lies in the first scene, is on there and lies nowhere else. */
+const expectOnlyInMain = async (channel: Channel): Promise<void> => {
+  const rows = await sql(channel, `SELECT overlay, x, y, sw, "on" FROM alert LEFT JOIN overlay_alert ON alert_record_id = record_id`);
+  expect(rows).toEqual((await sql(channel, "SELECT id FROM alert")).map(() => ({ overlay: "main", x: null, y: null, sw: null, on: 1 })));
+};
+
 manageChannels();
 withoutReconciliation();
 
@@ -286,14 +292,14 @@ describe("Import", () => {
     await accepted(importInto(channel, old));
     expect(await scenes(channel)).toEqual(before);
     expect(await kv(channel, "overlay_main_name")).toBe("Stream");
-    expect(await sql(channel, "SELECT 1 FROM alert JOIN overlay_alert ON alert_record_id = record_id")).toEqual([]);
+    await expectOnlyInMain(channel);
 
     // Such a file with places was made by hand: they mean nothing without the scenes.
     const [first, ...rest] = old.alerts as Json[];
     const { skipped } = await accepted(importInto(channel, { ...old,
       alerts: [{ ...first, places: [{ overlay: "main", on: false }, { overlay: "x", on: true }] }, ...rest] }));
     expect(skipped).toEqual({ widgets: [], places: ["main", "x"].map((overlay) => ({ kind: "alert", name: first!.name, overlay })) });
-    expect(await sql(channel, "SELECT 1 FROM alert JOIN overlay_alert ON alert_record_id = record_id")).toEqual([]);
+    await expectOnlyInMain(channel);
   });
 
   it("lässt Plätze in unbekannten Szenen und Widgets unbekannter Art weg und nennt sie", async () => {
@@ -307,7 +313,7 @@ describe("Import", () => {
     expect(imported).toMatchObject({ widgets: 1, overlays: 1 });
     expect(skipped).toEqual({ widgets: [{ name: "Umfrage", kind: "poll" }],
       places: [{ kind: "alert", name: first!.name, overlay: "weg" }, { kind: "widget", name: "Importiert", overlay: "weg" }] });
-    expect(await sql(channel, "SELECT * FROM overlay_alert")).toEqual([]);
+    await expectOnlyInMain(channel);
     expect(await sql(channel, "SELECT overlay FROM widget_place")).toEqual([{ overlay: "main" }]);
     expect(await widgets(channel)).toHaveLength(1);
   });
@@ -459,7 +465,8 @@ describe("Verlauf eines Imports mit Szenen", () => {
     expect(await sql(channel, "SELECT 1 FROM alert JOIN overlay_alert ON alert_record_id = record_id WHERE overlay = ?", added.record_id as string))
       .toEqual([]);
     expect(await sql(channel, "SELECT 1 FROM widget_place WHERE overlay = ?", added.record_id as string)).toEqual([]);
-    const places = await sql(channel, "SELECT * FROM overlay_alert WHERE overlay <> ? ORDER BY alert_record_id, overlay", added.record_id as string);
+    const places = await sql(channel, `SELECT overlay_alert.* FROM overlay_alert JOIN alert ON record_id = alert_record_id
+      WHERE overlay <> ? ORDER BY alert_record_id, overlay`, added.record_id as string);
     expect(places).toEqual(before.places);
 
     // „Raid 2“ is on in the first scene and in „Pause“, „Tanz“ is off in both.

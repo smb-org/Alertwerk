@@ -1,9 +1,10 @@
 import type { ChangeElementKind } from "../../shared/changes";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
-import { isAlertPlaceList } from "../overlays/alert-places";
+import { isAlertPlaceList, withMainPlace, type StoredAlertPlace } from "../overlays/alert-places";
 import { SCHEMA_VERSION } from "../schema";
 import { alertReferences, ruleReferences } from "./references";
+import { statePrint } from "./state";
 
 /** The first version that stores states. */
 const FIRST_STATE_VERSION = 17;
@@ -28,6 +29,28 @@ export interface StateUpgrade {
   upgrade(kind: ChangeElementKind, row: StateRow): StateRow | null;
 }
 
+/** Since then an alert is in the first scene only if its places say so; before, it was unless they switched it off there. */
+const MAIN_PLACE_VERSION = 22;
+
+/** A state that names no places at all, from before the scenes, still names none. */
+function nameMainPlace(row: StateRow): StateRow {
+  return Array.isArray(row.places) ? { ...row, places: withMainPlace(row.places as StoredAlertPlace[]) } : row;
+}
+
+/**
+ * A stored state as it is, except that an alert names the first scene as it does today. Without that, one from before
+ * version 22 would look like that of an alert which is not there. Everything else has to stay, so that the print is still
+ * that of its time.
+ */
+export function readableState(kind: ChangeElementKind, row: StateRow, version: number | null): StateRow {
+  return kind === "alert" && version !== null && version < MAIN_PLACE_VERSION ? nameMainPlace(row) : row;
+}
+
+/** `statePrint` of a stored state, to compare with a stored `after_print` of its time. */
+export function storedPrint(kind: ChangeElementKind, row: StateRow, version: number | null): string {
+  return statePrint(kind, readableState(kind, row, version));
+}
+
 /**
  * One step for every migration after version 17 that changes a stored form, a new column included, in ascending order.
  * `tests/fixtures/changes` has an example of every version. The actions in `change_element.removed` have no version of
@@ -35,7 +58,8 @@ export interface StateUpgrade {
  */
 const STATE_UPGRADES: readonly StateUpgrade[] = [
   // Videos got their own volume; before, every one played unchanged.
-  { version: 20, upgrade: (kind, row) => kind === "media" ? { ...row, volume: null } : row }
+  { version: 20, upgrade: (kind, row) => kind === "media" ? { ...row, volume: null } : row },
+  { version: MAIN_PLACE_VERSION, upgrade: (kind, row) => kind === "alert" ? nameMainPlace(row) : row }
 ];
 
 export type UpgradedState = { ok: true; state: StateRow } | { ok: false; reason: "old_format" | "corrupt" };

@@ -1216,6 +1216,7 @@ describe("alert test without rules", () => {
     // Another editor deleted the alert with the highest id and created a new one: the id is handed out again.
     await test.sql("DELETE FROM alert WHERE id = ?", alertId);
     await test.sql("INSERT INTO alert (id, name, doc, updated_at, record_id) VALUES (?, 'Replacement', '{}', 0, 'other-record')", alertId);
+    await test.sql(`INSERT INTO overlay_alert (overlay, alert_record_id, "on") VALUES ('main', 'other-record', 1)`);
     expect(await alertTest(test, "r5", { forceAlertId: alertId, forceAlertRecordId: recordId })).toBe("force_alert_missing");
     expect(await test.instance.eventByMessageIdForTest("r5")).toBeNull();
     expect(await alertTest(test, "r6", { forceAlertId: alertId, forceAlertRecordId: "other-record" })).toBe("accepted");

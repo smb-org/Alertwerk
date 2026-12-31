@@ -123,6 +123,9 @@ describe("Szenen", () => {
     expect(places(["main", null, null, null, 0], ["schluessel", 5, 60.5, 30, 1], ["zwei", null, null, null, 0]))
       .toBe("erste Szene aus; weitere Szene an (X 5 %, Y 60,5 %, Breite 30 %); weitere Szene aus");
     expect(fieldValue("places", { doc: {} } as unknown as ChangeState, null)).toBe("keine Angabe");
+    const notInMain = { doc: {}, places: [["schluessel", null, null, null, 1]], in_main: false } as unknown as ChangeState;
+    expect(fieldValue("places", notInMain, null)).toBe("nicht in der ersten Szene; weitere Szene an");
+    expect(fieldValue("in_main", notInMain, null)).toBe("nicht in der ersten Szene");
     expect(fieldValue("overlay", { overlay: "main" } as unknown as ChangeState, null)).toBe("erste Szene");
     expect(fieldValue("overlay", { overlay: "schluessel" } as unknown as ChangeState, null)).toBe("weitere Szene");
   });

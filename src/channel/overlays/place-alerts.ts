@@ -6,9 +6,9 @@ import { currentPlace, readAlertPlaces, type OverlayPlace, type StoredAlertPlace
 import { overlayExists, type OverlayContext } from "./read";
 
 /*
- * One alert in one scene, its switch and its place: read, compared and written. In the first scene the place is `frame` of
- * the alert, and only an alert that is switched off has a row. In a further scene the row has both; an alert without a place
- * there gets the one it is at, so that it no longer moves along with the first scene.
+ * One alert in one scene, its switch and its place: read, compared and written. The row has the switch and, in a further
+ * scene, the place; in the first scene the place is `frame` of the alert. An alert without a place in a further scene gets the
+ * one it is at, so that it no longer moves along with the first scene.
  */
 
 export type AlertRow = { id: number; record_id: string; revision: number; doc: string;
@@ -36,7 +36,7 @@ export function readAlertRows({ sql }: Pick<OverlayContext, "sql">, overlay: str
 export function alertState(overlay: string, row: AlertRow): { doc: unknown; frame: AlertFrame | null; on: boolean; place: OverlayPlace } {
   const doc = parseJson(row.doc);
   const frame = isRecord(doc) && isRecord(doc.frame) ? doc.frame as unknown as AlertFrame : null;
-  return { doc, frame, on: overlay === MAIN_OVERLAY ? row.on !== 0 : row.on === 1, place: currentPlace(overlay, row, frame) };
+  return { doc, frame, on: row.on === 1, place: currentPlace(overlay, row, frame) };
 }
 
 /**
@@ -61,12 +61,9 @@ export function alertChange(overlay: string, row: AlertRow, wanted: { on: boolea
 
 /** In the transaction of the caller. */
 export function writeAlertChange({ sql }: Pick<OverlayContext, "sql">, overlay: string, { row, on, place, doc }: AlertChange, now: number): void {
-  if (overlay === MAIN_OVERLAY && on) sql.exec("DELETE FROM overlay_alert WHERE overlay = ? AND alert_record_id = ?", overlay, row.record_id);
-  else {
-    const { x, y, sw } = overlay === MAIN_OVERLAY ? { x: null, y: null, sw: null } : place;
-    sql.exec(`INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, ?)`,
-      overlay, row.record_id, x, y, sw, on ? 1 : 0);
-  }
+  const { x, y, sw } = overlay === MAIN_OVERLAY ? { x: null, y: null, sw: null } : place;
+  sql.exec(`INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, ?)`,
+    overlay, row.record_id, x, y, sw, on ? 1 : 0);
   sql.exec("UPDATE alert SET doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
     doc, now, row.id, row.revision, row.record_id);
 }

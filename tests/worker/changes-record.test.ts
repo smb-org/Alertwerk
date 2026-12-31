@@ -284,7 +284,7 @@ describe("recording", () => {
       origin: "restore", reason: "grund", operation_id: "op-1" }]);
     const [element] = elements(ctx);
     expect(element).toMatchObject({ seq, element_kind: "alert", element_key: "a", element_name: "Alert a",
-      summary: '{"fields":["name"]}', refs: '{"media":[4]}', removed: null, state_version: 21, after_print: after.print,
+      summary: '{"fields":["name"]}', refs: '{"media":[4]}', removed: null, state_version: 22, after_print: after.print,
       guarded: 0, source_seq: 3 });
     expect(JSON.parse(String(element!.before))).toEqual(before.row);
     expect(String(element!.before)).not.toContain("Neu");
@@ -454,7 +454,7 @@ describe("limit of the stored states", () => {
     expect(before(ctx)).toEqual([true, true, true, true]);
     fill(ctx, "vier", 200);
     expect(before(ctx)).toEqual([true, false, true, true, true]);
-    expect(elements(ctx)[1]).toMatchObject({ element_name: "eins", state_version: 21, state_bytes: 0 });
+    expect(elements(ctx)[1]).toMatchObject({ element_name: "eins", state_version: 22, state_bytes: 0 });
     fill(ctx, "löschen", 400, true);
     expect(before(ctx)).toEqual([true, false, false, false, true, true]);
     expectSums(ctx);
@@ -531,7 +531,7 @@ describe("limit of the stored states", () => {
     // Without a protected state the change goes on, if need be without its state, and costs nobody else theirs.
     fill(ctx, "notfalls ohne", 400);
     expect(before(ctx)).toEqual([true, true, false]);
-    expect(elements(ctx)[2]).toMatchObject({ state_version: 21, state_bytes: 0, guarded: 0, after_print: "p" });
+    expect(elements(ctx)[2]).toMatchObject({ state_version: 22, state_bytes: 0, guarded: 0, after_print: "p" });
     expectSums(ctx);
   }, 900));
 

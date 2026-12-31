@@ -53,6 +53,9 @@ const place = async (channel: Channel, overlay: unknown, ...items: Json[]): Prom
 };
 const rows = (channel: Channel): Promise<Json[]> =>
   sql(channel, `SELECT overlay, alert_record_id, x, y, sw, "on" FROM overlay_alert ORDER BY overlay, alert_record_id`);
+const rowsOf = async (channel: Channel, alert: Json): Promise<Json[]> =>
+  (await rows(channel)).filter((row) => row.alert_record_id === alert.record_id);
+const mainRow = (alert: Json, on: 0 | 1): Json => ({ overlay: "main", alert_record_id: alert.record_id, x: null, y: null, sw: null, on });
 const everything = async (channel: Channel): Promise<unknown> => [await snapshot(channel), await rows(channel)];
 const entries = (channel: Channel): Promise<Json[]> => sql(channel, `SELECT entry.seq, entry.action, element.element_kind AS kind,
   element.element_key AS key, element.summary FROM change_entry AS entry JOIN change_element AS element ON element.seq = entry.seq ORDER BY element.id`);
@@ -125,7 +128,7 @@ describe("Alerts speichern in einer weiteren Szene", () => {
     expect((await saved(false)).places).toEqual(here(false, OTHER));
     expect((await saved(false, PLACE)).places).toEqual(here(false, PLACE));
     expect(await saved(true)).toMatchObject({ revision: own.revision + 7, places: here(true, PLACE) });
-    expect(await rows(channel)).toEqual([{ overlay: irl.key, alert_record_id: own.record_id, ...PLACE, on: 1 }]);
+    expect(await rowsOf(channel, own)).toEqual([{ overlay: irl.key, alert_record_id: own.record_id, ...PLACE, on: 1 }, mainRow(own, 1)]);
     expect((await sql(channel, "SELECT seq FROM change_entry WHERE seq > ?", before))).toHaveLength(7);
     expect((await call(channel, "GET", "/overlays")).overlays.map((overlay: OverlayInfo) => overlay.alerts))
       .toEqual([(await alerts(channel)).length, 1]);
@@ -153,10 +156,10 @@ describe("Alerts speichern in der ersten Szene", () => {
 
     const off = await place(channel, "main", item(own, false));
     expect(off).toEqual([{ id: own.id, record_id: own.record_id, revision: own.revision + 1, frame: FRAME, places: [inMain(false, FRAME)] }]);
-    expect(await rows(channel)).toEqual([{ overlay: "main", alert_record_id: own.record_id, x: null, y: null, sw: null, on: 0 }]);
+    expect(await rowsOf(channel, own)).toEqual([mainRow(own, 0)]);
     expect(await print()).not.toBe(before[1]);
     expect(await place(channel, "main", item(off[0]!, true))).toMatchObject([{ revision: own.revision + 2, places: [inMain(true, FRAME)] }]);
-    expect(await rows(channel)).toEqual([]);
+    expect(await rowsOf(channel, own)).toEqual([mainRow(own, 1)]);
     expect([await stored(), await print()]).toEqual(before);
   });
 
@@ -224,6 +227,9 @@ describe("Ein Aufruf", () => {
     for (let index = 0; index < missing; index += 1) {
       await sql(channel, "INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, 1, ?)", `Alert ${String(index)}`, doc, crypto.randomUUID());
     }
+    await sql(channel, `INSERT OR IGNORE INTO overlay_alert (overlay, alert_record_id, "on") SELECT 'main', record_id, 1 FROM alert`);
+    const placed = await rows(channel);
+    expect(placed).toHaveLength(ALERT_LIMIT);
     const all = await alerts(channel);
     const before = await lastSeq(channel);
     // As long as numbers get: the request has to fit with them.
@@ -237,7 +243,7 @@ describe("Ein Aufruf", () => {
 
     const { plan_id } = await check(channel, [seq]);
     await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id });
-    expect(await rows(channel)).toEqual([]);
+    expect(await rows(channel)).toEqual(placed);
   });
 
   it("mit einem Konflikt ändert er keinen und nennt den Alert", async () => {

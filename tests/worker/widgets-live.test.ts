@@ -197,11 +197,11 @@ describe("hiding by itself", () => {
     const channel = await addChannel();
     await within(channel, (ctx) => {
       insertShown(ctx, NOW);
-      for (const [version, at] of [["17", null], ["18", NOW], ["19", NOW], ["20", NOW], ["21", NOW]] as const) {
+      for (const [version, at] of [["17", null], ["18", NOW], ["19", NOW], ["20", NOW], ["21", NOW], ["22", NOW]] as const) {
         ctx.writeKv("schema_version", version);
         expect(nextWidgetDueAt(ctx), version).toBe(at);
       }
-      ctx.writeKv("schema_version", "21");
+      ctx.writeKv("schema_version", "22");
     });
   });
 
@@ -219,10 +219,10 @@ describe("hiding by itself", () => {
       return real.apply(this as typeof prototype, args);
     });
     await evictDurableObject(env.CHANNEL.getByName(channel.id));
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "21" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "22" }]);
     await channel.rpc.drainBackgroundWorkForTest!();
     expect(versions).toContain("12");
-    expect(versions).toContain("21");
+    expect(versions).toContain("22");
     expect(new Set(nextWake.mock.settledResults.map((result) => result.type))).toEqual(new Set(["fulfilled"]));
   });
 

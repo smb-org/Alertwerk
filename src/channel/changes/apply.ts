@@ -3,7 +3,7 @@ import type { ChangeActor, ChatSlotState, EventUse, RestoreChatRule, RestoreElem
 import { createLinkId } from "../../crypto";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
-import { writeAlertPlaces } from "../overlays/alert-places";
+import { putInMain, writeAlertPlaces } from "../overlays/alert-places";
 import { MAIN_NAME_KEY, overlayExists, readOverlay } from "../overlays/read";
 import { eventsUsingTopfi, storedTopfi, topfiOverlay, topfiSceneSize } from "../overlays/topfi";
 import { recordTopfiSwitch, topfiDelegationEnabled } from "../topfi-credentials";
@@ -428,6 +428,8 @@ function writeAlert(ctx: ChangeContext, step: AlertStep, now: number): void {
   else ctx.sql.exec("UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
     step.name, step.doc, now, step.id);
   if (step.places) writeAlertPlaces(ctx, step.key, step.places);
+  // The state is from before the scenes, when every alert was in the only one.
+  else if (step.op === "insert") putInMain(ctx, step.key);
 }
 
 /** A scene that comes back gets a new address, because the old one may be the reason why it was deleted. */

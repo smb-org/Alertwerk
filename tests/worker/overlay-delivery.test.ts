@@ -150,7 +150,7 @@ describe("Zustellung nach den Tabellen", () => {
     await test.deliver(main, irl);
     expect(test.count(main, irl)).toEqual([1, 0]);
     expect(await runInDurableObject(test.stub, (_object, state) =>
-      state.storage.sql.exec("SELECT overlay FROM overlay_alert").toArray())).toEqual([{ overlay: test.irl.key }]);
+      state.storage.sql.exec("SELECT overlay FROM overlay_alert WHERE overlay <> 'main'").toArray())).toEqual([{ overlay: test.irl.key }]);
   });
 
   it("nimmt beim Senden den Stand von dann, wenn der Alert wartend umgeschaltet wird", async () => {

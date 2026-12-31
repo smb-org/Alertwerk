@@ -3,8 +3,7 @@ import type { ChangeActor, ChangeElementKind, RestoreIssueCode, RestoreLastChang
 import { CHANGE_RETENTION_MS, RESTORE_ENTRY_LIMIT } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
-import { statePrint } from "./state";
-import { upgradeState, type StateRow } from "./upgrade";
+import { storedPrint, upgradeState, type StateRow } from "./upgrade";
 
 // What a restore needs to know of the history. Nothing here writes, and what has expired is not found.
 
@@ -251,7 +250,7 @@ export function storedState(ctx: HistoryContext, element: HistoryElement): Store
 export function printBefore(ctx: HistoryContext, element: HistoryElement): string | null {
   const row = element.hasState ? parseJson(readBefore(ctx, element)) : null;
   if (!isRecord(row)) return null;
-  try { return statePrint(element.kind as ChangeElementKind, row); } catch { return null; }
+  try { return storedPrint(element.kind as ChangeElementKind, row, element.stateVersion); } catch { return null; }
 }
 
 function readBefore(ctx: HistoryContext, element: HistoryElement): string | null {

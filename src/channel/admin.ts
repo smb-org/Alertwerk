@@ -61,7 +61,7 @@ import { currentLoudness, mediaUrl, publicMedia, storeLoudness, type LoudnessRes
 import { readImageUrl } from "./scene-media";
 import { handleOverlayRoute } from "./overlays/routes";
 import { isStillPlaying, listedOverlays, playbackOverlays } from "./overlays/status";
-import { alertPlaceViews, isReplayGone, takeReplayAlert, writeAlertPlaces } from "./overlays/alert-places";
+import { alertPlaceViews, IN_MAIN, isReplayGone, takeReplayAlert, writeAlertPlaces } from "./overlays/alert-places";
 import { placesToCopy } from "./overlays/place-alerts";
 import { sizeProblems, writeConfig } from "./overlays/store";
 import { topfiEmbed } from "./overlays/topfi";
@@ -955,7 +955,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
     const name = String(value.name).trim();
     if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
-    const places = value.copy_of === undefined ? [] : placesToCopy(this.alertPlaceContext(), value.copy_of);
+    const places = value.copy_of === undefined ? [IN_MAIN] : placesToCopy(this.alertPlaceContext(), value.copy_of);
     if (!places) return apiValidation([{ field: "copy_of", code: "not_found" }]);
     const now = Date.now();
     const recordId = crypto.randomUUID();

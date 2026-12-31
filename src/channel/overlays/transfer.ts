@@ -4,7 +4,7 @@ import { validateWidgetPlace, WIDGET_OVERLAY_MAX, WIDGET_PLACE_LIMIT, type Widge
 import type { ChangeContext } from "../changes/context";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord } from "../helpers";
-import { effectiveAlertPlaces, readAlertPlaces, type StoredAlertPlace } from "./alert-places";
+import { effectiveAlertPlaces, readAlertPlaces, withMainPlace, type StoredAlertPlace } from "./alert-places";
 import { MAIN_NAME, MAIN_NAME_KEY, mainOverlayName, readOverlays, type OverlayContext } from "./read";
 import { insertOverlay, sizeProblems } from "./store";
 import { topfiOverlay } from "./topfi";
@@ -138,10 +138,10 @@ export function readWidgetPlaces(input: unknown, path: string, keys: OverlayImpo
   });
 }
 
-/** Like `readWidgetPlaces` for an alert, as the rows of its `record_id`. Without any it is on in the first scene only. */
+/** Like `readWidgetPlaces` for an alert, as all rows of its `record_id`. Unless the export says otherwise it is on in the first scene. */
 export function readAlertPlaceSection(input: unknown, path: string, keys: OverlayImport["keys"], report: Report,
   skip: (overlay: string) => void): StoredAlertPlace[] {
-  if (input === undefined) return [];
+  if (input === undefined) return withMainPlace([]);
   const places = readPlaces(input, path, report, (overlay, { on, ...rest }) => {
     if (typeof on !== "boolean") return null;
     if (Object.keys(rest).length === 0) return { on, own: null };
@@ -149,7 +149,7 @@ export function readAlertPlaceSection(input: unknown, path: string, keys: Overla
     const own = overlay === MAIN_OVERLAY ? null : validateWidgetPlace(rest);
     return own && { on, own };
   });
-  return effectiveAlertPlaces(places.flatMap(({ overlay, place: { on, own } }): StoredAlertPlace[] => {
+  return withMainPlace(places.flatMap(({ overlay, place: { on, own } }): StoredAlertPlace[] => {
     const key = keys.get(overlay);
     if (key !== undefined) return [[key, own?.x ?? null, own?.y ?? null, own?.sw ?? null, on ? 1 : 0]];
     skip(overlay);

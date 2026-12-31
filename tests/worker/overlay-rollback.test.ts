@@ -54,7 +54,7 @@ describe("Rückfall von Schema 19", () => {
     const oldRun = await liveRun(channel);
 
     await raiseToSchema19(stub);
-    await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, "on")
+    await sql(channel, `INSERT OR REPLACE INTO overlay_alert (overlay, alert_record_id, "on")
       SELECT 'main', record_id, 0 FROM alert WHERE id = ?`, a.id);
     const overlayAlert = await rows(channel, "overlay_alert", "overlay, alert_record_id");
     await evictDurableObject(stub);
@@ -96,8 +96,10 @@ describe("Rückfall von Schema 19", () => {
       .toEqual([{ status: "expired", reason: "no_scene", delivery_id: null }]);
     expect(delivered()).toHaveLength(2);
 
-    // What the later version stored about the alerts is as it was, and C has nothing.
-    expect(await rows(channel, "overlay_alert", "overlay, alert_record_id")).toEqual(overlayAlert);
+    // What the later version stored about the alerts is as it was, and C lies in the first scene.
+    const placed = await rows(channel, "overlay_alert", "overlay, alert_record_id");
+    expect(placed.filter((row) => row.alert_record_id !== c.record_id)).toEqual(overlayAlert);
+    expect(placed.filter((row) => row.alert_record_id === c.record_id)).toMatchObject([{ overlay: "main", on: 1 }]);
 
     // A new run of the widget gets an earlier time than the old one.
     await call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
@@ -107,7 +109,7 @@ describe("Rückfall von Schema 19", () => {
     const newRun = await liveRun(channel);
     expect(newRun).toBeLessThan(oldRun);
 
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "21" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "22" }]);
   });
 });
 
@@ -223,13 +225,17 @@ describe("Rückfall auf v0.11.0 mit Szenen", () => {
     // Two runs within one millisecond would not be told apart.
     await sql(channel, "UPDATE widget_live SET shown_at = shown_at + 1");
 
-    // Up again.
+    // Up again. A channel with alerts that have no row in the first scene is one from before schema 22.
+    await sql(channel, "UPDATE kv SET value = '21' WHERE key = 'schema_version'");
     await evictDurableObject(stub);
     await channel.rpc.suppressAlarmsForTest!(true);
     await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
 
     expect(await sql(channel, "SELECT * FROM overlay ORDER BY id")).toEqual(scenes);
-    expect(await alertRows(channel)).toEqual(rows);
+    const cRow = { overlay: "main", alert_record_id: c.record_id, x: null, y: null, sw: null, on: 1 };
+    const placed = await alertRows(channel);
+    expect(placed.filter((row) => row.alert_record_id !== c.record_id)).toEqual(rows);
+    expect(placed.filter((row) => row.alert_record_id === c.record_id)).toEqual([cRow]);
     expect(await widgetPlaces(channel)).toEqual(places.filter((row) => row.widget_id === words.id));
     expect(await topfiSettings(channel)).toMatchObject({ overlay: gaming.key, embed: { subtitles: true } });
     expect((await alertNow(channel, c)).places).toMatchObject([{ overlay: "main", on: true }]);
@@ -337,7 +343,7 @@ describe("Rückfall auf v0.12.0 nach gesammeltem Speichern", () => {
       seqBefore);
     expect(new Set(elements.map(({ version }) => version))).toEqual(new Set(earlier.map(({ version }) => version)));
     expect(await kvKeys()).toEqual(keysBefore);
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "21" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "22" }]);
 
     await restore(channel, elements[0]!.seq as number);
     expect((await call(channel, "GET", "/overlays")).overlays).toContainEqual(expect.objectContaining({ key, w: 1_280, h: 720 }));

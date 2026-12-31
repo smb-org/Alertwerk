@@ -117,7 +117,8 @@ describe("Szenen im Verlauf", () => {
     const elements = await detail(channel, copy);
     expect(elements[0]).toMatchObject({ kind: "overlay", key, before: null, after: { name: "Kopie" } });
     expect(elements.find((item) => item.key === alert.record_id)).toMatchObject({ kind: "alert", summary: { fields: ["places"] },
-      before: { places: [], revision: alert.revision }, after: { places: [[key, 0, 0, 100, 1]], revision: alert.revision }, available: true });
+      before: { places: [["main", null, null, null, 1]], revision: alert.revision },
+      after: { places: [[key, 0, 0, 100, 1], ["main", null, null, null, 1]], revision: alert.revision }, available: true });
     expect(elements.find((item) => item.key === widget.record_id)).toMatchObject({ kind: "widget", summary: { fields: ["places"] },
       after: { places: expect.arrayContaining([[key, widget.place.x, widget.place.y, widget.place.sw]]), revision: widget.revision },
       available: true });
@@ -736,7 +737,7 @@ describe("Ruhende Plätze nach Ablauf der Frist", () => {
     expect(await dormant()).toEqual([[], [{ widget_id: widget.id }]]);
     await expire(channel, changed);
     expect(await dormant()).toEqual([[], []]);
-    expect(await alertPlaces(channel, tanz)).toMatchObject([{ overlay: other.key }]);
+    expect(await alertPlaces(channel, tanz)).toMatchObject([{ overlay: other.key }, { overlay: "main" }]);
     expect(await widgetPlaces(channel, widget)).toEqual(["main"]);
   });
 

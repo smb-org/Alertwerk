@@ -21,6 +21,7 @@ import { addsUp, changesSince, isCreation, isExtended, isTakenBack, isUntouchedS
   type HistoryElement } from "./history";
 import { tableLookup, validateAlertDocument, type ReferenceLookup } from "./lookup";
 import { restoredName } from "./merge";
+import { canonicalJson } from "./print";
 import { widgetMedia } from "./references";
 import type { ImportedElement } from "./removal";
 import { repairDocument, type RuleTargets } from "./repair";
@@ -330,7 +331,9 @@ export class TargetState implements ReferenceLookup, RuleTargets {
     if (!stored.ok) return stored.issue;
     const kind = oldest.kind as ChangeElementKind;
     const row = current === null ? stored.row : completeState(stored.row, current.row);
-    const same = current !== null && effectivePrint(kind, row) === effectivePrint(kind, current.row);
+    // A place that is off and says nothing else is in no print, but still in the list of the scene.
+    const same = current !== null && effectivePrint(kind, row) === effectivePrint(kind, current.row) &&
+      (kind !== "alert" || canonicalJson(row.places) === canonicalJson(current.row.places));
     return { row, source: oldest.seq, change: oldest, current, same,
       ...(current === null || same || isUntouchedSince(this.ctx, taken, current.print) || this.isLeftByCleanup(taken, current) ? {}
         : { overwrites: lastOtherChange(this.ctx, taken, [oldest.kind]) }) };
