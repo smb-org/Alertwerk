@@ -1,7 +1,7 @@
 import { defaultWebPageSettings, type WebPageSettings } from "../../shared/web-page";
 import { WIDGET_NAME_MAX, widgetKindInfo } from "../../shared/widgets";
 import { useWidgetDraft, wholeNumber, type WidgetFields, type WidgetFormProps } from "./widget-draft";
-import { webPageHint, widgetFieldText } from "./widget-texts";
+import { addressBlockedText, isAddressBlocked, webPageHint, widgetFieldText } from "./widget-texts";
 import { Field, FieldHelp } from "./WidgetField";
 
 const webPage = widgetKindInfo("web_page")!;
@@ -24,6 +24,7 @@ export function WebPageForm(props: WidgetFormProps) {
 
   const errorOf = (field: string): string => problems[field] === undefined ? "" : widgetFieldText(field, problems[field]);
   const host = props.widget?.address_host ?? null;
+  const isBlocked = props.widget !== undefined && isAddressBlocked(props.widget);
   const sizeError = errorOf("w") || errorOf("h");
   const side = (field: "w" | "h", label: string) =>
     <input className="wg-number" inputMode="numeric" autoComplete="off" aria-label={label} aria-describedby="wg-page-size-help"
@@ -35,8 +36,8 @@ export function WebPageForm(props: WidgetFormProps) {
         {(aria) => <input {...aria} className="wg-name" data-widget-name maxLength={WIDGET_NAME_MAX} autoComplete="off"
           value={draft.name} onChange={(event) => edit({ name: event.currentTarget.value })} />}
       </Field>
-      <Field id="wg-address" label={host === null ? "Adresse" : "Neue Adresse"} error={errorOf("address")}
-        help={host === null ? "" : <span className="wg-host">{host} ist eingetragen.</span>}>
+      <Field id="wg-address" label={host === null && !isBlocked ? "Adresse" : "Neue Adresse"} error={errorOf("address")}
+        help={isBlocked ? addressBlockedText : host === null ? "" : <span className="wg-host">{host} ist eingetragen.</span>}>
         {(aria) => <input {...aria} type="url" autoComplete="off" spellCheck={false} placeholder="https://…" value={draft.address}
           onChange={(event) => edit({ address: event.currentTarget.value })} />}
       </Field>

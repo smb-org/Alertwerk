@@ -341,12 +341,21 @@ describe("the switch", () => {
   it("has the reason wherever a widget is shown, also in „Szenen“", () => {
     expect(showBlockedText(page())).toBe("Adresse fehlt.");
     expect(showBlockedText(entered())).toBeNull();
+    expect(showBlockedText(page({ address_revision: 2 }))).toBe("Die eingetragene Adresse ist gesperrt.");
   });
 
   it("is locked without an address and says why", async () => {
     await open();
     expect(toggle()).toBeDisabled();
     expect(reason()).toHaveTextContent("Ausgeblendet · Adresse fehlt.");
+  });
+
+  it("is locked with a blocked address and says so, in the list and at the field", async () => {
+    stored = [page({ address_revision: 2 })];
+    await open();
+    expect(toggle()).toBeDisabled();
+    expect(reason()).toHaveTextContent("Ausgeblendet · Die eingetragene Adresse ist gesperrt.");
+    expect(helpOf("Neue Adresse")).toContain("Die eingetragene Adresse ist gesperrt.");
   });
 
   it("still hides a shown page without an address", async () => {

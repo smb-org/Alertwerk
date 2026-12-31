@@ -194,7 +194,8 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
   return (row) => {
     const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
     const { places, shownIn } = scenesOf(id);
-    const address = usableAddress(ctx, addresses.get(record_id));
+    const stored = addresses.get(record_id);
+    const address = usableAddress(ctx, stored);
     dataOf ??= currentData(ctx);
     return {
       id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
@@ -204,7 +205,7 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
       chat: widgetChatState(ctx, kind),
       overlay_outdated: shownIn.some((overlay) => overlayWidgetOutdated(ownerOf(overlay), kind)),
       overlay_denied: shownIn.some((overlay) => overlayWidgetDenied(ownerOf(overlay), kind)),
-      address_host: address ? addressHost(address) : null, address_revision: address?.revision ?? null
+      address_host: address ? addressHost(address) : null, address_revision: stored?.revision ?? null
     };
   };
 }
