@@ -2,12 +2,15 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ReplaceMediaFile } from "../../src/dashboard/sections/ReplaceMediaFile";
 import { sendUpload } from "../../src/dashboard/sections/media-upload";
+import { measureUploaded } from "../../src/dashboard/loudness/after-upload";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 vi.mock("../../src/dashboard/sections/media-upload", () => ({
   acceptedTypes: "image/png,video/webm", readDuration: vi.fn(async () => 0), sendUpload: vi.fn()
 }));
+
+vi.mock("../../src/dashboard/loudness/after-upload", () => ({ measureUploaded: vi.fn() }));
 
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
@@ -23,6 +26,13 @@ function choose(): File {
 }
 
 describe("ReplaceMediaFile", () => {
+  it("misst die neue Datei, sobald der Server sie bestätigt", async () => {
+    const saved = { id: 7, kind: "image", url: "/media/neu", trim_start_ms: null, trim_end_ms: null };
+    vi.mocked(sendUpload).mockResolvedValue(saved);
+    const file = choose();
+    await waitFor(() => expect(measureUploaded).toHaveBeenCalledWith(expect.anything(), "1234", saved, file));
+  });
+
   it("bietet bei zu kurzer Datei beide Wege und ersetzt dieselbe Datei ohne Zuschnitt", async () => {
     vi.mocked(sendUpload).mockRejectedValueOnce(new Error("trim_exceeds_file")).mockResolvedValue(null);
     const file = choose();

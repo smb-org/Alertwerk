@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MediaLoudness } from "../../shared/loudness";
 import { cancelLoudness, queueLoudness, useLoudnessProgress } from "./queue";
 import { progressText, unmeasuredText } from "./texts";
+import { useKeptFocus } from "./use-kept-focus";
 
 interface BarMedia {
   id: number;
@@ -22,19 +23,12 @@ export function LibraryBar({ channelId, media }: { channelId: string; media: rea
   const queryClient = useQueryClient();
   const progress = useLoudnessProgress(channelId);
   const barRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  /** The button had the focus: it keeps it, or the line gets it when the button goes. */
-  const focused = useRef(false);
   const videos = media.filter((item) => item.kind === "video" && !item.file_missing);
   const unmeasured = videos.filter((item) => !item.loudness && !progress?.ids.has(item.id));
   const action = progress ? "cancel" : unmeasured.length > 0 ? "measure" : null;
 
-  useEffect(() => {
-    if (action === null && focused.current) {
-      focused.current = false;
-      if (document.activeElement === document.body) barRef.current?.focus();
-    }
-  }, [action]);
+  // The button had the focus: it keeps it, or the line gets it when the button goes.
+  const keep = useKeptFocus(action !== null, () => barRef.current);
 
   if (videos.length === 0) return null;
 
@@ -46,9 +40,7 @@ export function LibraryBar({ channelId, media }: { channelId: string; media: rea
   return <div ref={barRef} className="mt-loudness-bar" tabIndex={-1} data-loudness-bar>
     <span>{progress ? progressText(progress.current, progress.total)
       : unmeasured.length > 0 ? unmeasuredText(unmeasured.length) : ""}</span>
-    {action && <button ref={buttonRef} type="button" className="mt-link"
-      onFocus={() => { focused.current = true; }}
-      onBlur={(event) => { if (event.relatedTarget) focused.current = false; }}
+    {action && <button type="button" className="mt-link" {...keep}
       onClick={(event) => {
         // The second click of a double click would cancel what the first one started.
         if (event.detail > 1) return;

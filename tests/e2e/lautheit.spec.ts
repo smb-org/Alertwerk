@@ -95,6 +95,8 @@ test("Lautstärke messen, Vorschlag übernehmen und speichern", async ({ page })
   const bar = page.locator("[data-loudness-bar]");
   await bar.getByRole("button", { name: "Lautstärke messen" }).click();
   await expect(page.locator("[data-toast]")).toContainText(/Videos? gemessen/u);
+  // Der Knopf ist weg, sein Fokus liegt auf der Zeile.
+  await expect(bar).toBeFocused();
   for (const id of others) expect((await stored(page, id)).loudness?.state).toBe("ok");
   expect((await stored(page, silent)).loudness).toEqual({ state: "silent", lufs: null });
   // 0,8 gegen 0,05 sind rund 24 dB.

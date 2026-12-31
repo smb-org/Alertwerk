@@ -7,6 +7,8 @@ interface DialogLineProps {
   percent: number;
   trimEdited: boolean;
   measuring: boolean;
+  /** The measurement that was asked for last failed. */
+  failed: boolean;
   loudness: MediaLoudness | null;
   reference: number | null;
   disabled: boolean;
@@ -15,14 +17,17 @@ interface DialogLineProps {
 }
 
 /** Line under the slider of „Zuschnitt und Ton“. It keeps its height, so the dialog does not jump. */
-export function DialogLine({ id, percent, trimEdited, measuring, loudness, reference, disabled, onApply, onMeasure }: DialogLineProps) {
+export function DialogLine({ id, percent, trimEdited, measuring, failed, loudness, reference, disabled, onApply, onMeasure }: DialogLineProps) {
   let text: string;
   let button: { label: string; run: () => void } | null = null;
   let loud = false;
   if (percent === 0) text = "Das Video ist stumm.";
   else if (trimEdited) text = "Wird nach dem Speichern neu gemessen.";
   else if (measuring) text = "Lautstärke wird gemessen …";
-  else if (!loudness) {
+  else if (failed && loudness?.state !== "ok") {
+    text = "Das Video konnte nicht gemessen werden.";
+    button = { label: loudness ? "Erneut messen" : "Lautstärke messen", run: onMeasure };
+  } else if (!loudness) {
     text = "Noch nicht gemessen.";
     button = { label: "Lautstärke messen", run: onMeasure };
   } else if (loudness.state !== "ok") {

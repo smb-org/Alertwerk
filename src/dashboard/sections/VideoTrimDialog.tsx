@@ -9,7 +9,7 @@ import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { refreshConnectionStatus } from "./connection-data";
 import { DialogLine } from "../loudness/DialogLine";
-import { queueLoudness, useLoudnessProgress } from "../loudness/queue";
+import { queueLoudness, useLoudnessAnswer, useLoudnessProgress } from "../loudness/queue";
 import { loudnessReference, type ComparedMedia, type MediaLoudness } from "../../shared/loudness";
 import {
   clipLength, fileLength, normalizeMediaTrim, validateMediaTrim,
@@ -124,13 +124,14 @@ export function VideoTrimDialog({ channelId, media, library = [], onClose }: {
   const deleting = useIsDeleting(channelId, media.id);
   const measuring = useLoudnessProgress(channelId)?.ids.has(media.id) === true;
   const loudness = media.loudness ?? null;
+  const measureFailed = useLoudnessAnswer(channelId, media.id) === "failed";
   // The reference stays for as long as the dialog is open, from when this video has a value.
   const [fixedReference, setFixedReference] = useState<number | null>(null);
   const liveReference = loudnessReference(library);
   if (fixedReference === null && liveReference !== null && loudness?.state === "ok") setFixedReference(liveReference);
 
   function measureAgain(): void {
-    queueLoudness(queryClient, [{ channelId, mediaId: media.id, url: media.url,
+    queueLoudness(queryClient, [{ channelId, mediaId: media.id, url: media.url, requested: true,
       trim_start_ms: stored.trim_start_ms, trim_end_ms: stored.trim_end_ms }]);
     // The button goes; the focus stays in the dialog.
     volumeRef.current?.focus();
@@ -331,7 +332,7 @@ export function VideoTrimDialog({ channelId, media, library = [], onClose }: {
         <output htmlFor={volumeId} className="mono">{percent} %</output>
       </div>
       <DialogLine id={loudnessId} percent={percent} trimEdited={!trimUntouched && (trimChanged || fieldsInvalid)}
-        measuring={measuring} loudness={loudness} reference={fixedReference ?? liveReference} disabled={saving}
+        measuring={measuring} failed={measureFailed} loudness={loudness} reference={fixedReference ?? liveReference} disabled={saving}
         onMeasure={measureAgain} onApply={(suggested) => {
           setPercent(suggested);
           setRefused(null);

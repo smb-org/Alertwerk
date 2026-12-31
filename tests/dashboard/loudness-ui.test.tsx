@@ -4,8 +4,9 @@ import { measureVideo, MEASURE_MAX_MS, type Measurement, type MeasureSource } fr
 import { cancelLoudness, queueLoudness, resetLoudnessQueue } from "../../src/dashboard/loudness/queue";
 import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { VideoTrimDialog, type TrimDialogMedia } from "../../src/dashboard/sections/VideoTrimDialog";
-import { getToastSnapshot } from "../../src/dashboard/shell/toast";
+import { clearToast, getToastSnapshot } from "../../src/dashboard/shell/toast";
 import type { MediaLoudness } from "../../src/shared/loudness";
+import { keys } from "../../src/dashboard/data/keys";
 import { renderDashboard, testClient } from "./test-utils";
 
 interface Item extends TrimDialogMedia { kind: string; mime: string; bytes: number; used_by: []; file_missing?: boolean }
@@ -21,11 +22,17 @@ const quiet = () => [clip(1, ok(-20)), clip(2, ok(-20)), clip(3, ok(-20))];
 let asked: Array<{ source: MeasureSource; signal: AbortSignal; answer: (result: Measurement) => void; fail: () => void }>;
 let library: Item[];
 let writes: Array<{ method: string; path: string; body: Record<string, unknown> }>;
+/** Status the PUT of a measurement answers with, `null` for the normal answer. */
+let refusal: number | null;
+let listLoads: number;
 
 beforeEach(() => {
   asked = [];
   writes = [];
   library = [];
+  refusal = null;
+  listLoads = 0;
+  clearToast();
   resetLoudnessQueue((source, signal) => new Promise((resolve, reject) => {
     asked.push({ source, signal, answer: resolve, fail: () => reject(new Error("media_not_loaded")) });
   }));
@@ -36,6 +43,7 @@ beforeEach(() => {
     if (method !== "GET") writes.push({ method, path, body });
     const id = Number(path.split("/")[2]);
     if (method === "PUT") {
+      if (refusal) return Response.json({ error: "refused" }, { status: refusal });
       const loudness = { state: body.state, lufs: body.lufs ?? null } as MediaLoudness;
       library = library.map((entry) => entry.id === id ? { ...entry, loudness } : entry);
       return Response.json({ id, loudness });
@@ -45,6 +53,7 @@ beforeEach(() => {
       library = library.map((item) => item.id === id ? { ...entry, loudness: null } : item);
       return Response.json({ ...entry, loudness: null });
     }
+    listLoads += 1;
     return Response.json({ media: library });
   }));
 });
@@ -159,7 +168,7 @@ describe("Mediathek", () => {
     await answer(1, { state: "unreadable" });
     await waitFor(() => expect(asked).toHaveLength(3));
     await act(async () => { asked[2]!.fail(); });
-    await waitFor(() => expect(toastText()).toBe("1 Video gemessen, 1 nicht messbar. 1 Video konnte nicht geladen werden."));
+    await waitFor(() => expect(toastText()).toBe("1 Video gemessen, 1 nicht messbar. 1 Video konnte nicht gemessen werden."));
     expect(puts()).toHaveLength(2);
     expect(bar()).toHaveTextContent("1 Video noch nicht gemessen");
   });
@@ -251,6 +260,164 @@ describe("Warteschlange", () => {
     act(() => queueLoudness(client, [job("fixture", 1), job("fixture", 2), job("fixture", 2, "/media/neu")]));
     await answer(0, { state: "silent" });
     await waitFor(() => expect(asked.map(({ source }) => source.url)).toEqual(["/media/1", "/media/neu"]));
+  });
+});
+
+const trimJob = (mediaId: number, start: number | null = null) => ({ channelId: "fixture", mediaId,
+  url: `/media/${String(mediaId)}`, trim_start_ms: start, trim_end_ms: null });
+const fail = async (index: number) => { await act(async () => { asked[index]!.fail(); }); };
+const focusSpy = () => vi.spyOn(HTMLElement.prototype, "focus");
+
+describe("Fokus nach dem Messen", () => {
+  it("geht vom verschwundenen Knopf an die Zeile, ohne zu scrollen", async () => {
+    await section([clip(1)]);
+    const button = screen.getByRole("button", { name: "Lautstärke messen" });
+    button.focus();
+    fireEvent.click(button);
+    const focus = focusSpy();
+    await answer(0, { state: "ok", lufs: -20 });
+    await waitFor(() => expect(bar()).toHaveFocus());
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  });
+
+  it("bleibt, wo ihn die Person hingesetzt hat", async () => {
+    await section([clip(1)]);
+    const button = screen.getByRole("button", { name: "Lautstärke messen" });
+    button.focus();
+    fireEvent.click(button);
+    act(() => screen.getByRole("button", { name: "Abbrechen" }).blur());
+    await answer(0, { state: "ok", lufs: -20 });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Abbrechen" })).toBeNull());
+    expect(document.body).toHaveFocus();
+  });
+
+  async function card(): Promise<HTMLElement> {
+    await section([clip(6, { state: "unreadable", lufs: null }), ...quiet()]);
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 6/u }));
+    return screen.getByRole("button", { name: "Clip 6: Lautstärke erneut messen" });
+  }
+  const result = () => document.querySelector(".media-card:not([hidden]) [data-loudness-result]")!;
+
+  it("geht an der Karte von „Erneut messen“ an „Zuschnitt und Ton“; das Ergebnis wird vorgelesen", async () => {
+    const again = await card();
+    again.focus();
+    fireEvent.click(again);
+    const focus = focusSpy();
+    await answer(0, { state: "ok", lufs: -20 });
+    const trim = screen.getByRole("button", { name: "Clip 6: Zuschnitt und Ton" });
+    await waitFor(() => expect(trim).toHaveFocus());
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    expect(result()).toHaveAttribute("role", "status");
+    expect(result()).toHaveTextContent("Lautstärke gemessen.");
+  });
+
+  it("nimmt an der Karte keinen Fokus, der schon woanders ist", async () => {
+    const again = await card();
+    again.focus();
+    fireEvent.click(again);
+    const elsewhere = screen.getByRole("searchbox", { name: "Medien suchen" });
+    act(() => elsewhere.focus());
+    await answer(0, { state: "ok", lufs: -20 });
+    await waitFor(() => expect(again).not.toBeInTheDocument());
+    expect(elsewhere).toHaveFocus();
+  });
+});
+
+describe("Fehlschläge", () => {
+  it.each([401, 403, 500])("meldet %i beim Speichern neutral", async (status) => {
+    refusal = status;
+    await section([clip(1), clip(2)]);
+    fireEvent.click(screen.getByRole("button", { name: "Lautstärke messen" }));
+    await answer(0, { state: "ok", lufs: -20 });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    await answer(1, { state: "ok", lufs: -20 });
+    await waitFor(() => expect(toastText()).toBe("2 Videos konnten nicht gemessen werden."));
+  });
+
+  it("meldet „Erneut messen“ an der Karte", async () => {
+    await section([clip(6, { state: "unreadable", lufs: null })]);
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 6/u }));
+    fireEvent.click(screen.getByRole("button", { name: "Clip 6: Lautstärke erneut messen" }));
+    await fail(0);
+    await waitFor(() => expect(toastText()).toBe("1 Video konnte nicht gemessen werden."));
+  });
+
+  it.each([["Lautstärke messen", null], ["Erneut messen", { state: "unreadable", lufs: null } as MediaLoudness]])(
+    "nennt „%s“ im Dialog in der Zeile", async (label, loudness) => {
+      dialog(clip(4, loudness));
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      await fail(0);
+      await waitFor(() => expect(line()).toHaveTextContent("Das Video konnte nicht gemessen werden."));
+      expect(toastText()).toBe("1 Video konnte nicht gemessen werden.");
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(line()).toHaveTextContent("Lautstärke wird gemessen …");
+    });
+
+  it("bleibt nach einer automatischen Messung still", async () => {
+    library = [clip(1)];
+    act(() => queueLoudness(testClient(), [trimJob(1)]));
+    await fail(0);
+    await waitFor(() => expect(listLoads).toBe(1));
+    await act(async () => {});
+    expect(toastText()).toBe("");
+  });
+});
+
+describe("Warteschlange: Liste und Überholtes", () => {
+  it.each([["gelöscht", []], ["ersetzt", [clip(2, null, { url: "/media/neu" })]]])(
+    "verwirft ein inzwischen %ses Video still und lädt die Liste neu", async (_name, after) => {
+      await section([clip(1), clip(2)]);
+      fireEvent.click(screen.getByRole("button", { name: "Lautstärke messen" }));
+      library = [clip(1), ...after];
+      await answer(0, { state: "silent" });
+      await waitFor(() => expect(asked).toHaveLength(2));
+      await fail(1);
+      await waitFor(() => expect(toastText()).toBe("1 Video gemessen."));
+    });
+
+  it("meldet ein Video, dem nur die Datei fehlt", async () => {
+    await section([clip(1)]);
+    fireEvent.click(screen.getByRole("button", { name: "Lautstärke messen" }));
+    library = [clip(1, null, { file_missing: true })];
+    await fail(0);
+    await waitFor(() => expect(toastText()).toBe("1 Video konnte nicht gemessen werden."));
+  });
+
+  it("misst den zuletzt gespeicherten Zuschnitt, auch wenn er wieder der laufende ist", async () => {
+    const client = testClient();
+    act(() => queueLoudness(client, [trimJob(1, 1_000)]));
+    act(() => queueLoudness(client, [trimJob(1, 2_000)]));
+    act(() => queueLoudness(client, [trimJob(1, 1_000)]));
+    await answer(0, { state: "silent" });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]!.source.trim_start_ms).toBe(1_000);
+  });
+
+  it("lädt die Liste bei mehreren Videos erst am Ende neu", async () => {
+    await section([clip(1), clip(2), clip(3)]);
+    fireEvent.click(screen.getByRole("button", { name: "Lautstärke messen" }));
+    const before = listLoads;
+    for (const index of [0, 1]) {
+      await answer(index, { state: "ok", lufs: -20 });
+      await waitFor(() => expect(asked).toHaveLength(index + 2));
+      expect(listLoads).toBe(before);
+    }
+    await answer(2, { state: "ok", lufs: -20 });
+    await waitFor(() => expect(listLoads).toBe(before + 1));
+  });
+
+  it.each([404, 409])("lädt nach %i sofort neu und meldet nichts", async (status) => {
+    refusal = status;
+    const client = testClient();
+    client.setQueryData(keys.media("fixture"), { media: [] });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    act(() => queueLoudness(client, [trimJob(1), trimJob(2)], true));
+    await answer(0, { state: "silent" });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.media("fixture"), exact: true });
+    await answer(1, { state: "silent" });
+    await act(async () => {});
+    expect(toastText()).toBe("");
   });
 });
 

@@ -6,7 +6,7 @@ export function summaryText({ measured, unreadable, failed }: { measured: number
   if (measured > 0) {
     parts.push(`${videos(measured)} gemessen${unreadable > 0 ? `, ${String(unreadable)} nicht messbar` : ""}.`);
   } else if (unreadable > 0) parts.push(`${videos(unreadable)} nicht messbar.`);
-  if (failed > 0) parts.push(`${videos(failed)} ${failed === 1 ? "konnte" : "konnten"} nicht geladen werden.`);
+  if (failed > 0) parts.push(`${videos(failed)} ${failed === 1 ? "konnte" : "konnten"} nicht gemessen werden.`);
   return parts.join(" ");
 }
 

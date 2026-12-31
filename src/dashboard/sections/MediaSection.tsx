@@ -25,7 +25,8 @@ import { ReplaceMediaFile } from "./ReplaceMediaFile";
 import { measureUploaded } from "../loudness/after-upload";
 import { LibraryBar } from "../loudness/LibraryBar";
 import { LoudnessMark } from "../loudness/LoudnessMark";
-import { queueLoudness, useLoudnessProgress } from "../loudness/queue";
+import { useKeptFocus } from "../loudness/use-kept-focus";
+import { queueLoudness, useLoudnessAnswer, useLoudnessProgress } from "../loudness/queue";
 import { isTooLoud, loudnessReference, type MediaLoudness } from "../../shared/loudness";
 
 /** Eine Stelle, die das Medium nutzt; ein Alert kommt je Ebene einmal. */
@@ -418,6 +419,7 @@ function MediaCard({ item, library, hidden, channelId, onNameState, onClose, onJ
   onDeleteSuccess: () => void;
 }) {
   const [trimming, setTrimming] = useState(false);
+  const trimRef = useRef<HTMLButtonElement>(null);
   const deleteWrite = useWrite<DeleteVariables, DeleteResult>({
     channelId,
     resource: "media",
@@ -470,10 +472,10 @@ function MediaCard({ item, library, hidden, channelId, onNameState, onClose, onJ
       : <p className="mt-muted">Nicht verwendet</p>}
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
     {volume && <div className="media-trim-label" data-volume-label>{volume}</div>}
-    <CardLoudness item={item} library={library} channelId={channelId} />
+    <CardLoudness item={item} library={library} channelId={channelId} fallback={() => trimRef.current} />
     <div className="mt-actions">
       {item.file_missing && <ReplaceMediaFile channelId={channelId} media={item} className="btn-small mt-replace" />}
-      {item.kind === "video" && !item.file_missing && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name}: Zuschnitt und Ton`}
+      {item.kind === "video" && !item.file_missing && <button type="button" ref={trimRef} className="btn-small media-trim-button" aria-label={`${item.name}: Zuschnitt und Ton`}
         onClick={(event) => {
           // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
           event.currentTarget.focus();
@@ -488,23 +490,47 @@ function MediaCard({ item, library, hidden, channelId, onNameState, onClose, onJ
 }
 
 /** What the card says about the loudness of a video: only what stands out. */
-function CardLoudness({ item, library, channelId }: { item: MediaItem; library: readonly MediaItem[]; channelId: string }) {
+function CardLoudness({ item, library, channelId, fallback }: {
+  item: MediaItem;
+  library: readonly MediaItem[];
+  channelId: string;
+  /** What gets the focus when „Erneut messen“ goes. */
+  fallback: () => HTMLElement | null;
+}) {
   const queryClient = useQueryClient();
   const measuring = useLoudnessProgress(channelId)?.ids.has(item.id) === true;
-  if (item.kind !== "video" || item.file_missing) return null;
-  const loud = isTooLoud(item, loudnessReference(library));
+  const answer = useLoudnessAnswer(channelId, item.id);
+  /** „Erneut messen“ of this card was pressed, so its result is read out. */
+  const [asked, setAsked] = useState(false);
+  const shown = item.kind === "video" && !item.file_missing;
   const state = item.loudness?.state;
-  if (!loud && state !== "silent" && state !== "unreadable") return null;
-  return <div className="media-trim-label media-loudness-label" data-loudness-label>
-    {loud && <LoudnessMark />}
-    <span>{loud ? "Deutlich lauter als die anderen Videos" : state === "silent" ? "Ohne Ton" : "Lautstärke nicht messbar"}</span>
-    {state === "unreadable" && <button type="button" className="mt-link" aria-disabled={measuring}
-      aria-label={`${item.name}: Lautstärke erneut messen`} onClick={() => {
-        if (measuring) return;
-        queueLoudness(queryClient, [{ channelId, mediaId: item.id, url: item.url,
-          trim_start_ms: item.trim_start_ms ?? null, trim_end_ms: item.trim_end_ms ?? null }]);
-      }}>Erneut messen</button>}
-  </div>;
+  const keep = useKeptFocus(shown && state === "unreadable", fallback);
+  if (!shown) return null;
+  const loud = isTooLoud(item, loudnessReference(library));
+  return <>
+    {(loud || state === "silent" || state === "unreadable") && <div className="media-trim-label media-loudness-label" data-loudness-label>
+      {loud && <LoudnessMark />}
+      <span>{loud ? "Deutlich lauter als die anderen Videos" : state === "silent" ? "Ohne Ton" : "Lautstärke nicht messbar"}</span>
+      {state === "unreadable" && <button type="button" className="mt-link" aria-disabled={measuring} {...keep}
+        aria-label={`${item.name}: Lautstärke erneut messen`} onClick={() => {
+          if (measuring) return;
+          setAsked(true);
+          queueLoudness(queryClient, [{ channelId, mediaId: item.id, url: item.url, requested: true,
+            trim_start_ms: item.trim_start_ms ?? null, trim_end_ms: item.trim_end_ms ?? null }]);
+        }}>Erneut messen</button>}
+    </div>}
+    {/* A failure is told by the message of the queue. */}
+    <span className="sr-only" role="status" data-loudness-result>
+      {asked && answer && answer !== "failed" ? resultText(item, library, answer) : ""}</span>
+  </>;
+}
+
+function resultText(item: MediaItem, library: readonly MediaItem[], loudness: MediaLoudness): string {
+  if (loudness.state === "silent") return "Ohne Ton";
+  if (loudness.state === "unreadable") return "Lautstärke nicht messbar";
+  const measured = { ...item, loudness };
+  const reference = loudnessReference(library.map((entry) => entry.id === item.id ? measured : entry));
+  return isTooLoud(measured, reference) ? "Deutlich lauter als die anderen Videos" : "Lautstärke gemessen.";
 }
 
 /** The buttons cover the details in `children` while a name is being edited, so the card keeps its height. */

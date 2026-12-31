@@ -55,7 +55,9 @@ Bricht das Netz ab, ist die Datei nicht da oder wird abgebrochen, wird nichts ge
 - **Nach dem Speichern eines geänderten Zuschnitts:** aus der Adresse des Videos, meist aus dem Zwischenspeicher des Browsers. Der Dialog schließt sofort. Eine reine Änderung der Lautstärke misst nicht neu.
 - **Bestand:** „Lautstärke messen“ in der Mediathek nimmt alle nie gemessenen Videos.
 
-Alle Wege nutzen **eine Warteschlange je Tab, immer ein Video zur Zeit**, auch wegen des Speichers. Sie läuft beim Wechsel der Ansicht weiter und endet mit dem Tab; was fehlt, bleibt „nie gemessen“. „Abbrechen“ leert sie und verwirft das laufende Video. Das Dekodieren selbst lässt sich nicht anhalten, nur sein Ergebnis verwerfen. Fertige Werte bleiben.
+Alle Wege nutzen **eine Warteschlange je Tab, immer ein Video zur Zeit**, auch wegen des Speichers. Sie läuft beim Wechsel der Ansicht weiter und endet mit dem Tab; was fehlt, bleibt „nie gemessen“. „Abbrechen“ leert sie und verwirft das laufende Video. Das Dekodieren selbst lässt sich nicht anhalten, nur sein Ergebnis verwerfen. Fertige Werte bleiben. Ein wartender Auftrag wird durch den zuletzt gespeicherten Zuschnitt ersetzt, auch wenn das wieder der des laufenden ist. Bei mehreren Videos steht jeder Wert sofort da; die Liste wird erst am Ende neu geladen, bei 404 und 409 gleich.
+
+**Fehlschläge** (Datei lässt sich nicht laden, Wert lässt sich nicht speichern): Nur was jemand mit „Lautstärke messen“ oder „Erneut messen“ verlangt hat, meldet ihn: „1 Video konnte nicht gemessen werden.“ bzw. „2 Videos konnten nicht gemessen werden.“ Automatische Messungen nach Hochladen, Ersetzen und Zuschnitt bleiben still. Ist ein Video inzwischen gelöscht oder ersetzt (die neu geladene Liste nennt das Medium nicht mehr mit dieser Adresse), wird es ohne Meldung verworfen; fehlt nur die Datei im Speicher, bleibt die Meldung.
 
 Messen ändert nichts am Stream und löst deshalb keine Live-Rückfrage aus.
 
@@ -128,9 +130,10 @@ Keine Zahlen und Fachwörter außer Prozent. „Deutlich lauter“ ist ein Hinwe
 
 - **Leiste über den Kacheln**, mit Inhalt nur wenn es nie gemessene Videos gibt: „3 Videos noch nicht gemessen“, Text-Knopf „Lautstärke messen“. Ihre Zeile bleibt, solange der Kanal ein Video hat, damit die Kacheln nicht springen **(F)**.
 - **Während der Messung:** „Lautstärke wird gemessen: 2 von 7“, Text-Knopf „Abbrechen“. Nur Beginn und Ende werden vorgelesen, nicht jeder Schritt.
-- **Danach** eine Meldung, nur wenn der Knopf der Auslöser war: „7 Videos gemessen.“, bei Bedarf „6 Videos gemessen, 1 nicht messbar.“ oder „Messung abgebrochen.“ Konnte ein Video nicht geladen werden: „1 Video konnte nicht geladen werden.“
+- **Danach** eine Meldung, nur wenn der Knopf der Auslöser war: „7 Videos gemessen.“, bei Bedarf „6 Videos gemessen, 1 nicht messbar.“ oder „Messung abgebrochen.“ Ließ sich ein Video nicht messen: „1 Video konnte nicht gemessen werden.“
+- **Fokus:** Verschwindet ein fokussierter Knopf, weil die Messung fertig ist, geht der Fokus ohne Scrollen an die Leiste bzw. auf der Karte an „Zuschnitt und Ton“. Wer inzwischen woanders ist, bleibt dort.
 - **Kachel:** „deutlich lauter“ bei zu lauten Videos.
-- **Karte des gewählten Videos**, unter Zuschnitt und Lautstärke: „Deutlich lauter als die anderen Videos“, „Ohne Ton“ oder „Lautstärke nicht messbar“ mit „Erneut messen“. Sonst nichts.
+- **Karte des gewählten Videos**, unter Zuschnitt und Lautstärke: „Deutlich lauter als die anderen Videos“, „Ohne Ton“ oder „Lautstärke nicht messbar“ mit „Erneut messen“. Sonst nichts. Das Ergebnis von „Erneut messen“ wird vorgelesen.
 
 ### Medienliste eines Alerts
 
@@ -151,6 +154,7 @@ Eine Zeile unter dem Regler. Sie richtet sich nach dem Stand des Reglers, nicht 
 | wird gemessen | „Lautstärke wird gemessen …“ | |
 | ohne Ton | „Das Video hat keinen Ton.“ | |
 | nicht messbar | „Die Lautstärke lässt sich nicht messen. Der Regler geht trotzdem.“ | „Erneut messen“ |
+| verlangte Messung fehlgeschlagen | „Das Video konnte nicht gemessen werden.“ | „Erneut messen“ bzw. „Lautstärke messen“ |
 | Zuschnitt im Dialog geändert | „Wird nach dem Speichern neu gemessen.“ | |
 
 Der letzte Zustand geht allen anderen außer „stumm“ vor. „Übernehmen“ stellt nur den Regler; gespeichert wird wie bisher mit „Speichern“, samt Live-Rückfrage. Der Fokus geht danach auf den Regler, weil der Knopf verschwindet. Die Zeile hat eine feste Höhe, damit der Dialog nicht springt.
@@ -164,7 +168,7 @@ Der letzte Zustand geht allen anderen außer „stumm“ vor. „Übernehmen“ 
 - **Tonspur kürzer als das Bild:** Der Ausschnitt endet spätestens mit dem Ton. Bleibt nichts übrig, gilt „ohne Ton“.
 - **Dateien, deren Metadaten eine falsche Länge nennen:** Die Grenze von 3 Minuten greift dann nicht sicher. Das ist ein bekanntes Restrisiko. Im schlimmsten Fall geht dem Tab der Speicher aus; der Upload ist da schon gespeichert.
 - **WebM ohne Längenangabe** (etwa Aufnahmen aus dem Browser): Die Länge ist unbekannt, das Video gilt als nicht messbar.
-- **Löschen während der Messung:** Der Server antwortet mit 404, das Ergebnis wird still verworfen.
+- **Löschen oder Ersetzen während der Messung oder des Wartens:** Die Adresse liefert nichts mehr oder der Server antwortet mit 404 bzw. 409; das Ergebnis wird still verworfen.
 
 Bewusst hingenommen:
 
