@@ -384,7 +384,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   private async handleOverlays(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
     const response = await handleOverlayRoute({ ...this.widgetContext(),
-      confirmOwner: (person) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), ["owner", "admin"]),
+      confirmRole: (person, roles) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), roles),
       refreshOverlayTokens: () => this.refreshOverlayTokens(),
       bumpTopfiVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
       notifyTopfi: (prepared) => { this.notifyTopfiOverlayConfigChanged(prepared); },
@@ -1343,7 +1343,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     try {
       // The last `await` before the transaction: the body has been read, nothing can take the role away unnoticed.
       confirmed = await confirmActor(this.env, this.directoryChannelId() ?? "", actor, sessionEpochOf(request),
-        action === "purge" ? ["owner", "admin"] : ["owner", "manager", "admin"]);
+        ["owner", "manager", "admin"]);
     } catch (error) {
       if (error instanceof AuthorizationError) return apiError(error.code, error.status);
       throw error;

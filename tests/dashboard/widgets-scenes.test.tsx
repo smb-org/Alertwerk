@@ -72,8 +72,8 @@ const onJump = vi.fn();
 const onPlace = vi.fn();
 
 const places = [
-  { place: "desk", view: () => <LiveDesk channelId="1234" active role="owner" onOpenEvent={vi.fn()} onOpenView={vi.fn()} onJump={onJump} /> },
-  { place: "page", view: () => <WidgetsSection channelId="1234" active role="owner" onPlaceInScene={onPlace} /> }
+  { place: "desk", view: () => <LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={vi.fn()} onJump={onJump} /> },
+  { place: "page", view: () => <WidgetsSection channelId="1234" active onPlaceInScene={onPlace} /> }
 ];
 
 describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
@@ -188,6 +188,13 @@ describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
     await open();
     expect(stateText()).toBe("Liegt in keiner Szene.");
     expect(button("Einblenden: Hot Words")).toBeDisabled();
+    // Die Seite stellt ab zwei Szenen jede zur Wahl, statt nur in den Editor zu führen.
+    if (place === "page" && list?.length === 2) {
+      absent(/platzieren/u);
+      fireEvent.click(button("Zu IRL hinzufügen"));
+      expect(onPlace.mock.calls).toEqual([[7, "s1", "record-a"]]);
+      return;
+    }
     expect(screen.getAllByRole("button", { name: /platzieren/u })).toHaveLength(1);
     fireEvent.click(button("In einer Szene platzieren"));
     expect(jumps()).toEqual([["widget:7", undefined]]);
@@ -242,7 +249,7 @@ describe.each(places)("scenes of a widget: $place", ({ place, view }) => {
 describe("scenes of a widget: the jumps of the page", () => {
   beforeEach(() => { onPlace.mockClear(); });
   const open = async () => {
-    renderDashboard(<WidgetsSection channelId="1234" active role="owner" onPlaceInScene={onPlace} />);
+    renderDashboard(<WidgetsSection channelId="1234" active onPlaceInScene={onPlace} />);
     await screen.findByRole("button", { name: /platzieren/u });
     await waitFor(() => expect(sceneReads).toBe(1));
     await flush();
@@ -262,6 +269,24 @@ describe("scenes of a widget: the jumps of the page", () => {
     expect(onPlace.mock.calls).toEqual([[7, "s2"]]);
   });
 
+  it("lists the other scenes apart under „Hinzufügen zu“", async () => {
+    scenes = [...two, scene("s2", "Pause")];
+    stored = [widget(["s1"])];
+    await open();
+    const buttons = within(screen.getByRole("list", { name: "Hinzufügen zu" })).getAllByRole("button");
+    expect(buttons.map((item) => item.textContent)).toEqual(["Gaming", "Pause"]);
+    expect(buttons.map((item) => item.getAttribute("aria-label"))).toEqual(["Zu Gaming hinzufügen", "Zu Pause hinzufügen"]);
+    expect(jumpNames()).toEqual(["In IRL platzieren"]);
+    fireEvent.click(screen.getByRole("button", { name: "Zu Pause hinzufügen" }));
+    expect(onPlace.mock.calls).toEqual([[7, "s2", "record-a"]]);
+  });
+
+  it("offers nothing to add while the widget lies everywhere", async () => {
+    stored = [widget(["main", "s1"])];
+    await open();
+    expect(screen.queryByRole("list", { name: "Hinzufügen zu" })).not.toBeInTheDocument();
+  });
+
   it("offers a single jump without a scene while the names are missing", async () => {
     scenes = null;
     stored = [widget(["main", "s1"])];
@@ -278,5 +303,6 @@ describe("scenes of a widget: the jumps of the page", () => {
     await open();
     expect(jumpNames()).toEqual(["In der Szene platzieren"]);
     expect(screen.queryByText("Platzieren in")).not.toBeInTheDocument();
+    expect(screen.queryByText("Hinzufügen zu")).not.toBeInTheDocument();
   });
 });

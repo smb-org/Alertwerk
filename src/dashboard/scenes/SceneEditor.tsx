@@ -7,6 +7,8 @@ import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import { SceneBackgroundControl, type SceneBackground } from "../editor/SceneBackground";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
+import { toast } from "../shell/toast";
+import { widgetGoneText } from "../widgets/widget-texts";
 import "../styles/scene.css";
 import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, widgetTarget,
   type SceneRequest, type SceneTarget } from "./scene-geometry";
@@ -24,7 +26,7 @@ import type { SceneEdits } from "./use-scene-draft";
 
 export interface SceneEditorProps {
   channelId: string;
-  /** Rolle im Kanal: Neue Adresse und Löschen haben nur Owner und Admin. */
+  /** Rolle im Kanal: Eine neue Adresse geben nur Owner und Admin. */
   role: string;
   /** Die gezeigte Szene aus der Liste; fehlt nur bei der ersten, solange die Liste nicht geladen ist. */
   info?: OverlayInfo;
@@ -43,6 +45,8 @@ export interface SceneEditorProps {
   edits: SceneEdits;
   onOpenList: () => void;
   onOpenAlert: (alert: EditorAlert) => void;
+  /** „Widgets“ mit diesem Widget. */
+  onOpenWidget: (id: number) => void;
   /** Kanal › Topfi, wo er sich abschalten lässt. */
   onOpenTopfiSettings: () => void;
 }
@@ -55,9 +59,13 @@ export function SceneEditor(props: SceneEditorProps) {
   return <OpenScene key={props.sceneKey} {...props} />;
 }
 
+/** Schon ausgeführte „Hinzufügen zu“. Außerhalb der Komponente: Ein neu aufgebauter Editor wiederholt keines. */
+const addedRequests = new WeakSet<SceneRequest>();
+
 /** Kopf, Größe und Hintergrund, dazu Bühne und Liste; hält die Auswahl und was die Bühne zeigt. */
 function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts, media, topfiSubtitles,
-  topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenTopfiSettings }: SceneEditorProps) {
+  topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenWidget,
+  onOpenTopfiSettings }: SceneEditorProps) {
   const { widgets: allWidgets, topfiScene, scenes, settled, isLocked, obsSize, message, remedy } = edits;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
   const hasTopfi = topfiScene === sceneKey;
@@ -74,8 +82,8 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   const [selected, setSelected] = useState<SceneSelection>([]);
   const [picksSeveral, setPicksSeveral] = useState(false);
-  /** Wird gewählt, sobald es in der Szene liegt. */
-  const [coming, setComing] = useState<SceneTarget | null>(null);
+  /** Wird gewählt, sobald es in der Szene liegt; mit `add` nur, wenn die Nummer noch dieses Widget meint. */
+  const [coming, setComing] = useState<{ target: SceneTarget; add?: string } | null>(null);
   /** Zählt hoch, wenn der Fokus auf die gewählte Zeile soll. */
   const [landing, setLanding] = useState(0);
   const [isSolo, setIsSolo] = useState(false);
@@ -88,15 +96,22 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const selectedId = here.at(-1) ?? first;
   const selection = useMemo<SceneSelection>(() => here.length > 0 ? here : first === null ? [] : [first], [first, here]);
   if (seenTargets !== targets) setSeenTargets(targets);
+  const recordOf = (target: SceneTarget): string | undefined =>
+    allWidgets.find((widget) => widgetTarget(widget) === target)?.record_id;
+  /** „Hinzufügen zu“, aber die Nummer meint nicht mehr das Widget, das beim Klick zu sehen war. */
+  const isRefused = request?.add !== undefined && !requestLoading && recordOf(request.target) !== request.add;
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
-    setComing(null);
+    setComing(request.add === undefined ? null : { target: request.target, add: request.add });
     setPicksSeveral(false);
-    setSelected([request.target]);
-  } else if (coming !== null && targets.includes(coming)) {
+    // Ein hinzuzufügendes Widget wird erst gewählt, wenn es in der Szene liegt und noch dasselbe ist.
+    setSelected(request.add === undefined ? [request.target] : []);
+  } else if (coming !== null && targets.includes(coming.target)) {
     setComing(null);
-    setSelected([coming]);
-    setLanding((count) => count + 1);
+    if (coming.add === undefined || recordOf(coming.target) === coming.add) {
+      setSelected([coming.target]);
+      setLanding((count) => count + 1);
+    }
   } else if (!edits.isPeeking && settled && here.length > 0 && here.length < selected.length) {
     setSelected(here);
     // Der gespeicherte Stand ist nur ein Blick: Die Auswahl des Entwurfs bleibt dabei stehen.
@@ -110,17 +125,39 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...(isSolo ? [] : onTargets), ...selection]),
     [isSolo, onTargets, selection]);
 
+  /** Das verlangte Widget liegt noch nicht in der Szene, kommt aber dazu. */
+  const isAwaitingAdd = request?.add !== undefined && !isRefused && !targets.includes(request.target);
+  const { isReady, putWidget } = edits;
+  useEffect(() => {
+    if (!active || request?.add === undefined || request.scene !== sceneKey || addedRequests.has(request)) return;
+    if (isRefused) {
+      addedRequests.add(request);
+      toast(widgetGoneText, "hint");
+      return;
+    }
+    const widget = allWidgets.find((item) => widgetTarget(item) === request.target);
+    if (!widget || !isReady(request.target)) return;
+    addedRequests.add(request);
+    // Liegt es inzwischen doch hier, ändert das nichts.
+    putWidget(widget, true);
+  }, [active, allWidgets, isReady, isRefused, putWidget, request, sceneKey]);
+
   const focusedRequestId = useRef<number | undefined>(undefined);
   const waitingRequestId = useRef<number | undefined>(undefined);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (!active || !request || typeof request.target === "number" || focusedRequestId.current === request.id) return;
+    // Abgelehnt: Der Fokus bleibt, wo er ist.
+    if (isRefused) { focusedRequestId.current = request.id; return; }
     // Solange das Ziel lädt, hält die Überschrift den Fokus. Steht er danach woanders, bleibt er dort.
     const isTaken = waitingRequestId.current === request.id && document.activeElement !== headingRef.current;
-    if (requestLoading) waitingRequestId.current = request.id;
-    if (!requestLoading || isTaken) focusedRequestId.current = request.id;
+    const isWaiting = requestLoading || isAwaitingAdd;
+    if (isWaiting) waitingRequestId.current = request.id;
+    if (!isWaiting || isTaken) focusedRequestId.current = request.id;
     if (isTaken) return;
+    // Nicht auf die Zeile unter „Nicht in dieser Szene“: Von dort verschwindet es gleich.
+    if (isAwaitingAdd) { headingRef.current?.focus({ preventScroll: true }); return; }
     const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${request.target}"]`);
     const away = frame ? null : document.querySelector<HTMLElement>(`[data-away-id="${request.target}"]`);
     if (away) {
@@ -133,7 +170,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (stage) scrollToStage(stage);
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
     (locked ? headingRef.current : frame)?.focus({ preventScroll: true });
-  }, [active, request, requestLoading]);
+  }, [active, isAwaitingAdd, isRefused, request, requestLoading]);
 
   useEffect(() => {
     if (landing === 0) return;
@@ -156,7 +193,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   function addWidget(widget: WidgetView): void {
     edits.putWidget(widget, true);
-    setComing(widgetTarget(widget));
+    setComing({ target: widgetTarget(widget) });
   }
 
   function takeOut(widget: WidgetView): void {
@@ -169,7 +206,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   return <div className="scene-overview" data-scene-overview data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead channelId={channelId} sceneKey={sceneKey} info={info} isOwner={role === "owner" || role === "admin"} active={active}
-      hasTopfi={hasTopfi} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
+      hasTopfi={hasTopfi} hasFurtherScenes={(scenes?.length ?? 0) > 1} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
     {active && <div className="scene-toolbar" data-scene-toolbar>
       <div className="scene-toolbar-box-row">
         <SceneSize key={edits.discards} size={edits.sceneSize} isDisabled={isLocked || !edits.hasSize} onChange={edits.resize} />
@@ -190,6 +227,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
             <p>Änderungen gelten erst nach „Speichern“.</p>
             <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
             <p>Doppelklick öffnet den Alert-Editor. „Öffnen“ tut dasselbe.</p>
+            <p>Doppelklick oder Stift öffnen die Einstellungen eines Widgets.</p>
             <p>Umschalt-Klick nimmt Alerts dazu oder heraus.</p>
             <p>Alt+Klick wechselt den Fokus zwischen überlappenden Zielen.</p>
             <p>Alt beim Ziehen deaktiviert das Einrasten.</p>
@@ -207,12 +245,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     <SceneWorkspace sceneKey={sceneKey} alerts={alerts} widgets={widgets}
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} edits={edits}
       selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} stageTargets={stageTargets}
-      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onTakeOut={takeOut}>
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} onSelect={select} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget} onTakeOut={takeOut}>
       <SceneList key={shownRequestId} sceneKey={sceneKey} scenes={scenes} alerts={alerts} widgets={allWidgets} topfiScene={topfiScene}
         selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} edits={edits}
-        onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert}
+        onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
         onSolo={setIsSolo} onAddWidget={addWidget} onOpenTopfiSettings={onOpenTopfiSettings}
-        onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing("topfi"); }); }} />
+        onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing({ target: "topfi" }); }); }} />
     </SceneWorkspace>
   </div>;
 }
@@ -258,6 +296,7 @@ interface SceneWorkspaceProps {
   onSelect: (target: SceneTarget) => void;
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
+  onOpenWidget: (id: number) => void;
   onTakeOut: (widget: WidgetView) => void;
   /** Die Liste unter den Zahlenfeldern. */
   children: ReactNode;
@@ -265,7 +304,7 @@ interface SceneWorkspaceProps {
 
 /** Bühne und Seitenspalte mit gemeinsamen Pfeiltasten. Eigene Komponente, damit eine Geste den Kopf nicht neu zeichnet. */
 function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background, active, edits, selectedId,
-  selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onTakeOut, children }: SceneWorkspaceProps) {
+  selection, picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onToggle, onOpen, onOpenWidget, onTakeOut, children }: SceneWorkspaceProps) {
   const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
 
@@ -312,7 +351,7 @@ function SceneWorkspace({ sceneKey, alerts, widgets, hasTopfi, media, background
       <div className="scene-stage-wrap">
         <SceneStage {...shared} mainSize={mainSize} active={active} selection={selection} picksSeveral={picksSeveral} hasTopfi={hasTopfi} media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
           topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
-          onSelect={onSelect} onToggle={onToggle} onOpen={onOpen} />
+          onSelect={onSelect} onToggle={onToggle} onOpen={onOpen} onOpenWidget={onOpenWidget} />
       </div>
       <div className="scene-list" aria-label="Szenenplatzierungen" data-scene-list>
         {chosenAlerts.length > 1

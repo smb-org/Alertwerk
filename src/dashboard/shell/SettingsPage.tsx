@@ -133,7 +133,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   }
 
   /** Öffnet den Editor einer Szene, mit `target` ist es dort gewählt. */
-  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false): void {
+  function openScene(target?: SceneTarget, scene = sceneOf(target), focus = false, add?: string): void {
     if (scene === null) {
       const from = window.location.href;
       void queryClient.fetchQuery(scenesQueryOptions(channelId)).catch(() => undefined).then((scenes) => {
@@ -144,7 +144,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     }
     if (!selectSection("scene", focus, scene) || target === undefined) return;
     sceneRequests.current += 1;
-    setSceneRequest({ id: sceneRequests.current, target, scene });
+    setSceneRequest({ id: sceneRequests.current, target, scene, add });
   }
 
   function openEvent(seq: number): void {
@@ -171,7 +171,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   const admin = channel.role === "admin";
   const panelContent = {
-    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} role={channel.role} admin={admin} onJump={jumpTo}
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} admin={admin} onJump={jumpTo}
       onOpenView={(name) => selectSection(name, true)} />,
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
@@ -182,11 +182,10 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     team: <TeamSection channelId={channelId} role={channel.role} />,
     lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
-    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo}
-      canPurge={channel.role !== "manager"} />,
+    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
-    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} role={channel.role} jump={jump}
-      onPlaceInScene={(id, scene) => openScene(`widget:${id}`, scene)} />,
+    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} jump={jump}
+      onPlaceInScene={(id, scene, add) => openScene(`widget:${id}`, scene, false, add)} />,
   };
 
   const views = places.flatMap((place) => [...place.views]);
@@ -229,6 +228,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 canOpenAlerts={() => canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null })}
                 onOpenAlerts={() => show("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
+                onOpenWidget={(widgetId) => jumpTo({ kind: "widget", widgetId })}
                 onOpenMedia={() => { setMediaDetour(true); show("media"); }}
                 resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} />
               <EventLogSection channelId={channelId} active={activeSection === "event-log"} request={eventRequest}

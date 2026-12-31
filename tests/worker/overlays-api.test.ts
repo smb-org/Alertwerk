@@ -126,20 +126,41 @@ describe("Rollen", () => {
     expect((await entries(channel)).map(({ actor_id, actor_role }) => [actor_id, actor_role])).toEqual(Array(3).fill([by.id, role]));
   });
 
-  it("nur Besitzer und Admin drehen und löschen, auch die erste Szene", async () => {
+  it("eine neue Adresse geben nur Besitzer und Admin, auch für die erste Szene", async () => {
     const channel = await addChannel();
     const manager = await addManager(channel);
     const irl = await create(channel);
     const before = await sql(channel, "SELECT * FROM overlay");
     for (const key of ["main", irl.key]) {
       expect(await ask(channel, "POST", `/overlays/${key}/rotate`, {}, { by: manager })).toEqual(refused(403, "forbidden"));
-      expect(await ask(channel, "DELETE", `/overlays/${key}`, identity(irl), { by: manager })).toEqual(refused(403, "forbidden"));
     }
     expect(await sql(channel, "SELECT * FROM overlay")).toEqual(before);
     expect(await entries(channel)).toHaveLength(1);
     const by = await person("9001", "super_admin");
     expect((await ask(channel, "POST", `/overlays/${irl.key}/rotate`, {}, { by })).status).toBe(200);
+  });
+
+  it.each(["owner", "manager", "admin"] as const)("%s darf eine weitere Szene löschen, die erste nicht", async (role) => {
+    const channel = await addChannel();
+    const by = role === "owner" ? channel : role === "manager" ? await addManager(channel) : await person("9001", "super_admin");
+    const irl = await create(channel);
+    expect(await ask(channel, "DELETE", "/overlays/main", identity(irl), { by })).toEqual(refused(409, "overlay_required"));
     expect(await ask(channel, "DELETE", `/overlays/${irl.key}`, identity(irl), { by })).toEqual({ status: 204, body: null });
+    expect((await entries(channel)).at(-1)).toMatchObject({ action: "delete", actor_id: by.id, actor_role: role });
+  });
+
+  it("ein Manager holt seine gelöschte Szene zurück und bekommt ihre neue Adresse", async () => {
+    const channel = await addChannel();
+    const by = await addManager(channel);
+    const irl = await create(channel);
+    expect((await ask(channel, "DELETE", `/overlays/${irl.key}`, identity(irl), { by })).status).toBe(204);
+    const seqs = [await lastSeq(channel)];
+    const { plan_id } = await call(channel, "POST", "/changes/restore/plan", { seqs }, by);
+    expect((await ask(channel, "POST", "/changes/restore", { seqs, plan_id }, { by })).status).toBe(200);
+    const { body } = await ask(channel, "GET", "/overlays", undefined, { by });
+    const restored = (body!.overlays as OverlayInfo[]).find(({ key }) => key === irl.key)!;
+    expect(restored.url).not.toBe(irl.url);
+    expect(await opens(channel, restored)).toEqual(OPEN);
   });
 
   it("das Objekt fragt beim Drehen und Löschen das Verzeichnis noch einmal, was auch in der Anfrage steht", async () => {
@@ -149,13 +170,20 @@ describe("Rollen", () => {
     const before = await snapshot(channel);
     const { epoch } = await directory().touchUser(manager.id, manager.login);
     const pretended = { kind: "user", id: manager.id, login: manager.login, role: "owner" } as const;
-    for (const [method, path] of [["POST", `/overlays/${irl.key}/rotate`], ["DELETE", `/overlays/${irl.key}`]] as const) {
-      for (const sessionEpoch of [epoch, undefined]) {
-        const response = await env.CHANNEL.getByName(channel.id).fetch(channelRequest(path, null, { method, json: identity(irl),
-          actor: pretended, ...(sessionEpoch === undefined ? {} : { sessionEpoch }) }));
-        expect([response.status, await response.json()]).toEqual([403, { error: "forbidden" }]);
-      }
+    const askObject = async (method: string, path: string, sessionEpoch?: number) => {
+      const response = await env.CHANNEL.getByName(channel.id).fetch(channelRequest(path, null, { method, json: identity(irl),
+        actor: pretended, ...(sessionEpoch === undefined ? {} : { sessionEpoch }) }));
+      return [response.status, await response.json()];
+    };
+    const forbidden = [403, { error: "forbidden" }];
+    for (const sessionEpoch of [epoch, undefined]) {
+      expect(await askObject("POST", `/overlays/${irl.key}/rotate`, sessionEpoch)).toEqual(forbidden);
     }
+    // Wer nicht mehr zum Kanal gehört, löscht auch mit alter Anfrage nichts.
+    expect(await askObject("DELETE", `/overlays/${irl.key}`)).toEqual(forbidden);
+    const members = directory() as unknown as { removeMember(channelId: string, userId: string): Promise<string | null> };
+    await members.removeMember(channel.id, manager.id);
+    expect(await askObject("DELETE", `/overlays/${irl.key}`, epoch)).toEqual(forbidden);
     expect(await snapshot(channel)).toEqual(before);
     expect(await scene(channel, irl.key)).toEqual(irl);
   });

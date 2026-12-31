@@ -105,7 +105,7 @@ async function open({ waitForForm = true } = {}) {
   window.history.replaceState(null, "", "#widgets");
   const view = renderDashboard(<>
     <Toasts /><LiveAsk channelId="1234" channelName="Fixture Channel" /><SaveBar activeSection="widgets" />
-    <section data-panel="widgets"><WidgetsSection channelId="1234" active role="owner" /></section>
+    <section data-panel="widgets"><WidgetsSection channelId="1234" active /></section>
   </>);
   if (waitForForm) await waitFor(() => expect(input("Name")).toBeInTheDocument());
   const poll = async () => {

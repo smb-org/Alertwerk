@@ -22,8 +22,11 @@
 .sc-state[data-state=connected] i{border-color:var(--color-ev-points);background:var(--color-ev-points)}
 .sc-state[data-state=unknown] i{border-style:dashed}
 .sc-actions{grid-area:actions;display:flex;justify-content:flex-end;gap:8px}
-.sc-actions button,.mt-page a.sc-edit{display:inline-flex;align-items:center;justify-content:center;height:36px;min-height:36px;padding:0 14px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.sc-actions button,.mt-page a.sc-edit,.sc-delete-gap{display:inline-flex;align-items:center;justify-content:center;height:36px;min-height:36px;padding:0 14px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
 .sc-actions button:disabled{background:transparent;color:var(--color-muted)}
+.sc-actions .sc-delete:not(:disabled){color:var(--color-danger)}
+/* Hält in der ersten Zeile den Platz von „Löschen“, damit die Spalten bündig bleiben. */
+.sc-delete-gap{box-sizing:border-box;visibility:hidden}
 .mt-page a.sc-edit:hover{border-color:var(--color-line-ctl)}
 .sc-note{grid-column:1/-1;margin:0;color:var(--color-muted);font-size:13px}
 .mt-page input.sc-url{width:100%;max-width:640px;font-family:var(--font-mono)}

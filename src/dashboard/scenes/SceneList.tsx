@@ -36,6 +36,7 @@ interface SceneListProps {
   onToggle: (alertId: number) => void;
   onPicksSeveral: (picksSeveral: boolean) => void;
   onOpen: (alert: EditorAlert) => void;
+  onOpenWidget: (id: number) => void;
   onSolo: (isSolo: boolean) => void;
   onAddWidget: (widget: WidgetView) => void;
   onMoveTopfi: () => void;
@@ -46,7 +47,7 @@ interface SceneListProps {
  * Was in der Szene liegt und was nicht. Das Auge schaltet nur im Entwurf; ein Klick auf die Zeile wählt aus.
  */
 export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, isSolo, edits,
-  onSelect, onToggle, onPicksSeveral, onOpen, onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
+  onSelect, onToggle, onPicksSeveral, onOpen, onOpenWidget, onSolo, onAddWidget, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
   const [query, setQuery] = useState("");
   const { isReady, isLocked, switchOn, topfiMoving } = edits;
   /** Was sich an einer Zeile beim Speichern ändert, in Worten; der gespeicherte Stand trägt nichts davon. */
@@ -110,16 +111,17 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
           <WidgetEye widget={widget} isOn={isOn} isSavedOn={isSavedShown(widget)} isLocked={isLocked} inScene={inScene}
             change={change ?? undefined}
             onSwitch={(on) => switchOn([target], on)} />
+          <WidgetOpen widget={widget} isLocked={isLocked} onOpen={onOpenWidget} />
         </div>;
       })}
       {isTopfiHere && showsTopfi && <div {...row("topfi")} role="group" aria-label={`Topfi, ${topfiText}`}>
         <span className="scene-eye-space" />
         <div className="scene-list-title"><strong>Topfi</strong><span className="scene-list-sub">
           {topfiChange ? <Mark text={topfiText} /> : topfiText}</span></div>
-        <a className="scene-list-action" href={hashOf("topfi")} aria-label="Einstellung von Topfi" onClick={(event) => {
+        <a className="scene-open" href={hashOf("topfi")} aria-label="Einstellung von Topfi" title="Einstellung von Topfi" onClick={(event) => {
           event.stopPropagation();
           followView(event, onOpenTopfiSettings);
-        }}>Einstellung</a>
+        }}><EditIcon /></a>
       </div>}
       {foundAlerts.length > 0 && <h3>Alerts</h3>}
       {foundAlerts.map((alert) => {
@@ -156,6 +158,7 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
               <span className="scene-list-sub">{change ? <Mark text={change} /> : "Widget"}</span></div>
             <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${widget.name}`} aria-disabled={isLocked || undefined}
               {...onceClicked(() => { if (!isLocked) onAddWidget(widget); })}>Hinzufügen</button>
+            <WidgetOpen widget={widget} isLocked={isLocked} onOpen={onOpenWidget} />
           </div>;
         })}
         {!isTopfiHere && showsTopfi && <div className="scene-away-row" data-away-id="topfi" role="group" aria-label="Topfi, nicht in dieser Szene"
@@ -164,6 +167,8 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
             <span className="scene-list-sub">liegt in „{nameOf(topfiScene) ?? "einer anderen Szene"}“</span></div>
           <button type="button" className="scene-list-action" aria-label="Hierher legen: Topfi" aria-disabled={topfiMoving || isLocked || undefined}
             {...onceClicked(() => { if (!isLocked) onMoveTopfi(); })}>Hierher legen</button>
+          {/* Ohne Stift: Der Platz bleibt frei, damit die Knöpfe davor bündig stehen. */}
+          <span className="scene-open" aria-hidden="true" />
         </div>}
         {isAwayEmpty && <p className="scene-list-none">Alle Widgets und Topfi liegen hier.</p>}
       </div>
@@ -192,6 +197,13 @@ function WidgetEye({ widget, isOn, isSavedOn, isLocked, inScene, change, onSwitc
         {change ? <><Mark text={change} />{!isOn && reason !== null && <> · <span id={stateId}>{reason}</span></>}</>
           : <span id={stateId}>{isOn ? "eingeblendet" : reason ?? "ausgeblendet"}</span>}</span></span></div>
   </>;
+}
+
+/** Der Stift eines Widgets führt zu seinen Einstellungen unter „Widgets“. */
+function WidgetOpen({ widget, isLocked, onOpen }: { widget: WidgetView; isLocked: boolean; onOpen: (id: number) => void }) {
+  const label = `${widget.name} bearbeiten`;
+  return <button type="button" className="scene-open" aria-label={label} title={label} aria-disabled={isLocked || undefined}
+    onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(widget.id); }}><EditIcon /></button>;
 }
 
 /** Wie „Entwurf“ bei Regeln: ein Kästchen um die Worte, nicht nur eine Farbe. */

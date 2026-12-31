@@ -26,8 +26,8 @@ export function useLoadedTrash(channelId: string): TrashedMedia[] | undefined {
 }
 
 /** The media that were deleted and can still be brought back. Shown only while there is one. */
-export function MediaTrash({ channelId, canPurge, active, onPurged, share }:
-  { channelId: string; canPurge: boolean; active: boolean; onPurged: () => void; share?: Usage["trashed"] }) {
+export function MediaTrash({ channelId, active, onPurged, share }:
+  { channelId: string; active: boolean; onPurged: () => void; share?: Usage["trashed"] }) {
   const cardRef = useRef<HTMLElement>(null);
   const trash = useQuery({
     queryKey: keys.mediaTrash(channelId),
@@ -58,7 +58,7 @@ export function MediaTrash({ channelId, canPurge, active, onPurged, share }:
     {media ? <>
       <p className="media-trash-intro">Gelöschte Medien bleiben 30 Tage hier und zählen so lange zur Belegung{share ? `, zurzeit ${trashShare(share)}` : ""}.</p>
       <ul className="media-trash-list">
-        {media.map((item) => <TrashItem key={item.id} item={item} loadedAt={trash.dataUpdatedAt} channelId={channelId} canPurge={canPurge}
+        {media.map((item) => <TrashItem key={item.id} item={item} loadedAt={trash.dataUpdatedAt} channelId={channelId}
           onGone={() => moveFocus(item)} onPurged={onPurged} />)}
       </ul>
     </> : <p className="media-empty">Der Papierkorb konnte nicht geladen werden. {" "}
@@ -67,8 +67,8 @@ export function MediaTrash({ channelId, canPurge, active, onPurged, share }:
 }
 
 /** `loadedAt`: when the list arrived, the moment the time left is counted from. */
-function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { item: TrashedMedia; loadedAt: number;
-  channelId: string; canPurge: boolean; onGone: () => void; onPurged: () => void }) {
+function TrashItem({ item, loadedAt, channelId, onGone, onPurged }: { item: TrashedMedia; loadedAt: number;
+  channelId: string; onGone: () => void; onPurged: () => void }) {
   const write = useWrite<Action, { error?: unknown }>({
     channelId,
     resource: "media",
@@ -116,8 +116,8 @@ function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { 
     <div className="media-trash-actions">
       <button type="button" className="cl-link" disabled={write.isPending} aria-label={`Zurückholen: ${item.name}`}
         onClick={() => { void run("restore"); }}>Zurückholen</button>
-      {canPurge && <button type="button" className="cl-link danger" disabled={write.isPending}
-        aria-label={`Endgültig löschen: ${item.name}`} onClick={() => { void run("purge"); }}>Endgültig löschen</button>}
+      <button type="button" className="cl-link danger" disabled={write.isPending}
+        aria-label={`Endgültig löschen: ${item.name}`} onClick={() => { void run("purge"); }}>Endgültig löschen</button>
     </div>
   </li>;
 }

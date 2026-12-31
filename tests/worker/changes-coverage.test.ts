@@ -451,7 +451,7 @@ const CALLS: Record<string, Call> = {
     const overlay = await newOverlay(channel);
     return { method: "PUT", path: `/overlays/${String(overlay.key)}`, body: { name: "Umbenannt", ...identity(overlay) } };
   } },
-  "Szene löschen": { action: "delete", kinds: ["overlay"], ownerOnly: true, write: async (channel) => {
+  "Szene löschen": { action: "delete", kinds: ["overlay"], write: async (channel) => {
     const overlay = await newOverlay(channel);
     return { method: "DELETE", path: `/overlays/${String(overlay.key)}`, body: identity(overlay) };
   } },
@@ -506,7 +506,7 @@ const CALLS: Record<string, Call> = {
     ({ method: "DELETE", path: await newMedium(channel) }) },
   "Medium zurückholen": { action: "restore", kinds: ["media"], origin: "restore", write: async (channel) =>
     ({ method: "POST", path: `${await trashedMedium(channel)}/restore` }) },
-  "Medium endgültig löschen": { action: "purge", kinds: ["media"], ownerOnly: true, write: async (channel) => {
+  "Medium endgültig löschen": { action: "purge", kinds: ["media"], write: async (channel) => {
     const path = await trashedMedium(channel);
     return { method: "POST", path: `${path}/purge`, body: { trashed_at: await trashedAt(channel, path) } };
   } },

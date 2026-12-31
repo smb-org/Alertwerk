@@ -74,7 +74,7 @@ describe("Eine Frage je Aktion", () => {
           expires_at: Date.now() + 86_400_000 }] });
       }));
       vi.stubGlobal("confirm", vi.fn(() => true));
-      renderDashboard(<><MediaTrash channelId="1234" canPurge active onPurged={() => undefined} />{ask}</>, liveClient());
+      renderDashboard(<><MediaTrash channelId="1234" active onPurged={() => undefined} />{ask}</>, liveClient());
       fireEvent.click(await screen.findByRole("button", { name }));
       await confirmQuestion();
       await waitFor(() => expect(calls).toContain(`POST /api/c/1234/media/1/${action}`));

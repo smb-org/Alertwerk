@@ -33,6 +33,12 @@
 .wg-scenes li{display:flex;min-width:0;max-width:100%}
 .wg-scenes button{max-width:28ch;min-height:36px;overflow:hidden;padding:0 2px;border:0;background:transparent;color:var(--color-ink);font-size:13px;white-space:nowrap;text-overflow:ellipsis;text-decoration:underline;text-underline-offset:3px}
 
+/* Zum Hinzufügen Knöpfe mit Rahmen, abgesetzt von den Sprüngen darüber. */
+.wg-scenes[data-add]{gap:8px 12px;margin-top:0}
+.wg-scenes[data-add] ul{gap:8px}
+.wg-scenes[data-add] button{min-height:32px;padding:0 10px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);text-decoration:none}
+.wg-scenes[data-add] button:hover{border-color:var(--color-line-ctl)}
+
 /* Liste aller Widgets neben dem gewählten */
 .wg-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:20px 32px;align-items:start}
 .wg-layout[data-list]{grid-template-columns:240px minmax(0,1fr)}
@@ -99,7 +105,7 @@
   .wg-switch .wg-toggle,.wg-input button,.mt-page .wg-input input{height:44px;min-height:44px}
   .wg-input select,.wg-style select,.wg-style .color-field-open,.mt-page :is(.wg-style .property-field input,.wg-sentence .wg-number){height:44px}
   .wg-background p{line-height:44px}
-  .wg-state,.wg-switch .wg-link,.wg-scenes button{min-height:44px}
+  .wg-state,.wg-switch .wg-link,.wg-scenes button,.wg-scenes[data-add] button{min-height:44px}
   /* Der Grund an einem Listenfeld oder halb breiten Feld braucht hier zwei Zeilen. */
   :is(.wg-list,.wg-pair) .wg-help{min-height:40px}
   .wg-list .wg-help{scroll-margin-bottom:150px}
