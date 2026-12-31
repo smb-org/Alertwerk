@@ -4,7 +4,7 @@ Entwurf. Baut auf [szenen.md](szenen.md) und [widgets-und-hot-words.md](widgets-
 
 Kennzeichen: **(E)** vom Nutzer entschieden. **(V)** Vorschlag, noch änderbar. **(U)** nicht am Code geprüft. Belege als `Datei:Zeile`.
 
-**Verbindlich sind Ablauf und grundsätzlicher Aufbau (E):** Liste links, Szenenbild in der Mitte, Einstellungen rechts, Leiste mit „Hinzufügen“ und „Testen“. **Aussehen, Abstände, Dichte, Wortlaut und Details sind offen.** Die Prototypen waren Wegwerfware zum Ausprobieren des Ablaufs, kein Bild des fertigen Editors; alle Texte in Anführungszeichen hier sind Arbeitswortlaut. Vor dem Bau der Oberfläche steht ein eigener Gestaltungsschritt, siehe „Reihenfolge“.
+**Verbindlich sind Ablauf und Aufbau (E):** Liste links, Szenenbild in der Mitte, Einstellungen rechts. Aussehen, Dichte und Wortlaut legt die abgenommene Vorlage fest, siehe „Gestaltung“. Ihr Code ist Wegwerfware; gebaut wird mit den Bausteinen aus [DESIGN.md](../../DESIGN.md).
 
 ## Ziel und Warum
 
@@ -34,9 +34,23 @@ Heute geht das nur halb. Ein Widget legt man unter „Widgets“ an, und es lieg
 
 - **Links „In dieser Szene“:** nur, was hier liegt, in Gruppen Widgets, Alerts, Topfi. Je Zeile: Auge, Name, Zustand, „Entfernen“.
 - **Mitte:** die Bühne. **Ausgeschaltetes fehlt dort, auch wenn seine Zeile gewählt ist (E).** Nur sein Umriss erscheint, und nur in drei Fällen: beim Überfahren der Zeile, bei Tastaturfokus auf der Zeile, und solange der Fokus in einem seiner Platz- oder Größenfelder steht. Heute erscheint es blass, sobald es markiert ist ([szenen.md](szenen.md), „Oberfläche“); das entfällt.
-- **Rechts:** Einstellungen des Gewählten. Ohne Auswahl die der Szene: Format und Größe, Hintergrund, Adresse.
-- **Leiste:** „Hinzufügen“, „Testen“, „Gespeicherten Stand zeigen“. „Speichern“ und „Verwerfen“ bleiben, wo sie heute sind.
-- **Beide Seitenspalten lassen sich einklappen (V).** Der Zustand wird je Browser gemerkt und ändert keine Daten. Die Bühne wächst, bis die Höhe begrenzt (aus `src/dashboard/styles/scene.css:2-3` gerechnet etwa 940 × 528 bei 1519 × 739, nicht gemessen).
+- **Rechts:** Einstellungen des Gewählten. Ohne Auswahl die der Szene: Name, Format und Größe, Adresse. Eine Szene öffnet ohne Auswahl.
+- **Kopf:** „Gespeicherten Stand zeigen“ und „Testen“. „Speichern“ und „Verwerfen“ bleiben im Kopf der Seite.
+- **„Testen“ (E):** öffnet das Fenster „Alert testen“, so breit wie die rechte Spalte und über ihr, sodass vom Szenenbild nichts verdeckt ist. Darin die Alerts, die mit dem Entwurf in dieser Szene liegen, der Haken „Auch in OBS abspielen“ (anfangs aus) und ein Satz, der sagt, was geschieht. Einzelheiten unter „Testen“.
+- **Beide Seitenspalten lassen sich einklappen (E).** Der Zustand wird je Browser gemerkt und ändert keine Daten. Die Bühne wächst, bis die Höhe begrenzt.
+
+### Gestaltung (E)
+
+Abgenommen an Bildern für 1519 × 739 und 390 px:
+
+- **„Hinzufügen“ sitzt am Kopf der Liste „In dieser Szene“**, dort, wo das Hinzugefügte landet. Ist die Liste eingeklappt, rückt der Knopf neben ihren Schalter über das Szenenbild. In einer leeren Szene ist er die Hauptaktion; einen zweiten Knopf gibt es nicht.
+- **Das Fenster „Hinzufügen“ ist immer 660 × 480 px groß**, bis 899 px so breit wie der Bildschirm bei fester Höhe. Titel, Suche und Spaltenköpfe stehen fest, die Einträge rollen je Spalte. Links „Vorhandenes dazuholen“ mit dem Filter Alle, Widgets, Alerts; rechts „Neu anlegen“. Schmal zeigt ein Umschalter eine der beiden Spalten.
+- **Jede Zeile der Liste trägt ein ✕**, immer sichtbar. Entferntes bleibt durchgestrichen stehen; an der Stelle des ✕ steht „Zurückholen“.
+- **Rechts stehen die Einstellungen jeder Widget-Art**, also alles, was ihre Seite unter „Widgets“ einstellt. Oft Gebrauchtes ist offen, der Rest eingeklappt und nennt in seiner Zeile den Stand. Bilder wählt man aus einer Liste mit Vorschau.
+- Unter dem Szenenbild stehen der Hintergrund und „Nur Gewähltes“. Rechts ohne Auswahl: Name, Format und Größe, Adresse der Szene.
+- **Vorschau der Einträge (V):** Das Szenenbild zeichnet von „Text und Bild“ den rechts gewählten Eintrag. Eine eigene Vorschau rechts steht nur, wenn das Szenenbild das Widget nicht zeigt (aus) oder nicht daneben steht (eine Spalte).
+- **Name von „Text und Bild“ (V):** steht in der eingeklappten Gruppe „Name, Format, Zeitplan“; direkt nach dem Anlegen ist sie offen.
+- Der Name der Szene im Kopf ist eine Überschrift, kein Menü zum Wechseln.
 
 ### Begriffe (V)
 
@@ -52,7 +66,7 @@ Heute geht das nur halb. Ein Widget legt man unter „Widgets“ an, und es lieg
 
 ### Hinzufügen
 
-Ein Knopf öffnet ein Fenster mit Suchfeld und zwei deutlich getrennten Teilen:
+Ein Knopf öffnet ein Fenster mit Suchfeld und zwei deutlich getrennten Teilen (Größe und Lage unter „Gestaltung“):
 
 - **Vorhandenes dazuholen:** alles, was nicht in dieser Szene liegt, mit dem Hinweis, wo es sonst liegt. Es kommt als Referenz dazu **(E)**: Inhalt gilt überall, Platz und Auge je Szene. Das ist eine Änderung im Entwurf.
 - **Neu anlegen** ist eine eigene, sofort abgeschlossene Aktion: Das Neue wird gleich gespeichert, steht in der Bibliothek, liegt in keiner Szene und kommt in den Entwurf der offenen Szene. **In der Szene gilt es erst mit „Speichern“.** Nach „Verwerfen“ bleibt es in der Bibliothek; die Oberfläche sagt das beim Anlegen und beim Verwerfen und nennt den Weg dorthin.
@@ -61,6 +75,18 @@ Ein Knopf öffnet ein Fenster mit Suchfeld und zwei deutlich getrennten Teilen:
 - **Neuer Alert:** Name, Vorlage, „Ausgelöst durch“. Mit Auslöser entsteht die Regel dazu, am Ende ihrer Liste. Angeboten werden nur einfache Auslöser, die ohne weitere Angaben eine gültige Regel ergeben **(U: welche das genau sind)**; Chat-Befehle bleiben bei „Regeln“, weil sie einen Chat-Platz brauchen (`src/index.ts:1334-1350`). Alles Weitere über „Im Alert-Editor bearbeiten“.
 - **„Hier als Kopie“ (V)** macht aus einem Widget, das auch woanders liegt, ein eigenes für diese Szene: Neuanlage wie oben, und im Entwurf ersetzt die Kopie das Original in dieser Szene. Nur Widgets, nicht Hot Words, nicht Alerts.
 - Hinzugefügtes liegt am Standardplatz (`DEFAULT_WIDGET_PLACE`, `src/shared/widgets.ts:18`; ein Alert an seinem Platz aus `frame`) und ist an. Ein Widget, das nichts zu zeigen hat oder keinen Chat-Platz hat, bleibt wie heute aus und nennt den Grund.
+- **Selbst einschalten (V):** Solange niemand das Auge eines eben hinzugefügten Widgets angefasst hat, ist es „an, sobald es geht“: Fällt der Grund weg (der erste Eintrag, die Adresse), zeigt die Zeile es als an. Entschieden wird beim Speichern auf dem Server; geht es dann doch nicht, bleibt es aus, alles andere wird gespeichert, und die Oberfläche meldet den Grund. Ein gespeichert ausgeschaltetes Widget schaltet sich nie von selbst ein.
+
+### Testen (E)
+
+- **Ohne Haken** spielt der gewählte Alert nur im Szenenbild, an seinem Platz und in seiner Größe aus dem Entwurf, also auch ungespeichert, einmal und mit Ton und Stimme wie im Alert-Editor. OBS bekommt nichts, und es gibt keine Live-Rückfrage. Gespielt wird der gespeicherte Alert; ungespeichert sein kann nur, was die Szene hält (Platz, Auge, hinzugefügt).
+- **Mit Haken** spielt er zusätzlich in OBS, über den vorhandenen Testweg und mit der Live-Rückfrage wie im Alert-Editor. Dort gilt der gespeicherte Stand, und er spielt in **allen** Szenen, in denen er gespeichert an ist; der Satz nennt sie und sagt, wenn die Szene Ungespeichertes hat. Ist er gespeichert nirgends an, sagt der Satz das, und er spielt nur im Szenenbild.
+- Das Abspielen ist dasselbe wie im Alert-Editor (`src/dashboard/editor/playback.ts`, `preview-voice.ts`, `ScenePreview.tsx`, die Uhr aus `Timeline.tsx`), nicht nachgebaut.
+- **Während des Abspielens** heißt der Knopf „Anhalten“ und zeigt den Fortschritt. Im Bild sind die anderen Alerts und Topfi ausgeblendet, Widgets bleiben. Ein ausgeschalteter Alert spielt im Bild, wo er spielen würde. Die Bühne nimmt währenddessen kein Ziehen an; wer den spielenden Alert über die Zahlenfelder verschiebt, entfernt oder die Größe der Szene ändert, hält an.
+- **„Anhalten“ hält nur das Szenenbild an.** Einen Test in OBS kann das Dashboard nicht stoppen (das `stop` in `src/channel/stage.ts:227` geht vom Server an eine verspätete Seite, eine Route dafür gibt es nicht); der Satz sagt das.
+- Szenenwechsel, Verlassen, „Gespeicherten Stand zeigen“ und das Schließen des Fensters halten an, ohne Frage.
+- **Ton:** Der Start geschieht im Klick, damit der Browser den Ton zulässt. Lehnt er trotzdem ab, läuft das Bild, und ein Hinweis bietet „Noch einmal“.
+- **Stimme:** geholt nur im Klick, nie von selbst, je Abspielen höchstens Ansage und Nachricht. Schon erzeugte Texte kosten nichts; neue zählen gegen die vorhandene Grenze je Kanal und Minute (`src/channel/voice-preview.ts:7-12`), die sich Szene und Alert-Editor teilen. Ist sie erreicht, spielt der Alert ohne Stimme und sagt es.
 
 ### Entwurf
 
@@ -68,7 +94,9 @@ Alles, was die Szene betrifft, gilt erst mit „Speichern“, und zwar mit einer
 
 - Jede Zeile sagt, was sich mit dem Speichern ändert (kommt dazu, wird entfernt, wird ein- oder ausgeschaltet, neuer Platz, Inhalt geändert, Topfi zieht hierher).
 - Entferntes bleibt bis zum Speichern sichtbar stehen und lässt sich an Ort und Stelle zurückholen. Nichts springt.
-- Geänderter Inhalt eines Widgets, das auch woanders liegt, sagt, wo er noch gilt, und bietet daneben „Hier als Kopie“.
+- **Entfernen behält:** Was an einem Element ungespeichert geändert war, ist nach dem Zurückholen oder erneuten Hinzufügen wieder da, bis gespeichert, verworfen oder die Szene verlassen wird. Das gilt auch, wenn ein anderer Tab das Element inzwischen entfernt hat; nur ein gelöschter Datensatz nimmt seine Eingaben mit. Für Alerts und Widgets gleich. Gespeichert wird von einem entfernten Element nur das Entfernen.
+- **Inhalt** eines Widgets heißt: Name, Einstellungen und bei einer fremden Seite eine neue Adresse. Er steht rechts getrennt von dem, was nur hier gilt (Auge, Platz), und sagt, wo er noch gilt; daneben steht „Hier als Kopie“. **(E)** Geänderter Inhalt eines Widgets, das im selben Entwurf entfernt ist, wird nicht gespeichert; die Oberfläche sagt das.
+- **Adresse einer fremden Seite:** Das Feld ist immer leer und nennt nur den Host der gespeicherten. Eine getippte Adresse steht bis zum Speichern nur in diesem Feld: in keiner Zeile, keiner Meldung, keinem Namen für Vorleser, keinem Speicher des Browsers und nicht im Verlauf.
 - Szenenwechsel oder Verlassen mit Ungespeichertem fragt: Abbrechen, Verwerfen, Speichern.
 
 ### Spielt nirgends
@@ -78,7 +106,7 @@ Gezählt werden **eingeschaltete** Plätze, nicht liegende.
 - **Beim Ändern:** Wer den letzten eingeschalteten Platz eines Alerts ausschaltet oder entfernt, liest es an der Zeile. Wer eine Szene löscht, liest in der Rückfrage, welche Alerts danach nirgends spielen.
 - **Dauerhaft:** unter „Alerts“ in Galerie und Editor mit direktem Weg in eine Szene, an jeder Regel, die einen solchen Alert auslöst, und im Pult. Die Regel warnt schon heute und zählt dabei eingeschaltete Szenen (`src/dashboard/rules/OutcomesSection.tsx:180`, `:236`), ebenso die Rückfrage beim Löschen einer Szene (`src/dashboard/scenes/use-delete-scene.ts:32-38`); neu sind Galerie, Alert-Editor und Pult. Der Text unterscheidet „liegt in keiner Szene“ und „überall aus“.
 - **Keine Bestätigung durch den Server.** Zwei Tabs können je einen von zwei Plätzen ausschalten, ohne dass einer die Warnung sah. Eine Bestätigung im Auftrag wäre beim Schreiben schon wieder veraltet und müsste jede Route treffen, die einen Platz ändert (Szene speichern, Szene löschen, Zurückholen, Import). Der Zustand ist ungefährlich und umkehrbar: Nichts Falsches geht auf Sendung, das Ereignis steht mit `no_scene` unter „Ereignisse“. Die dauerhafte Warnung zeigt ihn an drei Orten.
-- Der Test eines solchen Alerts ist schon heute abgelehnt (`alert_not_in_scene`, `src/channel/alert-test.ts:44`); die Meldung bekommt den Weg in eine Szene.
+- Der Test eines solchen Alerts in OBS ist schon heute abgelehnt (`alert_not_in_scene`, `src/channel/alert-test.ts:44`); die Meldung bekommt den Weg in eine Szene. Im Szenenbild spielt er trotzdem, siehe „Testen“.
 
 ### Bibliotheken und Pult
 
@@ -128,9 +156,15 @@ Danach gilt: Wo ein Alert an war, liegt er und ist an. Wo er eine Zeile mit `on 
 - **`PUT /overlays/:key/content`** bleibt eine Transaktion, alles oder nichts, ein Eintrag im Verlauf:
   - Alerts bekommen `placed` wie Widgets: `true` legt den Alert hinein (an, soweit `on` nichts anderes sagt), `false` nimmt ihn heraus. `placed` nennt das Ziel und hat nie einen Konflikt.
   - `on` oder ein Platz für einen Alert, der nicht in der Szene liegt und nicht im selben Auftrag hineinkommt: `409 alert_not_placed`. In `main` schreibt der Platz weiter `frame`.
-  - **Widgets bekommen `settings`** als `{from, to}`, je als Ganzes, bei einer fremden Seite auch `address`. Geprüft wird der Inhalt wie bei `PUT /widgets/:id` (`src/channel/widgets/store.ts:96-125`), verglichen wird wie bei Plätzen über Werte, nicht über die Revision: Konflikt ist, wenn die gespeicherten Einstellungen weder `from` noch `to` sind; dann `409 revision_conflict` für das Ganze, und nichts geht auf Sendung. Die Revision taugt hier nicht, weil sie auch steigt, wenn nebenan nur der Platz geändert wurde (`store.ts:231`). **(U)** Ob der gemeinsame Eintrag (`changeElements`) das Geheimnis einer Adresse so führen kann wie der einzelne (`store.ts:119-120`).
-  - `topfi` bekommt `placed: true` mit der erwarteten Quellszene. Liegt er schon hier: Erfolg, nichts zu tun. Liegt er weder hier noch in der erwarteten Szene: Konflikt. Läuft oder wartet ein Auftrag: `409 topfi_busy` für das Ganze. `PUT /topfi/overlay` nimmt dieselbe Erwartung (optional) und geht über denselben Schreibweg (`overlays/move-topfi.ts:19-35`); heute lehnt `…/content` einen Topfi-Platz ab, wenn er nicht hier liegt (`save-content.ts:203-218`).
-  - Reihenfolge: Größe, Einstellungen, Plätze und Hinzugefügtes, einblenden, ausblenden, herausnehmen.
+  - **Widgets bekommen `content`** mit dem neuen `name` und den neuen `settings` (als Ganzes) und dem Fingerabdruck des Stands, den der Sender sah (`from`). Die API nennt ihn je Widget als `content_print`: Name und Einstellungen, ohne Platz, Auge und Adresse. Geprüft und geschrieben wird über denselben Weg wie bei `PUT /widgets/:id` (`src/channel/widgets/store.ts:95-126`). Konflikt ist, wenn der gespeicherte Fingerabdruck ein anderer ist und das Gewünschte nicht schon dasteht; dann `409 revision_conflict` für das Ganze, und nichts geht auf Sendung. Die Revision taugt hier nicht, weil sie auch steigt, wenn nebenan nur der Platz geändert wurde (`store.ts:230`); mitgesendete Altwerte taugen nicht, weil sie die Anfrage verdoppeln. Der Server führt nie zusammen.
+  - Bei einer fremden Seite `address` als `{to, from_revision}`: Die gespeicherte Adresse kennt die Oberfläche nicht, sie nennt die Revision, mit der sie die Adresse zuletzt sah. Konflikt ist, wenn inzwischen eine andere Revision gilt und die gespeicherte Adresse nicht schon die gewünschte ist. `address_revision` gilt für die gespeicherte Adresse, auch wenn sie gerade gesperrt ist (Ursprung von Topfi) und `address_host` deshalb fehlt; sonst ließe sich eine gesperrte Adresse nicht gezielt ersetzen.
+  - **Größe der Anfrage:** Je Widget gilt für Inhalt und Adresse dieselbe Grenze wie bei `PUT /widgets/:id`; die Grenze der ganzen Anfrage wird aus den Grenzen für Alerts und Widgets gerechnet, sodass jeder gültige Entwurf hineinpasst.
+  - **`shown: "auto"`**, nur zusammen mit `placed: true`: Das Widget wird eingeblendet, wenn es am Ende der Transaktion geht. Fehlt der Chat-Platz oder hat es nichts zu zeigen, bleibt es aus, alles andere wird gespeichert, und die Antwort nennt es mit Grund (`not_shown`). Ein ausdrückliches `shown: true` lehnt wie heute das Ganze ab.
+  - Inhalt für ein Widget, das nicht in der Szene liegt und nicht im selben Auftrag hineinkommt: `409 widget_not_placed`. Inhalt neben `placed: false`: `400 validation_failed`.
+  - Der gemeinsame Eintrag im Verlauf (`changeElements`, `src/channel/changes/element.ts:50-60`) führt je Element ein Geheimnis wie der einzelne (`element.ts:122-127`): Von einer neuen Adresse stehen dort nur der Host vorher und nachher.
+  - Geänderter Inhalt geht nach der Transaktion an die Seiten aller Szenen.
+  - `topfi` bekommt `placed: true` mit der erwarteten Quellszene (`from`). Liegt er schon hier: Erfolg, nichts zu tun. Liegt er weder hier noch in der erwarteten Szene: Konflikt. Zieht er um und kommen Platzfelder mit, werden sie je Feld gegen den gespeicherten Platz geprüft wie sonst auch; ein inzwischen anderer Platz ist ein Konflikt. Läuft oder wartet ein Auftrag: `409 topfi_busy` für das Ganze. `PUT /topfi/overlay` nimmt dieselbe Erwartung (optional) und geht über denselben Schreibweg (`overlays/move-topfi.ts:19-35`); heute lehnt `…/content` einen Topfi-Platz ab, wenn er nicht hier liegt (`save-content.ts:203-218`).
+  - Reihenfolge: Größe, Inhalt und Adresse, Plätze und Hinzugefügtes, einblenden, ausblenden, herausnehmen.
 - **`POST /overlays` mit `copy_of`:** kopiert alles, was in der Quelle liegt, samt Auge; heute nur eingeschaltete Alerts (`src/channel/overlays/store.ts:54`, `:63-64`). Eingeblendet ist in der Kopie wie heute kein Widget.
 - **`GET /overlays`:** `alerts` zählt weiter die eingeschalteten; **(V)** dazu die Zahl der liegenden.
 
@@ -138,7 +172,8 @@ Danach gilt: Wo ein Alert an war, liegt er und ist an. Wo er eine Zeile mit `on 
 
 Neuanlage nutzt die vorhandenen Routen, eine nach der anderen; `…/content` legt nichts an (es kennt nur `id` und `record_id`, `save-content.ts:249-286`).
 
-- **Widget oder Alert, Antwort verloren:** Namen sind eindeutig. Ein zweiter Versuch scheitert am Namen (`alert_name_exists`, `admin.ts:957`); die Oberfläche lädt dann die Liste neu und nimmt das Element mit diesem Namen als das angelegte.
+- **Widget, Antwort verloren:** Die Oberfläche lädt die Widgets neu und meldet, dass der Ausgang unklar ist. Sie übernimmt nichts von selbst: Ein Widget gleichen Namens kann aus einem anderen Tab stammen. Steht das gewünschte nun unter „Vorhandenes“, holt man es von dort dazu.
+- **Alert, Antwort verloren:** Namen sind eindeutig. Ein zweiter Versuch scheitert am Namen (`alert_name_exists`, `admin.ts:957`); die Oberfläche lädt dann die Liste neu und bietet den Alert mit diesem Namen zur Auswahl an.
 - **Regel zum neuen Alert:** nach dem Alert, mit dessen `record_id` als Erwartung. Ist der Ausgang unbekannt, lädt die Oberfläche die Regeln neu und legt nur an, wenn noch keine Regel diesen Alert nennt; ein eben angelegter Alert kann keine andere haben.
 - **Regel scheitert endgültig:** Der Alert bleibt, die Meldung sagt „ohne Regel“ und führt zu „Regeln“.
 - Bis zum „Speichern“ der Szene spielt der neue Alert nirgends, auch wenn seine Regel schon greift; das zeigt die Warnung.
@@ -167,15 +202,18 @@ Neuanlage nutzt die vorhandenen Routen, eine nach der anderen; `…/content` leg
 
 ## Live-Rückfrage
 
-Eine Rückfrage je „Speichern“, wie heute. Sie nennt, wenn es zutrifft, dass geänderter Inhalt auch in anderen Szenen gilt. Entwurfsänderungen und Neuanlage fragen nicht: Neues liegt in keiner Szene. Pult und „Testen“ fragen wie heute.
+Eine Rückfrage je „Speichern“, wie heute. Sie nennt, wenn es zutrifft, dass geänderter Inhalt auch in anderen Szenen gilt. Entwurfsänderungen und Neuanlage fragen nicht: Neues liegt in keiner Szene. Das Pult fragt wie heute; „Testen“ fragt nur mit dem Haken für OBS.
 
 ## Zwei Tabs
 
 - Der Vergleich über Werte je Feld bleibt für Plätze und Größe (`save-content.ts:240-246`): Konflikt ist nur, was weder den alten noch den neuen Wert hat.
 - `placed` und `on` sind Ziele. Legen beide Tabs denselben Alert hinein, ist es beim zweiten schon geschehen.
 - Entfernt Tab 1 einen Alert und verschiebt Tab 2 ihn: `alert_not_placed`, der Entwurf in Tab 2 bleibt und nennt die Zeile.
-- Widget-Einstellungen: über Werte wie Plätze; bei Konflikt ist nichts geschrieben. Ein nebenan nur verschobenes Widget ist kein Konflikt.
-- Topfi: über die erwartete Quellszene.
+- **Grundsatz:** Nie fremde Eingaben still überschreiben, nie eigene still verlieren. Ein Konflikt setzt nie von selbst eine neue Grundlage.
+- Widget-Inhalt: Bei Konflikt ist nichts geschrieben. Ein nebenan nur verschobenes Widget ist kein Konflikt. Danach führt die Oberfläche Feld für Feld zusammen (Name und jede Einstellung für sich, eine Liste als ein Feld): Was nur nebenan geändert ist, wird übernommen, was nur hier geändert ist, bleibt. Haben beide dasselbe Feld geändert, zeigt sie den fremden Wert (bei der Adresse nur den Host) und speichert erst nach der Wahl „Meine Eingaben behalten“ oder „Stand von nebenan übernehmen“.
+- **„Widgets“ und Szene im selben Tab:** Die Ansicht „Widgets“ speichert weiter gegen die Revision. Hält eine der beiden Ansichten für ein Widget Eingaben (geändert, getippt und noch nicht hinzugefügt, oder gerade am Speichern), sperrt die andere den Inhalt dieses Widgets und führt hinüber.
+- Topfi: über die erwartete Quellszene und seinen Platz dort. Nach einem Konflikt bleiben Wunsch und Eingaben, die Zeile nennt, wo er jetzt liegt, und gespeichert wird erst nach „Trotzdem hierher legen“.
+- Wird ein Element nebenan aus der Szene genommen, während es hier geändert ist, bleibt seine Zeile mit „Wieder hinzufügen“ und „Änderung verwerfen“, für Widgets wie für Alerts.
 - Wird ein Element nebenan gelöscht, fällt es wie heute aus dem Entwurf, mit Meldung.
 - „Spielt nirgends“ durch zwei Tabs: siehe dort, nur die dauerhafte Warnung.
 
@@ -185,21 +223,22 @@ Eine Rückfrage je „Speichern“, wie heute. Sie nennt, wenn es zutrifft, dass
 |---|---|---|
 | Format und Größe (`SceneSize.tsx`) | ja | rechte Spalte, wenn nichts gewählt ist |
 | Mehrfachauswahl und Gruppenzug (`SceneGroup.tsx`, `scene-selection.ts`) | ja, wie heute nur Alerts | rechte Spalte zeigt die Gruppe |
-| Suche in der Liste (`SceneList.tsx:63`) | ja | über der Liste; das Fenster „Hinzufügen“ hat seine eigene |
-| „Gespeicherten Stand zeigen“ (`use-scene-draft.ts:37`) | ja | Leiste; neu Hinzugefügtes fehlt währenddessen |
-| „Im Editor nur diesen zeigen“ | ja | an der Zeile |
+| Suche in der Liste | ja | über der Liste; das Fenster „Hinzufügen“ hat seine eigene |
+| Stift an der Zeile | nein | Widgets stellt man rechts ein; zum Alert-Editor und zu Topfis Einstellung führt ein Weg rechts |
+| „Gespeicherten Stand zeigen“ | ja | Kopf; neu Hinzugefügtes fehlt währenddessen |
+| „Im Editor nur diesen zeigen“ | ja, als „Nur Gewähltes“ | unter dem Szenenbild |
 | Hilfe zum Platzieren, Einrasten, Alt-Klick | ja | unverändert |
 | „Nicht in dieser Szene“ in der Liste | nein | ersetzt durch „Hinzufügen“ |
 
-Wo genau diese Dinge stehen, klärt der Gestaltungsschritt; fest ist nur, dass sie bleiben.
-
 ## Schmale Bildschirme
 
-Bis 899 px eine Spalte in der Reihenfolge Bühne, Liste, Einstellungen; nichts klebt. Einklappen gibt es dort nicht. „Hinzufügen“ öffnet sich über die volle Breite. Ziele mindestens 44 px. Der Umriss von Ausgeschaltetem erscheint dort bei Fokus auf Zeile oder Feld; Überfahren gibt es nicht. Zielgröße bleibt 1519 × 739: kein waagerechtes Scrollen, kein Scrollen im Scrollen; die Liste wächst mit der Seite.
+Bis 899 px eine Spalte in der Reihenfolge Bühne, Liste, Einstellungen; nichts klebt, die Seite rollt, keine Spalte rollt in sich. Einklappen gibt es dort nicht. „Hinzufügen“ und „Alert testen“ öffnen sich über die volle Breite. Ziele mindestens 44 px. Der Umriss von Ausgeschaltetem erscheint dort bei Fokus auf Zeile oder Feld; Überfahren gibt es nicht. **Weg zu den Einstellungen:** Die gewählte Zeile trägt einen Knopf „Einstellungen“, der zu ihnen führt und den Fokus dorthin setzt; dort führt „Zurück zur Liste“ zur Zeile zurück. Ein hohes Format ist höchstens 70 % der Fensterhöhe hoch.
+
+Zielgröße bleibt 1519 × 739: Dort rollt die Seite nie, weder waagerecht noch senkrecht, auch nicht bei einer Szene im Hochformat; lange Listen und lange Einstellungen rollen in ihrer Spalte, und nichts liegt über etwas anderem. Das Szenenbild wird in die Fläche der mittleren Spalte eingepasst, in Breite und Höhe; ein hohes Format ist also schmaler als die Spalte. **Dazwischen (V):** Von 900 bis 1099 px ist höchstens eine Seitenspalte offen; wer die eine öffnet, klappt die andere ein. Die mittlere Spalte ist neben Seitenspalten nie schmaler als 420 px, und die Zeile unter dem Bild nie breiter als sie.
 
 ## Tastatur und Vorlesen
 
-- Reihenfolge: Liste, Bühne, Einstellungen, Leiste. Eingeklappte Spalten sind aus der Reihenfolge, ihr Knopf nennt den Zustand.
+- Reihenfolge: Kopf, Liste, Bühne, Einstellungen. Eingeklappte Spalten sind aus der Reihenfolge, ihr Knopf nennt den Zustand.
 - Liste: Pfeiltasten wählen, Leertaste schaltet das Auge, Entf entfernt, danach liegt der Fokus auf dem Zurückholen derselben Zeile.
 - Bühne: Pfeiltasten verschieben wie heute; alles geht auch über die Zahlenfelder.
 - „Hinzufügen“: Fokus ins Suchfeld, Pfeiltasten durch die Treffer, Eingabe fügt hinzu, Escape schließt und gibt den Fokus zurück.
@@ -211,10 +250,10 @@ Bis 899 px eine Spalte in der Reihenfolge Bühne, Liste, Einstellungen; nichts k
 - **Migration und Seed:** Stand mit allen Fällen (ohne Zeile, `main` aus, weitere an, weitere aus mit und ohne Platz, ruhende Zeile einer gelöschten Szene): danach keine Zeile weniger, keine geändert, je vorhandenem Alert eine `main`-Zeile. Frischer Kanal: Starter-Alerts liegen in `main`, sind an und spielen.
 - **Verlauf:** Import vor 22, Migration, danach den Import vollständig zurücknehmen: geht, und ein nach dem Import bearbeitetes Element bleibt geschützt. Kein Alert gilt nach der Migration als geändert. Zurückholen eines Stands von vor 22 mit und ohne `main`-Zeile und mit leerer Liste; eines Stands ab 22 mit leerer Liste; eines vor den Szenen gelöschten Alerts.
 - **Export und Import:** Version 1 einspielen (mit und ohne Szenen), Version 2 hin und zurück; ein Test hält fest, dass eine unbekannte Version vor jeder Änderung abgelehnt wird.
-- **`…/content`:** `placed` für Alerts, `alert_not_placed`, Widget-Einstellungen mit Konflikt (nichts geschrieben, keine Nachricht an Seiten) und ohne Konflikt trotz nebenan geändertem Platz, Topfi verlegen (am Ziel, andere Quelle, beschäftigt), alles oder nichts. Dazu Kopie einer Szene mit Ausgeschaltetem, neues Widget ohne Platz, `copy_of` samt Adresse, `POST /rules` mit falscher `record_id`, Zustellung für „liegt nicht in `main`“ und „spielt nirgends“.
+- **`…/content`:** `placed` für Alerts, `alert_not_placed`, Widget-Inhalt mit Konflikt (nichts geschrieben, keine Nachricht an Seiten) und ohne Konflikt trotz nebenan geändertem Platz, der größte gültige Entwurf über den echten Einstieg, `shown: "auto"` ohne Chat-Platz, Topfi verlegen (am Ziel, andere Quelle, anderer Platz, beschäftigt), alles oder nichts. Dazu Kopie einer Szene mit Ausgeschaltetem, neues Widget ohne Platz, `copy_of` samt Adresse, `POST /rules` mit falscher `record_id`, Zustellung für „liegt nicht in `main`“ und „spielt nirgends“.
 - Betroffen vor allem `tests/worker/overlays-*.test.ts`, `changes-overlays.test.ts`, `overlay-delivery.test.ts`, `widgets-scenes.test.ts`. Neue Routen oder Methoden in die Inventur (`tests/worker/changes-coverage.test.ts`).
-- **Dashboard:** reine Module des Entwurfs (`scene-draft.ts`): Alerts hinzufügen und entfernen, Widget-Inhalt, Änderungsanzeige, Abgleich nach Konflikt; „spielt nirgends“ aus `places`; Neuanlage nach verlorener Antwort.
-- **E2E:** hinzufügen (vorhanden und neu), Auge, Umriss von Ausgeschaltetem nur in den drei Fällen, entfernen und zurückholen, letzter eingeschalteter Platz, verwerfen nach Neuanlage, speichern, Wechsel mit Ungespeichertem, Spalten einklappen, Warnung in „Alerts“, an der Regel und im Pult; bei 1519 × 739 und 390 px ohne waagerechtes Scrollen. Neue Specs in `scripts/e2e-groups.json`; `scene.spec.ts` und `szenen-ansicht.spec.ts` ändern sich stark.
+- **Dashboard:** reine Module des Entwurfs (`scene-draft.ts`): Alerts hinzufügen und entfernen, Entfernen und Zurückholen mit behaltenen Änderungen, Widget-Inhalt, Änderungsanzeige, Zusammenführen nach Konflikt, Abruf aus einem zweiten Tab mit anschließendem Wiederhinzufügen; „spielt nirgends“ aus `places`; Neuanlage nach verlorener Antwort; die getippte Adresse einer fremden Seite steht in keinem erzeugten Text.
+- **E2E:** hinzufügen (vorhanden und neu), Auge, Umriss von Ausgeschaltetem nur in den drei Fällen, entfernen und zurückholen, letzter eingeschalteter Platz, verwerfen nach Neuanlage, speichern, Wechsel mit Ungespeichertem samt abgebrochener Live-Rückfrage, „Testen“ ohne und mit Haken, Spalten einklappen, Warnung in „Alerts“, an der Regel und im Pult; bei 1519 × 739 (auch Hochformat) und 390 px ohne waagerechtes Scrollen, bei 390 px der Weg von der Zeile zu den Einstellungen und zurück. Neue Specs in `scripts/e2e-groups.json`; `scene.spec.ts` und `szenen-ansicht.spec.ts` ändern sich stark.
 - **Von Hand in OBS:** Ein aus der ersten Szene entfernter Alert spielt dort nicht mehr; geänderter Widget-Inhalt erscheint erst nach „Speichern“.
 
 ## Reihenfolge
@@ -222,9 +261,12 @@ Bis 899 px eine Spalte in der Reihenfolge Bühne, Liste, Einstellungen; nichts k
 Vor dem ersten Release mit Schema 22 einmal exportieren, als Sicherung der Konfiguration.
 
 1. **Modell (klein, kann sofort beginnen, für sich nutzbar).** Migration 22, Seed, die Lesestellen, `placed` für Alerts in `…/content`, Kopie einer Szene, Vergleichsregel und alte Stände im Verlauf, Export Version 2, neue Widgets und Alerts ohne Szene. Die heutige Oberfläche zieht nur so weit nach, dass sie stimmt: Alerts bekommen in der heutigen Liste „Hinzufügen“ und „Entfernen“ wie Widgets, dazu die Warnung „spielt nirgends“ unter „Alerts“, an der Regel und im Pult. Kein neues Aussehen. Danach kann der Nutzer Alerts schon aus Szenen nehmen.
-2. **Gestaltung (parallel zu 1, vor 3).** Ein ausgearbeitetes Bild des Editors bei 1519 × 739 nach [DESIGN.md](../../DESIGN.md), mit den wichtigsten Zuständen: nichts gewählt, Widget gewählt, Alert gewählt, Ausgeschaltetes mit Umriss, Fenster „Hinzufügen“, ungespeicherte Änderungen samt Entferntem, Spalten eingeklappt, leere Szene, dazu die schmale Fassung. Der Nutzer nimmt es ab; Wortlaut, Dichte und die Plätze der Funktionen aus „Weggelassenes“ werden dort festgelegt. Ohne Abnahme wird keine Oberfläche gebaut.
-3. **Editor.** Aufbau in drei Spalten, einklappbar, Fenster „Hinzufügen“ für Vorhandenes, Topfi verlegen im Entwurf (mit erwarteter Quelle), Widget-Inhalt in der rechten Spalte (`settings` in `…/content`), Änderungsanzeige, neue Begriffe, schmale Bildschirme, Tastatur. Herausnehmen und vor dem Speichern wieder Hinzufügen behält frühere ungespeicherte Änderungen desselben Elements, für Alerts und Widgets gleich; heute gehen sie bei beiden verloren.
-4. **Neuanlage in der Szene.** „Neu anlegen“ für Widgets und Alerts samt Regel (`record_id` in `POST /rules`), „Hier als Kopie“ (`copy_of`).
+2. **Gestaltung (vor 3).** Ein ausgearbeitetes Bild des Editors bei 1519 × 739 nach [DESIGN.md](../../DESIGN.md) mit den wichtigsten Zuständen und der schmalen Fassung, das der Nutzer abnimmt. Das Ergebnis steht unter „Gestaltung“.
+3. **Editor, in drei Lieferungen, je für sich nutzbar.** Ein Release folgt erst, wenn alle da sind.
+   - **Server:** Widget-Inhalt, `shown: "auto"` und Topfi in `…/content`. Additiv, nichts zu sehen.
+   - **Editor:** Aufbau in drei Spalten, einklappbar, Fenster „Hinzufügen“ für Vorhandenes, Liste, Bühne, rechte Spalte, Topfi verlegen im Entwurf, „Entfernen behält“, Frage beim Verlassen, „Testen“, schmale Bildschirme, Tastatur. Den Inhalt eines Widgets stellt man solange unter „Widgets“ ein, rechts führt ein Weg dorthin; „Neu anlegen“ nennt die Wege zu „Widgets“ und „Alerts“.
+   - **Widget-Inhalt:** Einstellungen jeder Art in der rechten Spalte mit denselben Feldern wie unter „Widgets“, Bildauswahl mit Vorschau, neue Widgets im Fenster. Für Alerts nennt „Neu anlegen“ weiter den Weg zu „Alerts“.
+4. **Neuer Alert und Kopie in der Szene.** „Neu anlegen“ für Alerts samt Regel (`record_id` in `POST /rules`), „Hier als Kopie“ (`copy_of` in `POST /widgets`).
 
 ## Was abgelöst wird
 
@@ -234,4 +276,4 @@ Vor dem ersten Release mit Schema 22 einmal exportieren, als Sicherung der Konfi
 
 ## Offene Fragen an den Nutzer
 
-Keine. Offen ist die Abnahme des Bildes aus Schritt 2.
+Keine. Die mit **(V)** markierten Punkte sind Vorschläge und bis zur Umsetzung änderbar.
