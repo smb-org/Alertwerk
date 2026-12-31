@@ -10,6 +10,7 @@ import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 import { ReplaceMediaFile } from "../sections/ReplaceMediaFile";
 import { mediaVolumeLabel } from "../../shared/media-volume";
+import { isTooLoud, loudnessReference } from "../../shared/loudness";
 import { trimRangeLabel, VideoTrimDialog } from "../sections/VideoTrimDialog";
 
 type Filter = "all" | "video" | "image";
@@ -84,6 +85,8 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
   const ready = status === "ready";
   const usable = new Map(media.filter((item) => item.kind === "image" || item.kind === "video").map((item) => [item.id, item]));
   const byId = new Map(media.map((item) => [item.id, item]));
+  // Compared with all videos of the channel, not only those of the list.
+  const reference = loudnessReference(media);
   const unusable = ready ? selected.filter((id) => !usable.has(id)) : [];
   const exactMedia = doc.duration.exact === true && doc.duration.mode === "media";
   const mayCreateList = layer.media_list === undefined && other === null && selected.length >= 1 && doc.duration.exact !== true;
@@ -125,16 +128,17 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
 
   function meta(item: EditorMedia): string {
     if (item.file_missing) return `${kindLabel(item)} · Datei fehlt`;
-    const volume = quietLabel(item);
-    const loudness = volume ? ` · ${volume}` : "";
+    const loudness = soundNotes(item).map((part) => ` · ${part}`).join("");
     const trim = mediaTrim(item);
     if (trim) return `${kindLabel(item)} · ${trimRangeLabel(trim)}${loudness}`;
     const length = item.kind === "video" ? effectiveDurationMs(item) : null;
     return `${kindLabel(item)}${length !== null && length > 0 ? ` · ${seconds(length)} s` : ""}${loudness}`;
   }
 
-  function quietLabel(item: EditorMedia): string | null {
-    return item.kind === "video" ? mediaVolumeLabel(item.volume) : null;
+  /** A volume of its own and „deutlich lauter“. */
+  function soundNotes(item: EditorMedia): string[] {
+    const volume = item.kind === "video" ? mediaVolumeLabel(item.volume) : null;
+    return [volume, isTooLoud(item, reference) ? "deutlich lauter als die anderen" : null].filter((part) => part !== null);
   }
 
   const trimmingMedia = trimming === null ? undefined : media.find((item) => item.id === trimming && item.kind === "video");
@@ -175,7 +179,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
           const text = note(item);
           const previewing = previewMedia?.layerId === layer.id && previewMedia.mediaId === item.id;
           const describedBy = `${ids}-meta-${String(item.id)}${text ? ` ${ids}-note-${String(item.id)}` : ""}`;
-          return <li key={item.id} className={`media-checklist-row${item.file_missing ? " is-nofile" : mediaTrim(item) ? " is-trimmed" : quietLabel(item) ? " is-quiet" : ""}${previewing ? " is-shown" : ""}`}>
+          return <li key={item.id} className={`media-checklist-row${item.file_missing ? " is-nofile" : mediaTrim(item) ? " is-trimmed" : soundNotes(item).length > 0 ? " is-quiet" : ""}${previewing ? " is-shown" : ""}`}>
             <label className="media-checklist-pick">
               <input type="checkbox" data-media-option={item.id} checked={selectedSet.has(item.id)}
                 disabled={full && !selectedSet.has(item.id)}
@@ -214,6 +218,6 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
       onClick={(event) => { if (!onOpenMedia) return; event.preventDefault(); onOpenMedia(); }}>
       Neue Dateien in der Mediathek hochladen →
     </a>
-    {trimmingMedia && <VideoTrimDialog channelId={channelId} media={trimmingMedia} onClose={() => setTrimming(null)} />}
+    {trimmingMedia && <VideoTrimDialog channelId={channelId} media={trimmingMedia} library={media} onClose={() => setTrimming(null)} />}
   </section>;
 }

@@ -107,7 +107,7 @@ describe("Rückfall von Schema 19", () => {
     const newRun = await liveRun(channel);
     expect(newRun).toBeLessThan(oldRun);
 
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "20" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "21" }]);
   });
 });
 
@@ -337,7 +337,7 @@ describe("Rückfall auf v0.12.0 nach gesammeltem Speichern", () => {
       seqBefore);
     expect(new Set(elements.map(({ version }) => version))).toEqual(new Set(earlier.map(({ version }) => version)));
     expect(await kvKeys()).toEqual(keysBefore);
-    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "20" }]);
+    expect(await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'")).toEqual([{ value: "21" }]);
 
     await restore(channel, elements[0]!.seq as number);
     expect((await call(channel, "GET", "/overlays")).overlays).toContainEqual(expect.objectContaining({ key, w: 1_280, h: 720 }));

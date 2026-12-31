@@ -76,7 +76,7 @@ async function restore(channel: Channel, seq: number, more: Json = {}): Promise<
 describe("before migration 18", () => {
   it("starts an empty channel through every migration", async () => {
     const channel = await addChannel();
-    expect(await kv(channel, "schema_version")).toBe("20");
+    expect(await kv(channel, "schema_version")).toBe("21");
     expect(await readsChat(channel)).toBe(false);
     expect(await readsChat((await newWidget(channel), channel))).toBe(true);
   });

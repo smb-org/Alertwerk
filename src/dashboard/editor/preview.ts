@@ -30,6 +30,8 @@ export interface EditorMedia {
   trim_end_ms?: number | null;
   /** Volume of a video (`GET /media`), 0..1; missing or `null` means unchanged. */
   volume?: number | null;
+  /** Measured loudness of a video (`GET /media`); missing or `null` means never measured. */
+  loudness?: import("../../shared/loudness").MediaLoudness | null;
   url: string;
   used_by?: Array<{ name: string }>;
   /** `GET /media`: die Datei ist nicht mehr gespeichert. */

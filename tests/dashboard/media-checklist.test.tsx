@@ -394,6 +394,16 @@ describe("Zuschneiden aus der Medienliste", () => {
     expect(store.getSnapshot().canUndo).toBe(false);
   });
 
+  it("marks videos that are louder than the others of the channel", () => {
+    const measured = (id: number, lufs: number) => ({ ...item(id, "video", `clip-${String(id)}.webm`, 5_000),
+      loudness: { state: "ok" as const, lufs } });
+    setup([video("a", 3)], { media: [measured(3, -10), measured(7, -20), measured(8, -20), measured(9, -20)] });
+    const row = (id: number) => option(id).closest("li")!;
+    expect(row(3).textContent).toContain("5 s · deutlich lauter als die anderen");
+    expect(row(3).classList.contains("is-quiet")).toBe(true);
+    expect(row(7).textContent).not.toContain("lauter");
+  });
+
   it("marks quieter videos in their row", () => {
     setup([video("a", 3)], { media: [{ ...item(3, "video", "leise.webm", 5_000), volume: 0.5 },
       { ...trimmed(7, "beides.webm", 40_000, 5_000, 20_000), volume: 0 }, item(8, "video", "voll.webm", 5_000)] });

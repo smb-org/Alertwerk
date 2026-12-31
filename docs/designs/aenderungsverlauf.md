@@ -87,7 +87,7 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 | `after_print` | Fingerabdruck des Inhalts danach, ohne Position, `revision` und Zeitstempel |
 
 - Gespeichert wird nur der Stand davor. Der Stand danach ist der `before` der nächsten Änderung desselben Elements oder der aktuelle Datensatz.
-- `before` enthält alle Spalten, die zum Element gehören, auch `id`, `record_id`, `position` und `revision`, aber nicht `media_last_id`/`media_next_id`.
+- `before` enthält alle Spalten, die zum Element gehören, auch `id`, `record_id`, `position` und `revision`, aber nicht `media_last_id`/`media_next_id`. Bei Medien fehlen `r2_key` und der abgeleitete Messwert `loudness` ([videolautheit.md](videolautheit.md)); eine Messung schreibt keinen Eintrag.
 - **„Seitdem unverändert“** heißt: Der heutige Inhalt passt zu `after_print`. Das stimmt auch nach reinem Umsortieren und nach Schreibzugriffen ohne Verlauf (Abschnitt 12, Schritt 0).
 - Index auf (`element_kind`, `element_key`, `seq`). Die Liste liest `before` nicht mit.
 - **Listenmitglieder:** Beim Hinzufügen und Entfernen stehen nur die betroffenen Mitglieder im Eintrag, bei einem bereits vorhandenen Mitglied samt altem Wert. Beim Löschen der Liste steht die ganze Mitgliederliste darin.

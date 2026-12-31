@@ -92,7 +92,7 @@ afterEach(() => cleanupWorkerTestEnvironment(stubs, new Set(), new Set()));
 describe("migration to schema 18", () => {
   it("starts an empty channel on schema 18 with the three widget tables", async () => {
     const id = await addChannel();
-    expect(await schemaVersion(id)).toBe("20");
+    expect(await schemaVersion(id)).toBe("21");
     expect(await shapeOf(id)).toEqual(EXPECTED);
     expect(await sql(id, "SELECT seq FROM change_entry")).toEqual([]);
   });
@@ -104,7 +104,7 @@ describe("migration to schema 18", () => {
     expect(await sql(migrated, "SELECT name FROM sqlite_master WHERE name LIKE 'widget%'")).toEqual([]);
     await channelStub(migrated).runMigrationsForTest(false);
 
-    expect(await schemaVersion(migrated)).toBe("20");
+    expect(await schemaVersion(migrated)).toBe("21");
     const statements = (id: string): Promise<Row[]> =>
       sql(id, "SELECT type, name, sql FROM sqlite_master WHERE tbl_name LIKE 'widget%' ORDER BY type, name");
     expect(await statements(migrated)).toEqual(await statements(fresh));
@@ -112,9 +112,9 @@ describe("migration to schema 18", () => {
     expect(await sql(migrated, "SELECT seq FROM change_entry")).toEqual([]);
   });
 
-  it("rejects schema 21", async () => {
+  it("rejects schema 22", async () => {
     const id = await addChannel();
-    await sql(id, "UPDATE kv SET value = '21' WHERE key = 'schema_version'");
+    await sql(id, "UPDATE kv SET value = '22' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
     const outcome = await runInDurableObject(env.CHANNEL.getByName(id), async (instance: unknown) => {
       try {
@@ -125,6 +125,6 @@ describe("migration to schema 18", () => {
       }
     });
     expect(outcome).toBe("invalid_schema_version");
-    await sql(id, "UPDATE kv SET value = '20' WHERE key = 'schema_version'");
+    await sql(id, "UPDATE kv SET value = '21' WHERE key = 'schema_version'");
   });
 });

@@ -822,3 +822,47 @@ describe("Lautstärke eines Videos im Verlauf", () => {
     expect(await sql(channel, "SELECT name, volume FROM media WHERE id = ?", id)).toEqual([{ name: "clip", volume: null }]);
   });
 });
+
+describe("Gemessene Lautheit eines Videos", () => {
+  const newVideo = async (channel: Channel): Promise<number> => (await sql(channel,
+    "INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, name, created_at) VALUES (?, 'video', 'video/webm', 4, 5000, 'clip', 1) RETURNING id",
+    `c/${channel.id}/media/clip`))[0]!.id as number;
+  const video = async (channel: Channel, id: number): Promise<Json> =>
+    ((await call(channel, "GET", "/media")).media as Json[]).find((item) => item.id === id)!;
+  const measure = async (channel: Channel, id: number): Promise<Json> => {
+    const { url, trim_start_ms, trim_end_ms } = await video(channel, id);
+    return { state: "ok", lufs: -20, url, trim_start_ms, trim_end_ms };
+  };
+  const restore = async (channel: Channel): Promise<void> => {
+    const seq = ((await call(channel, "GET", "/changes?limit=1")).entries as Json[])[0]!.seq;
+    const plan = await call(channel, "POST", "/changes/restore/plan", { seqs: [seq] });
+    expect(plan.elements).toMatchObject([{ status: "full", issues: [] }]);
+    await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: plan.plan_id });
+  };
+
+  it("braucht wie das Ändern eines Mediums die Herkunft der Seite", async () => {
+    const channel = await addChannel();
+    const id = await newVideo(channel);
+    const foreign = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/media/${String(id)}/loudness`, {
+      method: "PUT", headers: { cookie: channel.cookie, origin: "https://fremd.test", "content-type": "application/json" },
+      body: JSON.stringify(await measure(channel, id)) }), testEnv);
+    expect(foreign.status).toBe(403);
+    expect((await video(channel, id)).loudness).toBeNull();
+  });
+
+  it("schreibt keinen Eintrag, kommt mit dem Zurückholen wieder und verfällt mit dem zurückgeholten Zuschnitt", async () => {
+    const channel = await addChannel();
+    const id = await newVideo(channel);
+    await clearHistory(channel);
+    await call(channel, "PUT", `/media/${String(id)}/loudness`, await measure(channel, id));
+    expect(await history(channel)).toEqual([]);
+
+    await call(channel, "DELETE", `/media/${String(id)}`);
+    expect(await call(channel, "POST", `/media/${String(id)}/restore`)).toMatchObject({ loudness: { state: "ok", lufs: -20 } });
+
+    await call(channel, "PATCH", `/media/${String(id)}`, { trim_start_ms: 1000, trim_end_ms: 4000 });
+    await call(channel, "PUT", `/media/${String(id)}/loudness`, await measure(channel, id));
+    await restore(channel);
+    expect(await video(channel, id)).toMatchObject({ trim_start_ms: null, loudness: null });
+  });
+});

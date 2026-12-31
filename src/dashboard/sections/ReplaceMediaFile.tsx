@@ -1,7 +1,9 @@
 import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { validateUpload } from "../../editor";
 import { useWrite } from "../data/writes";
+import { measureUploaded } from "../loudness/after-upload";
 import { toast } from "../shell/toast";
 import { acceptedTypes, readDuration, sendUpload } from "./media-upload";
 import { uploadMessages } from "./upload-messages";
@@ -23,6 +25,7 @@ export function ReplaceMediaFile({ channelId, media, className }: {
   media: { id: number; name: string; kind: string };
   className: string;
 }) {
+  const queryClient = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const kind = kindWords[media.kind];
   // Die Datei, in die der Zuschnitt nicht passt, bis entschieden ist.
@@ -39,8 +42,9 @@ export function ReplaceMediaFile({ channelId, media, className }: {
         const invalid = validateUpload(file) ?? (file.type.startsWith(`${media.kind}/`) ? null : "kind");
         if (invalid) throw new Error(invalid);
         const duration = media.kind === "image" ? 0 : await readDuration(file);
-        await sendUpload(`/api/c/${encodeURIComponent(channelId)}/media/${String(media.id)}/file`, file, duration,
+        const saved = await sendUpload(`/api/c/${encodeURIComponent(channelId)}/media/${String(media.id)}/file`, file, duration,
           undefined, dropTrim ? { "x-aw-drop-trim": "1" } : {});
+        measureUploaded(queryClient, channelId, saved, file);
         toast(`Datei von „${media.name}“ ersetzt.`);
       } catch (error) {
         const code = error instanceof Error ? error.message : "";

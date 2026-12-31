@@ -1,7 +1,7 @@
 /** Version the migrations of this state lead to. */
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 /** Highest stored version this state starts on without migrating. It tolerates none above its own. */
-export const SCHEMA_TOLERATED_VERSION = 20;
+export const SCHEMA_TOLERATED_VERSION = 21;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,
@@ -432,6 +432,10 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
   ] },
   { version: 20, statements: [
     "ALTER TABLE media ADD COLUMN volume REAL"
+  ] },
+  { version: 21, statements: [
+    // Measured loudness of a video, see `media-loudness.ts`; released only together with version 20.
+    "ALTER TABLE media ADD COLUMN loudness TEXT"
   ] }
 ];
 

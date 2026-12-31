@@ -73,6 +73,10 @@
 .mt-page .mt-pick[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
 .mt-pick[aria-pressed=true] .mt-muted{color:var(--color-picked-ink)}
 .mt-pick video{pointer-events:none}
+.mt-page .mt-pick{position:relative}
+/* Over the preview, so a tile keeps its height when a video turns out to be loud. */
+.mt-loud{position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:4px;max-width:calc(100% - 16px);padding:2px 6px;border-radius:8px;background:var(--color-deck);color:var(--color-ink);font-size:12px;white-space:nowrap}
+.mt-loudness-bar{display:flex;align-items:center;gap:8px 16px;min-height:28px;color:var(--color-muted);font-size:13px}
 .mt-pick-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mt-sounds li{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--color-line);min-height:52px}
 .mt-sounds .mt-pick{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:0 8px;min-width:0}

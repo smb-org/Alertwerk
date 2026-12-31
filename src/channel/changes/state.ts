@@ -77,7 +77,7 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
   widget: { table: "widget", keyColumn: "record_id", nameColumn: "name", omitted: [], json: ["settings"] },
   // The link id opens the scene, so it is a secret. The first scene has no row, see `readMainOverlay`.
   overlay: { table: "overlay", keyColumn: "record_id", nameColumn: "name", omitted: ["link_id"], json: [] },
-  media: { table: "media", keyColumn: "id", nameColumn: "name", omitted: ["r2_key"], json: [] }
+  media: { table: "media", keyColumn: "id", nameColumn: "name", omitted: ["r2_key", "loudness"], json: [] }
 };
 
 /**

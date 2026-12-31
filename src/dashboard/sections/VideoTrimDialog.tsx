@@ -8,6 +8,9 @@ import { useWrite } from "../data/writes";
 import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { refreshConnectionStatus } from "./connection-data";
+import { DialogLine } from "../loudness/DialogLine";
+import { queueLoudness, useLoudnessAnswer, useLoudnessProgress } from "../loudness/queue";
+import { loudnessReference, type ComparedMedia, type MediaLoudness } from "../../shared/loudness";
 import {
   clipLength, fileLength, normalizeMediaTrim, validateMediaTrim,
   type MediaTrim, type MediaTrimInput, type TrimErrorCode, type TrimField, type TrimSource
@@ -22,6 +25,7 @@ export interface TrimDialogMedia {
   trim_start_ms?: number | null;
   trim_end_ms?: number | null;
   volume?: number | null;
+  loudness?: MediaLoudness | null;
 }
 
 interface SavedMedia {
@@ -29,6 +33,7 @@ interface SavedMedia {
   trim_start_ms: number | null;
   trim_end_ms: number | null;
   volume?: number | null;
+  loudness?: MediaLoudness | null;
 }
 
 /** What „Speichern“ sends: only the parts that changed, so the other one stays as it is stored. */
@@ -67,7 +72,13 @@ interface Metadata {
  * presses stay inside it, so Ctrl+Z never reaches the undo of an editor behind it. The focus goes back to the element
  * that had it when the dialog opened.
  */
-export function VideoTrimDialog({ channelId, media, onClose }: { channelId: string; media: TrimDialogMedia; onClose: () => void }) {
+export function VideoTrimDialog({ channelId, media, library = [], onClose }: {
+  channelId: string;
+  media: TrimDialogMedia;
+  /** All media of the channel, what the loudness of this video is compared with. */
+  library?: ReadonlyArray<ComparedMedia & { id: number }>;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -78,6 +89,8 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const startId = useId();
   const endId = useId();
   const volumeId = useId();
+  const loudnessId = useId();
+  const volumeRef = useRef<HTMLInputElement>(null);
   const errorId = useId();
   // Read during the first render: the trigger still has the focus then, also when effects run twice.
   const [returnFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -109,6 +122,20 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const volumeChanged = percent !== initialPercent;
   const changed = trimChanged || volumeChanged;
   const deleting = useIsDeleting(channelId, media.id);
+  const measuring = useLoudnessProgress(channelId)?.ids.has(media.id) === true;
+  const loudness = media.loudness ?? null;
+  const measureFailed = useLoudnessAnswer(channelId, media.id) === "failed";
+  // The reference stays for as long as the dialog is open, from when this video has a value.
+  const [fixedReference, setFixedReference] = useState<number | null>(null);
+  const liveReference = loudnessReference(library);
+  if (fixedReference === null && liveReference !== null && loudness?.state === "ok") setFixedReference(liveReference);
+
+  function measureAgain(): void {
+    queueLoudness(queryClient, [{ channelId, mediaId: media.id, url: media.url, requested: true,
+      trim_start_ms: stored.trim_start_ms, trim_end_ms: stored.trim_end_ms }]);
+    // The button goes; the focus stays in the dialog.
+    volumeRef.current?.focus();
+  }
   const problem: Problem = evaluation.errors.length > 0 ? { errors: evaluation.errors }
     : deleting ? { errors: [], message: "Das Video wird gerade gelöscht." } : refused ?? { errors: [] };
   const invalid = (field: TrimField) => problem.errors.some((error) => error.field === field);
@@ -126,7 +153,8 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
       // The cards and the editor show the new trim and volume even if the list cannot be reloaded afterwards.
       queryClient.setQueryData<{ media: TrimDialogMedia[] }>(keys.media(channelId), (current) => current && {
         ...current, media: current.media.map((entry) => entry.id === saved.id
-          ? { ...entry, trim_start_ms: saved.trim_start_ms, trim_end_ms: saved.trim_end_ms, volume: saved.volume ?? null }
+          ? { ...entry, trim_start_ms: saved.trim_start_ms, trim_end_ms: saved.trim_end_ms, volume: saved.volume ?? null,
+            loudness: saved.loudness ?? null }
           : entry)
       });
       return saved;
@@ -225,6 +253,11 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
       const saved = await write.run({ ...(trimChanged ? body : {}),
         ...(volumeChanged ? { volume: percent === 100 ? null : percent / 100 } : {}) }, true);
       if (!saved) return;
+      // The stored value belongs to the old trim; measuring goes on behind the closed dialog.
+      if (trimChanged) {
+        queueLoudness(queryClient, [{ channelId, mediaId: media.id, url: media.url,
+          trim_start_ms: saved.trim_start_ms, trim_end_ms: saved.trim_end_ms }]);
+      }
       void refreshConnectionStatus(queryClient, channelId);
       toast(!trimChanged ? "Lautstärke gespeichert." : volumeChanged ? "Zuschnitt und Ton gespeichert."
         : saved.trim_start_ms !== null || saved.trim_end_ms !== null ? "Zuschnitt gespeichert." : "Zuschnitt entfernt.");
@@ -290,13 +323,21 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
       </div>
       <div className="trim-dialog-volume">
         <label htmlFor={volumeId}>Lautstärke</label>
-        <input id={volumeId} type="range" min={0} max={100} step={1} value={percent} disabled={saving}
+        <input ref={volumeRef} id={volumeId} type="range" min={0} max={100} step={1} value={percent} disabled={saving}
+          aria-describedby={loudnessId}
           aria-valuetext={`${String(percent)} %`} onChange={(event) => {
             setPercent(Number(event.currentTarget.value));
             setRefused(null);
           }} />
         <output htmlFor={volumeId} className="mono">{percent} %</output>
       </div>
+      <DialogLine id={loudnessId} percent={percent} trimEdited={!trimUntouched && (trimChanged || fieldsInvalid)}
+        measuring={measuring} failed={measureFailed} loudness={loudness} reference={fixedReference ?? liveReference} disabled={saving}
+        onMeasure={measureAgain} onApply={(suggested) => {
+          setPercent(suggested);
+          setRefused(null);
+          volumeRef.current?.focus();
+        }} />
       <p className="trim-dialog-hint">Gilt in allen Alerts, die dieses Video zeigen. Die Datei bleibt unverändert.</p>
       <p id={errorId} className="trim-dialog-error" role="alert" data-trim-error-line>{errorText}</p>
       <div className="trim-dialog-actions">
