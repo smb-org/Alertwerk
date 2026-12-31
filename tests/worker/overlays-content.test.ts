@@ -8,6 +8,7 @@ import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared
 import { DEFAULT_WIDGET_PLACE, WIDGET_PLACE_LIMIT } from "../../src/shared/widgets";
 import { topfiFrameSource, topfiScenePlacement } from "../../src/stage";
 import { cleanupDeliveryTests, setup as deliverySetup } from "./delivery-fixtures";
+import { alertInFirstScene, widgetInFirstScene } from "./first-scene";
 import { addOverlay, openPage, placeAlert, removeOverlay, type OverlayPage, type TestOverlay } from "./overlays-fixtures";
 import {
   addChannel, addManager, call, directory, documentWith, identity, lastSeq, manageChannels, person, send, snapshot, sockets, sql, testEnv,
@@ -85,10 +86,11 @@ function write(channel: Channel, from: string, text: string): Promise<unknown> {
     channel_points_custom_reward_id: null, source_broadcaster_user_id: null });
 }
 
-const framed = (channel: Channel, name: string, frame: Json | null = FRAME): Promise<Json> =>
-  call(channel, "POST", "/alerts", { name, doc: { ...documentWith(null), ...(frame ? { frame } : {}) }, expected_revision: 0 });
-const banner = (channel: Channel, name: string): Promise<Json> => call(channel, "POST", "/widgets", { kind: "text_image", name,
-  settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
+const framed = async (channel: Channel, name: string, frame: Json | null = FRAME): Promise<Json> => alertInFirstScene(channel.id,
+  await call(channel, "POST", "/alerts", { name, doc: { ...documentWith(null), ...(frame ? { frame } : {}) }, expected_revision: 0 }));
+const banner = async (channel: Channel, name: string): Promise<Json> => widgetInFirstScene(channel.id,
+  await call(channel, "POST", "/widgets", { kind: "text_image", name,
+    settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }));
 
 interface Stage { channel: Channel; irl: TestOverlay; one: Json; two: Json; words: Json; first: Json; second: Json }
 
@@ -152,7 +154,7 @@ describe("alles in einem", () => {
 
     await save(channel, key, {
       size: { from: size, to: SQUARE },
-      alerts: [meant(one, move(FRAME, { x: 30 })), meant(two, { on: where === "irl" })],
+      alerts: [meant(one, { placed: true, ...move(FRAME, { x: 30 }) }), meant(two, { placed: true, on: where === "irl" })],
       widgets: [meant(words, { shown: true, ...move(wordsAt, { y: 50 }) }),
         meant(first, { placed: true, shown: true, ...move(DEFAULT_WIDGET_PLACE, { sw: 60 }) }), meant(other, { placed: false })],
       topfi: move(topfiPlace(), { x: 10 })
@@ -265,7 +267,7 @@ describe("ganz oder gar nicht", () => {
 
   it("eine laufende Runde zählt nach einer Ablehnung weiter", async () => {
     const { channel, words, second } = await stage();
-    const empty = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Leer" });
+    const empty = await widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name: "Leer" }));
     await save(channel, "main", { widgets: [meant(words, { shown: true })] });
     await write(channel, ANNA, "ja");
     expect(await put(channel, "main", { widgets: [meant(words, { shown: false }), meant(second, { shown: true }), meant(empty, { shown: true })] }))
@@ -424,6 +426,7 @@ describe("Vergleich je Feld", () => {
     async function shared() {
       const test = await stage();
       const key = where === "main" ? "main" : test.irl.key;
+      if (where === "irl") await placeAlert(test.channel.id, key, test.one.id as number, { on: false, x: FRAME.x, y: FRAME.y, sw: FRAME.sw });
       await withTopfi(test.channel, key);
       const widgetAt = where === "main" ? DEFAULT_WIDGET_PLACE : PLACED;
       const cases = [
@@ -463,7 +466,7 @@ describe("Vergleich je Feld", () => {
       const size = where === "main" ? MAIN_SIZE : { w: irl.w, h: irl.h };
       const resize = { size: { from: size, to: SQUARE } };
       const all = Object.assign({}, resize, ...cases.map(({ from, body }) => body(move(from, { x: 25 })))) as Json;
-      if (where === "irl") (all.alerts as Json[])[0]!.on = true;
+      if (where === "irl") Object.assign((all.alerts as Json[])[0]!, { placed: true, on: true });
       await save(channel, key, all);
       const news = await pageOf(channel, where === "main" ? "main" : irl);
       const before = await everything(channel);
@@ -480,7 +483,7 @@ describe("Vergleich je Feld", () => {
       const revision = async (): Promise<unknown> => where === "main" ? (await configOf(channel)).revision
         : (await sql(channel, "SELECT revision FROM overlay WHERE record_id = ?", irl.key))[0]!.revision;
       const old = await revision() as number;
-      await save(channel, key, { size: { from: size, to: { w: 1_600, h: 400 } }, alerts: [meant(plain, { ...move({ y: 0 }, { y: 10 }), on: true })] });
+      await save(channel, key, { size: { from: size, to: { w: 1_600, h: 400 } }, alerts: [meant(plain, { placed: true, ...move({ y: 0 }, { y: 10 }) })] });
       expect(await revision()).toBe(old + 1);
       expect(await sizeOf(channel, key)).toEqual({ w: 1_600, h: 400 });
       if (where === "main") {
@@ -544,7 +547,7 @@ describe("Alerts", () => {
   it("in einer weiteren Szene bleibt der Schalter beim Verschieben und der Platz beim Schalten", async () => {
     const { channel, irl, one } = await stage();
     const here = async (): Promise<unknown> => placeIn(await alertOf(channel, one), irl.key);
-    await save(channel, irl.key, { alerts: [meant(one, move(FRAME, { x: 30 }))] });
+    await save(channel, irl.key, { alerts: [meant(one, { placed: true, on: false, ...move(FRAME, { x: 30 }) })] });
     expect(await here()).toEqual({ overlay: irl.key, on: false, place: { x: 30, y: 20, sw: 40 } });
     await save(channel, irl.key, { alerts: [meant(one, { on: true })] });
     await save(channel, irl.key, { alerts: [meant(one, move({ sw: 40 }, { sw: 50 }))] });
@@ -666,7 +669,7 @@ describe("Anfrage", () => {
   it("dürfen alle Rollen des Kanals, Fremde nicht", async () => {
     const { channel, irl, one } = await stage();
     for (const [index, by] of [channel, await addManager(channel), await person("9001", "super_admin")].entries()) {
-      for (const key of ["main", irl.key]) expect((await put(channel, key, { alerts: [meant(one, { on: index % 2 === 1 })] }, by)).status).toBe(204);
+      for (const key of ["main", irl.key]) expect((await put(channel, key, { alerts: [meant(one, { placed: true, on: index % 2 === 1 })] }, by)).status).toBe(204);
     }
     const { revision } = await alertOf(channel, one);
     expect((await put(channel, "main", { alerts: [meant(one, { on: true })] }, await person("9002", "fremd"))).status).toBe(404);
@@ -683,7 +686,7 @@ describe("Anfrage", () => {
     const all = (await call(channel, "GET", "/alerts")).alerts as Json[];
     const content = { alerts: all.map((row) => {
       const { x, y, sw } = row.doc.frame as Record<Field, number> | undefined ?? { x: 0, y: 0, sw: 100 };
-      return { id: row.id as number, record_id: row.record_id as string, on: true,
+      return { id: row.id as number, record_id: row.record_id as string, placed: true, on: true,
         x: { from: x, to: -200 / 7 }, y: { from: y, to: 200 / 3 }, sw: { from: sw, to: 200 / 7 } };
     }) } satisfies SceneContent;
     await save(channel, irl.key, content);

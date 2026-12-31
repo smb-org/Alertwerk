@@ -12,6 +12,7 @@ import { DirectoryObject } from "../../src/directory";
 import { activateChannel, ChannelObject, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { MEDIA_TRASH_RETENTION_MS, type ChangeActor, type ChangeActorRole } from "../../src/shared/changes";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
+import { alertInFirstScene, widgetInFirstScene } from "./first-scene";
 import { readFunction, readHiddenMethods, readRoutes, type Route } from "./route-inventory";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
@@ -299,15 +300,16 @@ function admin(path: string, body: Json, access: Record<string, string>, environ
 
 const identity = (row: Json): Json => ({ expected_revision: row.revision, expected_record_id: row.record_id });
 const alertDoc = async (channel: Channel): Promise<Json> => (await call(channel, "GET", "/alerts")).alerts[0].doc as Json;
-const newAlert = async (channel: Channel): Promise<Json> =>
-  call(channel, "POST", "/alerts", { name: "Alert", doc: await alertDoc(channel), expected_revision: 0 });
+const newAlert = async (channel: Channel): Promise<Json> => alertInFirstScene(channel.id,
+  await call(channel, "POST", "/alerts", { name: "Alert", doc: await alertDoc(channel), expected_revision: 0 }));
 const ruleBody = (values: Json = {}): Json => ({ event_type: "channel.cheer", name: "Regel", enabled: true, priority: 0,
   conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", tts_user_text: null,
   always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], ...values });
 const newRule = (channel: Channel, values?: Json): Promise<Json> =>
   call(channel, "POST", "/rules", { ...ruleBody(values), expected_revision: 0 });
 const newList = (channel: Channel): Promise<Json> => call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
-const newWidget = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
+const newWidget = async (channel: Channel): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" }));
 const newOverlay = (channel: Channel): Promise<Json> => call(channel, "POST", "/overlays", { name: "IRL", w: 1080, h: 1920 });
 const MEMBER = { user_id: "71", login: "gast", display_name: "Gast" };
 const newMedium = async (channel: Channel): Promise<string> =>
@@ -459,7 +461,7 @@ const CALLS: Record<string, Call> = {
   "Alert platzieren": { action: "update", kinds: ["alert"], write: async (channel) => {
     const [overlay, alert] = [await newOverlay(channel), await newAlert(channel)];
     return { method: "PUT", path: `/overlays/${String(overlay.key)}/content`, body: { alerts: [{ id: alert.id,
-      record_id: alert.record_id, on: true, x: { from: 0, to: 10 }, y: { from: 0, to: 20 }, sw: { from: 100, to: 30 } }] } };
+      record_id: alert.record_id, placed: true, x: { from: 0, to: 10 }, y: { from: 0, to: 20 }, sw: { from: 100, to: 30 } }] } };
   } },
   "Alert ausschalten": { action: "update", kinds: ["alert"], write: async (channel) => {
     const alert = await newAlert(channel);
@@ -470,7 +472,7 @@ const CALLS: Record<string, Call> = {
     await call(channel, "PUT", "/topfi/overlay", { overlay: overlay.key });
     const { scene_place: place } = await call(channel, "PUT", "/topfi", { embed: { x: 0 } });
     return { method: "PUT", path: `/overlays/${String(overlay.key)}/content`, body: {
-      size: { from: { w: 1080, h: 1920 }, to: { w: 720, h: 1280 } }, alerts: [{ id: alert.id, record_id: alert.record_id, on: true }],
+      size: { from: { w: 1080, h: 1920 }, to: { w: 720, h: 1280 } }, alerts: [{ id: alert.id, record_id: alert.record_id, placed: true }],
       widgets: [{ id: widget.id, record_id: widget.record_id, placed: true, shown: false }], topfi: { x: { from: place.x, to: 10 } } } };
   } },
   "Szenen-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async (channel) =>

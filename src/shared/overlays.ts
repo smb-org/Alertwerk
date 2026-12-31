@@ -41,7 +41,7 @@ export interface OverlayInfo {
   connected: number;
 }
 
-/** Zustand und Platz eines Alerts in einer Szene. Eine weitere Szene ohne solche Angabe: aus, am Platz aus `frame`. */
+/** Zustand und Platz eines Alerts in einer Szene, in der er liegt. Ohne solche Angabe liegt er dort nicht und spielt dort nicht. */
 export interface AlertPlaceInfo {
   overlay: string;
   on: boolean;
@@ -58,8 +58,13 @@ export interface FieldChange { from: number; to: number }
 /** Nur die geänderten Felder eines Platzes, in Prozent der Szene. Die anderen bleiben, wie sie gespeichert sind. */
 export interface PlaceChange { x?: FieldChange; y?: FieldChange; sw?: FieldChange }
 
-/** Ein Alert in `SceneContent`. Ohne `on` bleibt sein Schalter, wie er ist. */
-export interface AlertContentChange extends PlaceChange { id: number; record_id: string; on?: boolean }
+/**
+ * Ein Alert in `SceneContent`. `placed`: ob er hier liegen soll. Ein neu hinzugefügter ist an, soweit `on` nichts anderes
+ * sagt, und liegt am Platz aus `frame`, sonst links oben in voller Breite, soweit kein Feld etwas anderes nennt. `from` zählt
+ * dabei nur in der ersten Szene, denn dort ist der Platz `frame`. Neben `placed: false` stehen weder `on` noch ein Platz.
+ * Liegt der Alert nicht hier, geht ohne `placed: true` beides nicht. Ohne `on` bleibt der Schalter, wie er ist.
+ */
+export interface AlertContentChange extends PlaceChange { id: number; record_id: string; placed?: boolean; on?: boolean }
 
 /**
  * Ein Widget in `SceneContent`. `placed`: ob es hier liegen soll. Ein neu hinzugefügtes liegt auf `DEFAULT_WIDGET_PLACE`,

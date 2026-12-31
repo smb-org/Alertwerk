@@ -2,6 +2,7 @@ import { env, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { handleRequest } from "../../src/index";
+import { alertInFirstScene, widgetInFirstScene } from "./first-scene";
 import { openPage, putAlertsInScene } from "./overlays-fixtures";
 import { addChannel, call, check, element, identity, lastSeq, manageChannels, newAlert, newRule, openOverlay, play,
   remove, send, sockets, sql, testEnv, type Channel, type Json } from "./restore-fixtures";
@@ -27,7 +28,8 @@ const liveRun = async (channel: Channel): Promise<number> =>
 const createAlert = async (channel: Channel, name: string, frame?: Json): Promise<Json> => {
   const { alerts } = await call(channel, "GET", "/alerts");
   const doc = (alerts as Json[])[0]!.doc as Json;
-  return call(channel, "POST", "/alerts", { name, doc: frame ? { ...doc, frame } : doc, expected_revision: 0 });
+  return alertInFirstScene(channel.id,
+    await call(channel, "POST", "/alerts", { name, doc: frame ? { ...doc, frame } : doc, expected_revision: 0 }));
 };
 
 const move = (channel: Channel, alert: Json, frame: Json): Promise<Json> => call(channel, "PUT", `/alerts/${String(alert.id)}`,
@@ -151,7 +153,7 @@ const alertNow = (channel: Channel, { id }: Json): Promise<Json> => call(channel
 const placeIn = async (channel: Channel, overlay: Json | "main", alert: Json, on: boolean, place: Json = {}): Promise<void> => {
   const now = await alertNow(channel, alert);
   expect(await putAlertsInScene(channel, overlay === "main" ? overlay : overlay.key,
-    [{ id: now.id, record_id: now.record_id, on, ...place }])).toEqual({ status: 204, body: null });
+    [{ id: now.id, record_id: now.record_id, placed: true, on, ...place }])).toEqual({ status: 204, body: null });
 };
 const restore = async (channel: Channel, seq: number): Promise<void> => {
   const { plan_id } = await check(channel, [seq]);
@@ -186,7 +188,7 @@ describe("Rückfall auf v0.11.0 mit Szenen", () => {
     const words = await newWidget(channel);
     await placeWidget(channel, words, irl.key, { x: 1, y: 2, sw: 30 });
     await show(channel, words);
-    const image = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Sponsoren" });
+    const image = await widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name: "Sponsoren" }));
     await placeWidget(channel, image, gaming.key, { x: 3, y: 4, sw: 20 });
 
     // Topfi lies in „Gaming“.

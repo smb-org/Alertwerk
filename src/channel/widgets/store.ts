@@ -56,7 +56,7 @@ export function listWidgets(ctx: WidgetContext): WidgetView[] {
   return readWidgets(ctx, null).map(view);
 }
 
-/** `address` is the one of a web page, which it can also get later. */
+/** The new widget is in no scene. `address` is the one of a web page, which it can also get later. */
 export function createWidget(ctx: WidgetContext, input: { kind: string; name: string; settings?: unknown; address?: unknown },
   actor: ChangeActor, now: number): WidgetResult {
   const info = widgetKindInfo(input.kind);
@@ -86,7 +86,6 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
     id = ctx.sql.exec<{ id: number }>(
       "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
       recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), revision, now).one().id;
-    writePlace(ctx, id, MAIN_OVERLAY, DEFAULT_WIDGET_PLACE);
     if (address) setAddress(ctx, recordId, { address: address.address, revision });
   }));
   return { ok: true, widget: readView(ctx, id) };

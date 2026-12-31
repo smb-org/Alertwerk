@@ -34,7 +34,7 @@ describe("Auge eines Alerts", () => {
     expect(row("41")).toHaveTextContent("läuft hier");
     fireEvent.click(eye("41"));
     await save();
-    expect(contents()).toEqual([{ alerts: [{ ...raid, on: true }] }, { alerts: [{ ...raid, on: false }] }]);
+    expect(contents()).toEqual([{ alerts: [{ ...raid, placed: true, on: true }] }, { alerts: [{ ...raid, on: false }] }]);
     expect(server.alerts[0]!.places![0]).toEqual({ overlay: "main", on: true, place: { x: 10, y: 20, sw: 40 } });
   });
 

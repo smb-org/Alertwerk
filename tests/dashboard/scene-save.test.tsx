@@ -538,7 +538,7 @@ describe("Was sofort gilt", () => {
     expect(target("41")).toHaveStyle({ left: "15%" });
     await waitFor(() => expect(saveButton()).toBeEnabled());
     await save();
-    expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 10, to: 15 } }] }]);
+    expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", placed: true, on: false, x: { from: 10, to: 15 } }] }]);
     clean();
   });
 

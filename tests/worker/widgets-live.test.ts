@@ -11,6 +11,7 @@ import { ChannelObject } from "../../src/channel";
 import { deleteWidget, listWidgets } from "../../src/channel/widgets/store";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
+import { widgetInFirstScene } from "./first-scene";
 import {
   addChannel, addManager, call, identity, manageChannels, newAlert, newRule, openOverlay, person, play, send, sql,
   type Channel, type Json
@@ -32,7 +33,8 @@ const within = <T>(channel: Channel, check: (ctx: WidgetContext, state: DurableO
   runInDurableObject(env.CHANNEL.getByName(channel.id), (instance: unknown, state: DurableObjectState) =>
     check((instance as { widgetContext(): WidgetContext }).widgetContext(), state));
 
-const newWidget = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" });
+const newWidget = async (channel: Channel): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "hot_words", name: "Wörter" }));
 const live = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM widget_live ORDER BY widget_id");
 const history = (channel: Channel): Promise<Json[]> => sql(channel, "SELECT * FROM change_entry ORDER BY seq");
 const alarmAt = (channel: Channel): Promise<number | null> => channel.rpc.getAlarmForTest!() as Promise<number | null>;

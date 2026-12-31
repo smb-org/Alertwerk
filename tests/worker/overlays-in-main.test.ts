@@ -10,7 +10,7 @@ import { channelOnSchema21, restart } from "./schema-21";
 import { exportOf, importInto, withoutReconciliation } from "./widget-fixtures";
 
 // An alert is in the first scene only with a row, like in any other one: migration 22, the states from before it, and every
-// way that creates or brings back an alert.
+// way that imports, copies or brings back an alert.
 
 manageChannels();
 withoutReconciliation();
@@ -218,7 +218,7 @@ describe("Plätze ab Migration 22", () => {
       .toMatchObject([{ after: { in_main: false }, available: true }]);
   });
 
-  it("eine ausgeschaltete Zeile ohne Platz kommt zurück, obwohl sie im Vergleich nichts zählt", async () => {
+  it.each(["an der Tabelle", "über die API"])("eine ausgeschaltete Zeile ohne Platz kommt zurück, obwohl sie im Vergleich nichts zählt, entfernt %s", async (way) => {
     const channel = await addChannel();
     const irl = await addOverlay(channel.id);
     const alert = await newAlert(channel, "Tanz");
@@ -230,7 +230,17 @@ describe("Plätze ab Migration 22", () => {
     // Nothing to do while it is there.
     expect(step(await planned(channel, { seqs: [there] }), alert.record_id)).toBeUndefined();
     const print = await printOf(channel, alert.record_id);
-    await sql(channel, "DELETE FROM overlay_alert WHERE overlay = ?", irl.key);
+    if (way === "über die API") {
+      const removal = { id: alert.id, record_id: alert.record_id, placed: false };
+      expect(await putAlertsInScene(channel, irl.key, [removal])).toEqual({ status: 204, body: null });
+      expect(await rowsOf(channel, alert.record_id)).toEqual([IN_MAIN]);
+      // Its own entry brings it back as well.
+      const removed = await lastSeq(channel);
+      expect((await call(channel, "GET", `/changes/${String(removed)}`)).elements).toMatchObject([{ key: alert.record_id, available: true }]);
+      await restore(channel, [removed]);
+      expect(await rowsOf(channel, alert.record_id)).toEqual(before);
+      expect(await putAlertsInScene(channel, irl.key, [removal])).toEqual({ status: 204, body: null });
+    } else await sql(channel, "DELETE FROM overlay_alert WHERE overlay = ?", irl.key);
     expect(await printOf(channel, alert.record_id)).toBe(print);
     await restore(channel, [there]);
     expect(await rowsOf(channel, alert.record_id)).toEqual(before);
@@ -249,7 +259,7 @@ describe("Plätze ab Migration 22", () => {
     await vi.waitFor(() => expect(messages.filter(({ t }) => t === "alert")).toHaveLength(1));
   });
 
-  it("jeder Weg, der einen Alert anlegt, legt ihn in main, ein Duplikat dorthin, wo das Original liegt", async () => {
+  it("ein Import der Version 1 legt jeden Alert in main, ein Duplikat liegt, wo das Original liegt", async () => {
     const channel = await addChannel();
     const irl = await addOverlay(channel.id);
     const alert = await newAlert(channel, "Tanz");

@@ -355,7 +355,12 @@ export function requestBody(draft: SceneDraft, saved: SceneData): SceneContent |
   const pruned = pruneDraft(draft, saved);
   if (isEmptyDraft(pruned)) return null;
   const { size, topfi } = pruned;
-  const alerts = Object.values(pruned.alerts).map(withoutName);
+  const alerts = Object.values(pruned.alerts).map((entry) => {
+    const places = saved.alerts?.find(({ record_id }) => record_id === entry.record_id)?.places;
+    const isElsewhere = places !== undefined && !places.some(({ overlay }) => overlay === draft.scene);
+    // Die Liste zeigt jeden Alert mit Auge. Liegt er noch nicht hier, legt ihn erst dieser Auftrag hinein.
+    return isElsewhere ? { ...withoutName(entry), placed: true, on: entry.on ?? false } : withoutName(entry);
+  });
   const widgets = Object.values(pruned.widgets).map(withoutName);
   return { ...(size ? { size } : {}), ...(alerts.length > 0 ? { alerts } : {}),
     ...(widgets.length > 0 ? { widgets } : {}), ...(topfi ? { topfi } : {}) };

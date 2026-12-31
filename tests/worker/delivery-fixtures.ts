@@ -7,6 +7,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import type { ChangeActor } from "../../src/shared/changes";
 import type { AlertDocument, ScenePlace } from "../../src/shared/types";
 import { actorHeaders } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { EXACT, imageLayer, mediaDocument, videoLayer, type AlertMessage } from "./personal-media-fixtures";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -158,6 +159,7 @@ export async function setup(options: { ordered?: boolean; overlays?: DeliveryOve
   const doc: AlertDocument = { ...base, tts: { ...base.tts, enabled: options.ordered === true, text: "Danke",
     read_user_text: true, order: { announcement: "before", message: "after" } } };
   const alertId = (await request("/alerts", "POST", { name: "Ziele", doc, expected_revision: 0 }, 201)).id as number;
+  await alertInFirstScene(channelId, { id: alertId });
   const ruleId = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ id: number }>(
     "SELECT id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1").one().id);
   const setAction = (action: unknown): Promise<void> =>

@@ -10,6 +10,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -117,7 +118,7 @@ async function setup() {
   const createAlert = async (doc: AlertDocument): Promise<number> => {
     const response = await request("/alerts", "POST", { name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 });
     expect(response.status, await response.clone().text()).toBe(201);
-    return (await response.json() as { id: number }).id;
+    return (await alertInFirstScene(channelId, await response.json() as { id: number })).id;
   };
   const useActions = async (actions: unknown[], always: unknown[] = []): Promise<void> => {
     const rule = (await sql<{ id: number }>(

@@ -37,7 +37,7 @@ describe("Plätze einer weiteren Szene", () => {
     drag("41", [50, 10]);
     await save();
     expect(server.sent).toEqual([{ method: "PUT", path: "/overlays/irl/content",
-      body: { alerts: [{ ...raid, x: { from: 10, to: 15 }, y: { from: 20, to: 22 } }] } }]);
+      body: { alerts: [{ ...raid, placed: true, on: false, x: { from: 10, to: 15 }, y: { from: 20, to: 22 } }] } }]);
     expect(target("41")).toHaveStyle({ left: "15%", top: "22%" });
     expect(server.alerts[0]!.doc.frame).toEqual({ w: 800, h: 400, x: 10, y: 20, sw: 40 });
     expect(server.alerts[0]!.places).toEqual([{ overlay: "main", on: true, place: { x: 10, y: 20, sw: 40 } },

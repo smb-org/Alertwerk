@@ -4,7 +4,7 @@ import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared
 import type { WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { openScene, openView } from "./navigation";
-import { placeTopfi, placeWidget, showWidget, switchAlert } from "./scene-content";
+import { intoFirstScene, placeTopfi, placeWidget, showWidget, switchAlert } from "./scene-content";
 import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
@@ -220,7 +220,7 @@ test("Umbau in einem Schritt: im Overlay passiert nichts, bis „Speichern“ al
     api_url: "https://topfi.example", api_key: "fixture-api-key" });
   try {
     await api(page, "PUT", "/topfi", { enabled: true });
-    const added = await addTextWidget(page, "Umbau Neu");
+    const added = await intoFirstScene(page, await addTextWidget(page, "Umbau Neu"));
     const moved = await addTextWidget(page, "Umbau Schiebt");
     await placeWidget(page, "main", moved.id, { x: 5, y: 40, sw: 30 });
     await showWidget(page, "main", moved.id, true);
@@ -310,7 +310,7 @@ test("in einer zweiten Szene kommt ein Widget dazu und eines geht, mit einem Spe
     const { links } = await api<{ links: { overlay: string } }>(page, "GET", "/links");
     const scene = await api<{ key: string; url: string }>(page, "POST", "/overlays", { name: "Umbau Zweite", w: 1280, h: 720 });
     const added = await addTextWidget(page, "Umbau Kommt");
-    const leaving = await addTextWidget(page, "Umbau Geht");
+    const leaving = await intoFirstScene(page, await addTextWidget(page, "Umbau Geht"));
     await placeWidget(page, scene.key, leaving.id, { x: 5, y: 40, sw: 30 });
     await showWidget(page, scene.key, leaving.id, true);
     await showWidget(page, "main", leaving.id, true);

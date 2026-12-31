@@ -8,6 +8,7 @@ import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
 import {
@@ -9578,7 +9579,7 @@ describe("ChannelObject upgrade from schema 16", () => {
       body: JSON.stringify({ name: "Schema-16-Video", doc, expected_revision: 0 })
     }));
     expect(created.status, await created.clone().text()).toBe(201);
-    const alertId = (await created.json() as { id: number }).id;
+    const alertId = (await alertInFirstScene(channelId, await created.json() as { id: number })).id;
     await setFallbackActions(instance, "channel.cheer", [{ type: "alert", alert_id: alertId }]);
     const firstSocket = await connect();
     expect(await instance.ingest("channel.cheer", "1", "schema-15-video", Date.now(), cheer(channelId),

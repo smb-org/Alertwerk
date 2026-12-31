@@ -57,6 +57,13 @@ describe("only what was touched", () => {
     });
   });
 
+  it("puts an alert into the scene with its first switch or place there, off unless it was switched on", () => {
+    const saved = data({ alerts: [alert(1, "a", { places: [] })] });
+    expect(requestBody(setAlertOn(main(), saved, "a", true), saved)).toEqual({ alerts: [{ id: 1, record_id: "a", placed: true, on: true }] });
+    expect(requestBody(placeAlert(emptyDraft("irl"), saved, "a", { x: 40 }), saved)).toEqual({
+      alerts: [{ id: 1, record_id: "a", placed: true, on: false, x: { from: 10, to: 40 } }] });
+  });
+
   it("keeps the first from", () => {
     const saved = data();
     const first = placeAlert(main(), saved, "a", { x: 40 });

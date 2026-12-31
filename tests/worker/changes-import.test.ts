@@ -8,6 +8,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { CHANGE_RETENTION_MS, CHANGE_STATE_LIMIT_BYTES } from "../../src/shared/changes";
 import { testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -151,7 +152,8 @@ const CHAT_RULE = (alertId: number): Json => ({ id: 9_000, position: -1, is_fall
 /** Something of every kind an import replaces. */
 async function furnish(channel: Channel): Promise<Json> {
   const { alerts } = await call(channel, "GET", "/alerts");
-  const alert = await call(channel, "POST", "/alerts", { name: "Eigener", doc: alerts[0].doc, expected_revision: 0 });
+  const alert = await alertInFirstScene(channel.id,
+    await call(channel, "POST", "/alerts", { name: "Eigener", doc: alerts[0].doc, expected_revision: 0 }));
   const list = await call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
   await call(channel, "POST", `/lists/${String(list.id)}/members`, { ...person("70", "gast"), ...identity(list) });
   const counter = await call(channel, "POST", "/counters", { label: "Tode" });

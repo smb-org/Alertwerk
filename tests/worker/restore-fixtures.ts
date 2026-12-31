@@ -4,6 +4,7 @@ import { createSessionCookie, signLink } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { planRestore, type PlannedRestore } from "../../src/channel/changes/plan";
 import { CHANGE_RETENTION_MS, type ChatSlotState } from "../../src/shared/changes";
+import { alertInFirstScene } from "./first-scene";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -148,8 +149,9 @@ export function documentWith(media: number | number[] | null): Json {
       ? [{ ...layer("video", media[0]!, "liste"), media_list: { ids: media } }] : [layer("video", media, "video")] };
 }
 
-export const newAlert = (channel: Channel, name: string, media: number | number[] | null = null): Promise<Json> =>
-  call(channel, "POST", "/alerts", { name, doc: documentWith(media), expected_revision: 0 });
+/** An alert in the first scene. */
+export const newAlert = async (channel: Channel, name: string, media: number | number[] | null = null): Promise<Json> =>
+  alertInFirstScene(channel.id, await call(channel, "POST", "/alerts", { name, doc: documentWith(media), expected_revision: 0 }));
 
 export const play = (alert: Json, weight = 100, ...more: Json[]): Json =>
   ({ weight_pct: weight, actions: [{ type: "alert", alert_id: alert.id }, ...more] });

@@ -134,7 +134,7 @@ describe("Szene anlegen", () => {
 });
 
 describe("Szene kopieren", () => {
-  it("der ersten: eingeschaltete Alerts mit ihrem Rahmen als Platz, alle Widgets, nichts eingeblendet", async () => {
+  it("der ersten: alle Alerts samt Auge mit ihrem Rahmen als Platz, alle Widgets, nichts eingeblendet", async () => {
     await inChannel((ctx) => {
       addAlert(ctx, "a-rahmen", { x: 10, y: -5.5, sw: 40, w: 800, h: 600 });
       addAlert(ctx, "b-ohne");
@@ -150,7 +150,7 @@ describe("Szene kopieren", () => {
 
       const { key } = added(ctx, "Kopie", { copy_of: "main" });
       expect(placesOf(ctx, key)).toEqual([{ alert: "a-rahmen", x: 10, y: -5.5, sw: 40, on: 1 }, { alert: "b-ohne", x: 0, y: 0, sw: 100, on: 1 },
-        { alert: "d-kaputt", x: 0, y: 0, sw: 100, on: 1 }]);
+        { alert: "c-aus", x: 1, y: 2, sw: 3, on: 0 }, { alert: "d-kaputt", x: 0, y: 0, sw: 100, on: 1 }]);
       expect(rows(ctx, "SELECT widget_id, x, y, sw FROM widget_place WHERE overlay = ?", key)).toEqual([{ widget_id: 1, x: 1, y: 5.5, sw: 29 }]);
       expect(rows(ctx, "SELECT overlay FROM widget_live_overlay")).toEqual([{ overlay: "main" }]);
       // Also no revision: whoever has one of them open can go on.
@@ -162,13 +162,14 @@ describe("Szene kopieren", () => {
         { kind: "overlay", key, name: "Kopie", before: null },
         { kind: "alert", key: "a-rahmen", summary: { fields: ["places"] }, before: { places: [["main", null, null, null, 1]] } },
         { kind: "alert", key: "b-ohne", summary: { fields: ["places"] } },
+        { kind: "alert", key: "c-aus", summary: { fields: ["places"] } },
         { kind: "alert", key: "d-kaputt", summary: { fields: ["places"] } },
         { kind: "widget", key: "widget-1", summary: { fields: ["places"] }, before: { places: [["main", 1, 5.5, 29]] } }] });
-      expect(all[0]!.elements).toHaveLength(5);
+      expect(all[0]!.elements).toHaveLength(6);
     });
   });
 
-  it("einer weiteren: nur, was dort an ist, am Platz von dort", async () => {
+  it("einer weiteren: nur, was dort liegt, am Platz von dort und an oder aus wie dort", async () => {
     await inChannel((ctx) => {
       const irl = added(ctx);
       for (const recordId of ["a", "b", "c", "d"]) addAlert(ctx, recordId, { x: 1, y: 2, sw: 3, w: 800, h: 600 });
@@ -179,7 +180,8 @@ describe("Szene kopieren", () => {
       const { key, linkId } = added(ctx, "Kopie", { copy_of: irl.key, w: 640, h: 480 });
       expect(readOverlay(ctx, key)).toEqual({ key, name: "Kopie", w: 640, h: 480, linkId });
       expect(linkId).not.toBe(irl.linkId);
-      expect(placesOf(ctx, key)).toEqual([{ alert: "a", x: 50, y: 60.5, sw: 20, on: 1 }, { alert: "b", x: 1, y: 2, sw: 3, on: 1 }]);
+      expect(placesOf(ctx, key)).toEqual([{ alert: "a", x: 50, y: 60.5, sw: 20, on: 1 }, { alert: "b", x: 1, y: 2, sw: 3, on: 1 },
+        { alert: "c", x: 7, y: 8, sw: 9, on: 0 }]);
       expect(rows(ctx, "SELECT overlay FROM widget_place WHERE widget_id = 1")).toHaveLength(3);
     });
   });

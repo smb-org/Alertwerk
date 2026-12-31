@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import { alertInFirstScene } from "./first-scene";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -87,7 +88,7 @@ afterEach(async () => {
 
 async function createAlert(channel: Channel, name: string): Promise<Json> {
   const { alerts } = await apiJson(channel, "/alerts");
-  return apiJson(channel, "/alerts", "POST", { name, doc: alerts[0].doc, expected_revision: 0 }, 201);
+  return alertInFirstScene(channel.id, await apiJson(channel, "/alerts", "POST", { name, doc: alerts[0].doc, expected_revision: 0 }, 201));
 }
 
 const alertAction = (id: number): Json => ({ type: "alert", alert_id: id });

@@ -8,6 +8,7 @@ import { readWidgetLive, sendWidgetData, sendWidgets, shownWidgets, writeWidgetL
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { DEFAULT_WIDGET_PLACE, widgetKindInfo } from "../../src/shared/widgets";
 import { testActor } from "./actor";
+import { widgetInFirstScene } from "./first-scene";
 import { addChannel, call, check, identity, lastSeq, manageChannels, openOverlay, remove, send, sql, type Channel, type Json } from "./restore-fixtures";
 import { placeWidget, SETTINGS, STORED_SETTINGS, unplace, withoutReconciliation } from "./widget-fixtures";
 
@@ -20,8 +21,8 @@ const CAPS = ["trim", "after_voice", "voice_parts", "widgets", "text_image"];
 
 type Overlay = Awaited<ReturnType<typeof openOverlay>>;
 
-const newWidget = (channel: Channel, name = "Wörter"): Promise<Json> =>
-  call(channel, "POST", "/widgets", { kind: "hot_words", name });
+const newWidget = async (channel: Channel, name = "Wörter"): Promise<Json> =>
+  widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "hot_words", name }));
 const show = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/show`);
 const hide = (channel: Channel, widget: Json): Promise<Json> => call(channel, "POST", `/widgets/${String(widget.id)}/hide`);
 /** A place in the first scene is saved as content of that scene, name and settings are a change of the widget. */
@@ -416,9 +417,10 @@ describe("a web page", () => {
   /** A web page and a „Text und Bild“, both shown. */
   async function webSetup(): Promise<{ channel: Channel; web: Json; banner: Json }> {
     const channel = await addChannel();
-    const web = await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS });
-    const banner = await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
-      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
+    const web = await widgetInFirstScene(channel.id,
+      await call(channel, "POST", "/widgets", { kind: "web_page", name: "Seite", address: ADDRESS }));
+    const banner = await widgetInFirstScene(channel.id, await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }));
     await show(channel, web);
     await show(channel, banner);
     return { channel, web, banner };

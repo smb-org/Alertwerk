@@ -11,7 +11,7 @@ import { announceSwitches, writeHidden, writeShown, type SwitchChange } from "..
 import { placedOverlays, shownOverlays } from "../widgets/scenes";
 import { placeOf, raiseWidgetRevision, readWidgets, removePlace, writePlace } from "../widgets/store";
 import type { OverlayPlace } from "./alert-places";
-import { alertChange, alertState, readAlertRows, writeAlertChange, type AlertChange } from "./place-alerts";
+import { alertChange, alertRemoval, alertState, readAlertRows, writeAlertChange, type AlertChange } from "./place-alerts";
 import { readOverlay } from "./read";
 import { sizeProblems, writeOverlaySize } from "./store";
 import { isTopfiPlaceValue, storedTopfi, topfiEmbed, topfiEmbedAt, topfiOverlay, topfiPixels } from "./topfi";
@@ -162,11 +162,21 @@ function planAlerts(ctx: SaveContentContext, key: string, wanted: NonNullable<Sc
     const row = rows.get(item.id);
     if (!row) return { ...failure("alert_not_found", 404), ...about };
     if (row.record_id !== item.record_id) return replaced(row, about);
-    const { on, place: today } = alertState(key, row);
-    const place = mergePlace(today, item);
+    if (item.placed === false) {
+      const removal = alertRemoval(key, row);
+      if (removal) changes.push(removal);
+      continue;
+    }
+    const { isPlaced, on, place: today } = alertState(key, row);
+    if (!isPlaced && item.placed !== true) {
+      if (item.on !== undefined || namesPlace(item)) return { ...failure("alert_not_placed", 409), ...about };
+      continue;
+    }
+    // Nobody can have moved what is only added now, but in the first scene its place is `frame`, which is there all the same.
+    const place = isPlaced || key === MAIN_OVERLAY ? mergePlace(today, item) : wantedPlace(today, item);
     if (!place) return { ...failure("revision_conflict", 409), ...about };
     // `size` only counts in the first scene, and there it is the one of that scene.
-    const change = alertChange(key, row, { on: item.on ?? on, place }, size);
+    const change = alertChange(key, row, { on: item.on ?? (!isPlaced || on), place }, size);
     if (typeof change === "string") return { ...invalid([{ field: `alerts[${String(index)}].doc`, code: change }]), ...about };
     if (change) changes.push(change);
   }
@@ -184,7 +194,7 @@ function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<S
     const isPlaced = row.x !== null;
     if (!isPlaced && placed !== true) {
       // It is out already, or hidden: only who still wants something of it here has to know.
-      if (placed === undefined && (shown || FIELDS.some((field) => item[field]))) return { ...failure("widget_not_placed", 409), ...about };
+      if (placed === undefined && (shown || namesPlace(item))) return { ...failure("widget_not_placed", 409), ...about };
       continue;
     }
     if (!isPlaced && placedOverlays(ctx, id).length >= WIDGET_PLACE_LIMIT) return { ...failure("widget_place_limit", 409), ...about };
@@ -231,6 +241,8 @@ function replaced({ revision, record_id }: { revision: number; record_id: string
 const isSameSize = (a: Size, b: Size): boolean => a.w === b.w && a.h === b.h;
 const isSamePlace = (a: OverlayPlace, b: OverlayPlace): boolean => FIELDS.every((field) => a[field] === b[field]);
 
+const namesPlace = (item: PlaceChange): boolean => FIELDS.some((field) => item[field] !== undefined);
+
 /** `stored` with the named fields as wanted. */
 function wantedPlace({ x, y, sw }: OverlayPlace, wanted: PlaceChange): OverlayPlace {
   return { x: wanted.x?.to ?? x, y: wanted.y?.to ?? y, sw: wanted.sw?.to ?? sw };
@@ -251,7 +263,7 @@ function contentProblems(body: Record<string, unknown>): Problem[] {
   if ([size, alerts, widgets, topfi].every((part) => part === undefined)) return [{ field: "content", code: "required" }];
   return [
     ...(size === undefined ? [] : contentSizeProblems(size)),
-    ...(alerts === undefined ? [] : listProblems("alerts", alerts, ALERT_LIMIT, "alert_limit", ["on"])),
+    ...(alerts === undefined ? [] : alertListProblems(alerts)),
     ...(widgets === undefined ? [] : listProblems("widgets", widgets, WIDGET_LIMIT, "widget_limit", ["placed", "shown"])),
     ...(topfi === undefined ? [] : topfiProblems(topfi))
   ];
@@ -262,6 +274,15 @@ function contentSizeProblems(value: unknown): Problem[] {
     hasOnly(size, ["w", "h"]) && isNumber(size.w) && isNumber(size.h));
   if (!isShaped) return [{ field: "size", code: "shape" }];
   return sizeProblems(value.to as Size).map(({ field, code }) => ({ field: `size.${field}`, code }));
+}
+
+/** An alert that is taken out has neither a switch nor a place there any more. */
+function alertListProblems(list: unknown): Problem[] {
+  const problems = listProblems("alerts", list, ALERT_LIMIT, "alert_limit", ["placed", "on"]);
+  if (problems.length > 0) return problems;
+  return (list as NonNullable<SceneContent["alerts"]>).flatMap((item, index) =>
+    item.placed === false && (item.on !== undefined || namesPlace(item))
+      ? [{ field: `alerts[${String(index)}].placed`, code: "mutually_exclusive" }] : []);
 }
 
 function listProblems(name: string, list: unknown, limit: number, limitCode: string, switches: readonly string[]): Problem[] {

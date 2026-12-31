@@ -1,5 +1,5 @@
 import { openView, openScene } from "./navigation";
-import { placeTopfi } from "./scene-content";
+import { placeTopfi, switchAlert } from "./scene-content";
 import { pickBackground, pickFormat, saveScene } from "./scene-controls";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -522,6 +522,8 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
     }
     return created;
   }, names);
+  // Neue Alerts liegen nirgends.
+  for (const id of ids) await switchAlert(page, "main", id, true);
 
   await page.reload();
   await openView(page, "alerts");
@@ -710,6 +712,7 @@ test("Alt-dragging an unselected scene frame selects and moves it without snappi
     if (!create.ok || !saved.id) throw new Error(saved.error ?? "Could not create the Alt drag target.");
     return saved.id;
   });
+  await switchAlert(page, "main", targetId, true);
 
   await page.reload();
   await openView(page, "alerts");
@@ -796,6 +799,7 @@ test("mobile scene frames allow vertical page scrolling and tap selection", asyn
           { w: 1920, h: 1080, x: 35, y: 10, sw: 20 })
       };
     });
+    for (const id of Object.values(targetIds)) await switchAlert(page, "main", id, true);
 
     await page.reload();
     await openScene(page);
@@ -1102,6 +1106,7 @@ test("stacks scene labels when alert frames share a corner", async ({ page }) =>
     }
     return created;
   });
+  for (const id of ids) await switchAlert(page, "main", id, true);
 
   await page.reload();
   await openScene(page);

@@ -2,6 +2,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { PREFETCH_LOOKAHEAD } from "../../src/channel/constants";
 import { cleanupDeliveryTests, setup, type Attachment, type Page } from "./delivery-fixtures";
+import { alertInFirstScene } from "./first-scene";
 import { addOverlay, placeAlert } from "./overlays-fixtures";
 import { mediaDocument, mediaUrl, videoLayer } from "./personal-media-fixtures";
 
@@ -163,9 +164,10 @@ describe("Vorladen je Szene", () => {
       await test.setAction({ type: "alert", alert_id: alertId });
       await test.enqueue(id);
     };
-    const createAlert = async (name: string, media: number[]): Promise<number> => (await test.request("/alerts", "POST", { name,
-      doc: mediaDocument([videoLayer(media[0]!, media.length > 1 ? { media_list: { ids: media } } : {})]),
-      expected_revision: 0 }, 201)).id as number;
+    const createAlert = async (name: string, media: number[]): Promise<number> => (await alertInFirstScene(test.channelId,
+      await test.request("/alerts", "POST", { name,
+        doc: mediaDocument([videoLayer(media[0]!, media.length > 1 ? { media_list: { ids: media } } : {})]),
+        expected_revision: 0 }, 201))).id as number;
     const video = (name: string): Promise<number> => test.instance.insertMediaForTest("video", name, 5_000);
     /** Time until the alarm that is due next, as the scheduler sees it now. */
     const wakeDelay = async (): Promise<number> => {

@@ -9,6 +9,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import type { ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene, widgetInFirstScene } from "./first-scene";
 import { openOverlay, sockets, type Rpc } from "./restore-fixtures";
 import { leaveSchema19, raiseToSchema19 } from "./schema-19";
 import { uniqueTwitchId } from "./test-ids";
@@ -118,7 +119,7 @@ async function schema19Tables(channel: Channel): Promise<Json[][]> {
 async function showNewWidget(channel: Channel): Promise<Json> {
   // Without a subscription for the chat, as in local operation, so that the widget can be shown.
   await channelStub(channel.id).setEventSubSyncStatus(LOCAL_CHAT);
-  const widget = await apiJson(channel, "/widgets", "POST", { kind: "hot_words", name: "Wörter" }, 201);
+  const widget = await widgetInFirstScene(channel.id, await apiJson(channel, "/widgets", "POST", { kind: "hot_words", name: "Wörter" }, 201));
   expect((await api(channel, `/widgets/${widget.id}/show`, "POST", {})).status).toBe(204);
   return widget;
 }
@@ -134,7 +135,7 @@ async function addMedia(channel: Channel, name: string, pending = 0): Promise<{ 
 
 async function createAlert(channel: Channel, name: string): Promise<Json> {
   const { alerts } = await apiJson(channel, "/alerts");
-  return apiJson(channel, "/alerts", "POST", { name, doc: alerts[0].doc, expected_revision: 0 }, 201);
+  return alertInFirstScene(channel.id, await apiJson(channel, "/alerts", "POST", { name, doc: alerts[0].doc, expected_revision: 0 }, 201));
 }
 
 function createRule(channel: Channel, name: string, alertId: number): Promise<Json> {

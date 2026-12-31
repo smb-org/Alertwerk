@@ -10,6 +10,7 @@ import type { OverlayContext } from "../../src/channel/overlays/read";
 import { handleRequest } from "../../src/index";
 import type { AlertPlaceInfo, OverlayInfo } from "../../src/shared/overlays";
 import { cleanupDeliveryTests, setup } from "./delivery-fixtures";
+import { alertInFirstScene } from "./first-scene";
 import { openPage, putAlertsInScene, type OverlayPage } from "./overlays-fixtures";
 import {
   addChannel, addManager, call, check, directory, documentWith, identity, lastSeq, manageChannels, newAlert, person, remove, send,
@@ -30,11 +31,12 @@ const OTHER = { x: -50, y: 150, sw: 1 };
 
 const scene = (channel: Channel, name = "IRL", more: Json = {}): Promise<Json> =>
   call(channel, "POST", "/overlays", { name, w: 1_080, h: 1_920, ...more });
-const framed = (channel: Channel, name: string, frame: Json = FRAME): Promise<Json> =>
-  call(channel, "POST", "/alerts", { name, doc: { ...documentWith(null), frame }, expected_revision: 0 });
+const framed = async (channel: Channel, name: string, frame: Json = FRAME): Promise<Json> => alertInFirstScene(channel.id,
+  await call(channel, "POST", "/alerts", { name, doc: { ...documentWith(null), frame }, expected_revision: 0 }));
 const alerts = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/alerts")).alerts as Json[];
 const alert = (channel: Channel, { id }: Json): Promise<Json> => call(channel, "GET", `/alerts/${String(id)}`);
-const item = (row: Json, on: boolean, place: Json = {}): Json => ({ id: row.id, record_id: row.record_id, on, ...place });
+/** In the scene, whether or not it is there yet. */
+const item = (row: Json, on: boolean, place: Json = {}): Json => ({ id: row.id, record_id: row.record_id, placed: true, on, ...place });
 const put = putAlertsInScene;
 /** A request as it is, past the helper that fills in `from`. */
 const raw = async (channel: Channel, overlay: string, body: unknown): Promise<{ status: number; body: Json | null }> => {
@@ -249,7 +251,10 @@ describe("Ein Aufruf", () => {
   it("mit einem Konflikt ändert er keinen und nennt den Alert", async () => {
     const channel = await addChannel();
     const irl = await scene(channel);
-    const [one, two] = [await newAlert(channel, "Eins"), await newAlert(channel, "Zwei")];
+    const [one, placed] = [await newAlert(channel, "Eins"), await newAlert(channel, "Zwei")];
+    // Only what is there can have been moved by somebody else.
+    await place(channel, irl.key, item(placed, true));
+    const two = await alert(channel, placed);
     const before = await everything(channel);
     const { id, revision, record_id } = two;
     for (const overlay of ["main", irl.key as string]) {
@@ -277,7 +282,7 @@ describe("Ein Aufruf", () => {
   it("was sich nicht ändert, bekommt weder Eintrag noch Revision, auch einzeln in der Liste", async () => {
     const channel = await addChannel();
     const irl = await scene(channel);
-    const own = await framed(channel, "Eins");
+    const [own] = await place(channel, irl.key, item(await framed(channel, "Eins"), false)) as [PlacedAlert];
     const [placed] = await place(channel, irl.key, item(await framed(channel, "Zwei"), true, PLACE));
     const rowless = await newAlert(channel, "Drei");
     await sql(channel, `INSERT INTO overlay_alert (overlay, alert_record_id, "on") VALUES (?, ?, 1)`, irl.key, rowless.record_id);
@@ -367,7 +372,7 @@ describe("Duplikat, Ändern und Löschen", () => {
     expect((await entries(channel)).at(-1)).toMatchObject({ seq: before + 1, action: "create", key: copy.record_id });
 
     const plain = await call(channel, "POST", "/alerts", { name: "Eigener 3", doc: own.doc, expected_revision: 0 });
-    expect(plain.places).toEqual([inMain(true, FRAME)]);
+    expect(plain.places).toEqual([]);
   });
 
   it("ein unbekanntes Original legt nichts an", async () => {
@@ -406,7 +411,8 @@ describe("Wiedergabe", () => {
     await directory().addChannel({ broadcasterId: owner.id, login: owner.login, displayName: owner.login, createdBy: owner.id });
     const channel: Channel = { ...owner, rpc: test.stub as unknown as Channel["rpc"] };
     const first = await alert(channel, { id: test.alertId });
-    const second = await call(channel, "POST", "/alerts", { name: "Anderer", doc: first.doc, expected_revision: 0 });
+    const second = await alertInFirstScene(channel.id,
+      await call(channel, "POST", "/alerts", { name: "Anderer", doc: first.doc, expected_revision: 0 }));
     const [main] = (await call(channel, "GET", "/overlays")).overlays as [Json];
     const open = async ({ url }: Json): Promise<OverlayPage> => {
       const page = await openPage((request) => handleRequest(request, testEnv), (url as string).split("/").at(-1)!, { caps: ["trim", "widgets"] });

@@ -10,6 +10,7 @@ import { OVERLAY_LIMIT, type OverlayInfo } from "../../src/shared/overlays";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { testActor } from "./actor";
 import { cleanupDeliveryTests, setup } from "./delivery-fixtures";
+import { alertInFirstScene, widgetInFirstScene } from "./first-scene";
 import { openPage, placeAlert, socketRequest, type OverlayPage } from "./overlays-fixtures";
 import {
   addChannel, addManager, call, check, directory, identity, lastSeq, manageChannels, person, snapshot, sockets, sql, testEnv,
@@ -107,8 +108,9 @@ async function opens(channel: Channel, { url }: Pick<OverlayInfo, "url">): Promi
 const OPEN = [200, 101, 200];
 const DEAD = [404, 404, 404];
 
-const banner = (channel: Channel): Promise<Json> => call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
-  settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } });
+const banner = async (channel: Channel): Promise<Json> => widgetInFirstScene(channel.id,
+  await call(channel, "POST", "/widgets", { kind: "text_image", name: "Banner",
+    settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } }));
 
 describe("Rollen", () => {
   it.each(["owner", "manager", "admin"] as const)("%s darf lesen, anlegen und ändern", async (role) => {
@@ -236,7 +238,9 @@ describe("Lesen", () => {
       .toEqual([["Hauptszene", alerts.length - 1, 1, false, 0], ["IRL", 2, 1, false, 2], ["Gaming", 0, 0, true, 1]]);
     await inObject(channel, (_object, { storage }) => {
       const ctx = { sql: storage.sql } as unknown as OverlayContext;
-      for (const key of ["main", irl.key, gaming.key, "unbekannt"]) expect(alertCountIn(ctx, key), key).toBe(alertsIn(ctx, key).length);
+      for (const key of ["main", irl.key, gaming.key, "unbekannt"]) {
+        expect(alertCountIn(ctx, key), key).toBe(alertsIn(ctx, key).filter(({ on }) => on === 1).length);
+      }
     });
   });
 
@@ -257,7 +261,7 @@ describe("Lesen", () => {
 });
 
 describe("Anlegen", () => {
-  it("kopiert eingeschaltete Alerts und Widgets, zeigt dort aber nichts, und die neue Adresse gilt sofort", async () => {
+  it("kopiert Alerts und Widgets, zeigt dort aber nichts, und die neue Adresse gilt sofort", async () => {
     const channel = await addChannel();
     const widget = await banner(channel);
     await call(channel, "POST", `/widgets/${String(widget.id)}/show`);
@@ -509,7 +513,8 @@ describe("Wiedergabe", () => {
     await directory().addChannel({ broadcasterId: owner.id, login: owner.login, displayName: owner.login, createdBy: owner.id });
     const channel: Channel = { ...owner, rpc: test.stub as unknown as Channel["rpc"] };
     const [{ doc }] = await sql(channel, "SELECT doc FROM alert WHERE id = ?", test.alertId) as [Json];
-    const other = (await call(channel, "POST", "/alerts", { name: "Anderer", doc: JSON.parse(doc as string), expected_revision: 0 })).id as number;
+    const other = (await alertInFirstScene(channel.id, await call(channel, "POST", "/alerts",
+      { name: "Anderer", doc: JSON.parse(doc as string), expected_revision: 0 }))).id as number;
     const irl = await create(channel, { w: 1_280, h: 720 });
     await placeAlert(channel.id, "main", test.alertId, { on: false });
     await placeAlert(channel.id, irl.key, test.alertId, { x: 10, y: 20, sw: 50 });

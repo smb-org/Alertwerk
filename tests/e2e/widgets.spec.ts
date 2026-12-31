@@ -3,7 +3,7 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { overlaySceneFit } from "../../src/stage";
 import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
-import { showWidget } from "./scene-content";
+import { intoFirstScene, showWidget } from "./scene-content";
 import { saveScene } from "./scene-controls";
 import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
 import { openView, openScene } from "./navigation";
@@ -48,7 +48,7 @@ async function newWidget(page: Page, name: string, settings: Record<string, unkn
     settings: { ...widgetKindInfo("hot_words")!.defaults(), ...settings } });
   expect(status, JSON.stringify(body)).toBe(201);
   await expect.poll(async () => (await widgetsOf(page))[0]!.chat).toBe("local");
-  return body;
+  return intoFirstScene(page, body);
 }
 
 const frameOf = (page: Page, { id }: WidgetView): Locator =>

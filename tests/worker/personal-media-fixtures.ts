@@ -7,6 +7,7 @@ import type { WorkerEnvironment } from "../../src/index";
 import type { ChangeActor } from "../../src/shared/changes";
 import type { AlertDocument, ImageLayer, ResolvedScene, VideoLayer } from "../../src/shared/types";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
@@ -120,8 +121,8 @@ export async function setupPersonalMedia(options: { activate?: (channelId: strin
   const image = (name: string): Promise<number> => instance.insertMediaForTest("image", name);
   const trash = (id: number, deleted = true): Promise<unknown> =>
     sql("UPDATE media SET pending_deletion = ? WHERE id = ?", deleted ? 1 : 0, id);
-  const createAlert = async (doc: AlertDocument): Promise<number> => (await request("/alerts", "POST",
-    { name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 }, 201)).id as number;
+  const createAlert = async (doc: AlertDocument): Promise<number> => (await alertInFirstScene(channelId, await request("/alerts", "POST",
+    { name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 }, 201))).id as number;
   /** Sub-Regel mit Personentabelle, oben in der Liste; ohne `people` eine Regel ohne Tabelle. */
   const addRule = async (actions: unknown[], people: Array<ReturnType<typeof person>> | null,
     patch: Record<string, unknown> = {}, more: unknown[] = []): Promise<number> => (await request("/rules", "POST", {

@@ -2,7 +2,7 @@ import { openLine, openView, openScene } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { placeTopfi } from "./scene-content";
+import { placeTopfi, switchAlert } from "./scene-content";
 import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 import { createStandardAlertDocument } from "../../src/composition-presets";
@@ -41,6 +41,7 @@ test.beforeAll(async ({ browser }) => {
     const { links } = await (await fetch("/api/c/4567/links")).json() as { links: { overlay: string } };
     return { alertId: alert.id, overlay: links.overlay };
   }, createStandardAlertDocument());
+  await switchAlert(page, "main", setup.alertId, true);
   const overlay = await context.newPage();
   await overlay.goto(setup.overlay);
   await page.evaluate(async (alertId) => {

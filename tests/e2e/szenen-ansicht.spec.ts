@@ -5,7 +5,7 @@ import { widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
 import { openLine, openScene, openView } from "./navigation";
-import { placeWidget, showWidget, switchAlert } from "./scene-content";
+import { intoFirstScene, placeWidget, showWidget, switchAlert } from "./scene-content";
 import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
@@ -71,12 +71,13 @@ async function removeOwn(page: Page): Promise<void> {
   }
 }
 
-/** Ein Alert ohne Sprache, der `text` zeigt, mit eigenem Rahmen. */
+/** Ein Alert ohne Sprache, der `text` zeigt, mit eigenem Rahmen, in der ersten Szene. */
 async function addAlert(page: Page, name: string, text: string, x = 10): Promise<number> {
   const doc = createStandardAlertDocument();
   const layers = doc.layers.map((layer) => layer.type === "text" && layer.role === "main" ? { ...layer, text } : layer);
   const { id } = await api<{ id: number }>(page, "POST", "/alerts", { name, expected_revision: 0,
     doc: { ...doc, layers, frame: { w: 1920, h: 1080, x, y: 20, sw: 30 }, tts: { ...doc.tts, enabled: false } } });
+  await switchAlert(page, "main", id, true);
   return id;
 }
 
@@ -152,8 +153,8 @@ test("a copy without one alert: the test plays in the first scene only, and the 
 test("the eye shows a widget on the page of its scene only, a locked eye says why, and solo sends nothing", async ({ page, context }) => {
   await signIn(page);
   await addAlert(page, `${MARK} Alert`, "Steht nur im Editor");
-  const create = (kind: string, name: string) => api<WidgetView>(page, "POST", "/widgets",
-    { kind, name, settings: widgetKindInfo(kind)!.defaults() });
+  const create = async (kind: string, name: string) => intoFirstScene(page, await api<WidgetView>(page, "POST", "/widgets",
+    { kind, name, settings: widgetKindInfo(kind)!.defaults() }));
   const widget = await create("hot_words", `${MARK} Wörter`);
   const empty = await create("text_image", `${MARK} Leer`);
   // Bis die Abos abgeglichen sind, ließe sich Hot Words nicht einblenden.

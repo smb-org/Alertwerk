@@ -61,6 +61,14 @@ function created(ctx: WidgetContext, name = "Wörter"): WidgetView {
   return result.widget;
 }
 
+/** What is new is in no scene. This one is in the first. */
+function placed(ctx: WidgetContext): WidgetView {
+  const { id } = created(ctx);
+  const { x, y, sw } = DEFAULT_WIDGET_PLACE;
+  ctx.sql.exec("INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, 'main', ?, ?, ?)", id, x, y, sw);
+  return listWidgets(ctx).find((widget) => widget.id === id)!;
+}
+
 const identity = (widget: { revision: number; record_id: string }) =>
   ({ expected_revision: widget.revision, expected_record_id: widget.record_id });
 
@@ -106,10 +114,10 @@ describe("history", () => {
       const seq = lastSeq(ctx);
       const widget = created(ctx, "  Wörter ");
       expect(widget).toEqual({ id: 1, record_id: expect.any(String), revision: 1, kind: "hot_words", name: "Wörter", settings: SETTINGS,
-        place: DEFAULT_WIDGET_PLACE, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], live: null, chat: "error",
+        place: DEFAULT_WIDGET_PLACE, places: [], shown_in: [], live: null, chat: "error",
         overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null });
       expect(listWidgets(ctx)).toEqual([widget]);
-      expect(rows(ctx, "SELECT * FROM widget_place")).toEqual([{ widget_id: 1, overlay: "main", ...DEFAULT_WIDGET_PLACE }]);
+      expect(rows(ctx, "SELECT * FROM widget_place")).toEqual([]);
       expect(entriesAfter(ctx, seq)).toEqual([{ action: "create", actor_id: testActor.id, element_kind: "widget",
         element_key: widget.record_id, element_name: "Wörter", summary: {}, before: null, after_print: expect.any(String) }]);
     });
@@ -117,7 +125,7 @@ describe("history", () => {
 
   it("renaming writes one entry with the state before", async () => {
     await inChannel((ctx) => {
-      const widget = created(ctx);
+      const widget = placed(ctx);
       const seq = lastSeq(ctx);
       const result = updateWidget(ctx, widget.id, { name: "Neu", ...identity(widget) }, testActor, NOW + 1);
       expect(result).toEqual({ ok: true, widget: { ...widget, name: "Neu", revision: widget.revision + 1 } });
@@ -144,7 +152,7 @@ describe("history", () => {
 
   it("names every place of a widget, sorted by overlay, and never what is shown", async () => {
     await inChannel((ctx) => {
-      const widget = created(ctx);
+      const widget = placed(ctx);
       for (const overlay of ["zweites", "alt"]) {
         ctx.sql.exec("INSERT INTO widget_place (widget_id, overlay, x, y, sw) VALUES (?, ?, 1, 2, 3)", widget.id, overlay);
       }
@@ -161,7 +169,7 @@ describe("history", () => {
 
   it("deleting writes one entry with the state before and leaves no row", async () => {
     await inChannel((ctx) => {
-      const widget = created(ctx);
+      const widget = placed(ctx);
       show(ctx, widget.id);
       const seq = lastSeq(ctx);
       expect(deleteWidget(ctx, widget.id, identity(widget), testActor, NOW)).toMatchObject({ ok: true,

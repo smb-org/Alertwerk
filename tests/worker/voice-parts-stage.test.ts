@@ -9,6 +9,7 @@ import type { ChangeActor } from "../../src/shared/changes";
 import type { AlertDocument, ResolvedScene, VideoLayer, VoiceOrder, VoicePosition } from "../../src/shared/types";
 import { voicePartsNext, type VoicePartsState } from "../../src/shared/voice-parts-run";
 import { actorHeaders, testActor } from "./actor";
+import { alertInFirstScene } from "./first-scene";
 import { serviceAccount } from "./google-account";
 import { putBack } from "./put-back";
 import { uniqueTwitchId } from "./test-ids";
@@ -133,6 +134,7 @@ async function setup(options: { trimmed?: boolean; caps?: string[]; tts?: Partia
   if (options.trimmed) await request(`/media/${String(mediaId)}`, "PATCH", { trim_start_ms: 2_000, trim_end_ms: 8_000 }, 200);
   const alertId = (await request("/alerts", "POST",
     { name: "Startfall", doc: voiceDocument(mediaId, options.tts), expected_revision: 0 }, 201)).id as number;
+  await alertInFirstScene(channelId, { id: alertId });
   const ruleId = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ id: number }>(
     "SELECT id FROM rule WHERE event_type = 'channel.cheer' AND is_fallback = 1").one().id);
   const setAction = (...actions: unknown[]): Promise<void> =>

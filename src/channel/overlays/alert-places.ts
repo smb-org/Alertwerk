@@ -36,7 +36,7 @@ interface EnabledOverlay { key: string; view: Pick<OverlayView, "place"> | null 
  */
 export type StoredAlertPlace = [overlay: string, x: number | null, y: number | null, sw: number | null, on: number];
 
-export const IN_MAIN: StoredAlertPlace = [MAIN_OVERLAY, null, null, null, 1];
+const IN_MAIN: StoredAlertPlace = [MAIN_OVERLAY, null, null, null, 1];
 
 type PlaceRow = { overlay: string; x: number | null; y: number | null; sw: number | null; on: number };
 
@@ -163,20 +163,19 @@ function alertOverlays(ctx: OverlayContext, { recordId, frame }: PlacedAlert): E
   });
 }
 
-/** The alerts that are switched on in a scene, as `alertOverlays` has it. Bind the scene. */
-const ALERTS_IN = `FROM alert JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id
-  WHERE place.overlay = ? AND place."on" = 1`;
-
+/** How many alerts are switched on in a scene, as `alertOverlays` has it. */
 export function alertCountIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): number {
-  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${ALERTS_IN}`, overlay).one().n;
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM alert JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id
+    WHERE place.overlay = ? AND place."on" = 1`, overlay).one().n;
 }
 
-/** These alerts, each with the place it has there. */
-export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace }> {
-  return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; frame: string | null }>(
-    `SELECT alert.record_id, place.x, place.y, place.sw, CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
-     ${ALERTS_IN} ORDER BY alert.id`, overlay).toArray()
-    .map((row) => ({ recordId: row.record_id, place: currentPlace(overlay, row, parseJson(row.frame)) }));
+/** All alerts that are in a scene, on or not, each with the place it has there. */
+export function alertsIn({ sql }: Pick<OverlayContext, "sql">, overlay: string): Array<{ recordId: string; place: OverlayPlace; on: number }> {
+  return sql.exec<{ record_id: string; x: number | null; y: number | null; sw: number | null; on: number; frame: string | null }>(
+    `SELECT alert.record_id, place.x, place.y, place.sw, place."on", CASE WHEN json_valid(alert.doc) THEN alert.doc -> '$.frame' END AS frame
+     FROM alert JOIN overlay_alert AS place ON place.alert_record_id = alert.record_id
+     WHERE place.overlay = ? ORDER BY alert.id`, overlay).toArray()
+    .map((row) => ({ recordId: row.record_id, place: currentPlace(overlay, row, parseJson(row.frame)), on: row.on }));
 }
 
 /** Where a replay plays: like its alert today, or, once that is deleted, where the original ran and nowhere else. */

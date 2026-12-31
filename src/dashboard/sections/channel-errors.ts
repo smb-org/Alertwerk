@@ -7,6 +7,7 @@ export const sceneMessages = {
   overlay_required: "Die erste Szene lässt sich nicht löschen.",
   topfi_inside: "Topfi liegt in dieser Szene. Lege Topfi zuerst in eine andere.",
   topfi_busy: "Topfi spricht gerade. Versuch es gleich noch einmal.",
+  alert_not_placed: "Der Alert liegt nicht in dieser Szene.",
   widget_not_placed: "Das Widget liegt nicht in dieser Szene.",
   widget_place_limit: "Ein Widget kann höchstens in 20 Szenen liegen.",
   document_too_large: "Dieser Alert ist zu groß, um ihn zu verschieben. Entferne im Editor Ebenen."

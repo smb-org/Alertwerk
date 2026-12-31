@@ -33,7 +33,7 @@ export function listOverlays(ctx: OverlayStoreContext): StoredOverlay[] {
 }
 
 /**
- * Creates a scene, empty or with all that is in the scene `copy_of`: the alerts that are switched on there and the widgets,
+ * Creates a scene, empty or with all that is in the scene `copy_of`: the alerts, on or off as they are there, and the widgets,
  * each at the same place in percent. No widget is shown in it. The revisions of alerts and widgets stay as they are, because
  * a copy overwrites nothing that somebody may be editing.
  *
@@ -57,9 +57,9 @@ export function createOverlay(ctx: OverlayStoreContext, input: { name: unknown; 
     ...widgets.map((widget) => ({ kind: "widget" as const, key: widget.record_id }))];
   ctx.transaction(() => changeElements(ctx, { elements, action: "create", actor, now }, () => {
     insertOverlay(ctx, { key, name, w: w as number, h: h as number }, now);
-    for (const { recordId, place } of alerts) {
-      ctx.sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, 1)`,
-        key, recordId, place.x, place.y, place.sw);
+    for (const { recordId, place, on } of alerts) {
+      ctx.sql.exec(`INSERT INTO overlay_alert (overlay, alert_record_id, x, y, sw, "on") VALUES (?, ?, ?, ?, ?, ?)`,
+        key, recordId, place.x, place.y, place.sw, on);
     }
     if (source !== undefined) ctx.sql.exec(`INSERT INTO widget_place (widget_id, overlay, x, y, sw)
       SELECT widget_id, ?, x, y, sw FROM widget_place WHERE overlay = ? AND widget_id IN (SELECT id FROM widget)`, key, source);

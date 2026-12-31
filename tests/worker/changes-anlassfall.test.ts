@@ -5,6 +5,7 @@ import { trashMedia } from "../../src/channel/changes/trash";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { handleRequest } from "../../src/index";
 import { CHANGE_PAGE_SIZE, RESTORE_ENTRY_LIMIT } from "../../src/shared/changes";
+import { alertInFirstScene } from "./first-scene";
 import { addChannel, addManager, call, chat, check, documentWith, identity, IGNORE, manageChannels, newAlert, newRule, openOverlay,
   person, play, remove, ruleBody, save, send, sql, testEnv, type Channel, type Json, type Person } from "./restore-fixtures";
 
@@ -54,8 +55,8 @@ async function buildGroup(channel: Channel, singleCount: number, variantCount: n
     if (index % 3 === 0) await call(channel, "PATCH", `/media/${String(video.id)}`, { trim_start_ms: 1_000, trim_end_ms: 9_000 + index });
     const sound = await upload(channel, "audio/mpeg", `ton-${String(index)}.mp3`, [...MP3, index]);
     videos.push(video);
-    alerts.push(await call(channel, "POST", "/alerts", { name: `Alert ${String(index)}`, expected_revision: 0,
-      doc: documentOf(index, video.id as number, sound.id as number) }));
+    alerts.push(await alertInFirstScene(channel.id, await call(channel, "POST", "/alerts", { name: `Alert ${String(index)}`,
+      expected_revision: 0, doc: documentOf(index, video.id as number, sound.id as number) })));
   }
   const share = Math.floor(100 / variantCount) - 1;
   const variants = alerts.slice(singleCount).map((alert, index) =>
