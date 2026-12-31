@@ -81,8 +81,8 @@ interface MediaFeedback {
 }
 
 
-export function MediaSection({ channelId, active = false, canPurge = false, jump, onJump = () => undefined }:
-  { channelId: string; active?: boolean; canPurge?: boolean; jump?: Jump; onJump?: (target: JumpTarget) => void }) {
+export function MediaSection({ channelId, active = false, jump, onJump = () => undefined }:
+  { channelId: string; active?: boolean; jump?: Jump; onJump?: (target: JumpTarget) => void }) {
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -296,7 +296,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
       <span>{unused.length > 0 && <>{unused.length} unbenutzt ({mediaSize(unused.reduce((sum, item) => sum + item.bytes, 0))}){" "}
         <button type="button" className="mt-link" aria-pressed={unusedOnly}
           onClick={() => setUnusedOnly(!unusedOnly)}>{unusedOnly ? "Alle zeigen" : "Zeigen"}</button></>}</span>
-      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} canPurge={canPurge} />
+      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} />
     </div>
     <p className="mt-hint" data-media-drop>Bilder, Videos und Audio für deine Alerts. Bis zu 50 MB je Datei, auch per Ziehen auf die Seite.</p>
 
@@ -342,7 +342,7 @@ export function MediaSection({ channelId, active = false, canPurge = false, jump
           : feedback?.text ?? ""}
       </div>
     </div>
-    {trashedCount > 0 && <MediaTrash channelId={channelId} canPurge={canPurge} active={active} onPurged={followPurge}
+    {trashedCount > 0 && <MediaTrash channelId={channelId} active={active} onPurged={followPurge}
       share={mediaQuery.data!.usage!.trashed!} />}
   </div>;
 }

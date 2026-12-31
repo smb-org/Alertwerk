@@ -21,8 +21,7 @@ export function trashShare(trashed: Usage["trashed"]): string {
   return `${String(trashed.count)} ${trashed.count === 1 ? "Medium" : "Medien"} mit ${sizeText(trashed.bytes)}`;
 }
 
-/** `canPurge`: whether the person may delete for good from the trash, which only the owner and super admins may. */
-export function describeMediaUsage(usage: ReportedUsage, canPurge = false): MediaUsageDescription {
+export function describeMediaUsage(usage: ReportedUsage): MediaUsageDescription {
   const trashed = usage.trashed;
   const free = Math.max(0, usage.max_bytes - usage.bytes);
   const share = Math.max(usage.count / usage.max_count, usage.bytes / usage.max_bytes);
@@ -30,10 +29,10 @@ export function describeMediaUsage(usage: ReportedUsage, canPurge = false): Medi
   let level: MediaUsageDescription["level"] = "ok";
   if (usage.count >= usage.max_count) {
     level = "full";
-    hints.push(`Voll: Mehr als ${String(usage.max_count)} eigene Medien sind nicht möglich. ${roomHint(trashed?.count, canPurge)}`);
+    hints.push(`Voll: Mehr als ${String(usage.max_count)} eigene Medien sind nicht möglich. ${roomHint(trashed?.count)}`);
   } else if (free === 0) {
     level = "full";
-    hints.push(`Voll: Der Speicher ist belegt. ${roomHint(trashed?.count, canPurge)}`);
+    hints.push(`Voll: Der Speicher ist belegt. ${roomHint(trashed?.count)}`);
   } else if (share >= lowShare) {
     level = "low";
     hints.push("Fast voll.");
@@ -52,22 +51,21 @@ export function describeMediaUsage(usage: ReportedUsage, canPurge = false): Medi
  * Deleting only moves a medium to the trash, where it still counts. Without `trashedCount` the worker is of the fallback
  * version, which has no trash to empty, so there is only the advice to delete.
  */
-function roomHint(trashedCount: number | undefined, canPurge: boolean): string {
+function roomHint(trashedCount: number | undefined): string {
   if (trashedCount === undefined) return "Lösche Medien, die du nicht brauchst.";
-  const free = `Platz wird frei, wenn ${canPurge ? "du" : "der Besitzer"} im Papierkorb „Endgültig löschen“ ` +
-    `${canPurge ? "wählst" : "wählt"}, sonst nach 30 Tagen von selbst.`;
+  const free = "Platz wird frei, wenn du im Papierkorb „Endgültig löschen“ wählst, sonst nach 30 Tagen von selbst.";
   return trashedCount > 0 ? free : `Lösche Medien, die du nicht brauchst. ${free}`;
 }
 
 /** `usage` is missing while loading, after a failed request and with a worker that does not report it yet. */
-export function MediaUsage({ usage, canPurge }: { usage: ReportedUsage | undefined; canPurge: boolean }) {
+export function MediaUsage({ usage }: { usage: ReportedUsage | undefined }) {
   if (!usage) return <div className="media-usage" data-media-usage>
     <p className="media-usage-text">
       <span>Bis zu {MAX_CHANNEL_MEDIA_COUNT} eigene Medien, {megabytes(MAX_CHANNEL_MEDIA_BYTES)} MB je Kanal</span>
     </p>
     <div className="media-usage-bar" />
   </div>;
-  const { count, storage, percent, level, hint } = describeMediaUsage(usage, canPurge);
+  const { count, storage, percent, level, hint } = describeMediaUsage(usage);
   return <div className="media-usage" data-media-usage data-level={level}>
     <p className="media-usage-text">
       <span>{count}, {storage}</span>

@@ -536,20 +536,30 @@ describe("Papierkorb", () => {
     expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: media.trashed_at }]);
   });
 
-  it("Manager darf zurückholen, nicht leeren; Besitzer und Super-Admin dürfen", async () => {
+  it("Manager, Besitzer und Super-Admin dürfen zurückholen und leeren", async () => {
     const channel = await addChannel();
     const manager = await addMember(channel, "manager");
     const admin = await superAdmin(channel);
     const first = await trashed(channel, "eins.png");
     const second = await trashed(channel, "zwei.png");
-    expect(await call(manager, "POST", `/media/${String(first.id)}/purge`, { trashed_at: first.trashed_at }, 403)).toEqual({ error: "forbidden" });
-    expect(await mediaRow(channel, first.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
+    const third = await trashed(channel, "drei.png");
     await call(manager, "POST", `/media/${String(first.id)}/restore`, {}, 200);
     await call(admin, "DELETE", `/media/${String(first.id)}`);
     expect((await send(admin, "POST", `/media/${String(first.id)}/purge`, await purgeBody(channel, first.id as number))).status).toBe(204);
     expect((await send(channel, "POST", `/media/${String(second.id)}/purge`, { trashed_at: second.trashed_at })).status).toBe(204);
+    expect((await send(manager, "POST", `/media/${String(third.id)}/purge`, { trashed_at: third.trashed_at })).status).toBe(204);
     expect(await sql(channel, "SELECT actor_role FROM change_entry WHERE action = 'purge' ORDER BY seq"))
-      .toEqual([{ actor_role: "admin" }, { actor_role: "owner" }]);
+      .toEqual([{ actor_role: "admin" }, { actor_role: "owner" }, { actor_role: "manager" }]);
+  });
+
+  it("der Manager eines anderen Kanals leert nichts", async () => {
+    const channel = await addChannel();
+    const stranger = await addMember(await addChannel(), "manager");
+    const media = await trashed(channel);
+    const response = await send({ ...stranger, id: channel.id }, "POST", `/media/${String(media.id)}/purge`,
+      { trashed_at: media.trashed_at });
+    expect(response.status).toBe(404);
+    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: media.trashed_at }]);
   });
 
   it("die Rolle zählt aus der zweiten Prüfung, nie aus dem, was der Client schickt", async () => {
@@ -560,25 +570,29 @@ describe("Papierkorb", () => {
     const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/media/${String(media.id)}/purge`, {
       method: "POST", body, headers: { cookie: manager.cookie, origin: "https://alertwerk.test",
         "content-type": "application/json", "x-alertwerk-actor-role": "owner", "x-alertwerk-session-epoch": "0" } }), testEnv);
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(204);
+    expect(await sql(channel, "SELECT actor_role FROM change_entry WHERE action = 'purge'")).toEqual([{ actor_role: "manager" }]);
+    const second = await trashed(channel, "zwei.png");
     // Even past the check of the Worker: the object asks the directory itself.
     const direct = await inChannel(channel, async (_state, instance) => {
       const answer = await (instance.fetch as (request: Request) => Promise<Response>).call(instance,
-        new Request(`https://channel.internal/media/${String(media.id)}/purge`, { method: "POST", body, headers: {
+        new Request(`https://channel.internal/media/${String(second.id)}/purge`, { method: "POST",
+          body: JSON.stringify({ trashed_at: second.trashed_at }), headers: {
           "content-type": "application/json", "x-alertwerk-actor-kind": "user", "x-alertwerk-actor-id": channel.id,
           "x-alertwerk-actor-login": channel.login, "x-alertwerk-actor-role": "owner" } }));
       return { status: answer.status, body: await answer.json() };
     });
     expect(direct).toEqual({ status: 403, body: { error: "forbidden" } });
-    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ trashed_at: expect.any(Number) }]);
+    expect(await mediaRow(channel, second.id as number)).toMatchObject([{ trashed_at: expect.any(Number) }]);
   });
 
   for (const action of ["restore", "purge"] as const) {
     const bodyFor = (media: Json): Json => action === "purge" ? { trashed_at: media.trashed_at } : {};
-    // A manager loses the role; the owner, who alone may also empty, loses the session.
-    it(`Berechtigung entzogen, während der Body gelesen wird (${action}): 403, nichts geändert`, async () => {
+    // A manager loses the role; the owner loses the session.
+    for (const who of ["manager", "owner"] as const) it(
+      `Berechtigung entzogen (${who}), während der Body gelesen wird (${action}): 403, nichts geändert`, async () => {
       const channel = await addChannel();
-      const manager = action === "restore" ? await addMember(channel, "manager") : null;
+      const manager = who === "manager" ? await addMember(channel, "manager") : null;
       const caller = manager ?? channel;
       const media = await trashed(channel);
       await clearHistory(channel);

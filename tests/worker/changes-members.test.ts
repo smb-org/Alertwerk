@@ -231,12 +231,12 @@ describe("POST und DELETE /members", () => {
     expect(await memberEntries(channel)).toHaveLength(1);
   });
 
-  it("zeigt Managern die Einträge, aber nicht die Mitglieder", async () => {
+  it("zeigt Managern Einträge und Mitglieder, ändern dürfen sie nichts", async () => {
     const channel = await addChannel();
     const manager = newUser();
     await add(channel, manager);
     const by = await person(manager.id, manager.login);
-    expect((await send(channel, "GET", "/members", undefined, by)).status).toBe(403);
+    expect((await send(channel, "GET", "/members", undefined, by)).status).toBe(200);
     expect((await call(channel, "GET", "/changes?kind=member", undefined, by)).entries).toHaveLength(1);
     expect((await add(channel, newUser(), { by })).status).toBe(403);
     expect((await remove(channel, manager, { by })).status).toBe(403);

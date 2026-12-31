@@ -506,7 +506,7 @@ const CALLS: Record<string, Call> = {
     ({ method: "DELETE", path: await newMedium(channel) }) },
   "Medium zurückholen": { action: "restore", kinds: ["media"], origin: "restore", write: async (channel) =>
     ({ method: "POST", path: `${await trashedMedium(channel)}/restore` }) },
-  "Medium endgültig löschen": { action: "purge", kinds: ["media"], ownerOnly: true, write: async (channel) => {
+  "Medium endgültig löschen": { action: "purge", kinds: ["media"], write: async (channel) => {
     const path = await trashedMedium(channel);
     return { method: "POST", path: `${path}/purge`, body: { trashed_at: await trashedAt(channel, path) } };
   } },

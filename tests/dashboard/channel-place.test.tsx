@@ -150,22 +150,31 @@ describe("team", () => {
     expect(input).toHaveValue("helper");
   });
 
-  it("does not ask for the team without the right to see it", () => {
-    const calls = stub(() => undefined);
+  it("shows a manager the team and the rights, without a way to change it", async () => {
+    stub((path) => path.endsWith("/members")
+      ? Response.json({ members: [{ login: "helper", role: "manager" }, { login: "caster", role: "owner" }] }) : undefined);
     renderDashboard(<TeamSection channelId="1" role="manager" />);
-    expect(screen.getByText("Das Team sieht und ändert nur der Besitzer.")).toBeInTheDocument();
-    expect(calls).toHaveLength(0);
+    expect(await screen.findByText("@helper")).toBeInTheDocument();
+    expect(screen.getByText("@caster")).toBeInTheDocument();
+    expect(screen.getByText("2 im Team")).toBeInTheDocument();
+    expect(screen.getByText("Einladen und Entfernen liegt beim Besitzer.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Manager dürfen" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Login einladen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });
 
 describe("connection", () => {
-  it("offers reconcile and new addresses only to the owner", async () => {
-    const calls = stub(() => undefined);
+  it("lets a manager see and reconcile the Twitch events, but not create new addresses", async () => {
+    const calls = stub((path) => path.endsWith("/subscriptions")
+      ? Response.json({ subscriptions: { ids: [] }, sync: { status: "ok" } })
+      : path.endsWith("/links") ? Response.json({ links: { goal: "https://alertwerk.test/goal/fixture" } }) : undefined);
     renderDashboard(<ConnectionSection channelId="1" role="manager" />);
-    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/status"))).toBe(true));
-    expect(document.querySelector("[data-reconcile]")).toBeNull();
+    expect(await screen.findByText("Kommen an")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Goal-Browserquellen-URL" })).toBeInTheDocument();
+    expect(document.querySelector("[data-reconcile]")).toBeEnabled();
     expect(document.querySelector("[data-rotate]")).toBeNull();
-    expect(calls.some((call) => call.path.includes("/subscriptions"))).toBe(false);
+    expect(calls.some((call) => call.path.endsWith("/subscriptions"))).toBe(true);
   });
 
   const oauth = () => Response.json({ user_id: "1", channels: [

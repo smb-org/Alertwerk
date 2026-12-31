@@ -9,12 +9,11 @@ import "../styles/widgets.css";
 
 /**
  * Zustand eines Widgets in Worten, Ein- und Ausblenden, „Erneut versuchen“; für Seite und Pult. Den Namen des Widgets
- * zeigt der Aufrufer. `canRetry`: Den Abgleich dürfen nur Besitzer und Admin anstoßen. Geschaltet wird in allen Szenen,
- * in denen das Widget liegt. `scenes` fehlt, solange die Liste nicht gelesen ist; `onPlace` führt in den Editor und fehlt,
- * wo der Aufrufer die Szenen selbst zur Wahl stellt.
+ * zeigt der Aufrufer. Geschaltet wird in allen Szenen, in denen das Widget liegt. `scenes` fehlt, solange die Liste nicht
+ * gelesen ist; `onPlace` führt in den Editor und fehlt, wo der Aufrufer die Szenen selbst zur Wahl stellt.
  */
-export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
-  channelId: string; widget: WidgetView; canRetry: boolean; scenes?: OverlayInfo[]; onPlace?: () => void;
+export function WidgetSwitch({ channelId, widget, scenes, onPlace }: {
+  channelId: string; widget: WidgetView; scenes?: OverlayInfo[]; onPlace?: () => void;
 }) {
   const { showWidget, hideWidget, retryChat } = useWidgetWrites(channelId);
   const stateId = useId();
@@ -22,7 +21,7 @@ export function WidgetSwitch({ channelId, widget, canRetry, scenes, onPlace }: {
   const everywhereRef = useRef<HTMLButtonElement>(null);
   /** „Überall einblenden“ ist gelungen, der Link steht aber noch da. */
   const handsOver = useRef(false);
-  const chat = chatStateText(widget.chat, canRetry);
+  const chat = chatStateText(widget.chat);
   const isShown = widget.live !== null;
   const label = isShown ? "Ausblenden" : "Einblenden";
   const places = widgetScenes(widget, scenes);

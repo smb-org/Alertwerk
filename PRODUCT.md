@@ -38,7 +38,7 @@ Das Ziel: Im Stream kommt zuverlässig der richtige Alert zur richtigen Zeit, oh
 
 ## Capabilities and Constraints
 
-- Acht Orte: Live (Pult, Ereignisse), Regeln, Alerts (Galerie, Editor), Widgets, Szenen, Material (Medien, Zähler, Listen, Stimme), Kanal (Verbindung, Topfi, Team), Änderungen (Alle, Papierkorb). Dazu die Schnellsuche und eine Kanalübersicht unter `/channels`.
+- Acht Orte: Live (Pult, Ereignisse), Regeln, Szenen, Alerts (Galerie, Editor), Widgets, Material (Medien, Zähler, Listen, Stimme), Kanal (Verbindung, Topfi, Team), Änderungen (Alle, Papierkorb). Dazu die Schnellsuche und eine Kanalübersicht unter `/channels`.
 - Was sofort in einen laufenden Stream wirken kann, fragt vorher nach.
 - „Änderungen“ mit Verlauf, Papierkorb und Zurückholen; nach dem Löschen bietet die Meldung „Rückgängig“.
 - Noch nicht gebaut: gespeicherte Entwürfe (#205).

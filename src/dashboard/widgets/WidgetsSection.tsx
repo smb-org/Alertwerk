@@ -25,10 +25,9 @@ const noWidgets: WidgetView[] = [];
 const kinds = Object.keys({ hot_words: true, text_image: true, web_page: true } satisfies Record<WidgetKind, true>)
   .map((kind) => widgetKindInfo(kind)!).filter(({ available }) => available);
 
-export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene = () => undefined }: {
+export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () => undefined }: {
   channelId: string;
   active: boolean;
-  role: string;
   jump?: Jump;
   /** Öffnet eine Szene mit diesem Widget; mit `add` kommt es dort in den Entwurf. */
   onPlaceInScene?: (id: number, scene?: string, add?: boolean) => void;
@@ -139,7 +138,7 @@ export function WidgetsSection({ channelId, active, role, jump, onPlaceInScene =
         {widget && others.length > 0 && <SceneChoice label="Hinzufügen zu" isAdd scenes={others} name={(scene) => `Zu ${scene} hinzufügen`}
           onPick={(key) => onPlaceInScene(widget.id, key, true)} />}
         {widget
-          ? <WidgetSwitch channelId={channelId} widget={widget} canRetry={role === "owner" || role === "admin"} scenes={scenes}
+          ? <WidgetSwitch channelId={channelId} widget={widget} scenes={scenes}
             onPlace={others.length > 0 ? undefined : () => onPlaceInScene(widget.id)} />
           : <p className="wg-switch" role="status">{widgetGoneText}</p>}
         <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />

@@ -6,8 +6,8 @@ import { WidgetSwitch } from "../widgets/WidgetSwitch";
  * Zeile „Widgets“ im Pult. Abgefragt wird wie bei den Zählern, weil auch `!hotwords` im Chat umschaltet. Ohne Widget
  * fehlt sie ganz, ebenso beim ersten Laden.
  */
-export function LiveWidgets({ channelId, active, canRetry, onPlaceInScene }: {
-  channelId: string; active: boolean; canRetry: boolean; onPlaceInScene: (id: number) => void;
+export function LiveWidgets({ channelId, active, onPlaceInScene }: {
+  channelId: string; active: boolean; onPlaceInScene: (id: number) => void;
 }) {
   const query = useWidgets(channelId, { enabled: active, poll: true });
   const widgets = query.data ?? [];
@@ -26,7 +26,7 @@ export function LiveWidgets({ channelId, active, canRetry, onPlaceInScene }: {
     </div> : <ul>
       {widgets.map((widget) => <li key={widget.id}>
         <span className="lv-widget-name" title={widget.name}>{widget.name}</span>
-        <WidgetSwitch channelId={channelId} widget={widget} canRetry={canRetry} scenes={scenes}
+        <WidgetSwitch channelId={channelId} widget={widget} scenes={scenes}
           onPlace={() => onPlaceInScene(widget.id)} />
       </li>)}
     </ul>}

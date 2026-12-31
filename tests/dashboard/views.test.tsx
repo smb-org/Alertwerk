@@ -28,7 +28,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("addresses of the views", () => {
   it("has eight places in this order", () => {
     expect(places.map(({ label }) => label)).toEqual(
-      ["Live", "Regeln", "Alerts", "Widgets", "Szenen", "Material", "Kanal", "Änderungen"]);
+      ["Live", "Regeln", "Szenen", "Alerts", "Widgets", "Material", "Kanal", "Änderungen"]);
     expect(places.find(({ id }) => id === "alerts")!.views).toHaveLength(1);
   });
 

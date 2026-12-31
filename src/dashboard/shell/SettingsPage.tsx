@@ -171,7 +171,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   const admin = channel.role === "admin";
   const panelContent = {
-    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} role={channel.role} admin={admin} onJump={jumpTo}
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} admin={admin} onJump={jumpTo}
       onOpenView={(name) => selectSection(name, true)} />,
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
@@ -182,10 +182,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     team: <TeamSection channelId={channelId} role={channel.role} />,
     lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
-    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo}
-      canPurge={channel.role !== "manager"} />,
+    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} onJump={jumpTo} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
-    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} role={channel.role} jump={jump}
+    widgets: <WidgetsSection channelId={channelId} active={activeSection === "widgets"} jump={jump}
       onPlaceInScene={(id, scene, add) => openScene(`widget:${id}`, scene, false, add)} />,
   };
 

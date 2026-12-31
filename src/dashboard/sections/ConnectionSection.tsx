@@ -67,15 +67,15 @@ function limitsFrom(response: ConfigResponse | undefined): LimitsDraft {
   };
 }
 
-/** `role`: eigene Rolle im Kanal. Abos, Abgleich und neue Adressen erlaubt der Server nur Besitzer und Super-Admin. */
+/** `role`: eigene Rolle im Kanal. Eine neue Goal-Adresse erlaubt der Server nur Besitzer und Super-Admin. */
 export function ConnectionSection({ channelId, role, active = true, onOpenScenes, neverAuthorized = false, foreign = false }: {
   channelId: string; role: string; active?: boolean; onOpenScenes?: () => void; neverAuthorized?: boolean; foreign?: boolean;
 }) {
   const api = `/api/c/${encodeURIComponent(channelId)}`;
   const queryClient = useQueryClient();
-  const manages = role === "owner" || role === "admin";
+  const rotates = role === "owner" || role === "admin";
   const status = useConnectionStatus(channelId);
-  const subscriptions = useSubscriptions(channelId, { enabled: manages });
+  const subscriptions = useSubscriptions(channelId);
   const links = useConnectionLinks(channelId);
   const scenes = useScenes(channelId, { enabled: active });
   const session = useSessionChannels();
@@ -153,7 +153,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
 
   async function refreshConnection(): Promise<void> {
     await Promise.all([status.refetch(), links.refetch(), scenes.refetch(), session.refetch(),
-      ...(manages ? [subscriptions.refetch()] : [])]);
+      subscriptions.refetch()]);
   }
 
   async function copyGoalUrl(url: string): Promise<void> {
@@ -204,17 +204,17 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
 
   // Nur was wirklich bekannt ist, zählt als offen.
   const open = [authBroken, syncBroken, missing.length > 0, overlayDown || overlayUnready || outdated].filter(Boolean).length;
-  const known = status.data !== undefined && (!manages || subscriptions.data !== undefined);
+  const known = status.data !== undefined && subscriptions.data !== undefined;
 
   const detailLines: Array<{ title: string; detail: string; state?: "ok" | "error" | "warning" }> = [
     { title: "Kanalinhaber", detail: typeof owner?.login === "string" ? owner.login : "Kanal verbunden" },
     { title: "Autorisierung", detail: authLabels[authStatus] ?? "Prüfen erforderlich",
       state: authStatus === "not_authorized" || authStatus === "missing_scopes" ? "error" : "ok" },
-    ...(manages ? [{ title: "EventSub-Abos", detail: subscriptionCount === undefined
-      ? "Nicht verfügbar" : `${String(subscriptionCount)} / ${String(eventTypeCount)}` }] : []),
+    { title: "EventSub-Abos", detail: subscriptionCount === undefined
+      ? "Nicht verfügbar" : `${String(subscriptionCount)} / ${String(eventTypeCount)}` },
     { title: "Aktionen", detail: missing.length === 0 ? "Bereit" : "Teilweise verfügbar",
       state: missing.length === 0 ? "ok" : "warning" },
-    ...(manages && sync ? [{ title: "EventSub-Synchronisierung", detail: syncLabels[sync] ?? "Status nicht verfügbar",
+    ...(sync ? [{ title: "EventSub-Synchronisierung", detail: syncLabels[sync] ?? "Status nicht verfügbar",
       state: sync === "ok" ? "ok" as const : sync === "failed" ? "error" as const : "warning" as const }] : []),
     ...(owner?.oauth?.scopes?.length ? [{ title: "Berechtigungen", detail: `${String(owner.oauth.scopes.length)} aktiv` }] : [])
   ];
@@ -251,7 +251,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
 
   // Erledigt ist nur, was der Server bestätigt; beim Laden bleibt alles grau.
   const twitchState: StationState = authBroken ? "broken" : owner?.oauth?.status === "authorized" ? "ok" : "unknown";
-  const eventsState: StationState = syncBroken ? "broken" : manages && sync === "ok" ? "ok" : "unknown";
+  const eventsState: StationState = syncBroken ? "broken" : sync === "ok" ? "ok" : "unknown";
   const alertwerkState: StationState = missing.length ? "broken" : status.data ? "ok" : "unknown";
   const obsState: StationState = overlayDown || overlayUnready || outdated ? "broken" : socket?.connected ? "ok" : "unknown";
 
@@ -271,7 +271,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
           : "Der Besitzer muss neu autorisieren."}</span> : authorizeLink("ch-primary"))}
       </Station>
       <Station label="Ereignisse von Twitch" state={eventsState} next={alertwerkState} path={twitchState}>
-        <span>{!manages ? "Stand sieht nur der Besitzer" : syncBroken
+        <span>{syncBroken
           ? failedTypes.length ? `Nicht eingerichtet: ${failedTypes.join(", ")}` : syncLabels[sync!]
           : sync === "ok" ? "Kommen an" : syncLabels[sync ?? "unknown"] ?? "Status nicht verfügbar"}</span>
         {syncBroken && (sync === "reauthorize" ? authorizeLink(authBroken ? "ch-button" : "ch-primary")
@@ -312,7 +312,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
           <div className="ch-actions">
             <button type="button" className="ch-link" data-copy-goal-url="" onClick={() => { void copyGoalUrl(goalUrl); }}>
               URL kopieren</button>
-            {manages && <button type="button" className="ch-link" disabled={busy !== null} data-rotate="goal"
+            {rotates && <button type="button" className="ch-link" disabled={busy !== null} data-rotate="goal"
               onClick={() => { void rotateGoal(); }}>{busy === "goal" ? "Wird erzeugt …" : "Neue Adresse"}</button>}
           </div>
         </div> : linksFailed && <p className="ch-warning">Der Goal-Link konnte nicht geladen werden.</p>}
@@ -345,7 +345,7 @@ export function ConnectionSection({ channelId, role, active = true, onOpenScenes
           {authorizeLink("ch-link")}
           <button type="button" className="ch-link" data-refresh-connection onClick={() => { void refreshConnection(); }}>
             Anzeige neu laden</button>
-          {manages && !syncBroken && reconcileButton("ch-link")}
+          {!syncBroken && reconcileButton("ch-link")}
         </div>
       </section>
 

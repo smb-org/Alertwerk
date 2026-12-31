@@ -14,16 +14,15 @@ import "../styles/live.css";
 /** Mehr Zeilen nähmen dem Ereignisstrom in niedrigen Fenstern die Höhe. */
 const WIDGETS_BESIDE = 2;
 
-export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, role = "manager", admin = false, onJump = () => undefined }: {
+export function LiveDesk({ channelId, active, onOpenEvent, onOpenView, admin = false, onJump = () => undefined }: {
   channelId: string; active: boolean; onOpenEvent: (seq: number) => void; onOpenView: (view: ViewId) => void;
-  role?: string; admin?: boolean; onJump?: (target: JumpTarget) => void;
+  admin?: boolean; onJump?: (target: JumpTarget) => void;
 }) {
   // Liest nur mit: abgefragt wird der Status vom Kopf.
   const { since, failed, status } = useLiveSince(channelId, false);
   // Abgefragt werden sie in `LiveWidgets`.
   const isWide = (useWidgets(channelId, { enabled: active }).data?.length ?? 0) > WIDGETS_BESIDE;
-  const widgets = <LiveWidgets channelId={channelId} active={active} canRetry={role === "owner" || role === "admin"}
-    onPlaceInScene={(id) => onJump({ kind: "scene", target: widgetTarget({ id }) })} />;
+  const widgets = <LiveWidgets channelId={channelId} active={active} onPlaceInScene={(id) => onJump({ kind: "scene", target: widgetTarget({ id }) })} />;
   const openConnection = () => onOpenView("connection");
 
   return <div className="lv-root">

@@ -197,7 +197,7 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 
 ## Oberfläche (F)
 
-- **Leiste:** neuer Ort „Szenen“ zwischen „Widgets“ und „Material“ **(N)**, „Alerts › Szene“ entfällt, `#alerts/szene` führt zu `#szenen`. Mit acht Orten gelten bis 619 px Fensterhöhe eine Eintragshöhe von 44 px, 2 px Abstand und „Suchen“ 36 px als Symbol: 56 + 8 × 44 + 7 × 2 + 36 + 12 = 470 px. Darüber bleibt es bei 58 px (618 px mit „Suchen“).
+- **Leiste:** neuer Ort „Szenen“ zwischen „Regeln“ und „Alerts“ **(N)**, „Alerts › Szene“ entfällt, `#alerts/szene` führt zu `#szenen`. Mit acht Orten gelten bis 619 px Fensterhöhe eine Eintragshöhe von 44 px, 2 px Abstand und „Suchen“ 36 px als Symbol: 56 + 8 × 44 + 7 × 2 + 36 + 12 = 470 px. Darüber bleibt es bei 58 px (618 px mit „Suchen“).
 - **„Widgets“** bleibt die Liste aller Widgets **(N)** und nennt je Widget seine Szenen. „Hinzufügen zu“ nennt die übrigen Szenen und legt das Widget im Entwurf hinein. **Kanal › Verbindung** verweist für Overlay-Links auf „Szenen“ und behält den Goal-Link.
 - **Aus der Szene zum Widget:** Der Stift in seiner Zeile oder ein Doppelklick auf der Bühne öffnet es unter „Widgets“; „Zurück“ führt wieder in die Szene. Ungespeichertes wird wie bei jedem Wechsel erst erfragt.
 - **Das Auge (N)** ist in jeder Zeile des Szenen-Editors der Schalter für diese Szene: bei Widgets eingeblendet oder nicht, bei Alerts läuft hier oder nicht **(N)**; er gilt mit „Speichern“. Einen zweiten Schalter gibt es in der Szene nicht. Ausgeschaltetes steht grau in der Liste und erscheint blass auf der Bühne, sobald es markiert ist; so lässt es sich platzieren, bevor es auf Sendung geht **(N)**.
