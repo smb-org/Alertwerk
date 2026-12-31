@@ -418,7 +418,7 @@ describe("Papierkorb", () => {
     const [row] = await mediaRow(channel, media.id as number);
     expect(list).toEqual([
       { id: media.id, name: "bild.png", kind: "image", bytes: PNG.byteLength, duration_ms: null,
-        trim_start_ms: null, trim_end_ms: null, trashed_at: row!.trashed_at,
+        trim_start_ms: null, trim_end_ms: null, volume: null, trashed_at: row!.trashed_at,
         expires_at: (row!.trashed_at as number) + 30 * DAY,
         actor: { kind: "user", id: expect.any(String), login: manager.login, role: "manager" } },
       expect.objectContaining({ id: fallback, name: "rueckfall.png", duration_ms: 4000, trim_start_ms: 500, trim_end_ms: 2000,

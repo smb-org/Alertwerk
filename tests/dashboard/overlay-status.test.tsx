@@ -11,7 +11,7 @@ import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
-type Socket = { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean } | undefined;
+type Socket = { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean; volume_outdated?: boolean } | undefined;
 const ORDER_HINT = "Die Overlay-Seite in OBS kennt den eingestellten Ablauf der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu. Bis dahin spricht die Stimme am Anfang, und manche Ebenen erscheinen zu früh.";
 
 interface Call { path: string; signal: AbortSignal | null | undefined }
@@ -247,6 +247,17 @@ describe("header overlay status", () => {
     fireEvent.click(chip());
     const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
     expect(within(popover).getByText(ORDER_HINT)).toBeInTheDocument();
+    expect(popover).not.toHaveTextContent("älter als der Zuschnitt");
+  });
+
+  it("explains an overlay that does not know the volume of single videos", async () => {
+    statusSocket = { connected: true, count: 1, ready: true, volume_outdated: true };
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent("Overlay veraltet");
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(popover).toHaveTextContent("leiser oder stumm gestellte Videos in der Lautstärke des Alerts");
     expect(popover).not.toHaveTextContent("älter als der Zuschnitt");
   });
 

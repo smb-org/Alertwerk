@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "../shell/toast";
 
 /* What the cards of the media library and of the trash show of a medium. */
@@ -18,10 +18,17 @@ function decimal(value: number): string {
   return new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
 }
 
-/** Gets its source only when the card comes near the view: up to 100 videos would otherwise load at once. */
-export function VideoPreview({ url, controls = true }: { url: string; controls?: boolean }) {
+/**
+ * Gets its source only when the card comes near the view: up to 100 videos would otherwise load at once. It starts muted;
+ * unmuted it plays with the volume of the video.
+ */
+export function VideoPreview({ url, controls = true, volume }: { url: string; controls?: boolean; volume?: number | null }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+
+  useLayoutEffect(() => {
+    if (videoRef.current) videoRef.current.volume = volume ?? 1;
+  }, [volume]);
 
   useEffect(() => {
     const video = videoRef.current;

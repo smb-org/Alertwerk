@@ -634,6 +634,20 @@ describe("Medien trim", () => {
 });
 
 describe("Medien volume", () => {
+  it("spielt ein Video nach dem Aufheben der Stummschaltung so laut wie eingestellt, auch aus dem Papierkorb", async () => {
+    stubApi((_method, path) => Response.json(path === "/media/trash"
+      ? { media: [{ id: 21, name: "weg.mp4", kind: "video", bytes: MB, duration_ms: 4_000, trim_start_ms: null, trim_end_ms: null,
+        volume: 0.2, trashed_at: Date.now(), expires_at: Date.now() + 86_400_000,
+        actor: { kind: "system", id: null, login: null, role: null } }] }
+      : { media: [clip({ name: "Leise.mp4", volume: 0.5 })], usage: usage({ trashed: { count: 1, bytes: MB } }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await pick("Leise.mp4");
+    const card = screen.getByRole("button", { name: "Medium Leise.mp4 löschen" }).closest(".media-card")!;
+    expect(card.querySelector("video")!.volume).toBe(0.5);
+    const trashed = (await screen.findByRole("heading", { name: "weg.mp4" })).closest("li")!;
+    expect(trashed.querySelector("video")!.volume).toBe(0.2);
+  });
+
   it("marks quieter videos on the card", async () => {
     stubApi(() => Response.json({ media: [
       clip({ name: "Leise.mp4", volume: 0.5 }), clip({ id: 15, name: "Stumm.mp4", volume: 0 }),

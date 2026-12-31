@@ -77,6 +77,16 @@ const search = () => within(dialog()).getByRole("searchbox", { name: "Videos suc
 const line = () => dialog().querySelector<HTMLElement>("[data-video-picker-line]")!;
 const player = () => dialog().querySelector("video");
 
+describe("VideoPickerDialog: Lautstärke", () => {
+  it("spielt ein Video so laut wie eingestellt", async () => {
+    await openReady();
+    fireEvent.click(button("a-2.mp4 abspielen"));
+    expect(player()!.volume).toBe(0.5);
+    fireEvent.click(button("a-1.mp4 abspielen"));
+    expect(player()!.volume).toBe(1);
+  });
+});
+
 describe("VideoPickerDialog: Liste", () => {
   it("zeigt nur Videos, gewählte zuerst und dann die neuesten; Anhaken sortiert nicht um", async () => {
     await openReady([12]);

@@ -7,9 +7,14 @@ export function isMediaVolume(value: unknown): value is number | null {
   return value === null || typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
-/** Stored form: an unchanged volume has exactly one, `null`. */
+/**
+ * Stored form: whole percents, so slider, preview and overlay have the same value; an unchanged volume has exactly one
+ * form, `null`, also one that rounds to 100 %.
+ */
 export function normalizeMediaVolume(volume: number | null): number | null {
-  return volume === 1 ? null : volume;
+  if (volume === null) return null;
+  const rounded = Math.round(volume * 100) / 100;
+  return rounded === 1 ? null : rounded;
 }
 
 /** Mark of a quieter video for cards and lists, e.g. „50 % Lautstärke“ or „stumm“; `null` for an unchanged one. */

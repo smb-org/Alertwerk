@@ -2122,7 +2122,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     client=createSocketClient(token,'overlay',{
       onOpen:(_socket,sendSocket)=>{
         const hello=()=>{
-          sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]});
+          sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image','volume',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]});
           if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
           if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
         };

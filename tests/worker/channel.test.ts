@@ -216,7 +216,7 @@ interface ChannelTestStub {
     { origin: string; apiKey: string; widgetKey: string }, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
     greet_failure_reason: string | null; live_since: number | null;
-    overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean }; queue_size: number; last_alert: { at: number; type: string } | null }>;
+    overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean; volume_outdated: boolean }; queue_size: number; last_alert: { at: number; type: string } | null }>;
   setThrowNextFxActionForTest(): Promise<void>;
   setThrowCounterActionAfterValueForTest(): Promise<void>;
   setCounterValueForTest(name: string, value: number): Promise<void>;
@@ -8039,15 +8039,15 @@ describe("ChannelObject WebSocket roles", () => {
     const { instance, connect } = await overlayStatusFixture();
     await connect("overlay", false);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false, trim_outdated: false, order_outdated: false, volume_outdated: false });
   });
 
   it("reports an overlay as ready after hello", async () => {
     const { instance, connect } = await overlayStatusFixture();
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false, order_outdated: false, volume_outdated: false });
     await connect();
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true, trim_outdated: false, order_outdated: false, volume_outdated: false });
   });
 
   it("reports an overlay with an expired heartbeat as not ready", async () => {
@@ -8055,7 +8055,7 @@ describe("ChannelObject WebSocket roles", () => {
     const overlay = await connect();
     await instance.setAutoResponseFreshnessForTest(overlay.helloAt, false);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false, trim_outdated: false, order_outdated: false, volume_outdated: false });
   });
 
   it("stays ready when only the newest of two overlays is stale", async () => {
@@ -8064,14 +8064,14 @@ describe("ChannelObject WebSocket roles", () => {
     const newest = await connect();
     await instance.setAutoResponseFreshnessForTest(newest.helloAt, false);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 2, ready: true, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 2, ready: true, trim_outdated: false, order_outdated: false, volume_outdated: false });
   });
 
   it("does not count a goal socket as a ready overlay", async () => {
     const { instance, connect } = await overlayStatusFixture();
     await connect("goal");
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false, order_outdated: false, volume_outdated: false });
   });
 
   it("behält die Szene am Socket über ein zweites hello", async () => {
@@ -8102,7 +8102,7 @@ describe("ChannelObject WebSocket roles", () => {
     await connect();
     await evictDurableObject(stub);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true, trim_outdated: false, order_outdated: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true, trim_outdated: false, order_outdated: false, volume_outdated: false });
   });
 
   it.each([{ ping: true, ready: true }, { ping: false, ready: false }])(
@@ -8117,7 +8117,7 @@ describe("ChannelObject WebSocket roles", () => {
       if (ping) await overlay.ping();
       await evictDurableObject(stub);
 
-      expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready, trim_outdated: false, order_outdated: false });
+      expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready, trim_outdated: false, order_outdated: false, volume_outdated: false });
     });
 
   it("does not swallow the Topfi sync when the status is read during an owner change", async () => {

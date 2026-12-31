@@ -27,7 +27,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("element.style.visibility='hidden'");
     expect(rendered.body).toContain("scene.visible_ms");
     expect(rendered.body).toContain("active===playing");
-    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]})");
+    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice','voice_parts','widgets','text_image','volume',webPages?'web_page':'web_page_denied',...(obsSettings?['obs']:[])]})");
     expect(rendered.body).toContain("t:'started'");
     expect(rendered.body).toContain("t:'done'");
     expect(rendered.body).toContain("Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400)");

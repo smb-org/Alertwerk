@@ -55,6 +55,11 @@ export function VideoPickerDialog({ channelId, personName, source, selected, onA
 
   const shown = videos.find((item) => item.id === shownId && item.file_missing !== true);
   const playId = shown?.id;
+  // Vor dem Start gesetzt: Das Video klingt so laut wie eingestellt.
+  const volume = shown?.volume ?? 1;
+  useLayoutEffect(() => {
+    if (videoRef.current) videoRef.current.volume = volume;
+  }, [playId, volume]);
   useLayoutEffect(() => {
     const video = videoRef.current;
     if (playId === undefined || !video) return;

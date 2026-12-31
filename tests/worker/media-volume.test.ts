@@ -35,13 +35,22 @@ describe("PATCH /media/:id mit Lautstärke", () => {
   it("speichert 0 bis 1, legt 1 als null ab und zeigt das Feld in der Liste", async () => {
     const test = await setupPersonalMedia();
     const id = await test.video("clip");
-    for (const [sent, kept] of [[0, 0], [0.5, 0.5], [0.999, 0.999], [1, null], [null, null]] as const) {
+    for (const [sent, kept] of [[0, 0], [0.5, 0.5], [1, null], [null, null]] as const) {
       expect(await setVolume(test, id, sent)).toMatchObject({ id, volume: kept });
       expect((await stored(test, id)).volume).toBe(kept);
     }
     await setVolume(test, id, 0.25);
     const { media } = await test.request("/media", "GET", undefined, 200) as { media: Array<Record<string, unknown>> };
     expect(media.find((item) => item.id === id)).toMatchObject({ volume: 0.25 });
+  });
+
+  it("legt volle Prozent ab; was auf 100 % rundet, wird null", async () => {
+    const test = await setupPersonalMedia();
+    const id = await test.video("clip");
+    for (const [sent, kept] of [[0.001, 0], [0.004, 0], [0.006, 0.01], [0.555, 0.56], [0.994, 0.99], [0.999, null]] as const) {
+      expect(await setVolume(test, id, sent), String(sent)).toMatchObject({ volume: kept });
+      expect((await stored(test, id)).volume).toBe(kept);
+    }
   });
 
   it("lehnt Werte außerhalb, fremde Typen und unendliche Zahlen ab", async () => {
@@ -67,6 +76,17 @@ describe("PATCH /media/:id mit Lautstärke", () => {
         .toMatchObject({ fields: [{ field: "volume", code: "not_video" }] });
     }
     expect(await stored(test, id)).toMatchObject({ name: "bild", volume: null });
+  });
+
+  it("nennt das Feld auch im Papierkorb", async () => {
+    const test = await setupPersonalMedia();
+    const id = await test.video("clip");
+    await setVolume(test, id, 0.2);
+    const deleted = await test.instance.fetch(new Request(`https://channel.internal/media/${String(id)}`, {
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" }, body: "{}" }));
+    expect(deleted.status, await deleted.text()).toBeLessThan(300);
+    const { media } = await test.request("/media/trash", "GET", undefined, 200) as { media: Array<Record<string, unknown>> };
+    expect(media).toMatchObject([{ id, volume: 0.2 }]);
   });
 
   it("ändert nur, was die Anfrage nennt", async () => {

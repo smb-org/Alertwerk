@@ -91,7 +91,7 @@ async function check(name, run) {
 
 await check("hello names all capabilities", async () => {
   const page = await open();
-  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "web_page", "obs"]);
+  assert.deepEqual(page.sent.find((packet) => packet.t === "hello").caps, ["trim", "after_voice", "voice_parts", "widgets", "text_image", "volume", "web_page", "obs"]);
   await page.close();
 });
 

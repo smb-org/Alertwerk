@@ -99,7 +99,11 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const evaluation = evaluate(startMs, endMs, source, meta.lengthMs);
   const body = evaluation.body;
   const normalized = body ? normalizeMediaTrim(body, source) : null;
-  const trimChanged = normalized !== null &&
+  const fieldsInvalid = evaluation.errors.length > 0;
+  // A stored trim can turn out invalid once the real length is known. Untouched fields then leave it as it is, so the
+  // volume can still be saved.
+  const trimUntouched = !start.bad && !end.bad && start.text === initialStart.text && end.text === initialEnd.text;
+  const trimChanged = !(trimUntouched && fieldsInvalid) && normalized !== null &&
     (normalized.trim_start_ms !== stored.trim_start_ms || normalized.trim_end_ms !== stored.trim_end_ms);
   // The slider shows whole percents; an untouched one keeps what is stored.
   const volumeChanged = percent !== initialPercent;
@@ -109,8 +113,7 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
     : deleting ? { errors: [], message: "Das Video wird gerade gelöscht." } : refused ?? { errors: [] };
   const invalid = (field: TrimField) => problem.errors.some((error) => error.field === field);
   const errorText = problem.errors[0] ? errorMessage(problem.errors[0]) : problem.message ?? "";
-  const fieldsInvalid = evaluation.errors.length > 0;
-  const canSave = !saving && !deleting && !fieldsInvalid && changed && refused?.blocking !== true;
+  const canSave = !saving && !deleting && (!fieldsInvalid || trimUntouched) && changed && refused?.blocking !== true;
 
   const write = useWrite<MediaPatch, SavedMedia>({
     channelId,

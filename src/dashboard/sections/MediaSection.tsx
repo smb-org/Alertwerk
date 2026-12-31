@@ -445,7 +445,7 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onJump, onDe
     {item.file_missing
       ? <div className="media-preview mt-nofile" data-media-nofile>Datei fehlt</div>
       : item.kind === "video"
-      ? <VideoPreview url={item.url} />
+      ? <VideoPreview url={item.url} volume={item.volume} />
       : item.kind === "image"
         ? <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
         : <AudioPreview url={item.url} />}

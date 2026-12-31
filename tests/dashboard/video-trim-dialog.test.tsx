@@ -429,6 +429,32 @@ describe("Lautstärke je Video", () => {
     expect(patches(api)).toEqual([{ trim_start_ms: 2_000, trim_end_ms: null, volume: 0.3 }]);
   });
 
+  it.each([
+    // The stored length is unknown; only the metadata say that the stored end is behind the file.
+    [{ duration_ms: null, trim_start_ms: 2_000, trim_end_ms: 30_000 }],
+    [{ duration_ms: null, trim_start_ms: 19_000, trim_end_ms: null }]
+  ])("speichert die Lautstärke trotz eines ungültig gewordenen Zuschnitts %o", async (trim) => {
+    const api = savingApi();
+    openDialog(video(trim));
+    loadVideo();
+    expect(errorLine()).toHaveTextContent("hinter dem Ende");
+    expect(save()).toBeDisabled();
+    type(slider(), "40");
+    expect(save()).toBeEnabled();
+    fireEvent.click(save());
+    await waitFor(() => expect(patches(api)).toEqual([{ volume: 0.4 }]));
+    await waitFor(() => expect(getToastSnapshot()?.content).toBe("Lautstärke gespeichert."));
+  });
+
+  it("sperrt weiter, wenn ein geändertes Zuschnittfeld ungültig ist", () => {
+    savingApi();
+    openDialog(video({ duration_ms: null, trim_start_ms: 2_000, trim_end_ms: 30_000 }));
+    loadVideo();
+    type(slider(), "40");
+    type(end(), "25");
+    expect(save()).toBeDisabled();
+  });
+
   it("lässt die Lautstärke beim Zurücksetzen des Zuschnitts stehen", async () => {
     const api = savingApi();
     openDialog(video({ volume: 0.5, trim_start_ms: 2_000 }));
