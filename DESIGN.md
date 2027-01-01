@@ -179,7 +179,7 @@ components:
 
 # Design System: Alertwerk
 
-Diese Datei beschreibt die Oberfläche in `src/dashboard/`. Weicht sie vom Code ab, gilt der Code. Bilder des echten Dashboards liegen in `docs/designs/screenshots/stellwerk/`.
+Diese Datei beschreibt die Oberfläche in `src/dashboard/`. Weicht sie vom Code ab, gilt der Code. Aktuelle Bilder des Dashboards liegen in `docs/screenshots/`.
 
 ## Overview
 
