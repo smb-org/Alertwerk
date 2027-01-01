@@ -6,6 +6,7 @@ import {
 import { conflictsOf, isContested, keepMine, reconcileDraft, takeTheirs } from "../../src/dashboard/scenes/scene-conflicts";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
+import { addPendingSceneRule, createSceneRule, hasSavedRuleRecord, pendingRuleForAlert } from "../../src/dashboard/scenes/scene-new-alert";
 
 const frame = { w: 800, h: 200, x: 10, y: 20, sw: 30 };
 
@@ -243,6 +244,79 @@ describe("adding and taking out an alert", () => {
     expect(result.conflicts).toEqual([{ kind: "alert", record_id: "a", name: "Alert a", theirs: { x: 8 } }]);
     expect(requestBody(result.draft, there)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 10, to: 50 } }] });
     expect(requestBody(keepMine(result.draft, there, result.conflicts), there)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 8, to: 50 } }] });
+  });
+});
+
+describe("a new alert with a pending scene rule", () => {
+  const created = alert(9, "created", { places: [] });
+  const saved = data({ alerts: [...data().alerts!, created], rules: [] });
+  const rule = createSceneRule(created, "channel.raid", "rule-created");
+  const started = () => addPendingSceneRule(setAlertPlaced(emptyDraft("irl"), saved, created.record_id, true), rule, created.name);
+
+  it("keeps the rule dirty even when another tab already placed and enabled the alert", () => {
+    const before = started();
+    const elsewhere = data({ alerts: [...saved.alerts!.filter(({ record_id }) => record_id !== created.record_id),
+      alert(created.id, created.record_id, { places: [{ overlay: "irl", on: true, place: null }] })], rules: [] });
+    const draft = pruneDraft(before, elsewhere);
+    expect(draft.alerts.created).toBeUndefined();
+    expect(isEmptyDraft(draft)).toBe(false);
+    expect(requestBody(draft, elsewhere)).toEqual({ rules: [rule] });
+  });
+
+  it("keeps a removed or switched-off alert's rule resting, then reuses its record_id when restored", () => {
+    const placed = started();
+    const removed = setAlertPlaced(placed, saved, created.record_id, false);
+    expect(isEmptyDraft(removed)).toBe(true);
+    expect(requestBody(removed, saved)).toBeNull();
+    expect(pendingRuleForAlert(removed, created.record_id)).toMatchObject({ record_id: rule.record_id, isResting: true });
+    const restored = setAlertPlaced(removed, saved, created.record_id, true);
+    expect(isEmptyDraft(restored)).toBe(false);
+    expect(requestBody(restored, saved)?.rules).toEqual([rule]);
+
+    const off = setAlertOn(placed, saved, created.record_id, false);
+    expect(isEmptyDraft(off)).toBe(false);
+    expect(requestBody(off, saved)).toEqual({ alerts: [{ id: created.id, record_id: created.record_id, placed: true, on: false }] });
+    expect(pendingRuleForAlert(off, created.record_id)).toMatchObject({ record_id: rule.record_id, isResting: true });
+    const on = setAlertOn(off, saved, created.record_id, true);
+    expect(requestBody(on, saved)?.rules).toEqual([rule]);
+  });
+
+  it("keeps a saved alert's switch change without sending its resting rule", () => {
+    const existing = alert(created.id, created.record_id, { places: [{ overlay: "irl", on: true, place: null }] });
+    const there = data({ alerts: [...data().alerts!, existing], rules: [] });
+    const pending = addPendingSceneRule(emptyDraft("irl"), rule, existing.name);
+    const off = setAlertOn(pending, there, existing.record_id, false);
+
+    expect(isEmptyDraft(off)).toBe(false);
+    expect(pendingRuleForAlert(off, existing.record_id)).toMatchObject({ record_id: rule.record_id, isResting: true });
+    expect(requestBody(off, there)).toEqual({ alerts: [{ id: existing.id, record_id: existing.record_id, on: false }] });
+  });
+
+  it("does not settle from another rule for the same alert, and settles by its own identity", () => {
+    const draft = started();
+    const otherKind = { record_id: "other-rule", event_type: "channel.follow", choices: [
+      { actions: [{ type: "alert", alert_id: created.id }] }] };
+    const disabledSameIdentity = { record_id: rule.record_id, event_type: rule.event_type, enabled: false,
+      choices: [{ actions: [{ type: "alert", alert_id: created.id }] }] };
+    const disabledOtherIdentity = { ...disabledSameIdentity, record_id: "disabled-rule" };
+    const changedAfterWrite = { ...disabledSameIdentity, event_type: "channel.follow", choices: [] };
+    expect(pruneDraft(draft, { ...saved, rules: [otherKind] })).toHaveProperty("pendingRules.rule-created");
+    expect(pruneDraft(draft, { ...saved, rules: [disabledOtherIdentity] })).toHaveProperty("pendingRules.rule-created");
+    expect(pruneDraft(draft, { ...saved, rules: [disabledSameIdentity] }).pendingRules).toEqual({});
+    expect(pruneDraft(draft, { ...saved, rules: [changedAfterWrite] })).toHaveProperty("pendingRules.rule-created");
+    expect(hasSavedRuleRecord({ ...saved, rules: [changedAfterWrite] }, rule.record_id)).toBe(true);
+  });
+
+  it("drops the rule with an alert deleted beside it and keeps two active rules in one request", () => {
+    const second = alert(10, "created-two", { places: [] });
+    const twoSaved = { ...saved, alerts: [...saved.alerts!, second] };
+    const secondRule = createSceneRule(second, "channel.follow", "rule-created-two");
+    const two = addPendingSceneRule(addPendingSceneRule(setAlertPlaced(setAlertPlaced(emptyDraft("irl"), twoSaved,
+      created.record_id, true), twoSaved, second.record_id, true), rule, created.name), secondRule, second.name);
+    expect(requestBody(two, twoSaved)?.rules).toEqual([rule, secondRule]);
+    const gone = dropRemoved(two, { ...twoSaved, alerts: [second] });
+    expect(gone.draft.pendingRules).toEqual({ "rule-created-two": expect.objectContaining({ record_id: secondRule.record_id }) });
+    expect(gone.removed).toContainEqual({ kind: "alert", record_id: created.record_id, name: created.name });
   });
 });
 

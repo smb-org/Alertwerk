@@ -10,6 +10,7 @@ import {
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { signLink, signSceneLink } from "../../src/crypto";
 import { topfiScenePlacement } from "../../src/stage";
+import { SCENE_RULE_TYPES } from "../../src/shared/overlays";
 import { testActor } from "./actor";
 import { alertInFirstScene } from "./first-scene";
 import { openPage, placeAlert, type OverlayPage } from "./overlays-fixtures";
@@ -61,6 +62,16 @@ const detail = async (channel: Channel, seq: number): Promise<Json[]> =>
   (await call(channel, "GET", `/changes/${String(seq)}`)).elements as Json[];
 
 describe("Szenen im Verlauf", () => {
+  it("accepts every event type offered for a scene rule", async () => {
+    const channel = await addChannel();
+    const alert = await newAlert(channel, "Tanz");
+    for (const [index, eventType] of SCENE_RULE_TYPES.entries()) {
+      const response = await send(channel, "PUT", "/overlays/main/content", { rules: [{ record_id: crypto.randomUUID().toLowerCase(),
+        event_type: eventType, name: `Szenenregel ${String(index)}`, alert: { id: alert.id, record_id: alert.record_id } }] });
+      expect(response.status, eventType).toBe(204);
+    }
+  });
+
   it("Liste und Detail kennen den Stand vor und nach jeder Änderung", async () => {
     const channel = await addChannel();
     const created = await add(channel, "IRL");

@@ -1,14 +1,15 @@
 /** Das Fenster „Hinzufügen“: was nicht in der Szene liegt, gefiltert, gesucht und geordnet. Reine Funktionen. */
 import type { OverlayInfo } from "../../shared/overlays";
 import { WIDGET_LIMIT, WIDGET_PLACE_LIMIT, widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
-import { ApiError, refusedCodes } from "../data/api";
+import { ApiError, displayError, refusedCodes } from "../data/api";
 import type { EditorAlert } from "../editor/preview";
 import { eventLabels } from "../labels";
 import { kindFullText, widgetErrorText, widgetLimitText } from "../widgets/widget-texts";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
 import type { SceneIconKind } from "./scene-rows";
-import { CREATE_UNCLEAR_TEXT, lockedText, newKindTexts, notReadyText, ONCE_FETCH_TEXT, ONCE_HERE_TEXT, peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
+import { CREATE_ALERT_UNCLEAR_TEXT, CREATE_UNCLEAR_TEXT, lockedText, newKindTexts, notReadyText, ONCE_FETCH_TEXT, ONCE_HERE_TEXT,
+  peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
 
 export type AddFilter = "all" | "widgets" | "alerts";
 type AddGroup = "topfi" | "widgets" | "alerts";
@@ -21,11 +22,18 @@ export interface CreateProblem {
   /** Keine oder keine brauchbare Antwort: Das Widget kann angelegt sein. */
   isUnclear: boolean;
   text: string;
+  /** Fehler zu Alerts neben dem Namensfeld. */
+  field?: "name";
 }
 
 /** Warum „Neu anlegen“ nichts geliefert hat. `isSent`: Die Anfrage zum Anlegen war schon unterwegs. */
 export function createProblem(error: unknown, kind: string, isSent: boolean): CreateProblem {
   const isUnclear = isSent && (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code)));
+  if (kind === "alert") {
+    const field = error instanceof ApiError && (error.code === "alert_name_exists" ||
+      error.data?.fields?.some(({ field: name }) => name === "name")) ? "name" : undefined;
+    return { isUnclear, text: isUnclear ? CREATE_ALERT_UNCLEAR_TEXT : displayError(error), ...(field ? { field } : {}) };
+  }
   return { isUnclear, text: isUnclear ? CREATE_UNCLEAR_TEXT : widgetErrorText(error, kind) };
 }
 

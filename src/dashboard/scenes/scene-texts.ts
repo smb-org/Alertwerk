@@ -206,6 +206,12 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
   }
   if (code === "body_too_large") return `Das sind zu viele Änderungen auf einmal. ${NOT_SAVED}`;
   if (code === "topfi_busy") return `${sceneErrorText(error)} ${NOT_SAVED}`;
+  const isRuleFieldError = code === "validation_failed" && (data?.fields ?? []).some(({ field = "" }) => /^rules(?:\[|$)/u.test(field));
+  if (data?.kind === "rule" || isRuleFieldError) {
+    const reason = code === "rule_limit" ? "Die maximale Anzahl an Regeln ist erreicht."
+      : code === "validation_failed" ? "Die Regelangaben sind ungültig." : sceneErrorText(error);
+    return `Die Regel${name ? ` „${name}“` : ""} konnte nicht angelegt werden: ${reason} ${NOT_SAVED} Lege sie unter „Regeln“ an.`;
+  }
   if (name === undefined) return sceneErrorText(error);
   if (data?.kind === "widget" && showRefused.has(code)) {
     // Einer fremden Seite kann nur die Adresse fehlen.
@@ -218,6 +224,14 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
     return `„${name}“: ${widgetErrorText(new ApiError(error.status, code, { fields: named }))} ${NOT_SAVED}`;
   }
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
+}
+
+/** Die ausstehende Regel ließ sich nicht speichern, weil Alert oder Regel in einem anderen Tab geändert wurden. */
+export function sceneRuleConflictText(name: string | undefined, code: string): string {
+  const alert = name ? `„${name}“` : "Der Alert";
+  return code === "rule_alert_off"
+    ? `${alert} ist in der Szene inzwischen ausgeschaltet. Nichts ist gespeichert. Schalte ihn ein und speichere noch einmal.`
+    : `${alert} oder seine Regel wurde inzwischen geändert. Nichts ist gespeichert. Prüfe den Alert und speichere noch einmal.`;
 }
 
 /** Warum sich geänderter Inhalt nicht speichern lässt. Nie mit dem, was im Feld steht. */
@@ -251,6 +265,8 @@ export const OPEN_WIDGET_LABEL = "Unter „Widgets“ einstellen";
 export const UNKNOWN_KIND_TEXT = "Diese Art lässt sich hier nicht einstellen.";
 /** Neben `HELD_IN_WIDGETS_TEXT`. */
 export const GO_TO_WIDGETS_LABEL = "Zu „Widgets“";
+export const GO_TO_ALERTS_LABEL = "Zu „Alerts“";
+export const GO_TO_RULES_LABEL = "Zu „Regeln“";
 export const OPEN_TOPFI_LABEL = "Topfi einstellen";
 export const ONLY_HERE_TEXT = "Liegt nur in dieser Szene.";
 export const NO_RULE_TEXT = "In keiner Regel.";
@@ -315,11 +331,26 @@ export const createdText = (name: string): string => `„${name}“ angelegt. In
 export const createdElsewhereText = (name: string): string => `„${name}“ ist angelegt und steht unter „Widgets“. In die Szene kam es nicht.`;
 export const createdLockedText = (name: string): string =>
   `„${name}“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Es steht unter „Widgets“.`;
+export const CREATE_ALERT_UNCLEAR_TEXT = "Ob der Alert angelegt wurde, ist unklar. Steht er unter „Vorhandenes“, hole ihn von dort dazu.";
 /** Nach „Verwerfen“: Neu Angelegtes bleibt. */
 export function staysInLibraryText(names: readonly string[]): string {
   const quoted = names.map((name) => `„${name}“`);
   return quoted.length === 1 ? `${quoted[0]!} bleibt unter „Widgets“.`
     : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!} bleiben unter „Widgets“.`;
+}
+
+/** Nach dem Verwerfen: Ein neuer Alert bleibt ohne seine ausstehende Regel in der Bibliothek. */
+export function staysInAlertsText(names: readonly string[]): string {
+  const quoted = names.map((name) => `„${name}“`);
+  const listed = quoted.length === 1 ? quoted[0]! : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!}`;
+  return `${listed} ${quoted.length === 1 ? "bleibt" : "bleiben"} unter „Alerts“, ohne Auslöser.`;
+}
+
+/** Nach dem Verwerfen bleibt der Alert in der Szene, seine ausstehende Regel fällt weg. */
+export function staysInSceneWithoutTriggerText(names: readonly string[]): string {
+  const quoted = names.map((name) => `„${name}“`);
+  const listed = quoted.length === 1 ? quoted[0]! : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!}`;
+  return `${listed} ${quoted.length === 1 ? "hat" : "haben"} noch keinen Auslöser.`;
 }
 
 /** Die Statuszeile nach dem Wählen. */

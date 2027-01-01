@@ -1,7 +1,9 @@
 import { contentPrint } from "../../src/channel/changes/print";
+import { ruleListProblems } from "../../src/channel/overlays/scene-rules";
 import type { TopfiFrame } from "../../src/dashboard/scenes/scene-geometry";
 import type { EditorAlert } from "../../src/dashboard/editor/preview";
-import type { FieldChange, OverlayInfo, PlaceChange, SceneContent, SceneContentFailure, SceneContentResult, WidgetContentChange } from "../../src/shared/overlays";
+import { type FieldChange, type OverlayInfo, type PlaceChange, type SceneContent, type SceneContentFailure,
+  type SceneContentResult, type WidgetContentChange } from "../../src/shared/overlays";
 import type { CanvasSize } from "../../src/shared/types";
 import { chatStateText, isWidgetEmpty } from "../../src/dashboard/widgets/widget-texts";
 import { checkWebPageAddress } from "../../src/shared/web-page";
@@ -12,6 +14,8 @@ export interface SceneState {
   scenes: OverlayInfo[];
   alerts: EditorAlert[];
   widgets: WidgetView[];
+  rules?: Array<{ record_id?: string; event_type?: string; always_actions?: Array<{ type?: string; alert_id?: number }>;
+    choices?: Array<{ actions?: Array<{ type?: string; alert_id?: number }> }> }>;
   topfi: TopfiFrame;
   mainSize: CanvasSize;
 }
@@ -67,6 +71,8 @@ function withContent(widget: WidgetView, { content, address }: WidgetContentChan
 
 /** Wie der Server: alles oder nichts, verglichen je Feld. Liefert den neuen Stand samt Antwort oder die Ablehnung. */
 export function applyContent(state: SceneState, key: string, content: SceneContent): { state: SceneState; answer: Response } | Response {
+  const ruleProblems = content.rules === undefined ? [] : ruleListProblems(content.rules);
+  if (ruleProblems.length > 0) return Response.json({ error: "validation_failed", fields: ruleProblems }, { status: 400 });
   const not_shown: SceneContentResult["not_shown"] = [];
   try {
     const scene = state.scenes.find((item) => item.key === key);
@@ -149,6 +155,28 @@ export function applyContent(state: SceneState, key: string, content: SceneConte
       if (foot < 0 || foot > 1080) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
     }
     for (const { record_id, address } of content.widgets ?? []) if (address) storedAddresses.set(record_id, address.to);
+    result.rules = [...(state.rules ?? [])];
+    const seenRules = new Set<string>();
+    for (const rule of content.rules ?? []) {
+      if (seenRules.has(rule.record_id)) throw new Refused(400, { error: "validation_failed", kind: "rule", record_id: rule.record_id,
+        fields: [{ field: "record_id", code: "duplicate" }] });
+      seenRules.add(rule.record_id);
+      const existing = result.rules.find(({ record_id }) => record_id === rule.record_id);
+      if (existing) {
+        const actions = [...(existing.always_actions ?? []), ...(existing.choices ?? []).flatMap(({ actions: chosen }) => chosen ?? [])];
+        if (existing.event_type !== rule.event_type || !actions.some((action) => action.type === "alert" && action.alert_id === rule.alert.id)) {
+          throw new Refused(409, { error: "record_identity_conflict", kind: "rule", record_id: rule.record_id });
+        }
+        continue;
+      }
+      const alert = result.alerts.find(({ id, record_id }) => id === rule.alert.id && record_id === rule.alert.record_id);
+      if (!alert) throw new Refused(409, { error: "record_identity_conflict", kind: "rule", record_id: rule.record_id });
+      if (!alert.places?.some(({ overlay, on }) => overlay === key && on)) {
+        throw new Refused(409, { error: "rule_alert_off", kind: "rule", record_id: rule.record_id });
+      }
+      result.rules.push({ record_id: rule.record_id, event_type: rule.event_type, always_actions: [],
+        choices: [{ actions: [{ type: "alert", alert_id: rule.alert.id }] }] });
+    }
     const isAsked = content.widgets?.some(({ shown }) => shown === "auto");
     return { state: result, answer: isAsked ? Response.json({ not_shown } satisfies SceneContentResult) : new Response(null, { status: 204 }) };
   } catch (error) {

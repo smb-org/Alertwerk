@@ -264,6 +264,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                   if (canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null }, open, name)) open();
                 }}
                 onOpenAlerts={() => show("alerts")}
+                onOpenRules={() => show("rules")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenWidget={(widgetId) => jumpTo({ kind: "widget", widgetId })}
                 onOpenMedia={() => { setMediaDetour(true); show("media"); }}

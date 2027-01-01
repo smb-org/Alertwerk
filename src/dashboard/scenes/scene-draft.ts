@@ -13,6 +13,7 @@ import { beginContent, contentObstacle, contentProblems, contentRequest, contest
   takenFields, withContent, withRefused, type ContentDraft, type ContentInputs, type ContentPatch } from "./scene-content";
 import { clampSceneTopfi, type TopfiFrame } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
+import { activePendingSceneRules, syncPendingSceneRules, type PendingSceneRule, type SavedSceneRule } from "./scene-new-alert";
 
 interface Change<T> { from: T; to: T }
 /** Jedes Feld für sich; `from` ist der gespeicherte Wert beim ersten Anfassen. */
@@ -47,6 +48,8 @@ export interface SceneDraft {
   size?: Change<CanvasSize>;
   /** Schlüssel ist `record_id`. */
   alerts: Readonly<Record<string, AlertDraft>>;
+  /** Regeln aus dem Szenenauftrag. Ruhende Einträge bleiben im Entwurf. */
+  pendingRules: Readonly<Record<string, PendingSceneRule>>;
   widgets: Readonly<Record<string, WidgetDraft>>;
   topfi?: TopfiDraft;
   /** Der Server hat abgelehnt: Von da an nennt `conflictsOf` auch abweichende Plätze und Größen. */
@@ -56,6 +59,8 @@ export interface SceneDraft {
 /** Der gespeicherte Stand. Was noch nicht geladen ist, fehlt; der Entwurf dazu bleibt dann unberührt. */
 export interface SceneData {
   alerts?: readonly EditorAlert[];
+  /** Regeln werden nur gebraucht, um ihre Kennungen abzugleichen. */
+  rules?: readonly SavedSceneRule[];
   widgets?: readonly WidgetView[];
   scenes?: readonly OverlayInfo[];
   /** Größe der ersten Szene. */
@@ -84,15 +89,17 @@ const listOf = { alert: "alerts", widget: "widgets" } as const;
 export const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.005 + 1e-9;
 export const sameSize = (a: CanvasSize, b: CanvasSize): boolean => a.w === b.w && a.h === b.h;
 
-export const emptyDraft = (scene: string): SceneDraft => ({ scene, alerts: {}, widgets: {} });
+export const emptyDraft = (scene: string): SceneDraft => ({ scene, alerts: {}, pendingRules: {}, widgets: {} });
 
 /** Ob nichts zu speichern ist. Es kann trotzdem etwas ruhen. */
-export const isEmptyDraft = ({ size, alerts, widgets, topfi }: SceneDraft): boolean =>
-  !size && !topfi && [...Object.values(alerts), ...Object.values(widgets)].every((entry) => entry.isResting || !isChange(entry));
+export const isEmptyDraft = ({ size, alerts, pendingRules, widgets, topfi }: SceneDraft): boolean =>
+  !size && !topfi && [...Object.values(alerts), ...Object.values(widgets)].every((entry) => entry.isResting || !isChange(entry)) &&
+  Object.values(pendingRules).every(({ isResting }) => isResting);
 
 /** Ob gar nichts darin liegt, auch nichts Ruhendes. */
 export const isBlankDraft = (draft: SceneDraft): boolean =>
-  isEmptyDraft(draft) && Object.keys(draft.alerts).length === 0 && Object.keys(draft.widgets).length === 0;
+  isEmptyDraft(draft) && Object.keys(draft.alerts).length === 0 && Object.keys(draft.pendingRules).length === 0 &&
+  Object.keys(draft.widgets).length === 0;
 
 export function savedSize(scene: string, { mainSize, scenes }: SceneData): CanvasSize | undefined {
   const found = scene === MAIN_SCENE ? mainSize : scenes?.find(({ key }) => key === scene);
@@ -238,7 +245,12 @@ function sweep(draft: SceneDraft, saved: SceneData, dropsGone: boolean): { draft
     if (topfi.placed || hasPlace(topfi)) result.topfi = topfi;
     else delete result.topfi;
   }
-  return { draft: JSON.stringify(result) === JSON.stringify(draft) ? draft : result, removed: [...alerts.gone, ...widgets.gone] };
+  const rules = syncPendingSceneRules(result, saved, dropsGone);
+  const removed = [...alerts.gone, ...widgets.gone,
+    ...rules.removed.map((rule) => ({ kind: "alert" as const, record_id: rule.alert.record_id, name: rule.alert_name }))];
+  const uniqueRemoved = removed.filter((item, index) => removed.findIndex((other) =>
+    other.kind === item.kind && other.record_id === item.record_id) === index);
+  return { draft: JSON.stringify(rules.draft) === JSON.stringify(draft) ? draft : rules.draft, removed: uniqueRemoved };
 }
 
 /**
@@ -552,7 +564,8 @@ export function requestBody(draft: SceneDraft, saved: SceneData): SceneContent |
   const widgets = Object.values(pruned.widgets).filter((entry) => !entry.isResting && isChange(entry)).map((entry) =>
     entry.placed && entry.shown === undefined ? { ...sentItem(entry), shown: "auto" as const } : sentItem(entry));
   return { ...(size ? { size } : {}), ...(alerts.length > 0 ? { alerts } : {}),
-    ...(widgets.length > 0 ? { widgets } : {}), ...(topfi ? { topfi } : {}) };
+    ...(widgets.length > 0 ? { widgets } : {}), ...(topfi ? { topfi } : {}),
+    ...(activePendingSceneRules(pruned).length > 0 ? { rules: activePendingSceneRules(pruned) } : {}) };
 }
 
 /** Von einem entfernten Element geht nur das Entfernen mit. */

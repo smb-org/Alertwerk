@@ -2,7 +2,13 @@
 import { clearToast, toast } from "../shell/toast";
 import { GO_TO_WIDGETS_LABEL } from "./scene-texts";
 
+export interface LibraryWay { label: string; open: () => void }
+
+export function tellWithWaysToLibraries(text: string, ways: readonly LibraryWay[]): void {
+  toast.action(<>{text}{ways.map(({ label, open }) => <span key={label}>{" "}<button type="button" className="toast-action"
+    onClick={() => { clearToast(); open(); }}>{label}</button></span>)}</>);
+}
+
 export function tellWithWayToWidgets(text: string, open: () => void): void {
-  toast.action(<>{text}{" "}<button type="button" className="toast-action" onClick={() => { clearToast(); open(); }}>
-    {GO_TO_WIDGETS_LABEL}</button></>);
+  tellWithWaysToLibraries(text, [{ label: GO_TO_WIDGETS_LABEL, open }]);
 }
