@@ -446,18 +446,20 @@ function sentItem<T extends ElementDraft>(entry: T): Omit<T, "name"> | Pick<T, "
   return rest;
 }
 
-/** Alles, was sich an der Zeile ändert, das Wichtigste zuerst. Die Größe gehört zu keiner Zeile (`draft.size`). */
+/**
+ * Alles, was sich an der Zeile ändert, das Wichtigste zuerst. Die Größe gehört zu keiner Zeile (`draft.size`). `draft` ist
+ * schon abgeglichen (`pruneDraft`), einmal für alle Zeilen.
+ */
 export function rowChanges(draft: SceneDraft, saved: SceneData, target: ElementRef): RowChange[] {
-  const pruned = pruneDraft(draft, saved);
   if (target.kind === "topfi") {
-    const { topfi } = pruned;
+    const { topfi } = draft;
     return !topfi ? [] : [...(topfi.placed ? ["moved_here" as const] : []), ...(hasPlace(topfi) ? ["moved" as const] : [])];
   }
-  const entry: AnyDraft | undefined = pruned[listOf[target.kind]][target.record_id];
+  const entry: AnyDraft | undefined = draft[listOf[target.kind]][target.record_id];
   if (!entry || entry.isResting) return [];
   // Platz und Auge eines Hinzugefügten gehören zum Hinzufügen.
   if (entry.placed !== undefined) return [entry.placed ? "added" : "taken_out"];
-  if (isTakenOutElsewhere(pruned, saved, target)) return ["taken_out_elsewhere"];
+  if (isTakenOutElsewhere(draft, saved, target)) return ["taken_out_elsewhere"];
   const eye = entry.on ?? entry.shown;
   return [...(hasPlace(entry) ? ["moved" as const] : []),
     ...(eye === undefined ? [] : [eye ? "switched_on" as const : "switched_off" as const])];

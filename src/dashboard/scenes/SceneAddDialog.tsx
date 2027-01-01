@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { registerBackStop } from "../shell/back-stop";
 import { CloseButton } from "../shell/close-details";
 import { Icon } from "../shell/icons";
+import { ignoreHeldEnter } from "./once-clicked";
 import { addView, type AddEntry, type AddFilter, type AddStock } from "./scene-add";
 import { NARROW_BELOW, placeAddWindow } from "./scene-add-place";
 import type { SceneTarget } from "./scene-geometry";
@@ -92,6 +93,7 @@ export function SceneAddDialog({ sceneName, start, stock, anchor, onPick, onClos
   function handleKey(event: KeyboardEvent<HTMLDialogElement>): void {
     // Was hier getippt wird, erreicht die Szene dahinter nicht.
     event.stopPropagation();
+    if (ignoreHeldEnter(event)) return;
     const at = event.target as HTMLElement;
     if (event.key === "Escape") {
       event.preventDefault();

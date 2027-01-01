@@ -6,7 +6,7 @@ import type { EditorMedia } from "../editor/preview";
 import type { EditorStore } from "../editor/store";
 import { usePreviewInput } from "../editor/use-preview-playback";
 import { CloseButton } from "../shell/close-details";
-import { onceClicked } from "./once-clicked";
+import { ignoreHeldEnter, onceClicked } from "./once-clicked";
 import { alertIcon } from "./scene-rows";
 import { OFF_TEXT, TEST_EMPTY_TEXT, TEST_IN_OBS_LABEL, TEST_LABEL, TEST_PLAY_LABEL, TEST_RUNS_OUT_TEXT, TEST_STOP_LABEL, TEST_TITLE } from "./scene-texts";
 import { SceneIcon } from "./SceneIcon";
@@ -17,7 +17,8 @@ export function SceneTestButton({ controls, isOpen, onClick, ref }: {
   controls: string; isOpen: boolean; onClick: () => void; ref: Ref<HTMLButtonElement>;
 }) {
   return <button ref={ref} type="button" className="scene-test-open float-trigger" data-scene-test-open aria-haspopup="dialog"
-    aria-expanded={isOpen} aria-controls={isOpen ? controls : undefined} onClick={onClick}><EditorIcon name="play" />{TEST_LABEL}</button>;
+    aria-expanded={isOpen} aria-controls={isOpen ? controls : undefined} onClick={onClick} onKeyDown={ignoreHeldEnter}>
+    <EditorIcon name="play" />{TEST_LABEL}</button>;
 }
 
 export function SceneTestWindow({ id, test, media, mainSize }: {
@@ -67,7 +68,7 @@ export function SceneTestWindow({ id, test, media, mainSize }: {
   }, [isPlaying]);
 
   function handleKey(event: KeyboardEvent): void {
-    if (event.key !== "Escape") return;
+    if (ignoreHeldEnter(event) || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
     close();

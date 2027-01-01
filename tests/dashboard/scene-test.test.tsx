@@ -4,6 +4,7 @@ import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import type { AlertDocument } from "../../src/shared/types";
 import { addHere, alertWith, contents, eye, holdQuestion, irl, openScene, pointer, removeAt, row, save, scene, server, startServer, target,
   type } from "./scene-editor-utils";
+import { resizeTo } from "./test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (original) => (await import("./live-ask-mock")).mockLiveAsk(await original()));
 
@@ -92,6 +93,61 @@ describe("Fenster „Alert testen“", () => {
     expect(player()).not.toBeNull();
     // Die Auswahl der Szene bleibt dabei, wie sie ist.
     expect(row(String(SECOND))).toHaveAttribute("aria-current");
+  });
+
+  it("spielt mit einer gehaltenen Eingabetaste nichts ab und öffnet sich nach ✕ nicht wieder", async () => {
+    await openScene("main");
+    openTest();
+    const held = (on: Element) => fireEvent.keyDown(on, { key: "Enter", repeat: true });
+    held(list());
+    expect(player()).toBeNull();
+    expect(held(inside().getByRole("button", { name: "Abspielen" }))).toBe(false);
+    expect(held(inside().getByRole("button", { name: "Schließen" }))).toBe(false);
+    await press("Schließen");
+    expect(held(openButton())).toBe(false);
+  });
+
+  describe("über den Einstellungen", () => {
+    /** Die Felder liegen bei 150 bis 186, der Weg zum Alert-Editor bei 400 bis 436, das Fenster reicht bis `bottom`. */
+    function measure(bottom: () => number): void {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const [top, height] = this.matches("[data-scene-field]") ? [150, 36] : this.matches("[data-scene-open]") ? [400, 36]
+          : this.matches("[data-scene-test-window]") ? [0, bottom()] : this.matches("[data-scene-stage]") ? [0, 500] : [0, 0];
+        return { x: 0, y: top, left: 0, top, right: 280, bottom: top + height, width: 280, height, toJSON: () => ({}) };
+      });
+    }
+    const field = () => screen.getByLabelText("Raid-Banner X %");
+    const toAlert = () => document.querySelector("[data-scene-settings] [data-scene-open]")!;
+    const isReachable = (element: Element) => element.closest("[inert]") === null;
+
+    it("nimmt nur das Verdeckte aus der Tab-Reihenfolge, und nur solange es offen ist", async () => {
+      await openScene("main");
+      measure(() => 300);
+      fireEvent.click(row("41")!);
+      expect(isReachable(field())).toBe(true);
+      openTest();
+      expect([isReachable(field()), isReachable(toAlert()), isReachable(row("41")!)]).toEqual([false, true, true]);
+      // Auch, was erst jetzt dort steht.
+      fireEvent.click(row(String(SECOND))!);
+      expect(isReachable(screen.getByLabelText("Follow-Leiste X %"))).toBe(false);
+      fireEvent.click(row("41")!);
+      await press("Schließen");
+      expect(document.querySelector("[data-scene-settings] [inert]")).toBeNull();
+    });
+
+    it("lässt die Felder bedienbar, wo sie zu sehen sind: unter einem niedrigen Fenster und in einer Spalte", async () => {
+      await openScene("main");
+      let bottom = 100;
+      measure(() => bottom);
+      fireEvent.click(row("41")!);
+      openTest();
+      expect(isReachable(field())).toBe(true);
+      bottom = 300;
+      resizeTo(390, 844);
+      expect(isReachable(field())).toBe(true);
+      resizeTo(1440, 900);
+      expect(isReachable(field())).toBe(false);
+    });
   });
 
   it("zeigt Entferntes nicht und ohne Alert einen Satz", async () => {

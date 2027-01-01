@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { addsToSelection } from "../editor/layer-actions";
 import { Icon } from "../shell/icons";
@@ -129,7 +130,12 @@ export function SceneList({ sceneKey, inScene, rows, selectedId, selection, pick
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (event.repeat) return;
-      if (status === "removed") putBack(row); else pick(event, target);
+      if (status === "removed") putBack(row);
+      else if (onOpenSettings && !picksSeveral && !addsToSelection(event)) {
+        // In einer Spalte stehen sie weiter unten; erst gezeichnet gibt es ihre Überschrift.
+        flushSync(() => onSelect(target));
+        onOpenSettings();
+      } else pick(event, target);
     }
   }
 

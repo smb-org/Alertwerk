@@ -1,8 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { requestCheck, toastDeleted } from "../../src/dashboard/changes/restore";
 import { keys } from "../../src/dashboard/data/keys";
 import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { clearToast } from "../../src/dashboard/shell/toast";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import type { OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import type { WidgetView } from "../../src/shared/widgets";
@@ -26,11 +28,20 @@ const alert = (id: number, name: string) => {
     places: [{ overlay: "main", on: true, place: null }] };
 };
 
+/** Eine gelöschte Regel, deren Zurückholen man erst prüfen muss. */
+const deletion = { seq: 5, at: Date.now(), expires_at: Date.now() + 86_400_000, actor: { kind: "user", id: "1", login: "beispiel_mod", role: "manager" },
+  action: "delete", origin: null, reason: null, elements: [{ kind: "rule", key: "rec-regel", name: "Regel", summary: {} }], element_count: 1,
+  restorable: true, state_lost: false };
+const limitedPlan = { plan_id: "p1", elements: [{ kind: "rule", key: "rec-regel", name: "Regel", status: "limited", issues: [], source_seqs: [5] }],
+  related: [], imported: [], counts: { full: 0, limited: 1, impossible: 0 }, needs_choice: false, applicable: true, needs_chat_slot: false };
+
 let state: SceneState;
 let sent: SceneContent[];
 /** Womit der Server einen Schreibaufruf beantwortet. */
-let outcome: "ok" | "conflict" | "error";
+let outcome: "ok" | "conflict" | "error" | "lost";
 let gate: Promise<void> | null;
+/** Hält jeden Abruf der Alerts auf. */
+let readGate: Promise<void> | null;
 let liveSince: number | null;
 
 beforeEach(() => {
@@ -39,6 +50,7 @@ beforeEach(() => {
   sent = [];
   outcome = "ok";
   gate = null;
+  readGate = null;
   liveSince = null;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -53,6 +65,8 @@ beforeEach(() => {
       const result = applyContent(state, content[1]!, body);
       if (result instanceof Response) return result;
       state = result.state;
+      // Geschrieben, aber die Antwort kommt nicht an.
+      if (outcome === "lost") return Response.json({ error: "internal" }, { status: 502 });
       return result.answer;
     }
     switch (path) {
@@ -61,11 +75,14 @@ beforeEach(() => {
       case "/status": return Response.json({ live_since: liveSince });
       case "/overlays": return Response.json({ overlays: state.scenes });
       case "/widgets": return Response.json({ widgets: state.widgets });
-      case "/alerts": return Response.json({ alerts: state.alerts });
+      case "/alerts": await readGate; return Response.json({ alerts: state.alerts });
       case "/config": return Response.json({ config: { alert_box: { preset: "16:9", ...state.mainSize } }, block_terms: [], revision: 1 });
       case "/topfi": return Response.json({ enabled: false, embed: { x: 0, foot: 0, size: 0, subtitles: true },
         scene_place: state.topfi });
       case "/links": return Response.json({ links: { overlay: main.url } });
+      case "/changes": return Response.json({ entries: [deletion], next_cursor: null, deleted_count: 1 });
+      case "/changes/5": return Response.json({ ...deletion, elements: [], remaining_elements: 0, next_cursor: null });
+      case "/changes/restore/plan": return Response.json(limitedPlan);
       case "/rules": return Response.json({ rules: [] });
       case "/media": return Response.json({ media: [] });
       default: return Response.json({});
@@ -73,7 +90,7 @@ beforeEach(() => {
   }));
   vi.stubGlobal("confirm", vi.fn(() => true));
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { requestCheck(null); clearToast(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const target = (id: string) => document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${id}"]`);
 const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row[data-target-id="${id}"]`)!;
@@ -241,6 +258,94 @@ describe("Dialog beim Verlassen", () => {
     await act(async () => { release(); });
     await waitFor(() => expect(hash()).toBe("#widgets"));
     expect(sent).toHaveLength(1);
+  });
+
+  describe("nach dem Speichern, solange der neue Stand noch lädt", () => {
+    async function loading() {
+      const opened = await dirtyScene();
+      act(() => openView("Regeln"));
+      let release!: () => void;
+      readGate = new Promise((resolve) => { release = resolve; });
+      await answer("Speichern");
+      expect(sent).toHaveLength(1);
+      expect(isDirty()).toBe(false);
+      expect(hash()).toBe("#szenen/main");
+      return { ...opened, release: async () => { await act(async () => { release(); }); await pause(100); } };
+    }
+
+    it.each([["Widgets", "#widgets"], ["Szenen", "#szenen"]])("gilt ein neuer Wechsel zu „%s“ und wird nicht überholt", async (name, to) => {
+      const { release } = await loading();
+      act(() => openView(name));
+      expect(hash()).toBe(to);
+      await release();
+      expect(hash()).toBe(to);
+      expect(dialog()).toBeNull();
+    });
+
+    it("beendet „Zurück“ den ausstehenden Wechsel", async () => {
+      const { browser, release } = await loading();
+      await browser.go(-1);
+      const there = hash();
+      await release();
+      expect(hash()).toBe(there);
+    });
+  });
+
+  it("wechselt auch, wenn die Antwort verloren ging, aber alles gespeichert ist", async () => {
+    await dirtyScene();
+    act(() => openView("Regeln"));
+    outcome = "lost";
+    await answer("Speichern");
+    await waitFor(() => expect(hash()).toBe("#regeln"));
+    expect(sent).toHaveLength(1);
+    expect(isDirty()).toBe(false);
+  });
+
+  it.each(["Verwerfen", "Speichern"] as const)("öffnet nach „Rückgängig“ und „%s“ die Prüfung", async (name) => {
+    await dirtyScene();
+    act(() => toastDeleted("1234", "Regel gelöscht.", { kind: "rule", key: "rec-regel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    await answer(name);
+    await waitFor(() => expect(hash()).toBe("#changes"));
+    expect(await screen.findByRole("complementary", { name: "Zurückholen prüfen" })).toBeInTheDocument();
+  });
+
+  it("öffnet nach „Rückgängig“ und „Abbrechen“ auch später keine Prüfung", async () => {
+    await dirtyScene();
+    act(() => toastDeleted("1234", "Regel gelöscht.", { kind: "rule", key: "rec-regel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    await answer("Abbrechen");
+    fireEvent.click(document.querySelector("[data-page-discard]")!);
+    act(() => openView("Regeln"));
+    fireEvent.click(document.querySelector(".header-changes")!);
+    expect(hash()).toBe("#changes");
+    await pause();
+    expect(screen.queryByRole("complementary", { name: "Zurückholen prüfen" })).toBeNull();
+  });
+
+  it("vergisst beim Wechsel in einen anderen Bereich, was ruht", async () => {
+    state.alerts = state.alerts.map((item) => item.id === 42 ? { ...item, places: [] } : item);
+    const browser = fakeHistory("#szenen/main");
+    renderDashboard(<SettingsPage channelId="1234" />);
+    await waitFor(() => expect(target("41")).toHaveAttribute("aria-disabled", "false"));
+    const add = async () => {
+      fireEvent.click(document.querySelector("[data-scene-add]")!);
+      fireEvent.click(document.querySelector('[data-add-target="42"]')!);
+      await waitFor(() => expect(target("42")).not.toBeNull());
+    };
+    await add();
+    fireEvent.keyDown(target("42")!, { key: "ArrowRight" });
+    expect(target("42")).toHaveStyle({ left: "10.5%" });
+    fireEvent.click(within(row("42")).getByRole("button", { name: "Entfernen: Follow" }));
+    expect(isDirty()).toBe(false);
+    act(() => openView("Regeln"));
+    expect(dialog()).toBeNull();
+    await browser.go(-1);
+    await waitFor(() => expect(target("41")).toHaveAttribute("aria-disabled", "false"));
+    await add();
+    expect(target("42")).toHaveStyle({ left: "10%" });
   });
 
   it("nimmt „Zurück“ während des Speicherns als „Abbrechen“", async () => {

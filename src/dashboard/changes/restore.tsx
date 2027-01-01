@@ -70,8 +70,8 @@ export type UndoTarget =
 const undoing = new Set<string>();
 
 // Die Kanalseite meldet hier ihren Weg zu „Änderungen“ an; er sagt, ob der Wechsel stattfand.
-let openChanges: (() => boolean) | null = null;
-export function setOpenChanges(open: (() => boolean) | null): void {
+let openChanges: ((then: () => void) => void) | null = null;
+export function setOpenChanges(open: ((then: () => void) => void) | null): void {
   openChanges = open;
 }
 
@@ -106,8 +106,8 @@ async function undoDelete(client: QueryClient, channelId: string, target: UndoTa
     const body = { seqs: [entry.seq] };
     const plan = await planRestore(channelId, body);
     if (!isSimple(plan)) {
-      // Derselbe Weg wie jeder Ortswechsel, samt Rückfrage bei ungespeicherten Änderungen.
-      if (openChanges?.()) requestCheck({ channelId, entries: [{ seq: entry.seq, action: entry.action, title: "" }] });
+      // Derselbe Weg wie jeder Ortswechsel, samt Rückfrage bei ungespeicherten Änderungen. Die Prüfung geht erst mit ihm auf.
+      openChanges?.(() => requestCheck({ channelId, entries: [{ seq: entry.seq, action: entry.action, title: "" }] }));
       return;
     }
     if (!await confirmLive("restore")) return;

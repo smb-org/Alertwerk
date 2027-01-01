@@ -3,7 +3,7 @@ import type { WidgetView } from "../../shared/widgets";
 import type { EditorAlert } from "../editor/preview";
 import { showBlockedText } from "../widgets/widget-texts";
 import { isContested, type Conflict } from "./scene-conflicts";
-import { isTakenOutElsewhere, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
+import { isTakenOutElsewhere, pruneDraft, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene, type PlacedAlert } from "./scene-places";
 import { CONTESTED_TEXT, OFF_TEXT, ON_TEXT, PLAYS_HERE_TEXT, playsNowhereText, rowChangeText, TOPFI_STATE_TEXT,
@@ -64,6 +64,7 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
   /** Der gespeicherte Stand ist zu sehen: Vom Entwurf steht dann nichts da. */
   isPeeking: boolean;
 }): SceneRow[] {
+  const pruned = isPeeking ? draft : pruneDraft(draft, saved);
   const gone = isPeeking ? { alerts: [], widgets: [] } : removedHere(draft, saved);
   const removed = new Set([...gone.alerts, ...gone.widgets].map(({ record_id }) => record_id));
   const statusOf = (isHere: boolean, ref: ItemRef): SceneRow["status"] | null => isHere ? "here"
@@ -71,7 +72,7 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
 
   /** Was die Marken sagen und ob sie den Schalter schon nennen. */
   function changesOf(ref: ElementRef, isOn: boolean): { marks: string[]; saysState: boolean } {
-    const changes = isPeeking ? [] : rowChanges(draft, saved, ref);
+    const changes = isPeeking ? [] : rowChanges(pruned, saved, ref);
     const marks = changes.map(rowChangeText);
     if (isContested(conflicts, ref)) marks.splice(0, changes[0] === "moved" ? 1 : 0, CONTESTED_TEXT);
     return { marks, saysState: changes.some((change) => change.startsWith("switched") || change.startsWith("taken") ||

@@ -212,6 +212,36 @@ describe("Eine Spalte", () => {
     }
   });
 
+  it("führt mit Eingabe auf einer Zeile zu ihren Einstellungen, außer bei „Mehrere wählen“, Umschalt und Entferntem", async () => {
+    server.alerts = [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [], { name: "Raid" }),
+      alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [], { id: 42, record_id: "rec-sub", name: "Sub" })];
+    await openScene("main");
+    const enter = (id: string, more: object = {}) => {
+      act(() => row(id)!.focus());
+      fireEvent.keyDown(row(id)!, { key: "Enter", ...more });
+    };
+    // Mit mehreren Spalten stehen sie schon daneben.
+    enter("41");
+    expect(row("41")).toHaveFocus();
+    resizeTo(390, 844);
+    enter("42");
+    expect(within(settings()).getByRole("heading", { name: "Sub" })).toHaveFocus();
+    enter("42", { repeat: true });
+    expect(row("42")).toHaveFocus();
+    enter("41", { shiftKey: true });
+    expect(row("41")).toHaveFocus();
+    expect(document.querySelectorAll(".scene-list-row.is-selected")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Mehrere wählen" }));
+    enter("41");
+    expect(row("41")).toHaveFocus();
+    expect(document.querySelectorAll(".scene-list-row.is-selected")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Mehrere wählen" }));
+    fireEvent.click(removeAt("41"));
+    enter("41");
+    await waitFor(() => expect(row("41")).toHaveAccessibleName("Raid, spielt hier"));
+    expect(row("41")).toHaveFocus();
+  });
+
   it("ordnet auch die Reihenfolge der Tasten: Bühne, Liste, Einstellungen", async () => {
     await openScene("main");
     const order = () => [...document.querySelectorAll("[data-scene-stage],[data-scene-list],[data-scene-settings]")]

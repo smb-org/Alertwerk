@@ -178,6 +178,23 @@ describe("Tastatur", () => {
     expect(row("widget:7")).not.toBeNull();
   });
 
+  it("wählt mit einer gehaltenen Eingabetaste nichts und öffnet das Fenster nicht gleich wieder", async () => {
+    await openScene("main");
+    const held = (on: Element) => fireEvent.keyDown(on, { key: "Enter", repeat: true });
+    fireEvent.click(addButton());
+    expect(search()).toHaveFocus();
+    held(search());
+    expect(dialog()).not.toBeNull();
+    expect(row("widget:7")).toBeNull();
+    // `false`: Der Browser macht daraus keinen Klick.
+    expect(held(item("Wortliste"))).toBe(false);
+    expect(held(inDialog().getByRole("button", { name: "Schließen" }))).toBe(false);
+    expect(fireEvent.keyDown(item("Wortliste"), { key: "Enter" })).toBe(true);
+    key("Escape");
+    expect(addButton()).toHaveFocus();
+    expect(held(addButton())).toBe(false);
+  });
+
   it.each([["Escape", () => key("Escape")], ["✕", () => fireEvent.click(inDialog().getByRole("button", { name: "Schließen" }))]])(
     "schließt mit %s und gibt den Fokus dem Knopf zurück", async (_, close) => {
       await open();

@@ -17,6 +17,7 @@ import { SceneGone } from "./SceneGone";
 import { SceneGroup } from "./SceneGroup";
 import { SceneStage } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
+import { useCovered } from "./use-covered";
 import type { SceneColumns } from "./use-scene-columns";
 import type { SceneEdits } from "./use-scene-draft";
 import type { DragPreview } from "./use-scene-drag";
@@ -104,6 +105,8 @@ export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, 
       if (!isOpen && column.current?.contains(document.activeElement)) toggle.current?.focus();
     }
   }, [open.list, open.settings]);
+
+  useCovered(settingsRef, Boolean(testWindow) && !isSingle);
 
   const frameOf = useCallback((alert: EditorAlert): AlertFrame => alertFrameIn(alert, sceneKey, mainSize), [mainSize, sceneKey]);
   const placeOf = useCallback((widget: WidgetView): WidgetPlace => widgetInScene(widget, sceneKey).place ?? widget.place, [sceneKey]);

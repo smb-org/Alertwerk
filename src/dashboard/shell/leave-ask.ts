@@ -23,7 +23,7 @@ export interface LeaveAsk {
   get: () => LeaveState;
   /** Eine Frage: Kommt ein weiterer Wechsel dazu, gilt sein Ziel. */
   ask: (request: LeaveRequest) => void;
-  /** Man bleibt. Ein laufendes Speichern wechselt danach nicht mehr. */
+  /** Man bleibt oder ist schon anders gewechselt. Ein laufendes Speichern wechselt danach nicht mehr. */
   cancel: () => void;
   proceed: () => void;
   /** Wechselt nur nach „gespeichert“. */
@@ -40,6 +40,7 @@ export function createLeaveAsk(): LeaveAsk {
     for (const listener of listeners) listener();
   };
   const cancel = (): void => {
+    if (!state.request) return;
     round += 1;
     set({ request: null, isSaving: false });
   };

@@ -156,6 +156,73 @@ test("31 alerts scroll in the window, not the page", async ({ page }) => {
   expect(await page.evaluate(() => scrollY)).toBe(0);
 });
 
+/** Jedes Tab-Ziel der Einstellungen: ob es ganz unter dem Fenster liegt und ob es die Tabulatortaste erreicht. */
+const settingsStops = (page: Page) => page.evaluate(() => {
+  const over = document.querySelector("[data-scene-test-window]")!.getBoundingClientRect();
+  return [...document.querySelectorAll<HTMLElement>("[data-scene-settings] :is(button,input,select,textarea,summary,a[href])")]
+    .filter((item) => item.checkVisibility()).map((item) => {
+      const box = item.getBoundingClientRect();
+      return { isField: item.matches("[data-scene-field]"), isCovered: box.top >= over.top && box.bottom <= over.bottom && box.left < over.right && box.right > over.left,
+        isReachable: item.closest("[inert]") === null };
+    });
+});
+
+test("the tab key skips what the test window covers, and nothing it reaches is hidden behind it", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openFilled(page);
+  await row(page, 9001).locator(".scene-list-title").click();
+  await open(page);
+  const stops = await settingsStops(page);
+  expect(stops.filter(({ isField, isCovered }) => isField && isCovered).length).toBeGreaterThan(0);
+  expect(stops.filter(({ isCovered, isReachable }) => isCovered && isReachable)).toEqual([]);
+
+  // Rückwärts aus dem Fenster in die Einstellungen, soweit sie zu erreichen sind: Jedes Ziel ist zu sehen.
+  const reached: boolean[] = [];
+  for (let count = 0; count < 40; count += 1) {
+    await page.keyboard.press("Shift+Tab");
+    const clear = await page.evaluate(() => {
+      const at = document.activeElement!;
+      if (!at.closest("[data-scene-settings]")) return null;
+      const box = at.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return hit !== null && hit.closest("[data-scene-test-window]") === null;
+    });
+    if (clear !== null) reached.push(clear);
+  }
+  expect(reached.length).toBe(stops.filter(({ isReachable }) => isReachable).length);
+  expect(reached).not.toContain(false);
+
+  await dialog(page).getByRole("button", { name: "Schließen" }).click();
+  await expect(page.locator("[data-scene-settings] [inert]")).toHaveCount(0);
+});
+
+test("number fields that stay visible work with the test window open", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openFilled(page, []);
+  await page.locator('.scene-list-row[data-target-id="widget:801"] .scene-list-title').click();
+  await open(page);
+  const field = page.locator("[data-scene-settings] [data-scene-field]").first();
+  await field.fill("70");
+  await field.press("Enter");
+  await expect(page.locator("[data-page-save]")).toBeVisible();
+  await expect(dialog(page)).toBeVisible();
+});
+
+test("in one column the settings below the test window stay within reach", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openFilled(page);
+  await row(page, 9001).locator(".scene-list-title").click();
+  await open(page);
+  expect((await settingsStops(page)).filter(({ isReachable }) => !isReachable)).toEqual([]);
+  await dialog(page).getByRole("button", { name: "Abspielen" }).click();
+  await expect(page.locator("[data-scene-player]")).toBeVisible();
+  const field = page.locator("[data-scene-settings] [data-scene-field]").first();
+  await field.fill("30");
+  await field.press("Enter");
+  // Verschoben spielt er nicht weiter.
+  await expect(page.locator("[data-scene-player]")).toHaveCount(0);
+});
+
 test("an empty scene has nothing to test", async ({ page }) => {
   await page.setViewportSize({ width: 1519, height: 739 });
   await openFilled(page, []);

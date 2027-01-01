@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -71,6 +71,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     return false;
   }
 
+  // Jeder Wechsel, der stattfindet, beendet einen ausstehenden: Sonst überholte ihn der frühere, sobald das Speichern fertig ist.
+  useLayoutEffect(() => leave.cancel, [activeSection, detail, leave]);
+
   function destinationOf({ view, detail: part }: ViewAddress): string {
     if (view === "desk") return "das Pult";
     if (view !== "scene") return placeOf(view).views.find((item) => item.id === view)!.label;
@@ -92,7 +95,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   useSearchShortcut(openSearch);
   // „Rückgängig“ im Toast braucht denselben Ortswechsel wie die Leiste.
   useEffect(() => {
-    setOpenChanges(() => select("changes"));
+    setOpenChanges((then) => { select("changes", null, then); });
     return () => setOpenChanges(null);
   }, [select]);
   // Die Zahl am Umschalter „Papierkorb“ setzt die Liste der Änderungen, hier wird nur mitgelesen.

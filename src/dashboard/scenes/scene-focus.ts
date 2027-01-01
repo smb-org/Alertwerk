@@ -3,10 +3,10 @@ import type { SceneTarget } from "./scene-geometry";
 
 const SETTINGS = "[data-scene-settings]";
 
-/** Gibt dem Ersten davon den Fokus, das es gibt und das zu sehen ist. */
+/** Gibt dem Ersten davon den Fokus, das es gibt und das zu sehen und nicht verdeckt ist. */
 function focusFirst(selectors: string[], options?: FocusOptions): boolean {
   for (const selector of selectors) {
-    const found = [...document.querySelectorAll<HTMLElement>(selector)].find((item) => item.closest("[hidden]") === null);
+    const found = [...document.querySelectorAll<HTMLElement>(selector)].find((item) => item.closest("[hidden],[inert]") === null);
     if (found) { found.focus(options); return true; }
   }
   return false;

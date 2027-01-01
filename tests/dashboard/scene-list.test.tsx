@@ -104,6 +104,23 @@ describe("Tastatur in der Liste", () => {
     expect(row("41")).toHaveFocus();
   });
 
+  it("tut mit einer gehaltenen Taste alles nur einmal", async () => {
+    await openScene("main");
+    focus(row("41")!);
+    press("Delete");
+    await waitFor(() => expect(restore("41")).toHaveFocus());
+    press("Delete", { repeat: true });
+    expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid", "Sub", "Bits"]);
+    expect(press("Enter", { repeat: true })).toBe(false);
+    focus(row("41")!);
+    press("Enter", { repeat: true });
+    expect(row("41")).toHaveAccessibleName("Raid, wird entfernt, spielt dann nirgends");
+    focus(row("42")!);
+    press("Delete", { repeat: true });
+    press(" ", { repeat: true });
+    expect(row("42")).toHaveAccessibleName("Sub, spielt hier");
+  });
+
   it("entfernt Topfi nicht", async () => {
     await openScene("main");
     focus(row("topfi")!);

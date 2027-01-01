@@ -104,3 +104,20 @@ describe("„spielt dann nirgends“", () => {
     expect([1, 2].map(nowhereCountText)).toEqual(["1 Alert spielt dann nirgends", "2 Alerts spielen dann nirgends"]);
   });
 });
+
+it("gleichen den Entwurf für alle Zeilen nur einmal ab", () => {
+  /** Wie oft der Aufbau alle Einträge des Entwurfs durchgeht. */
+  const sweepsFor = (count: number): number => {
+    const stand = { ...saved, alerts: Array.from({ length: count }, (_, index) => alert(index + 1, `Alert ${String(index)}`, [at("main")])) };
+    const draft = setAlertOn(main(), stand, "a-1", false);
+    const view = applyDraft(draft, stand);
+    let sweeps = 0;
+    const counted = { ...draft, alerts: new Proxy(draft.alerts, { ownKeys: (entries) => { sweeps += 1; return Reflect.ownKeys(entries); } }) };
+    const rows = sceneRows({ sceneKey: "main", alerts: view.alerts!, widgets: [], topfiScene: "irl", draft: counted, saved: stand,
+      conflicts: [], isPeeking: false });
+    expect(rows).toHaveLength(count);
+    expect(rows[0]!.marks).toEqual(["wird ausgeschaltet"]);
+    return sweeps;
+  };
+  expect(sweepsFor(100)).toBe(sweepsFor(2));
+});

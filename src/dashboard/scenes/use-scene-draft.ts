@@ -163,11 +163,12 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const saved = useMemo(() => sceneDataOf(alertsData, widgetsData, scenesData, configData, topfiData),
     [alertsData, configData, scenesData, topfiData, widgetsData]);
 
-  // Ein Entwurf gehört zu genau einer Szene, auch nach „Zurück“ im Browser; auch was ruht, endet mit ihr. Unterwegs oder
-  // schon gespeichert, bleibt er, bis sein Ausgang feststeht.
+  // Ein Entwurf gehört zu genau einer Szene, auch nach „Zurück“ im Browser. Was nur ruht, endet auch mit dem Wechsel in einen
+  // anderen Bereich. Unterwegs oder schon gespeichert, bleibt er, bis sein Ausgang feststeht.
   const isUnderWay = phase.kind === "saving" || phase.kind === "loading" || (phase.kind === "failed" && phase.after === "saved");
   const isShown = shown.state === "ready" && kept.scene === key;
   if (!isUnderWay && !isShown && (kept.scene !== key || !isBlankDraft(kept))) setKept(emptyDraft(key));
+  else if (!isUnderWay && !active && isEmptyDraft(kept) && !isBlankDraft(kept)) setKept(emptyDraft(key));
   if (isShown) {
     const pruned = pruneDraft(kept, saved);
     const { draft: left, removed } = phase.kind === "open" ? dropRemoved(pruned, saved) : { draft: pruned, removed: [] };
@@ -204,15 +205,18 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (kind === "open" && !isFrozen) go(OPEN, change(current, stand));
   }, [go]);
 
-  /** Lädt alles neu und gleicht den Entwurf damit ab. Danach ist der Editor wieder offen, oder „Neu laden“ steht da. */
-  const reload = useCallback(async (after: Outcome): Promise<void> => {
+  /**
+   * Lädt alles neu und gleicht den Entwurf damit ab. Danach ist der Editor wieder offen, oder „Neu laden“ steht da. Sagt, ob
+   * alles gespeichert ist, auch wenn die Antwort darauf verloren ging.
+   */
+  const reload = useCallback(async (after: Outcome): Promise<boolean> => {
     go({ kind: "loading", after });
     const cached = () => queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts;
     const atStart = cached();
     try { await loadSceneContent(queryClient, channelId, live.current.key); }
     catch {
       go({ kind: "failed", after }, isAbandoned.current && after !== "saved" ? emptyDraft(live.current.key) : undefined);
-      return;
+      return after === "saved";
     }
     // Der Alert-Editor kann inzwischen offen sein: Was dort liegt, soll sich weiter speichern lassen.
     const { alert: opened, dirty } = store.getSnapshot();
@@ -242,26 +246,31 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
       else if (after !== "saved") toast("Szene gespeichert.");
     };
     if (after === "saved") tellSaved();
-    if (after === "saved" || isAbandoned.current || current.scene !== shownKey) { go(OPEN, emptyDraft(shownKey)); return; }
+    if (after === "saved" || isAbandoned.current || current.scene !== shownKey) {
+      go(OPEN, emptyDraft(shownKey));
+      return after === "saved";
+    }
     const reconciled = reconcileDraft(current, fresh);
     if (after === "conflict") toast(conflictText(reconciled), "error");
     else if (isEmptyDraft(reconciled.draft) && reconciled.removed.length === 0) {
       tellSaved();
       go(OPEN, emptyDraft(shownKey));
-      return;
+      return true;
     } else toast(unclearText(reconciled.conflicts.length > 0), "error");
     go(OPEN, reconciled.draft);
+    return isEmptyDraft(reconciled.draft) && reconciled.removed.length === 0;
   }, [channelId, go, queryClient, store]);
 
-  const refused = useCallback(async (error: unknown, sent: SceneDraft): Promise<void> => {
-    if (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code))) { await reload("unclear"); return; }
-    if (conflictCodes.has(error.code)) { await reload("conflict"); return; }
+  /** Nach einem Fehler beim Speichern. Sagt wie `reload`, ob trotzdem alles gespeichert ist. */
+  const refused = useCallback(async (error: unknown, sent: SceneDraft): Promise<boolean> => {
+    if (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code))) return reload("unclear");
+    if (conflictCodes.has(error.code)) return reload("conflict");
     if (error.code === "overlay_not_found") {
       // Mit der neuen Liste sagt „Szenen“ selbst, dass es sie nicht mehr gibt.
       try { await queryClient.fetchQuery({ ...scenesQueryOptions(channelId), staleTime: 0 }); }
       catch { toast(sceneErrorText(error), "error"); }
       go(OPEN, emptyDraft(live.current.key));
-      return;
+      return false;
     }
     const { kind, id } = error.data ?? {};
     const entries = kind === "alert" ? sent.alerts : kind === "widget" ? sent.widgets : {};
@@ -271,6 +280,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (kind === "widget") void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
     toast(saveRefusedText(error, name, widgetKind), "error");
     go(OPEN, isAbandoned.current ? emptyDraft(live.current.key) : undefined);
+    return false;
   }, [channelId, go, queryClient, reload]);
 
   const save = useCallback(async (): Promise<void> => {
@@ -289,7 +299,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     go({ kind: "saving" });
     try { auto.result = await saveSceneContent(channelId, sent.scene, body); }
     catch (error) {
-      await refused(error, sent);
+      if (await refused(error, sent)) return;
       throw error;
     }
     toast("Szene gespeichert.");

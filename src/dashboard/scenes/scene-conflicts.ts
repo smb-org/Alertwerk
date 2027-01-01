@@ -132,8 +132,8 @@ export function takeTheirs(draft: SceneDraft, saved: SceneData, conflicts: reado
     if (conflict.kind === "size") delete result.size;
     if (conflict.kind !== "topfi" || !result.topfi) continue;
     if (conflict.scene !== undefined) delete result.topfi;
-    // Was von den eigenen Werten bliebe, passte nicht zum fremden Platz.
-    else if (saved.topfi && isMisfit(result.topfi, saved.topfi)) result.topfi = without(result.topfi, FIELDS);
+    // Breite und Höhe begrenzen einander: Was davon bliebe, passte nicht zum fremden Platz. X hängt an keinem von beiden.
+    else if (saved.topfi && isMisfit(result.topfi, saved.topfi)) result.topfi = without(result.topfi, ["y", "sw"]);
   }
   return pruneDraft(result, saved);
 }

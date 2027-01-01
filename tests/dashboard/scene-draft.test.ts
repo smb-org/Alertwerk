@@ -352,6 +352,35 @@ describe("only touched fields against a foreign change", () => {
     expect(reconcileDraft(fitted, lowered).conflicts).toEqual([]);
   });
 
+  describe("taking the other side's topfi drops only what does not fit there", () => {
+    const before = { x: 60, y: 5, sw: 20 };
+    const placed = (...patches: Array<Partial<typeof before>>) =>
+      patches.reduce((draft, patch) => placeTopfi(draft, data({ topfi: before }), patch), main());
+    const x = { x: 10 };
+    const keptX = { x: { from: 60, to: 10 } };
+    it.each([
+      ["own x and width, their y", [x, { sw: 40 }], { y: 50 }, keptX],
+      ["own x and y, their width", [x, { y: 50 }], { sw: 50 }, keptX],
+      ["own width and y, another y there", [{ sw: 40 }, { y: 10 }], { y: 60 }, undefined],
+      ["own x, width and y, another y there", [x, { sw: 40 }, { y: 10 }], { y: 60 }, keptX],
+      ["own x and width, their x and y", [x, { sw: 40 }], { x: 30, y: 50 }, undefined]
+    ])("%s", (_name, patches, theirs, left) => {
+      const now = data({ topfi: { ...before, ...theirs } });
+      const { draft, conflicts } = reconcileDraft(placed(...patches), now);
+      expect(conflicts).toHaveLength(1);
+      const taken = takeTheirs(draft, now, conflicts);
+      expect(taken.topfi).toEqual(left);
+      expect(reconcileDraft(taken, now).conflicts).toEqual([]);
+    });
+
+    it("drops everything when topfi was moved to another scene", () => {
+      const away = data({ topfi: { ...before, y: 50 }, scenes: [scene("main"), scene("irl", true)] });
+      const { draft, conflicts } = reconcileDraft(placed(x, { sw: 40 }), away);
+      expect(conflicts).toMatchObject([{ kind: "topfi", scene: "irl" }]);
+      expect(takeTheirs(draft, away, conflicts).topfi).toBeUndefined();
+    });
+  });
+
   it("records an untouched topfi field that the own one pushes", () => {
     const saved = data();
     const draft = placeTopfi(main(), saved, { sw: 100 });
