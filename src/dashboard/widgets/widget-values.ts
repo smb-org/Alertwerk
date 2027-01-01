@@ -3,8 +3,8 @@ import { defaultHotWordsSettings, type HotWordsSettings } from "../../shared/hot
 import {
   defaultTextImageItem, defaultTextImageSettings, type TextImageFormat, type TextImageItem, type TextImageSettings
 } from "../../shared/text-image";
-import { defaultWebPageSettings, type WebPageSettings } from "../../shared/web-page";
-import { widgetKindInfo, type WidgetKindInfo } from "../../shared/widgets";
+import { checkWebPageAddress, defaultWebPageSettings, type WebPageSettings } from "../../shared/web-page";
+import { WIDGET_NAME_MAX, widgetKindInfo, type WidgetKind, type WidgetKindInfo } from "../../shared/widgets";
 
 /** Feld und Code eines Fehlers, von der eigenen Prüfung oder vom Server. */
 export type Problems = Partial<Record<string, string>>;
@@ -17,7 +17,12 @@ export interface WidgetFields<Fields> {
   check(fields: Fields): ReturnType<WidgetKindInfo["validate"]>;
   /** Die eingegebene Adresse einer Art, die eine hat, ohne Leerraum am Rand; leer heißt unverändert. */
   address?(fields: Fields): string;
+  /** Eingaben, die nur zusammen eine Einstellung ergeben, und wie diese heißt. Jede andere heißt wie ihre Einstellung. */
+  partOf?: Partial<Record<keyof Fields, string>>;
 }
+
+/** Die Eingaben samt Namen. */
+export type Named<Fields> = Fields & { name: string };
 
 /** `Number` läse auch „0x5“ und „1e1“. */
 export function wholeNumber(text: string): number {
@@ -74,7 +79,8 @@ export const textImageFields: WidgetFields<TextImageValues> = {
       every_min: String(every_min), for_s: String(for_s), format };
   },
   check: ({ items, rotate_s, schedule, every_min, for_s, format }) => textImage.validate({ items: items.map(itemOf),
-    rotate_s: wholeNumber(rotate_s), schedule: schedule ? { every_min: wholeNumber(every_min), for_s: wholeNumber(for_s) } : null, format })
+    rotate_s: wholeNumber(rotate_s), schedule: schedule ? { every_min: wholeNumber(every_min), for_s: wholeNumber(for_s) } : null, format }),
+  partOf: { every_min: "schedule", for_s: "schedule" }
 };
 
 /** `address` ist nur, was gerade eingegeben wird: Die gespeicherte kennt das Dashboard nicht. */
@@ -88,3 +94,43 @@ export const webPageFields: WidgetFields<WebPageValues> = {
   check: ({ w, h }) => webPage.validate({ w: wholeNumber(w), h: wholeNumber(h) }),
   address: ({ address }) => address.trim()
 };
+
+/** Die Eingaben einer Art; `null`, wenn diese Fassung sie nicht kennt. */
+export function widgetFieldsOf(kind: string): WidgetFields<object> | null {
+  const fields: Record<WidgetKind, WidgetFields<object>> = { hot_words: hotWordsFields, text_image: textImageFields, web_page: webPageFields };
+  return Object.hasOwn(fields, kind) ? fields[kind as WidgetKind] : null;
+}
+
+/** Eine eingetippte Adresse, geprüft wie auf dem Server, soweit das Dashboard es kann. Kein Fehler nennt sie. */
+export const checkTypedAddress = (address: string) => checkWebPageAddress(address, globalThis.location?.hostname ?? null);
+
+/** Was an Name, Einstellungen und Adresse nicht gilt. */
+export function problemsOf<Fields>(draft: Named<Fields>, fields: WidgetFields<Fields>): Problems {
+  const name = draft.name.trim();
+  const checked = fields.check(draft);
+  const address = fields.address?.(draft);
+  const page = address ? checkTypedAddress(address) : null;
+  return {
+    ...(page && !page.ok ? { address: page.code } : {}),
+    ...(name.length === 0 || name.length > WIDGET_NAME_MAX ? { name: "text" } : {}),
+    ...(checked.ok ? {} : Object.fromEntries(checked.fields.map(({ field, code }) => [field, code])))
+  };
+}
+
+/** Nur Geändertes; die Einstellungen ersetzt der Server als Ganzes, sie gehen deshalb vollständig mit. */
+export function changesOf<Fields>(draft: Named<Fields>, began: Named<Fields> | undefined, fields: WidgetFields<Fields>):
+  { name?: string; settings?: Record<string, unknown>; address?: string } {
+  const address = fields.address?.(draft);
+  const name = draft.name.trim();
+  const now = fields.check(draft);
+  const before = began && fields.check(began);
+  return {
+    ...(address ? { address } : {}),
+    ...(name === began?.name ? {} : { name }),
+    ...(!now.ok || (before?.ok && JSON.stringify(now.settings) === JSON.stringify(before.settings)) ? {} : { settings: now.settings })
+  };
+}
+
+/** Ohne die Fehler, die eine Änderung an `inputs` erledigt: ein abgelehntes `items[2].text` mit jeder an `items`. */
+export const withoutProblemsAt = (problems: Problems, inputs: object): Problems => Object.fromEntries(Object.entries(problems)
+  .filter(([field]) => !field.split(/[.[]/u).some((part) => Object.hasOwn(inputs, part))));

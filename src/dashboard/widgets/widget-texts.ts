@@ -22,6 +22,9 @@ export const hideLimitText = `nach ${String(widgetKindInfo("hot_words")!.safetyM
 
 /** Beschriftung der Einstellungen von „Text und Bild“, im Formular und in „Änderungen“. */
 export const textImageLabels = { format: "Format", schedule: "Zeigen", rotate_s: "Wechsel", items: "Einträge" } as const;
+/** Wie ein Feld des Inhalts heißt: Name, Adresse oder eine Einstellung. */
+export const contentFieldLabel = (field: string): string => (({ name: "Name", address: "Adresse", w: "Breite", h: "Höhe", ...hotWordsLabels,
+  ...textImageLabels }) as Partial<Record<string, string>>)[field] ?? field;
 export const formatLabels: Record<TextImageFormat, string> = {
   strip: "Streifen 8:1", banner: "Banner 4:1", wide: "Breit 16:9", square: "Quadrat 1:1"
 };
@@ -115,6 +118,9 @@ export function overlayOutdatedText(kind: string): string {
   const missing = kind === "hot_words" ? "Widgets" : `„${widgetKindInfo(kind)?.label ?? kind}“`;
   return `Die Overlay-Seite in OBS kennt ${missing} noch nicht. Lade die Browserquelle in OBS neu.`;
 }
+/** Statt des Formulars bedienbar ist der Weg in die Szene, deren Entwurf gerade Inhalt dieses Widgets hält. */
+export const heldInSceneText = (scene: string | undefined): string =>
+  `${scene === undefined ? "Eine Szene" : `Die Szene „${scene}“`} hält ungespeicherte Eingaben zu diesem Widget. Speichere oder verwirf sie dort.`;
 export const widgetGoneText = "Das Widget gibt es nicht mehr.";
 /** Beim Schalten: Die Nummer meint inzwischen ein anderes Widget. */
 export const widgetReplacedText = "Dieses Widget gibt es nicht mehr. Die Liste ist neu geladen.";

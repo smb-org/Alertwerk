@@ -2,6 +2,8 @@
 
 .wg-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
 .mt-page .wg-widget{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
+/* Die Szene hält den Inhalt */
+.wg-widget>[inert]{opacity:.55}
 .wg-widget>.mt-title h2{font-size:26px;font-weight:800;line-height:1.15}
 
 /* Hinzufügen */

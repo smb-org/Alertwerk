@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
@@ -9,7 +10,7 @@ import { useScenes } from "../../src/dashboard/scenes/scene-data";
 import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
 import type { SceneRequest } from "../../src/dashboard/scenes/scene-geometry";
 import { useSceneConfig, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
-import { useSceneDraft, type AlertsResponse, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-draft";
+import { useSceneDraft, type AlertsResponse, type SceneEdits, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-draft";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -18,7 +19,7 @@ import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import type { AlertPlaceInfo, OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import type { AlertFrame } from "../../src/shared/types";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
-import { applyContent } from "./scene-content-server";
+import { applyContent, storedAddresses } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
@@ -53,6 +54,9 @@ export const server = {
   misread: null as ((path: string) => Response | null) | null,
   topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: [] as number[]
 };
+
+/** Der Entwurf des offenen Editors, für das, was noch kein Feld hat. */
+export const editor = { edits: null as SceneEdits | null };
 
 export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo[] = [], patch: Partial<EditorAlert> = {}): EditorAlert {
   const base = sceneAlert();
@@ -96,6 +100,7 @@ export const widget = (places: WidgetView["places"], patch: Partial<WidgetView> 
 
 /** Gehört in `beforeEach`; aufgeräumt wird mit `vi.restoreAllMocks` und `vi.unstubAllGlobals`. */
 export function startServer(): void {
+  storedAddresses.clear();
   Object.assign(server, {
     scenes: [scene(), irl()],
     // In „IRL“ liegt er auch, dort ist er aus.
@@ -149,6 +154,7 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const edits = useSceneDraft({ channelId: "1234", store: ownStore, active: true, backgroundPending: config.backgroundPending,
     shown: { key: sceneKey, state: shown || sceneKey === "main" ? "ready" : list ? "gone" : "loading" },
     alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery });
+  useEffect(() => { editor.edits = edits; });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
       alerts={edits.alerts} media={server.media} topfiSubtitles config={config} edits={edits} testSource={testSource} onOpenList={() => undefined}

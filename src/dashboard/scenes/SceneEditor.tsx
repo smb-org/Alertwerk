@@ -8,6 +8,7 @@ import { toast } from "../shell/toast";
 import { widgetGoneText } from "../widgets/widget-texts";
 import "../styles/scene.css";
 import { addBlockedReason, addStock, type AddEntry } from "./scene-add";
+import { autoChangeText, autoStates } from "./scene-auto-shown";
 import { connectionOf, isStatusUnknown } from "./scene-connection";
 import { focusRow, focusRowAction, focusSelection, focusSettings, focusSettingsAction, goToSettings, scrollToStage } from "./scene-focus";
 import { widgetTarget, type SceneRequest, type SceneTarget } from "./scene-geometry";
@@ -112,6 +113,14 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const isAdding = adding !== null;
   /** Der letzte Handgriff in Worten, für die Statuszeile. */
   const [told, setTold] = useState("");
+  /** Was von selbst an oder aus ist; im gespeicherten Stand fehlt es nur vorübergehend. */
+  const autos = useMemo(() => isPeeking ? null : autoStates(draft, allWidgets), [allWidgets, draft, isPeeking]);
+  const [seenAutos, setSeenAutos] = useState(autos);
+  if (autos !== null && autos !== seenAutos) {
+    setSeenAutos(autos);
+    const change = autoChangeText(seenAutos ?? {}, autos);
+    if (change !== null) setTold(change);
+  }
   const [listQuery, setListQuery] = useState("");
   if (isAdding && !active) setAdding(null);
   const [shownRequestId, setShownRequestId] = useState<number | undefined>();
@@ -382,7 +391,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       testWindow={test.isOpen && active && <SceneTestWindow id={testId} test={test} media={media} mainSize={edits.mainSize} />}
       notice={edits.conflicts.length > 0 && <SceneConflicts conflicts={edits.conflicts}
         nameOf={(key) => scenes?.find((scene) => scene.key === key)?.name}
-        onKeep={() => decide(edits.keepMine)} onTake={() => decide(edits.takeTheirs)} />}
+        onKeep={() => decide(() => edits.keepMine())} onTake={() => decide(() => edits.takeTheirs())} />}
       tools={active && <SceneTools config={config} media={media} isMain={sceneKey === MAIN_SCENE} isBusy={edits.isBusy}
         isSolo={isSolo && here.length > 0} hasSelection={here.length > 0} onSolo={setIsSolo}>
         {isSingle && chosenName !== undefined && <button type="button" className="scene-link" aria-label={`Einstellungen: ${chosenName}`}

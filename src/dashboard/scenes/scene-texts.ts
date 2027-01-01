@@ -3,10 +3,11 @@ import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo 
 import { WIDGET_PLACE_LIMIT } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
-import { widgetErrorText } from "../widgets/widget-texts";
+import { contentFieldLabel, widgetErrorText, widgetFieldText } from "../widgets/widget-texts";
 import { scenesOfAlert, type PlacedAlert } from "./scene-places";
 import type { Conflict, Reconciled } from "./scene-conflicts";
-import { isEmptyDraft, type NamedItem, type RowChange } from "./scene-draft";
+import { contentFieldOf } from "./scene-content";
+import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
 
@@ -73,7 +74,8 @@ const rowChangeTexts: Record<RowChange, string> = {
   switched_on: "wird eingeschaltet",
   switched_off: "wird ausgeschaltet",
   moved: "neuer Platz",
-  moved_here: "zieht hierher"
+  moved_here: "zieht hierher",
+  content: "Inhalt geändert"
 };
 
 /** Was sich an einer Zeile der Liste beim Speichern ändert. */
@@ -84,6 +86,8 @@ export const PLAYS_HERE_TEXT = "spielt hier";
 export const OFF_TEXT = "aus";
 export const ON_TEXT = "an";
 export const TOPFI_STATE_TEXT = "wenn Topfi spricht";
+/** An einem entfernten Widget, dessen Inhalt geändert ist. */
+export const CONTENT_NOT_SAVED_TEXT = "Inhalt wird nicht gespeichert";
 export const UNSAVED_CHANGE_TEXT = "deine Änderung ist nicht gespeichert";
 
 /** An der Zeile eines Alerts, der in keiner Szene an ist. `isNew`: erst mit dem Entwurf. */
@@ -114,11 +118,20 @@ export const doneText = (names: readonly string[], done: "entfernt" | "zurückge
 /** An der Zeile, solange nicht entschieden ist, welcher Platz gilt. */
 export const CONTESTED_TEXT = "nebenan geändert";
 
+/** „Wortliste: Name und Einträge nebenan geändert“. Den fremden Wert zeigen die Felder, von einer Adresse nur den Host. */
+function contentLineText({ name, fields, theirs }: Extract<Conflict, { kind: "content" }>): string {
+  const labels = fields.filter((field) => field !== "address").map(contentFieldLabel);
+  const list = labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} und ${labels.at(-1)!}`;
+  const address = `neuere Adresse nebenan${theirs.address_host === null ? "" : ` (${theirs.address_host})`}`;
+  return `${name}: ${[...(list ? [`${list} nebenan geändert`] : []), ...(fields.includes("address") ? [address] : [])].join(", ")}`;
+}
+
 const numberText = (value: number): string => value.toLocaleString("de", { maximumFractionDigits: 2 });
 
 /** Was nebenan gilt, für den Hinweis über der Bühne. `nameOf` nennt eine Szene, solange es sie gibt. */
 export function conflictLineText(conflict: Conflict, nameOf: (key: string) => string | undefined): string {
   if (conflict.kind === "size") return `Größe nebenan ${String(conflict.theirs.w)} × ${String(conflict.theirs.h)}`;
+  if (conflict.kind === "content") return contentLineText(conflict);
   const { x, y, sw } = conflict.theirs;
   const values = [x === undefined ? "" : `X ${numberText(x)}`, y === undefined ? "" : `Y ${numberText(y)}`,
     sw === undefined ? "" : `Breite ${numberText(sw)}`].filter(Boolean).join(", ");
@@ -186,8 +199,32 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
     const reason = code === "widget_empty" && widgetKind === "web_page" ? "Adresse fehlt." : widgetErrorText(error);
     return `„${name}“ lässt sich nicht einblenden: ${reason} ${NOT_SAVED}`;
   }
+  const fields = data?.fields ?? [];
+  if (data?.kind === "widget" && code === "validation_failed" && fields.some(({ field = "" }) => contentFieldOf(field) !== "")) {
+    const named = fields.map(({ field = "", code: problem }) => ({ field: contentFieldOf(field), code: problem }));
+    return `„${name}“: ${widgetErrorText(new ApiError(error.status, code, { fields: named }))} ${NOT_SAVED}`;
+  }
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
 }
+
+/** Warum sich geänderter Inhalt nicht speichern lässt. Nie mit dem, was im Feld steht. */
+export function contentBlockText({ name, field, code }: ContentBlock): string {
+  const item = /^items\[(\d+)\]/u.exec(field);
+  const label = item ? `Eintrag ${String(Number(item[1]) + 1)}` : contentFieldLabel(field.split(".")[0]!);
+  return `„${name}“, ${label}: ${code === undefined
+    ? "Dort steht noch etwas, das nicht hinzugefügt ist. Füge es hinzu oder leere das Feld." : widgetFieldText(field, code)}`;
+}
+
+/** In der Rückfrage bei laufendem Stream; `undefined`, wenn kein geänderter Inhalt anderswo gilt. */
+export const contentElsewhereText = (keys: readonly string[], scenes: Parameters<typeof sceneNamesText>[1] | undefined): string | undefined =>
+  keys.length === 0 ? undefined : `Geänderter Inhalt gilt auch ${scenes ? sceneNamesText(keys, scenes) : "in anderen Szenen"}.`;
+
+/* Die Statuszeile, wenn der Inhalt eines hinzugefügten Widgets entscheidet, ob es an ist. */
+export const autoOnText = (name: string): string => `„${name}“ ist dann an.`;
+export const autoOffText = (name: string, reason: string | null): string => `„${name}“ ist dann aus${reason === null ? "." : `: ${reason}`}`;
+
+/** Rechts statt der Felder, solange „Widgets“ für dieses Widget Eingaben hält. */
+export const HELD_IN_WIDGETS_TEXT = "Unter „Widgets“ stehen ungespeicherte Eingaben zu diesem Widget. Speichere oder verwirf sie dort.";
 
 /* Die rechte Spalte, sobald etwas gewählt ist. */
 export const REMOVE_LABEL = "Entfernen";
@@ -275,10 +312,13 @@ export const playEndedText = (name: string): string => `${name} ist zu Ende.`;
 export const playStoppedText = (name: string): string => `${name} angehalten.`;
 
 /** Warum „Speichern“ im Dialog beim Verlassen gesperrt ist; `undefined`, wenn es geht. */
-export function saveBlockedText({ isBusy, isBackgroundPending, isUndecided }: {
+export function saveBlockedText({ isBusy, isBackgroundPending, isUndecided, block }: {
   isBusy: boolean; isBackgroundPending: boolean; isUndecided: boolean;
+  /** Inhalt eines Widgets, der so nicht gilt. */
+  block: ContentBlock | null;
 }): string | undefined {
   if (isBusy) return "Die Szene wird gerade gespeichert oder neu geladen.";
   if (isBackgroundPending) return "Der Hintergrund wird noch gespeichert.";
-  return isUndecided ? "Entscheide erst, was bei den nebenan geänderten Werten gilt." : undefined;
+  if (isUndecided) return "Entscheide erst, was bei den nebenan geänderten Werten gilt.";
+  return block ? contentBlockText(block) : undefined;
 }

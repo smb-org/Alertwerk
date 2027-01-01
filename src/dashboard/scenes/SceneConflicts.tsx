@@ -12,7 +12,7 @@ export function SceneConflicts({ conflicts, nameOf, onKeep, onTake }: {
   return <section className="scene-conflicts" data-scene-conflicts aria-label="Nebenan geändert">
     <div className="scene-conflicts-text" role="status" tabIndex={0}>
       <strong>Nebenan geändert. Speichern geht erst, wenn du entschieden hast:</strong>
-      <ul>{conflicts.map((conflict) => <li key={"record_id" in conflict ? conflict.record_id : conflict.kind}>
+      <ul>{conflicts.map((conflict) => <li key={"record_id" in conflict ? `${conflict.kind} ${conflict.record_id}` : conflict.kind}>
         {conflictLineText(conflict, nameOf)}</li>)}</ul>
     </div>
     <div className="scene-conflicts-actions">

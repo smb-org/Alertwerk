@@ -6,6 +6,7 @@ import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { getWidgetHolds, setWidgetHolds } from "../../src/dashboard/widgets/widget-holds";
 import { WidgetsSection } from "../../src/dashboard/widgets/WidgetsSection";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
@@ -744,5 +745,47 @@ describe("deleting", () => {
     expect(await screen.findByRole("button", { name: "Neu laden" })).toBeInTheDocument();
     expect(field("Einträge")).toHaveValue("8");
     expect(screen.queryByText("Widget gelöscht.")).not.toBeInTheDocument();
+  });
+});
+
+describe("one of two views holds the content", () => {
+  afterEach(() => setWidgetHolds({ form: null, scene: null }));
+
+  it("tells of changed, typed and saving input, and no longer once it is gone", async () => {
+    await openForm();
+    expect(getWidgetHolds().form).toBeNull();
+    type("Eigene Füllwörter", "ähm");
+    await waitFor(() => expect(getWidgetHolds().form).toBe("record-a"));
+    type("Eigene Füllwörter", "");
+    await waitFor(() => expect(getWidgetHolds().form).toBeNull());
+    type("Einträge", "8");
+    await waitFor(() => expect(getWidgetHolds().form).toBe("record-a"));
+    save();
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    await waitFor(() => expect(getWidgetHolds().form).toBeNull());
+  });
+
+  it("holds nothing after it is unmounted", async () => {
+    const { unmount } = await openForm();
+    type("Einträge", "8");
+    await waitFor(() => expect(getWidgetHolds().form).toBe("record-a"));
+    unmount();
+    expect(getWidgetHolds().form).toBeNull();
+  });
+
+  it("locks the form while a scene holds content of this widget, and leads there", async () => {
+    const onPlace = vi.fn();
+    renderDashboard(<WidgetsSection channelId="1234" active onPlaceInScene={onPlace} />);
+    const name = await screen.findByRole("textbox", { name: "Einträge" });
+    expect(name.closest("[inert]")).toBeNull();
+    act(() => setWidgetHolds({ scene: { key: "irl", widgets: ["record-b"] } }));
+    expect(name.closest("[inert]")).toBeNull();
+    act(() => setWidgetHolds({ scene: { key: "irl", widgets: ["record-b", "record-a"] } }));
+    expect(name.closest("[inert]")).not.toBeNull();
+    expect(screen.getByText("Eine Szene hält ungespeicherte Eingaben zu diesem Widget. Speichere oder verwirf sie dort.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Zur Szene" }));
+    expect(onPlace).toHaveBeenCalledWith(7, "irl");
+    act(() => setWidgetHolds({ scene: null }));
+    expect(name.closest("[inert]")).toBeNull();
   });
 });

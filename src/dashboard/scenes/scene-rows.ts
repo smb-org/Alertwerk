@@ -3,10 +3,10 @@ import type { WidgetView } from "../../shared/widgets";
 import type { EditorAlert } from "../editor/preview";
 import { showBlockedText } from "../widgets/widget-texts";
 import { isContested, type Conflict } from "./scene-conflicts";
-import { isTakenOutElsewhere, pruneDraft, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
+import { hasRestingContent, isTakenOutElsewhere, pruneDraft, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene, type PlacedAlert } from "./scene-places";
-import { CONTESTED_TEXT, OFF_TEXT, ON_TEXT, PLAYS_HERE_TEXT, playsNowhereText, rowChangeText, TOPFI_STATE_TEXT,
+import { CONTENT_NOT_SAVED_TEXT, CONTESTED_TEXT, OFF_TEXT, ON_TEXT, PLAYS_HERE_TEXT, playsNowhereText, rowChangeText, TOPFI_STATE_TEXT,
   UNSAVED_CHANGE_TEXT } from "./scene-texts";
 
 /** Welches Zeichen ein Element trägt. */
@@ -73,8 +73,10 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
   /** Was die Marken sagen und ob sie den Schalter schon nennen. */
   function changesOf(ref: ElementRef, isOn: boolean): { marks: string[]; saysState: boolean } {
     const changes = isPeeking ? [] : rowChanges(pruned, saved, ref);
-    const marks = changes.map(rowChangeText);
-    if (isContested(conflicts, ref)) marks.splice(0, changes[0] === "moved" ? 1 : 0, CONTESTED_TEXT);
+    // „nebenan geändert“ steht für das, worum es geht.
+    const marks = changes.filter((change) => !(change === "moved" && isContested(conflicts, ref, "place")) &&
+      !(change === "content" && isContested(conflicts, ref, "content"))).map(rowChangeText);
+    if (isContested(conflicts, ref)) marks.unshift(CONTESTED_TEXT);
     return { marks, saysState: changes.some((change) => change.startsWith("switched") || change.startsWith("taken") ||
       change === "moved_here" || (change === "added" && isOn)) };
   }
@@ -86,7 +88,8 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
     if (!status) return [];
     const { marks, saysState } = changesOf(ref, shown);
     return [{ target: widgetTarget(widget), name: widget.name, icon: { type: "widget", kind: widget.kind }, status, isOn: shown, marks,
-      state: status === "taken_out" ? UNSAVED_CHANGE_TEXT : saysState ? null : shown ? ON_TEXT : OFF_TEXT,
+      state: status === "taken_out" ? UNSAVED_CHANGE_TEXT
+        : status === "removed" && hasRestingContent(draft, widget.record_id) ? CONTENT_NOT_SAVED_TEXT : saysState ? null : shown ? ON_TEXT : OFF_TEXT,
       reason: status === "here" && !shown ? showBlockedText(widget) : null, nowhere: null, isNewlyNowhere: false, widget }];
   });
 

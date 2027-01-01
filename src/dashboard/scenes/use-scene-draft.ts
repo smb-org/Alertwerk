@@ -10,14 +10,17 @@ import type { EditorAlert } from "../editor/preview";
 import { editorSnapshotOf, type EditorStore } from "../editor/store";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import { getWidgetHolds, setWidgetHolds, useWidgetHolds } from "../widgets/widget-holds";
 import { autoShownOf, notShownOf, type AutoShown } from "./scene-auto-shown";
+import type { ContentPatch } from "./scene-content";
 import { conflictsOf, keepMine, reconcileDraft, takeTheirs, type Conflict } from "./scene-conflicts";
 import { loadSceneContent, saveSceneContent, scenesQueryOptions } from "./scene-data";
-import { applyDraft, bringTopfi, dropRemoved, emptyDraft, holdElement, isBlankDraft, isEmptyDraft, placeElement, pruneDraft, requestBody,
-  resizeScene, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
+import { applyDraft, bringTopfi, contentBlock, contentElsewhere, contentView, dropRemoved, emptyDraft, holdElement, isBlankDraft, isEmptyDraft,
+  placeElement, pruneDraft, refuseContent, requestBody, resizeScene, setAlertOn, setAlertPlaced, setWidgetContent, setWidgetPlaced, setWidgetShown,
+  type ContentView, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
-import { conflictText, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, unclearText } from "./scene-texts";
+import { conflictText, contentElsewhereText, HELD_IN_WIDGETS_TEXT, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, unclearText } from "./scene-texts";
 import { commitFocusedNumber } from "./SceneValues";
 import type { ConfigResponse } from "./use-scene-config";
 import type { ShownScene } from "./use-shown-scene";
@@ -61,10 +64,15 @@ export interface SceneEdits {
   discards: number;
   /** Worüber zu entscheiden ist. Bis dahin lässt sich nicht speichern. */
   conflicts: readonly Conflict[];
-  /** Die eigenen Werte gelten gegen genau den Stand, den `conflicts` nennt. */
-  keepMine: () => void;
+  /** Die eigenen Werte gelten gegen genau den Stand, den `conflicts` nennt. Mit `contentOf` nur der Inhalt dieses Widgets (`record_id`). */
+  keepMine: (contentOf?: string) => void;
   /** Die eigenen Werte der strittigen Felder fallen weg. */
-  takeTheirs: () => void;
+  takeTheirs: (contentOf?: string) => void;
+  /**
+   * Was die Felder zum Inhalt eines Widgets zeigen; `null` bei einer unbekannten Art. Die Adresse darin gehört nur in ihr
+   * Feld. `held`: warum hier gerade keiner angenommen wird.
+   */
+  contentOf: (recordId: string) => ContentView & { held: string | undefined } | null;
 
   /** Es ist bekannt, was es gibt, auch wenn eine Abfrage gescheitert ist. */
   settled: boolean;
@@ -82,7 +90,7 @@ export interface SceneEdits {
 
   /** Zu Beginn jeder Geste und Eingabe: hält fest, welcher Datensatz es ist und wo er gespeichert liegt. */
   hold: (target: SceneTarget) => HeldElement | null;
-  /** Jede dieser sechs ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
+  /** Jede dieser sieben ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
   place: (moves: readonly SceneMove[]) => void;
   /** Die Augen von Alerts und Widgets. */
   switchOn: (targets: readonly SceneTarget[], on: boolean) => void;
@@ -90,6 +98,8 @@ export interface SceneEdits {
   putAlert: (alert: EditorAlert, isPlaced: boolean) => void;
   /** Legt ein Widget in die Szene, am Startplatz und eingeblendet, soweit es geht, oder nimmt es heraus. */
   putWidget: (widget: WidgetView, isPlaced: boolean) => void;
+  /** Der Inhalt eines Widgets, das hier liegt. Hält „Widgets“ dafür Eingaben, geschieht nichts. */
+  editContent: (recordId: string, patch: ContentPatch) => void;
   /** Topfi zieht beim Speichern hierher. */
   bringTopfi: () => void;
   resize: (size: CanvasSize) => void;
@@ -191,6 +201,16 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const view = isPeeking ? saved : applied;
 
   const conflicts = useMemo(() => phase.kind === "open" ? conflictsOf(draft, saved) : [], [draft, phase, saved]);
+  const block = useMemo(() => contentBlock(draft, saved), [draft, saved]);
+  const liveNote = useMemo(() => contentElsewhereText(contentElsewhere(draft, saved), saved.scenes), [draft, saved]);
+
+  // Auch was ruht oder gerade gespeichert wird: Bis der Ausgang feststeht, ändert „Widgets“ nichts daran.
+  useLayoutEffect(() => {
+    const widgets = Object.values(kept.widgets).filter(({ content }) => content).map(({ record_id }) => record_id);
+    setWidgetHolds({ scene: widgets.length > 0 ? { key: kept.scene, widgets } : null });
+  }, [kept]);
+  useLayoutEffect(() => () => setWidgetHolds({ scene: null }), []);
+  const { form: heldInWidgets } = useWidgetHolds();
 
   /** Der neueste Stand für Gesten, die schneller aufeinander folgen als das Zeichnen. */
   const live = useRef({ key, draft: kept, saved, phase, isPeeking });
@@ -279,7 +299,9 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     // Am Auge soll stehen, warum es nicht geht.
     if (kind === "widget") void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
     toast(saveRefusedText(error, name, widgetKind), "error");
-    go(OPEN, isAbandoned.current ? emptyDraft(live.current.key) : undefined);
+    go(OPEN, isAbandoned.current ? emptyDraft(live.current.key)
+      : kind === "widget" && typeof id === "number" && error.code === "validation_failed"
+        ? refuseContent(live.current.draft, id, error.data?.fields ?? []) : undefined);
     return false;
   }, [channelId, go, queryClient, reload]);
 
@@ -288,7 +310,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const { phase: { kind }, draft: sent, saved: stand } = live.current;
     // Ohne Entscheidung überschriebe jedes weitere Speichern still, was jemand anderes geändert hat.
     // Wer danach wechseln will, muss wissen, dass nichts gespeichert ist.
-    if (kind !== "open" || conflictsOf(sent, stand).length > 0) throw new Error("Die Szene lässt sich gerade nicht speichern.");
+    if (kind !== "open" || conflictsOf(sent, stand).length > 0 || contentBlock(sent, stand)) throw new Error("Die Szene lässt sich gerade nicht speichern.");
     const body = requestBody(sent, stand);
     if (!body) return;
     isAbandoned.current = false;
@@ -317,11 +339,13 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     setDiscards((count) => count + 1);
   }, [go]);
 
-  const decide = (how: typeof keepMine): void => {
+  const decide = (how: typeof keepMine, contentOf?: string): void => {
     commitFocusedNumber();
     setPeek(null);
     const { phase: { kind }, draft: current, saved: stand } = live.current;
-    if (kind === "open") go(OPEN, how(current, stand, conflicts));
+    const asked = contentOf === undefined ? conflicts
+      : conflicts.filter((conflict) => conflict.kind === "content" && conflict.record_id === contentOf);
+    if (kind === "open") go(OPEN, how(current, stand, asked));
   };
 
   const isPending = backgroundPending || phase.kind === "saving" || (phase.kind === "loading" && !isSaved);
@@ -330,9 +354,9 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const isUndecided = conflicts.length > 0;
   const subject = scenesData?.find((scene) => scene.key === key)?.name;
   // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
-  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided });
+  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided, block });
   useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: invalidReason === undefined, invalidReason,
-    subject, save, discard }), [discard, invalidReason, isDirty, isPending, save, subject]);
+    subject, liveNote, save, discard }), [discard, invalidReason, isDirty, isPending, liveNote, save, subject]);
 
   const hasMainSize = saved.mainSize !== undefined;
   const sizeOf = (stand: SceneData): CanvasSize | undefined =>
@@ -402,6 +426,17 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     edit((current, stand) => setAlertPlaced(current, stand, alert.record_id, isPlaced)), [edit]);
   const putWidget = useCallback((widget: WidgetView, isPlaced: boolean): void =>
     edit((current, stand) => setWidgetPlaced(current, stand, widget.record_id, isPlaced)), [edit]);
+  const editContent = useCallback((recordId: string, patch: ContentPatch): void => {
+    if (getWidgetHolds().form !== recordId) edit((current, stand) => setWidgetContent(current, stand, recordId, patch));
+  }, [edit]);
+  const contentOf = useCallback((recordId: string): ContentView & { held: string | undefined } | null => {
+    const shownContent = contentView(isPeeking ? emptyDraft(key) : draft, saved, recordId);
+    if (!shownContent) return null;
+    const { inputs } = shownContent;
+    return { ...shownContent, held: heldInWidgets === recordId ? HELD_IN_WIDGETS_TEXT : undefined,
+      // Gespeichert ist das Feld leer, auch solange der neue Stand noch lädt.
+      inputs: isSaved && "address" in inputs ? { ...inputs, address: "" } : inputs };
+  }, [draft, heldInWidgets, isPeeking, isSaved, key, saved]);
   const showSaved = useCallback((isShown: boolean): void => {
     // Getipptes kommt vorher in den Entwurf; gesperrte Felder nähmen es nicht mehr an.
     commitFocusedNumber();
@@ -417,9 +452,10 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     alerts: view.alerts ?? [], widgets: view.widgets ?? [], scenes: view.scenes, mainSize, sceneSize, hasSize,
     topfiFrame: view.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(view.scenes),
     obsSize: isPeeking ? null : draft.size?.to ?? resized?.size ?? null, discards, conflicts,
-    keepMine: () => decide(keepMine),
+    keepMine: (recordId) => decide(keepMine, recordId),
     // Auch das Größenfeld zeigt danach den fremden Wert.
-    takeTheirs: () => { decide(takeTheirs); setDiscards((count) => count + 1); },
+    takeTheirs: (recordId) => { decide(takeTheirs, recordId); setDiscards((count) => count + 1); },
+    contentOf, editContent,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
     ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putAlert, putWidget, resize,
     bringTopfi: () => edit(bringTopfi)

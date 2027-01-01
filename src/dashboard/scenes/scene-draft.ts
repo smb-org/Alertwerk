@@ -8,6 +8,9 @@ import { DEFAULT_WIDGET_PLACE, type WidgetPlace, type WidgetView } from "../../s
 import type { EditorAlert } from "../editor/preview";
 import { clampWidgetPlace } from "../widgets/widget-data";
 import { showBlockedText } from "../widgets/widget-texts";
+import type { Problems, TypedWords } from "../widgets/widget-values";
+import { beginContent, contentObstacle, contentProblems, contentRequest, contestedFields, editContent, isContentBlank, isContentChanged, syncContent,
+  withContent, withRefused, type ContentDraft, type ContentInputs, type ContentPatch } from "./scene-content";
 import { clampSceneTopfi, type TopfiFrame } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
 
@@ -29,8 +32,11 @@ interface ElementDraft extends PlaceDraft {
   isResting?: true;
 }
 interface AlertDraft extends ElementDraft { on?: boolean }
-/** Hinzugefügt und ohne `shown`: Der Server blendet es ein, wenn es geht. */
-export interface WidgetDraft extends ElementDraft { shown?: boolean }
+/**
+ * Hinzugefügt und ohne `shown`: Der Server blendet es ein, wenn es geht. `content` gilt in allen Szenen; solange das Widget
+ * entfernt ist, ruht er samt Fehlern und offenen Fragen und wird erst mit dem Zurückholen wieder abgeglichen.
+ */
+export interface WidgetDraft extends ElementDraft { shown?: boolean; content?: ContentDraft }
 type AnyDraft = AlertDraft & WidgetDraft;
 /** `placed`: Topfi zieht hierher, `from` ist die Szene, in der er dabei zu sehen war. */
 export interface TopfiDraft extends PlaceDraft { placed?: true; from?: string }
@@ -69,7 +75,7 @@ export type NamedItem = ItemRef & { name: string };
 export interface HeldElement { scene: string; element: ElementRef; start: WidgetPlace; wasPlaced: boolean }
 
 /** Was sich an einer Zeile der Liste beim Speichern ändert. */
-export type RowChange = "switched_on" | "switched_off" | "added" | "taken_out" | "taken_out_elsewhere" | "moved" | "moved_here";
+export type RowChange = "switched_on" | "switched_off" | "added" | "taken_out" | "taken_out_elsewhere" | "moved" | "moved_here" | "content";
 
 export const FIELDS = ["x", "y", "sw"] as const;
 const listOf = { alert: "alerts", widget: "widgets" } as const;
@@ -82,7 +88,7 @@ export const emptyDraft = (scene: string): SceneDraft => ({ scene, alerts: {}, w
 
 /** Ob nichts zu speichern ist. Es kann trotzdem etwas ruhen. */
 export const isEmptyDraft = ({ size, alerts, widgets, topfi }: SceneDraft): boolean =>
-  !size && !topfi && [...Object.values(alerts), ...Object.values(widgets)].every(({ isResting }) => isResting);
+  !size && !topfi && [...Object.values(alerts), ...Object.values(widgets)].every((entry) => entry.isResting || !isChange(entry));
 
 /** Ob gar nichts darin liegt, auch nichts Ruhendes. */
 export const isBlankDraft = (draft: SceneDraft): boolean =>
@@ -155,7 +161,14 @@ function sweepPlace<T extends PlaceDraft>(entry: T, base: WidgetPlace | null): T
 }
 
 const hasPlace = (entry: PlaceDraft): boolean => FIELDS.some((field) => entry[field] !== undefined);
-const hasInputs = (entry: AnyDraft): boolean => entry.on !== undefined || entry.shown !== undefined || hasPlace(entry);
+const hasOwnInputs = (entry: AnyDraft): boolean => entry.on !== undefined || entry.shown !== undefined || hasPlace(entry);
+const hasInputs = (entry: AnyDraft): boolean => hasOwnInputs(entry) || entry.content !== undefined;
+/** Ob es etwas zu speichern gibt. Inhalt kann auch nur anders dastehen, etwa mit einem Leerzeichen am Ende. */
+const isChange = (entry: AnyDraft): boolean => entry.placed !== undefined || hasOwnInputs(entry) ||
+  (entry.content !== undefined && isContentChanged(entry.content));
+/** Ob der Inhalt mit in den Auftrag geht. Nur dann kann er das Speichern aufhalten. */
+const sendsContent = <T extends WidgetDraft>(entry: T): entry is T & { content: ContentDraft } =>
+  entry.content !== undefined && entry.placed !== false && !entry.isResting;
 
 /** Das Element ist entfernt, seine Eingaben ruhen; `null` ohne Eingaben. */
 function toRest(entry: AnyDraft): AnyDraft | null {
@@ -174,13 +187,16 @@ function awake(entry: AnyDraft): AnyDraft {
  * Streicht ein erreichtes Ziel und Eingaben, die der Szene schon gleichen. Was entfernt ist, ruht oder nebenan entfernt
  * wurde, behält alle Eingaben. `null`, wenn nichts übrig ist.
  */
-function sweepItem(draft: SceneDraft, before: AnyDraft, item: SavedItem): AnyDraft | null {
+function sweepItem(draft: SceneDraft, before: AnyDraft, item: SavedItem, widget?: WidgetView): AnyDraft | null {
   const { isHere, isOn } = item;
   // Zurückgeholt kann derselbe Datensatz eine andere Nummer haben.
-  const entry = { ...before, id: item.id };
+  const entry: AnyDraft = { ...before, id: item.id };
+  // Nebenan entfernt, vergleicht erst das Hinzufügen: So lange nimmt der Server ihn ohnehin nicht an.
+  if (widget && sendsContent(entry) && (entry.placed || isHere)) entry.content = syncContent(entry.content, widget);
+  if (entry.content && isContentBlank(entry.content)) delete entry.content;
   if (entry.isResting) return entry;
   if (entry.placed === false) return isHere ? entry : toRest(entry);
-  if (!isHere && entry.placed === undefined) return entry;
+  if (!isHere && entry.placed === undefined) return isChange(entry) ? entry : null;
   const next = sweepPlace(entry, comparedPlace(draft.scene, item));
   if (isHere) {
     delete next.placed;
@@ -193,11 +209,12 @@ function sweepItem(draft: SceneDraft, before: AnyDraft, item: SavedItem): AnyDra
 
 function sweepItems(draft: SceneDraft, saved: SceneData, kind: Kind, dropsGone: boolean): { left: Record<string, AnyDraft>; gone: NamedItem[] } {
   const left: Record<string, AnyDraft> = {};
+  const widgets = new Map(kind === "widget" ? saved.widgets?.map((widget) => [widget.record_id, widget]) : []);
   const gone: NamedItem[] = [];
   for (const [record_id, entry] of Object.entries<AnyDraft>(draft[listOf[kind]])) {
     const item = savedItem(draft.scene, saved, { kind, record_id });
     if (item) {
-      const next = sweepItem(draft, entry, item);
+      const next = sweepItem(draft, entry, item, widgets.get(record_id));
       if (next) left[record_id] = next;
     } else if (!dropsGone || !saved[listOf[kind]]) left[record_id] = entry;
     // Was ruht, hat niemand mehr vor sich.
@@ -249,6 +266,12 @@ export function takenOutElements(draft: SceneDraft, saved: SceneData): NamedItem
     .map(({ record_id, name }) => ({ kind, record_id, name })));
 }
 
+/** Ob geänderter Inhalt ruht, weil das Widget entfernt ist. */
+export function hasRestingContent(draft: SceneDraft, recordId: string): boolean {
+  const entry = draft.widgets[recordId];
+  return entry?.content !== undefined && !sendsContent(entry) && isContentChanged(entry.content);
+}
+
 /** Was gespeichert hier liegt und im Entwurf entfernt ist, wie es gespeichert ist. `applyDraft` lässt es aus. */
 export function removedHere(draft: SceneDraft, saved: SceneData): { alerts: EditorAlert[]; widgets: WidgetView[] } {
   const isRemoved = (kind: Kind) => ({ record_id }: { record_id: string }): boolean =>
@@ -289,6 +312,62 @@ export function setWidgetShown(draft: SceneDraft, saved: SceneData, recordId: st
   const ref: ItemRef = { kind: "widget", record_id: recordId };
   const here = itemHere(draft, saved, ref);
   return here ? withItem(draft, saved, ref, { ...here.entry, shown }) : draft;
+}
+
+const widgetRef = (recordId: string): ItemRef => ({ kind: "widget", record_id: recordId });
+const savedWidget = (saved: SceneData, recordId: string): WidgetView | undefined =>
+  saved.widgets?.find(({ record_id }) => record_id === recordId);
+
+/** Ändert den Inhalt eines Widgets, das mit dem Entwurf in der Szene liegt. Eine unbekannte Art nimmt keinen an. */
+export function setWidgetContent(draft: SceneDraft, saved: SceneData, recordId: string, patch: ContentPatch): SceneDraft {
+  const ref = widgetRef(recordId);
+  const here = itemHere(draft, saved, ref);
+  const widget = savedWidget(saved, recordId);
+  const content = here?.entry.content ?? (widget && beginContent(widget));
+  return here && content ? withItem(draft, saved, ref, { ...here.entry, content: editContent(content, patch) }) : draft;
+}
+
+/** Was der Server am Inhalt des Widgets mit dieser Nummer abgelehnt hat, steht danach an seinen Feldern. */
+export function refuseContent(draft: SceneDraft, id: number, fields: ReadonlyArray<{ field?: string; code?: string }>): SceneDraft {
+  const entry = Object.values(draft.widgets).find((item) => item.id === id);
+  return entry?.content ? { ...draft, widgets: { ...draft.widgets, [entry.record_id]: { ...entry, content: withRefused(entry.content, fields) } } } : draft;
+}
+
+/** Was die Felder zum Inhalt eines Widgets zeigen. */
+export interface ContentView {
+  /** Die Adresse darin ist die getippte; sie gehört nur in ihr Feld. */
+  inputs: ContentInputs;
+  typed: TypedWords;
+  problems: Problems;
+  /** Felder, über die zu entscheiden ist. */
+  contested: readonly string[];
+}
+
+/** `null`, wenn es das Widget nicht gibt oder seine Art unbekannt ist. */
+export function contentView(draft: SceneDraft, saved: SceneData, recordId: string): ContentView | null {
+  const widget = savedWidget(saved, recordId);
+  const content = draft.widgets[recordId]?.content ?? (widget && beginContent(widget));
+  return content ? { inputs: content.inputs, typed: content.typed, problems: contentProblems(content), contested: contestedFields(content) } : null;
+}
+
+/** Inhalt, der sich so nicht speichern lässt, mit dem ersten Feld; ohne `code` ist Getipptes noch nicht hinzugefügt. */
+export interface ContentBlock { record_id: string; name: string; field: string; code?: string }
+
+export function contentBlock(draft: SceneDraft, saved: SceneData): ContentBlock | null {
+  for (const entry of Object.values(draft.widgets)) {
+    const found = sendsContent(entry) && contentObstacle(entry.content);
+    if (found) return { record_id: entry.record_id, name: savedWidget(saved, entry.record_id)?.name ?? entry.name, ...found };
+  }
+  return null;
+}
+
+/** Die anderen Szenen, in denen geänderter Inhalt mit dem Speichern auch gilt, in ihrer Reihenfolge. */
+export function contentElsewhere(draft: SceneDraft, saved: SceneData): string[] {
+  const keys = new Set(Object.values(draft.widgets).filter((entry) => sendsContent(entry) && isContentChanged(entry.content))
+    .flatMap(({ record_id }) => savedWidget(saved, record_id)?.places.map(({ overlay }) => overlay) ?? []));
+  keys.delete(draft.scene);
+  const order = saved.scenes?.map(({ key }) => key) ?? [];
+  return [...keys].sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
 
 /**
@@ -408,9 +487,11 @@ function applyAlert(alert: EditorAlert, scene: string, entry: AlertDraft): Edito
     : scene === MAIN_SCENE ? [next, ...places] : [...places, next] };
 }
 
-function applyWidget(widget: WidgetView, scene: string, entry: WidgetDraft): WidgetView {
-  const state = widgetInScene(widget, scene);
+function applyWidget(before: WidgetView, scene: string, entry: WidgetDraft): WidgetView {
+  const state = widgetInScene(before, scene);
   const isPlaced = entry.placed ?? state.place !== null;
+  // Der Inhalt eines entfernten Widgets wird nicht gespeichert.
+  const widget = isPlaced && entry.content ? withContent(before, entry.content) : before;
   const place = isPlaced ? drafted(state.place ?? DEFAULT_WIDGET_PLACE, entry) : null;
   const others = widget.places.filter((item) => item.overlay !== scene);
   const places = !place ? others
@@ -425,25 +506,29 @@ function applyWidget(widget: WidgetView, scene: string, entry: WidgetDraft): Wid
     shown_in: isPlaced && isShown ? [...shownElsewhere, scene] : shownElsewhere };
 }
 
-/** Der Körper der Anfrage; `null`, wenn nichts zu speichern ist. */
+/**
+ * Der Körper der Anfrage; `null`, wenn nichts zu speichern ist. Gilt nur, wenn `conflictsOf` und `contentBlock` nichts
+ * nennen: Strittiges und Ungültiges darf nicht hinaus.
+ */
 export function requestBody(draft: SceneDraft, saved: SceneData): SceneContent | null {
   const pruned = pruneDraft(draft, saved);
   if (isEmptyDraft(pruned)) return null;
   const { size, topfi } = pruned;
   const alerts = Object.values(pruned.alerts).filter(({ isResting }) => !isResting).map(sentItem);
-  const widgets = Object.values(pruned.widgets).filter(({ isResting }) => !isResting).map((entry) =>
+  const widgets = Object.values(pruned.widgets).filter((entry) => !entry.isResting && isChange(entry)).map((entry) =>
     entry.placed && entry.shown === undefined ? { ...sentItem(entry), shown: "auto" as const } : sentItem(entry));
   return { ...(size ? { size } : {}), ...(alerts.length > 0 ? { alerts } : {}),
     ...(widgets.length > 0 ? { widgets } : {}), ...(topfi ? { topfi } : {}) };
 }
 
 /** Von einem entfernten Element geht nur das Entfernen mit. */
-function sentItem<T extends ElementDraft>(entry: T): Omit<T, "name"> | Pick<T, "id" | "record_id" | "placed"> {
-  const { id, record_id, placed } = entry;
+function sentItem<T extends ElementDraft & { content?: ContentDraft }>(entry: T): Omit<T, "name" | "content"> | Pick<T, "id" | "record_id" | "placed"> {
+  const { id, record_id, placed, content } = entry;
   if (placed === false) return { id, record_id, placed };
-  const rest: Omit<T, "name"> & { name?: string } = { ...entry };
+  const rest: Omit<T, "name" | "content"> & { name?: string; content?: unknown } = { ...entry };
   delete rest.name;
-  return rest;
+  delete rest.content;
+  return content ? { ...rest, ...contentRequest(content) } : rest;
 }
 
 /**
@@ -457,10 +542,12 @@ export function rowChanges(draft: SceneDraft, saved: SceneData, target: ElementR
   }
   const entry: AnyDraft | undefined = draft[listOf[target.kind]][target.record_id];
   if (!entry || entry.isResting) return [];
+  if (entry.placed === false) return ["taken_out"];
+  const content = entry.content && isContentChanged(entry.content) ? ["content" as const] : [];
   // Platz und Auge eines Hinzugefügten gehören zum Hinzufügen.
-  if (entry.placed !== undefined) return [entry.placed ? "added" : "taken_out"];
+  if (entry.placed) return ["added", ...content];
   if (isTakenOutElsewhere(draft, saved, target)) return ["taken_out_elsewhere"];
   const eye = entry.on ?? entry.shown;
-  return [...(hasPlace(entry) ? ["moved" as const] : []),
+  return [...(hasPlace(entry) ? ["moved" as const] : []), ...content,
     ...(eye === undefined ? [] : [eye ? "switched_on" as const : "switched_off" as const])];
 }
