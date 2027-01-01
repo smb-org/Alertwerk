@@ -136,6 +136,15 @@ export function writeWidgetUpdate(ctx: Pick<ChangeContext, "sql" | "readKv" | "w
   if (address) setAddress(ctx, row.record_id, { address: address.address, revision: row.revision + 1 });
 }
 
+/**
+ * Gives up the name of a widget that gets another one in this transaction, so that names can be swapped or move up: they are
+ * unique after every statement. Call it before the writes, inside the transaction.
+ */
+export function freeWidgetName(ctx: Pick<ChangeContext, "sql">, { id, record_id }: Pick<WidgetRow, "id" | "record_id">): void {
+  // No name can contain this character.
+  ctx.sql.exec("UPDATE widget SET name = ? WHERE id = ?", `\u0001${record_id}`, id);
+}
+
 /** Returns the widget as it was. */
 export function deleteWidget(ctx: WidgetContext, id: number, expected: ExpectedIdentity, actor: ChangeActor,
   now: number): WidgetResult {
@@ -255,14 +264,16 @@ export function raiseWidgetRevision(ctx: Pick<ChangeContext, "sql">, id: number,
 
 /**
  * Taken names are asked for beforehand, so that no other error can look like one. `renamed` has the new names, by id, that
- * the same transaction writes before this one.
+ * the same transaction writes: only what every widget is called afterwards counts. Of two that want the same new name, the
+ * later one of `renamed` is refused.
  */
 export function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: number | null,
   renamed: ReadonlyMap<number, string> = new Map()): StoreFailure | null {
   if (name.length === 0 || name.length > WIDGET_NAME_MAX) return invalid([{ field: "name", code: "text" }]);
-  const others = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
-  const isTaken = others.some(({ id }) => id !== ownId && !renamed.has(id)) ||
-    [...renamed].some(([id, other]) => id !== ownId && other === name);
+  const holders = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
+  const earlier = [...renamed].slice(0, [...renamed.keys()].indexOf(ownId!));
+  const isTaken = holders.some(({ id }) => id !== ownId && (renamed.get(id) ?? name) === name) ||
+    earlier.some(([, other]) => other === name);
   return isTaken ? invalid([{ field: "name", code: "duplicate" }]) : null;
 }
 

@@ -33,15 +33,24 @@ export function contentShapeProblems(at: string, { content, address, placed }: R
   ];
 }
 
+/** How long `value` is as JSON; without end if it is nested too deep to be written, which throws a `RangeError`. */
+function writtenBytes(value: unknown): number {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  } catch {
+    return Infinity;
+  }
+}
+
 /**
  * What has to be written of the wanted content, null if it is there already. `at` is the place of the widget in the request.
- * `renamed` has the new names of the widgets before this one and gets that of this one: they are written in this order.
+ * `renamed` has the new name of every widget of the request that gets one, by id and in the order of the request.
  */
 export function planWidgetContent(ctx: WidgetContext, row: WidgetRow, wanted: ContentChange, at: string,
-  renamed: Map<number, string>): { update: WidgetUpdate | null } | StoreFailure {
+  renamed: ReadonlyMap<number, string>): { update: WidgetUpdate | null } | StoreFailure {
   const { content, address } = wanted;
   const about = { kind: "widget", id: row.id } as const;
-  if (new TextEncoder().encode(JSON.stringify({ content, address })).byteLength > WIDGET_REQUEST_BYTES) {
+  if (writtenBytes({ content, address }) > WIDGET_REQUEST_BYTES) {
     return { ...invalid([{ field: at, code: "too_large" }]), ...about };
   }
   const refuse = (problem: StoreFailure, path = at): StoreFailure => ({ ...problem, ...about,
@@ -56,7 +65,6 @@ export function planWidgetContent(ctx: WidgetContext, row: WidgetRow, wanted: Co
       name = content.name.trim();
       const problem = nameProblem(ctx, name, row.id, renamed);
       if (problem) return refuse(problem);
-      renamed.set(row.id, name);
     }
     if (content.settings !== undefined) {
       const entered = enteredSettings(ctx, row.kind, content.settings);

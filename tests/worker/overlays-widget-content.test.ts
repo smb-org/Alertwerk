@@ -1,4 +1,6 @@
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WidgetContext } from "../../src/channel/widgets/context";
 import { signLink } from "../../src/crypto";
 import { handleRequest } from "../../src/index";
 import { TEXT_IMAGE_ITEMS_MAX, TEXT_IMAGE_TEXT_MAX, defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
@@ -11,7 +13,9 @@ import {
   addChannel, call, check, codes, documentWith, element, identity, lastSeq, manageChannels, send, snapshot, sockets, sql, testEnv,
   type Channel, type Json
 } from "./restore-fixtures";
-import { addPlace, changeWidget, newWidget, placeWidget, SETTINGS, show, widgets, withoutReconciliation, withoutWidgetTimer } from "./widget-fixtures";
+import {
+  addPlace, changeWidget, exportOf, newWidget, placeWidget, SETTINGS, show, votesOf, widgets, withoutReconciliation, withoutWidgetTimer
+} from "./widget-fixtures";
 
 // Name, settings and address of widgets in `PUT /overlays/:key/content`.
 
@@ -110,6 +114,10 @@ describe("content_print", () => {
     await changeWidget(channel, first, { name: "Neu" });
     expect(JSON.stringify(await sql(channel, "SELECT * FROM change_element"))).not.toContain("content_print");
     expect(JSON.stringify(await sql(channel, "SELECT * FROM change_element"))).not.toContain(first.content_print);
+    const file = JSON.stringify(await exportOf(channel));
+    expect(file).toContain("Neu");
+    expect(file).not.toContain("content_print");
+    expect(file).not.toContain((await now(channel, first)).content_print);
   });
 });
 
@@ -166,7 +174,7 @@ describe("speichern", () => {
     const { channel, first, second, page } = await stage();
     const image = await channel.rpc.insertMediaForTest!("image", "Bild") as number;
     const settings = { ...banner("Bild"), items: [{ ...defaultTextImageItem(), media_id: image }] };
-    // „Zwei“ takes the name that „Eins“ gives up before it.
+    // „Zwei“ takes the name that „Eins“ gives up.
     const body = { widgets: [content(first, { name: "Neu", settings }), content(second, { name: "Eins" }), address(page, OTHER)] };
     expect(await put(channel, "main", body)).toEqual(SAVED);
     await sql(channel, "UPDATE media SET pending_deletion = 1, trashed_at = 1 WHERE id = ?", image);
@@ -225,13 +233,24 @@ describe("speichern", () => {
     expect([two.shown_in, two.live === null]).toEqual([["main"], one.live === null]);
   });
 
-  it("eine laufende Runde von Hot Words läuft mit neuen Einstellungen weiter", async () => {
+  it("eine laufende Runde von Hot Words läuft mit ihren Stimmen und neuen Einstellungen weiter", async () => {
     const { channel } = await stage();
     const words = await newWidget(channel);
     await show(channel, words);
-    const run = await sql(channel, "SELECT * FROM widget_live");
+    for (const [person, text] of [["eins", "ja"], ["zwei", "nein"]]) {
+      await channel.rpc.ingest!("channel.chat.message", "1", `nachricht-${person}`, Date.now(), {
+        broadcaster_user_id: channel.id, broadcaster_user_login: "kanal", broadcaster_user_name: "Kanal",
+        chatter_user_id: person, chatter_user_login: "person", chatter_user_name: "Person", message_id: `chat-${person}`,
+        message_type: "text", message: { text, fragments: [{ type: "text", text }] }, badges: [], color: null, cheer: null,
+        reply: null, channel_points_custom_reward_id: null, source_broadcaster_user_id: null });
+    }
+    // Nothing saves the counts by itself: a round that is dropped would lose them.
+    const running = (): Promise<WidgetContext["runtime"]["round"]> => runInDurableObject(env.CHANNEL.getByName(channel.id),
+      (instance: unknown) => structuredClone((instance as { widgetContext(): WidgetContext }).widgetContext().runtime.round));
+    const before = await running();
+    expect(votesOf(before!)).toEqual({ eins: ["ja"], zwei: ["nein"] });
     expect(await put(channel, "main", { widgets: [content(words, { settings: { ...SETTINGS, min_persons: 3 } })] })).toEqual(SAVED);
-    expect(await sql(channel, "SELECT * FROM widget_live")).toEqual(run);
+    expect(await running()).toEqual(before);
     expect((await now(channel, words)).settings).toMatchObject({ min_persons: 3 });
   });
 
@@ -341,12 +360,65 @@ describe("abgelehnt", () => {
     expect(await everything(channel)).toEqual(before);
   });
 
-  it("zwei tauschen ihre Namen oder wollen denselben", async () => {
-    const { channel, first, second } = await stage();
+  it("zwei wollen denselben Namen, oder einen, der einem anderen bleibt", async () => {
+    const { channel, first, second, page } = await stage();
     const before = await everything(channel);
-    for (const [one, two, index] of [["Zwei", "Eins", 0], ["Neu", "Neu", 1]] as const) {
-      expect(await put(channel, "main", { widgets: [content(first, { name: one }), content(second, { name: two })] }))
-        .toEqual(invalid(`widgets[${String(index)}].name`, "duplicate", about([first, second][index]!)));
+    const cases: Array<[Json[], number, Json]> = [
+      [[content(first, { name: "Neu" }), content(second, { name: " Neu " })], 1, second],
+      [[content(second, { name: "Neu" }), content(first, { name: "Neu" })], 1, first],
+      [[content(first, { name: "Seite" }), content(second, { name: "Drei" })], 0, first],
+      // „Zwei“ keeps its name, whether it comes before or after and whether it names it.
+      [[content(first, { name: "Zwei" }), content(second, { name: "Zwei", settings: banner("Neu") })], 0, first],
+      [[content(second, { settings: banner("Neu") }), content(first, { name: "Zwei" })], 1, first],
+      // What is there already keeps its name, too.
+      [[content(second, { name: "Zwei" }), content(first, { name: "Zwei" })], 1, first],
+      [[content(page, { name: "Eins" }), content(first, { settings: banner("Neu") })], 0, page]
+    ];
+    for (const [wanted, index, widget] of cases) {
+      expect(await put(channel, "main", { widgets: wanted }), JSON.stringify(wanted.map((item) => item.content.name)))
+        .toEqual(invalid(`widgets[${String(index)}].name`, "duplicate", about(widget)));
+    }
+    expect(await everything(channel)).toEqual(before);
+  });
+
+  for (const [title, names] of [["tauschen ihre Namen", ["Zwei", "Eins"]], ["rücken nach", ["Zwei", "Drei"]]] as const) {
+    for (const order of [[0, 1], [1, 0]]) {
+      it(`zwei ${title}, in der Reihenfolge ${order.join(", ")}; im Verlauf steht nur der Endstand, und er lässt sich zurückholen`, async () => {
+        const { channel, first, second } = await stage();
+        const seq = await lastSeq(channel);
+        const wanted = [content(first, { name: names[0] }), content(second, { name: names[1] })];
+        const body = { widgets: order.map((index) => wanted[index]) };
+        expect(await put(channel, "main", body)).toEqual(SAVED);
+        for (const [index, widget] of [first, second].entries()) {
+          expect(await now(channel, widget)).toMatchObject({ name: names[index], revision: widget.revision + 1 });
+        }
+        expect((await elementsAfter(channel, seq)).map(({ key, summary }) => [key, summary])).toEqual(order.map((index) =>
+          [[first, second][index]!.record_id, { fields: ["name"], name: names[index] }]));
+        const saved = await everything(channel);
+        expect(await put(channel, "main", body)).toEqual(SAVED);
+        expect(await everything(channel)).toEqual(saved);
+
+        const entry = await lastSeq(channel);
+        const plan = await check(channel, [entry]);
+        expect([plan.applicable, plan.elements.map(codes)]).toEqual([true, [[], []]]);
+        await call(channel, "POST", "/changes/restore", { seqs: [entry], plan_id: plan.plan_id });
+        expect([(await now(channel, first)).name, (await now(channel, second)).name]).toEqual(["Eins", "Zwei"]);
+      });
+    }
+  }
+
+  it("Einstellungen, die tiefer verschachtelt sind, als sich schreiben lässt, sind zu groß", async () => {
+    const { channel, first, page } = await stage();
+    const before = await everything(channel);
+    const depth = 100_000;
+    // With a key that is a number, V8 writes it recursively and runs out of stack.
+    const deep = `{"0":1,"d":${"[".repeat(depth)}${"]".repeat(depth)}}`;
+    for (const [widget, part] of [[first, `"content":{"from":"${String(first.content_print)}","settings":${deep}}`],
+      [page, `"address":{"to":${deep},"from_revision":null}`]] as const) {
+      const body = `{"widgets":[{"id":${String(widget.id)},"record_id":"${String(widget.record_id)}",${part}}]}`;
+      const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/overlays/main/content`, { method: "PUT",
+        headers: { cookie: channel.cookie, origin: "https://alertwerk.test", "content-type": "application/json" }, body }), testEnv);
+      expect({ status: response.status, body: await response.json() }).toEqual(invalid("widgets[0]", "too_large", about(widget)));
     }
     expect(await everything(channel)).toEqual(before);
   });

@@ -10,7 +10,7 @@ import type { WidgetContext } from "../widgets/context";
 import { announceSwitches, writeHidden, writeShown, type SwitchChange } from "../widgets/live";
 import { placedOverlays, shownOverlays } from "../widgets/scenes";
 import {
-  placeOf, raiseWidgetRevision, readWidgets, removePlace, writePlace, writeWidgetUpdate, type WidgetRow, type WidgetUpdate
+  freeWidgetName, placeOf, raiseWidgetRevision, readWidgets, removePlace, writePlace, writeWidgetUpdate, type WidgetRow, type WidgetUpdate
 } from "../widgets/store";
 import type { OverlayPlace } from "./alert-places";
 import { planTopfiMove, topfiSettingsIn } from "./move-topfi";
@@ -124,6 +124,7 @@ function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widg
   const write = (): void => {
     if (size) writeOverlaySize(ctx, key, size, now);
     for (const change of alerts) writeAlertChange(ctx, key, change, now);
+    for (const { row, update } of widgets) if (update && update.name !== row.name) freeWidgetName(ctx, row);
     for (const { row, update } of widgets) if (update) writeWidgetUpdate(ctx, row, update, now);
     for (const { id, update, place, takeOut } of widgets) {
       if (place) writePlace(ctx, id, key, place);
@@ -204,7 +205,9 @@ function planAlerts(ctx: SaveContentContext, key: string, wanted: NonNullable<Sc
 
 function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<SceneContent["widgets"]>, now: number): WidgetChange[] | StoreFailure {
   const changes: WidgetChange[] = [];
-  const renamed = new Map<number, string>();
+  // Only what the widgets are called at the end counts, so all new names are known before the first one is checked.
+  const renamed = new Map(wanted.flatMap(({ id, content }) =>
+    content?.name === undefined ? [] : [[id, content.name.trim()] as const]));
   for (const [index, item] of wanted.entries()) {
     const { id, placed, shown } = item;
     const about = { kind: "widget", id } as const;
