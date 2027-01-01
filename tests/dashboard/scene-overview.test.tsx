@@ -256,6 +256,9 @@ describe("Szenenansicht", () => {
 
     const raid = await screen.findByLabelText("Raid in der Szene");
     const other = await screen.findByLabelText("Other in der Szene");
+    // Ohne Auswahl sind alle nur Umrisse.
+    expect(document.querySelectorAll("[data-scene-stage] .is-outline")).toHaveLength(3);
+    fireEvent.click(document.querySelector('.scene-list-row[data-target-id="41"]')!);
     const topfi = await screen.findByLabelText("Topfi in der Szene");
     expect(raid.querySelector(".scene-frame-preview")).toBeInTheDocument();
     expect(other.querySelector(".scene-frame-preview")).not.toBeInTheDocument();
@@ -488,6 +491,7 @@ describe("Szenenansicht", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     await waitFor(() => expect(document.querySelector('[data-target-id="42"]')).not.toBeNull());
     const onStage = () => document.querySelector('[data-scene-stage] [data-scene-id="41"]');
+    fireEvent.click(document.querySelector('.scene-list-row[data-target-id="41"]')!);
     fireEvent.click(await screen.findByRole("button", { name: "Raid in dieser Szene ausschalten" }));
 
     expect(document.querySelector('.scene-list-row[data-target-id="41"]')).toHaveAttribute("aria-current", "true");
@@ -509,6 +513,7 @@ describe("Szenenansicht", () => {
     app.addAlert(sceneAlert({ id: 42, record_id: "outline-record", name: "Umriss" }));
     await screen.findByLabelText("Umriss in der Szene");
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await selectedField(41, "Raid X %");
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]")!;
     const frame = document.querySelector<HTMLElement>('[data-scene-id="41"]')!;
     const previewCanvas = frame.querySelector<HTMLElement>(".scene-frame-preview .alert-preview-canvas")!;
@@ -600,7 +605,8 @@ describe("Szenenansicht", () => {
     const app = renderSceneSection();
     await screen.findByRole("button", { name: "Raid öffnen" });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    const raidX = await selectedField(41, "Raid X %");
+    await waitFor(() => expect(raidX).toBeEnabled());
     const row = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="41"]')!;
     const frame = document.querySelector<HTMLElement>('.scene-frame[data-scene-id="41"]')!;
     const before = Number.parseFloat(frame.style.left);
@@ -661,17 +667,14 @@ describe("Szenenansicht", () => {
   it("shows only the selected placement, restores all and filters the list by name", async () => {
     renderSceneSection();
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    const solo = await waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>("[data-scene-solo]");
-      expect(button).toBeEnabled();
-      return button!;
-    });
+    await selectedField(41, "Raid X %");
+    const solo = screen.getByRole("button", { name: "Nur Gewähltes" });
     const frames = () => document.querySelectorAll("[data-scene-stage] [data-scene-id]").length;
     const rows = () => document.querySelectorAll(".scene-list-row").length;
     const all = frames();
     fireEvent.click(solo);
     expect(frames()).toBe(1);
-    fireEvent.click(screen.getByRole("button", { name: "Im Editor alle zeigen" }));
+    fireEvent.click(solo);
     expect(frames()).toBe(all);
     fireEvent.change(screen.getByRole("searchbox", { name: "Platzierungen suchen" }), { target: { value: "topfi" } });
     expect(rows()).toBe(1);
@@ -750,7 +753,7 @@ describe("Szenenansicht", () => {
   it("shows Topfi when opening Szene from its tile, even if the stage shows only another target", async () => {
     renderSceneSection();
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(document.querySelector("[data-scene-solo]")).toBeEnabled());
+    await selectedField(41, "Raid X %");
     fireEvent.click(document.querySelector("[data-scene-solo]")!);
     expect(document.querySelector("[data-scene-topfi]")).toBeNull();
 
@@ -1194,8 +1197,7 @@ describe("Szenenansicht", () => {
     const app = renderSceneSection(undefined, { deferAlerts: true, deferTopfi: true,
       topfiPlace: { x: 42, y: 18, sw: 22 } });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    const topfiX = screen.getByLabelText("Topfi X %");
-    expect(topfiX).toBeDisabled();
+    expect(await selectedField("topfi", "Topfi X %")).toBeDisabled();
     expect(document.querySelector(".scene-placement-status")).toHaveTextContent("Lädt …");
 
     app.finishAlertsLoad();
@@ -1226,7 +1228,8 @@ describe("Szenenansicht", () => {
       .toBeGreaterThan(before.config));
     await waitFor(() => expect(app.calls.filter((call) => call.url.endsWith("/topfi") && call.method === "GET").length)
       .toBeGreaterThan(before.topfi));
-    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    const raidX = await selectedField(41, "Raid X %");
+    await waitFor(() => expect(raidX).toBeEnabled());
   });
 
   it("keeps slow pointer movement cumulative while snapping scene frames", async () => {
@@ -1353,6 +1356,7 @@ describe("Szenenansicht", () => {
     expect(tileIndicator.style.visibility).toBe("visible");
 
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await selectedField(41, "Raid X %");
     const sceneIndicator = await waitFor(() => {
       const layer = document.querySelector<HTMLElement>('.scene-frame-preview .aw-layer[data-layer-id="speaker"]');
       expect(layer).not.toBeNull();
@@ -1456,18 +1460,20 @@ describe("Topfi-Platzierung ohne Alert-Liste", () => {
   it("keeps alert frames locked while the list is missing", async () => {
     const app = renderSceneSection(undefined, { deferAlerts: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(screen.getByLabelText("Topfi X %")).toBeEnabled());
+    const topfiX = await selectedField("topfi", "Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
     expect(document.querySelector(".scene-placement-status")).toHaveTextContent("Lädt …");
-    expect(screen.queryByLabelText("Raid X %")).toBeNull();
+    expect(document.querySelector('.scene-list-row[data-target-id="41"]')).toBeNull();
 
     await act(async () => { app.finishAlertsLoad(); });
-    expect(await screen.findByLabelText("Raid X %")).toBeEnabled();
+    expect(await selectedField(41, "Raid X %")).toBeEnabled();
   });
 
   it("keeps alert frames locked after a later reload of the list failed, while Topfi stays movable", async () => {
     const app = renderSceneSection();
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    const raidX = await selectedField(41, "Raid X %");
+    await waitFor(() => expect(raidX).toBeEnabled());
     // Der Alert ist schon gewählt, sonst bliebe jede Geste auch ohne Sperre wirkungslos.
     const alertRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="41"]')!;
     fireEvent.click(alertRow);
@@ -1497,7 +1503,8 @@ describe("Topfi-Platzierung ohne Alert-Liste", () => {
     const framed = sceneAlert();
     const withoutSize = renderSceneSection({ ...framed, doc: { ...framed.doc, frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 } } });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    const sizedX = await selectedField(41, "Raid X %");
+    await waitFor(() => expect(sizedX).toBeEnabled());
     act(() => withoutSize.remoteUpdateConfig({ config: {}, block_terms: [], revision: 2 }));
     const lockedTopfi = await selectedField("topfi", "Topfi X %");
     await waitFor(() => expect(lockedTopfi).toBeDisabled());
@@ -1522,12 +1529,13 @@ describe("Topfi-Platzierung ohne Alert-Liste", () => {
   it("keeps a running Topfi gesture when alerts arrive", async () => {
     const app = renderSceneSection(undefined, { deferAlerts: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    await waitFor(() => expect(screen.getByLabelText("Topfi X %")).toBeEnabled());
+    const topfiX = await selectedField("topfi", "Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
     const stage = prepareStage();
     const topfi = screen.getByLabelText("Topfi in der Szene");
     act(() => { pointer("pointerdown", topfi, 100); pointer("pointermove", stage, 150); });
     await act(async () => { app.finishAlertsLoad(); });
-    await screen.findByLabelText("Raid X %");
+    await screen.findByLabelText("Raid in der Szene");
     expect(topfi.style.left).toBe("69.84%");
     act(() => { pointer("pointerup", stage, 150); });
 

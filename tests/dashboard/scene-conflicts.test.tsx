@@ -5,6 +5,7 @@ import { keys } from "../../src/dashboard/data/keys";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
 import { alertWith, contents, discard, drag, holdQuestion, irl, openScene, reopened, row, save, saveButton, saveState, scene, server, startServer, target,
   widget } from "./scene-editor-utils";
+import { pickFormat } from "./scene-test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -48,7 +49,7 @@ const cases = [
     line: (x: number) => `Topfi liegt nebenan bei X ${x}`,
     body: (x: number) => ({ topfi: { x: { from: x, to: 65 } } }),
     shown: () => target("topfi")!.style.left, mine: "65%", theirs: (x: number) => `${x}%` },
-  { what: "die Größe", change: () => fireEvent.click(button("9:16")), id: null,
+  { what: "die Größe", change: () => pickFormat("9:16"), id: null,
     elsewhere: (x: number) => { server.mainSize = { w: x * 20, h: 720 }; },
     line: (x: number) => `Größe nebenan ${x * 20} × 720`,
     body: (x: number) => ({ size: { from: { w: x * 20, h: 720 }, to: { w: 1080, h: 1920 } } }),

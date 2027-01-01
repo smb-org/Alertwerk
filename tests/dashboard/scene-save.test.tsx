@@ -8,6 +8,7 @@ import type { SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
 import { alertWith, contents, discard, drag, holdQuestion, irl, isOpen, openScene, pointer, reopened, row, save, saveButton, saveState, scene, server, startServer,
   target, type, widget } from "./scene-editor-utils";
+import { formatField, pickFormat } from "./scene-test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -43,7 +44,7 @@ describe("Sammeln", () => {
     fireEvent.keyDown(target("41")!, { key: "ArrowDown" });
     fireEvent.keyDown(target("41")!, { key: "ArrowDown", shiftKey: true });
     await type("topfi", "Topfi Breite %", "25");
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     await settle();
     expect(server.sent).toEqual([]);
     expect(saveState()).toBe("Ungespeichert: Gaming");
@@ -109,7 +110,7 @@ describe("Sammeln", () => {
     fireEvent.click(eye("41"));
     fireEvent.click(eye("widget:7"));
     drag("topfi", [50, 0]);
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     fireEvent.click(row("widget:7")!);
     fireEvent.click(button("Herausnehmen: Wortliste"));
     expect(row("widget:7")).toBeNull();
@@ -117,7 +118,7 @@ describe("Sammeln", () => {
     clean();
     expect([isOn("41"), isOn("widget:7")]).toEqual([true, true]);
     expect(target("topfi")).toHaveStyle({ left: "60%" });
-    expect(button("16:9")).toHaveAttribute("aria-pressed", "true");
+    expect(formatField()).toHaveValue("16:9");
     expect(status()).not.toHaveTextContent("OBS");
     await settle();
     expect(server.sent).toEqual([]);
@@ -148,12 +149,15 @@ describe("Während des Speicherns", () => {
     fireEvent.click(eye("widget:7"));
     drag("41", [50, 0]);
     fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
+    fireEvent.click(row("41")!);
     expect(screen.getByLabelText("Raid X %")).toBeDisabled();
-    expect(button("9:16")).toBeDisabled();
+    fireEvent.keyDown(row("41")!, { key: "Escape" });
+    expect(formatField()).toBeDisabled();
     expect(document.querySelector("[data-page-discard]")).toBeDisabled();
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
     expect(server.alertsOpened).toBe(0);
     expect([isOn("41"), isOn("widget:7")]).toEqual([false, true]);
+    fireEvent.click(row("41")!);
     expect(target("41")).toHaveStyle({ left: "10%" });
     await release();
     await reopened();
@@ -335,7 +339,7 @@ describe("Jemand anderes war schneller", () => {
 
   it("nennt bei der Größe die Szene", async () => {
     await openScene("main");
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     server.mainSize = { w: 1280, h: 720 };
     await save();
     expect(screen.getByText("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
@@ -435,12 +439,12 @@ describe("Gespeichert, aber nicht geladen", () => {
 
   it("öffnet die erste Szene auch, wenn der Server keine Adressen ausstellen kann", async () => {
     await openScene("main");
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     server.misread = noLinks();
     await save();
     expect(screen.getByText("Szene gespeichert.")).toBeInTheDocument();
     clean();
-    expect(button("9:16")).toHaveAttribute("aria-pressed", "true");
+    expect(formatField()).toHaveValue("9:16");
     fireEvent.click(eye("41"));
     await save();
     expect(contents()[1]).toEqual({ alerts: [{ id: 41, record_id: "scene-alert-record", on: false }] });

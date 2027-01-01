@@ -39,7 +39,7 @@ export function SceneValues({ sceneSize, alerts, widgets, selectedId, frameOf, p
   const disabled = !isReady(selectedId);
 
   return <div className="scene-values" data-scene-values={selectedId}>
-    <h2 title={name}>{name}</h2>
+    <h2 title={name} tabIndex={-1} data-settings-heading>{name}</h2>
     <div className="scene-values-fields" data-scene-placement-controls aria-disabled={disabled}>
       {fields.map(({ key, name: field, label }) => <SceneNumber key={`${String(selectedId)}-${field}`} label={`${name} ${label} %`}
         text={label} field={field} id={String(selectedId)} disabled={disabled} value={chosen[key]}

@@ -18,6 +18,7 @@ describe("Plätze einer weiteren Szene", () => {
     server.alerts = [alertWith(undefined, [{ overlay: "irl", on: true, place: { x: 5, y: 40, sw: 90 } }])];
     const resolve = vi.spyOn(editorPreview, "resolveEditorScene");
     await openScene("irl");
+    fireEvent.click(row("41")!);
     const frame = target("41")!;
     expect(frame).toHaveStyle({ left: "5%", top: "40%", width: "90%" });
     expect(frame.style.aspectRatio).toBe("1920 / 1080");
@@ -29,6 +30,7 @@ describe("Plätze einer weiteren Szene", () => {
 
   it("nimmt für einen Alert ohne Eintrag den Platz aus seinem Rahmen", async () => {
     await openScene("irl");
+    fireEvent.click(row("41")!);
     expect(target("41")).toHaveStyle({ left: "10%", top: "20%", width: "40%" });
   });
 

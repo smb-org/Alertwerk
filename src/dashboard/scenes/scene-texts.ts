@@ -31,6 +31,18 @@ export function sceneErrorText(error: unknown): string {
 /** Warum eine Szene nicht gelöscht werden kann, solange Topfi in ihr liegt. */
 export const TOPFI_BLOCKS_DELETE_TEXT = "Topfi liegt hier. Lege Topfi erst in eine andere Szene.";
 
+/** Steht in der ersten Szene statt „Szene löschen“, solange es weitere gibt. */
+export const MAIN_KEEPS_TEXT = "Die erste Szene lässt sich nicht löschen, solange es weitere gibt.";
+
+const counted = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
+
+/** „Szene · 3 Widgets, 5 Alerts, Topfi“ */
+export function sceneContentText({ widgets, alerts, hasTopfi }: { widgets: number; alerts: number; hasTopfi: boolean }): string {
+  const parts = [widgets > 0 && counted(widgets, "Widget", "Widgets"), alerts > 0 && counted(alerts, "Alert", "Alerts"),
+    hasTopfi && "Topfi"].filter(Boolean);
+  return `Szene · ${parts.length > 0 ? parts.join(", ") : "leer"}`;
+}
+
 /** „in Gaming“ für die Szene, die gerade zu sehen ist. */
 export const inSceneText = (key: string, scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">> | undefined): string =>
   `in ${scenes?.find((scene) => scene.key === key)?.name ?? "dieser Szene"}`;

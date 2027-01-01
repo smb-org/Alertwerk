@@ -7,6 +7,7 @@ import { chatStateText } from "../../src/dashboard/widgets/widget-texts";
 import { ApiError } from "../../src/dashboard/data/api";
 import { clearToast, getToastSnapshot, toast } from "../../src/dashboard/shell/toast";
 import { alertWith, discard, drag, openScene, row, save, saveButton, saveState, server, startServer, target, widget } from "./scene-editor-utils";
+import { pickFormat } from "./scene-test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -118,8 +119,8 @@ describe("Zeile über der Bühne", () => {
     expect(status()).not.toHaveTextContent(OPEN_LINE);
     fireEvent.click(eye("41"));
     expect(status()).toHaveTextContent(OPEN_LINE);
-    fireEvent.click(screen.getByRole("button", { name: "9:16" }));
-    expect(status()).toHaveTextContent(`${OPEN_LINE}Danach in OBS die Quelle auf 1080 × 1920 stellen.`);
+    pickFormat("9:16");
+    expect(status()).toHaveTextContent(`${OPEN_LINE} Danach in OBS die Quelle auf 1080 × 1920 stellen.`);
     await save();
     expect(status()).not.toHaveTextContent(OPEN_LINE);
     expect(status()).toHaveTextContent("Danach in OBS die Quelle auf 1080 × 1920 stellen.");
@@ -146,14 +147,14 @@ describe("„Gespeicherten Stand zeigen“", () => {
     await openScene("main");
     expect(peekButton()).toBeDisabled();
     expect(peekButton()).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByText("Änderungen gelten erst nach „Speichern“.")).toBeInTheDocument();
+    expect(screen.getByText(/^Änderungen gelten erst nach „Speichern“\./u)).toBeInTheDocument();
   });
 
   it("zeigt Plätze, Augen, Größe und Zahlen wie gespeichert, sperrt und ändert den Entwurf nicht", async () => {
     await openScene("main");
     drag("41", [50, 0]);
     fireEvent.click(eye("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "9:16" }));
+    pickFormat("9:16");
     fireEvent.click(row("41")!);
     fireEvent.click(peekButton());
     expect(peekButton()).toHaveAttribute("aria-pressed", "true");

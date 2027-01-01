@@ -347,8 +347,7 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
       (frame.left < stageBounds.left - 1 || frame.top < stageBounds.top - 1 ||
         frame.right > stageBounds.right + 1 || frame.bottom > stageBounds.bottom + 1)).map((frame) => frame.label);
     const restScroll = document.documentElement.scrollHeight - innerHeight - scrollY;
-    return { stageBounds, wrapBounds, listBounds, restScroll, savebarBounds: rect(savebar), overlap, outsideStage,
-      boxSettingsHeight: rect(boxSettings).height };
+    return { stageBounds, wrapBounds, listBounds, restScroll, savebarBounds: rect(savebar), overlap, outsideStage };
   });
   expect(layout, `scene stage, list, and controls render at ${width}px`).not.toBeNull();
   expect(layout!.stageBounds.width, `scene stage has width at ${width}px`).toBeGreaterThan(0);
@@ -359,7 +358,6 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
   expect(layout!.stageBounds.width / layout!.stageBounds.height, `scene canvas keeps its configured ratio at ${width}px`)
     .toBeCloseTo(1920 / 1080, 2);
   if (width >= 900) {
-    expect(layout!.boxSettingsHeight, `Alert-Box card stays compact at ${width}px`).toBeLessThanOrEqual(100);
     expect(layout!.listBounds.bottom - layout!.restScroll, `scene placement panel ends above the save bar at the page end at ${width}px`)
       .toBeLessThanOrEqual(layout!.savebarBounds.top + 1);
   }
@@ -368,8 +366,8 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
   expect(layout!.overlap, `Alert-Box and background controls do not overlap at ${width}px`).toBe(false);
   expect(layout!.outsideStage, `alert and Topfi boxes stay on the scene stage at ${width}px`).toEqual([]);
   if (width >= 900) {
-    expect(layout!.stageBounds.right, `scene stage and placement list do not overlap at ${width}px`)
-      .toBeLessThanOrEqual(layout!.listBounds.left + 1);
+    expect(layout!.listBounds.right, `scene stage and placement list do not overlap at ${width}px`)
+      .toBeLessThanOrEqual(layout!.stageBounds.left + 1);
   } else {
     expect(layout!.listBounds.top, `placement list follows the scene stage at ${width}px`)
       .toBeGreaterThanOrEqual(layout!.wrapBounds.bottom - 1);

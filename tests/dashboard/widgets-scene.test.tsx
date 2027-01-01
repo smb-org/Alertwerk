@@ -155,7 +155,7 @@ describe("Widgets in der Szene", () => {
   it("stehen in der Liste vor Topfi und den Alerts und auf der Bühne unter den Alerts", async () => {
     await openWithWidget();
     expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]);
-    expect(row("41")).toHaveAttribute("aria-current", "true");
+    expect(document.querySelector('.scene-list-row[aria-current="true"]')).toBeNull();
     expect(frame()).toHaveAccessibleName("Wortliste in der Szene");
     expect(frame()).toHaveStyle({ left: "10%", top: "20%", width: "20%", zIndex: "0" });
     expect(frame()).toHaveTextContent("vielleicht");
@@ -315,10 +315,10 @@ describe("Auswahl und Sichtbarkeit", () => {
   it("zeigt nur dieses und wieder alle, ohne etwas zu schalten", async () => {
     await openWithWidget();
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nur Gewähltes" }));
     expect([target("41"), target("topfi")]).toEqual([null, null]);
     expect(frame()).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Im Editor alle zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nur Gewähltes" }));
     expect(target("41")).toBeInTheDocument();
     expect(target("topfi")).toBeInTheDocument();
     expect(sent).toEqual([]);
@@ -339,7 +339,7 @@ describe("Auswahl und Sichtbarkeit", () => {
   it("zeigt die nächste Zeile, wenn das einzige gezeigte Widget verschwindet", async () => {
     await openWithWidget();
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nur Gewähltes" }));
     stored = [];
     drag(frame(), [50, 0]);
     await saveScene();

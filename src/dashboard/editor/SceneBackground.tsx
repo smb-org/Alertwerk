@@ -30,12 +30,12 @@ export function SceneBackgroundControl({ value, media, disabled = false, label =
           disabled={disabled || (next === "image" && images.length === 0 && kind !== "image")}
           onClick={() => { if (next !== kind) choose(next); }}>{label}</button>)}
     </div>
-    <label className="seg-fallback">{label}<select data-scene-bg value={kind} disabled={disabled}
+    <label className="seg-fallback" title={label}><span>{label}</span><select data-scene-bg value={kind} disabled={disabled}
       onChange={(event) => choose(event.currentTarget.value)}>
       <option value="checker">Schachbrett</option><option value="black">Schwarz</option>
       <option value="white">Weiß</option><option value="image" disabled={images.length === 0 && kind !== "image"}>Bild aus Medien</option>
     </select></label>
-    {kind === "image" && <label className="scene-bg-image">Bild aus Medien<select data-scene-bg-image value={String(value.media_id)}
+    {kind === "image" && <label className="scene-bg-image" title="Bild aus Medien"><span>Bild aus Medien</span><select data-scene-bg-image value={String(value.media_id)}
       disabled={disabled} onChange={(event) => {
         const mediaId = Number(event.currentTarget.value);
         if (Number.isSafeInteger(mediaId) && images.some((item) => item.id === mediaId)) onChange({ kind: "image", media_id: mediaId });

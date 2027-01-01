@@ -26,7 +26,7 @@ export function SceneGroup({ alerts, onTargets, isLocked, inScene, onSwitch }: {
     aria-disabled={isDone || isLocked || undefined} data-done={isDone || undefined}
     {...onceClicked(() => { if (!isDone && !isLocked) onSwitch(wanted); })}>Hier {wanted ? "einschalten" : "ausschalten"}</button>;
   return <div className="scene-values" data-scene-values="group">
-    <h2>{title}</h2>
+    <h2 tabIndex={-1} data-settings-heading>{title}</h2>
     <div className="scene-group-info"><span title={names}>{names}</span><span id={stateId}>{state}</span></div>
     <div className="scene-group-actions">{button(true, off === 0)}{button(false, on === 0)}</div>
   </div>;

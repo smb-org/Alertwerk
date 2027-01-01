@@ -176,7 +176,7 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
   // Im Stream passiert erst mit „Speichern“ etwas: Widget und Alert hinzufügen in einer Anfrage. Beide sind von selbst an.
   await expect(eye(page, `${widget.name} in ${scene.name} ausblenden`)).toHaveAttribute("aria-pressed", "true");
-  // „Nur diesen zeigen“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
+  // „Nur Gewähltes“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
   await page.getByRole("button", { name: `Hinzufügen: ${MARK} Alert`, exact: true }).click();
   await expect(eye(page, `${MARK} Alert in ${scene.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
   await expect(shownOn(further.overlay)).toHaveCount(0);
@@ -193,9 +193,9 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   const stage = page.locator("[data-scene-stage] [data-scene-id]");
   const all = await stage.count();
   expect(all).toBeGreaterThan(1);
-  await page.getByRole("button", { name: "Im Editor nur diesen zeigen" }).click();
+  await page.getByRole("button", { name: "Nur Gewähltes" }).click();
   await expect(stage).toHaveCount(1);
-  await page.getByRole("button", { name: "Im Editor alle zeigen" }).click();
+  await page.getByRole("button", { name: "Nur Gewähltes" }).click();
   await expect(stage).toHaveCount(all);
   expect(writes).toEqual([]);
   // Die Nachrichten kommen der Reihe nach: Die nächste gewollte ist die erste seit den Klicks.
@@ -287,7 +287,7 @@ test("a deleted scene comes back with „Rückgängig“", async ({ page }) => {
 });
 
 for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]] as const) {
-  test(`list and editor scroll in one place, with flush cards, at ${String(width)} x ${String(height)}`, async ({ page }) => {
+  test(`the list scrolls with the page, the editor by column, with flush cards, at ${String(width)} x ${String(height)}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await signIn(page);
     await addAlert(page, `${MARK} Alert mit einem ziemlich langen Namen, der nicht in die Zeile passt`, "Text");
@@ -295,7 +295,7 @@ for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]]
     await page.reload();
     const panel = page.locator('[data-panel="scene"]');
     const flush = { left: 0, right: 0 };
-    const check = async (name: string, cards: string[]) => {
+    const check = async (name: string, cards: string[], columns: string[] = []) => {
       await page.evaluate(async () => { await document.fonts.ready; });
       if (process.env.SHOT_DIR) {
         await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}-${String(width)}x${String(height)}.png` });
@@ -303,8 +303,8 @@ for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]]
       }
       const { sideways, scrollers, sticking } = await layoutOf(page);
       expect({ sideways, sticking }).toEqual({ sideways: [], sticking: [] });
-      // Passt alles ins Fenster, rollt nichts; sonst nur die Seite.
-      expect(scrollers.filter((item) => item !== "Seite")).toEqual([]);
+      // Passt alles ins Fenster, rollt nichts; sonst die Seite oder, wo sie es gibt, die Spalten, nie beides.
+      expect(scrollers.filter((item) => !(columns.length > 0 ? columns : ["Seite"]).includes(item))).toEqual([]);
       expect(await edgesOf(page, cards)).toEqual(Object.fromEntries(cards.map((card) => [card, flush])));
       await expectFocusVisible(page, panel);
     };
@@ -314,7 +314,8 @@ for (const [width, height] of [[1519, 739], [1280, 470], [899, 740], [360, 740]]
     await check("liste", [".sc-head", ".sc-list"]);
     await openScene(page, scene.key);
     await waitForPlacements(page);
-    await check("editor", ["[data-scene-head]", "[data-scene-toolbar]", "[data-scene-view]"]);
+    await check("editor", ["[data-scene-head]", "[data-scene-view]"],
+      width >= 900 && height >= 560 ? ["div.scene-list-scroll", "section.scene-column scene-settings-column"] : []);
   });
 }
 
@@ -493,9 +494,12 @@ for (const [way, button] of [["added again", "Wieder hinzufügen"], ["discarded"
     await expect(away).toContainText("deine Änderung ist nicht gespeichert");
     await expect(page.locator("[data-page-save]")).toBeVisible();
     expect(await scenesOfAlert(page, id)).toEqual([]);
-    // Beide Wege passen nebeneinander in die Spalte.
-    const ways = [await away.getByText("Wieder hinzufügen").boundingBox(), await away.getByText("Änderung verwerfen").boundingBox()];
-    expect(ways[0]!.y).toBe(ways[1]!.y);
+    // Die Spalte ist schmal: Beide Wege stehen bündig untereinander und ganz darin.
+    const [again, drop, list] = [(await away.getByText("Wieder hinzufügen").boundingBox())!,
+      (await away.getByText("Änderung verwerfen").boundingBox())!, (await page.locator("[data-scene-list]").boundingBox())!];
+    expect(again.x).toBe(drop.x);
+    expect(drop.y).toBeGreaterThanOrEqual(again.y + again.height);
+    for (const way of [again, drop]) expect(way.x + way.width).toBeLessThan(list.x + list.width);
 
     await page.getByRole("button", { name: `${button}: ${name}`, exact: true }).click();
     if (way === "discarded") {
@@ -575,7 +579,7 @@ for (const [width, height] of [[1519, 739], [390, 740]] as const) {
 }
 
 for (const [width, height] of [[1519, 739], [390, 740]] as const) {
-  test(`a hundred alerts outside the scene scroll with the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
+  test(`a hundred alerts outside the scene scroll in one place at ${String(width)} x ${String(height)}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await signIn(page);
     await addAlert(page, `${MARK} Vorlage`, "Text");
@@ -596,7 +600,7 @@ for (const [width, height] of [[1519, 739], [390, 740]] as const) {
     await expect(rows.filter({ hasText: "Kopie" })).toHaveCount(100);
     const { sideways, scrollers, sticking } = await layoutOf(page);
     expect({ sideways, sticking }).toEqual({ sideways: [], sticking: [] });
-    expect(scrollers.filter((item) => item !== "Seite")).toEqual([]);
+    expect(scrollers).toEqual([width < 900 ? "Seite" : "div.scene-list-scroll"]);
     if (width < 900) {
       for (const button of await rows.filter({ hasText: "Kopie 7 " }).getByRole("button").all()) {
         const box = (await button.boundingBox())!;

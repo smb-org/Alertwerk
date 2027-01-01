@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
@@ -11,6 +11,22 @@ import type { SceneRequest, SceneTarget } from "../../src/dashboard/scenes/scene
 import { presetOf, type SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
 import { applyContent } from "./scene-content-server";
+
+/** Hebt die Auswahl mit Escape auf, von mehreren in zwei Schritten: Dann stehen rechts die Einstellungen der Szene. */
+export function clearSelection(): void {
+  const settings = () => document.querySelector<HTMLElement>("[data-scene-own-settings]")!;
+  for (let step = 0; step < 2 && settings().hidden; step += 1) {
+    fireEvent.keyDown(document.querySelector("[data-scene-view]")!, { key: "Escape" });
+  }
+  expect(settings().hidden).toBe(false);
+}
+
+export const formatField = () => document.querySelector<HTMLElement>("[data-box-preset]")!;
+/** Wählt das Format der Szene; das Feld gibt es nur, solange nichts gewählt ist. */
+export function pickFormat(preset: string): void {
+  clearSelection();
+  fireEvent.change(formatField(), { target: { value: preset } });
+}
 
 const pendingResponseReleases = new Set<() => void>();
 

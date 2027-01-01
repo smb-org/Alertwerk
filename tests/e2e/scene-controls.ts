@@ -1,17 +1,30 @@
 import type { Page } from "@playwright/test";
 import { expect } from "./fixtures";
 
-/** Format und Hintergrund sind bei genug Breite Segmente, sonst Auswahllisten. */
-async function pick(page: Page, segment: string, select: string, value: string): Promise<void> {
-  const list = page.locator(`[data-panel="scene"] ${select}`);
-  const button = page.locator(`[data-panel="scene"] [${segment}="${value}"]`);
+/** Zeigt rechts die Einstellungen der Szene: Dafür ist nichts gewählt und die Spalte offen. */
+export async function showSceneSettings(page: Page): Promise<void> {
+  const settings = page.locator("[data-scene-own-settings]");
+  const selected = page.locator('.scene-list-row[aria-current="true"]');
+  await expect(settings).toBeAttached();
+  for (let step = 0; step < 2 && await selected.count() > 0; step += 1) await selected.first().press("Escape");
+  const toggle = page.locator('[data-scene-toggle="settings"]');
+  if (await toggle.count() > 0 && await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+  await expect(settings).toBeVisible();
+}
+
+export async function pickFormat(page: Page, value: string): Promise<void> {
+  await showSceneSettings(page);
+  await page.locator('[data-panel="scene"] [data-box-preset]').selectOption(value);
+}
+
+/** Der Hintergrund hat bei genug Breite Segmente, sonst eine Auswahlliste. */
+export async function pickBackground(page: Page, value: string): Promise<void> {
+  const list = page.locator('[data-panel="scene"] [data-scene-bg]');
+  const button = page.locator(`[data-panel="scene"] [data-scene-bg-segment="${value}"]`);
   await expect(list.or(button).filter({ visible: true }).first()).toBeVisible();
   if (await button.isVisible()) await button.click();
   else await list.selectOption(value);
 }
-
-export const pickFormat = (page: Page, value: string): Promise<void> => pick(page, "data-box-segment", "[data-box-preset]", value);
-export const pickBackground = (page: Page, value: string): Promise<void> => pick(page, "data-scene-bg-segment", "[data-scene-bg]", value);
 
 /**
  * Der Weg eines neuen Widgets: von seinem Formular in die erste Szene. Es liegt danach im Entwurf und ist gewählt. Hat der

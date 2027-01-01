@@ -10,8 +10,15 @@ import { stubMatchMedia } from "./test-utils";
 
 let clipboardDescriptor: PropertyDescriptor | undefined;
 
+async function selectTopfi(): Promise<void> {
+  const row = () => document.querySelector('.scene-list-row[data-target-id="topfi"]');
+  await waitFor(() => expect(row()).not.toBeNull());
+  fireEvent.click(row()!);
+}
+
 /** Schiebt Topfi in der offenen Szene auf X 50 und speichert sie. */
 async function placeTopfi(app: Awaited<ReturnType<typeof setup>>): Promise<void> {
+  await selectTopfi();
   const topfiX = await screen.findByLabelText("Topfi X %");
   await waitFor(() => expect(topfiX).toBeEnabled());
   fireEvent.change(topfiX, { target: { value: "50" } });
@@ -339,6 +346,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     openView("Alerts");
     await openSceneWhenReady();
+    await selectTopfi();
     expect(await screen.findByLabelText("Topfi X %")).toHaveValue(50);
   });
 

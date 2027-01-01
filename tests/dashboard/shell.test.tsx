@@ -179,7 +179,7 @@ describe("settings shell", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     await openSceneWhenReady();
-    await screen.findByLabelText("Raid X %");
+    await screen.findByLabelText("Raid in der Szene");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     const confirm = vi.fn().mockReturnValue(false);
     vi.stubGlobal("confirm", confirm);

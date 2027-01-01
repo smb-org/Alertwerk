@@ -51,6 +51,8 @@ interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hol
   dragPreview: DragPreview | null;
   onDragPreview: (preview: DragPreview | null) => void;
   onSelect: (target: SceneTarget) => void;
+  /** Ein Klick auf die leere Bühne. */
+  onClear: () => void;
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
   onOpenWidget: (id: number) => void;
@@ -78,7 +80,7 @@ interface ActiveDrag {
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
 export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral,
   onTargets, stageTargets, positions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isLocked, dragPreview, onDragPreview,
-  onSelect, onToggle, onOpen, onOpenWidget, hold, place }: SceneStageProps) {
+  onSelect, onClear, onToggle, onOpen, onOpenWidget, hold, place }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const activeDrag = useRef<ActiveDrag | null>(null);
   const suppressNextClick = useRef(false);
@@ -231,6 +233,12 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
     else onSelect(target);
   }
 
+  /** Was ein Ziel trifft, kommt auch hier an; das Loslassen nach einem Zug hebt nichts auf. */
+  function clickStage(event: ReactMouseEvent): void {
+    if (suppressNextClick.current) suppressNextClick.current = false;
+    else if (!(event.target as HTMLElement).closest("[data-scene-id]")) onClear();
+  }
+
   const onKey = (event: ReactKeyboardEvent<HTMLElement>, target: SceneTarget): void =>
     selectOnKey(event, () => { if (toggles(event, target)) onToggle(target); else onSelect(target); });
 
@@ -238,7 +246,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
   const topfiDrag = dragPreview?.get("topfi");
   return <div ref={stageRef} className="scene-stage" data-scene-stage data-bg={image.dataBg}
     aria-label="Konfigurierte Szene" data-crowded={alerts.filter(({ id }) => stageTargets.has(id)).length > 12 ? "" : undefined}
-    onPointerDownCapture={commitFocusedNumber} style={{ aspectRatio: `${String(sceneSize.w)} / ${String(sceneSize.h)}`,
+    onPointerDownCapture={commitFocusedNumber} onClick={clickStage} style={{ aspectRatio: `${String(sceneSize.w)} / ${String(sceneSize.h)}`,
       "--scene-ratio": String(sceneSize.w / sceneSize.h), ...image.style } as CSSProperties}>
     {alerts.map((alert) => {
       if (!stageTargets.has(alert.id)) return null;

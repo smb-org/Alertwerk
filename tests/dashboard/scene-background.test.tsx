@@ -73,6 +73,11 @@ describe("Szenenhintergrund", () => {
   it("sperrt den Hintergrund, solange die Szene gespeichert wird", async () => {
     const app = renderSceneSection(undefined, { deferSceneSave: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    fireEvent.click(await waitFor(() => {
+      const row = document.querySelector('.scene-list-row[data-target-id="41"]');
+      expect(row).not.toBeNull();
+      return row!;
+    }));
     const raidX = await screen.findByLabelText("Raid X %");
     await waitFor(() => expect(raidX).toBeEnabled());
     fireEvent.focus(raidX);

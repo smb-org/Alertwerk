@@ -315,9 +315,11 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     const row = rowOf(page, widget);
     await row.click();
     await expect(frame).toHaveClass(/is-selected/);
-    expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: ["Seite"], sticking: [] });
-    expect(await edgesOf(page, [".scene-toolbar", ".scene-stage-wrap", ".scene-list"])).toMatchObject({ ".scene-toolbar": flush,
-      ".scene-stage-wrap": isWide ? { left: 0 } : flush, ".scene-list": isWide ? { right: 0 } : flush });
+    // Breit rollt nur die Liste in ihrer Spalte, schmal nur die Seite.
+    expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: [isWide ? "div.scene-list-scroll" : "Seite"], sticking: [] });
+    expect(await edgesOf(page, [".scene-head", ".scene-stage-wrap", ".scene-list", "[data-scene-settings]"])).toMatchObject({
+      ".scene-head": flush, ".scene-stage-wrap": isWide ? {} : flush, ".scene-list": isWide ? { left: 0 } : flush,
+      "[data-scene-settings]": isWide ? { right: 0 } : flush });
     expect(await focusFaults(page, row)).toEqual([]);
     await expectFocusVisible(page, page.locator(`[data-scene-values="widget:${String(widget.id)}"]`));
     await expectFocusVisible(page, frame);

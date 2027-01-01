@@ -42,6 +42,7 @@ describe("Auge eines Alerts", () => {
 
   it("lässt auch den letzten ausschalten; er bleibt gewählt und blass auf der Bühne", async () => {
     await openScene("main");
+    fireEvent.click(row("41")!);
     fireEvent.click(eye("41"));
     await save();
     expect(server.alerts[0]!.places![0]!.on).toBe(false);
@@ -123,12 +124,12 @@ describe("Mehrere Augen", () => {
 });
 
 describe("Was den Stream nicht berührt", () => {
-  it("die Zeile wählt nur aus, „Im Editor …“ ändert nur die Bühne", async () => {
+  it("die Zeile wählt nur aus, „Nur Gewähltes“ ändert nur die Bühne", async () => {
     server.alerts = [alertWith(frame), alertWith(undefined, [], { id: 42, record_id: "other", name: "Sub" })];
     await openScene("main");
     fireEvent.click(row("42")!);
     expect(row("42")).toHaveAttribute("aria-current", "true");
-    fireEvent.click(button("Im Editor nur diesen zeigen"));
+    fireEvent.click(button("Nur Gewähltes"));
     expect(target("42")).not.toBeNull();
     for (const id of ["41", "topfi", "widget:7"]) expect(target(id)).toBeNull();
     // Die Auswahl nimmt den Blick mit; die Augen stehen, wie sie standen.
@@ -136,7 +137,7 @@ describe("Was den Stream nicht berührt", () => {
     expect(target("41")).not.toBeNull();
     expect(target("42")).toBeNull();
     expect(eye("42")).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(button("Im Editor alle zeigen"));
+    fireEvent.click(button("Nur Gewähltes"));
     for (const id of ["41", "42", "topfi", "widget:7"]) expect(target(id)).not.toBeNull();
     await settle();
     expect(server.sent).toEqual([]);

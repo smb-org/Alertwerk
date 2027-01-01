@@ -6,7 +6,7 @@ import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import type { OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import { fakeHistory } from "./fake-history";
 import { applyContent } from "./scene-content-server";
-import { sceneAlert } from "./scene-test-utils";
+import { clearSelection, sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
@@ -120,7 +120,9 @@ function open(address: string) {
 const panel = () => document.querySelector<HTMLElement>('[data-panel="scene"]')!;
 const head = () => panel().querySelector<HTMLElement>(".scene-head")!;
 const title = (name: string) => screen.findByRole("heading", { name, level: 1 });
-const button = (name: string) => within(head()).queryByRole("button", { name });
+/** Die rechte Spalte; ohne Auswahl stehen dort Name, Größe, Adresse und Löschen. */
+const settings = () => panel().querySelector<HTMLElement>("[data-scene-settings]")!;
+const button = (name: string) => within(settings()).queryByRole("button", { name });
 const preset = () => panel().querySelector<HTMLElement>("[data-box-preset]")!;
 const saveButton = () => document.querySelector<HTMLButtonElement>("[data-page-save]")!;
 const obsNote = () => panel().querySelector("[data-scene-obs-note]");
@@ -169,7 +171,7 @@ describe("Kopf der Szene", () => {
     role = as;
     open("#szenen/main");
     await ready("Gaming");
-    expect(head()).toHaveTextContent("Die erste Szene lässt sich nicht löschen.");
+    expect(settings()).toHaveTextContent("Die erste Szene lässt sich nicht löschen, solange es weitere gibt.");
   });
 
   it.each([["in einer weiteren", "irl", "IRL", 3], ["solange es nur eine gibt", "main", "Gaming", 1]] as const)(
@@ -177,7 +179,7 @@ describe("Kopf der Szene", () => {
       scenes = scenes.slice(0, count);
       open(`#szenen/${key}`);
       await ready(name);
-      expect(head()).not.toHaveTextContent("lässt sich nicht löschen");
+      expect(settings()).not.toHaveTextContent("lässt sich nicht löschen");
     });
 
   it("nennt in der Hilfe, wie man mehrere Alerts wählt", async () => {
@@ -201,14 +203,14 @@ describe("Kopf der Szene", () => {
     await waitFor(() => expect(copied).toEqual(["https://x.test/o/irl"]));
     isCopyRefused = true;
     fireEvent.click(button("URL kopieren")!);
-    await waitFor(() => expect(within(head()).getByLabelText("URL von IRL")).toHaveValue("https://x.test/o/irl"));
+    await waitFor(() => expect(within(settings()).getByLabelText("URL von IRL")).toHaveValue("https://x.test/o/irl"));
   });
 });
 
 describe("Umbenennen", () => {
   async function rename(name: string) {
     fireEvent.click(button("Umbenennen")!);
-    const input = within(head()).getByRole("textbox", { name: "Name der Szene" });
+    const input = within(settings()).getByRole("textbox", { name: "Name der Szene" });
     fireEvent.change(input, { target: { value: name } });
     return input;
   }
@@ -227,7 +229,7 @@ describe("Umbenennen", () => {
     open("#szenen/irl");
     await ready("IRL");
     await rename("  Unterwegs ");
-    fireEvent.click(within(head()).getByRole("button", { name: "Speichern" }));
+    fireEvent.click(within(settings()).getByRole("button", { name: "Speichern" }));
     await title("Unterwegs");
     expect(write("/overlays/irl")!.body).toEqual({ name: "Unterwegs", expected_revision: 1, expected_record_id: "rec-irl" });
   });
@@ -238,7 +240,7 @@ describe("Umbenennen", () => {
     await ready("IRL");
     expect(within(panel()).getByRole("button", { name: "Alert 1 in IRL ausschalten" })).toBeInTheDocument();
     await rename("Unterwegs");
-    fireEvent.click(within(head()).getByRole("button", { name: "Speichern" }));
+    fireEvent.click(within(settings()).getByRole("button", { name: "Speichern" }));
     await title("Unterwegs");
     expect(within(panel()).getByRole("button", { name: "Alert 1 in Unterwegs ausschalten" })).toBeInTheDocument();
     await browser.type("#szenen/bar");
@@ -251,10 +253,10 @@ describe("Umbenennen", () => {
     await ready("IRL");
     const input = await rename("IRL ");
     fireEvent.submit(input.closest("form")!);
-    expect(within(head()).queryByRole("textbox")).toBeNull();
+    expect(within(settings()).queryByRole("textbox")).toBeNull();
     const again = await rename("Anders");
     fireEvent.keyDown(again, { key: "Escape" });
-    expect(within(head()).queryByRole("textbox")).toBeNull();
+    expect(within(settings()).queryByRole("textbox")).toBeNull();
     expect(await title("IRL")).toBeInTheDocument();
     expect(writes).toEqual([]);
   });
@@ -266,7 +268,7 @@ describe("Umbenennen", () => {
     const input = await rename("Gaming");
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(toasts()).toHaveTextContent("Eine andere Szene heißt schon so."));
-    expect(within(head()).getByRole("textbox")).toHaveAttribute("aria-invalid", "true");
+    expect(within(settings()).getByRole("textbox")).toHaveAttribute("aria-invalid", "true");
   });
 
   it("überschreibt keinen Namen, der bei offenem Feld nachgeladen wurde, und geht danach vom neuen aus", async () => {
@@ -280,13 +282,13 @@ describe("Umbenennen", () => {
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(toasts()).toHaveTextContent("Konflikt: Szene wurde zwischenzeitlich geändert."));
     expect(writes[0]!.body).toEqual({ name: "Meiner", expected_revision: 1, expected_record_id: "rec-irl" });
-    await waitFor(() => expect(within(head()).queryByRole("textbox")).toBeNull());
+    await waitFor(() => expect(within(settings()).queryByRole("textbox")).toBeNull());
     expect(screen.getByRole("heading", { name: "Fremder", level: 1 })).not.toHaveClass("sr-only");
     refusal = null;
     fireEvent.click(button("Umbenennen")!);
-    expect(within(head()).getByRole("textbox")).toHaveValue("Fremder");
-    fireEvent.change(within(head()).getByRole("textbox"), { target: { value: "Meiner" } });
-    fireEvent.submit(within(head()).getByRole("textbox").closest("form")!);
+    expect(within(settings()).getByRole("textbox")).toHaveValue("Fremder");
+    fireEvent.change(within(settings()).getByRole("textbox"), { target: { value: "Meiner" } });
+    fireEvent.submit(within(settings()).getByRole("textbox").closest("form")!);
     await title("Meiner");
     expect(writes[1]!.body).toMatchObject({ name: "Meiner", expected_revision: 2 });
   });
@@ -361,8 +363,8 @@ describe("Größe", () => {
     await ready("IRL");
     fireEvent.change(preset(), { target: { value: "1:1" } });
     fireEvent.click(button("Umbenennen")!);
-    fireEvent.change(within(head()).getByRole("textbox"), { target: { value: "Unterwegs" } });
-    fireEvent.click(within(head()).getByRole("button", { name: "Speichern" }));
+    fireEvent.change(within(settings()).getByRole("textbox"), { target: { value: "Unterwegs" } });
+    fireEvent.click(within(settings()).getByRole("button", { name: "Speichern" }));
     await title("Unterwegs");
     await save();
     expect(writes[1]!.body).toEqual({ size: { from: { w: 1080, h: 1920 }, to: { w: 1080, h: 1080 } } });
@@ -606,6 +608,7 @@ describe("Löschen", () => {
     open("#szenen/irl");
     await ready("IRL");
     await nudge(2);
+    clearSelection();
     fireEvent.click(button("Szene löschen")!);
     await waitFor(() => expect(toasts()).toHaveTextContent("Szene gelöscht."));
     await act(() => new Promise((done) => { setTimeout(done, 30); }));
@@ -632,6 +635,7 @@ describe("Löschen", () => {
     await ready("Leiste");
     expect(button("Szene löschen")).toBeEnabled();
     fireEvent.click(within(panel()).getByRole("button", { name: "Hierher legen: Topfi" }));
+    clearSelection();
     expect(button("Szene löschen")).toBeEnabled();
     await save();
     await waitFor(() => expect(button("Szene löschen")).toBeDisabled());

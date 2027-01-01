@@ -86,11 +86,13 @@ function open(address: string) {
   return { browser, ...renderDashboard(<SettingsPage channelId="1234" />) };
 }
 
+const chosen = () => document.querySelector('.scene-list-row[aria-current="true"]');
+
 describe("Adresse einer Szene", () => {
   it("öffnet diese Szene in ihrer Größe, mit Zurück und Vorwärts", async () => {
     const { browser } = open("#szenen/irl");
     await shows("1080 / 1920");
-    expect(screen.getByRole("heading", { name: "IRL" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "IRL", level: 1 })).toBeInTheDocument();
     expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
@@ -112,16 +114,17 @@ describe("Adresse einer Szene", () => {
     expect(screen.getByRole("button", { name: "URL kopieren" })).toBeInTheDocument();
   });
 
-  it("beginnt jede Szene ohne Auswahl und „nur diesen zeigen“ der vorigen", async () => {
+  it("beginnt jede Szene ohne Auswahl und ohne „Nur Gewähltes“ der vorigen", async () => {
     const { browser } = open("#szenen/main");
     await shows("1920 / 1080");
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nur Gewähltes" }));
     expect(target("41")).toBeNull();
     await browser.type("#szenen/irl");
     await shows("1080 / 1920");
-    expect(row("41")).toHaveAttribute("aria-current", "true");
-    expect(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" })).toBeInTheDocument();
+    expect(chosen()).toBeNull();
+    expect(target("41")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Nur Gewähltes" })).toHaveAttribute("aria-pressed", "false");
   });
 });
 
@@ -379,11 +382,8 @@ describe("Sprünge in die Szenen", () => {
       await shows("1920 / 1080");
       expect(await screen.findByText("Das Widget gibt es nicht mehr.")).toBeInTheDocument();
       await pause(30);
-      expect(row("41")).toHaveAttribute("aria-current", "true");
-      if (now.length > 0) {
-        expect(row("widget:7")).not.toHaveAttribute("aria-current");
-        expect(target("widget:7")).not.toHaveFocus();
-      }
+      expect(chosen()).toBeNull();
+      if (now.length > 0) expect(target("widget:7")).not.toHaveFocus();
     });
 
     it("wählt nur, wenn das Widget inzwischen doch dort liegt", async () => {
@@ -517,7 +517,7 @@ describe("Sprünge in die Szenen", () => {
     await shows("1080 / 1920");
     await browser.go(-1);
     await shows("1920 / 1080");
-    expect(row("41")).toHaveAttribute("aria-current", "true");
+    expect(chosen()).toBeNull();
     expect(target("widget:7")).not.toHaveFocus();
   });
 
