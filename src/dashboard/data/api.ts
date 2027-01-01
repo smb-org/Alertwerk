@@ -18,6 +18,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Auch mit 5xx ist bei diesen Codes sicher, dass nichts gespeichert ist. */
+export const refusedCodes: ReadonlySet<string> = new Set(["change_log_failed", "authorization_unavailable"]);
+
 export type ApiRequestInit = Omit<RequestInit, "body"> & { body?: unknown };
 
 export async function request<T = unknown>(path: string, init: ApiRequestInit = {}): Promise<T> {

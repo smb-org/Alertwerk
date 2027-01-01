@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
+import { backStop } from "../../src/dashboard/shell/back-stop";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings, type TextImageItem, type TextImageSettings } from "../../src/shared/text-image";
@@ -30,6 +31,7 @@ let sent: Sent[];
 /** Hält Antworten auf Schreibaufrufe zurück, bis der Test sie freigibt. */
 let held: Promise<void> | null;
 let isListFailing: boolean;
+let isMediaFailing: boolean;
 
 function hold(): () => void {
   let release!: () => void;
@@ -66,6 +68,7 @@ beforeEach(() => {
   sent = [];
   held = null;
   isListFailing = false;
+  isMediaFailing = false;
   confirmed = vi.fn(() => true);
   vi.stubGlobal("confirm", confirmed);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -82,7 +85,11 @@ beforeEach(() => {
       case "/api/channels": return Response.json({ user_id: "1234", channels: [
         { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }] });
       case "/widgets": return isListFailing ? Response.json({ error: "internal" }, { status: 403 }) : Response.json({ widgets: stored });
-      case "/media": return Response.json({ media });
+      case "/media": {
+        if (isMediaFailing) return Response.json({ error: "internal" }, { status: 403 });
+        // Ein offenes Versprechen an Stelle der Liste: Die Antwort kommt nie.
+        return Response.json({ media: await media });
+      }
       case "/status": return Response.json({ configured: {}, unconfigured: [], live_since: null });
       case "/rules": return Response.json({ rules: [] });
       default: return Response.json({});
@@ -106,6 +113,17 @@ const preview = () => panel().getByRole("img", { name: "Vorschau des Eintrags" }
 const save = () => fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
 const puts = () => sent.filter(({ method }) => method === "PUT").map(({ body }) => body as { name?: string; settings: TextImageSettings });
 const menu = () => within(document.querySelector<HTMLElement>(".wg-add")!);
+const picker = () => within(screen.getByRole("dialog", { name: "Bild wählen" }));
+const options = () => picker().queryAllByRole("option");
+const optionNames = () => options().map((item) => item.textContent);
+const option = (name: string) => picker().getByRole("option", { name });
+const picked = () => document.querySelector(".image-pick-name")!.textContent;
+const openPicker = (name = "Bild wählen") => {
+  fireEvent.click(button(name));
+  return screen.getByRole("dialog", { name: "Bild wählen" });
+};
+const search = () => picker().queryByRole("searchbox", { name: "Bilder suchen" });
+const closed = () => expect(screen.queryByRole("dialog", { name: "Bild wählen" })).not.toBeInTheDocument();
 const add = (kind: RegExp) => {
   fireEvent.click(menu().getByText("Widget hinzufügen"));
   fireEvent.click(menu().getByRole("button", { name: kind }));
@@ -388,13 +406,18 @@ describe("the entries", () => {
     expect(preview()).toHaveTextContent("Erster");
     fireEvent.click(entries()[1]!);
     expect(preview()).toHaveTextContent("Zweiter");
-    const select = panel().getByRole("combobox", { name: "Bild" }) as unknown as HTMLSelectElement;
-    await waitFor(() => expect([...select.options].map(({ text }) => text)).toEqual(["Kein Bild", "Logo A", "Logo B"]));
-    fireEvent.change(select, { target: { value: "4" } });
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    expect(picked()).toBe("Kein Bild");
+    openPicker();
+    await waitFor(() => expect(optionNames()).toEqual(["Kein Bild", "Logo A", "Logo B"]));
+    expect(picker().getByRole("link", { name: "Material" })).toHaveAttribute("href", "#material/medien");
+    fireEvent.click(option("Logo A"));
+    closed();
+    expect(picked()).toBe("Logo A");
     expect(preview().querySelector("img")).toHaveAttribute("src", "/bild/4");
+    expect(button("Ändern")).toHaveFocus();
     type("Text", "");
     expect(entryNames()).toEqual(["1 Erster", "2 Logo A"]);
-    expect(panel().getByRole("link", { name: "Material" })).toHaveAttribute("href", "#material/medien");
     save();
     await waitFor(() => expect(puts()[0]!.settings.items[1]).toEqual(entry({ media_id: 4 })));
   });
@@ -429,10 +452,228 @@ describe("the entries", () => {
     save();
     expect(await screen.findByText("Eintrag 2: Das Bild gibt es nicht mehr. Wähle ein anderes.")).toBeInTheDocument();
     expect(entries()[1]).toHaveAccessibleName("2 Zweiter, unvollständig");
+    expect(button("Bild wählen")).not.toHaveAttribute("aria-invalid");
     fireEvent.click(entries()[1]!);
     expect(panel().getByText("Das Bild gibt es nicht mehr. Wähle ein anderes.")).toBeInTheDocument();
+    expect(button("Bild wählen")).toHaveAttribute("aria-invalid", "true");
     type("Text", "Neu");
     expect(panel().queryByText("Das Bild gibt es nicht mehr. Wähle ein anderes.")).not.toBeInTheDocument();
+  });
+});
+
+describe("the image choice", () => {
+  const withImage = (media_id: number | null) => {
+    stored = [banner(2, "Sponsoren", { items: [entry({ text: "Erster", media_id })] })];
+  };
+  const many = (count: number) => {
+    media = Array.from({ length: count }, (_, index) => image(20 + index, `Bild ${"ABCDEFGHIJKL"[index]!}`));
+  };
+  const key = (name: string, at: Element = document.activeElement!) => fireEvent.keyDown(at, { key: name });
+
+  it("shows the chosen image with preview and name, and „Entfernen“ takes it out", async () => {
+    withImage(4);
+    await open();
+    await waitFor(() => expect(picked()).toBe("Logo A"));
+    expect(document.querySelector(".image-pick img")).toHaveAttribute("src", "/bild/4");
+    expect(button("Ändern")).toHaveAccessibleDescription(/Logo A/u);
+    click("Entfernen");
+    expect(picked()).toBe("Kein Bild");
+    expect(button("Bild wählen")).toHaveFocus();
+    expect(panel().queryByRole("button", { name: "Entfernen" })).not.toBeInTheDocument();
+    expect(panel().queryByRole("button", { name: "Ändern" })).not.toBeInTheDocument();
+    save();
+    await waitFor(() => expect(puts()[0]!.settings.items[0]!.media_id).toBeNull());
+  });
+
+  it("opens as a list with the chosen one marked, and „Kein Bild“ takes it out", async () => {
+    withImage(5);
+    await open();
+    await waitFor(() => expect(picked()).toBe("Logo B"));
+    openPicker("Ändern");
+    expect(button("Ändern")).toHaveAttribute("aria-expanded", "true");
+    expect(picker().getByRole("listbox", { name: "Bilder" })).toBeInTheDocument();
+    expect(option("Logo B")).toHaveAttribute("aria-selected", "true");
+    expect(option("Logo A")).toHaveAttribute("aria-selected", "false");
+    expect(option("Logo B")).toHaveFocus();
+    fireEvent.click(option("Kein Bild"));
+    closed();
+    expect(picked()).toBe("Kein Bild");
+    expect(button("Bild wählen")).toHaveFocus();
+    expect(button("Bild wählen")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("is operated with arrows, Home and End, and Escape gives the focus back without a change", async () => {
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    await waitFor(() => expect(options()).toHaveLength(3));
+    await waitFor(() => expect(option("Kein Bild")).toHaveFocus());
+    expect(options().map((item) => item.tabIndex)).toEqual([0, -1, -1]);
+    key("ArrowDown");
+    expect(option("Logo A")).toHaveFocus();
+    key("End");
+    expect(option("Logo B")).toHaveFocus();
+    key("ArrowDown");
+    expect(option("Logo B")).toHaveFocus();
+    key("ArrowUp");
+    expect(option("Logo A")).toHaveFocus();
+    key("Home");
+    expect(option("Kein Bild")).toHaveFocus();
+    key("ArrowDown");
+    key("Escape");
+    closed();
+    expect(button("Bild wählen")).toHaveFocus();
+    expect(picked()).toBe("Kein Bild");
+  });
+
+  it("keeps keys to itself and ignores a held Enter", async () => {
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    const outside = vi.fn();
+    window.addEventListener("keydown", outside);
+    const window_ = openPicker();
+    key("ArrowDown", window_);
+    expect(outside).not.toHaveBeenCalled();
+    window.removeEventListener("keydown", outside);
+    expect(fireEvent.keyDown(window_, { key: "Enter", repeat: true })).toBe(false);
+    key("Escape", window_);
+    expect(fireEvent.keyDown(button("Bild wählen"), { key: "Enter", repeat: true })).toBe(false);
+  });
+
+  it("closes on a click beside it, but not on the second half of a double click", async () => {
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    const dialog = openPicker();
+    expect(fireEvent.mouseDown(dialog, { detail: 2 })).toBe(false);
+    expect(dialog).toBeInTheDocument();
+    // Liegt das Fenster über dem Knopf, trifft der zweite Klick einen Eintrag.
+    await waitFor(() => expect(options()).toHaveLength(3));
+    fireEvent.click(option("Logo A"), { detail: 2 });
+    expect(picked()).toBe("Kein Bild");
+    fireEvent.mouseDown(option("Kein Bild"), { detail: 1 });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.mouseDown(dialog, { detail: 1 });
+    closed();
+  });
+
+  it("closes on the way to „Material“ and on „Zurück“", async () => {
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    act(() => { backStop()!(); });
+    closed();
+    openPicker();
+    fireEvent.click(picker().getByRole("link", { name: "Material" }));
+    closed();
+  });
+
+  it("has no search below eight images", async () => {
+    many(7);
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    await waitFor(() => expect(options()).toHaveLength(8));
+    expect(search()).not.toBeInTheDocument();
+  });
+
+  it("searches from eight images on, and says when nothing is found", async () => {
+    many(8);
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    await waitFor(() => expect(search()).toHaveFocus());
+    // Ohne Suchwort wählt die Eingabetaste nichts, sonst nähme sie das Bild heraus.
+    key("Enter");
+    expect(screen.getByRole("dialog", { name: "Bild wählen" })).toBeInTheDocument();
+    fireEvent.change(search()!, { target: { value: "zebra" } });
+    expect(options()).toEqual([]);
+    expect(picker().getByText("Nichts zu „zebra“ gefunden.")).toBeInTheDocument();
+    key("Enter");
+    fireEvent.change(search()!, { target: { value: "bild c" } });
+    expect(optionNames()).toEqual(["Bild C"]);
+    key("ArrowDown");
+    expect(option("Bild C")).toHaveFocus();
+    key("ArrowUp");
+    expect(search()).toHaveFocus();
+    key("Enter");
+    closed();
+    expect(picked()).toBe("Bild C");
+  });
+
+  it("calls a missing image „Bild fehlt“ and keeps it until another one is chosen", async () => {
+    withImage(99);
+    await open();
+    await waitFor(() => expect(picked()).toBe("Bild fehlt"));
+    expect(document.querySelector(".image-pick img")).toBeNull();
+    openPicker("Ändern");
+    expect(optionNames()).toEqual(["Kein Bild", "Bild fehlt", "Logo A", "Logo B"]);
+    expect(option("Bild fehlt")).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(option("Bild fehlt"));
+    expect(picked()).toBe("Bild fehlt");
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+  });
+
+  it.each([["another order", () => [entry({ text: "Zweiter" }), entry({ text: "Erster" })], ["1 Zweiter", "2 Erster"]],
+    ["the entry deleted", () => [entry({ text: "Zweiter" })], ["1 Zweiter"]],
+    ["entries that differ only in their image", () => [entry({ media_id: 5 }), entry({ text: "Erster" })], ["1 Logo B", "2 Erster"]]])(
+    "takes nothing into another entry: a reading brings %s while the window is open", async (_, next, names) => {
+      const { client } = await open();
+      await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+      openPicker();
+      await waitFor(() => expect(options()).toHaveLength(3));
+      stored = [{ ...banner(2, "Sponsoren", { items: next() }), revision: 2 }];
+      await act(async () => { await client.invalidateQueries({ queryKey: keys.widgets("1234") }); });
+      await waitFor(() => expect(entryNames()).toEqual(names));
+      fireEvent.click(option("Logo A"));
+      closed();
+      expect(entryNames()).toEqual(names);
+      expect(picked()).not.toBe("Logo A");
+      expect(document.querySelector(".image-pick-link")).toHaveFocus();
+      expect(sent).toEqual([]);
+    });
+
+  it("still takes the image if a reading leaves the entry as it is", async () => {
+    const { client } = await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    await waitFor(() => expect(options()).toHaveLength(3));
+    stored = [{ ...banner(2, "Sponsoren", { items: [entry({ text: "Erster" }), entry({ text: "Neu" })] }), revision: 2 }];
+    await act(async () => { await client.invalidateQueries({ queryKey: keys.widgets("1234") }); });
+    await waitFor(() => expect(entryNames()).toEqual(["1 Erster", "2 Neu"]));
+    fireEvent.click(option("Logo A"));
+    closed();
+    expect(picked()).toBe("Logo A");
+  });
+
+  it("says that there is no image yet", async () => {
+    media = [];
+    await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    await picker().findByText("Noch keine Bilder.");
+    expect(optionNames()).toEqual(["Kein Bild"]);
+    expect(picker().getByRole("link", { name: "Material" })).toBeInTheDocument();
+  });
+
+  it("does not call a chosen image missing while the images are still loading", async () => {
+    withImage(4);
+    media = new Promise(() => {}) as unknown as unknown[];
+    await open();
+    expect(picked()).toBe("Gewähltes Bild");
+    openPicker("Ändern");
+    expect(picker().getByText("Bilder werden geladen …")).toBeInTheDocument();
+    expect(optionNames()).toEqual(["Kein Bild", "Gewähltes Bild"]);
+  });
+
+  it("says that the images could not be loaded", async () => {
+    withImage(4);
+    isMediaFailing = true;
+    await open();
+    await panel().findByText("Die Bilder konnten nicht geladen werden.");
+    expect(picked()).toBe("Gewähltes Bild");
+    openPicker("Ändern");
+    expect(picker().getByText("Die Bilder konnten nicht geladen werden.")).toBeInTheDocument();
+    expect(picker().queryByText("Bilder werden geladen …")).not.toBeInTheDocument();
   });
 });
 

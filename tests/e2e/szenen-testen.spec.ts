@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import { widgetKindInfo } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { openScene } from "./navigation";
@@ -194,6 +195,43 @@ test("the tab key skips what the test window covers, and nothing it reaches is h
 
   await dialog(page).getByRole("button", { name: "Schließen" }).click();
   await expect(page.locator("[data-scene-settings] [inert]")).toHaveCount(0);
+});
+
+test("with the test window open, an image can be chosen although its window opens upwards, over what is covered", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openFilled(page, five.slice(0, 1));
+  const place = { x: 10, y: 10, sw: 30 };
+  await page.route("**/api/c/4567/widgets", (route) => route.fulfill({ json: { widgets: [{ id: 802, record_id: "test-banner", revision: 1,
+    kind: "text_image", name: "Banner", settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] }, place,
+    places: [{ overlay: "main", place }], shown_in: ["main"], live: null, chat: "not_needed", overlay_outdated: false, overlay_denied: false,
+    content_print: "abdruck", address_host: null, address_revision: null }] } }));
+  await page.route("**/api/c/4567/media", (route) => route.fulfill({ json: { media: Array.from({ length: 24 }, (_, index) => ({ id: 8001 + index,
+    name: `Bild ${String(index + 1).padStart(2, "0")}`, kind: "image", mime: "image/gif", bytes: 43, used_by: [],
+    url: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" })) } }));
+  await page.reload();
+  await openScene(page);
+  await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
+  await page.locator('.scene-list-row[data-target-id="widget:802"] .scene-list-title').click();
+  await open(page);
+  const pick = page.locator("[data-scene-content] .image-pick");
+  await pick.getByRole("button", { name: "Bild wählen" }).click();
+  const images = page.getByRole("dialog", { name: "Bild wählen" });
+  const [box, at, over] = [await boxOf(images), await boxOf(pick), await boxOf(dialog(page))];
+  expect(box.y).toBeLessThan(at.y);
+  expect(box.y).toBeLessThan(over.y + over.height);
+  await shot(page, "1519-bildauswahl-ueber-testen");
+  const search = images.getByRole("searchbox", { name: "Bilder suchen" });
+  await expect(search).toBeFocused();
+  await page.keyboard.type("Bild 0");
+  await expect(images.getByRole("option")).toHaveCount(9);
+  expect(await images.locator("[inert]").count()).toBe(0);
+  await images.getByRole("option", { name: "Bild 01" }).click();
+  await expect(images).toHaveCount(0);
+  await expect(pick.locator(".image-pick-name")).toHaveText("Bild 01");
+  await expect(pick.getByRole("button", { name: "Ändern" })).toBeFocused();
+  await expect(dialog(page)).toBeVisible();
+  // Was wirklich verdeckt ist, bleibt ausgenommen.
+  await expect(page.locator("[data-scene-settings] [data-scene-field][inert]").first()).toBeAttached();
 });
 
 test("number fields that stay visible work with the test window open", async ({ page }) => {

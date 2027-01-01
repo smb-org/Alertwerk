@@ -89,7 +89,7 @@ export function SceneTools({ config, media, isMain, isBusy, isSolo, hasSelection
         <h3 className="float-title">Platzieren</h3>
         <p>Änderungen gelten erst nach „Speichern“. Nur der Hintergrund gilt sofort, in allen Szenen und nur hier im Editor.</p>
         <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
-        <p>Doppelklick öffnet den Alert-Editor oder die Einstellungen eines Widgets. Rechts führt ein Link dorthin.</p>
+        <p>Doppelklick öffnet den Alert-Editor, bei einem Widget das erste Feld seines Inhalts.</p>
         <p>In der Liste wählen Pfeil auf und ab, die Leertaste schaltet das Auge, Entf entfernt.</p>
         <p>Ausgeschaltetes fehlt im Bild. Zeig auf seine Zeile oder wähle sie, dann steht sein Umriss da und lässt sich ziehen.</p>
         <p>Umschalt-Klick nimmt Alerts dazu oder heraus.</p>

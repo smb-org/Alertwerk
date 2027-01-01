@@ -17,7 +17,7 @@ import { alertIcon, type SceneIconKind } from "./scene-rows";
 import type { SceneSelection } from "./scene-selection";
 import { OFF_TEXT } from "./scene-texts";
 import { SceneIcon } from "./SceneIcon";
-import { commitFocusedNumber } from "./SceneValues";
+import { commitFocusedField } from "./SceneValues";
 import { useSceneDrag, type DragPreview } from "./use-scene-drag";
 import type { SceneEdits } from "./use-scene-draft";
 
@@ -57,7 +57,7 @@ interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hol
   onClear: () => void;
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
-  onOpenWidget: (id: number) => void;
+  onEditWidget: (target: SceneTarget) => void;
   /** Der Alert, der gerade im Bild spielt. */
   player: ReactNode;
 }
@@ -65,7 +65,7 @@ interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hol
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
 export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral,
   onTargets, stageTargets, positions, hiddenPositions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isLocked, dragPreview, onDragPreview,
-  onSelect, onClear, onToggle, onOpen, onOpenWidget, hold, place, player }: SceneStageProps) {
+  onSelect, onClear, onToggle, onOpen, onEditWidget, hold, place, player }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const image = useMemo(() => sceneBackgroundStyle(background, media), [background, media]);
   const labelPositions = useMemo(() => stackLabels(positions.filter(({ id }) => !isWidgetTarget(parseTarget(id)))
@@ -101,7 +101,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
 
   function commitNumber(event: ReactPointerEvent): void {
     const focused = document.activeElement;
-    commitFocusedNumber();
+    commitFocusedField();
     if ((event.target as HTMLElement).closest(".is-ghost") && focused instanceof HTMLInputElement) focused.focus({ preventScroll: true });
   }
 
@@ -156,7 +156,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
         style={{ left: `${String(dragGeometry?.x ?? place.x)}%`, top: `${String(dragGeometry?.y ?? place.y)}%`,
           width: `${String(dragGeometry?.w ?? place.sw)}%`, aspectRatio: String(aspectOfWidget(widget)), zIndex: selected || isGhost ? 10 : 0 }}
         onClick={(event) => click(event, target)} onKeyDown={(event) => onKey(event, target)}
-        onDoubleClick={(event) => { if (!isLocked && !event.altKey && !event.shiftKey) onOpenWidget(widget.id); }}>
+        onDoubleClick={(event) => { if (!isLocked && !event.altKey && !event.shiftKey) onEditWidget(target); }}>
         {isGhost ? <span className="scene-frame-name"><SceneIcon icon={{ type: "widget", kind: widget.kind }} size={14} />{offName(widget.name)}</span>
           : widget.kind === "web_page" ? <WebPagePlaceholder name={widget.name} host={widget.address_host} />
           : isWidgetEmpty(widget) ? <span className="scene-widget-name">{widget.name}</span>

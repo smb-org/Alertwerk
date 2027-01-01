@@ -3,22 +3,26 @@ import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { CanvasSize, ScenePlace } from "../../shared/types";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
-import { ApiError } from "../data/api";
+import { ApiError, refusedCodes } from "../data/api";
 import { keys } from "../data/keys";
 import { readSceneSize } from "../data/scene-size";
 import type { EditorAlert } from "../editor/preview";
 import { editorSnapshotOf, type EditorStore } from "../editor/store";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import { getWidgetHolds, setWidgetHolds, useWidgetHolds } from "../widgets/widget-holds";
 import { autoShownOf, notShownOf, type AutoShown } from "./scene-auto-shown";
+import type { ContentPatch } from "./scene-content";
 import { conflictsOf, keepMine, reconcileDraft, takeTheirs, type Conflict } from "./scene-conflicts";
 import { loadSceneContent, saveSceneContent, scenesQueryOptions } from "./scene-data";
-import { applyDraft, bringTopfi, dropRemoved, emptyDraft, holdElement, isBlankDraft, isEmptyDraft, placeElement, pruneDraft, requestBody,
-  resizeScene, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
+import { applyDraft, bringTopfi, contentBlock, contentElsewhere, contentView, dropRemoved, emptyDraft, holdElement, isBlankDraft, isEmptyDraft,
+  placeElement, pruneDraft, refuseContent, requestBody, resizeScene, setAlertOn, setAlertPlaced, setWidgetContent, setWidgetPlaced, setWidgetShown,
+  showBlock, takenContent, type ContentView, type HeldElement, type SceneData, type SceneDraft, type TakenContent } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
-import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
-import { conflictText, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, unclearText } from "./scene-texts";
-import { commitFocusedNumber } from "./SceneValues";
+import { MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
+import { conflictText, contentElsewhereText, HELD_IN_WIDGETS_TEXT, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, staysInLibraryText, unclearText } from "./scene-texts";
+import { tellWithWayToWidgets } from "./scene-library-toast";
+import { commitFocusedField } from "./SceneValues";
 import type { ConfigResponse } from "./use-scene-config";
 import type { ShownScene } from "./use-shown-scene";
 
@@ -61,10 +65,18 @@ export interface SceneEdits {
   discards: number;
   /** Worüber zu entscheiden ist. Bis dahin lässt sich nicht speichern. */
   conflicts: readonly Conflict[];
-  /** Die eigenen Werte gelten gegen genau den Stand, den `conflicts` nennt. */
-  keepMine: () => void;
+  /** Die eigenen Werte gelten gegen genau den Stand, den `conflicts` nennt. Mit `contentOf` nur der Inhalt dieses Widgets (`record_id`). */
+  keepMine: (contentOf?: string) => void;
   /** Die eigenen Werte der strittigen Felder fallen weg. */
-  takeTheirs: () => void;
+  takeTheirs: (contentOf?: string) => void;
+  /**
+   * Was die Felder zum Inhalt eines Widgets zeigen; `null` bei einer unbekannten Art. Die Adresse darin gehört nur in ihr
+   * Feld. `held`: warum hier gerade keiner angenommen wird.
+   */
+  contentOf: (recordId: string) => ContentView & { held: string | undefined } | null;
+
+  /** Was der Abgleich zuletzt an geändertem Inhalt still von nebenan übernommen hat; jedes Mal ein neues Objekt. */
+  taken: readonly TakenContent[] | null;
 
   /** Es ist bekannt, was es gibt, auch wenn eine Abfrage gescheitert ist. */
   settled: boolean;
@@ -82,7 +94,7 @@ export interface SceneEdits {
 
   /** Zu Beginn jeder Geste und Eingabe: hält fest, welcher Datensatz es ist und wo er gespeichert liegt. */
   hold: (target: SceneTarget) => HeldElement | null;
-  /** Jede dieser sechs ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
+  /** Jede dieser sieben ändert nur den Entwurf, mehrere Ziele in einem Schritt. Gesperrt tun sie nichts. */
   place: (moves: readonly SceneMove[]) => void;
   /** Die Augen von Alerts und Widgets. */
   switchOn: (targets: readonly SceneTarget[], on: boolean) => void;
@@ -90,6 +102,15 @@ export interface SceneEdits {
   putAlert: (alert: EditorAlert, isPlaced: boolean) => void;
   /** Legt ein Widget in die Szene, am Startplatz und eingeblendet, soweit es geht, oder nimmt es heraus. */
   putWidget: (widget: WidgetView, isPlaced: boolean) => void;
+  /** Der Inhalt eines Widgets, das hier liegt. Hält „Widgets“ dafür Eingaben, geschieht nichts. */
+  editContent: (recordId: string, patch: ContentPatch) => void;
+  /**
+   * Legt ein eben angelegtes Widget in die Szene, wie `putWidget`. `false`, wenn der Editor gerade nichts annimmt. Wird es
+   * verworfen, bevor es gespeichert ist, sagt eine Meldung, dass es unter „Widgets“ bleibt.
+   */
+  putNewWidget: (widget: WidgetView) => boolean;
+  /** Eine Meldung mit dem Weg zu diesem Widget unter „Widgets“. */
+  tellInLibrary: (widgetId: number, text: string) => void;
   /** Topfi zieht beim Speichern hierher. */
   bringTopfi: () => void;
   resize: (size: CanvasSize) => void;
@@ -103,8 +124,6 @@ const OPEN: Phase = { kind: "open" };
 /** Danach passt der Entwurf nicht mehr zum gespeicherten Stand. */
 const conflictCodes = new Set(["revision_conflict", "record_identity_conflict", "widget_not_placed", "alert_not_placed",
   "alert_not_found", "widget_not_found"]);
-/** Auch mit 5xx ist hier sicher, dass nichts gespeichert ist. */
-const refusedCodes = new Set(["change_log_failed", "authorization_unavailable"]);
 
 const topfiFrameOf = (topfi: TopfiResponse | undefined): TopfiFrame | undefined => {
   const { x, y, sw } = topfi?.scene_place ?? {};
@@ -125,8 +144,10 @@ function sceneDataOf(alerts: AlertsResponse | undefined, widgets: WidgetView[] |
  * Stand geladen ist. Die Abfragen gehören dem Aufrufer.
  */
 export function useSceneDraft({ channelId, store, shown, active, backgroundPending, alertsQuery, configQuery, topfiQuery, widgetsQuery,
-  scenesQuery }: {
+  scenesQuery, onOpenWidget }: {
   channelId: string;
+  /** „Widgets“ mit diesem Widget. */
+  onOpenWidget: (id: number) => void;
   /** Ein offener Entwurf eines Alerts zieht die Revision nach. */
   store: EditorStore;
   shown: Pick<ShownScene, "key" | "state">;
@@ -154,6 +175,12 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   /** Die Alerts vor dem Speichern, bis der neue Stand geladen ist. */
   const alertsBefore = useRef<readonly EditorAlert[] | undefined>(undefined);
   const autoShown = useRef<AutoShown | null>(null);
+  /** `record_id` der Widgets, die aus dieser Szene heraus angelegt und noch nicht gespeichert sind. */
+  const created = useRef(new Set<string>());
+  const openWidget = useRef(onOpenWidget);
+  useLayoutEffect(() => { openWidget.current = onOpenWidget; });
+  const tellInLibrary = useCallback((widgetId: number, text: string): void =>
+    tellWithWayToWidgets(text, () => openWidget.current(widgetId)), []);
 
   const { data: alertsData } = alertsQuery;
   const { data: widgetsData } = widgetsQuery;
@@ -175,8 +202,15 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (left !== kept) setKept(left);
     if (removed.length > 0) setNotice({ text: removedText(removed) });
   }
+  const [seen, setSeen] = useState(kept);
+  const [taken, setTaken] = useState<readonly TakenContent[] | null>(null);
+  if (seen !== kept) {
+    setSeen(kept);
+    const found = takenContent(seen, kept);
+    if (found.length > 0) setTaken(found);
+  }
   // Auch wer die Szene verlässt, hat den Entwurf verworfen.
-  useEffect(() => { isAbandoned.current = true; }, [key]);
+  useEffect(() => { isAbandoned.current = true; created.current.clear(); }, [key]);
   if (resized && (resized.key !== key || !active)) setResized(null);
   useEffect(() => { if (notice) toast(notice.text, "error"); }, [notice]);
 
@@ -191,6 +225,17 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const view = isPeeking ? saved : applied;
 
   const conflicts = useMemo(() => phase.kind === "open" ? conflictsOf(draft, saved) : [], [draft, phase, saved]);
+  const block = useMemo(() => contentBlock(draft, saved), [draft, saved]);
+  const unshowable = useMemo(() => showBlock(draft, saved), [draft, saved]);
+  const liveNote = useMemo(() => contentElsewhereText(contentElsewhere(draft, saved), saved.scenes), [draft, saved]);
+
+  // Auch was ruht oder gerade gespeichert wird: Bis der Ausgang feststeht, ändert „Widgets“ nichts daran.
+  useLayoutEffect(() => {
+    const widgets = Object.values(kept.widgets).filter(({ content }) => content).map(({ record_id }) => record_id);
+    setWidgetHolds({ scene: widgets.length > 0 ? { key: kept.scene, widgets } : null });
+  }, [kept]);
+  useLayoutEffect(() => () => setWidgetHolds({ scene: null }), []);
+  const { form: heldInWidgets } = useWidgetHolds();
 
   /** Der neueste Stand für Gesten, die schneller aufeinander folgen als das Zeichnen. */
   const live = useRef({ key, draft: kept, saved, phase, isPeeking });
@@ -279,16 +324,20 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     // Am Auge soll stehen, warum es nicht geht.
     if (kind === "widget") void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
     toast(saveRefusedText(error, name, widgetKind), "error");
-    go(OPEN, isAbandoned.current ? emptyDraft(live.current.key) : undefined);
+    go(OPEN, isAbandoned.current ? emptyDraft(live.current.key)
+      : kind === "widget" && typeof id === "number" && error.code === "validation_failed"
+        ? refuseContent(live.current.draft, id, error.data?.fields ?? []) : undefined);
     return false;
   }, [channelId, go, queryClient, reload]);
 
   const save = useCallback(async (): Promise<void> => {
-    commitFocusedNumber();
+    commitFocusedField();
     const { phase: { kind }, draft: sent, saved: stand } = live.current;
     // Ohne Entscheidung überschriebe jedes weitere Speichern still, was jemand anderes geändert hat.
     // Wer danach wechseln will, muss wissen, dass nichts gespeichert ist.
-    if (kind !== "open" || conflictsOf(sent, stand).length > 0) throw new Error("Die Szene lässt sich gerade nicht speichern.");
+    if (kind !== "open" || conflictsOf(sent, stand).length > 0 || contentBlock(sent, stand) || showBlock(sent, stand)) {
+      throw new Error("Die Szene lässt sich gerade nicht speichern.");
+    }
     const body = requestBody(sent, stand);
     if (!body) return;
     isAbandoned.current = false;
@@ -303,25 +352,32 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
       throw error;
     }
     toast("Szene gespeichert.");
+    created.current.clear();
     if (body.size) setResized({ key: sent.scene, size: body.size.to });
     await reload("saved");
   }, [channelId, go, refused, reload]);
 
   const discard = useCallback((): void => {
-    const { phase: { kind }, key: shownKey } = live.current;
+    const { phase: { kind }, key: shownKey, saved: stand } = live.current;
     isAbandoned.current = kind !== "open";
     if (kind === "saving" || kind === "loading") return;
+    const left = (stand.widgets ?? []).filter((widget) => created.current.has(widget.record_id)
+      && widgetInScene(widget, shownKey).place === null);
+    created.current.clear();
+    if (left.length > 0) tellInLibrary(left[0]!.id, staysInLibraryText(left.map(({ name }) => name)));
     go(live.current.phase, emptyDraft(shownKey));
     setPeek(null);
     setResized(null);
     setDiscards((count) => count + 1);
-  }, [go]);
+  }, [go, tellInLibrary]);
 
-  const decide = (how: typeof keepMine): void => {
-    commitFocusedNumber();
+  const decide = (how: typeof keepMine, contentOf?: string): void => {
+    commitFocusedField();
     setPeek(null);
     const { phase: { kind }, draft: current, saved: stand } = live.current;
-    if (kind === "open") go(OPEN, how(current, stand, conflicts));
+    const asked = contentOf === undefined ? conflicts
+      : conflicts.filter((conflict) => conflict.kind === "content" && conflict.record_id === contentOf);
+    if (kind === "open") go(OPEN, how(current, stand, asked));
   };
 
   const isPending = backgroundPending || phase.kind === "saving" || (phase.kind === "loading" && !isSaved);
@@ -330,9 +386,9 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const isUndecided = conflicts.length > 0;
   const subject = scenesData?.find((scene) => scene.key === key)?.name;
   // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
-  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided });
+  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided, block, unshowable });
   useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: invalidReason === undefined, invalidReason,
-    subject, save, discard }), [discard, invalidReason, isDirty, isPending, save, subject]);
+    subject, liveNote, save, discard }), [discard, invalidReason, isDirty, isPending, liveNote, save, subject]);
 
   const hasMainSize = saved.mainSize !== undefined;
   const sizeOf = (stand: SceneData): CanvasSize | undefined =>
@@ -358,6 +414,17 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const widgetsReady = saved.widgets !== undefined && hasSize && !configQuery.error;
   const isReady = useCallback((target: SceneTarget): boolean => !isLocked && (target === "topfi" ? topfiReady
     : typeof target === "number" ? ready : widgetsReady), [isLocked, ready, topfiReady, widgetsReady]);
+
+  const readyRef = useRef(isReady);
+  useLayoutEffect(() => { readyRef.current = isReady; });
+  const putNewWidget = useCallback((widget: WidgetView): boolean => {
+    if (!readyRef.current(widgetTarget(widget))) return false;
+    // Die Liste kann ihn noch nicht nennen, wenn das Nachladen dauert.
+    edit((current, stand) => setWidgetPlaced(current, stand.widgets!.some(({ record_id }) => record_id === widget.record_id)
+      ? stand : { ...stand, widgets: [...stand.widgets!, widget] }, widget.record_id, true));
+    created.current.add(widget.record_id);
+    return true;
+  }, [edit]);
 
   async function retry(): Promise<void> {
     setIsRetrying(true);
@@ -402,9 +469,20 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     edit((current, stand) => setAlertPlaced(current, stand, alert.record_id, isPlaced)), [edit]);
   const putWidget = useCallback((widget: WidgetView, isPlaced: boolean): void =>
     edit((current, stand) => setWidgetPlaced(current, stand, widget.record_id, isPlaced)), [edit]);
+  const editContent = useCallback((recordId: string, patch: ContentPatch): void => {
+    if (getWidgetHolds().form !== recordId) edit((current, stand) => setWidgetContent(current, stand, recordId, patch));
+  }, [edit]);
+  const contentOf = useCallback((recordId: string): ContentView & { held: string | undefined } | null => {
+    const shownContent = contentView(isPeeking ? emptyDraft(key) : draft, saved, recordId);
+    if (!shownContent) return null;
+    const { inputs } = shownContent;
+    return { ...shownContent, held: heldInWidgets === recordId ? HELD_IN_WIDGETS_TEXT : undefined,
+      // Gespeichert ist das Feld leer, auch solange der neue Stand noch lädt.
+      inputs: isSaved && "address" in inputs ? { ...inputs, address: "" } : inputs };
+  }, [draft, heldInWidgets, isPeeking, isSaved, key, saved]);
   const showSaved = useCallback((isShown: boolean): void => {
     // Getipptes kommt vorher in den Entwurf; gesperrte Felder nähmen es nicht mehr an.
-    commitFocusedNumber();
+    commitFocusedField();
     setPeek(isShown ? live.current.key : null);
   }, []);
   const resize = useCallback((size: CanvasSize): void => {
@@ -417,11 +495,12 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     alerts: view.alerts ?? [], widgets: view.widgets ?? [], scenes: view.scenes, mainSize, sceneSize, hasSize,
     topfiFrame: view.topfi ?? { x: 64.84, y: 28.52, sw: 26.56 }, topfiScene: sceneOfTopfi(view.scenes),
     obsSize: isPeeking ? null : draft.size?.to ?? resized?.size ?? null, discards, conflicts,
-    keepMine: () => decide(keepMine),
+    keepMine: (recordId) => decide(keepMine, recordId),
     // Auch das Größenfeld zeigt danach den fremden Wert.
-    takeTheirs: () => { decide(takeTheirs); setDiscards((count) => count + 1); },
+    takeTheirs: (recordId) => { decide(takeTheirs, recordId); setDiscards((count) => count + 1); },
+    contentOf, editContent, taken,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
-    ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putAlert, putWidget, resize,
+    ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putAlert, putWidget, putNewWidget, tellInLibrary, resize,
     bringTopfi: () => edit(bringTopfi)
   };
 }

@@ -1,9 +1,11 @@
+import { contentPrint } from "../../src/channel/changes/print";
 import type { TopfiFrame } from "../../src/dashboard/scenes/scene-geometry";
 import type { EditorAlert } from "../../src/dashboard/editor/preview";
-import type { FieldChange, OverlayInfo, PlaceChange, SceneContent, SceneContentFailure, SceneContentResult } from "../../src/shared/overlays";
+import type { FieldChange, OverlayInfo, PlaceChange, SceneContent, SceneContentFailure, SceneContentResult, WidgetContentChange } from "../../src/shared/overlays";
 import type { CanvasSize } from "../../src/shared/types";
 import { chatStateText, isWidgetEmpty } from "../../src/dashboard/widgets/widget-texts";
-import { DEFAULT_WIDGET_PLACE, type WidgetPlace, type WidgetView } from "../../src/shared/widgets";
+import { checkWebPageAddress } from "../../src/shared/web-page";
+import { DEFAULT_WIDGET_PLACE, WIDGET_NAME_MAX, widgetKindInfo, type WidgetPlace, type WidgetView } from "../../src/shared/widgets";
 
 /** Der Teil des Kanals, den `PUT /overlays/:key/content` ändert. */
 export interface SceneState {
@@ -33,6 +35,34 @@ function found<T extends { id: number; record_id: string }>(list: readonly T[], 
   if (!item) throw new Refused(404, { error: `${kind}_not_found`, kind, id });
   if (item.record_id !== record_id) throw new Refused(409, { error: "record_identity_conflict", kind, id });
   return item;
+}
+
+/** Die gespeicherten Adressen je `record_id`: Der Server gibt nie eine heraus. */
+export const storedAddresses = new Map<string, string>();
+
+const printOf = ({ name, settings }: Pick<WidgetView, "name" | "settings">): string => contentPrint({ name, settings });
+
+/** Name, Einstellungen und Adresse, verglichen über Fingerabdruck und Revision. `null`: Alles steht schon so da. */
+function withContent(widget: WidgetView, { content, address }: WidgetContentChange, at: string, all: readonly WidgetView[]): WidgetView | null {
+  const about = { kind: "widget", id: widget.id } as const;
+  const invalid = (field: string, code: string) => new Refused(400, { error: "validation_failed", ...about, fields: [{ field: `${at}.${field}`, code }] });
+  let next: WidgetView | null = null;
+  const wanted = content && { name: content.name?.trim() ?? widget.name, settings: content.settings ?? widget.settings };
+  if (content && wanted && printOf(wanted) !== printOf(widget)) {
+    if (content.from !== widget.content_print) throw new Refused(409, { error: "revision_conflict", ...about, part: "content" });
+    if (wanted.name === "" || wanted.name.length > WIDGET_NAME_MAX) throw invalid("name", "text");
+    if (all.some((other) => other.id !== widget.id && other.name === wanted.name)) throw invalid("name", "duplicate");
+    const checked = widgetKindInfo(widget.kind)!.validate(wanted.settings);
+    if (!checked.ok) throw invalid(`settings.${checked.fields[0]!.field}`, checked.fields[0]!.code);
+    next = { ...widget, ...wanted, content_print: printOf(wanted) };
+  }
+  if (address && storedAddresses.get(widget.record_id) !== address.to) {
+    if (address.from_revision !== widget.address_revision) throw new Refused(409, { error: "revision_conflict", ...about, part: "address" });
+    const checked = checkWebPageAddress(address.to, null);
+    if (!checked.ok) throw invalid("address", checked.code);
+    next = { ...next ?? widget, address_host: checked.host, address_revision: widget.revision + 1 };
+  }
+  return next;
 }
 
 /** Wie der Server: alles oder nichts, verglichen je Feld. Liefert den neuen Stand samt Antwort oder die Ablehnung. */
@@ -76,16 +106,22 @@ export function applyContent(state: SceneState, key: string, content: SceneConte
       const saved = { ...alert, doc, revision: alert.revision + 1, places: key === "main" ? [entry, ...others] : [...others, entry] };
       result.alerts = result.alerts.map((item) => item === alert ? saved : item);
     }
-    for (const change of content.widgets ?? []) {
-      const widget = found(result.widgets, change, "widget");
+    for (const [index, change] of (content.widgets ?? []).entries()) {
+      const before = found(result.widgets, change, "widget");
+      let widget = before;
       const about = { kind: "widget", id: change.id } as const;
       const stored = widget.places.find(({ overlay }) => overlay === key)?.place;
       const others = widget.places.filter(({ overlay }) => overlay !== key);
       const hidden = widget.shown_in.filter((item) => item !== key);
       if (!stored && !change.placed) {
-        if (change.placed === undefined && (change.shown || isMoved(change))) throw new Refused(409, { error: "widget_not_placed", ...about });
+        if (change.placed === undefined && (change.shown || isMoved(change) || change.content || change.address)) {
+          throw new Refused(409, { error: "widget_not_placed", ...about });
+        }
         continue;
       }
+      if (change.placed === false && (change.content || change.address)) throw new Refused(400, { error: "validation_failed", ...about });
+      const renewed = withContent(before, change, `widgets[${String(index)}]`, result.widgets);
+      widget = renewed ?? before;
       if (change.shown === "auto" && !change.placed) throw new Refused(400, { error: "validation_failed", ...about });
       const place = stored ? moved(stored, change, about) : { x: change.x?.to ?? DEFAULT_WIDGET_PLACE.x,
         y: change.y?.to ?? DEFAULT_WIDGET_PLACE.y, sw: change.sw?.to ?? DEFAULT_WIDGET_PLACE.sw };
@@ -96,10 +132,10 @@ export function applyContent(state: SceneState, key: string, content: SceneConte
       if (change.shown === "auto" && !stored && reason) not_shown.push({ id: change.id, record_id: change.record_id, reason });
       const isShown = change.placed !== false && (change.shown === "auto" ? stored ? wasShown : !reason : change.shown ?? wasShown);
       // Ein- und Ausblenden lässt die Revision stehen.
-      const saved = { ...widget, revision: widget.revision + (isMoved(change) || change.placed !== undefined ? 1 : 0),
+      const saved = { ...widget, revision: widget.revision + (renewed || isMoved(change) || change.placed !== undefined ? 1 : 0),
         places: change.placed === false ? others : [...others, { overlay: key, place }],
         shown_in: isShown ? [...hidden, key] : hidden };
-      result.widgets = result.widgets.map((item) => item === widget ? saved : item);
+      result.widgets = result.widgets.map((item) => item === before ? saved : item);
     }
     if (content.topfi) {
       const at = state.scenes.find((item) => item.topfi)?.key;
@@ -112,6 +148,7 @@ export function applyContent(state: SceneState, key: string, content: SceneConte
       const foot = Math.round(result.topfi.y / 100 * 1080) + Math.round(result.topfi.sw / 100 * 1920);
       if (foot < 0 || foot > 1080) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
     }
+    for (const { record_id, address } of content.widgets ?? []) if (address) storedAddresses.set(record_id, address.to);
     const isAsked = content.widgets?.some(({ shown }) => shown === "auto");
     return { state: result, answer: isAsked ? Response.json({ not_shown } satisfies SceneContentResult) : new Response(null, { status: 204 }) };
   } catch (error) {

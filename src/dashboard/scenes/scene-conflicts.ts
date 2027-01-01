@@ -1,9 +1,10 @@
 /**
- * Konflikte um Platz und Größe: Hier und nebenan ist dasselbe Feld geändert. Der Entwurf behält seinen Vergleichswert, bis
+ * Konflikte um Platz, Größe und den Inhalt von Widgets: Hier und nebenan ist dasselbe Feld geändert. Der Entwurf behält seinen Vergleichswert, bis
  * jemand entscheidet; so lange ist „Speichern“ gesperrt. Reine Funktionen wie in `scene-draft.ts`.
  */
 import type { CanvasSize } from "../../shared/types";
-import type { WidgetPlace } from "../../shared/widgets";
+import type { WidgetPlace, WidgetView } from "../../shared/widgets";
+import { contestedFields as contestedContent, keepInputs, takeInputs } from "./scene-content";
 import { comparedPlace, drafted, dropRemoved, FIELDS, fitTopfi, near, otherSceneOfTopfi, pruneDraft, sameSize, savedItem, savedSize,
   takenOutElements, withPlace, type ElementRef, type NamedItem, type PlaceDraft, type SceneData, type SceneDraft, type TopfiDraft } from "./scene-draft";
 
@@ -12,6 +13,8 @@ type SomePlace = Partial<WidgetPlace>;
 export type Conflict =
   | { kind: "size"; theirs: CanvasSize }
   | NamedItem & { theirs: SomePlace }
+  /** Inhalt eines Widgets. `theirs` ist es, wie es jetzt gespeichert ist; von seiner Adresse nennt es nur den Host. */
+  | { kind: "content"; record_id: string; name: string; fields: readonly string[]; theirs: WidgetView }
   /** `scene`: Topfi liegt inzwischen dort. `misfit`: Nur zusammen mit den eigenen Werten passt `theirs` nicht ins Bild. */
   | { kind: "topfi"; theirs: SomePlace; scene?: string; misfit?: true };
 
@@ -47,8 +50,8 @@ function topfiConflict({ scene, topfi, contested }: SceneDraft, saved: SceneData
 }
 
 /**
- * Worüber zu entscheiden ist. Abweichende Plätze und Größen zählen erst, wenn der Server einmal abgelehnt hat; dass Topfi
- * verlegt wurde, sofort: Hier ist er dann nicht mehr zu sehen.
+ * Worüber zu entscheiden ist. Abweichende Plätze und Größen zählen erst, wenn der Server einmal abgelehnt hat; Inhalt, den
+ * `pruneDraft` als strittig erkannt hat, sofort, ebenso, dass Topfi verlegt wurde: Hier ist er dann nicht mehr zu sehen.
  */
 export function conflictsOf(draft: SceneDraft, saved: SceneData): Conflict[] {
   const result: Conflict[] = [];
@@ -66,13 +69,24 @@ export function conflictsOf(draft: SceneDraft, saved: SceneData): Conflict[] {
       }
     }
   }
+  for (const { record_id, content, placed, isResting } of Object.values(draft.widgets)) {
+    const theirs = content && saved.widgets?.find((widget) => widget.record_id === record_id);
+    if (!theirs || isResting || !(placed ?? theirs.places.some(({ overlay }) => overlay === draft.scene))) continue;
+    const fields = contestedContent(content);
+    if (fields.length > 0) result.push({ kind: "content", record_id, name: theirs.name, fields, theirs });
+  }
   const topfi = topfiConflict(draft, saved);
   return topfi ? [...result, topfi] : result;
 }
 
-/** Ob über das Element dieser Zeile zu entscheiden ist. */
-export const isContested = (conflicts: readonly Conflict[], ref: ElementRef): boolean => conflicts.some((conflict) =>
-  conflict.kind === ref.kind && (ref.kind === "topfi" || (conflict as NamedItem).record_id === ref.record_id));
+/** Ob über das Element dieser Zeile zu entscheiden ist, mit `part` nur über seinen Platz oder nur über seinen Inhalt. */
+export const isContested = (conflicts: readonly Conflict[], ref: ElementRef, part?: "place" | "content"): boolean => conflicts.some((conflict) => {
+  if (conflict.kind === "size") return false;
+  if (conflict.kind === "topfi" || ref.kind === "topfi") return conflict.kind === ref.kind && part !== "content";
+  const isContent = conflict.kind === "content";
+  return (isContent ? "widget" : conflict.kind) === ref.kind && conflict.record_id === ref.record_id &&
+    (part === undefined || isContent === (part === "content"));
+});
 
 /** Der Abgleich nach einem abgelehnten Speichern, mit frisch geladenem Stand. */
 export function reconcileDraft(before: SceneDraft, saved: SceneData): Reconciled {
@@ -86,9 +100,9 @@ function decide(draft: SceneDraft, conflicts: readonly Conflict[],
   change: <T extends PlaceDraft>(entry: T, theirs: SomePlace) => T): SceneDraft {
   const result = { ...draft, alerts: { ...draft.alerts }, widgets: { ...draft.widgets } };
   // Ändert sich der Stand nach dem gezeigten noch einmal, lehnt der Server wieder ab.
-  delete result.contested;
+  if (conflicts.some(({ kind }) => kind !== "content")) delete result.contested;
   for (const conflict of conflicts) {
-    if (conflict.kind === "size") continue;
+    if (conflict.kind === "size" || conflict.kind === "content") continue;
     const { theirs } = conflict;
     if (conflict.kind === "topfi") { if (result.topfi) result.topfi = change(result.topfi, theirs); continue; }
     const list = conflict.kind === "alert" ? result.alerts : result.widgets;
@@ -98,9 +112,23 @@ function decide(draft: SceneDraft, conflicts: readonly Conflict[],
   return result;
 }
 
+/** Entscheidet über den Inhalt, aber nur gegen den gezeigten Stand: Ist inzwischen ein neuerer da, steht die Frage weiter. */
+function decideContent(draft: SceneDraft, conflicts: readonly Conflict[], change: typeof keepInputs): SceneDraft {
+  const widgets = { ...draft.widgets };
+  for (const conflict of conflicts) {
+    if (conflict.kind !== "content") continue;
+    const { record_id, theirs } = conflict;
+    const entry = widgets[record_id];
+    const base = entry?.content?.base;
+    if (base?.print !== theirs.content_print || base.address_revision !== theirs.address_revision) continue;
+    widgets[record_id] = { ...entry!, content: change(entry!.content!) };
+  }
+  return { ...draft, widgets };
+}
+
 /** „Meine Werte behalten“: Sie gelten gegen genau den Stand, den `conflicts` nennt. */
 export function keepMine(draft: SceneDraft, saved: SceneData, conflicts: readonly Conflict[]): SceneDraft {
-  const result = decide(draft, conflicts, (entry, theirs) => {
+  const result = decide(decideContent(draft, conflicts, keepInputs), conflicts, (entry, theirs) => {
     const next = { ...entry };
     for (const field of FIELDS) {
       const change = next[field];
@@ -127,7 +155,7 @@ export function takeTheirs(draft: SceneDraft, saved: SceneData, conflicts: reado
     for (const field of fields) delete next[field];
     return next;
   };
-  const result = decide(draft, conflicts, (entry, theirs) => without(entry, FIELDS.filter((field) => theirs[field] !== undefined)));
+  const result = decide(decideContent(draft, conflicts, takeInputs), conflicts, (entry, theirs) => without(entry, FIELDS.filter((field) => theirs[field] !== undefined)));
   for (const conflict of conflicts) {
     if (conflict.kind === "size") delete result.size;
     if (conflict.kind !== "topfi" || !result.topfi) continue;

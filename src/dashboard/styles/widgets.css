@@ -2,6 +2,8 @@
 
 .wg-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
 .mt-page .wg-widget{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
+/* Die Szene hält den Inhalt */
+.wg-widget>[inert]{opacity:.55}
 .wg-widget>.mt-title h2{font-size:26px;font-weight:800;line-height:1.15}
 
 /* Hinzufügen */
@@ -47,17 +49,18 @@
 .wg-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 48px;align-items:start}
 .wg-column{display:grid;gap:12px;align-content:start;grid-template-columns:minmax(0,1fr);min-width:0}
 .wg-field{display:grid;gap:4px;align-content:start;min-width:0}
-:is(.wg-field,.wg-text-image .color-field)>label,.wg-label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
+:is(.wg-field,.wg-field-head,:is(.wg-text-image,.scene-content) .color-field)>label,.wg-label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
 .wg-input{display:flex;align-items:center;gap:8px;min-width:0}
 .wg-input input{flex:1 1 0;max-width:420px}
-.mt-page .wg-input .wg-number{flex:none;width:72px;font-variant-numeric:tabular-nums}
+:is(.mt-page,.scene-content) .wg-input .wg-number{flex:none;width:72px;font-variant-numeric:tabular-nums}
 .wg-input button{flex:none;height:36px;min-height:36px}
 .wg-input [aria-invalid=true]{border-color:var(--color-danger)}
 .mt-page .wg-help{min-height:20px}
 .wg-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}
+.wg-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .wg-operators{display:flex;flex-wrap:wrap;gap:0 24px;min-width:0;margin:0;padding:0;border:0}
 .wg-operators label{display:flex;align-items:center;gap:8px;min-height:36px;color:var(--color-ink);font-size:14px;cursor:pointer}
-.mt-page .wg-operators input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--color-signal)}
+:is(.mt-page,.scene-content) .wg-operators input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--color-signal)}
 .wg-list{display:grid;gap:4px;min-width:0}
 .wg-list .term-chip>span{min-width:0}
 
@@ -69,6 +72,39 @@
 .wg-sentence{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-height:36px;font-size:14px}
 .mt-page .wg-sentence .wg-number{width:56px;height:32px;min-height:32px;padding:0 4px;border-width:0 0 1px;border-color:var(--color-line-ctl);border-radius:0;background:transparent;text-align:center;font-variant-numeric:tabular-nums}
 .mt-page .wg-sentence .wg-number[aria-invalid=true]{border-color:var(--color-danger)}
+/* Bildauswahl. Ohne Regeln der Seite: Sie steht auch in der rechten Spalte der Szene. */
+.image-pick{display:flex;align-items:center;gap:10px;min-width:0}
+.image-pick-info{display:grid;gap:2px;min-width:0}
+.image-pick-name{overflow:hidden;font-size:14px;text-overflow:ellipsis;white-space:nowrap}
+.image-pick-actions{display:flex;flex-wrap:wrap;gap:0 18px}
+.image-pick .image-pick-link{min-width:44px;min-height:28px;height:auto;padding:0 1px;border:0;background:transparent;color:var(--color-ink);font-size:13px;text-align:left;text-decoration:underline;text-underline-offset:3px}
+.image-pick[data-invalid] .image-thumb{border:1px solid var(--color-danger)}
+.image-thumb{display:grid;flex:none;place-items:center;box-sizing:border-box;width:40px;height:40px;overflow:hidden;border-radius:var(--r-ctl);background-color:var(--color-ground);background-image:conic-gradient(var(--color-line) 25%,transparent 0 50%,var(--color-line) 0 75%,transparent 0);background-size:10px 10px}
+.image-thumb img{width:100%;height:100%;object-fit:contain}
+.image-thumb[data-missing]{color:var(--color-signal)}
+/* Lage und Größe setzt image-picker.ts. Suche und Hinweis stehen fest, die Bilder rollen. */
+.image-window.float{position:fixed;inset:auto;box-sizing:border-box;max-width:none;max-height:none;margin:0;padding:0;overflow:hidden}
+.image-window::backdrop{background:transparent}
+html:has(.image-window){overflow:hidden}
+.image-window-body{box-sizing:border-box;display:flex;flex-direction:column;gap:8px;height:100%;padding:8px;overflow:hidden}
+.image-window.float .float-title{flex:none;line-height:32px}
+.image-search{position:relative;display:block;flex:none}
+.image-search input{box-sizing:border-box;width:100%;height:36px;padding:0 10px 0 34px}
+.image-search>.icon{position:absolute;top:50%;left:11px;transform:translateY(-50%);color:var(--color-muted);pointer-events:none}
+.image-list-scroll{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
+.image-list{flex:1 1 auto;min-height:0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin}
+.image-list [role=option]{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:40px;padding:4px 6px;border:0;border-radius:var(--r-ctl);background:transparent;font-size:13px;font-weight:600;text-align:left}
+.image-list [role=option]:is(:hover,:focus-visible){background:var(--color-float-hover)}
+.image-list [role=option][aria-selected=true]{background:var(--color-ground)}
+.image-list [role=option]:focus-visible{outline-offset:-2px}
+.image-list [role=option] .image-thumb{width:32px;height:32px}
+.image-list [role=option]>span:nth-child(2){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.image-list [role=option]>.icon{flex:none}
+.image-note{margin:0;padding:8px 6px;color:var(--color-muted);font-size:13px}
+.image-note:empty{display:none}
+.image-hint{flex:none;margin:0;padding:8px 4px 0;border-top:1px solid var(--color-float-rule);color:var(--color-muted);font-size:12px;line-height:1.4}
+.image-hint a{color:var(--color-ink)}
+
 /* Fremde Seite. Ein langer Host bricht um. */
 .wg-web-page{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0}
 .wg-host{overflow-wrap:anywhere}
@@ -86,7 +122,7 @@
 .wg-style select{height:36px}
 .wg-style .color-field{width:160px;margin:0}
 .wg-style .property-field{display:grid;gap:4px}
-.mt-page .wg-style .property-field input{width:100%;height:36px}
+:is(.mt-page,.scene-content) .wg-style .property-field input{width:100%;height:36px}
 .wg-style .color-field-open{height:36px}
 .wg-background{display:flex;align-items:flex-end;gap:12px}
 .wg-background>.wg-field{width:160px}
@@ -101,7 +137,10 @@
   .mt-names.wg-names{grid-template-columns:repeat(2,minmax(0,1fr))}
   .mt-page .mt-names.wg-names button{display:grid;gap:0;justify-content:stretch}
   .wg-form{grid-template-columns:minmax(0,1fr)}
-  .wg-add>summary,.wg-add>div button,.wg-operators label,.wg-sentence,.wg-clear,.mt-page .wg-text-image .mt-link{min-height:44px}
+  .wg-add>summary,.wg-add>div button,.wg-operators label,.wg-sentence,.wg-clear,.mt-page .wg-text-image .mt-link,.image-pick .image-pick-link,.image-list [role=option]{min-height:44px}
+  .image-search input{height:44px}
+  .image-window.float .float-title{line-height:44px}
+  .image-window.float .float-close{top:8px;right:8px}
   .wg-switch .wg-toggle,.wg-input button,.mt-page .wg-input input{height:44px;min-height:44px}
   .wg-input select,.wg-style select,.wg-style .color-field-open,.mt-page :is(.wg-style .property-field input,.wg-sentence .wg-number){height:44px}
   .wg-background p{line-height:44px}

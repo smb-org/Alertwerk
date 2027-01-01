@@ -1,30 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { checkWebPageAddress } from "../../shared/web-page";
-import { WIDGET_NAME_MAX, type WidgetKindInfo, type WidgetView } from "../../shared/widgets";
+import type { WidgetView } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { useWidgetWrites } from "./widget-data";
 import { addressSavedText } from "./widget-texts";
-
-/** Feld und Code eines Fehlers, von der eigenen Prüfung oder vom Server. */
-export type Problems = Partial<Record<string, string>>;
+import { changesOf, problemsOf, withoutProblemsAt, type Problems, type WidgetFields } from "./widget-values";
 
 /** `id`, `record_id` und `revision` sind der Stand, mit dem die Eingabe begann: Gegen ihn wird gespeichert. */
 export type WidgetDraft<Fields> = Fields & Pick<WidgetView, "id" | "record_id" | "revision" | "name" | "address_revision">;
 
-/** Womit sich die Formulare der Arten unterscheiden. */
-export interface WidgetFields<Fields> {
-  /** Die Eingaben zu gespeicherten Einstellungen. Kann der Server sie nicht lesen, liefert er `{}`. */
-  read(settings: Record<string, unknown>): Fields;
-  /** Die Einstellungen zu den Eingaben, geprüft wie auf dem Server. */
-  check(fields: Fields): ReturnType<WidgetKindInfo["validate"]>;
-  /** Die eingegebene Adresse einer Art, die eine hat, ohne Leerraum am Rand; leer heißt unverändert. */
-  address?(fields: Fields): string;
-}
-
 /** Ob etwas verloren ginge, wenn das Formular jetzt verschwindet, und ob es gerade gespeichert wird. */
-export interface WidgetInput { isDirty: boolean; isSaving: boolean }
+interface WidgetInput { isDirty: boolean; isSaving: boolean }
 export const noInput: WidgetInput = { isDirty: false, isSaving: false };
 
 /** Was das Formular jeder Art bekommt. Ohne `widget` hat es jemand gelöscht. */
@@ -107,47 +94,14 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
   const edit = (patch: Partial<WidgetDraft<Fields>>) => {
     if (!draft) return;
     setDraft({ ...draft, ...patch });
-    // Ein abgelehntes `items[2].text` ist mit jeder Änderung an `items` erledigt.
-    setRefused((current) => Object.fromEntries(Object.entries(current)
-      .filter(([field]) => !field.split(/[.[]/u).some((part) => Object.hasOwn(patch, part)))));
+    setRefused((current) => withoutProblemsAt(current, patch));
   };
   return { draft, edit, problems: draft ? { ...refused, ...problemsOf(draft, fields) } : {} as Problems };
-}
-
-/** `Number` läse auch „0x5“ und „1e1“. */
-export function wholeNumber(text: string): number {
-  return /^[0-9]{1,4}$/u.test(text.trim()) ? Number(text) : Number.NaN;
 }
 
 function draftOf<Fields>({ id, record_id, revision, name, settings, address_revision }: WidgetView,
   fields: WidgetFields<Fields>): WidgetDraft<Fields> {
   return { id, record_id, revision, name, address_revision, ...fields.read(settings) };
-}
-
-function problemsOf<Fields>(draft: WidgetDraft<Fields>, fields: WidgetFields<Fields>): Problems {
-  const name = draft.name.trim();
-  const checked = fields.check(draft);
-  const address = fields.address?.(draft);
-  const page = address ? checkWebPageAddress(address, window.location.hostname) : null;
-  return {
-    ...(page && !page.ok ? { address: page.code } : {}),
-    ...(name.length === 0 || name.length > WIDGET_NAME_MAX ? { name: "text" } : {}),
-    ...(checked.ok ? {} : Object.fromEntries(checked.fields.map(({ field, code }) => [field, code])))
-  };
-}
-
-/** Nur Geändertes; die Einstellungen ersetzt der Server als Ganzes, sie gehen deshalb vollständig mit. */
-function changesOf<Fields>(draft: WidgetDraft<Fields>, began: WidgetDraft<Fields> | undefined, fields: WidgetFields<Fields>):
-  { name?: string; settings?: Record<string, unknown>; address?: string } {
-  const address = fields.address?.(draft);
-  const name = draft.name.trim();
-  const now = fields.check(draft);
-  const before = began && fields.check(began);
-  return {
-    ...(address ? { address } : {}),
-    ...(name === began?.name ? {} : { name }),
-    ...(!now.ok || (before?.ok && isEqual(now.settings, before.settings)) ? {} : { settings: now.settings })
-  };
 }
 
 function refusedFields(error: unknown): Problems {

@@ -21,6 +21,12 @@ export const focusSelection = (options?: FocusOptions): boolean =>
 
 export const focusSettings = (): boolean => focusFirst([SETTINGS_HEADING, "[data-scene-toggle=settings]"]);
 
+const CONTENT = `${SETTINGS} [data-scene-content]`;
+
+/** In den Inhalt des gewählten Widgets: sein erstes Feld, sonst sein erster Knopf. */
+export const focusContent = (): boolean => focusFirst([`${CONTENT} :is(input,textarea,select):not(:disabled)`,
+  `${CONTENT} button:not(:disabled)`, SETTINGS_HEADING, "[data-scene-toggle=settings]"]);
+
 export const focusRow = (target: SceneTarget): boolean =>
   focusFirst([`[data-scene-list] .scene-list-row[data-target-id="${String(target)}"]`]);
 

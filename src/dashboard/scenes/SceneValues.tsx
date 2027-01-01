@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
@@ -10,7 +10,7 @@ import { alertKindText, isSavedShown, widgetSwitch } from "./scene-chosen";
 import type { HeldElement } from "./scene-draft";
 import { lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { NOT_ON_STAGE_TEXT, REMOVE_LABEL, switchText, TOPFI_KIND_TEXT, topfiLimitText } from "./scene-texts";
-import { AlertDetails, TopfiDetails, WidgetDetails } from "./SceneDetails";
+import { AlertDetails, TopfiDetails } from "./SceneDetails";
 import { SceneIcon } from "./SceneIcon";
 import { SettingsHead } from "./SettingsHead";
 import type { SceneEdits } from "./use-scene-draft";
@@ -35,19 +35,23 @@ interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "ho
   /** Nimmt Alerts oder ein Widget aus der Szene. */
   onTakeOut: (targets: readonly SceneTarget[]) => void;
   onOpen: (alert: EditorAlert) => void;
-  onOpenWidget: (id: number) => void;
+  /** Der Inhalt des gewählten Widgets. */
+  widgetContent: ReactNode;
   onOpenTopfiSettings: () => void;
 }
 
 const fields = [{ key: "x", name: "x", label: "X" }, { key: "y", name: "y", label: "Y" }, { key: "sw", name: "width", label: "Breite" }] as const;
 
+/** Felder, die Getipptes erst beim Verlassen übernehmen: die Zahlen zum Platz und die Farben im Inhalt. */
+const COMMITS_ON_BLUR = "[data-scene-field],[data-scene-content] .color-field input";
+
 /** Ein Griff auf die Bühne und „Speichern“ übernehmen zuerst den getippten Wert; sonst ginge er verloren. */
-export function commitFocusedNumber(): void {
+export function commitFocusedField(): void {
   const focused = document.activeElement;
-  if (focused instanceof HTMLInputElement && focused.dataset.sceneField) focused.blur();
+  if (focused instanceof HTMLInputElement && focused.matches(COMMITS_ON_BLUR)) focused.blur();
 }
 
-/** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und der Weg zu seinem Inhalt. */
+/** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und sein Inhalt oder der Weg dorthin. */
 export function SceneValues(props: SceneValuesProps) {
   const { sceneKey, sceneSize, alerts, widgets, selectedId, onTargets, frameOf, placeOf, topfiFrame, saved, isReady, isLocked, hold,
     place, onSwitch, onTakeOut } = props;
@@ -61,7 +65,7 @@ export function SceneValues(props: SceneValuesProps) {
   const isOn = onTargets.has(selectedId);
   const switched = widget ? widgetSwitch(widget, isOn, isSavedShown(saved.widgets, widget, sceneKey))
     : { reason: null, isBlocked: false };
-  const reason = isOn ? null : switched.reason;
+  const { reason } = switched;
   const usedBy: ReadonlyArray<{ name: string; event?: string }> = alert?.used_by ?? [];
 
   return <div className="scene-chosen" data-scene-values={selectedId}>
@@ -75,11 +79,11 @@ export function SceneValues(props: SceneValuesProps) {
         <div className="scene-chosen-switch-row">
           <button type="button" role="switch" className="scene-switch" aria-checked={isOn}
             aria-disabled={isLocked || switched.isBlocked || undefined} aria-describedby={reason === null ? undefined : reasonId}
-            {...onceClicked(() => { if (isLocked || switched.isBlocked) return; commitFocusedNumber(); onSwitch([selectedId], !isOn); })}>
+            {...onceClicked(() => { if (isLocked || switched.isBlocked) return; commitFocusedField(); onSwitch([selectedId], !isOn); })}>
             {switchText(alert ? "alert" : "widget", isOn)}</button>
           <button type="button" className="scene-link" data-scene-remove aria-label={`${REMOVE_LABEL}: ${name}`}
             aria-disabled={isLocked || undefined}
-            {...onceClicked(() => { if (isLocked) return; commitFocusedNumber(); onTakeOut([selectedId]); })}>{REMOVE_LABEL}</button>
+            {...onceClicked(() => { if (isLocked) return; commitFocusedField(); onTakeOut([selectedId]); })}>{REMOVE_LABEL}</button>
         </div>
         {!isOn && <p className="scene-settings-note">{NOT_ON_STAGE_TEXT}</p>}
         {reason !== null && <p id={reasonId} className="scene-settings-note">{reason}</p>}
@@ -93,7 +97,7 @@ export function SceneValues(props: SceneValuesProps) {
     </div>
     {alert ? <AlertDetails key={alert.id} alert={alert} sceneKey={sceneKey} scenes={props.scenes} media={props.media}
       mainSize={props.mainSize} active={props.active} isLocked={isLocked} onOpen={props.onOpen} />
-      : widget ? <WidgetDetails widget={widget} sceneKey={sceneKey} scenes={props.scenes} isLocked={isLocked} onOpen={props.onOpenWidget} />
+      : widget ? props.widgetContent
         : <TopfiDetails onOpen={props.onOpenTopfiSettings} />}
   </div>;
 }

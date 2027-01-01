@@ -133,15 +133,16 @@ describe("Rechts: Wechsel beim Tippen", () => {
 });
 
 describe("Rechts: ein Widget", () => {
-  it("nennt Art, Schalter und wo der Inhalt noch gilt, und führt zu „Widgets“", async () => {
+  it("nennt Art, Schalter und wo der Inhalt noch gilt, und stellt ihn hier ein", async () => {
     await openScene("main");
     pick("widget:7");
-    expect(headings("Wortliste")).toEqual(["Wortliste", "In dieser Szene", "Inhalt"]);
+    expect(headings("Wortliste")).toEqual(["Wortliste", "In dieser Szene", "Inhalt",
+      "Im Chat bedienen Streamer und Mods · !hotwordszeigen", "Füllwörter und Bots keine Füllwörter · 1 Botzeigen"]);
     expect(panel("Wortliste")).toHaveTextContent("Hot Words");
     expect(panel("Wortliste")).toHaveTextContent("Gilt überall, auch in IRL.");
     expect(stateSwitch("Wortliste")).toHaveAccessibleName("An in dieser Szene");
-    fireEvent.click(within_("Wortliste").getByRole("button", { name: "Unter „Widgets“ einstellen" }));
-    expect(server.widgetsOpened).toEqual([7]);
+    expect(within_("Wortliste").getByRole("textbox", { name: "Name, auch im Overlay" })).toHaveValue("Wortliste");
+    expect(within_("Wortliste").queryByRole("button", { name: /„Widgets“/u })).toBeNull();
     fireEvent.click(stateSwitch("Wortliste"));
     expect(stateSwitch("Wortliste")).toHaveAccessibleName("Aus in dieser Szene");
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "false");

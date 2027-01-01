@@ -1,5 +1,5 @@
 {
-  "a": ["abstaende", "alert-ablauf", "canvas-handles", "fremde-seite", "szenen-aufbau", "szenen-hinzufuegen", "szenen-overlay", "zuschnitt-abnahmen"],
+  "a": ["abstaende", "alert-ablauf", "canvas-handles", "fremde-seite", "szenen-aufbau", "szenen-hinzufuegen", "szenen-inhalt", "szenen-overlay", "zuschnitt-abnahmen"],
   "b": ["capture-readme-shots", "capture-settings-shots", "changes", "channel-header", "composition-editor", "ebenen-gruppen", "editor-shortcuts", "stimme-nach-video", "topfi-overlay"],
   "c": ["react-shell", "rules-editor", "scene", "settings", "widgets", "widgets-overlay"],
   "d": ["farbwaehler", "lautheit", "persoenliche-videos", "sprachausgabe-editor", "stage", "stimme-im-editor", "szenen-ansicht", "szenen-testen", "zuschnitt-queue"]

@@ -1,9 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import type { AlertDocument } from "../../src/shared/types";
 import { addHere, alertWith, contents, eye, holdQuestion, irl, openScene, pointer, removeAt, row, save, scene, server, startServer, target,
-  type } from "./scene-editor-utils";
+  type, widget } from "./scene-editor-utils";
 import { resizeTo } from "./test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (original) => (await import("./live-ask-mock")).mockLiveAsk(await original()));
@@ -133,6 +134,34 @@ describe("Fenster „Alert testen“", () => {
       fireEvent.click(row("41")!);
       await press("Schließen");
       expect(document.querySelector("[data-scene-settings] [inert]")).toBeNull();
+    });
+
+    it("nimmt ein offenes Fenster über der Spalte aus: Bildauswahl und Farbwähler", async () => {
+      const place = { x: 10, y: 20, sw: 20 };
+      server.widgets = [widget([{ overlay: "main", place }], { kind: "text_image", name: "Banner", chat: "not_needed",
+        settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Hallo" }] } })];
+      await openScene("main");
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        // Beide öffnen nach oben und stehen dann auf der Höhe des Fensters „Alert testen“.
+        const [top, height] = this.closest(".image-window,[data-color-picker]") ? [50, 30] : this.matches("[data-scene-field]") ? [150, 36]
+          : this.closest("[data-scene-content]") ? [400, 36] : this.matches("[data-scene-test-window]") ? [0, 300] : [0, 0];
+        return { x: 0, y: top, left: 0, top, right: 280, bottom: top + height, width: 280, height, toJSON: () => ({}) };
+      });
+      fireEvent.click(row("widget:7")!);
+      openTest();
+      const covered = () => screen.getByLabelText("Banner X %");
+      fireEvent.click(screen.getByRole("button", { name: "Bild wählen" }));
+      await settle();
+      expect(isReachable(screen.getByRole("option", { name: "Kein Bild" }))).toBe(true);
+      expect(isReachable(covered())).toBe(false);
+      fireEvent.keyDown(screen.getByRole("option", { name: "Kein Bild" }), { key: "Escape" });
+      fireEvent.click(screen.getByRole("button", { name: /^Schrift und Farben/u }));
+      fireEvent.click(screen.getByRole("button", { name: "Farbe wählen" }));
+      await settle();
+      const picker = document.querySelector("[data-color-picker]")!;
+      expect(picker.querySelectorAll("button,[tabindex='0']").length).toBeGreaterThan(0);
+      expect(picker.querySelectorAll("[inert]")).toHaveLength(0);
+      expect(isReachable(covered())).toBe(false);
     });
 
     it("lässt die Felder bedienbar, wo sie zu sehen sind: unter einem niedrigen Fenster und in einer Spalte", async () => {

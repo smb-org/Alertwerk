@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { useWrite } from "../../src/dashboard/data/writes";
@@ -63,6 +63,21 @@ describe("Eine Frage je Aktion", () => {
     await confirmQuestion();
     expect(fn).not.toHaveBeenCalled();
     expect(question()).toBeInTheDocument();
+  });
+
+  it("nennt beim Speichern eines Entwurfs bei laufendem Stream auch dessen Hinweis und fragt ohne Stream nicht", async () => {
+    writer("save");
+    const save = vi.fn(async () => undefined);
+    const confirm = vi.fn();
+    vi.stubGlobal("confirm", confirm);
+    act(() => { void saveWithLiveAsk(save, "Gilt auch in IRL."); });
+    expect(question()).toBeInTheDocument();
+    expect(screen.getByText("Gilt auch in IRL.")).toBeInTheDocument();
+    await confirmQuestion();
+    expect(save).toHaveBeenCalledOnce();
+    cleanup();
+    await expect(saveWithLiveAsk(save, "Gilt auch in IRL.")).resolves.toBe("saved");
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it.each([["Zurückholen: alt.png", "restore"], ["Endgültig löschen: alt.png", "purge"]])(

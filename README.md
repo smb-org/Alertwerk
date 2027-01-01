@@ -10,8 +10,8 @@ Das Dashboard unter `/settings/<channel_id>` hat acht Orte: **Live** (Pult, Erei
 ![Linienplan: je Ereignis eine Linie mit ihren Regeln](docs/screenshots/02-linienplan.jpg)
 ![Regel als Satz mit Bedingungen und Anteilen](docs/screenshots/03-regel.jpg)
 ![Alert-Editor mit Ebenen, Bühne und Zeitleiste](docs/screenshots/04-alert-editor.jpg)
-![Szene mit Alerts und Widgets, rechts die Einstellungen des gewählten Alerts](docs/screenshots/05-szene.jpg)
-![Fenster „Hinzufügen“: Vorhandenes in die Szene holen](docs/screenshots/06-szene-hinzufuegen.jpg)
+![Szene mit Alerts und Widgets, rechts Platz und Inhalt des gewählten Sponsor-Banners](docs/screenshots/05-szene.jpg)
+![Fenster „Hinzufügen“: Vorhandenes in die Szene holen oder ein Widget neu anlegen](docs/screenshots/06-szene-hinzufuegen.jpg)
 ![Widgets: links die Liste, rechts ein Sponsor-Banner mit Vorschau und Einträgen](docs/screenshots/07-widgets.jpg)
 
 ## Architektur im Überblick
@@ -103,9 +103,9 @@ Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medie
 
 ## Szenen und OBS
 
-Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Ein neuer Alert oder ein neues Widget liegt noch in keiner Szene: Öffne die Szene, hol es über „Hinzufügen“ hinein und speichere. Die Adresse steht in der Liste und in den Einstellungen der Szene unter „URL kopieren“.
+Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Ein neuer Alert oder ein neues Widget liegt noch in keiner Szene: Öffne die Szene, hol es über „Hinzufügen“ hinein und speichere. Dort legst du Widgets auch neu an und stellst ihren Inhalt ein; er gilt in allen Szenen, in denen das Widget liegt. Die Adresse steht in der Liste und in den Einstellungen der Szene unter „URL kopieren“.
 
-Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, entfernen, Größe) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt alles zurück. Im Pult schaltet ein Widget weiter sofort.
+Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, entfernen, Größe, Inhalt eines Widgets) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt alles zurück. Im Pult schaltet ein Widget weiter sofort.
 
 **Fremde Seite:** Unter **Widgets** wird die `https`-Adresse eines Dienstes zum Widget, das du je Szene platzierst, ein- und ausblendest. Die Adresse zeigt Alertwerk nach dem Speichern nicht mehr, und sie steht weder im Export noch im Verlauf. In OBS darf die Browserquelle dafür keine höheren Seitenberechtigungen haben als „Lesezugriff auf OBS-Statusinformation“ (die Voreinstellung).
 

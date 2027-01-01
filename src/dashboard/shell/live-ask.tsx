@@ -87,9 +87,12 @@ export function confirmLive(kind: LiveKind, message?: string,
 /** Wie ein „Speichern“ ausging. `cancelled`: Die Rückfrage wurde verneint. Was scheiterte, ist schon gemeldet. */
 export type SaveResult = "saved" | "cancelled" | "failed";
 
-/** Ein „Speichern“: eine Frage, egal wie viele Schreibvorgänge `save` auslöst; jedem gibt es sein `confirmed` mit. */
-export async function saveWithLiveAsk(save: (confirmed?: true) => Promise<void>): Promise<SaveResult> {
-  const ok = confirmLive("save");
+/**
+ * Ein „Speichern“: eine Frage, egal wie viele Schreibvorgänge `save` auslöst; jedem gibt es sein `confirmed` mit. `note` steht
+ * mit in der Frage; ohne Stream fragt auch damit niemand.
+ */
+export async function saveWithLiveAsk(save: (confirmed?: true) => Promise<void>, note?: string): Promise<SaveResult> {
+  const ok = note === undefined ? confirmLive("save") : confirmLive("save", note, () => true);
   if (ok !== true && !(await ok)) return "cancelled";
   try { await save(true); } catch { return "failed"; }
   return "saved";

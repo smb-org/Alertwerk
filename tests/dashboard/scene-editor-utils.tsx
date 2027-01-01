@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
@@ -9,7 +10,7 @@ import { useScenes } from "../../src/dashboard/scenes/scene-data";
 import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
 import type { SceneRequest } from "../../src/dashboard/scenes/scene-geometry";
 import { useSceneConfig, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
-import { useSceneDraft, type AlertsResponse, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-draft";
+import { useSceneDraft, type AlertsResponse, type SceneEdits, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-draft";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -17,8 +18,8 @@ import { useWidgets } from "../../src/dashboard/widgets/widget-data";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import type { AlertPlaceInfo, OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import type { AlertFrame } from "../../src/shared/types";
-import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
-import { applyContent } from "./scene-content-server";
+import { DEFAULT_WIDGET_PLACE, widgetKindInfo, type WidgetView } from "../../src/shared/widgets";
+import { applyContent, storedAddresses } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
@@ -50,9 +51,12 @@ export const server = {
   gate: null as Promise<void> | null,
   refuse: null as ((call: Sent) => Response | null) | null,
   /** Beantwortet jeden Leseaufruf anders. */
-  misread: null as ((path: string) => Response | null) | null,
+  misread: null as ((path: string) => Response | Promise<Response> | null) | null,
   topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: [] as number[]
 };
+
+/** Der Entwurf des offenen Editors, für das, was noch kein Feld hat. */
+export const editor = { edits: null as SceneEdits | null };
 
 export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo[] = [], patch: Partial<EditorAlert> = {}): EditorAlert {
   const base = sceneAlert();
@@ -76,6 +80,7 @@ function answerWrite(call: Sent): Response {
   if (special) return special;
   const { path, body } = call;
   if (path === "/test") return Response.json({ ok: true });
+  if (path === "/widgets" && call.method === "POST") return Response.json(createWidget(String(body.kind), String(body.name)));
   const content = /^\/overlays\/([^/]+)\/content$/u.exec(path);
   if (content) return saveContent(content[1]!, body as SceneContent);
   if (path === "/config") return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize }, scene_bg: body.scene_bg }, revision: 2 });
@@ -94,8 +99,17 @@ export const widget = (places: WidgetView["places"], patch: Partial<WidgetView> 
   place: places.find(({ overlay }) => overlay === "main")?.place ?? DEFAULT_WIDGET_PLACE, places,
   shown_in: places.some(({ overlay }) => overlay === "main") ? ["main"] : [], live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, content_print: "abdruck", address_host: null, address_revision: null, ...patch });
 
+/** Wie die Route: Das Neue liegt in keiner Szene. */
+export function createWidget(kind: string, name: string): WidgetView {
+  const id = Math.max(0, ...server.widgets.map((item) => item.id)) + 1;
+  const created = widget([], { id, record_id: `rec-new-${String(id)}`, revision: 1, kind, name, settings: { ...widgetKindInfo(kind)!.defaults() } });
+  server.widgets = [...server.widgets, created];
+  return created;
+}
+
 /** Gehört in `beforeEach`; aufgeräumt wird mit `vi.restoreAllMocks` und `vi.unstubAllGlobals`. */
 export function startServer(): void {
+  storedAddresses.clear();
   Object.assign(server, {
     scenes: [scene(), irl()],
     // In „IRL“ liegt er auch, dort ist er aus.
@@ -112,8 +126,13 @@ export function startServer(): void {
     if (method !== "GET") {
       const call = { method, path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
       server.sent.push(call);
-      await server.gate;
-      return answerWrite(call);
+      const answer = Promise.resolve(server.gate).then(() => answerWrite(call));
+      const { signal } = init;
+      if (!signal) return answer;
+      // Wie `fetch`: Nach dem Abbruch kommt nichts mehr an, der Server arbeitet trotzdem weiter.
+      return Promise.race([answer, new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      })]);
     }
     server.reads.push(path);
     const special = server.misread?.(path);
@@ -134,6 +153,8 @@ export function startServer(): void {
   });
 }
 
+const openWidget = (id: number): void => { server.widgetsOpened.push(id); };
+
 /** Der Editor mit einer beliebigen Szene, ohne die Seite darum. */
 function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownStore: EditorStore; request?: SceneRequest }) {
   const api = "/api/c/1234";
@@ -148,12 +169,13 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const shown = list?.find(({ key }) => key === sceneKey);
   const edits = useSceneDraft({ channelId: "1234", store: ownStore, active: true, backgroundPending: config.backgroundPending,
     shown: { key: sceneKey, state: shown || sceneKey === "main" ? "ready" : list ? "gone" : "loading" },
-    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery });
+    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery, onOpenWidget: openWidget });
+  useEffect(() => { editor.edits = edits; });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
       alerts={edits.alerts} media={server.media} topfiSubtitles config={config} edits={edits} testSource={testSource} onOpenList={() => undefined}
       onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }}
-      onOpenWidget={(id) => { server.widgetsOpened.push(id); }} />
+      onOpenWidget={openWidget} />
     <SaveBar activeSection="scene" />
     <Toasts />
   </>;

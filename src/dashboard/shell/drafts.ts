@@ -12,6 +12,8 @@ export interface DraftEntry {
   /** Weitere beiseitegelegte Entwürfe, der Weg zum nächsten und ob der eigene gerade nicht zu sehen ist. */
   others?: number;
   next?: () => void;
+  /** Steht in der Rückfrage bei laufendem Stream: was das Speichern außerdem betrifft. */
+  liveNote?: string;
   unseen?: boolean;
   /** `confirmed` kommt von der Rückfrage bei laufendem Stream und gehört zu genau diesem Speichern. */
   save: (confirmed?: true) => Promise<void>;
@@ -43,7 +45,7 @@ export function getDraftSnapshot(): ReadonlyMap<string, RegisteredDraft> {
 
 export function registerDraft(sectionId: string, draft: DraftEntry): () => void {
   // Jedes „Speichern“ läuft hier durch: bei laufendem Stream genau eine Rückfrage.
-  const entry = { ...draft, save: () => saveWithLiveAsk(draft.save) };
+  const entry = { ...draft, save: () => saveWithLiveAsk(draft.save, draft.liveNote) };
   entries = new Map(entries).set(sectionId, entry);
   publishDrafts();
   return () => {

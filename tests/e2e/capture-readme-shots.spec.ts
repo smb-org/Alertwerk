@@ -313,8 +313,10 @@ test("captures the README images", async ({ page, context }) => {
   await page.goto(settings);
   await openScene(page);
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
-  await page.locator(".scene-list-row[data-target-id]").filter({ hasText: "Raid-Banner" })
+  await page.locator(".scene-list-row[data-target-id]").filter({ hasText: "Sponsor-Banner" })
     .locator(".scene-list-title").click();
+  // Rechts steht der Inhalt des Widgets, samt Feldern.
+  await expect(page.locator("[data-scene-content]")).toBeVisible();
   await settle(page);
   await shot(page, "05-szene");
 

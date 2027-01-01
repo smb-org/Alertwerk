@@ -15,6 +15,9 @@ dialog{border:1px solid var(--color-float-line);box-shadow:var(--shadow)}
 /* Felder sind dunkle Vertiefungen: Feld und Fenster sehen nie gleich aus. */
 .float.float :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea){background-color:var(--color-ground);border-color:var(--color-float-line)}
 .float .float-title,.float-title{margin:0;text-transform:none;letter-spacing:normal;color:var(--color-ink);font-size:18px;font-weight:700;line-height:1.25}
+/* Rollende Liste in einem Fenster: Unten steht noch etwas (`markMore` in shell/float-window.ts). */
+.more-below{position:relative}
+.more-below[data-more]::after{position:absolute;right:12px;bottom:0;left:0;display:flex;align-items:flex-end;justify-content:center;height:44px;padding-bottom:3px;background:linear-gradient(transparent,var(--color-float) 62%);color:var(--color-muted);font-size:12px;font-weight:600;pointer-events:none;content:"weiter unten mehr"}
 /* Meldungen, die sich über den Inhalt legen. */
 .mt-index>.mt-feedback:not(:empty){border:1px solid var(--color-float-line);background:var(--color-float);box-shadow:var(--shadow)}
 /* Der Auslöser bleibt sichtbar aktiv, solange sein Fenster offen ist. */

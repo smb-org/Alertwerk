@@ -2,6 +2,7 @@ import { openLine, openView, openScene } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { layoutOf } from "./layout";
 import { placeTopfi, switchAlert } from "./scene-content";
 import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
@@ -1722,3 +1723,23 @@ test("every floating window closes on a click beside it and nothing jumps", asyn
         body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id }) });
     }
   });});
+
+for (const [width, height] of [[1519, 739], [1519, 860], [1100, 739], [1100, 860], [1280, 900], [1920, 1080], [390, 844], [360, 740]] as const) {
+  test(`the test pads break no word at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openView(page, "desk");
+    await expect(page.locator("[data-test-pad]").first()).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const broken = await page.locator("[data-test-pad] span").evaluateAll((labels) => labels.flatMap((label) => {
+      const node = label.firstChild!;
+      return [...node.textContent!.matchAll(/[^ -]+/gu)].filter(({ 0: word, index }) => {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + word.length);
+        return range.getClientRects().length > 1;
+      }).map(({ 0: word }) => word);
+    }));
+    expect(broken).toEqual([]);
+    expect((await layoutOf(page)).sideways).toEqual([]);
+  });
+}

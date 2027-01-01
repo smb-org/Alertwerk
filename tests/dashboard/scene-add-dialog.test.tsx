@@ -24,9 +24,9 @@ const addButton = () => document.querySelector<HTMLButtonElement>("[data-scene-a
 const dialog = () => screen.queryByRole("dialog");
 const inDialog = () => within(screen.getByRole("dialog"));
 const search = () => inDialog().getByRole("searchbox") as HTMLInputElement;
-const items = () => [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] [data-item], dialog [data-item]")];
-const itemNames = () => [...new Set(items())].map((item) => item.querySelector("strong")!.textContent);
-const item = (name: string) => [...items()].find((found) => found.querySelector("strong")!.textContent === name)!;
+const items = () => [...document.querySelectorAll<HTMLButtonElement>("dialog .scene-add-have [data-item]")];
+const itemNames = () => items().map((item) => item.querySelector("strong")!.textContent);
+const item = (name: string) => items().find((found) => found.querySelector("strong")!.textContent === name)!;
 const key = (name: string, on: Element = document.activeElement!) => fireEvent.keyDown(on, { key: name });
 const status = () => document.querySelector("[data-scene-announce]")!;
 async function open(sceneKey = "main") {
@@ -76,13 +76,14 @@ describe("Knopf", () => {
 });
 
 describe("Fenster", () => {
-  it("zeigt Vorhandenes in Gruppen, die zwei Sätze zum Neuanlegen und den Hinweis zum Speichern", async () => {
+  it("zeigt Vorhandenes in Gruppen, „Neu anlegen“ und den Hinweis zum Speichern", async () => {
     await open();
     expect(focused()).toBe(search());
     expect(search()).toHaveAttribute("placeholder", "Widgets und Alerts suchen");
     expect(inDialog().getByRole("heading", { name: "Vorhandenes dazuholen" })).toBeInTheDocument();
     expect(inDialog().getByRole("heading", { name: "Neu anlegen" })).toBeInTheDocument();
-    expect(screen.getByRole("dialog")).toHaveTextContent("Neue Widgets legst du unter „Widgets“ an.");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Widgets legst du unter „Widgets“ an.");
+    expect(inDialog().getByRole("group", { name: "Widgets neu anlegen" })).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toHaveTextContent("Neue Alerts legst du unter „Alerts“ an.");
     expect(screen.getByRole("dialog")).toHaveTextContent("In der Szene gilt alles erst mit „Speichern“.");
     expect(itemNames()).toEqual(["Topfi", "Wortliste", "Sub"]);
@@ -162,7 +163,11 @@ describe("Tastatur", () => {
     key("ArrowDown");
     expect(focused()).toBe(item("Wortliste"));
     key("ArrowDown");
+    expect(focused()).toBe(item("Sub"));
+    // Dahinter folgen die Arten unter „Neu anlegen“.
     key("ArrowDown");
+    expect(focused()).toHaveAttribute("data-add-kind", "text_image");
+    key("ArrowUp");
     expect(focused()).toBe(item("Sub"));
     key("ArrowUp");
     key("ArrowUp");
@@ -280,9 +285,9 @@ describe("Schmal", () => {
     await open();
     const tabs = inDialog().getByRole("group", { name: "Spalte wählen" });
     expect(within(tabs).getByRole("button", { name: /^Vorhandenes/u })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("Neue Widgets legst du unter „Widgets“ an.")).not.toBeVisible();
-    fireEvent.click(within(tabs).getByRole("button", { name: "Neu anlegen" }));
-    expect(screen.getByText("Neue Widgets legst du unter „Widgets“ an.")).toBeVisible();
+    expect(screen.queryByText("Neue Alerts legst du unter „Alerts“ an.")).not.toBeVisible();
+    fireEvent.click(within(tabs).getByRole("button", { name: /^Neu anlegen ?3$/u }));
+    expect(screen.getByText("Neue Alerts legst du unter „Alerts“ an.")).toBeVisible();
     expect(item("Sub")).not.toBeVisible();
   });
 });

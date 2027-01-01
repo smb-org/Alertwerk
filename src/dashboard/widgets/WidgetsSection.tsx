@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
 import { toastDeleted } from "../changes/restore";
@@ -15,8 +15,9 @@ import { TextImageForm } from "./TextImageForm";
 import { WebPageForm } from "./WebPageForm";
 import { useWidgets, useWidgetWrites } from "./widget-data";
 import { noInput, type WidgetFormProps } from "./widget-draft";
+import { setWidgetHolds, useWidgetHolds } from "./widget-holds";
 import { widgetScenes } from "./widget-scenes";
-import { kindFullText, widgetErrorText, widgetGoneText } from "./widget-texts";
+import { heldInSceneText, kindFullText, widgetErrorText, widgetGoneText } from "./widget-texts";
 import { WidgetSwitch } from "./WidgetSwitch";
 import "../styles/widgets.css";
 
@@ -55,6 +56,12 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
     ? (scenes ?? []).filter(({ key }) => !widget.places.some(({ overlay }) => overlay === key)) : [];
   /** Mit einer Szene steht der Sprung im Kopf, ab zwei in der Zeile darunter. */
   const hasHeadJump = places?.isMulti === false && !isNowhere;
+  // Dieselbe Auskunft, die auch das Wechseln sperrt: geändert, getippt und nicht hinzugefügt, oder gerade am Speichern.
+  const heldHere = current && (isDirty || isSaving) ? current.record_id : null;
+  useLayoutEffect(() => setWidgetHolds({ form: heldHere }), [heldHere]);
+  useLayoutEffect(() => () => setWidgetHolds({ form: null }), []);
+  const { scene: holdingScene } = useWidgetHolds();
+  const heldInScene = widget && holdingScene?.widgets.includes(widget.record_id) ? holdingScene.key : null;
   const currentKey = current && `${current.kind}:${String(current.id)}`;
   useEffect(() => () => clearConflictToast("widgets"), [currentKey]);
   // Beim Anlegen und Löschen wird der Entwurf am Ende verworfen: Solange nimmt die Seite keine Eingabe an.
@@ -92,7 +99,7 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
       discardDraft("widgets");
       setSelected(created);
       toast("Widget angelegt.");
-      window.requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-widget-name]")?.focus({ preventScroll: true }));
+      window.requestAnimationFrame(() => editorRef.current?.querySelector<HTMLElement>("[data-widget-name]")?.focus({ preventScroll: true }));
       revealStacked(() => editorRef.current);
     } catch (error) { setAddError(widgetErrorText(error, kind)); }
   }
@@ -141,7 +148,13 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
           ? <WidgetSwitch channelId={channelId} widget={widget} scenes={scenes}
             onPlace={others.length > 0 ? undefined : () => onPlaceInScene(widget.id)} />
           : <p className="wg-switch" role="status">{widgetGoneText}</p>}
-        <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />
+        {widget && heldInScene !== null && <div className="wg-scenes">
+          <p role="status">{heldInSceneText(scenes?.find(({ key }) => key === heldInScene)?.name)}</p>
+          <button type="button" onClick={() => onPlaceInScene(widget.id, heldInScene)}>Zur Szene</button>
+        </div>}
+        <div inert={heldInScene !== null}>
+          <WidgetForm kind={current.kind} channelId={channelId} widget={widget} onInput={setInput} />
+        </div>
       </article>
     </div> : hasFailed ? <section className="mt-state" role="alert">
       <h2>Widgets konnten nicht geladen werden.</h2>

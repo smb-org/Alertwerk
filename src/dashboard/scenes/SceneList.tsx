@@ -197,10 +197,14 @@ export function SceneList({ sceneKey, inScene, rows, selectedId, selection, pick
 
 /** Unter dem Namen: die erste Änderung als Marke, sonst der Zustand. Alles zusammen steht im Titel und im Namen der Zeile. */
 function RowState({ row }: { row: SceneRow }) {
-  const { target, marks, state, reason, nowhere, isNewlyNowhere, status } = row;
+  const { target, marks, invalid, state, reason, nowhere, isNewlyNowhere, status } = row;
   const title = rowTitle(row);
   if (isNewlyNowhere && status !== "taken_out") {
     return <span className="scene-list-sub scene-nowhere" title={title}><Icon name="warning" size={14} />{nowhere}</span>;
+  }
+  if (invalid !== null) {
+    return <span className="scene-list-sub scene-nowhere" title={title}><Icon name="warning" size={14} />{invalid}
+      {reason && <span id={reasonId(target)} className="sr-only">{reason}</span>}</span>;
   }
   // Neben einer Marke ist für mehr kein Platz. Nur der Grund bleibt im Dokument, weil das Auge auf ihn zeigt.
   const isMarked = marks.length > 0 && status === "here";
