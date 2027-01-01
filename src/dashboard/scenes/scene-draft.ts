@@ -446,14 +446,19 @@ function sentItem<T extends ElementDraft>(entry: T): Omit<T, "name"> | Pick<T, "
   return rest;
 }
 
-/** `null`, wenn sich an der Zeile nichts ändert. Die Größe gehört zu keiner Zeile (`draft.size`). */
-export function rowChange(draft: SceneDraft, saved: SceneData, target: ElementRef): RowChange | null {
+/** Alles, was sich an der Zeile ändert, das Wichtigste zuerst. Die Größe gehört zu keiner Zeile (`draft.size`). */
+export function rowChanges(draft: SceneDraft, saved: SceneData, target: ElementRef): RowChange[] {
   const pruned = pruneDraft(draft, saved);
-  if (target.kind === "topfi") return !pruned.topfi ? null : pruned.topfi.placed ? "moved_here" : "moved";
+  if (target.kind === "topfi") {
+    const { topfi } = pruned;
+    return !topfi ? [] : [...(topfi.placed ? ["moved_here" as const] : []), ...(hasPlace(topfi) ? ["moved" as const] : [])];
+  }
   const entry: AnyDraft | undefined = pruned[listOf[target.kind]][target.record_id];
-  if (!entry || entry.isResting) return null;
-  if (entry.placed !== undefined) return entry.placed ? "added" : "taken_out";
-  if (isTakenOutElsewhere(pruned, saved, target)) return "taken_out_elsewhere";
+  if (!entry || entry.isResting) return [];
+  // Platz und Auge eines Hinzugefügten gehören zum Hinzufügen.
+  if (entry.placed !== undefined) return [entry.placed ? "added" : "taken_out"];
+  if (isTakenOutElsewhere(pruned, saved, target)) return ["taken_out_elsewhere"];
   const eye = entry.on ?? entry.shown;
-  return eye === undefined ? "moved" : eye ? "switched_on" : "switched_off";
+  return [...(hasPlace(entry) ? ["moved" as const] : []),
+    ...(eye === undefined ? [] : [eye ? "switched_on" as const : "switched_off" as const])];
 }

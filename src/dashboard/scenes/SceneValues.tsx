@@ -3,18 +3,19 @@ import type { OverlayInfo } from "../../shared/overlays";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
-import { EventIcon, Glyph } from "../event-log/icons";
+import { EventIcon } from "../event-log/icons";
 import { Icon } from "../shell/icons";
 import { onceClicked } from "./once-clicked";
 import { alertKindText, isSavedShown, widgetSwitch } from "./scene-chosen";
 import type { HeldElement } from "./scene-draft";
 import { lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
-import { REMOVE_LABEL, switchText, TOPFI_KIND_TEXT, topfiLimitText } from "./scene-texts";
+import { NOT_ON_STAGE_TEXT, REMOVE_LABEL, switchText, TOPFI_KIND_TEXT, topfiLimitText } from "./scene-texts";
 import { AlertDetails, TopfiDetails, WidgetDetails } from "./SceneDetails";
+import { SceneIcon } from "./SceneIcon";
 import { SettingsHead } from "./SettingsHead";
 import type { SceneEdits } from "./use-scene-draft";
 
-export interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "switchOn" | "saved"> {
+export interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "saved"> {
   sceneKey: string;
   scenes: readonly OverlayInfo[] | undefined;
   sceneSize: CanvasSize;
@@ -30,6 +31,7 @@ export interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked
   frameOf: (alert: EditorAlert) => AlertFrame;
   placeOf: (widget: WidgetView) => WidgetPlace;
   topfiFrame: TopfiFrame;
+  onSwitch: (targets: readonly SceneTarget[], on: boolean) => void;
   /** Nimmt Alerts oder ein Widget aus der Szene. */
   onTakeOut: (targets: readonly SceneTarget[]) => void;
   onOpen: (alert: EditorAlert) => void;
@@ -48,7 +50,7 @@ export function commitFocusedNumber(): void {
 /** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und der Weg zu seinem Inhalt. */
 export function SceneValues(props: SceneValuesProps) {
   const { sceneKey, sceneSize, alerts, widgets, selectedId, onTargets, frameOf, placeOf, topfiFrame, saved, isReady, isLocked, hold,
-    place, switchOn, onTakeOut } = props;
+    place, onSwitch, onTakeOut } = props;
   const reasonId = useId();
   const alert = alerts.find((item) => item.id === selectedId);
   const widget = widgets.find((item) => widgetTarget(item) === selectedId);
@@ -65,7 +67,7 @@ export function SceneValues(props: SceneValuesProps) {
   return <div className="scene-chosen" data-scene-values={selectedId}>
     {alert ? <SettingsHead icon={usedBy[0] ? <EventIcon type={usedBy[0].event} /> : <Icon name="alerts" />}
       name={name} detail={alertKindText(usedBy)} />
-      : widget ? <SettingsHead icon={<WidgetIcon kind={widget.kind} />} name={name} detail={widgetKindInfo(widget.kind)?.label ?? "Widget"} />
+      : widget ? <SettingsHead icon={<SceneIcon icon={{ type: "widget", kind: widget.kind }} size={20} />} name={name} detail={widgetKindInfo(widget.kind)?.label ?? "Widget"} />
         : <SettingsHead icon={<Icon name="topfi" />} name={name} detail={TOPFI_KIND_TEXT} />}
     <div className="scene-chosen-group">
       <h3>In dieser Szene</h3>
@@ -73,12 +75,13 @@ export function SceneValues(props: SceneValuesProps) {
         <div className="scene-chosen-switch-row">
           <button type="button" role="switch" className="scene-switch" aria-checked={isOn}
             aria-disabled={isLocked || switched.isBlocked || undefined} aria-describedby={reason === null ? undefined : reasonId}
-            {...onceClicked(() => { if (isLocked || switched.isBlocked) return; commitFocusedNumber(); switchOn([selectedId], !isOn); })}>
+            {...onceClicked(() => { if (isLocked || switched.isBlocked) return; commitFocusedNumber(); onSwitch([selectedId], !isOn); })}>
             {switchText(alert ? "alert" : "widget", isOn)}</button>
           <button type="button" className="scene-link" data-scene-remove aria-label={`${REMOVE_LABEL}: ${name}`}
             aria-disabled={isLocked || undefined}
             {...onceClicked(() => { if (isLocked) return; commitFocusedNumber(); onTakeOut([selectedId]); })}>{REMOVE_LABEL}</button>
         </div>
+        {!isOn && <p className="scene-settings-note">{NOT_ON_STAGE_TEXT}</p>}
         {reason !== null && <p id={reasonId} className="scene-settings-note">{reason}</p>}
       </>}
       <div className="scene-values-fields" data-scene-placement-controls aria-disabled={disabled}>
@@ -93,10 +96,6 @@ export function SceneValues(props: SceneValuesProps) {
       : widget ? <WidgetDetails widget={widget} sceneKey={sceneKey} scenes={props.scenes} isLocked={isLocked} onOpen={props.onOpenWidget} />
         : <TopfiDetails onOpen={props.onOpenTopfiSettings} />}
   </div>;
-}
-
-function WidgetIcon({ kind }: { kind: string }) {
-  return kind === "hot_words" ? <Glyph name="chat" /> : <Icon name={kind === "web_page" ? "globe" : "image"} />;
 }
 
 /** Übernimmt bei Enter und beim Verlassen. Grenzen und Raster setzt der Entwurf, danach steht hier sein Wert. */

@@ -8,19 +8,24 @@ import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import type { SceneBackground } from "../editor/SceneBackground";
 import { goToRow } from "./scene-focus";
-import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, widgetTarget, type SceneTarget } from "./scene-geometry";
+import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, parseTarget, widgetTarget, type SceneTarget } from "./scene-geometry";
 import { widgetInScene } from "./scene-places";
 import { movePlaces, selectionText, type SceneSelection } from "./scene-selection";
-import { inSceneText } from "./scene-texts";
+import type { SceneRow } from "./scene-rows";
 import { ColumnToggle } from "./SceneBars";
+import { SceneGone } from "./SceneGone";
 import { SceneGroup } from "./SceneGroup";
 import { SceneStage, type DragPreview } from "./SceneStage";
 import { SceneValues } from "./SceneValues";
 import type { SceneColumns } from "./use-scene-columns";
 import type { SceneEdits } from "./use-scene-draft";
+import { useSceneOutline } from "./use-scene-outline";
 
 interface SceneWorkspaceProps {
   sceneKey: string;
+  sceneName: string;
+  /** „in Gaming“ */
+  inScene: string;
   columns: SceneColumns;
   /** Nur die Alerts und Widgets, die in dieser Szene liegen. */
   alerts: readonly EditorAlert[];
@@ -36,8 +41,10 @@ interface SceneWorkspaceProps {
   picksSeveral: boolean;
   /** Was in dieser Szene an ist. */
   onTargets: ReadonlySet<SceneTarget>;
-  /** Was die Bühne zeigt, immer samt dem Gewählten. */
+  /** Was die Bühne zeigt; der Umriss eines Ausgeschalteten kommt hier dazu. */
   stageTargets: ReadonlySet<SceneTarget>;
+  /** Die Zeile des Gewählten, wenn es mit dem Entwurf nicht mehr hier liegt. */
+  goneRow: SceneRow | undefined;
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
   onSelect: (target: SceneTarget) => void;
@@ -46,13 +53,16 @@ interface SceneWorkspaceProps {
   onOpen: (alert: EditorAlert) => void;
   onOpenWidget: (id: number) => void;
   onOpenTopfiSettings: () => void;
+  onSwitch: (targets: readonly SceneTarget[], on: boolean) => void;
   onTakeOut: (targets: readonly SceneTarget[]) => void;
+  onPutBack: (target: SceneTarget) => void;
+  onDropChange: (target: SceneTarget) => void;
   /** Wie das Gewählte heißt; so heißt auch die rechte Spalte. */
   chosenName: string | undefined;
   list: ReactNode;
   /** „Hinzufügen“ über der Bühne, solange die Liste eingeklappt ist. */
   barAction: ReactNode;
-  /** Für die Statuszeile: was zuletzt dazugekommen ist. */
+  /** Für die Statuszeile: was zuletzt geschehen ist. */
   announcement: string;
   /** Zwischen den beiden Knöpfen zum Einklappen. */
   status: ReactNode;
@@ -64,9 +74,9 @@ interface SceneWorkspaceProps {
 }
 
 /** Eigene Komponente, damit eine Geste Liste, Zeilen und Einstellungen der Szene nicht neu zeichnet. */
-export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
-  picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onOpenWidget,
-  onOpenTopfiSettings, onTakeOut, chosenName, list, barAction, announcement, status, notice, tools, sceneSettings }: SceneWorkspaceProps) {
+export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
+  picksSeveral, onTargets, stageTargets: staged, goneRow, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onOpenWidget,
+  onOpenTopfiSettings, onSwitch, onTakeOut, onPutBack, onDropChange, chosenName, list, barAction, announcement, status, notice, tools, sceneSettings }: SceneWorkspaceProps) {
   const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [listId, settingsId] = [useId(), useId()];
@@ -86,13 +96,21 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
 
   const frameOf = useCallback((alert: EditorAlert): AlertFrame => alertFrameIn(alert, sceneKey, mainSize), [mainSize, sceneKey]);
   const placeOf = useCallback((widget: WidgetView): WidgetPlace => widgetInScene(widget, sceneKey).place ?? widget.place, [sceneKey]);
+  const { outlined, watch } = useSceneOutline();
+  const outlinedKey = outlined.filter((target) => !onTargets.has(target)).join(" ");
+  /** Mit dem Umriss dessen, was hier liegt und aus ist. Was nicht hier liegt, zeichnet die Bühne nicht. */
+  const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => outlinedKey === "" ? staged
+    : new Set([...staged, ...outlinedKey.split(" ").map(parseTarget)]), [outlinedKey, staged]);
+  const alertPosition = useCallback((alert: EditorAlert): PositionedLayer =>
+    ({ id: String(alert.id), ...alertGeometry(frameOf(alert), sceneSize) }), [frameOf, sceneSize]);
+  const hiddenPositions = useMemo(() => alerts.filter(({ id }) => selection.includes(id) && !stageTargets.has(id)).map(alertPosition),
+    [alertPosition, alerts, selection, stageTargets]);
   const positions = useMemo((): PositionedLayer[] => [
-    ...alerts.filter((alert) => stageTargets.has(alert.id))
-      .map((alert) => ({ id: String(alert.id), ...alertGeometry(frameOf(alert), sceneSize) })),
+    ...alerts.filter((alert) => stageTargets.has(alert.id)).map(alertPosition),
     ...(hasTopfi && stageTargets.has("topfi") ? [{ id: "topfi", ...boxGeometry(topfiFrame, 1, sceneSize) }] : []),
     ...widgets.filter((widget) => stageTargets.has(widgetTarget(widget)))
       .map((widget) => ({ id: widgetTarget(widget), ...boxGeometry(placeOf(widget), aspectOfWidget(widget), sceneSize) }))
-  ], [alerts, frameOf, hasTopfi, placeOf, sceneSize, stageTargets, topfiFrame, widgets]);
+  ], [alertPosition, alerts, hasTopfi, placeOf, sceneSize, stageTargets, topfiFrame, widgets]);
 
   const chosenAlerts = alerts.filter(({ id }) => selection.includes(id));
   function handleKey(event: ReactKeyboardEvent<HTMLElement>): void {
@@ -108,8 +126,8 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
   }
 
   function handleNudge(event: ReactKeyboardEvent<HTMLElement>, { dx, dy }: { dx: number; dy: number }): void {
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-target-id],[data-scene-id]");
-    const targetId = target?.dataset.targetId ?? target?.dataset.sceneId;
+    // In der Liste wählen die Pfeile; nur auf der Bühne verschieben sie.
+    const targetId = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]")?.dataset.sceneId;
     if (selectedId === null || !selection.some((item) => String(item) === targetId)) return;
     // Während die Maus zieht, gilt der Zug.
     if (dragPreview !== null || !selection.every(isReady)) return;
@@ -139,7 +157,7 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
     {notice}
     <div className="scene-stage-wrap" data-tall={sceneSize.h > sceneSize.w ? "" : undefined}>
       <SceneStage {...shared} mainSize={mainSize} active={active} selection={selection} picksSeveral={picksSeveral} hasTopfi={hasTopfi}
-        media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions}
+        media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions} hiddenPositions={hiddenPositions}
         topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
         onSelect={onSelect} onClear={onClear} onToggle={onToggle} onOpen={onOpen} onOpenWidget={onOpenWidget} />
     </div>
@@ -154,15 +172,16 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
     {isSingle && selectedId !== null && <button type="button" className="scene-link scene-back-to-list" onClick={goToRow}>Zurück zur Liste</button>}
     {sceneSettings}
     {chosenAlerts.length > 1
-      ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inSceneText(sceneKey, edits.scenes)}
-        isLocked={isLocked} onSwitch={(on) => edits.switchOn(chosenAlerts.map(({ id }) => id), on)} onTakeOut={onTakeOut} />
+      ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inScene}
+        isLocked={isLocked} onSwitch={(on) => onSwitch(chosenAlerts.map(({ id }) => id), on)} onTakeOut={onTakeOut} />
+      : goneRow ? <SceneGone row={goneRow} sceneName={sceneName} isLocked={isLocked} onPutBack={onPutBack} onDropChange={onDropChange} />
       : selectedId !== null && <SceneValues {...shared} sceneKey={sceneKey} scenes={edits.scenes} saved={edits.saved}
-        switchOn={edits.switchOn} mainSize={mainSize} media={media} active={active} onTargets={onTargets} onTakeOut={onTakeOut}
+        onSwitch={onSwitch} mainSize={mainSize} media={media} active={active} onTargets={onTargets} onTakeOut={onTakeOut}
         onOpen={onOpen} onOpenWidget={onOpenWidget} onOpenTopfiSettings={onOpenTopfiSettings} />}
   </section>;
 
   // In einer Spalte steht die Bühne oben, auch für die Tabulatortaste.
-  return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleKey}>
+  return <section className="scene-view" data-scene-view aria-label="Szene" onKeyDown={handleKey} {...watch}>
     {isSingle ? [middle, listColumn, settingsColumn] : [listColumn, middle, settingsColumn]}
   </section>;
 }

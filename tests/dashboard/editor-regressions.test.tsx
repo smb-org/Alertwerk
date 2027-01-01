@@ -105,6 +105,12 @@ type SizeChange = { size: Record<"from" | "to", { w: number; h: number }> };
 const refuseContent = (path: string): Response => path === contentPath
   ? Response.json({ error: "revision_conflict" }, { status: 409 }) : Response.json({});
 
+/** Aus der Szene in den Alert-Editor: Zeile wählen, dann der Weg rechts. */
+function openFromScene({ document }: Window): void {
+  query<HTMLElement>(document, '.scene-list-row[data-target-id="1"]')!.click();
+  query<HTMLButtonElement>(document, '[data-scene-open="1"]')!.click();
+}
+
 async function initializeEditor(respond: (path: string, method: string, body?: string,
   signal?: AbortSignal | null) => Promise<Response> | Response = () => Response.json({}),
   configResponse?: (method: string, body?: string, signal?: AbortSignal | null) => Promise<Response> | Response,
@@ -410,7 +416,7 @@ describe("composition editor regression behavior", () => {
 
     try {
       await rulesStartedPromise;
-      query<HTMLButtonElement>(window.document, '[data-scene-open="1"]')!.click();
+      openFromScene(window);
       expect(query<HTMLButtonElement>(window.document, '[data-section="alerts"]')?.getAttribute("aria-selected")).toBe("true");
       expect(query<HTMLElement>(window.document, "[data-editor-workspace]")?.hidden).toBe(false);
       expect(query<HTMLSelectElement>(window.document, "[data-preview-type]")?.value).toBe("alertwerk.follow_wave");
@@ -1079,7 +1085,7 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, "[data-open-scene-box]")!.click();
     changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
     expect(query<HTMLElement>(window.document, "[data-obs-size]")!.textContent).toBe("1080 × 1920");
-    query<HTMLButtonElement>(window.document, '[data-scene-open="1"]')!.click();
+    openFromScene(window);
     const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
     expect(stage.style.width).toBe("752px");
     expect(stage.style.height).toBe("423px");
@@ -1090,7 +1096,7 @@ describe("composition editor regression behavior", () => {
     const { window } = await initializeEditor();
     query<HTMLButtonElement>(window.document, "[data-open-scene-box]")!.click();
     changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
-    query<HTMLButtonElement>(window.document, '[data-scene-open="1"]')!.click();
+    openFromScene(window);
 
     expect(query<HTMLElement>(window.document, "[data-canvas-dimensions]")!.textContent).toContain("Szene 1920 × 1080");
     expect(query<HTMLElement>(window.document, "[data-editor-box-summary]")!.textContent).toContain("1920 × 1080");

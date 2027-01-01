@@ -1,5 +1,5 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { useSceneWrites } from "../../src/dashboard/scenes/scene-data";
@@ -7,7 +7,7 @@ import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import type { SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
 import { alertWith, contents, discard, drag, holdQuestion, irl, isOpen, openScene, pointer, reopened, row, save, saveButton, saveState, scene, server, startServer,
-  target, type, widget } from "./scene-editor-utils";
+  target, type, widget, inValues, removeAt } from "./scene-editor-utils";
 import { formatField, pickFormat } from "./scene-test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -111,9 +111,8 @@ describe("Sammeln", () => {
     fireEvent.click(eye("widget:7"));
     drag("topfi", [50, 0]);
     pickFormat("9:16");
-    fireEvent.click(row("widget:7")!);
-    fireEvent.click(button("Entfernen: Wortliste"));
-    expect(row("widget:7")).toBeNull();
+    fireEvent.click(removeAt("widget:7"));
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird entfernt");
     discard();
     clean();
     expect([isOn("41"), isOn("widget:7")]).toEqual([true, true]);
@@ -151,11 +150,11 @@ describe("Während des Speicherns", () => {
     fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
     fireEvent.click(row("41")!);
     expect(screen.getByLabelText("Raid X %")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Im Alert-Editor bearbeiten" }));
+    expect(server.alertsOpened).toBe(0);
     fireEvent.keyDown(row("41")!, { key: "Escape" });
     expect(formatField()).toBeDisabled();
     expect(document.querySelector("[data-page-discard]")).toBeDisabled();
-    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
-    expect(server.alertsOpened).toBe(0);
     expect([isOn("41"), isOn("widget:7")]).toEqual([false, true]);
     fireEvent.click(row("41")!);
     expect(target("41")).toHaveStyle({ left: "10%" });
@@ -189,7 +188,6 @@ describe("Jemand anderes war schneller", () => {
   describe("und hat den Alert herausgenommen", () => {
     const raid = { id: 41, record_id: "scene-alert-record" };
     const takeOut = () => { server.alerts = [{ ...alertWith(frame), places: [], revision: 9 }]; };
-    const away = () => document.querySelector<HTMLElement>('[data-away-id="41"]');
     const told = "„Raid“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. Füge ihn wieder hinzu oder verwirf die Änderung.";
 
     it("behält die Änderung, nennt sie an der Zeile und legt ihn nicht von selbst zurück", async () => {
@@ -199,14 +197,14 @@ describe("Jemand anderes war schneller", () => {
       await save();
       expect(contents()).toEqual([{ alerts: [{ ...raid, x: { from: 10, to: 15 } }] }]);
       expect(screen.getByText(told)).toBeInTheDocument();
-      expect(row("41")).toBeNull();
-      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, nebenan entfernt, deine Änderung ist nicht gespeichert");
+      expect(target("41")).toBeNull();
+      expect(row("41")).toHaveAccessibleName("Raid, nebenan entfernt, deine Änderung ist nicht gespeichert");
       expect(document.querySelector(".scene-placement-status")).toHaveTextContent("„Raid“ liegt nicht mehr in dieser Szene.");
       // Auch noch einmal Speichern holt ihn nicht zurück.
       await save();
       expect(contents()[1]!.alerts![0]).not.toHaveProperty("placed");
       expect(server.alerts[0]!.places).toEqual([]);
-      expect(away()).toHaveTextContent("nebenan entfernt");
+      expect(row("41")).toHaveTextContent("nebenan entfernt");
     });
 
     it("bringt ihn mit „Wieder hinzufügen“ samt der Änderung zurück", async () => {
@@ -214,7 +212,7 @@ describe("Jemand anderes war schneller", () => {
       drag("41", [50, 0]);
       takeOut();
       await save();
-      fireEvent.click(button("Wieder hinzufügen: Raid"));
+      fireEvent.click(inValues().getByRole("button", { name: "Wieder hinzufügen: Raid" }));
       expect(target("41")).toHaveStyle({ left: "15%" });
       await save();
       expect(contents()[1]).toEqual({ alerts: [{ ...raid, placed: true, on: true, x: { from: 10, to: 15 } }] });
@@ -222,17 +220,17 @@ describe("Jemand anderes war schneller", () => {
       clean();
     });
 
-    it("vergisst die Änderung mit „Änderung verwerfen“, und die Zeile behält den Fokus", async () => {
+    it("vergisst die Änderung mit „Änderung verwerfen“, und der Fokus geht zur Nachbarzeile", async () => {
       await openScene("main");
       fireEvent.click(eye("41"));
       fireEvent.click(eye("widget:7"));
       takeOut();
       await save();
-      const drop = button("Änderung verwerfen: Raid");
+      const drop = within(row("41")!).getByRole("button", { name: "Änderung verwerfen: Raid" });
       drop.focus();
       fireEvent.click(drop);
-      expect(away()).toHaveFocus();
-      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, nirgends zu sehen");
+      expect(row("41")).toBeNull();
+      await waitFor(() => expect(row("topfi")).toHaveFocus());
       expect(isOn("widget:7")).toBe(false);
       await save();
       expect(contents()[1]).toEqual({ widgets: [{ id: 7, record_id: "record-a", shown: false }] });

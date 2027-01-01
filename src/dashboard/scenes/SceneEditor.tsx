@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetView } from "../../shared/widgets";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
@@ -8,13 +8,14 @@ import { widgetGoneText } from "../widgets/widget-texts";
 import "../styles/scene.css";
 import { addBlockedReason, addStock, type AddEntry } from "./scene-add";
 import { connectionOf, isStatusUnknown } from "./scene-connection";
-import { focusAwayRow, focusRow, focusSelection, focusSettings, goToSettings, scrollToStage } from "./scene-focus";
+import { focusRow, focusRowAction, focusSelection, focusSettings, focusSettingsAction, goToSettings, scrollToStage } from "./scene-focus";
 import { widgetTarget, type SceneRequest, type SceneTarget } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
-import { selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { addedText, sceneContentText } from "./scene-texts";
+import { newlyNowhere, sceneRows } from "./scene-rows";
+import { extendSelection, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
+import { addedText, doneText, inSceneText, sceneContentText } from "./scene-texts";
 import { SceneAddButton } from "./SceneAddButton";
-import { SceneAddDialog } from "./SceneAddDialog";
+import { SceneAddDialog, type AddStart } from "./SceneAddDialog";
 import { SceneStatus, SceneTools } from "./SceneBars";
 import { SceneConflicts } from "./SceneConflicts";
 import { SceneHead } from "./SceneHead";
@@ -60,6 +61,9 @@ export function SceneEditor(props: SceneEditorProps) {
   return <OpenScene key={props.sceneKey} {...props} />;
 }
 
+/** `row`: auf die Zeile oder ihr „Zurückholen“. `settings`: auf denselben Weg rechts. `selection`: auf die gewählte Zeile. */
+type Landing = { at: "row"; target: SceneTarget } | { at: "settings"; button: "restore" | "remove" } | { at: "selection" };
+
 /** Schon ausgeführte „Hinzufügen zu“. Außerhalb der Komponente: Ein neu aufgebauter Editor wiederholt keines. */
 const addedRequests = new WeakSet<SceneRequest>();
 
@@ -76,9 +80,13 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const { reveal } = columns;
   const status = useConnectionStatus(channelId, { enabled: active });
   const connection = info && connectionOf(info, status.data, isStatusUnknown(status));
-  /** Jedes Ziel in der Reihenfolge der Liste. */
-  const targets = useMemo<readonly SceneTarget[]>(() => [...widgets.map(widgetTarget), ...(hasTopfi ? ["topfi" as const] : []),
-    ...alerts.map(({ id }) => id)], [alerts, hasTopfi, widgets]);
+  const { draft, saved, conflicts, isPeeking } = edits;
+  const rows = useMemo(() => sceneRows({ sceneKey, alerts: allAlerts, widgets: allWidgets, topfiScene, draft, saved, conflicts, isPeeking }),
+    [allAlerts, allWidgets, conflicts, draft, isPeeking, saved, sceneKey, topfiScene]);
+  /** Jede Zeile der Liste, auch die von Entferntem. */
+  const targets = useMemo<readonly SceneTarget[]>(() => rows.map(({ target }) => target), [rows]);
+  const isPlaced = useCallback((target: SceneTarget) => rows.some((row) => row.target === target && row.status === "here"), [rows]);
+  const nowhere = useMemo(() => newlyNowhere(allAlerts, saved.alerts), [allAlerts, saved.alerts]);
   /** Was in dieser Szene an ist. Topfi hat keinen Schalter. */
   const onTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set<SceneTarget>([
     ...alerts.filter((alert) => alertInScene(alert, sceneKey).on).map(({ id }) => id),
@@ -90,18 +98,25 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const [picksSeveral, setPicksSeveral] = useState(false);
   /** Wird gewählt, sobald es in der Szene liegt; mit `add` nur, wenn die Nummer noch dieses Widget meint. */
   const [coming, setComing] = useState<{ target: SceneTarget; add?: string } | null>(null);
-  /** Zählt hoch, wenn der Fokus auf die gewählte Zeile soll. */
-  const [landing, setLanding] = useState(0);
+  /** Wohin der Fokus nach dem nächsten Zeichnen soll; jedes Mal ein neues Objekt. */
+  const [landing, setLanding] = useState<Landing | null>(null);
   const [isSolo, setIsSolo] = useState(false);
-  const [isAdding, setAdding] = useState(false);
-  /** Was das Fenster „Hinzufügen“ zuletzt in den Entwurf gelegt hat, für die Statuszeile. */
-  const [added, setAdded] = useState("");
+  /** Das Fenster „Hinzufügen“ ist offen; nach einem Sprung mit dem, was er gesucht hat. */
+  const [adding, setAdding] = useState<{ start?: AddStart } | null>(null);
+  const isAdding = adding !== null;
+  /** Der letzte Handgriff in Worten, für die Statuszeile. */
+  const [told, setTold] = useState("");
   const [listQuery, setListQuery] = useState("");
-  if (isAdding && !active) setAdding(false);
+  if (isAdding && !active) setAdding(null);
   const [shownRequestId, setShownRequestId] = useState<number | undefined>();
   const [revealedRequestId, setRevealedRequestId] = useState<number | undefined>();
   const [seenTargets, setSeenTargets] = useState(targets);
-  const here = useMemo(() => selected.filter((target) => targets.includes(target)), [selected, targets]);
+  const here = useMemo(() => {
+    const found = selected.filter((target) => targets.includes(target));
+    // Mehrere sind immer Alerts, die hier liegen; ist alles Gewählte entfernt, bleibt das zuletzt Gewählte.
+    const placed = found.length > 1 ? found.filter(isPlaced) : found;
+    return placed.length > 0 ? placed : found.slice(-1);
+  }, [isPlaced, selected, targets]);
   const selectedId = here.at(-1) ?? null;
   if (seenTargets !== targets) setSeenTargets(targets);
   const recordOf = (target: SceneTarget): string | undefined =>
@@ -111,7 +126,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   if (request && request.id !== shownRequestId) {
     setShownRequestId(request.id);
     setListQuery("");
-    setAdding(false);
+    setAdding(null);
     setComing(request.add === undefined ? null : { target: request.target, add: request.add });
     setPicksSeveral(false);
     // Ein hinzuzufügendes Widget wird erst gewählt, wenn es in der Szene liegt und noch dasselbe ist.
@@ -120,7 +135,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing(null);
     if (coming.add === undefined || recordOf(coming.target) === coming.add) {
       setSelected([coming.target]);
-      setLanding((count) => count + 1);
+      setLanding({ at: "selection" });
     }
   } else if (!edits.isPeeking && settled && here.length > 0 && here.length < selected.length) {
     setSelected(here);
@@ -132,14 +147,19 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   }
   // „Nur Gewähltes“ endet mit der Auswahl, sonst bliebe die Bühne leer.
   if (isSolo && selected.length === 0) setIsSolo(false);
-  // Der Sprung endet auf einer Zeile: Dafür muss die Liste offen sein.
-  if (request && !requestLoading && request.id !== revealedRequestId) {
+  /** Wie das verlangte Ziel heißt, wenn es das gibt, es aber nicht in dieser Szene liegt. */
+  const missingName = !request || requestLoading || request.add !== undefined || targets.includes(request.target) ? undefined
+    : request.target === "topfi" ? "Topfi" : (allAlerts.find(({ id }) => id === request.target) ??
+      allWidgets.find((widget) => widgetTarget(widget) === request.target))?.name;
+  // Der Sprung endet auf einer Zeile oder im Fenster „Hinzufügen“: Dafür muss die Liste offen sein.
+  if (active && request && !requestLoading && request.id !== revealedRequestId) {
     setRevealedRequestId(request.id);
-    if (typeof request.target === "number" || (request.add === undefined && !targets.includes(request.target))) reveal("list");
+    if (missingName !== undefined) setAdding({ start: { query: missingName, target: request.target } });
+    if (typeof request.target === "number" || missingName !== undefined) reveal("list");
   }
-  /** Eingeschaltetes und das Gewählte; mit „Nur Gewähltes“ allein das Gewählte. Beides ändert nichts am Stream. */
-  const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => new Set([...(isSolo && here.length > 0 ? [] : onTargets), ...here]),
-    [here, isSolo, onTargets]);
+  /** Was an ist; mit „Nur Gewähltes“ davon nur das. Das ändert nichts am Stream. */
+  const stageTargets = useMemo<ReadonlySet<SceneTarget>>(() => isSolo && here.length > 0
+    ? new Set(here.filter((target) => onTargets.has(target))) : onTargets, [here, isSolo, onTargets]);
 
   /** Das verlangte Widget liegt noch nicht in der Szene, kommt aber dazu. */
   const isAwaitingAdd = request?.add !== undefined && !isRefused && !targets.includes(request.target);
@@ -165,12 +185,13 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   useEffect(() => {
     if (!active || !request || focusedRequestId.current === request.id) return;
     if (typeof request.target === "number") {
-      // Ein Alert ist in der Liste gewählt. Der Fokus geht auf seine Zeile, ob er in dieser Szene liegt oder nicht.
+      // Ein Alert ist in der Liste gewählt. Liegt er nicht hier, hat das Fenster den Fokus.
       if (requestLoading) return;
       focusedRequestId.current = request.id;
-      if (!focusAwayRow(request.target)) focusRow(request.target);
+      focusRow(request.target);
       return;
     }
+    if (missingName !== undefined) { focusedRequestId.current = request.id; return; }
     // Abgelehnt: Der Fokus bleibt, wo er ist.
     if (isRefused) { focusedRequestId.current = request.id; return; }
     // Solange das Ziel lädt, hält die Überschrift den Fokus. Steht er danach woanders, bleibt er dort.
@@ -179,22 +200,23 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (isWaiting) waitingRequestId.current = request.id;
     if (!isWaiting || isTaken) focusedRequestId.current = request.id;
     if (isTaken) return;
-    // Nicht auf die Zeile unter „Nicht in dieser Szene“: Von dort verschwindet es gleich.
     if (isAwaitingAdd) { headingRef.current?.focus({ preventScroll: true }); return; }
-    const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${request.target}"]`);
-    if (!frame && focusAwayRow(request.target)) return;
+    const frame = document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${request.target}"]:not(.is-ghost)`);
+    // Aus oder entfernt steht es nicht im Bild, aber in der Liste.
+    if (!frame && !isWaiting && focusRow(request.target)) return;
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
     if (stage) scrollToStage(stage);
     const locked = !frame || frame.getAttribute("aria-disabled") === "true";
     (locked ? headingRef.current : frame)?.focus({ preventScroll: true });
-  }, [active, isAwaitingAdd, isRefused, request, requestLoading]);
+  }, [active, isAwaitingAdd, isRefused, missingName, request, requestLoading]);
 
   useEffect(() => {
-    if (landing === 0) return;
-    // Nur, wenn der gedrückte Knopf weg ist oder jetzt einem anderen Widget gilt; sonst ist der Fokus schon weiter.
+    if (!landing) return;
+    if (landing.at === "row" && focusRowAction(landing.target)) return;
+    if (landing.at === "settings" && focusSettingsAction(landing.button)) return;
+    // Nur, wenn der gedrückte Knopf weg ist; sonst ist der Fokus schon weiter.
     const at = document.activeElement;
-    if (at && at !== document.body && !at.matches("[data-scene-remove]")) return;
-    focusSelection();
+    if (at === null || at === document.body) focusSelection();
   }, [landing]);
 
   // Mit der Auswahl verschwinden ihre Felder und Knöpfe, auch der, der den Fokus hatte.
@@ -217,7 +239,19 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   function toggle(alertId: number): void {
     setComing(null);
-    setSelected(toggleAlert(here, alertId));
+    setSelected(isPlaced(alertId) ? toggleAlert(here.filter(isPlaced), alertId) : [alertId]);
+  }
+
+  function extend(from: number, to: number): void {
+    setComing(null);
+    setSelected(extendSelection(here.filter(isPlaced), from, to));
+  }
+
+  const nameOf = (target: SceneTarget): string => rows.find((row) => row.target === target)?.name ?? "";
+
+  function switchOn(switched: readonly SceneTarget[], on: boolean): void {
+    edits.switchOn(switched, on);
+    setTold(doneText(switched.map(nameOf), on ? "eingeschaltet" : "ausgeschaltet"));
   }
 
   function addWidget(widget: WidgetView): void {
@@ -230,15 +264,37 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing({ target: alert.id });
   }
 
-  function takeOut(gone: readonly SceneTarget[]): void {
-    for (const target of gone) {
-      const alert = alerts.find(({ id }) => id === target);
-      const widget = widgets.find((item) => widgetTarget(item) === target);
-      if (alert) edits.putAlert(alert, false);
-      else if (widget) edits.putWidget(widget, false);
+  /** Legt alles Genannte in den Entwurf oder nimmt es heraus. */
+  function put(changed: readonly SceneTarget[], isIn: boolean): void {
+    for (const target of changed) {
+      const alert = allAlerts.find(({ id }) => id === target);
+      const widget = allWidgets.find((item) => widgetTarget(item) === target);
+      if (alert) edits.putAlert(alert, isIn);
+      else if (widget) edits.putWidget(widget, isIn);
     }
-    if (gone.length > 1) setPicksSeveral(false);
-    setLanding((count) => count + 1);
+  }
+
+  /** `at`: die Zeile, von der es ausging; ohne sie kam es von rechts. Dort bleibt dann auch der Fokus. */
+  function takeOut(gone: readonly SceneTarget[], at?: SceneTarget): void {
+    put(gone, false);
+    if (gone.length > 1) {
+      setPicksSeveral(false);
+      setSelected([at ?? gone.at(-1)!]);
+    }
+    setTold(doneText(gone.map(nameOf), "entfernt"));
+    setLanding(at === undefined ? { at: "settings", button: "restore" } : { at: "row", target: at });
+  }
+
+  function putBack(target: SceneTarget, isFromRow: boolean): void {
+    put([target], true);
+    setTold(doneText([nameOf(target)], "zurückgeholt"));
+    setLanding(isFromRow ? { at: "row", target } : { at: "settings", button: "remove" });
+  }
+
+  /** Was nebenan entfernt ist, verliert hier seine Änderung, und seine Zeile verschwindet. */
+  function dropChange(target: SceneTarget): void {
+    put([target], false);
+    setLanding({ at: "selection" });
   }
 
   const overviewRef = useRef<HTMLDivElement>(null);
@@ -254,12 +310,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   function closeAdd(): void {
     returnsToButton.current = true;
-    setAdding(false);
+    setAdding(null);
   }
 
   /** Aus dem Fenster: in den Entwurf, gewählt, der Fokus auf seine Zeile. */
   function pickAdded({ target, name }: AddEntry): void {
-    setAdding(false);
+    setAdding(null);
     // Die Zeile soll zu sehen sein.
     setListQuery("");
     if (!columns.open.list) reveal("list");
@@ -268,7 +324,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (alert) addAlert(alert);
     else if (widget) addWidget(widget);
     else bringTopfi();
-    setAdded(addedText(target === "topfi" ? "topfi" : "other", name));
+    setTold(addedText(target === "topfi" ? "topfi" : "other", name));
   }
 
   function bringTopfi(): void {
@@ -279,29 +335,31 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   /** Mit der Entscheidung verschwinden ihre Knöpfe. */
   function decide(run: () => void): void {
     run();
-    setLanding((count) => count + 1);
+    setLanding({ at: "selection" });
   }
 
   const chosenName = here.length > 1 ? selectionText(here.length) : selectedId === "topfi" ? "Topfi"
-    : (alerts.find(({ id }) => id === selectedId) ?? widgets.find((widget) => widgetTarget(widget) === selectedId))?.name;
+    : rows.find(({ target }) => target === selectedId)?.name;
+  const inScene = inSceneText(sceneKey, scenes);
   const isSingle = columns.count === 1;
-  const addAction = <SceneAddButton isPrimary={settled && targets.length === 0} isOpen={isAdding} onOpen={() => setAdding(true)} />;
+  const addAction = <SceneAddButton isPrimary={settled && targets.length === 0} isOpen={isAdding} onOpen={() => setAdding({})} />;
 
   return <div ref={overviewRef} className="scene-overview" data-scene-overview data-columns={columns.count} data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead name={name} active={active} headingRef={headingRef} isPeeking={edits.isPeeking} isDirty={edits.isDirty}
       onShowSaved={edits.showSaved} onOpenList={onOpenList} />
-    <SceneWorkspace sceneKey={sceneKey} columns={columns} alerts={alerts} widgets={widgets} hasTopfi={hasTopfi} media={media}
+    <SceneWorkspace sceneKey={sceneKey} sceneName={name} inScene={inScene} columns={columns} alerts={alerts} widgets={widgets} hasTopfi={hasTopfi} media={media}
       background={config.background} active={active} edits={edits} selectedId={selectedId} selection={here} picksSeveral={picksSeveral}
-      onTargets={onTargets} stageTargets={stageTargets} topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
-      onSelect={select} onClear={clear} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget} onTakeOut={takeOut}
+      onTargets={onTargets} stageTargets={stageTargets} goneRow={rows.find(({ target, status }) => target === selectedId && status !== "here")}
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
+      onSelect={select} onClear={clear} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
+      onSwitch={switchOn} onTakeOut={(gone) => takeOut(gone)} onPutBack={(target) => putBack(target, false)} onDropChange={dropChange}
       onOpenTopfiSettings={onOpenTopfiSettings} chosenName={chosenName}
-      barAction={addAction} announcement={added}
-      list={<SceneList key={shownRequestId} addAction={addAction} query={listQuery} onQuery={setListQuery} sceneKey={sceneKey} scenes={scenes} alerts={allAlerts} widgets={allWidgets} topfiScene={topfiScene}
-        selectedId={selectedId} selection={here} picksSeveral={picksSeveral} onTargets={onTargets} edits={edits}
-        onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
-        onOpenSettings={isSingle ? goToSettings : undefined} onAddWidget={addWidget} onAddAlert={addAlert}
-        onOpenTopfiSettings={onOpenTopfiSettings} onBringTopfi={bringTopfi} />}
-      status={<SceneStatus edits={edits} size={edits.sceneSize} connection={connection} />}
+      barAction={addAction} announcement={told}
+      list={<SceneList key={shownRequestId} addAction={addAction} query={listQuery} onQuery={setListQuery} sceneKey={sceneKey} inScene={inScene}
+        rows={rows} selectedId={selectedId} selection={here} picksSeveral={picksSeveral} edits={edits} onSelect={select} onToggle={toggle}
+        onExtend={extend} onPicksSeveral={setPicksSeveral} onSwitch={(target, on) => switchOn([target], on)} onTakeOut={takeOut}
+        onPutBack={(target) => putBack(target, true)} onDropChange={dropChange} onOpenSettings={isSingle ? goToSettings : undefined} />}
+      status={<SceneStatus edits={edits} size={edits.sceneSize} nowhere={nowhere} connection={connection} />}
       notice={edits.conflicts.length > 0 && <SceneConflicts conflicts={edits.conflicts}
         nameOf={(key) => scenes?.find((scene) => scene.key === key)?.name}
         onKeep={() => decide(edits.keepMine)} onTake={() => decide(edits.takeTheirs)} />}
@@ -313,7 +371,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       sceneSettings={active && <SceneSettings channelId={channelId} sceneKey={sceneKey} name={name} info={info} connection={connection}
         content={sceneContentText({ widgets: widgets.length, alerts: alerts.length, hasTopfi })}
         isOwner={role === "owner" || role === "admin"} isHidden={here.length > 0} edits={edits} onOpenList={onOpenList} />} />
-    {isAdding && active && <SceneAddDialog sceneName={name} anchor={addButton} onPick={pickAdded} onClose={closeAdd}
+    {adding && active && <SceneAddDialog key={adding.start?.target} sceneName={name} start={adding.start} anchor={addButton} onPick={pickAdded} onClose={closeAdd}
       stock={addStock({ sceneKey, scenes, alerts: allAlerts, widgets: allWidgets, topfiScene,
         blockedReason: addBlockedReason(edits) })} />}
   </div>;

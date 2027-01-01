@@ -79,6 +79,38 @@ const rowChangeTexts: Record<RowChange, string> = {
 /** Was sich an einer Zeile der Liste beim Speichern ändert. */
 export const rowChangeText = (change: RowChange): string => rowChangeTexts[change];
 
+/* Der Zustand einer Zeile, solange sich nichts ändert. */
+export const PLAYS_HERE_TEXT = "spielt hier";
+export const OFF_TEXT = "aus";
+export const ON_TEXT = "an";
+export const TOPFI_STATE_TEXT = "wenn Topfi spricht";
+export const UNSAVED_CHANGE_TEXT = "deine Änderung ist nicht gespeichert";
+
+/** An der Zeile eines Alerts, der in keiner Szene an ist. `isNew`: erst mit dem Entwurf. */
+export const playsNowhereText = (isNew: boolean): string => `spielt ${isNew ? "dann " : ""}nirgends`;
+
+/** Über der Bühne. */
+export const nowhereCountText = (count: number): string =>
+  `${count === 1 ? "1 Alert spielt" : `${String(count)} Alerts spielen`} dann nirgends`;
+
+/* Was man mit einem Element machen kann, das nicht mehr oder bald nicht mehr hier liegt. */
+export const RESTORE_LABEL = "Zurückholen";
+export const ADD_BACK_LABEL = "Wieder hinzufügen";
+export const DROP_CHANGE_LABEL = "Änderung verwerfen";
+
+/** Rechts zu einem Entfernten. */
+export const removedHereText = (kind: "alert" | "widget", scene: string): string =>
+  `Liegt nach dem Speichern nicht mehr in ${scene}. ${kind === "alert" ? "Der Alert bleibt unter „Alerts“." : "Das Widget bleibt unter „Widgets“."}`;
+
+/** Rechts zu etwas, das nebenan entfernt wurde, während es hier geändert ist. */
+export const goneElsewhereText = (scene: string): string => `Liegt nicht mehr in ${scene}. Deine Änderung ist nicht gespeichert.`;
+export const NO_SCENE_LEFT_TEXT = "Spielt dann in keiner Szene.";
+export const NOT_ON_STAGE_TEXT = "Im Szenenbild nicht zu sehen.";
+
+/** Die Statuszeile nach einem Handgriff: das eine Element oder, bei mehreren Alerts, ihre Zahl. */
+export const doneText = (names: readonly string[], done: "entfernt" | "zurückgeholt" | "eingeschaltet" | "ausgeschaltet"): string =>
+  `${names.length === 1 ? `„${names[0]!}“` : `${String(names.length)} Alerts`} ${done}.`;
+
 /** An der Zeile, solange nicht entschieden ist, welcher Platz gilt. */
 export const CONTESTED_TEXT = "nebenan geändert";
 

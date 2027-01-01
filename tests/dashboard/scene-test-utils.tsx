@@ -430,3 +430,9 @@ export function renderSceneSection(alert = sceneAlert(), options: {
 export function seedSceneQuery(client: QueryClient, channelId: string, alert: SceneTestAlert): void {
   client.setQueryData(keys.alerts(channelId), { alerts: [alert] });
 }
+
+/** Aus der Szene in den Alert-Editor oder zu „Widgets“: wählen, dann der Weg rechts. */
+export function openFromScene(id: string): void {
+  fireEvent.click(document.querySelector(`.scene-list-row[data-target-id="${id}"]`)!);
+  fireEvent.click(document.querySelector(`[data-scene-settings] [data-scene-open="${id}"]`)!);
+}

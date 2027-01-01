@@ -6,7 +6,7 @@ import { expect, test } from "./fixtures";
 import { edgesOf, expectFocusVisible, focusFaults, layoutOf } from "./layout";
 import { openLine, openScene, openView } from "./navigation";
 import { intoFirstScene, placeWidget, showWidget, switchAlert } from "./scene-content";
-import { saveScene } from "./scene-controls";
+import { addToScene, removeFromScene, saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 /* Der Ort „Szenen“ im Dashboard neben echten Overlay-Seiten. */
@@ -163,10 +163,10 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   await page.reload();
   await openScene(page, scene.key);
   await waitForPlacements(page);
-  await page.getByRole("button", { name: `Hinzufügen: ${widget.name}` }).click();
-  await page.getByRole("button", { name: `Hinzufügen: ${empty.name}` }).click();
+  await addToScene(page, widget.name);
+  await addToScene(page, empty.name);
 
-  const locked = eye(page, `${empty.name} in ${scene.name} einblenden`);
+  const locked = eye(page, `${empty.name} in ${scene.name} einschalten`);
   await expect(locked).toHaveAttribute("aria-disabled", "true");
   await expect(locked).toHaveAccessibleDescription("Noch kein Eintrag.");
   await expect(rowOf(page, `widget:${String(empty.id)}`)).toContainText("Noch kein Eintrag.");
@@ -175,15 +175,15 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   const further = await openOverlay(context, scene.url!);
   const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
   // Im Stream passiert erst mit „Speichern“ etwas: Widget und Alert hinzufügen in einer Anfrage. Beide sind von selbst an.
-  await expect(eye(page, `${widget.name} in ${scene.name} ausblenden`)).toHaveAttribute("aria-pressed", "true");
+  await expect(eye(page, `${widget.name} in ${scene.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
   // „Nur Gewähltes“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
-  await page.getByRole("button", { name: `Hinzufügen: ${MARK} Alert`, exact: true }).click();
+  await addToScene(page, `${MARK} Alert`);
   await expect(eye(page, `${MARK} Alert in ${scene.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
   await expect(shownOn(further.overlay)).toHaveCount(0);
   await saveScene(page);
   await expect(page.locator("[data-toast]")).toHaveText(`Szene gespeichert. „${empty.name}“ ist aus geblieben: Noch kein Eintrag.`);
   await expect(shownOn(further.overlay)).toBeVisible();
-  await expect(rowOf(page, `widget:${String(widget.id)}`)).toContainText("eingeblendet");
+  await expect(rowOf(page, `widget:${String(widget.id)}`)).toContainText("an");
   await expect(shownOn(main.overlay)).toHaveCount(0);
   await waitForPlacements(page);
   const before = [main.received.length, further.received.length];
@@ -221,7 +221,7 @@ test("two chosen alerts move together with one write and keep their places after
 
   const writes: string[] = [];
   page.on("request", (request) => { if (request.method() === "PUT") writes.push(new URL(request.url()).pathname); });
-  await rowOf(page, second).focus();
+  await page.locator(`[data-scene-stage] [data-scene-id="${String(second)}"]`).focus();
   for (const key of ["ArrowRight", "ArrowRight", "Shift+ArrowDown"]) await page.keyboard.press(key);
   expect(writes).toEqual([]);
   await saveScene(page);
@@ -428,27 +428,25 @@ test("a new alert lies nowhere: every place says so, „Hinzufügen“ and „Sp
   await openView(page, "desk");
   await expect(desk).toContainText(`„${name}“: ${nowhere}.`);
 
-  // Der Sprung führt auf seine Zeile, mit einem Tab zum Knopf.
+  // Der Sprung öffnet das Fenster „Hinzufügen“ auf seinem Eintrag.
   await page.getByRole("button", { name: `Zu den Szenen: ${name}`, exact: true }).click();
-  const away = page.locator(`[data-scene-list] [data-away-id="${String(id)}"]`);
-  await expect(away).toBeFocused();
-  await expect(away).toContainText("nirgends zu sehen");
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: `Hinzufügen: ${name}`, exact: true })).toBeFocused();
+  const entry = page.getByRole("dialog").locator(`[data-add-target="${String(id)}"]`);
+  await expect(entry).toBeFocused();
+  await expect(entry).toContainText("spielt nirgends");
   await page.keyboard.press("Enter");
-  // Dort verschwindet die Zeile, der Fokus geht mit nach oben.
+  // Das Fenster geht zu, der Fokus steht auf der neuen Zeile.
   await expect(rowOf(page, id)).toBeFocused();
   await expect(page.locator(`[data-scene-stage] [data-scene-id="${String(id)}"]`)).toBeVisible();
   const status = async () => statusOf(page, "POST", "/test", { type: "alertwerk.test", force_alert_id: id, run_fx: false });
   expect(await status()).toBe(409);
   await saveScene(page);
-  await expect(rowOf(page, id)).toContainText("läuft hier");
+  await expect(rowOf(page, id)).toContainText("spielt hier");
   await playTest(page, id);
   await expect(overlay.locator("#canvas .aw-layer").first()).toBeVisible();
   await expect(overlay.locator("#canvas .aw-layer")).toHaveCount(0, { timeout: 30_000 });
 
-  await page.getByRole("button", { name: `Entfernen: ${name}`, exact: true }).click();
-  await expect(away).toContainText("dann nirgends zu sehen");
+  await removeFromScene(page, name);
+  await expect(rowOf(page, id)).toContainText("spielt dann nirgends");
   expect(await scenesOfAlert(page, id)).toEqual(["main"]);
   await saveScene(page);
   expect(await scenesOfAlert(page, id)).toEqual([]);
@@ -479,8 +477,7 @@ for (const [way, button] of [["added again", "Wieder hinzufügen"], ["discarded"
     const other = await context.newPage();
     await other.goto(page.url());
     await waitForPlacements(other);
-    await rowOf(other, id).click();
-    await other.getByRole("button", { name: `Entfernen: ${name}`, exact: true }).click();
+    await removeFromScene(other, name);
     await saveScene(other);
     await other.close();
 
@@ -489,7 +486,7 @@ for (const [way, button] of [["added again", "Wieder hinzufügen"], ["discarded"
     const answer = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/overlays/main/content"));
     await page.locator("[data-page-save]").click();
     expect((await answer).status()).toBe(409);
-    const away = page.locator(`[data-scene-list] [data-away-id="${String(id)}"]`);
+    const away = rowOf(page, id);
     await expect(away).toContainText("nebenan entfernt");
     await expect(away).toContainText("deine Änderung ist nicht gespeichert");
     await expect(page.locator("[data-page-save]")).toBeVisible();
@@ -501,9 +498,11 @@ for (const [way, button] of [["added again", "Wieder hinzufügen"], ["discarded"
     expect(drop.y).toBeGreaterThanOrEqual(again.y + again.height);
     for (const way of [again, drop]) expect(way.x + way.width).toBeLessThan(list.x + list.width);
 
-    await page.getByRole("button", { name: `${button}: ${name}`, exact: true }).click();
+    await away.getByRole("button", { name: `${button}: ${name}`, exact: true }).click();
     if (way === "discarded") {
-      await expect(away).toBeFocused();
+      // Die Zeile geht, der Fokus bleibt in der Liste.
+      await expect(away).toHaveCount(0);
+      await expect(page.locator(".scene-list-row:focus")).toHaveCount(1);
       await expect(page.locator("[data-page-save]")).toBeHidden();
       expect(await scenesOfAlert(page, id)).toEqual([]);
       return;
@@ -578,8 +577,48 @@ for (const [width, height] of [[1519, 739], [390, 740]] as const) {
   });
 }
 
+test("taken out and fetched back by keyboard; taken out again it leaves with „Speichern“, and losing its last place is announced", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await signIn(page);
+  await onlyFirstScene(page);
+  const name = `${MARK} Gehend`;
+  const id = await addAlert(page, name, "Geht");
+  await page.reload();
+  await openScene(page);
+  await waitForPlacements(page);
+  const frame = page.locator(`[data-scene-stage] [data-scene-id="${String(id)}"]`);
+  const warning = page.locator("[data-scene-status]").getByText("1 Alert spielt dann nirgends");
+
+  // Ausgeschaltet verliert er seinen einzigen Platz, entfernt auch.
+  await rowOf(page, id).focus();
+  await page.keyboard.press("Space");
+  await expect(eye(page, `${name} in ${(await scenesOf(page))[0]!.name} einschalten`)).toHaveAttribute("aria-pressed", "false");
+  await expect(rowOf(page, id)).toContainText("spielt dann nirgends");
+  await expect(warning).toBeVisible();
+  await expect(frame).toHaveClass(/is-ghost/u);
+  await page.keyboard.press("Space");
+  await expect(warning).toHaveCount(0);
+
+  await page.keyboard.press("Delete");
+  const back = rowOf(page, id).getByRole("button", { name: `Zurückholen: ${name}`, exact: true });
+  await expect(back).toBeFocused();
+  await expect(frame).toHaveCount(0);
+  await expect(warning).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(rowOf(page, id)).toBeFocused();
+  await expect(frame).toBeVisible();
+  await expect(page.locator("[data-page-save]")).toBeHidden();
+
+  await page.keyboard.press("Delete");
+  await expect(back).toBeFocused();
+  expect(await scenesOfAlert(page, id)).toEqual(["main"]);
+  await saveScene(page);
+  await expect(rowOf(page, id)).toHaveCount(0);
+  expect(await scenesOfAlert(page, id)).toEqual([]);
+});
+
 for (const [width, height] of [[1519, 739], [390, 740]] as const) {
-  test(`a hundred alerts outside the scene scroll in one place at ${String(width)} x ${String(height)}`, async ({ page }) => {
+  test(`a hundred alerts outside the scene stay out of its list and scroll in the window at ${String(width)} x ${String(height)}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await signIn(page);
     await addAlert(page, `${MARK} Vorlage`, "Text");
@@ -596,18 +635,20 @@ for (const [width, height] of [[1519, 739], [390, 740]] as const) {
     await page.reload();
     await openScene(page);
     await waitForPlacements(page);
-    const rows = page.locator("[data-scene-list] .scene-away-row");
+    await expect(page.locator("[data-scene-list]")).not.toContainText("Kopie");
+    await page.locator("[data-scene-list] [data-scene-add]").click();
+    const rows = page.getByRole("dialog").locator("[data-add-target]");
     await expect(rows.filter({ hasText: "Kopie" })).toHaveCount(100);
     const { sideways, scrollers, sticking } = await layoutOf(page);
-    expect({ sideways, sticking }).toEqual({ sideways: [], sticking: [] });
-    expect(scrollers).toEqual([width < 900 ? "Seite" : "div.scene-list-scroll"]);
+    // Das Fenster selbst liegt fest über der Seite, sonst klebt nichts.
+    expect({ sideways, sticking }).toEqual({ sideways: [], sticking: ["dialog.float scene-add-window"] });
+    expect(scrollers).toContain("div.scene-add-list");
+    if (width >= 900) expect(scrollers).not.toContain("Seite");
     if (width < 900) {
-      for (const button of await rows.filter({ hasText: "Kopie 7 " }).getByRole("button").all()) {
-        const box = (await button.boundingBox())!;
-        expect(Math.min(box.width, box.height), (await button.textContent()) ?? "").toBeGreaterThanOrEqual(44);
-      }
+      const box = (await rows.filter({ hasText: /Kopie 7 /u }).first().boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
     }
-    await page.getByRole("searchbox", { name: "Platzierungen suchen" }).fill("Kopie 42");
+    await page.getByRole("dialog").getByRole("searchbox").fill("Kopie 42");
     await expect(rows).toHaveCount(1);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/hundert-${String(width)}.png`, fullPage: true });
   });
@@ -663,7 +704,7 @@ test("„Hinzufügen zu“ puts a widget into the draft of a second scene, its p
   await expect(page.getByRole("heading", { level: 1, name: scene.name, exact: true })).toBeVisible();
   const frame = page.locator(`[data-scene-stage] [data-scene-id="widget:${String(widget.id)}"]`);
   await expect(frame).toBeFocused();
-  await expect(eye(page, `${widget.name} in ${scene.name} ausblenden`)).toHaveAttribute("aria-pressed", "true");
+  await expect(eye(page, `${widget.name} in ${scene.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
   // Alles liegt erst im Entwurf.
   expect(await liesIn()).toEqual(["main"]);
   await expect(shown).toHaveCount(0);
@@ -674,7 +715,7 @@ test("„Hinzufügen zu“ puts a widget into the draft of a second scene, its p
 
   // Aus der Szene zu seinen Einstellungen und zurück.
   const name = page.locator('[data-panel="widgets"] [data-widget-name]');
-  await page.getByRole("button", { name: `${widget.name} bearbeiten`, exact: true }).click();
+  await page.getByRole("button", { name: "Unter „Widgets“ einstellen", exact: true }).click();
   await expect(name).toHaveValue(widget.name);
   await page.goBack();
   await waitForPlacements(page);
@@ -793,7 +834,7 @@ test("Topfi moves from the page of one scene to the page of another, only with �
     await page.reload();
     await openScene(page, scene.key);
     await waitForPlacements(page);
-    await page.getByRole("button", { name: "Hierher legen: Topfi" }).click();
+    await addToScene(page, "Topfi");
     await expect(rowOf(page, "topfi")).toContainText("zieht hierher");
     // Bis „Speichern“ liegt er nur im Entwurf hier.
     expect((await scenesOf(page)).map(({ topfi }) => topfi)).toEqual([true, false]);

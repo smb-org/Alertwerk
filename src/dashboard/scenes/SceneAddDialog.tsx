@@ -1,12 +1,13 @@
 /** Das Fenster „Hinzufügen“: was es schon gibt, in die Szene holen. Bestand und Suche rechnet `scene-add.ts`. */
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { EventIcon, Glyph } from "../event-log/icons";
 import { registerBackStop } from "../shell/back-stop";
 import { CloseButton } from "../shell/close-details";
 import { Icon } from "../shell/icons";
-import { addView, type AddEntry, type AddFilter, type AddIcon, type AddStock } from "./scene-add";
+import { addView, type AddEntry, type AddFilter, type AddStock } from "./scene-add";
 import { NARROW_BELOW, placeAddWindow } from "./scene-add-place";
+import type { SceneTarget } from "./scene-geometry";
 import { ADD_FOOT_TEXT, addCountText, addNoneText, addTitle, moreHereText, NEW_ALERTS_TEXT, NEW_WIDGETS_TEXT } from "./scene-texts";
+import { SceneIcon } from "./SceneIcon";
 
 const filters: ReadonlyArray<readonly [AddFilter, string]> = [["all", "Alle"], ["widgets", "Widgets"], ["alerts", "Alerts"]];
 const groups = [["topfi", "Topfi"], ["widgets", "Widgets"], ["alerts", "Alerts"]] as const;
@@ -39,8 +40,13 @@ function usePlacement(dialog: { current: HTMLDialogElement | null }, anchor: () 
   });
 }
 
-export function SceneAddDialog({ sceneName, stock, anchor, onPick, onClose }: {
+/** Wonach es beim Öffnen sucht und wessen Eintrag dann den Fokus hat. */
+export interface AddStart { query: string; target: SceneTarget }
+
+export function SceneAddDialog({ sceneName, start, stock, anchor, onPick, onClose }: {
   sceneName: string;
+  /** Nur nach einem Sprung zu etwas, das nicht in der Szene liegt. */
+  start?: AddStart;
   stock: AddStock;
   /** Der Knopf, an dem es hängt. */
   anchor: () => HTMLElement | null;
@@ -48,7 +54,7 @@ export function SceneAddDialog({ sceneName, stock, anchor, onPick, onClose }: {
   /** Ohne Auswahl geschlossen. */
   onClose: () => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(start?.query ?? "");
   const [filter, setFilter] = useState<AddFilter>("all");
   const [tab, setTab] = useState<"have" | "new">("have");
   const isNarrow = useSyncExternalStore(onResize, () => window.innerWidth < NARROW_BELOW);
@@ -58,10 +64,13 @@ export function SceneAddDialog({ sceneName, stock, anchor, onPick, onClose }: {
   const view = addView(stock, filter, query);
 
   usePlacement(dialog, anchor);
+  const wanted = useRef(start?.target);
   useEffect(() => {
     const node = dialog.current!;
     if (!node.open) node.showModal();
-    search.current!.focus({ preventScroll: true });
+    const entry = wanted.current === undefined ? null
+      : node.querySelector<HTMLElement>(`[data-add-target="${String(wanted.current)}"]`);
+    (entry ?? search.current!).focus({ preventScroll: entry === null });
   }, []);
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; });
@@ -154,18 +163,9 @@ export function SceneAddDialog({ sceneName, stock, anchor, onPick, onClose }: {
 /** Gesperrt bleibt der Eintrag fokussierbar, damit sein Grund zu hören ist. */
 function Entry({ entry, onPick }: { entry: AddEntry; onPick: (entry: AddEntry) => void }) {
   const detail = entry.blocked ?? entry.detail;
-  return <button type="button" className="scene-add-item" data-item aria-disabled={entry.blocked !== null || undefined}
+  return <button type="button" className="scene-add-item" data-item data-add-target={entry.target} aria-disabled={entry.blocked !== null || undefined}
     onClick={() => { if (entry.blocked === null) onPick(entry); }}>
-    <EntryIcon icon={entry.icon} />
+    <SceneIcon icon={entry.icon} />
     <span><strong title={entry.name}>{entry.name}</strong><small title={detail}>{detail}</small></span>
   </button>;
-}
-
-function EntryIcon({ icon }: { icon: AddIcon }) {
-  if (icon.type === "topfi") return <span className="ev-icon" data-event-kind="points"><Icon name="topfi" size={18} /></span>;
-  if (icon.type === "widget") {
-    return <span className="ev-icon">{icon.kind === "hot_words" ? <Glyph name="chat" size={18} />
-      : <Icon name={icon.kind === "web_page" ? "globe" : "image"} size={18} />}</span>;
-  }
-  return icon.event ? <EventIcon type={icon.event} /> : <span className="ev-icon"><Glyph name="none" size={18} /></span>;
 }

@@ -5,11 +5,11 @@ import type { EditorAlert } from "../editor/preview";
 import { eventLabels } from "../labels";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
+import type { SceneIconKind } from "./scene-rows";
 import { lockedText, notReadyText, peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
 
 export type AddFilter = "all" | "widgets" | "alerts";
 export type AddGroup = "topfi" | "widgets" | "alerts";
-export type AddIcon = { type: "topfi" } | { type: "widget"; kind: string } | { type: "alert"; event?: string };
 
 export interface AddEntry {
   target: SceneTarget;
@@ -17,7 +17,7 @@ export interface AddEntry {
   name: string;
   /** Art oder Auslöser und wo es sonst liegt. */
   detail: string;
-  icon: AddIcon;
+  icon: SceneIconKind;
   /** Warum es sich gerade nicht hinzufügen lässt. */
   blocked: string | null;
   /** Neben dem Namen, wonach die Suche findet. */

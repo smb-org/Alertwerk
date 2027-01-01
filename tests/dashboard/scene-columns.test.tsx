@@ -1,7 +1,7 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { columnCount, readKeptColumns, toggledColumns } from "../../src/dashboard/scenes/scene-columns";
-import { alertWith, openScene, row, server, startServer, target } from "./scene-editor-utils";
+import { alertWith, openScene, row, server, startServer, target, removeAt, save } from "./scene-editor-utils";
 import { resizeTo } from "./test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -70,7 +70,7 @@ describe("Nichts gewählt", () => {
   it("gibt den Fokus an den Kopf der Einstellungen, wenn Escape den Knopf darunter wegnimmt", async () => {
     await openScene("main");
     fireEvent.click(row("41")!);
-    const takeOut = screen.getByRole("button", { name: "Entfernen: Raid" });
+    const takeOut = within(settings()).getByRole("button", { name: "Entfernen: Raid" });
     act(() => { takeOut.focus(); });
     fireEvent.keyDown(takeOut, { key: "Escape" });
     expect(sceneTitle()).toHaveFocus();
@@ -85,13 +85,15 @@ describe("Nichts gewählt", () => {
     expect(sceneTitle()).toBeInTheDocument();
   });
 
-  it("nimmt nach dem letzten Entfernten nichts Neues, sonst den Nachbarn", async () => {
+  it("nimmt, wenn das letzte Entfernte gespeichert ist, nichts Neues", async () => {
     server.widgets = [];
     server.scenes = server.scenes.map((scene) => ({ ...scene, topfi: scene.key === "irl" }));
     await openScene("main");
     fireEvent.click(row("41")!);
-    fireEvent.click(screen.getByRole("button", { name: "Entfernen: Raid" }));
-    expect(sceneTitle()).toBeInTheDocument();
+    fireEvent.click(removeAt("41"));
+    expect(sceneTitle()).toBeNull();
+    await save();
+    await waitFor(() => expect(sceneTitle()).toBeInTheDocument());
   });
 
   it("behält einen halb getippten Namen, während etwas gewählt ist", async () => {
@@ -178,15 +180,15 @@ describe("Einklappen", () => {
     expect(JSON.parse(window.localStorage.getItem(STORED)!)).toEqual({ list: false, settings: true });
   });
 
-  it("gibt den Fokus bei eingeklappter Liste nach dem Entfernen an die Einstellungen", async () => {
+  it("gibt den Fokus bei eingeklappter Liste nach dem Entfernen rechts an „Zurückholen“", async () => {
     server.alerts = [alertWith(undefined), alertWith(undefined, [], { id: 42, record_id: "zwei", name: "Follow" })];
     await openScene("main");
     fireEvent.click(row("41")!);
     fireEvent.click(listToggle());
-    const takeOut = screen.getByRole("button", { name: "Entfernen: Raid" });
+    const takeOut = within(settings()).getByRole("button", { name: "Entfernen: Raid" });
     act(() => { takeOut.focus(); });
     fireEvent.click(takeOut);
-    expect(within(settings()).getByRole("heading", { name: "Follow" })).toHaveFocus();
+    expect(within(settings()).getByRole("button", { name: "Zurückholen: Raid" })).toHaveFocus();
   });
 });
 
@@ -237,7 +239,7 @@ describe("Zeile über der Bühne", () => {
     expect(status()).toHaveTextContent("1920 × 1080");
     expect(status()).toHaveTextContent("verbunden");
     fireEvent.click(row("41")!);
-    fireEvent.keyDown(row("41")!, { key: "ArrowRight" });
+    fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
     expect(status()).toHaveTextContent("Noch nicht gespeichert: Im Stream gilt der alte Stand.");
     expect(status()).not.toHaveTextContent("1920 × 1080");
   });

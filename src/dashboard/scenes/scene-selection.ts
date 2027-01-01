@@ -13,6 +13,15 @@ export function toggleAlert(selection: SceneSelection, id: number): SceneSelecti
   return selection.length > 1 ? selection.filter((target) => target !== id) : selection;
 }
 
+/**
+ * Umschalt mit Pfeil: `to` kommt dazu und ist das zuletzt Gewählte. Ist es schon gewählt, geht es zurück, und `from` fällt heraus.
+ */
+export function extendSelection(selection: SceneSelection, from: number, to: number): SceneSelection {
+  const alerts = selection.filter((target) => typeof target === "number");
+  const rest = alerts.filter((target) => target !== to && target !== from);
+  return alerts.includes(to) ? [...rest, to] : [...rest, from, to];
+}
+
 export const selectionText = (count: number): string => count === 1 ? "1 Alert gewählt" : `${String(count)} Alerts gewählt`;
 
 /** Verschiebt alle Plätze gleich weit. Erreicht einer seine Grenze, halten alle an: Die Abstände bleiben. */

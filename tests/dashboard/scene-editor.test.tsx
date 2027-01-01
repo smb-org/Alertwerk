@@ -30,7 +30,8 @@ describe("Plätze einer weiteren Szene", () => {
 
   it("nimmt für einen Alert ohne Eintrag den Platz aus seinem Rahmen", async () => {
     await openScene("irl");
-    fireEvent.click(row("41")!);
+    // Dort ist er aus: Nur sein Umriss steht da.
+    act(() => row("41")!.focus());
     expect(target("41")).toHaveStyle({ left: "10%", top: "20%", width: "40%" });
   });
 
@@ -73,7 +74,7 @@ describe("Plätze einer weiteren Szene", () => {
     expect(target("topfi")).not.toBeNull();
     show("irl");
     await waitFor(() => expect(rowNames()).toEqual(["Wortliste", "Raid"]));
-    fireEvent.click(row("widget:7")!);
+    act(() => row("widget:7")!.focus());
     expect(target("widget:7")).toHaveStyle({ left: "50%", top: "60%", width: "30%" });
     expect(target("topfi")).toBeNull();
     expect(document.querySelector('[data-scene-label="topfi"]')).toBeNull();
@@ -226,20 +227,20 @@ describe("Fremde Seite in der Szene", () => {
   });
 
   it("sagt ohne Adresse, dass sie fehlt", async () => {
-    server.widgets = [page({ address_host: null, address_revision: null, live: null, shown_in: [] })];
+    server.widgets = [page({ address_host: null, address_revision: null })];
     await openScene("main");
     fireEvent.click(row("widget:7")!);
     expect(texts()).toEqual(["Spendenziel", "Adresse fehlt"]);
     expect(document.querySelector("iframe")).toBeNull();
   });
 
-  it("trägt auch ausgeblendet nur Name und Host, ohne Schild darüber", async () => {
+  it("ist ausgeschaltet ein Umriss mit Schild, ohne Platzhalter", async () => {
     server.widgets = [page({ live: null, shown_in: [] })];
     await openScene("main");
-    fireEvent.click(row("widget:7")!);
-    expect(texts()).toEqual(["Spendenziel", "widget.example"]);
-    expect(target("widget:7")).toHaveClass("is-off");
-    expect(target("widget:7")!.querySelector(".scene-frame-name")).toBeNull();
+    act(() => row("widget:7")!.focus());
+    expect(target("widget:7")).toHaveClass("is-ghost");
+    expect(texts()).toEqual([]);
+    expect(target("widget:7")!.querySelector(".scene-frame-name")).toHaveTextContent("Spendenziel · aus");
   });
 
   it("lässt sich wie jedes Widget ziehen und speichern", async () => {

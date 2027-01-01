@@ -167,7 +167,7 @@ test("unsaved changes, a long name and a notice keep the stage where it is", asy
   const before = await stage.boundingBox();
   const row = page.locator('.scene-list-row[data-target-id="9003"]');
   await row.click();
-  await page.keyboard.press("ArrowRight");
+  await page.locator('[data-scene-stage] [data-scene-id="9003"]').press("ArrowRight");
   await expect(page.locator("[data-scene-status]")).toContainText("Noch nicht gespeichert");
   expect(await stage.boundingBox()).toEqual(before);
   expect(await faultsOf(page)).toEqual([]);
@@ -190,13 +190,44 @@ test("unsaved changes, a long name and a notice keep the stage where it is", asy
   await shot(page, "1519x739-umbenennen");
 });
 
+test("a full list at 1519 x 739 with something taken out: the page does not scroll, and every control has a name in words", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openFilled(page, { alerts: 31 });
+  const list = page.locator("[data-scene-list]");
+  const row = (target: string) => page.locator(`.scene-list-row[data-target-id="${target}"]`);
+  await row("9003").getByRole("button", { name: "Entfernen: Alert Nummer 3", exact: true }).click();
+  await row("9004").getByRole("button", { name: "Alert Nummer 4 in Gaming ausschalten", exact: true }).click();
+  expect(await faultsOf(page)).toEqual([]);
+  await expect(page.locator(".scene-list-row").last()).not.toBeInViewport();
+
+  await expect(list.getByRole("searchbox", { name: "Platzierungen suchen" })).toBeVisible();
+  await expect(list.getByRole("button", { name: "Mehrere wählen", exact: true })).toBeVisible();
+  const names = [
+    ["widget:801", "Wortliste 1, an", ["Wortliste 1 in Gaming ausschalten", "Entfernen: Wortliste 1"]],
+    ["topfi", "Topfi, wenn Topfi spricht", []],
+    ["9001", "Alert Nummer 1, spielt hier", ["Alert Nummer 1 in Gaming ausschalten", "Entfernen: Alert Nummer 1"]],
+    ["9002", "Alert Nummer 2, aus, spielt nirgends", ["Alert Nummer 2 in Gaming einschalten", "Entfernen: Alert Nummer 2"]],
+    ["9003", "Alert Nummer 3, wird entfernt, spielt dann nirgends", ["Zurückholen: Alert Nummer 3"]],
+    ["9004", "Alert Nummer 4, wird ausgeschaltet, spielt dann nirgends", ["Alert Nummer 4 in Gaming einschalten", "Entfernen: Alert Nummer 4"]]
+  ] as const;
+  for (const [target, name, buttons] of names) {
+    await expect(row(target)).toHaveAccessibleName(name);
+    await expect(row(target).getByRole("button")).toHaveCount(buttons.length);
+    for (const button of buttons) await expect(row(target).getByRole("button", { name: button, exact: true })).toBeVisible();
+  }
+  // Für die Tabulatortaste ist die Liste ein Ziel.
+  expect(await list.locator(".scene-list-row,.scene-list-row button").evaluateAll((items: HTMLElement[]) =>
+    items.filter(({ tabIndex }) => tabIndex >= 0).length)).toBe(1);
+  await shot(page, "1519x739-entfernt");
+});
+
 for (const [width, height] of [[1519, 739], [1280, 720], [900, 739]] as const) {
   test(`a conflict above the stage fits at ${String(width)} x ${String(height)}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await openFilled(page);
     const moved = page.locator('.scene-list-row[data-target-id="9003"]');
     await moved.click();
-    await page.keyboard.press("ArrowRight");
+    await page.locator('[data-scene-stage] [data-scene-id="9003"]').press("ArrowRight");
     await page.route("**/api/c/4567/overlays/main/content", (route) => route.fulfill({ status: 409, json: { error: "revision_conflict" } }));
     // Nebenan hat ihn jemand woanders hingelegt.
     await page.route("**/api/c/4567/alerts", async (route) => {

@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect } from "./fixtures";
 
 /** Zeigt rechts die Einstellungen der Szene: Dafür ist nichts gewählt und die Spalte offen. */
@@ -28,7 +28,7 @@ export async function pickBackground(page: Page, value: string): Promise<void> {
 
 /**
  * Der Weg eines neuen Widgets: von seinem Formular in die erste Szene. Es liegt danach im Entwurf und ist gewählt. Hat der
- * Kanal weitere Szenen, etwa aus anderen Specs, nennt das Formular jede; mit nur einer führt es zu ihrer Liste.
+ * Kanal weitere Szenen, etwa aus anderen Specs, nennt das Formular jede; mit nur einer führt es dort in das Fenster „Hinzufügen“.
  */
 export async function addFromWidgets(page: Page, name: string): Promise<void> {
   const panel = page.locator('[data-panel="widgets"]');
@@ -39,11 +39,29 @@ export async function addFromWidgets(page: Page, name: string): Promise<void> {
     await panel.getByRole("button", { name: `Zu ${scenes[0]!.name} hinzufügen`, exact: true }).click();
   } else {
     await panel.getByRole("button", { name: "In einer Szene platzieren", exact: true }).click();
-    await expect(page.getByRole("group", { name: `${name}, nicht in dieser Szene`, exact: true })).toBeFocused();
-    await page.getByRole("button", { name: `Hinzufügen: ${name}`, exact: true }).click();
+    const entry = page.getByRole("dialog").locator("[data-add-target]").filter({ hasText: name });
+    await expect(entry).toBeFocused();
+    await entry.click();
   }
-  await expect(page.getByRole("button", { name: `Entfernen: ${name}`, exact: true })).toBeVisible();
+  await expect(rowNamed(page, name)).toHaveAttribute("aria-current", "true");
 }
+
+/** Die Zeile mit genau diesem Namen. */
+const rowNamed = (page: Page, name: string): Locator =>
+  page.locator(".scene-list-row").filter({ has: page.getByText(name, { exact: true }) });
+
+/** Über das Fenster „Hinzufügen“ in den Entwurf der gezeigten Szene. */
+export async function addToScene(page: Page, name: string): Promise<void> {
+  await page.locator("[data-scene-list] [data-scene-add]").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("searchbox").fill(name);
+  await dialog.locator("[data-add-target]").filter({ has: page.getByText(name, { exact: true }) }).click();
+  await expect(rowNamed(page, name)).toBeFocused();
+}
+
+/** ✕ an der Zeile. */
+export const removeFromScene = (page: Page, name: string): Promise<void> =>
+  rowNamed(page, name).getByRole("button", { name: `Entfernen: ${name}`, exact: true }).click();
 
 /** „Speichern“ in „Szenen“: eine Anfrage, danach ist nichts mehr offen. Mit einem neuen Widget nennt die Antwort, was aus blieb. */
 export async function saveScene(page: Page): Promise<void> {

@@ -6,7 +6,7 @@ import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import type { OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import { fakeHistory } from "./fake-history";
 import { applyContent } from "./scene-content-server";
-import { clearSelection, sceneAlert } from "./scene-test-utils";
+import { clearSelection, sceneAlert, openFromScene } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
@@ -137,7 +137,7 @@ const row = (id: number) => panel().querySelector<HTMLElement>(`.scene-list-row[
 async function nudge(id: number) {
   await waitFor(() => expect(row(id)).not.toHaveClass("is-disabled"));
   fireEvent.click(row(id));
-  fireEvent.keyDown(row(id), { key: "ArrowRight" });
+  fireEvent.keyDown(panel().querySelector(`[data-scene-stage] [data-scene-id="${String(id)}"]`)!, { key: "ArrowRight" });
 }
 /** Drückt „Speichern“ in der Kopfleiste und wartet, bis der neue Stand geladen ist. */
 async function save() {
@@ -234,7 +234,7 @@ describe("Umbenennen", () => {
     expect(write("/overlays/irl")!.body).toEqual({ name: "Unterwegs", expected_revision: 1, expected_record_id: "rec-irl" });
   });
 
-  it("gilt sofort in den Augen dieser Szene und in den anderen Szenen", async () => {
+  it("gilt sofort in den Augen dieser Szene und im Fenster „Hinzufügen“ der anderen", async () => {
     scenes = [main, { ...irl, topfi: true }, bar];
     const { browser } = open("#szenen/irl");
     await ready("IRL");
@@ -245,7 +245,8 @@ describe("Umbenennen", () => {
     expect(within(panel()).getByRole("button", { name: "Alert 1 in Unterwegs ausschalten" })).toBeInTheDocument();
     await browser.type("#szenen/bar");
     await ready("Leiste");
-    expect(within(panel()).getByText("liegt in „Unterwegs“")).toBeInTheDocument();
+    fireEvent.click(document.querySelector("[data-scene-list] [data-scene-add]")!);
+    expect(document.querySelector('[data-add-target="topfi"]')).toHaveTextContent("liegt in Unterwegs");
   });
 
   it("ruft bei gleichem Namen nichts auf, Escape bricht ab", async () => {
@@ -459,12 +460,12 @@ describe("Größe", () => {
     await nudge(2);
     const openAlert = () => document.querySelector<HTMLInputElement>("[data-editor-workspace]:not([hidden]) [data-alert-name]")?.value;
     answer = false;
-    fireEvent.click(row(2).querySelector("[data-scene-open]")!);
+    openFromScene("2");
     expect(asked).toHaveLength(1);
     expect(openAlert()).toBeUndefined();
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
     answer = true;
-    fireEvent.click(row(2).querySelector("[data-scene-open]")!);
+    openFromScene("2");
     await waitFor(() => expect(openAlert()).toBe("Alert 2"));
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
     expect(writes).toEqual([]);
@@ -634,7 +635,8 @@ describe("Löschen", () => {
     await browser.type("#szenen/bar");
     await ready("Leiste");
     expect(button("Szene löschen")).toBeEnabled();
-    fireEvent.click(within(panel()).getByRole("button", { name: "Hierher legen: Topfi" }));
+    fireEvent.click(document.querySelector("[data-scene-list] [data-scene-add]")!);
+    fireEvent.click(document.querySelector('[data-add-target="topfi"]')!);
     clearSelection();
     expect(button("Szene löschen")).toBeEnabled();
     await save();

@@ -1267,8 +1267,26 @@ test.describe("long lists", () => {
             inside = focus.inside;
           }
         }
-        expect(steps, root).toBeGreaterThan(16);
+        // Die Liste der Szene ist für die Tabulatortaste ein Ziel, durch ihre Zeilen gehen die Pfeile.
+        expect(steps, root).toBeGreaterThan(section === "scene" ? 6 : 16);
         expect(steps, root).toBeLessThan(400);
+        if (section === "scene") {
+          const rows = page.locator(`${root} .scene-list-row`);
+          const count = await rows.count();
+          expect(count, root).toBeGreaterThan(7);
+          await rows.first().focus();
+          for (const key of ["ArrowDown", "ArrowUp"]) {
+            for (let step = 1; step < count; step += 1) {
+              await page.keyboard.press(key);
+              const row = rows.nth(key === "ArrowDown" ? step : count - 1 - step);
+              await expect(row).toBeFocused();
+              const { top, bottom } = await row.evaluate((element) => element.getBoundingClientRect());
+              if (top < area.top - 0.5 || bottom > area.bottom + 0.5) {
+                hidden.push(`${key} Zeile ${String(step)}: ${String(Math.round(top))} bis ${String(Math.round(bottom))}`);
+              }
+            }
+          }
+        }
         expect.soft(hidden, `${root}: frei sind ${String(area.top)} bis ${String(area.bottom)}`).toEqual([]);
       }
     });

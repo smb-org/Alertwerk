@@ -96,7 +96,7 @@ for (const { width, height } of viewports) {
       const box = element.getBoundingClientRect();
       const left = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
       const title = left(".scene-list-title strong");
-      const actions = left(".scene-open");
+      const actions = left(".scene-row-remove");
       return { box, iconLeft: left(".scene-eye svg").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
         heading: document.querySelector(".scene-list-head h2")!.getBoundingClientRect().left };
     });

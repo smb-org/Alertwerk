@@ -8,7 +8,7 @@ import { Icon } from "../shell/icons";
 import type { SideColumn } from "./scene-columns";
 import type { SceneConnection } from "./scene-connection";
 import { takenOutElements } from "./scene-draft";
-import { takenOutText } from "./scene-texts";
+import { nowhereCountText, takenOutText } from "./scene-texts";
 import { SceneState } from "./SceneState";
 import type { SceneColumns } from "./use-scene-columns";
 import type { SceneConfig } from "./use-scene-config";
@@ -29,18 +29,25 @@ export function ColumnToggle({ column, columns, controls, ref }: {
 }
 
 /** Was gerade nicht gilt oder gesperrt ist, mit dem Weg heraus; sonst Größe und Verbindung. */
-export function SceneStatus({ edits, size, connection }: { edits: SceneEdits; size: CanvasSize; connection?: SceneConnection }) {
+export function SceneStatus({ edits, size, nowhere, connection }: {
+  edits: SceneEdits; size: CanvasSize;
+  /** So viele Alerts verlieren mit dem Entwurf ihren letzten eingeschalteten Platz. */
+  nowhere: number;
+  connection?: SceneConnection;
+}) {
   const { message, obsSize, remedy } = edits;
   const takenOut = edits.isPeeking ? [] : takenOutElements(edits.draft, edits.saved);
   const note = message ?? (takenOut.length > 0 ? `${takenOutText(takenOut)} Deine Änderung ist nicht gespeichert.`
     : edits.isPeeking ? "Das ist der gespeicherte Stand."
     : edits.isDirty ? "Noch nicht gespeichert: Im Stream gilt der alte Stand." : undefined);
+  const warning = !message && !edits.isPeeking && nowhere > 0 ? nowhereCountText(nowhere) : undefined;
   const obsNote = !message && obsSize ? `Danach in OBS die Quelle auf ${String(obsSize.w)} × ${String(obsSize.h)} stellen.` : undefined;
   return <div className="scene-status" data-scene-status>
     {!note && !obsNote && <p className="scene-status-size"><b>{size.w} × {size.h}</b>{connection && <>
       <span aria-hidden="true">·</span><SceneState connection={connection} /></>}</p>}
     <div className="scene-placement-status" role="status" aria-live="polite" data-scene-placement-ready={String(edits.ready && !edits.isLocked)}>
-      {(note ?? obsNote) && <p title={[note, obsNote].filter(Boolean).join(" ")}>{note}{note && obsNote && " "}
+      {(note ?? obsNote) && <p title={[note, warning, obsNote].filter(Boolean).join(" ")}>{note}
+        {warning && <>{" "}<span className="scene-nowhere"><Icon name="warning" size={16} />{warning}</span></>}{note && obsNote && " "}
         {obsNote && <span data-scene-obs-note>{obsNote}</span>}</p>}
       {!note && !obsNote && <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
       {remedy && <button type="button" className="btn-small" disabled={remedy.isRunning} onClick={remedy.run}>{remedy.label}</button>}
@@ -77,8 +84,9 @@ export function SceneTools({ config, media, isMain, isBusy, isSolo, hasSelection
         <h3 className="float-title">Platzieren</h3>
         <p>Änderungen gelten erst nach „Speichern“. Nur der Hintergrund gilt sofort, in allen Szenen und nur hier im Editor.</p>
         <p>Ziehen platziert ein Element. An den Ecken kannst du es skalieren.</p>
-        <p>Doppelklick öffnet den Alert-Editor. „Öffnen“ tut dasselbe.</p>
-        <p>Doppelklick oder Stift öffnen die Einstellungen eines Widgets.</p>
+        <p>Doppelklick öffnet den Alert-Editor oder die Einstellungen eines Widgets. Rechts führt ein Link dorthin.</p>
+        <p>In der Liste wählen Pfeil auf und ab, die Leertaste schaltet das Auge, Entf entfernt.</p>
+        <p>Ausgeschaltetes fehlt im Bild. Zeig auf seine Zeile oder wähle sie, dann steht sein Umriss da und lässt sich ziehen.</p>
         <p>Umschalt-Klick nimmt Alerts dazu oder heraus.</p>
         <p>Escape oder ein Klick auf die leere Bühne hebt die Auswahl auf.</p>
         <p>Alt+Klick wechselt den Fokus zwischen überlappenden Zielen.</p>

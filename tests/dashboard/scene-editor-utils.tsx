@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import { request } from "../../src/dashboard/data/api";
 import { keys } from "../../src/dashboard/data/keys";
@@ -156,13 +156,24 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
 
 export const target = (id: string) => document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${id}"]`);
 export const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row[data-target-id="${id}"]`);
+export const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+/** ✕ und „Zurückholen“ an der Zeile. */
+export const removeAt = (id: string) => within(row(id)!).getByRole("button", { name: /^Entfernen: / });
+export const restoreAt = (id: string) => within(row(id)!).getByRole("button", { name: /^Zurückholen: / });
+/** Ein Knopf, Schalter oder Link rechts zum Gewählten. */
+export const inValues = () => within(document.querySelector<HTMLElement>("[data-scene-values]")!);
+/** Über das Fenster „Hinzufügen“. */
+export function addHere(id: string): void {
+  if (!screen.queryByRole("dialog")) fireEvent.click(document.querySelector("[data-scene-list] [data-scene-add]")!);
+  fireEvent.click(screen.getByRole("dialog").querySelector(`[data-add-target="${id}"]`)!);
+}
 export const rowNames = () => [...document.querySelectorAll(".scene-list-row strong")].map((name) => name.textContent);
 
 export async function openScene(sceneKey: string) {
   const store = createEditorStore();
   const view = renderDashboard(<Harness sceneKey={sceneKey} ownStore={store} />);
   await waitFor(() => {
-    expect(row("41")).toHaveAttribute("tabindex", "0");
+    expect(row("41")).toBeInTheDocument();
     expect(row("41")).not.toHaveClass("is-disabled");
     expect(server.reads).toContain("/overlays");
     expect(document.querySelector<HTMLElement>("[data-scene-stage]")!.style.aspectRatio)
@@ -181,8 +192,8 @@ export function pointer(type: string, element: HTMLElement, clientX: number, cli
 }
 /** Ohne Einrasten (Alt), damit die Zahlen stimmen. */
 export function drag(id: string, [dx, dy]: [number, number], end = true): void {
-  // Was hier aus ist, steht erst auf der Bühne, wenn es gewählt ist.
-  if (!target(id)) fireEvent.click(row(id)!);
+  // Was hier aus ist, steht nur auf der Bühne, solange seine Zeile den Fokus hat.
+  if (!target(id)) act(() => row(id)!.focus());
   pointer("pointerdown", target(id)!, 200, 200);
   pointer("pointermove", target(id)!, 200 + dx, 200 + dy);
   if (end) pointer("pointerup", target(id)!, 200 + dx, 200 + dy);

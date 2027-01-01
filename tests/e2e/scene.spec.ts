@@ -540,8 +540,8 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
 
   await betaRow.locator("button[aria-pressed=true]").click();
   const betaFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`);
-  // Ausgeschaltet bleibt er gewählt und auf der Bühne, bis ein anderer gewählt ist.
-  await expect(betaFrame).toHaveClass(/is-off/u);
+  // Ausgeschaltet bleibt er gewählt, auf der Bühne steht nur noch sein Umriss, solange der Zeiger auf der Zeile ist.
+  await expect(betaFrame).toHaveClass(/is-ghost/u);
   await expect(betaRow).toHaveAttribute("aria-current", "true");
   await gammaRow.click();
   await expect(betaFrame).toHaveCount(0);
@@ -1083,7 +1083,8 @@ test("arrow keys collect, saving is one write and one question, and discarding s
   await page.goto(settingsPath(session));
   await openView(page, "alerts");
   await openScene(page);
-  const row = page.locator(".scene-list-row[data-target-id]:not([data-target-id=topfi])").last();
+  // Auf der Bühne verschieben die Pfeile, in der Liste wählen sie.
+  const row = page.locator("[data-scene-stage] [data-scene-alert]").last();
   await row.focus();
   await row.press("Enter");
   const x = page.locator('[data-scene-values] [data-scene-field="x"]');

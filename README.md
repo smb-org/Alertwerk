@@ -100,7 +100,7 @@ Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medie
 
 ## Szenen und OBS
 
-Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Ein neuer Alert oder ein neues Widget liegt noch in keiner Szene: Öffne die Szene, wähle unter „Nicht in dieser Szene“ „Hinzufügen“ und speichere. Die Adresse steht in der Liste und im Kopf der Szene unter „URL kopieren“.
+Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Ein neuer Alert oder ein neues Widget liegt noch in keiner Szene: Öffne die Szene, hol es über „Hinzufügen“ hinein und speichere. Die Adresse steht in der Liste und in den Einstellungen der Szene unter „URL kopieren“.
 
 Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, herausnehmen, Größe) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt alles zurück. Im Pult schaltet ein Widget weiter sofort.
 

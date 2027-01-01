@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
-import { alertWith, contents, discard, drag, holdQuestion, irl, openScene, reopened, row, save, saveButton, saveState, scene, server, startServer, target,
+import { addHere, alertWith, contents, discard, drag, eye, holdQuestion, irl, openScene, removeAt, reopened, restoreAt, row, save, saveButton, saveState, scene, server, startServer, target,
   widget } from "./scene-editor-utils";
 import { pickFormat } from "./scene-test-utils";
 
@@ -19,13 +19,12 @@ const inIrl = { overlay: "irl", place: { x: 50, y: 60, sw: 30 } };
 beforeEach(startServer);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-const away = (id: string) => document.querySelector<HTMLElement>(`[data-away-id="${id}"]`);
 const button = (name: string) => screen.getByRole("button", { name });
+const inRow = () => within(row("widget:7")!);
 const notice = () => document.querySelector<HTMLElement>("[data-scene-conflicts]");
 const lines = () => within(notice()!).getAllByRole("listitem").map(({ textContent }) => textContent);
 const clean = () => { expect(saveButton()).not.toBeVisible(); expect(saveState()).toBe("Alle Änderungen gespeichert"); };
-const takeOut = (id: string, name: string) => { fireEvent.click(row(id)!); fireEvent.click(button(`Entfernen: ${name}`)); };
+const takeOut = (id: string) => { fireEvent.click(removeAt(id)); };
 async function refetch(client: QueryClient): Promise<void> {
   await act(async () => { await Promise.all([keys.alerts("1234"), keys.widgets("1234"), keys.overlays("1234"), keys.topfi("1234")]
     .map((queryKey) => client.invalidateQueries({ queryKey, exact: true }))); });
@@ -130,7 +129,7 @@ describe("Konflikte", () => {
     fireEvent.click(eye("41"));
     server.alerts = [alertWith({ ...frame, x: 70 }, [], { revision: 9 })];
     await save();
-    expect(row("41")).toHaveAccessibleName("Raid, nebenan geändert, aus, dann nirgends zu sehen");
+    expect(row("41")).toHaveAccessibleName("Raid, nebenan geändert, wird ausgeschaltet, spielt dann nirgends");
   });
 
   it("kennt keinen, wenn nebenan nur ein anderes Feld geändert ist", async () => {
@@ -165,7 +164,7 @@ describe("Topfi ist inzwischen woanders", () => {
   it("sperrt das Speichern sofort und zieht ihn erst nach der Entscheidung von dort hierher", async () => {
     server.scenes = three("main");
     const { client } = await openScene("irl");
-    fireEvent.click(button("Hierher legen: Topfi"));
+    addHere("topfi");
     server.scenes = three("pause");
     await refetch(client);
     expect(lines()).toEqual(["Topfi liegt jetzt in Pause"]);
@@ -179,7 +178,7 @@ describe("Topfi ist inzwischen woanders", () => {
   it("schickt auch dann nichts, wenn er umzieht, während die Rückfrage zum Speichern offen ist", async () => {
     server.scenes = three("main");
     const { client } = await openScene("irl");
-    fireEvent.click(button("Hierher legen: Topfi"));
+    addHere("topfi");
     const answer = holdQuestion();
     fireEvent.click(saveButton());
     server.scenes = three("pause");
@@ -193,12 +192,12 @@ describe("Topfi ist inzwischen woanders", () => {
   it("lässt ihn dort, wenn der Stand von nebenan gilt", async () => {
     server.scenes = three("main");
     await openScene("irl");
-    fireEvent.click(button("Hierher legen: Topfi"));
+    addHere("topfi");
     server.scenes = three("pause");
     await save();
     expect(lines()).toEqual(["Topfi liegt jetzt in Pause"]);
     fireEvent.click(button("Stand von nebenan übernehmen"));
-    expect(away("topfi")).toHaveTextContent("liegt in „Pause“");
+    expect(row("topfi")).toBeNull();
     await waitFor(clean);
   });
 
@@ -210,7 +209,7 @@ describe("Topfi ist inzwischen woanders", () => {
     server.scenes = three("pause");
     await refetch(client);
     expect(lines()).toEqual(["Topfi liegt jetzt in Pause"]);
-    expect(away("topfi")).toHaveTextContent("nebenan geändert");
+    expect(row("topfi")).toBeNull();
     fireEvent.click(button("Meine Werte behalten"));
     await save();
     expect(contents()).toEqual([{ topfi: { placed: true, from: "pause", x: { from: 60, to: 65 } } }]);
@@ -218,19 +217,19 @@ describe("Topfi ist inzwischen woanders", () => {
 });
 
 describe("Entfernt und wieder hinzugefügt", () => {
-  it("schickt nur das Entfernen; Auge und Platz sind mit „Hinzufügen“ wieder da", async () => {
+  it("schickt nur das Entfernen; Auge und Platz sind mit „Zurückholen“ wieder da", async () => {
     await openScene("main");
     drag("41", [50, 0]);
     fireEvent.click(eye("41"));
-    takeOut("41", "Raid");
-    fireEvent.click(button("Hinzufügen: Raid"));
+    takeOut("41");
+    fireEvent.click(restoreAt("41"));
     expect(target("41")).toHaveStyle({ left: "15%" });
     expect(eye("41")).toHaveAttribute("aria-pressed", "false");
-    takeOut("41", "Raid");
+    takeOut("41");
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", placed: false }] }]);
     // Mit dem Speichern endet, was geruht hat.
-    fireEvent.click(button("Hinzufügen: Raid"));
+    addHere("41");
     expect(eye("41")).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -238,21 +237,21 @@ describe("Entfernt und wieder hinzugefügt", () => {
     server.widgets = [widget([inMain])];
     const { show } = await openScene("irl");
     const x = DEFAULT_WIDGET_PLACE.x + 5;
-    const add = () => fireEvent.click(button("Hinzufügen: Wortliste"));
+    const add = () => addHere("widget:7");
     add();
     drag("widget:7", [50, 0]);
     fireEvent.click(eye("widget:7"));
-    takeOut("widget:7", "Wortliste");
+    takeOut("widget:7");
     await waitFor(clean);
     add();
     expect(target("widget:7")).toHaveStyle({ left: `${x}%` });
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "false");
-    takeOut("widget:7", "Wortliste");
+    takeOut("widget:7");
     await waitFor(clean);
     show("main");
     await waitFor(() => expect(row("widget:7")).not.toBeNull());
     show("irl");
-    await waitFor(() => expect(away("widget:7")).not.toBeNull());
+    await waitFor(() => expect(row("widget:7")).toBeNull());
     add();
     expect(target("widget:7")).toHaveStyle({ left: `${DEFAULT_WIDGET_PLACE.x}%` });
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "true");
@@ -260,19 +259,19 @@ describe("Entfernt und wieder hinzugefügt", () => {
   });
 
   it.each([
-    ["Alert", "41", "Raid", () => { server.alerts = [{ ...alertWith(frame), places: [], revision: 9 }]; }],
-    ["Widget", "widget:7", "Wortliste", () => { server.widgets = [widget([inIrl], { revision: 9 })]; }]
-  ])("bringt Auge und Platz zurück, auch wenn dasselbe %s nebenan entfernt wurde", async (_, id, name, elsewhere) => {
+    ["Alert", "41", () => { server.alerts = [{ ...alertWith(frame), places: [], revision: 9 }]; }],
+    ["Widget", "widget:7", () => { server.widgets = [widget([inIrl], { revision: 9 })]; }]
+  ])("bringt Auge und Platz zurück, auch wenn dasselbe %s nebenan entfernt wurde", async (_, id, elsewhere) => {
     const { client } = await openScene("main");
     drag(id, [50, 0]);
     fireEvent.click(eye(id));
-    takeOut(id, name);
+    takeOut(id);
     elsewhere();
     await refetch(client);
     // Das Ziel ist erreicht, mehr ist nicht zu speichern.
     await waitFor(clean);
-    expect(away(id)).not.toHaveTextContent("nebenan entfernt");
-    fireEvent.click(button(`Hinzufügen: ${name}`));
+    expect(row(id)).toBeNull();
+    addHere(id);
     expect(target(id)).toHaveStyle({ left: "15%" });
     expect(eye(id)).toHaveAttribute("aria-pressed", "false");
     await save();
@@ -285,14 +284,14 @@ describe("Entfernt und wieder hinzugefügt", () => {
     drag("widget:7", [50, 0]);
     server.widgets = [widget([inIrl], { revision: 9 })];
     await refetch(client);
-    expect(away("widget:7")).toHaveAccessibleName("Wortliste, nicht in dieser Szene, nebenan entfernt, deine Änderung ist nicht gespeichert");
-    expect(button("Änderung verwerfen: Wortliste")).toHaveTextContent("Änderung verwerfen");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, nebenan entfernt, deine Änderung ist nicht gespeichert");
+    expect(inRow().getByRole("button", { name: "Änderung verwerfen: Wortliste" })).toHaveTextContent("Änderung verwerfen");
     await save();
     expect(screen.getByText("„Wortliste“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. " +
       "Füge es wieder hinzu oder verwirf die Änderung.")).toBeInTheDocument();
-    fireEvent.click(button("Wieder hinzufügen: Wortliste"));
+    fireEvent.click(inRow().getByRole("button", { name: "Wieder hinzufügen: Wortliste" }));
     expect(target("widget:7")).toHaveStyle({ left: "15%" });
-    fireEvent.click(button("Entfernen: Wortliste"));
+    takeOut("widget:7");
     await waitFor(clean);
   });
 
@@ -301,10 +300,10 @@ describe("Entfernt und wieder hinzugefügt", () => {
     drag("widget:7", [50, 0]);
     server.widgets = [widget([inIrl], { revision: 9 })];
     await refetch(client);
-    fireEvent.click(button("Änderung verwerfen: Wortliste"));
-    expect(away("widget:7")).toHaveFocus();
+    fireEvent.click(inRow().getByRole("button", { name: "Änderung verwerfen: Wortliste" }));
+    expect(row("widget:7")).toBeNull();
     await waitFor(clean);
-    fireEvent.click(button("Hinzufügen: Wortliste"));
+    addHere("widget:7");
     expect(target("widget:7")).toHaveStyle({ left: `${DEFAULT_WIDGET_PLACE.x}%` });
   });
 });
@@ -316,7 +315,7 @@ describe("Ein hinzugefügtes Widget bleibt aus", () => {
   it("zeigt es schon im Entwurf aus und sagt nach dem Speichern den Grund; alles andere gilt", async () => {
     server.widgets = [widget([], empty)];
     await openScene("main");
-    fireEvent.click(button("Hinzufügen: Zitat"));
+    addHere("widget:7");
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "false");
     drag("41", [50, 0]);
     await save();
@@ -329,7 +328,7 @@ describe("Ein hinzugefügtes Widget bleibt aus", () => {
   it("sagt nichts dazu, wenn es ausdrücklich aus sein soll oder an ist", async () => {
     server.widgets = [widget([])];
     await openScene("main");
-    fireEvent.click(button("Hinzufügen: Wortliste"));
+    addHere("widget:7");
     await save();
     expect(screen.getByText("Szene gespeichert.")).toBeInTheDocument();
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "true");
@@ -338,7 +337,7 @@ describe("Ein hinzugefügtes Widget bleibt aus", () => {
   it("richtet sich nach dem geladenen Stand, nicht nach der Antwort", async () => {
     server.widgets = [widget([])];
     await openScene("main");
-    fireEvent.click(button("Hinzufügen: Wortliste"));
+    addHere("widget:7");
     // Eine Wiederholung nennt nichts, auch wenn es beim ersten Mal aus geblieben ist.
     server.refuse = () => {
       server.widgets = [widget([inMain], { chat: "no_slot", shown_in: [] })];
@@ -351,7 +350,7 @@ describe("Ein hinzugefügtes Widget bleibt aus", () => {
   it("sagt es auch, wenn die Antwort verloren ging, aber alles gespeichert ist", async () => {
     server.widgets = [widget([], empty)];
     await openScene("main");
-    fireEvent.click(button("Hinzufügen: Zitat"));
+    addHere("widget:7");
     server.refuse = () => {
       server.widgets = [widget([{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], empty)];
       throw new TypeError("Failed to fetch");

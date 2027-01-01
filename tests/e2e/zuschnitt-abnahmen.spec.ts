@@ -89,7 +89,7 @@ test("Ganzer Weg: hochladen, in die Medienliste, zuschneiden, auslösen", async 
 
   // Ein neuer Alert liegt nirgends: in die Szene legen und zurück in den Editor.
   await page.getByRole("button", { name: "Zu den Szenen", exact: true }).click();
-  await page.getByRole("button", { name: `Hinzufügen: ${alertName}`, exact: true }).click();
+  await page.getByRole("dialog").locator(`[data-add-target="${String(alert.id)}"]`).click();
   await saveScene(page);
   await page.locator(`[data-scene-open="${String(alert.id)}"]`).click();
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();

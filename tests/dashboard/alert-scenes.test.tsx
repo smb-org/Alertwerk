@@ -197,11 +197,11 @@ describe("Sprung „Zu den Szenen“", () => {
     await waitFor(() => expect(document.querySelector('.scene-list-row[data-target-id="41"]')).toHaveFocus());
   });
 
-  it("führt zu seiner Zeile unter „Nicht in dieser Szene“, wenn er in keiner liegt", async () => {
+  it("öffnet das Fenster „Hinzufügen“ auf seinem Eintrag, wenn er in keiner liegt", async () => {
     renderSceneSection({ ...sceneAlert(), places: [] } as EditorAlert);
     fireEvent.click(await screen.findByRole("button", { name: "Zu den Szenen: Raid" }));
-    await waitFor(() => expect(document.querySelector('[data-away-id="41"]')).toHaveFocus());
-    expect(screen.getByRole("button", { name: "Hinzufügen: Raid" })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-add-target="41"]')).toHaveFocus());
+    expect(screen.getByRole("dialog")).toContainElement(document.querySelector<HTMLElement>('[data-add-target="41"]'));
   });
 });
 

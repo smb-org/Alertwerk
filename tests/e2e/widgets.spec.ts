@@ -247,8 +247,8 @@ for (const loads of [true, false]) {
     await page.reload();
     await openScene(page);
     const frame = frameOf(page, widget);
-    // Ausgeblendet steht es erst auf der Bühne, wenn es gewählt ist.
-    await rowOf(page, widget).click();
+    // Ausgeschaltet zeigt die Bühne nur seinen Umriss, eingeschaltet schon im Entwurf seinen Inhalt.
+    await rowOf(page, widget).getByRole("button", { name: /einschalten$/u }).click();
     await expect(frame).toContainText("vielleicht");
     const emote = frame.locator("img");
     if (loads) {

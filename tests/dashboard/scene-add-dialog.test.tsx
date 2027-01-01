@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { backStop } from "../../src/dashboard/shell/back-stop";
-import { alertWith, contents, openScene, row, save, scene, irl, server, startServer, widget } from "./scene-editor-utils";
+import { alertWith, contents, openScene, row, save, scene, irl, server, startServer, widget, removeAt } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -65,9 +65,11 @@ describe("Knopf", () => {
     server.widgets = [];
     await openScene("main");
     expect(addButton()).not.toHaveClass("btn-primary");
-    fireEvent.click(row("41")!);
-    fireEvent.click(screen.getByRole("button", { name: "Entfernen: Raid" }));
-    expect(addButton()).toHaveClass("btn-primary");
+    fireEvent.click(removeAt("41"));
+    // Bis zum Speichern steht dort noch „Zurückholen“.
+    expect(addButton()).not.toHaveClass("btn-primary");
+    await save();
+    await waitFor(() => expect(addButton()).toHaveClass("btn-primary"));
     expect(document.querySelectorAll("[data-scene-add]")).toHaveLength(1);
     expect(screen.getByText("Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.")).toBeInTheDocument();
   });
@@ -239,7 +241,7 @@ describe("Wählen", () => {
     fireEvent.click(item("Wortliste"));
     fireEvent.change(await screen.findByLabelText("Wortliste X %"), { target: { value: "33" } });
     fireEvent.keyDown(screen.getByLabelText("Wortliste X %"), { key: "Enter" });
-    fireEvent.click(screen.getByRole("button", { name: "Entfernen: Wortliste" }));
+    fireEvent.click(removeAt("widget:7"));
     fireEvent.click(addButton());
     fireEvent.click(item("Wortliste"));
     expect(await screen.findByLabelText("Wortliste X %")).toHaveValue(33);

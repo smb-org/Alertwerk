@@ -464,7 +464,7 @@ for (const [name, level] of [["mit zu hohen Seitenberechtigungen in OBS", 4], ["
   });
 }
 
-test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mit „Speichern“ einblenden", async ({ page, context }) => {
+test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mit „Speichern“ einschalten", async ({ page, context }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1519, height: 739 });
   const inDashboard: string[] = [];
@@ -509,7 +509,7 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
   const main = (await scenesOf(page))[0]!;
   const before = received.length;
-  await page.getByRole("button", { name: `${name} in ${main.name} einblenden`, exact: true }).click();
+  await page.getByRole("button", { name: `${name} in ${main.name} einschalten`, exact: true }).click();
   await expect(page.locator(".scene-widget-page")).toHaveText(`${name}widget.example`);
   expect(received.slice(before).filter((message) => message.startsWith("{"))).toEqual([]);
   expect(loads).toHaveLength(2);

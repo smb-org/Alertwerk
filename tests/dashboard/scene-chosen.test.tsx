@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { alertWith, contents, openScene, row, save, server, startServer, type, widget } from "./scene-editor-utils";
+import { alertWith, contents, eye, openScene, row, save, server, startServer, target, type, widget } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -17,7 +17,6 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const panel = (name: string) => screen.getByRole("region", { name });
 const within_ = (name: string) => within(panel(name));
 const headings = (name: string) => within_(name).getAllByRole("heading").map((heading) => heading.textContent);
-const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
 const stateSwitch = (name: string) => within_(name).getByRole("switch");
 const remove = (name: string) => within_(name).getByRole("button", { name: /^Entfernen: / });
 const pick = (id: string) => fireEvent.click(row(id)!);
@@ -25,7 +24,7 @@ const peek = () => fireEvent.click(screen.getByRole("button", { name: "Gespeiche
 /** Den gespeicherten Stand gibt es erst zu sehen, wenn etwas anders ist. */
 function changeSomething(): void {
   pick("42");
-  fireEvent.keyDown(row("42")!, { key: "ArrowRight" });
+  fireEvent.keyDown(target("42")!, { key: "ArrowRight" });
 }
 
 describe("Rechts: ein Alert", () => {
@@ -74,7 +73,7 @@ describe("Rechts: ein Alert", () => {
     expect(button).toHaveTextContent("Entfernen");
     button.focus();
     fireEvent.click(button);
-    expect(row("41")).toBeNull();
+    expect(row("41")).toHaveAccessibleName("Raid, wird entfernt, spielt dann nirgends");
     expect(document.activeElement).not.toBe(document.body);
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", placed: false }] }]);
@@ -147,7 +146,7 @@ describe("Rechts: ein Widget", () => {
     expect(stateSwitch("Wortliste")).toHaveAccessibleName("Aus in dieser Szene");
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(remove("Wortliste"));
-    expect(row("widget:7")).toBeNull();
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird entfernt");
   });
 
   it("sagt, wenn es nur hier liegt", async () => {
@@ -201,7 +200,7 @@ describe("Rechts: mehrere Alerts", () => {
     expect(button).toHaveAccessibleName("Entfernen: 2 Alerts");
     button.focus();
     fireEvent.click(button);
-    expect([row("41"), row("42")]).toEqual([null, null]);
+    for (const id of ["41", "42"]) expect(row(id)).toHaveAccessibleName(/wird entfernt/u);
     expect(document.activeElement).not.toBe(document.body);
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 41, record_id: "scene-alert-record", placed: false },

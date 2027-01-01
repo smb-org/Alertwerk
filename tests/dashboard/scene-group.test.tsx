@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
-import { alertWith, contents, drag, openScene, pointer, row, save, server, startServer, target, type } from "./scene-editor-utils";
+import { alertWith, contents, drag, eye, openScene, pointer, row, save, server, startServer, target, type } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -21,7 +21,6 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const ids = ["41", "42", "43"];
 const chosen = () => ids.filter((id) => row(id)?.classList.contains("is-selected"));
-const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const switchOn = () => button(/^Hier einschalten/u);
 const switchOff = () => button(/^Hier ausschalten/u);
@@ -34,6 +33,8 @@ function chooseAll(): void {
   fireEvent.click(row("41")!);
   for (const id of ["42", "43"]) fireEvent.click(row(id)!, { shiftKey: true });
   expect(chosen()).toEqual(ids);
+  // Wie im Browser hat danach die zuletzt geklickte Zeile den Fokus; von Bits steht deshalb der Umriss auf der Bühne.
+  act(() => row("43")!.focus());
 }
 /** Ein Klick auf der Bühne, wie der Browser ihn meldet. Ohne Alt, sonst wechselte er zum nächsten Ziel. */
 function press(id: string, keys: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}): void {
@@ -115,18 +116,19 @@ describe("Auswählen", () => {
     await openScene("main");
     chooseAll();
     // 32 % / 45 %: Dort liegen Raid und Sub übereinander.
-    fireEvent.click(target("43")!, { altKey: true, clientX: 320, clientY: 225 });
+    fireEvent.click(target("41")!, { altKey: true, clientX: 320, clientY: 225 });
     expect(chosen()).toEqual(["42"]);
   });
 
-  it("hat auf der Bühne je Gewähltem einen Rahmen mit Inhalt, aber keine Anfasser", async () => {
+  it("hat auf der Bühne je Gewähltem einen Rahmen, aber keine Anfasser; Ausgeschaltetes ist nur ein leerer Umriss", async () => {
     await openScene("main");
     chooseAll();
-    for (const id of ids) {
+    for (const id of ["41", "42"]) {
       expect(target(id)).toHaveClass("is-selected");
       expect(target(id)!.querySelector(".scene-frame-preview")).not.toBeNull();
     }
-    expect(target("43")).toHaveClass("is-off");
+    expect(target("43")).toHaveClass("is-ghost");
+    expect(target("43")!.querySelector(".scene-frame-preview")).toBeNull();
     expect(document.querySelector("[data-scene-resize]")).toBeNull();
     fireEvent.click(row("41")!);
     expect(document.querySelectorAll("[data-scene-resize]")).toHaveLength(4);
@@ -137,15 +139,15 @@ describe("Auswählen", () => {
     const count = () => document.querySelector("[data-selection-count]");
     expect(count()).toHaveAttribute("aria-live", "polite");
     expect(count()).toHaveTextContent("");
-    expect(row("41")).toHaveAccessibleName("Raid, läuft hier");
+    expect(row("41")).toHaveAccessibleName("Raid, spielt hier");
     chooseAll();
     expect(count()).toHaveTextContent("3 Alerts gewählt");
-    expect(row("41")).toHaveAccessibleName("Raid, läuft hier, gewählt");
-    expect(row("43")).toHaveAccessibleName("Bits, aus, nirgends zu sehen, gewählt");
-    expect(target("43")).toHaveAccessibleName("Bits in der Szene, gewählt");
+    expect(row("41")).toHaveAccessibleName("Raid, spielt hier, gewählt");
+    expect(row("43")).toHaveAccessibleName("Bits, aus, spielt nirgends, gewählt");
+    expect(target("42")).toHaveAccessibleName("Sub in der Szene, gewählt");
     fireEvent.click(row("43")!, { shiftKey: true });
     expect(count()).toHaveTextContent("2 Alerts gewählt");
-    expect(row("43")).toHaveAccessibleName("Bits, aus, nirgends zu sehen");
+    expect(row("43")).toHaveAccessibleName("Bits, aus, spielt nirgends");
   });
 
   it("nennt die volle Zahl, auch wenn die Suche Gewählte ausblendet", async () => {
@@ -154,7 +156,7 @@ describe("Auswählen", () => {
     fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "sub" } });
     expect(row("41")).toBeNull();
     expect(screen.getByRole("heading", { name: "3 Alerts gewählt" })).toBeInTheDocument();
-    fireEvent.keyDown(row("42")!, { key: "ArrowRight" });
+    fireEvent.keyDown(target("42")!, { key: "ArrowRight" });
     fireEvent.click(switchOff());
     await save();
     expect(sentAlerts().map(({ x, on }) => [x?.to, on])).toEqual([[10.5, false], [30.5, false], [60.5, undefined]]);
@@ -209,10 +211,11 @@ describe("Verschieben", () => {
     fireEvent.keyDown(row("42")!, { key: "Enter", shiftKey: true });
     // Gehalten nimmt sie ihn nicht wieder heraus.
     fireEvent.keyDown(row("42")!, { key: "Enter", shiftKey: true, repeat: true });
-    fireEvent.keyDown(row("43")!, { key: " ", shiftKey: true });
+    fireEvent.keyDown(row("43")!, { key: "Enter", shiftKey: true });
+    act(() => row("43")!.focus());
     expect(chosen()).toEqual(ids);
-    fireEvent.keyDown(row("43")!, { key: "ArrowRight", shiftKey: true });
-    fireEvent.keyDown(row("43")!, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(target("42")!, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(target("42")!, { key: "ArrowRight", shiftKey: true });
     fireEvent.keyDown(target("41")!, { key: "ArrowUp" });
     expect(ids.map(leftOf)).toEqual(["20%", "40%", "70%"]);
     expect(server.sent).toEqual([]);
@@ -223,9 +226,9 @@ describe("Verschieben", () => {
   it("behält, was die Gruppe bewegt hat, wenn danach nur noch einer bewegt wird", async () => {
     await openScene("main");
     chooseAll();
-    fireEvent.keyDown(row("43")!, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(target("42")!, { key: "ArrowRight", shiftKey: true });
     fireEvent.click(row("41")!);
-    fireEvent.keyDown(row("41")!, { key: "ArrowDown", shiftKey: true });
+    fireEvent.keyDown(target("41")!, { key: "ArrowDown", shiftKey: true });
     await save();
     expect(sentAlerts().map(({ id, x, y }) => [id, x?.to, y?.to])).toEqual([[41, 15, 25], [42, 35, undefined], [43, 65, undefined]]);
   });
@@ -299,16 +302,14 @@ describe("Alles oder nichts", () => {
 });
 
 describe("Zusammen schalten", () => {
-  it("schickt nur, was nicht schon passt; der Knopf dazu ist dann gesperrt", async () => {
+  it("schickt nur, was nicht schon passt; passen alle, steht nur noch der andere Knopf da", async () => {
     await openScene("main");
     chooseAll();
     expect(switchOn()).toHaveAccessibleName("Hier einschalten: 3 Alerts in Gaming");
     expect(document.querySelector("[data-scene-values]")).toHaveTextContent("2 an, 1 aus");
     fireEvent.click(switchOn());
     expect(switchOff()).not.toHaveAttribute("aria-disabled");
-    expect(switchOn()).toHaveAttribute("aria-disabled", "true");
-    expect(switchOn()).toHaveAccessibleDescription("alle an");
-    fireEvent.click(switchOn());
+    expect(screen.queryByRole("button", { name: /^Hier einschalten/u })).toBeNull();
     await save();
     expect(sentAlerts()).toEqual([{ id: 43, record_id: "rec-bits", on: true }]);
     fireEvent.click(switchOff());

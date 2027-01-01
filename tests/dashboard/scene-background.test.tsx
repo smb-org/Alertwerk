@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearToast } from "../../src/dashboard/shell/toast";
-import { renderSceneSection } from "./scene-test-utils";
+import { renderSceneSection, openFromScene } from "./scene-test-utils";
 
 afterEach(() => { vi.unstubAllGlobals(); clearToast(); });
 
@@ -59,7 +59,7 @@ describe("Szenenhintergrund", () => {
     const app = renderSceneSection(undefined, { sceneBg: { kind: "white" } });
     fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     await waitFor(() => expect((document.querySelector("[data-scene-bg]") as HTMLSelectElement | null)?.value).toBe("white"));
-    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
+    openFromScene("41");
     fireEvent.click(screen.getByText("Rahmen"));
     const controls = [...document.querySelectorAll("[data-scene-bg]")] as unknown as HTMLSelectElement[];
     expect(controls).toHaveLength(1);

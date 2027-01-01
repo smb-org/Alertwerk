@@ -8,6 +8,7 @@ import { ScenePreview } from "../editor/ScenePreview";
 import { followView } from "../shell/Rail";
 import { hashOf } from "../shell/views";
 import { ruleNamesText } from "./scene-chosen";
+import { widgetTarget } from "./scene-geometry";
 import { NO_RULE_TEXT, ONLY_HERE_TEXT, OPEN_ALERT_LABEL, OPEN_TOPFI_LABEL, OPEN_WIDGET_LABEL } from "./scene-texts";
 
 type Scenes = readonly OverlayInfo[] | undefined;
@@ -37,7 +38,7 @@ export function AlertDetails({ alert, sceneKey, scenes, media, mainSize, active,
       {rules === "" ? NO_RULE_TEXT : <>Ausgelöst durch <b>{rules}</b>.</>}
       {elsewhere.length > 0 && <>{" "}Liegt auch in <SceneNames keys={elsewhere} scenes={scenes} />.</>}
     </p>
-    <button type="button" className="scene-link" aria-disabled={isLocked || undefined}
+    <button type="button" className="scene-link" data-scene-open={alert.id} aria-disabled={isLocked || undefined}
       onClick={() => { if (!isLocked) onOpen(alert); }}>{OPEN_ALERT_LABEL}</button>
   </div>;
 }
@@ -50,7 +51,7 @@ export function WidgetDetails({ widget, sceneKey, scenes, isLocked, onOpen }: {
     <h3>Inhalt</h3>
     <p className="scene-settings-note">{elsewhere.length === 0 ? ONLY_HERE_TEXT
       : <>Gilt überall, auch in <SceneNames keys={elsewhere} scenes={scenes} />.</>}</p>
-    <button type="button" className="scene-link" aria-disabled={isLocked || undefined}
+    <button type="button" className="scene-link" data-scene-open={widgetTarget(widget)} aria-disabled={isLocked || undefined}
       onClick={() => { if (!isLocked) onOpen(widget.id); }}>{OPEN_WIDGET_LABEL}</button>
   </div>;
 }

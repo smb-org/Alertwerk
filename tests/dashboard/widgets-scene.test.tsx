@@ -324,14 +324,17 @@ describe("Auswahl und Sichtbarkeit", () => {
     expect(sent).toEqual([]);
   });
 
-  it("steht ausgeblendet erst auf der Bühne, wenn es gewählt ist", async () => {
+  it("steht ausgeschaltet als leerer Umriss auf der Bühne, solange seine Zeile den Fokus hat", async () => {
     stored = [widget({ shown_in: [] })];
     await openScene();
     await waitFor(() => expect(row("widget:7")).toBeInTheDocument());
     expect(target("widget:7")).toBeNull();
     fireEvent.click(row("widget:7"));
-    expect(frame()).toHaveClass("is-off");
-    expect(frame()).toHaveTextContent("Wortliste · ausgeblendet");
+    expect(target("widget:7")).toBeNull();
+    act(() => row("widget:7").focus());
+    expect(frame()).toHaveClass("is-ghost");
+    expect(frame()).toHaveTextContent("Wortliste · aus");
+    expect(frame().querySelector(".scene-widget-layer")).toBeNull();
     drag(frame(), [50, 0]);
     expect(await saveScene()).toEqual(toSend({ x: 15 }));
   });
@@ -476,7 +479,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     expect(await nameField()).toHaveValue("Wörter");
   });
 
-  it("öffnet „In der Szene platzieren“ das Widget gewählt und fokussiert, auch wenn es dort ausgeblendet ist", async () => {
+  it("führt „In der Szene platzieren“ auf die gewählte Zeile, wenn das Widget dort aus ist", async () => {
     stored = [widget({ shown_in: [] })];
     await openScene();
     await waitFor(() => expect(row("widget:7")).toBeInTheDocument());
@@ -484,13 +487,13 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     const button = () => screen.findByRole("button", { name: "In der Szene platzieren" });
     fireEvent.click(await button());
     expect(window.location.hash).toBe("#szenen/main");
-    await waitFor(() => expect(frame()).toHaveFocus());
+    await waitFor(() => expect(row("widget:7")).toHaveFocus());
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
 
     fireEvent.click(row("41"));
     openView("Widgets");
     fireEvent.click(await button());
-    await waitFor(() => expect(frame()).toHaveFocus());
+    await waitFor(() => expect(row("widget:7")).toHaveFocus());
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
   });
 

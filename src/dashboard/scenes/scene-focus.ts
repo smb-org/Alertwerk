@@ -36,13 +36,13 @@ export function goToRow(): void {
   focusSelection();
 }
 
-/** Es liegt nicht in dieser Szene: Der Fokus geht auf seine Zeile, nicht auf ihren Knopf. `false`, wenn es keine hat. */
-export function focusAwayRow(target: SceneTarget): boolean {
-  const away = document.querySelector<HTMLElement>(`[data-away-id="${String(target)}"]`);
-  away?.scrollIntoView({ block: "center" });
-  away?.focus({ preventScroll: true });
-  return away !== null;
-}
+/** Nach „Entfernen“ und „Zurückholen“ an der Zeile: auf „Zurückholen“, solange es das gibt, sonst auf die Zeile. */
+export const focusRowAction = (target: SceneTarget): boolean =>
+  focusFirst([`[data-scene-list] [data-target-id="${String(target)}"] [data-scene-restore]`]) || focusRow(target);
+
+/** Dasselbe rechts, auf den Knopf, der den gedrückten ersetzt. */
+export const focusSettingsAction = (button: "restore" | "remove"): boolean =>
+  focusFirst([`${SETTINGS} [data-scene-values] [data-scene-${button}]`]);
 
 /** Holt die Bühne ganz unter Kopfzeile und Reiter ins Bild. */
 export function scrollToStage(stage: HTMLElement): void {
