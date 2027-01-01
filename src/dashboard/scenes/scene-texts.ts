@@ -1,6 +1,6 @@
 /** Texte zu den Szenen. */
 import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo } from "../../shared/overlays";
-import { WIDGET_PLACE_LIMIT } from "../../shared/widgets";
+import { WIDGET_PLACE_LIMIT, type WidgetKind } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
 import { contentFieldLabel, widgetErrorText, widgetFieldText } from "../widgets/widget-texts";
@@ -270,7 +270,6 @@ export function groupStateText(on: number, total: number): { text: string; isUni
 export const ADD_LABEL = "Hinzufügen";
 export const EMPTY_SCENE_TEXT = "Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.";
 export const ADD_FOOT_TEXT = "Neues ist sofort angelegt und bleibt in seiner Bibliothek. In der Szene gilt alles erst mit „Speichern“.";
-export const NEW_WIDGETS_TEXT = "Neue Widgets legst du unter „Widgets“ an.";
 export const NEW_ALERTS_TEXT = "Neue Alerts legst du unter „Alerts“ an.";
 
 export const addTitle = (scene: string): string => `Zu ${scene} hinzufügen`;
@@ -295,7 +294,29 @@ export function addNoneText(filter: "all" | "widgets" | "alerts", query: string)
   return filter === "all" ? "Alles liegt schon in dieser Szene." : `Jedes ${filter === "widgets" ? "Widget" : "Alert"} liegt schon in dieser Szene.`;
 }
 
-export const addCountText = (count: number): string => count === 0 ? "Nichts gefunden" : `${String(count)} Treffer`;
+/** `kinds`: so viele Arten findet eine Suche rechts. */
+export const addCountText = (count: number, kinds = 0): string => (count === 0 ? "Nichts gefunden" : `${String(count)} Treffer`)
+  + (kinds > 0 ? `, ${String(kinds)} unter „Neu anlegen“` : "");
+
+/* „Neu anlegen“. */
+export const newKindTexts: Readonly<Record<WidgetKind, string>> = { text_image: "Text oder Bild an festem Platz",
+  hot_words: "Die häufigsten Wörter im Chat", web_page: "Seite eines anderen Dienstes" };
+export const ONCE_FETCH_TEXT = "Nur einmal, holt das vorhandene dazu";
+export const ONCE_HERE_TEXT = "Nur einmal, liegt schon hier";
+export const CREATING_TEXT = "Wird angelegt …";
+export const CREATE_UNCLEAR_TEXT = "Ob das Widget angelegt wurde, ist unklar. Steht es unter „Vorhandenes“, hole es von dort dazu.";
+/** Dasselbe, wenn das Fenster nicht mehr offen ist. */
+export const CREATE_UNCLEAR_AWAY_TEXT = "Ob das Widget angelegt wurde, ist unklar. Sieh unter „Widgets“ nach.";
+export const createdText = (name: string): string => `„${name}“ angelegt. In der Szene gilt es erst mit „Speichern“.`;
+export const createdElsewhereText = (name: string): string => `„${name}“ ist angelegt und steht unter „Widgets“. In die Szene kam es nicht.`;
+export const createdLockedText = (name: string): string =>
+  `„${name}“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Es steht unter „Widgets“.`;
+/** Nach „Verwerfen“: Neu Angelegtes bleibt. */
+export function staysInLibraryText(names: readonly string[]): string {
+  const quoted = names.map((name) => `„${name}“`);
+  return quoted.length === 1 ? `${quoted[0]!} bleibt unter „Widgets“.`
+    : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!} bleiben unter „Widgets“.`;
+}
 
 /** Die Statuszeile nach dem Wählen. */
 export const addedText = (target: "topfi" | "other", name: string): string =>

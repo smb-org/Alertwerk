@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { EditorAlert } from "../../src/dashboard/editor/preview";
-import { addBlockedReason, addStock, addView, type AddStock } from "../../src/dashboard/scenes/scene-add";
+import { ApiError } from "../../src/dashboard/data/api";
+import { addBlockedReason, addStock, addView, createProblem, type AddStock } from "../../src/dashboard/scenes/scene-add";
 import { placeAddWindow } from "../../src/dashboard/scenes/scene-add-place";
 import type { OverlayInfo } from "../../src/shared/overlays";
-import { WIDGET_PLACE_LIMIT, type WidgetView } from "../../src/shared/widgets";
+import { WIDGET_LIMIT, WIDGET_PLACE_LIMIT, type WidgetView } from "../../src/shared/widgets";
 
 const scenes = [["main", "Gaming"], ["irl", "Just Chatting"], ["pause", "Pause"]]
   .map(([key, name]) => ({ key, name }) as OverlayInfo);
@@ -116,4 +117,46 @@ describe("Lage des Fensters", () => {
     expect(placeAddWindow({ viewport: { width: 844, height: 390, offsetTop: 0 }, button, column: { left: 0 } }))
       .toEqual({ left: 8, top: 8, width: 828, height: 374 });
   });
+});
+
+describe("Neu anlegen", () => {
+  const kindOf = (kind: string, from = stock()) => from.kinds.find((item) => item.kind === kind)!;
+  const many = (count: number, kind: string) => Array.from({ length: count }, (_, index) => widget(index + 10, `W ${String(index)}`, ["main"], kind));
+
+  it("bietet jede verfügbare Art mit einem Satz", () => {
+    expect(stock().kinds.map(({ kind, name, blocked }) => [kind, name, blocked]))
+      .toEqual([["text_image", "Text und Bild", null], ["hot_words", "Hot Words", null], ["web_page", "Fremde Seite", null]]);
+  });
+
+  it("holt eine Art, die es nur einmal gibt, von anderswo oder sagt, dass sie hier liegt", () => {
+    const away = kindOf("hot_words", stock({ widgets: [widget(5, "Wörter", ["irl"], "hot_words")] }));
+    expect(away).toMatchObject({ detail: "Nur einmal, holt das vorhandene dazu", blocked: null });
+    expect(away.existing).toMatchObject({ name: "Wörter", target: "widget:5" });
+    const here = kindOf("hot_words", stock({ widgets: [widget(5, "Wörter", ["main"], "hot_words")] }));
+    expect(here).toMatchObject({ blocked: "Nur einmal, liegt schon hier", existing: null });
+    const full = kindOf("hot_words", stock({ widgets: [widget(5, "Wörter", Array<string>(WIDGET_PLACE_LIMIT).fill("irl"), "hot_words")] }));
+    expect(full.blocked).toContain("mehr gehen nicht");
+  });
+
+  it("sperrt eine volle Art, dann alle an der Kanalgrenze, sonst mit dem Grund des Editors", () => {
+    expect(kindOf("web_page", stock({ widgets: many(10, "web_page") })).blocked).toBe("Mehr als 10 Widgets „Fremde Seite“ gehen nicht.");
+    const full = stock({ widgets: many(WIDGET_LIMIT, "text_image") });
+    expect(kindOf("web_page", full).blocked).toBe(`Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`);
+    expect(kindOf("web_page", stock({ blockedReason: () => "Gerade nicht." })).blocked).toBe("Gerade nicht.");
+  });
+
+  it("filtert mit der Suche, aber nicht mit dem Filter links", () => {
+    expect(addView(stock(), "alerts", "").kinds).toHaveLength(3);
+    expect(addView(stock(), "all", "fremde").kinds.map(({ kind }) => kind)).toEqual(["web_page"]);
+    expect(addView(stock(), "all", "widget").kinds).toHaveLength(3);
+    expect(addView(stock(), "all", "xyz").kinds).toEqual([]);
+  });
+
+  it.each([["keine Antwort", new TypeError("offline"), true], ["ein 500", new ApiError(500, "internal"), true],
+    ["ein abgelehnter Verlauf", new ApiError(503, "change_log_failed"), false], ["ein 409", new ApiError(409, "widget_limit"), false]])(
+    "nennt den Ausgang bei %s richtig", (_, error, isUnclear) => {
+      expect(createProblem(error, "text_image", true).isUnclear).toBe(isUnclear);
+      // Vor dem Anlegen gescheitert, ist sicher nichts angelegt.
+      expect(createProblem(error, "text_image", false).isUnclear).toBe(false);
+    });
 });

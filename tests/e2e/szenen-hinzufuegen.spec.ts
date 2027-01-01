@@ -1,13 +1,14 @@
 import type { Locator, Page } from "@playwright/test";
-import { widgetKindInfo, type WidgetKind } from "../../src/shared/widgets";
+import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { layoutOf } from "./layout";
 import { openScene } from "./navigation";
+import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 /*
- * Das Fenster „Hinzufügen“, gemessen und bedient. Was in welcher Szene liegt, steht nur in den Antworten: Der Testkanal
- * gehört auch den anderen Specs, und gespeichert wird hier nichts.
+ * Das Fenster „Hinzufügen“, gemessen und bedient. Was in welcher Szene liegt, steht meist nur in den Antworten: Der
+ * Testkanal gehört auch den anderen Specs. Nur „Neu anlegen“ schreibt wirklich und räumt danach auf.
  */
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
@@ -82,8 +83,10 @@ const shot = async (page: Page, name: string): Promise<void> => {
 const addButton = (page: Page) => page.locator("[data-scene-add]").filter({ visible: true });
 const dialog = (page: Page) => page.getByRole("dialog");
 const search = (page: Page) => dialog(page).getByRole("searchbox");
-const item = (page: Page, name: string) => dialog(page).locator("[data-item]").filter({ has: page.locator("strong", { hasText: name }) });
+const item = (page: Page, name: string) => dialog(page).locator(".scene-add-have [data-item]").filter({ has: page.locator("strong", { hasText: name }) });
 const row = (page: Page, target: string) => page.locator(`.scene-list-row[data-target-id="${target}"]`);
+
+const kindEntry = (page: Page, kind: WidgetKind) => dialog(page).locator(`[data-add-kind="${kind}"]`);
 
 async function boxOf(locator: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
   return (await locator.boundingBox())!;
@@ -125,13 +128,13 @@ for (const [width, height] of [[1519, 739], [1100, 739]] as const) {
     await addButton(page).click();
     const full = await boxOf(dialog(page));
     expect([full.width, full.height]).toEqual([660, 480]);
-    await expect(page.locator(".scene-add-scroll")).toHaveAttribute("data-more", "");
+    await expect(page.locator(".scene-add-have .scene-add-scroll")).toHaveAttribute("data-more", "");
     await shot(page, `${String(width)}x${String(height)}-voll`);
     // Die Einträge rollen in ihrer Spalte; Titel, Suche und die Seite bleiben stehen.
     const title = await boxOf(dialog(page).getByRole("heading", { name: "Zu Gaming hinzufügen" }));
     await dialog(page).locator("[data-item]").first().hover();
     await page.mouse.wheel(0, 4000);
-    await expect(page.locator(".scene-add-scroll")).not.toHaveAttribute("data-more", "");
+    await expect(page.locator(".scene-add-have .scene-add-scroll")).not.toHaveAttribute("data-more", "");
     expect(await boxOf(dialog(page).getByRole("heading", { name: "Zu Gaming hinzufügen" }))).toEqual(title);
     expect(await page.evaluate(() => [scrollX, scrollY, document.documentElement.scrollHeight <= innerHeight])).toEqual([0, 0, true]);
     expect((await layoutOf(page)).sideways).toEqual([]);
@@ -142,7 +145,7 @@ for (const [width, height] of [[1519, 739], [1100, 739]] as const) {
     await search(page).fill("hype");
     await shot(page, `${String(width)}x${String(height)}-suche`);
     await search(page).fill("xyz");
-    await expect(dialog(page).getByText("Nichts gefunden.")).toBeVisible();
+    await expect(dialog(page).locator(".scene-add-have").getByText("Nichts gefunden.")).toBeVisible();
     expect(await boxOf(dialog(page))).toEqual(full);
     await shot(page, `${String(width)}x${String(height)}-nichts-gefunden`);
   });
@@ -241,6 +244,7 @@ test("at 390 px the window takes the width, one column at a time, with 44 px tar
   await dialog(page).getByRole("button", { name: "Neu anlegen" }).click();
   await expect(dialog(page).getByText("Neue Alerts legst du unter „Alerts“ an.")).toBeVisible();
   await expect(dialog(page).locator("[data-item]").first()).toBeHidden();
+  await expect(kindEntry(page, "web_page")).toBeVisible();
   expect(await smallTargets(page)).toEqual([]);
   await shot(page, "390x844-neu");
   // Eine Bildschirmtastatur nimmt Höhe weg: Das Fenster folgt.
@@ -428,3 +432,118 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     await shot(page, `gesamt-${String(width)}-eingeklappt-testen`);
   });
 }
+
+/* „Neu anlegen“ mit dem echten Server. */
+
+const api = <T>(page: Page, method: string, path: string, body: unknown = {}): Promise<T> => page.evaluate(async ([method, path, body]) => {
+  const response = await fetch(`/api/c/4567${path}`, { method,
+    ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
+  return text ? JSON.parse(text) : null;
+}, [method, path, JSON.stringify(body)] as const) as Promise<T>;
+const widgetsOf = async (page: Page) => (await api<{ widgets: WidgetView[] }>(page, "GET", "/widgets")).widgets;
+
+async function openReal(page: Page): Promise<void> {
+  const response = await page.context().request.post("/__test/session", { headers: { origin } });
+  expect(response.ok()).toBeTruthy();
+  const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
+  await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
+    url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
+  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openScene(page);
+  await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
+}
+
+/** Löscht, was seit `before` dazukam. */
+async function removeNew(page: Page, before: readonly WidgetView[]): Promise<void> {
+  for (const widget of await widgetsOf(page)) {
+    if (before.some(({ record_id }) => record_id === widget.record_id)) continue;
+    await api(page, "DELETE", `/widgets/${String(widget.id)}`, { expected_revision: widget.revision, expected_record_id: widget.record_id });
+  }
+}
+
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`a new widget of each kind at ${String(width)} x ${String(height)}: created, saved with the scene, switched on`, async ({ page }) => {
+    test.slow();
+    await page.setViewportSize({ width, height });
+    await openReal(page);
+    const before = await widgetsOf(page);
+    try {
+      const size = `${String(width)}x${String(height)}`;
+      const create = async (kind: WidgetKind) => {
+        await addButton(page).click();
+        if (width < 900) await dialog(page).getByRole("button", { name: "Neu anlegen" }).click();
+        await kindEntry(page, kind).dblclick();
+        await expect(dialog(page)).toHaveCount(0);
+      };
+      const content = page.locator("[data-scene-content]");
+      await create("text_image");
+      const name = content.locator("[data-widget-name]");
+      await expect(name).toBeFocused();
+      await expect(name).toBeInViewport({ ratio: 1 });
+      await expect(page.locator("[data-toast]")).toContainText("angelegt. In der Szene gilt es erst mit „Speichern“.");
+      const created = (await widgetsOf(page)).filter(({ record_id }) => before.every((old) => old.record_id !== record_id));
+      expect(created.map(({ kind, places }) => [kind, places])).toEqual([["text_image", []]]);
+      expect((await layoutOf(page)).sideways).toEqual([]);
+      if (width >= 900) expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+      await shot(page, `neu-${size}-text-und-bild`);
+
+      // Erst der Eintrag, dann mit der Szene gespeichert: Es liegt dort und ist an.
+      await content.getByRole("button", { name: "Neuer Eintrag" }).click();
+      await content.getByRole("textbox", { name: "Text", exact: true }).fill("Frisch angelegt");
+      await saveScene(page);
+      const saved = (await widgetsOf(page)).find(({ record_id }) => record_id === created[0]!.record_id)!;
+      expect(saved.places.map(({ overlay }) => overlay)).toEqual(["main"]);
+      expect(saved.shown_in).toEqual(["main"]);
+
+      for (const kind of ["web_page", "hot_words"] as const) {
+        // Hot Words gibt es nur einmal: Hat eine andere Spec eines angelegt, steht hier nichts zum Anlegen.
+        if (kind === "hot_words" && before.some((widget) => widget.kind === kind)) continue;
+        await create(kind);
+        await expect(content.locator("[data-widget-name]")).toBeFocused();
+        await expect(content.locator("[data-widget-name]")).toBeInViewport({ ratio: 1 });
+        expect((await layoutOf(page)).sideways).toEqual([]);
+        await shot(page, `neu-${size}-${kind}`);
+      }
+
+      // „Verwerfen“: Beide bleiben unter „Widgets“, und die Meldung führt dorthin.
+      await page.locator("[data-page-discard]").click();
+      const toast = page.locator("[data-toast]");
+      await expect(toast).toContainText("unter „Widgets“.");
+      await shot(page, `neu-${size}-verworfen`);
+      await toast.getByRole("button", { name: "Zu „Widgets“" }).click();
+      await expect(page.locator('[data-panel="widgets"] .wg-widget h2')).toHaveText("Fremde Seite");
+    } finally { await removeNew(page, before); }
+  });
+
+  test(`blocked kinds and an unclear outcome at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openFilled(page, { missing: many });
+    await page.route("**/api/c/4567/widgets", (route) => route.request().method() === "POST"
+      ? route.fulfill({ status: 500, json: { error: "internal" } }) : route.fallback());
+    await addButton(page).click();
+    const size = `${String(width)}x${String(height)}`;
+    if (width < 900) await dialog(page).getByRole("button", { name: "Neu anlegen" }).click();
+    await expect(kindEntry(page, "hot_words")).toContainText("Nur einmal, liegt schon hier");
+    await expect(kindEntry(page, "text_image")).toContainText("Mehr als 10 Widgets „Text und Bild“ gehen nicht.");
+    await expectInView(page);
+    await shot(page, `neu-${size}-voll-und-gesperrt`);
+    const full = await boxOf(dialog(page));
+    await kindEntry(page, "web_page").click();
+    await expect(dialog(page).getByRole("alert")).toHaveText(
+      "Ob das Widget angelegt wurde, ist unklar. Steht es unter „Vorhandenes“, hole es von dort dazu.");
+    await expect(kindEntry(page, "web_page")).toBeInViewport({ ratio: 1 });
+    expect(await boxOf(dialog(page))).toEqual(full);
+    expect((await layoutOf(page)).sideways).toEqual([]);
+    await shot(page, `neu-${size}-unklar`);
+  });
+}
+
+test("at 1100 x 739 the window shows every kind", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 739 });
+  await openFilled(page);
+  await addButton(page).click();
+  for (const kind of ["text_image", "hot_words", "web_page"] as const) await expect(kindEntry(page, kind)).toBeInViewport({ ratio: 1 });
+  await shot(page, "neu-1100x739-fenster");
+});

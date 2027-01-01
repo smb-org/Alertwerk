@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
-import type { WidgetView } from "../../shared/widgets";
+import type { WidgetKind, WidgetView } from "../../shared/widgets";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import { useEditor } from "../editor/hooks";
 import { useConnectionStatus } from "../sections/connection-data";
@@ -15,7 +15,7 @@ import { widgetTarget, type SceneRequest, type SceneTarget } from "./scene-geome
 import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { newlyNowhere, sceneRows } from "./scene-rows";
 import { extendSelection, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { addedText, doneText, inSceneText, playingText, playLoadingText, sceneContentText, takenContentText } from "./scene-texts";
+import { addedText, CREATE_UNCLEAR_AWAY_TEXT, createdElsewhereText, createdLockedText, createdText, doneText, inSceneText, playingText, playLoadingText, sceneContentText, takenContentText } from "./scene-texts";
 import { SceneAddButton } from "./SceneAddButton";
 import { SceneAddDialog, type AddStart } from "./SceneAddDialog";
 import { SceneStatus, SceneTools } from "./SceneBars";
@@ -28,6 +28,7 @@ import { SceneWorkspace } from "./SceneWorkspace";
 import { ScenePlayer } from "./ScenePlayer";
 import { SceneTestButton, SceneTestWindow } from "./SceneTestWindow";
 import { useContentPanel, useDrawnWidgets } from "./use-content-panel";
+import { useCreateWidget } from "./use-create-widget";
 import { useSceneColumns } from "./use-scene-columns";
 import type { SceneConfig } from "./use-scene-config";
 import type { SceneEdits } from "./use-scene-draft";
@@ -106,8 +107,8 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   const [selected, setSelected] = useState<SceneSelection>([]);
   const [picksSeveral, setPicksSeveral] = useState(false);
-  /** Wird gewählt, sobald es in der Szene liegt; mit `add` nur, wenn die Nummer noch dieses Widget meint. */
-  const [coming, setComing] = useState<{ target: SceneTarget; add?: string } | null>(null);
+  /** Wird gewählt, sobald es in der Szene liegt; mit `add` nur, wenn die Nummer noch dieses Widget meint. `isNew`: eben angelegt. */
+  const [coming, setComing] = useState<{ target: SceneTarget; add?: string; isNew?: boolean } | null>(null);
   /** Wohin der Fokus nach dem nächsten Zeichnen soll; jedes Mal ein neues Objekt. */
   const [landing, setLanding] = useState<Landing | null>(null);
   const [isSolo, setIsSolo] = useState(false);
@@ -159,7 +160,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing(null);
     if (coming.add === undefined || recordOf(coming.target) === coming.add) {
       setSelected([coming.target]);
-      setLanding({ at: "selection" });
+      setLanding({ at: coming.isNew ? "content" : "selection" });
     }
   } else if (!edits.isPeeking && settled && here.length > 0 && here.length < selected.length) {
     setSelected(here);
@@ -333,9 +334,42 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     returnsToButton.current = false;
   }, [isAdding]);
 
+  const creator = useCreateWidget(channelId, active);
+
+  function openAdd(): void {
+    creator.clearProblem();
+    setAdding({});
+  }
+
   function closeAdd(): void {
     returnsToButton.current = true;
     setAdding(null);
+  }
+
+  /** „Neu anlegen“: Es steht gleich in der Bibliothek, in die Szene kommt es über den Entwurf. */
+  async function createNew(kind: WidgetKind): Promise<void> {
+    const result = await creator.create(kind);
+    if (!result) return;
+    if ("problem" in result) {
+      // Ohne Fenster gibt es nur die Meldung.
+      if (result.isLeft) toast(result.problem.isUnclear ? CREATE_UNCLEAR_AWAY_TEXT : result.problem.text, "error");
+      return;
+    }
+    const { widget, isLeft } = result;
+    if (isLeft) {
+      edits.tellInLibrary(widget.id, createdElsewhereText(widget.name));
+    } else if (!edits.putNewWidget(widget)) {
+      closeAdd();
+      edits.tellInLibrary(widget.id, createdLockedText(widget.name));
+    } else {
+      setAdding(null);
+      setListQuery("");
+      if (!columns.open.settings) reveal("settings");
+      // Dort steht der Name, und dorthin geht der Fokus.
+      if (widget.kind === "text_image") panel.setOpen("setup", true);
+      setComing({ target: widgetTarget(widget), isNew: true });
+      toast(createdText(widget.name), "hint");
+    }
   }
 
   /** Aus dem Fenster: in den Entwurf, gewählt, der Fokus auf seine Zeile. */
@@ -399,7 +433,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     : rows.find(({ target }) => target === selectedId)?.name;
   const inScene = inSceneText(sceneKey, scenes);
   const isSingle = columns.count === 1;
-  const addAction = <SceneAddButton isPrimary={settled && targets.length === 0} isOpen={isAdding} onOpen={() => setAdding({})} />;
+  const addAction = <SceneAddButton isPrimary={settled && targets.length === 0} isOpen={isAdding} onOpen={openAdd} />;
 
   return <div ref={overviewRef} className="scene-overview" data-scene-overview data-columns={columns.count} data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead name={name} active={active} headingRef={headingRef} isPeeking={edits.isPeeking} isDirty={edits.isDirty}
@@ -437,6 +471,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         content={sceneContentText({ widgets: widgets.length, alerts: alerts.length, hasTopfi })}
         isOwner={role === "owner" || role === "admin"} isHidden={here.length > 0} edits={edits} onOpenList={onOpenList} />} />
     {adding && active && <SceneAddDialog key={adding.start?.target} sceneName={name} start={adding.start} anchor={addButton} onPick={pickAdded} onClose={closeAdd}
+      pending={creator.pending} problem={creator.problem} onCreate={(kind) => { void createNew(kind); }}
       stock={addStock({ sceneKey, scenes, alerts: allAlerts, widgets: allWidgets, topfiScene,
         blockedReason: addBlockedReason(edits) })} />}
   </div>;

@@ -1,15 +1,33 @@
 /** Das Fenster „Hinzufügen“: was nicht in der Szene liegt, gefiltert, gesucht und geordnet. Reine Funktionen. */
 import type { OverlayInfo } from "../../shared/overlays";
-import { WIDGET_PLACE_LIMIT, widgetKindInfo, type WidgetView } from "../../shared/widgets";
+import { WIDGET_LIMIT, WIDGET_PLACE_LIMIT, widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
+import { ApiError, refusedCodes } from "../data/api";
 import type { EditorAlert } from "../editor/preview";
 import { eventLabels } from "../labels";
+import { kindFullText, widgetErrorText, widgetLimitText } from "../widgets/widget-texts";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
 import type { SceneIconKind } from "./scene-rows";
-import { lockedText, notReadyText, peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
+import { CREATE_UNCLEAR_TEXT, lockedText, newKindTexts, notReadyText, ONCE_FETCH_TEXT, ONCE_HERE_TEXT, peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
 
 export type AddFilter = "all" | "widgets" | "alerts";
 type AddGroup = "topfi" | "widgets" | "alerts";
+
+/** Was sich anlegen lässt, in der Reihenfolge des Fensters. Als `Record`, damit keine Art vergessen wird. */
+const newKinds = (Object.keys({ text_image: true, hot_words: true, web_page: true } satisfies Record<WidgetKind, true>) as WidgetKind[])
+  .filter((kind) => widgetKindInfo(kind)!.available);
+
+export interface CreateProblem {
+  /** Keine oder keine brauchbare Antwort: Das Widget kann angelegt sein. */
+  isUnclear: boolean;
+  text: string;
+}
+
+/** Warum „Neu anlegen“ nichts geliefert hat. `isSent`: Die Anfrage zum Anlegen war schon unterwegs. */
+export function createProblem(error: unknown, kind: string, isSent: boolean): CreateProblem {
+  const isUnclear = isSent && (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code)));
+  return { isUnclear, text: isUnclear ? CREATE_UNCLEAR_TEXT : widgetErrorText(error, kind) };
+}
 
 export interface AddEntry {
   target: SceneTarget;
@@ -24,7 +42,19 @@ export interface AddEntry {
   terms: readonly string[];
 }
 
+/** Eine Art unter „Neu anlegen“. */
+export interface AddKind {
+  kind: WidgetKind;
+  name: string;
+  detail: string;
+  blocked: string | null;
+  /** Gibt es die Art nur einmal und liegt ihr Widget anderswo, holt der Eintrag dieses dazu. */
+  existing: AddEntry | null;
+}
+
 export interface AddStock {
+  /** Je Art, die sich anlegen lässt. */
+  kinds: readonly AddKind[];
   /** In der Reihenfolge, in der das Fenster sie zeigt. */
   entries: readonly AddEntry[];
   /** So viel liegt mit dem Entwurf schon in der Szene. */
@@ -75,16 +105,30 @@ export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blocke
       detail: `Alert · ${trigger} · ${whereText(playsNowhere ? [] : (alert.places ?? []).map(({ overlay }) => overlay), scenes, "spielt nirgends")}`,
       blocked: blockedReason(alert.id), terms: ["Alert", trigger] };
   });
-  return { entries: [...topfi, ...widgetEntries, ...alertEntries], here };
+  const kinds = newKinds.map((kind): AddKind => {
+    const info = widgetKindInfo(kind)!;
+    const count = widgets.filter((widget) => widget.kind === kind).length;
+    const entry = { kind, name: info.label, detail: newKindTexts[kind], existing: null };
+    if (info.max === 1 && count > 0) {
+      const existing = widgetEntries.find(({ target }) => awayWidgets.some((widget) => widget.kind === kind && widgetTarget(widget) === target));
+      return existing ? { ...entry, detail: ONCE_FETCH_TEXT, blocked: existing.blocked, existing } : { ...entry, blocked: ONCE_HERE_TEXT };
+    }
+    const full = count >= info.max ? kindFullText(info) : widgets.length >= WIDGET_LIMIT ? widgetLimitText : null;
+    // Ein neues Widget ist so bereit wie jedes andere.
+    return { ...entry, blocked: full ?? blockedReason(widgetTarget({ id: 0 })) };
+  });
+  return { entries: [...topfi, ...widgetEntries, ...alertEntries], kinds, here };
 }
 
-/** Was Filter und Suche davon übrig lassen, dazu je Filter die Zahl. Topfi steht nur unter „Alle“. */
-export function addView({ entries }: AddStock, filter: AddFilter, query: string):
-  { entries: readonly AddEntry[]; counts: Readonly<Record<AddFilter, number>> } {
+/** Was Filter und Suche davon übrig lassen, dazu je Filter die Zahl. Topfi steht nur unter „Alle“, der Filter gilt nur links. */
+export function addView({ entries, kinds }: AddStock, filter: AddFilter, query: string):
+  { entries: readonly AddEntry[]; kinds: readonly AddKind[]; counts: Readonly<Record<AddFilter, number>> } {
   const needle = query.trim().toLocaleLowerCase("de");
-  const found = entries.filter(({ name, terms }) => [name, ...terms].some((text) => text.toLocaleLowerCase("de").includes(needle)));
+  const finds = (texts: readonly string[]): boolean => texts.some((text) => text.toLocaleLowerCase("de").includes(needle));
+  const found = entries.filter(({ name, terms }) => finds([name, ...terms]));
   const widgets = found.filter(({ group }) => group === "widgets");
   const alerts = found.filter(({ group }) => group === "alerts");
   return { entries: filter === "all" ? found : filter === "widgets" ? widgets : alerts,
+    kinds: kinds.filter(({ kind, name }) => finds([name, newKindTexts[kind], "Widget"])),
     counts: { all: found.length, widgets: widgets.length, alerts: alerts.length } };
 }

@@ -397,7 +397,8 @@ html:has(.scene-add-window){overflow:hidden}
 .scene-add-columns>section[hidden]{display:none}
 .scene-add-columns h3{margin:0;font-size:14px;font-weight:700;letter-spacing:0;line-height:18px;text-transform:none}
 .scene-add-new{margin-left:16px;padding-left:16px;border-left:1px solid var(--color-float-rule)}
-.scene-add-new p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-add-new>p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-add-problem{flex:none;margin:0;font-size:13px;line-height:18px}
 .scene-add-filter{margin-left:-4px}
 .scene-add-scroll{position:relative;flex:1;min-height:0;margin:0 -8px 0 -4px}
 .scene-add-list{position:relative;height:100%;padding:0 4px 2px 0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin;scrollbar-gutter:stable}

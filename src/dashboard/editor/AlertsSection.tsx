@@ -143,7 +143,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const scenesQuery = useScenes(channelId, { enabled: activeSection !== "inactive" });
   const shownScene = useShownScene(scenesQuery, sceneKey, activeSection === "scene");
   const sceneEdits = useSceneDraft({ channelId, store, shown: shownScene, active: activeSection === "scene",
-    backgroundPending: sceneConfig.backgroundPending, alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery });
+    backgroundPending: sceneConfig.backgroundPending, alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery,
+    onOpenWidget });
   const alertDraftDirty = Boolean(snapshot.doc && editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
 
   const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;

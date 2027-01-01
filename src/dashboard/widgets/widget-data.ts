@@ -61,7 +61,10 @@ export function adoptSavedWidget(queryClient: QueryClient, channelId: string, sa
  * wenn der Server ablehnt. Vor dem Wurf meldet `useWrite` den Fehler, bei einem Konflikt mit „Neu laden“, das den Entwurf
  * der Seite „Widgets“ verwirft.
  */
-export function useWidgetWrites(channelId: string) {
+export function useWidgetWrites(channelId: string, { onCreateError }: {
+  /** Statt der Meldung beim Anlegen: wenn der Aufrufer selbst sagt, was geschehen ist. */
+  onCreateError?: () => void;
+} = {}) {
   const queryClient = useQueryClient();
   const api = channelApi(channelId);
   const shared = { channelId, resource: "widgets", errorText: (error: unknown) => widgetErrorText(error) };
@@ -77,15 +80,18 @@ export function useWidgetWrites(channelId: string) {
     }
   }
 
-  const createWidget = useWrite<{ kind: string }, WidgetView>({
+  /** `onSend` kommt unmittelbar vor dem Anlegen: Was vorher scheitert, hat sicher nichts angelegt. */
+  const createWidget = useWrite<{ kind: string; onSend?: () => void }, WidgetView>({
     ...shared,
+    onError: onCreateError,
     errorText: (error, { kind }) => widgetErrorText(error, kind),
     ask: false,
     // Scheitert das Nachladen, fehlte das neue Widget sonst auf der Seite.
     onSaved: (created) => queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>
       current?.some(({ id }) => id === created.id) === false ? [...current, created] : current),
-    fn: async ({ kind }) => {
+    fn: async ({ kind, onSend }) => {
       const names = new Set((await readWidgets(channelId)).map(({ name }) => name));
+      onSend?.();
       return send("", "POST", { kind, name: freeName(widgetKindInfo(kind)?.label ?? kind, names) });
     }
   });

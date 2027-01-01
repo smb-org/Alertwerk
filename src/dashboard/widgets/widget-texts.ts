@@ -138,6 +138,8 @@ export function kindFullText({ label, max }: Pick<WidgetKindInfo, "label" | "max
   return max === 1 ? `${label} gibt es in diesem Kanal schon.` : `Mehr als ${String(max)} Widgets „${label}“ gehen nicht.`;
 }
 
+export const widgetLimitText = `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`;
+
 const kindRefused = "Diese Art lässt sich hier nicht anlegen.";
 
 const errors: Record<string, string> = {
@@ -145,7 +147,7 @@ const errors: Record<string, string> = {
   widget_kind_taken: kindFullText(widgetKindInfo("hot_words")!),
   widget_kind_limit: kindFullText(widgetKindInfo("text_image")!),
   widget_empty: "Das Widget hat noch nichts zu zeigen.",
-  widget_limit: `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`,
+  widget_limit: widgetLimitText,
   widget_kind_unknown: kindRefused,
   widget_kind_unavailable: kindRefused,
   widget_not_found: widgetGoneText,
