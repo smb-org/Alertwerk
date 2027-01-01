@@ -10,6 +10,7 @@ import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
 import { openScene as openEditor, openView } from "./navigation";
 import { applyContent } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
+import { answerLeave } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 vi.mock("../../src/shared/widget-render", { spy: true });
@@ -464,7 +465,6 @@ describe("Zusammen mit der Seite „Widgets“", () => {
   });
 
   it("bleibt der Entwurf dort stehen, wenn die Szene nach einem Konflikt neu lädt", async () => {
-    vi.stubGlobal("confirm", () => true);
     await openWithWidget();
     openView("Widgets");
     fireEvent.change(await nameField(), { target: { value: "Wörter" } });
@@ -476,6 +476,7 @@ describe("Zusammen mit der Seite „Widgets“", () => {
     await screen.findByText(/^„Wortliste“ wurde inzwischen geändert\./u);
     expect(frame()).toHaveStyle({ left: "30%", top: "40%", width: "25%" });
     openView("Widgets");
+    await answerLeave("Verwerfen");
     expect(await nameField()).toHaveValue("Wörter");
   });
 

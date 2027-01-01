@@ -500,6 +500,7 @@ Ausnahme zu „Aktionen stehen über wachsenden Listen“: Bei „Video je Perso
 ### Dialoge, Rückfragen, Meldungen
 
 - **Dialog:** natives `<dialog>`, bis 520px, 12px, `deck`, Rand `float-line`, Schatten `--shadow`; Escape ist „Abbrechen", Fehler in reservierter Zeile. Einfache Fragen (Regeländerungen verwerfen, Liste ohne Regel löschen, Manager entfernen) nutzen `window.confirm`.
+- **Verlassen mit Ungespeichertem** (`shell/LeaveDialog.tsx`): wer eine Szene mit ungespeicherten Änderungen verlässt, liest „<Szene> hat ungespeicherte Änderungen“ und das Ziel. „Abbrechen“ steht links und hat den Fokus, rechts „Verwerfen“ und „Speichern“; ist „Speichern“ gesperrt, steht der Grund darüber. „Zurück“ im Browser ist „Abbrechen“. Gewechselt wird erst nach „Verwerfen“ oder gelungenem Speichern, und dann geschieht, was angeklickt war. Der Alert-Editor fragt mit `window.confirm`.
 - **Live-Rückfrage** (`shell/live-ask.tsx`): kommt vor allem, was sofort in den laufenden Stream wirken kann, also bei laufendem Stream oder unbekanntem Status. Titel „Stream läuft gerade" oder „Live-Status unbekannt", ein Satz mit dem Kanalnamen, „Abbrechen" und „Trotzdem …".
   - Ist der Status noch nicht da, sperrt der Dialog sofort, wird aber erst nach 400ms sichtbar („Live-Status wird geprüft …"). Nach 8s gilt der Status als unbekannt.
   - Eine Frage je Aktion: Ein zweiter Auslöser, während sie steht, zählt nicht.

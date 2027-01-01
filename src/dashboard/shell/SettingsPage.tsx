@@ -13,7 +13,9 @@ import { NotFound } from "./NotFound";
 import { AlertsSection } from "../editor/AlertsSection";
 import { RulesSection } from "../rules/RulesSection";
 import { SaveBar } from "./SaveBar";
-import { discardDraft, getDraftSnapshot, hasDirtyDrafts } from "./drafts";
+import { getDraftSnapshot, hasDirtyDrafts } from "./drafts";
+import { createLeaveAsk } from "./leave-ask";
+import { LeaveDialog } from "./LeaveDialog";
 import { LiveAsk } from "./live-ask";
 import { LiveBlock } from "./LiveBlock";
 import { PlaceHead, Rail } from "./Rail";
@@ -53,8 +55,29 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const queryClient = useQueryClient();
   const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
   const sceneRequests = useRef(0);
+  const [leave] = useState(createLeaveAsk);
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
   const { view: activeSection, detail, select, show } = useViewHistory(canLeaveView);
+
+  /**
+   * Alerts und Szenen verlieren ungespeicherte Änderungen nur nach Rückfrage, egal über welchen Weg gewechselt wird. Das
+   * gilt auch von einer Szene zur nächsten und zur Liste. Bei der Szene fragt `LeaveDialog`; er holt den Wechsel mit
+   * `proceed` nach. `name` nennt ein Ziel, das die Adresse allein nicht kennt.
+   */
+  function canLeaveView(from: ViewAddress, to: ViewAddress, proceed: () => void, name?: string): boolean {
+    if ((from.view !== "alerts" && from.view !== "scene") || isSameAddress(from, to) || !getDraftSnapshot().get(from.view)?.dirty) return true;
+    if (from.view === "alerts") return window.confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
+    leave.ask({ destination: name ?? destinationOf(to), proceed });
+    return false;
+  }
+
+  function destinationOf({ view, detail: part }: ViewAddress): string {
+    if (view === "desk") return "das Pult";
+    if (view !== "scene") return placeOf(view).views.find((item) => item.id === view)!.label;
+    if (part === null) return "die Liste der Szenen";
+    const scenes = queryClient.getQueryData<OverlayInfo[]>(scenesQueryOptions(channelId).queryKey);
+    return scenes?.find(({ key }) => key === part)?.name ?? "eine andere Szene";
+  }
   // Gilt nur, bis man die Szene verlässt: Wer später zurückkommt, wählt neu.
   if (sceneRequest && (activeSection !== "scene" || detail !== sceneRequest.scene)) setSceneRequest(undefined);
   const channelsQuery = useQuery({
@@ -112,10 +135,12 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const invited = isInvitedGuest(channel);
   const foreign = identity.ownership === "foreign";
 
-  function selectSection(name: ViewId, focus = false, part: string | null = null): boolean {
-    if (!select(name, part)) return false;
-    if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
-    return true;
+  /** `then` läuft, sobald gewechselt ist, nach einer Rückfrage also erst mit ihrem Ja; `true`, wenn sofort. */
+  function selectSection(name: ViewId, focus = false, part: string | null = null, then?: () => void, label?: string): boolean {
+    return select(name, part, () => {
+      if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
+      then?.();
+    }, label);
   }
 
   /** Die Szene, in der das Ziel liegt, sonst die erste; `null`, solange die Liste dafür fehlt. */
@@ -142,13 +167,14 @@ export function SettingsPage({ channelId }: { channelId: string }) {
       });
       return;
     }
-    if (!selectSection("scene", focus, scene) || target === undefined) return;
-    sceneRequests.current += 1;
-    setSceneRequest({ id: sceneRequests.current, target, scene, add });
+    selectSection("scene", focus, scene, target === undefined ? undefined : () => {
+      sceneRequests.current += 1;
+      setSceneRequest({ id: sceneRequests.current, target, scene, add });
+    });
   }
 
   function openEvent(seq: number): void {
-    if (selectSection("event-log")) setEventRequest((current) => ({ id: (current?.id ?? 0) + 1, seq }));
+    selectSection("event-log", false, null, () => setEventRequest((current) => ({ id: (current?.id ?? 0) + 1, seq })));
   }
 
   function closeSearch(): void {
@@ -163,10 +189,14 @@ export function SettingsPage({ channelId }: { channelId: string }) {
       openScene(target.target, target.scene, target.target === undefined);
       return;
     }
+    // Der Dialog beim Verlassen nennt das Widget, nicht nur „Widgets“.
+    const widget = target.kind === "widget" ? queryClient.getQueryData<WidgetView[]>(keys.widgets(channelId))
+      ?.find(({ id }) => id === target.widgetId)?.name : undefined;
     // Eine Regel fokussiert ihre Zeile selbst.
-    if (!selectSection(viewOfTarget(target), target.kind !== "rule" && target.kind !== "newRule")) return;
-    setJump((current) => ({ ...target, id: (current?.id ?? 0) + 1 }));
-    if (target.kind === "view" && target.anchor) revealAnchor(target.anchor, target.click);
+    selectSection(viewOfTarget(target), target.kind !== "rule" && target.kind !== "newRule", null, () => {
+      setJump((current) => ({ ...target, id: (current?.id ?? 0) + 1 }));
+      if (target.kind === "view" && target.anchor) revealAnchor(target.anchor, target.click);
+    }, widget);
   }
 
   const admin = channel.role === "admin";
@@ -194,6 +224,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   return <>
     <Toasts />
     <LiveAsk channelId={channelId} channelName={identity.name} />
+    <LeaveDialog leave={leave} />
     <div className="app-shell" data-foreign={foreign ? "" : undefined} data-switcher={place.views.length > 1 ? "" : undefined}
       data-invited={invited ? "" : undefined}>
       <Rail view={activeSection} onSelect={(name) => selectSection(name)} onSearch={openSearch} />
@@ -210,7 +241,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
             <Icon name="search" size={22} />
           </button>
           <HeaderOverlayStatus channelId={channelId}
-            onOpenConnection={() => selectSection("connection", true)} onOpenScenes={() => selectSection("scene", true)} />
+            onOpenConnection={(then) => selectSection("connection", true, null, then)}
+            onOpenScenes={(then) => selectSection("scene", true, null, then)} />
         </ChannelHeader>
         {invited && <p className="invited-banner" role="status">
           Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert.
@@ -225,7 +257,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
                 sceneKey={detail} role={channel.role} sceneRequest={sceneRequest} jump={jump}
                 onOpenScene={(target, scene) => openScene(target, scene)} onOpenScenes={() => selectSection("scene")}
-                canOpenAlerts={() => canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null })}
+                leaveForAlert={(name, open) => {
+                  if (canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null }, open, name)) open();
+                }}
                 onOpenAlerts={() => show("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenWidget={(widgetId) => jumpTo({ kind: "widget", widgetId })}
@@ -249,20 +283,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     {searching && <QuickSearch channelId={channelId} admin={admin} onClose={closeSearch}
       onPick={(target) => { closeSearch(); jumpTo(target); }} />}
   </>;
-}
-
-/**
- * Alerts und Szenen verlieren ungespeicherte Änderungen nur nach Rückfrage, egal über welchen Weg gewechselt wird. Das
- * gilt auch von einer Szene zur nächsten und zur Liste. Wer bei der Szene bestätigt, verwirft ihren Entwurf; sonst
- * fragte jeder weitere Wechsel noch einmal.
- */
-function canLeaveView(from: ViewAddress, to: ViewAddress): boolean {
-  if ((from.view !== "alerts" && from.view !== "scene") || isSameAddress(from, to) || !getDraftSnapshot().get(from.view)?.dirty) return true;
-  if (from.view === "alerts") return window.confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
-  const name = getDraftSnapshot().get("scene")?.subject;
-  if (!window.confirm(`${name ? `„${name}“` : "Die Szene"} hat ungespeicherte Änderungen. Verwerfen und wechseln?`)) return false;
-  discardDraft("scene");
-  return true;
 }
 
 function useEventSubResult(channelId: string): void {

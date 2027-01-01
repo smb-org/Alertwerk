@@ -56,7 +56,7 @@ const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
 export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, role = "manager", sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
-  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenWidget = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
+  onOpenAlerts = () => undefined, leaveForAlert = (_name, open) => open(), onOpenTopfiSettings = () => undefined, onOpenWidget = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts", jump }: {
   channelId: string;
   active?: boolean;
@@ -72,7 +72,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   /** Zur Liste der Szenen. */
   onOpenScenes?: () => void;
   onOpenAlerts?: () => void;
-  canOpenAlerts?: () => boolean;
+  /** Ruft `open` auf, sobald man die Szene für diesen Alert verlassen darf, vielleicht erst nach einer Rückfrage. */
+  leaveForAlert?: (name: string, open: () => void) => void;
   onOpenTopfiSettings?: () => void;
   onOpenWidget?: (id: number) => void;
   onOpenMedia?: () => void;
@@ -629,9 +630,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       alerts={sceneAlerts} media={media}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} edits={sceneEdits} testSource={testSource}
       onOpenTopfiSettings={onOpenTopfiSettings} onOpenWidget={onOpenWidget}
-      onOpenAlert={(alert) => {
-        if (canOpenAlerts()) open(alert, onOpenAlerts);
-      }} />
+      onOpenAlert={({ id, record_id, name }) => leaveForAlert(name, () => {
+        // Nach „Verwerfen“ oder „Speichern“ gilt der gespeicherte Stand, nicht der vom Klick.
+        const saved = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts ?? [];
+        const alert = applyUsage(saved, ruleRows).find((item) => item.id === id && item.record_id === record_id);
+        if (alert) open(alert, onOpenAlerts);
+      })} />
   </div>;
 }
 

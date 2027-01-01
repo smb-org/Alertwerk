@@ -393,11 +393,11 @@ describe("the settings", () => {
     await openForm();
     type("Name, auch im Overlay", "Trends");
     const { save: saveDraft } = getDraftSnapshot().get("widgets")!;
-    let results!: Array<PromiseSettledResult<void>>;
-    await act(async () => { results = await Promise.allSettled([saveDraft(), saveDraft()]); });
+    let results!: string[];
+    await act(async () => { results = await Promise.all([saveDraft(), saveDraft()]); });
 
     expect(puts()).toHaveLength(1);
-    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    expect(results).toEqual(["failed", "failed"]);
     expect(field("Name, auch im Overlay")).toHaveValue("Trends");
     expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled();
   });

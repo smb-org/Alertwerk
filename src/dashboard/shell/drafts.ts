@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { saveWithLiveAsk } from "./live-ask";
+import { saveWithLiveAsk, type SaveResult } from "./live-ask";
 
 export interface DraftEntry {
   dirty: boolean;
   pending?: boolean;
   valid: boolean;
+  /** Warum `valid` fehlt, wo ein Dialog das sagen muss. */
+  invalidReason?: string;
   /** Wovon der Entwurf handelt; die Kopfleiste nennt es bei „Speichern“ und „Verwerfen“. */
   subject?: string;
   /** Weitere beiseitegelegte Entwürfe, der Weg zum nächsten und ob der eigene gerade nicht zu sehen ist. */
@@ -16,6 +18,9 @@ export interface DraftEntry {
   discard: () => void;
 }
 
+/** Wie ein Entwurf im Register steht: Sein `save` fragt bei laufendem Stream und nennt den Ausgang. */
+export type RegisteredDraft = Omit<DraftEntry, "save"> & { save: () => Promise<SaveResult> };
+
 export interface DraftOptions<T> {
   validate?: (draft: T) => boolean;
   subject?: (draft: T) => string;
@@ -24,15 +29,15 @@ export interface DraftOptions<T> {
 }
 
 const listeners = new Set<() => void>();
-let entries = new Map<string, DraftEntry>();
-let snapshot: ReadonlyMap<string, DraftEntry> = entries;
+let entries = new Map<string, RegisteredDraft>();
+let snapshot: ReadonlyMap<string, RegisteredDraft> = entries;
 
 export function subscribeDrafts(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-export function getDraftSnapshot(): ReadonlyMap<string, DraftEntry> {
+export function getDraftSnapshot(): ReadonlyMap<string, RegisteredDraft> {
   return snapshot;
 }
 
@@ -53,7 +58,7 @@ export function discardDraft(sectionId: string): void {
   snapshot.get(sectionId)?.discard();
 }
 
-export function useDraftRegistry(): ReadonlyMap<string, DraftEntry> {
+export function useDraftRegistry(): ReadonlyMap<string, RegisteredDraft> {
   return useSyncExternalStore(subscribeDrafts, getDraftSnapshot, getDraftSnapshot);
 }
 
@@ -128,7 +133,7 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   return { draft, setDraft: updateDraft, dirty, isSaving, valid, save, discard };
 }
 
-export function hasDirtyDrafts(drafts: ReadonlyMap<string, DraftEntry>): boolean {
+export function hasDirtyDrafts(drafts: ReadonlyMap<string, Pick<DraftEntry, "dirty" | "pending">>): boolean {
   return [...drafts.values()].some((draft) => draft.dirty || draft.pending);
 }
 

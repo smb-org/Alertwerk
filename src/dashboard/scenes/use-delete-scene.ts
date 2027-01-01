@@ -27,15 +27,15 @@ export function useDeleteScene(channelId: string) {
       .then((data) => data.alerts, () => undefined);
   }
 
-  /** Was die Rückfrage über die Alerts sagt, die nur in dieser Szene laufen. */
+  /** Was die Rückfrage über die Alerts sagt, die nur in dieser Szene an sind. */
   function lostText(list: AlertsResponse["alerts"] | undefined, key: string): string {
-    if (!Array.isArray(list)) return "\nOb Alerts nur hier laufen und dann nirgends zu sehen sind, ließ sich nicht prüfen.";
+    if (!Array.isArray(list)) return "\nOb Alerts danach nirgends spielen, ließ sich nicht prüfen.";
     const onlyHere = list.filter((alert) => {
       const on = scenesOfAlert(alert);
       return on.length === 1 && on[0] === key;
     }).length;
-    return onlyHere === 0 ? "" : onlyHere === 1 ? "\n1 Alert läuft nur hier und ist dann nirgends zu sehen."
-      : `\n${String(onlyHere)} Alerts laufen nur hier und sind dann nirgends zu sehen.`;
+    return onlyHere === 0 ? "" : onlyHere === 1 ? "\n1 Alert ist nur hier eingeschaltet und spielt dann nirgends."
+      : `\n${String(onlyHere)} Alerts sind nur hier eingeschaltet und spielen dann nirgends.`;
   }
 
   /** `onDeleted` läuft nach dem Löschen und noch bevor die Szene aus der Liste fällt. */

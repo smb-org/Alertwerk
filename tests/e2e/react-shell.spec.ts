@@ -136,8 +136,7 @@ test("scenes have their own addresses, and staying keeps scene and address", asy
   const hash = () => page.evaluate(() => window.location.hash);
   // Wie in der Adresszeile: Der Browser legt den Eintrag selbst an.
   const type = (address: string) => page.evaluate((value) => { window.location.hash = value; }, address);
-  const answers: boolean[] = [];
-  page.on("dialog", (dialog) => { void (answers.shift() ? dialog.accept() : dialog.dismiss()); });
+  const leave = page.locator("dialog[data-leave-ask]");
   try {
     await openView(page, "counters");
     // Die frühere Adresse hinterlässt nur einen Eintrag, von dem „Zurück“ nicht wieder nach vorn führt.
@@ -165,19 +164,36 @@ test("scenes have their own addresses, and staying keeps scene and address", asy
 
     const preset = page.locator("[data-box-preset]");
     await preset.selectOption("9:16", { force: true });
-    for (const leave of [() => page.evaluate(() => { window.history.back(); }), () => page.evaluate(() => { window.history.go(-2); }),
+    for (const away of [() => page.evaluate(() => { window.history.back(); }), () => page.evaluate(() => { window.history.go(-2); }),
       () => type(own), () => page.locator('.rail [data-place="scenes"]').click()]) {
-      answers.push(false);
-      await Promise.all([page.waitForEvent("dialog"), leave()]);
+      await away();
+      await expect(leave.getByRole("button", { name: "Abbrechen" })).toBeFocused();
       await expect.poll(hash).toBe("#szenen/main");
+      await page.keyboard.press("Escape");
+      await expect(leave).toBeHidden();
       await expect(preset).toHaveValue("9:16");
     }
-    answers.push(true);
-    await page.goBack();
+    // „Zurück“ bei offenem Dialog bricht ab.
+    await page.locator('.rail [data-place="scenes"]').click();
+    await expect(leave).toBeVisible();
+    await page.evaluate(() => { window.history.back(); });
+    await expect(leave).toBeHidden();
+    await expect.poll(hash).toBe("#szenen/main");
+    await expect(preset).toHaveValue("9:16");
+
+    await page.evaluate(() => { window.history.back(); });
+    await expect(leave.getByRole("heading")).toHaveText("Hauptszene hat ungespeicherte Änderungen");
+    await expect(leave).toContainText("bevor du Hochkant öffnest.");
+    await leave.getByRole("button", { name: "Verwerfen" }).click();
     await expect(heading("Hochkant")).toBeVisible();
     expect(await hash()).toBe(own);
-    // Die bestätigte Rückfrage hat die Größe verworfen.
+    // „Verwerfen“ hat die Größe zurückgesetzt.
     await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+    // Der nachgeholte Schritt ist derselbe im Verlauf: Weiter zurück liegt nicht wieder die verlassene Szene.
+    await page.goBack();
+    await expect(heading("Hauptszene")).toHaveCount(0);
+    await page.goForward();
+    await expect(heading("Hochkant")).toBeVisible();
 
     await type("#szenen/gibtesnicht");
     await expect(page.getByText("Diese Szene gibt es nicht mehr.")).toBeVisible();

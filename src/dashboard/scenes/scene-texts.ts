@@ -273,3 +273,12 @@ export const playingText = (name: string, inObs: boolean): string => `${name} sp
 export const playLoadingText = (name: string): string => `${name}: Stimme wird geladen …`;
 export const playEndedText = (name: string): string => `${name} ist zu Ende.`;
 export const playStoppedText = (name: string): string => `${name} angehalten.`;
+
+/** Warum „Speichern“ im Dialog beim Verlassen gesperrt ist; `undefined`, wenn es geht. */
+export function saveBlockedText({ isBusy, isBackgroundPending, isUndecided }: {
+  isBusy: boolean; isBackgroundPending: boolean; isUndecided: boolean;
+}): string | undefined {
+  if (isBusy) return "Die Szene wird gerade gespeichert oder neu geladen.";
+  if (isBackgroundPending) return "Der Hintergrund wird noch gespeichert.";
+  return isUndecided ? "Entscheide erst, was bei den nebenan geänderten Werten gilt." : undefined;
+}

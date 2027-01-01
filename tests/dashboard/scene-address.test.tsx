@@ -8,11 +8,11 @@ import type { OverlayInfo } from "../../src/shared/overlays";
 import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
 import { fakeHistory } from "./fake-history";
 import { openView, openViewWhenReady, viewLink } from "./navigation";
-import { sceneAlert, openFromScene } from "./scene-test-utils";
+import { answerLeave, leaveQuestion, sceneAlert, openFromScene } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const goneText = "Diese Szene gibt es nicht mehr.";
-const question = "„Gaming“ hat ungespeicherte Änderungen. Verwerfen und wechseln?";
+const question = "Gaming hat ungespeicherte Änderungen";
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
   url: "https://x.test/o/main", alerts: 1, widgets: 1, topfi: true, connected: 0 };
 const irl: OverlayInfo = { ...main, key: "irl", record_id: "rec-irl", revision: 1, name: "IRL", w: 1080, h: 1920,
@@ -211,32 +211,31 @@ describe("Ungespeicherte Größe der ersten Szene", () => {
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
     fireEvent.change(sizeField()!, { target: { value: "9:16" } });
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
-    const stays = () => {
-      expect(confirm).toHaveBeenLastCalledWith(question);
+    const stays = async () => {
+      expect(leaveQuestion()).toBe(question);
       expect(window.location.hash).toBe("#szenen/main");
       expect(sizeField()).toHaveValue("9:16");
+      await answerLeave("Abbrechen");
+      expect(leaveQuestion()).toBeNull();
     };
     await browser.go(-1);
-    stays();
+    await stays();
     await browser.go(-2);
-    stays();
+    await stays();
     await browser.type("#szenen/irl");
-    stays();
+    await stays();
     openView("Szenen");
-    stays();
-    expect(confirm).toHaveBeenCalledTimes(4);
+    await stays();
 
-    confirm.mockReturnValue(true);
     await browser.type("#szenen/irl");
+    await answerLeave("Verwerfen");
     await shows("1080 / 1920");
-    // Die bestätigte Rückfrage verwirft den Entwurf; der nächste Wechsel fragt nicht noch einmal.
+    // „Verwerfen“ nimmt den Entwurf mit; der nächste Wechsel fragt nicht noch einmal.
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
     expect(sizeField()).toHaveValue("16:9");
-    expect(confirm).toHaveBeenCalledTimes(5);
+    expect(leaveQuestion()).toBeNull();
   });
 });
 
@@ -247,10 +246,8 @@ describe("Frage beim Verlassen", () => {
     await shows("1920 / 1080");
     fireEvent.click(row("41"));
     fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
     leave();
-    expect(confirm.mock.calls).toEqual([[question]]);
+    expect(leaveQuestion()).toBe(question);
     expect(window.location.hash).toBe("#szenen/main");
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
   });
@@ -351,6 +348,7 @@ describe("Sprünge in die Szenen", () => {
       await waitFor(() => expect(puts).toHaveLength(1));
       // Solange gespeichert wird, ist der Editor gesperrt; das Hinzufügen folgt danach.
       openView("Widgets");
+      await answerLeave("Verwerfen");
       await add("Gaming");
       await pause(30);
       expect(target("widget:7")).toBeNull();
@@ -375,6 +373,7 @@ describe("Sprünge in die Szenen", () => {
       await waitFor(() => expect(puts).toHaveLength(1));
       // Der Auftrag wartet am gesperrten Editor; bis dahin wird die Nummer neu vergeben.
       openView("Widgets");
+      await answerLeave("Verwerfen");
       await add("Gaming");
       widgets = now;
       await act(() => client.invalidateQueries({ queryKey: keys.widgets("1234") }));
@@ -422,17 +421,16 @@ describe("Sprünge in die Szenen", () => {
     });
 
     it("geht auch von rechts zu „Widgets“, mit ungespeichertem Entwurf nur nach der Rückfrage", async () => {
-      const confirm = vi.fn(() => false);
-      vi.stubGlobal("confirm", confirm);
       await openScene7();
       fireEvent.click(row("widget:7"));
       fireEvent.keyDown(frame(), { key: "ArrowRight" });
       const way = () => screen.getByRole("button", { name: "Unter „Widgets“ einstellen" });
       fireEvent.click(way());
-      expect(confirm.mock.calls).toEqual([[question]]);
+      expect(leaveQuestion()).toBe(question);
       expect(window.location.hash).toBe("#szenen/main");
-      confirm.mockReturnValue(true);
+      await answerLeave("Abbrechen");
       fireEvent.click(way());
+      await answerLeave("Verwerfen");
       expect(window.location.hash).toBe("#widgets");
       await waitFor(() => expect(nameField()).toHaveValue("Wortliste"));
     });
@@ -455,13 +453,12 @@ describe("Sprünge in die Szenen", () => {
     });
 
     it("bleibt stehen, wenn man die Rückfrage zum Entwurf der Szene abbricht", async () => {
-      const confirm = vi.fn(() => false);
-      vi.stubGlobal("confirm", confirm);
       await openScene7();
       fireEvent.click(row("widget:7"));
       fireEvent.keyDown(frame(), { key: "ArrowRight" });
       openFromScene("widget:7");
-      expect(confirm.mock.calls).toEqual([[question]]);
+      expect(leaveQuestion()).toBe(question);
+      await answerLeave("Abbrechen");
       expect(window.location.hash).toBe("#szenen/main");
       expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
     });

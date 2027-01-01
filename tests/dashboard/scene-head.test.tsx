@@ -6,7 +6,7 @@ import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import type { OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import { fakeHistory } from "./fake-history";
 import { applyContent } from "./scene-content-server";
-import { clearSelection, sceneAlert, openFromScene } from "./scene-test-utils";
+import { clearSelection, sceneAlert, openFromScene, answerLeave } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
@@ -398,6 +398,7 @@ describe("Größe", () => {
     fireEvent.click(saveButton());
     await waitFor(() => expect(writes).toHaveLength(1));
     await browser.type("#szenen/bar");
+    await answerLeave("Verwerfen");
     await ready("Leiste");
     expect(preset()).toBeDisabled();
     expect(preset()).toHaveValue("4:1");
@@ -432,8 +433,8 @@ describe("Größe", () => {
     await ready("IRL");
     fireEvent.change(preset(), { target: { value: "1:1" } });
     await browser.go(-1);
+    await answerLeave("Verwerfen");
     await ready("Leiste");
-    expect(asked).toHaveLength(1);
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
     expect(panel().querySelector("[data-obs-size]")).toHaveTextContent("1600 × 400");
     await browser.go(1);
@@ -448,8 +449,8 @@ describe("Größe", () => {
     fireEvent.change(preset(), { target: { value: "1:1" } });
     await nudge(2);
     await browser.type("#szenen/bar");
+    await answerLeave("Verwerfen");
     await ready("Leiste");
-    expect(asked).toHaveLength(1);
     expect(writes).toEqual([]);
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
   });
@@ -459,13 +460,12 @@ describe("Größe", () => {
     await ready("IRL");
     await nudge(2);
     const openAlert = () => document.querySelector<HTMLInputElement>("[data-editor-workspace]:not([hidden]) [data-alert-name]")?.value;
-    answer = false;
     openFromScene("2");
-    expect(asked).toHaveLength(1);
+    await answerLeave("Abbrechen");
     expect(openAlert()).toBeUndefined();
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
-    answer = true;
     openFromScene("2");
+    await answerLeave("Verwerfen");
     await waitFor(() => expect(openAlert()).toBe("Alert 2"));
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
     expect(writes).toEqual([]);
@@ -541,7 +541,7 @@ describe("Löschen", () => {
     await waitFor(() => expect(panel().querySelectorAll(".scene-list-row")).not.toHaveLength(0));
     fireEvent.click(button("Szene löschen")!);
     await waitFor(() => expect(panel().querySelector('[data-scene-row="main"]')).not.toBeNull());
-    expect(asked).toEqual([`${question}\n2 Alerts laufen nur hier und sind dann nirgends zu sehen.`]);
+    expect(asked).toEqual([`${question}\n2 Alerts sind nur hier eingeschaltet und spielen dann nirgends.`]);
     expect(write("/overlays/irl", "DELETE")!.body).toEqual({ expected_revision: 1, expected_record_id: "rec-irl" });
     expect(window.location.hash).toBe("#szenen");
     expect(screen.queryByText("Diese Szene gibt es nicht mehr.")).toBeNull();
@@ -572,7 +572,7 @@ describe("Löschen", () => {
     await ready("IRL");
     fireEvent.click(button("Szene löschen")!);
     await waitFor(() => expect(asked).toEqual([
-      `${question}\nOb Alerts nur hier laufen und dann nirgends zu sehen sind, ließ sich nicht prüfen.`]));
+      `${question}\nOb Alerts danach nirgends spielen, ließ sich nicht prüfen.`]));
     expect(writes).toEqual([]);
   });
 
@@ -623,7 +623,7 @@ describe("Löschen", () => {
     await ready("IRL");
     fireEvent.click(within(panel()).getByRole("button", { name: "Alert 2 in IRL ausschalten" }));
     fireEvent.click(button("Szene löschen")!);
-    expect(asked).toEqual([`${question}\n2 Alerts laufen nur hier und sind dann nirgends zu sehen.`]);
+    expect(asked).toEqual([`${question}\n2 Alerts sind nur hier eingeschaltet und spielen dann nirgends.`]);
     expect(writes).toEqual([]);
   });
 

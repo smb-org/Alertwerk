@@ -17,7 +17,7 @@ import { applyDraft, bringTopfi, dropRemoved, emptyDraft, holdElement, isBlankDr
   resizeScene, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
-import { conflictText, notShownText, removedText, saveRefusedText, sceneErrorText, unclearText } from "./scene-texts";
+import { conflictText, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, unclearText } from "./scene-texts";
 import { commitFocusedNumber } from "./SceneValues";
 import type { ConfigResponse } from "./use-scene-config";
 import type { ShownScene } from "./use-shown-scene";
@@ -277,7 +277,9 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     commitFocusedNumber();
     const { phase: { kind }, draft: sent, saved: stand } = live.current;
     // Ohne Entscheidung überschriebe jedes weitere Speichern still, was jemand anderes geändert hat.
-    const body = kind === "open" && conflictsOf(sent, stand).length === 0 ? requestBody(sent, stand) : null;
+    // Wer danach wechseln will, muss wissen, dass nichts gespeichert ist.
+    if (kind !== "open" || conflictsOf(sent, stand).length > 0) throw new Error("Die Szene lässt sich gerade nicht speichern.");
+    const body = requestBody(sent, stand);
     if (!body) return;
     isAbandoned.current = false;
     alertsBefore.current = stand.alerts;
@@ -318,8 +320,9 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const isUndecided = conflicts.length > 0;
   const subject = scenesData?.find((scene) => scene.key === key)?.name;
   // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
-  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: !isBusy && !backgroundPending && !isUndecided, subject, save, discard }),
-    [backgroundPending, discard, isBusy, isDirty, isPending, isUndecided, save, subject]);
+  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided });
+  useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: invalidReason === undefined, invalidReason,
+    subject, save, discard }), [discard, invalidReason, isDirty, isPending, save, subject]);
 
   const hasMainSize = saved.mainSize !== undefined;
   const sizeOf = (stand: SceneData): CanvasSize | undefined =>

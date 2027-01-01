@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
@@ -435,4 +435,19 @@ export function seedSceneQuery(client: QueryClient, channelId: string, alert: Sc
 export function openFromScene(id: string): void {
   fireEvent.click(document.querySelector(`.scene-list-row[data-target-id="${id}"]`)!);
   fireEvent.click(document.querySelector(`[data-scene-settings] [data-scene-open="${id}"]`)!);
+}
+
+const leaveDialog = () => document.querySelector<HTMLElement>("dialog[data-leave-ask][open]");
+
+/** Der Titel des Dialogs beim Verlassen, `null` ohne ihn. */
+export const leaveQuestion = (): string | null => leaveDialog()?.querySelector("h2")?.textContent ?? null;
+
+/** Beantwortet den Dialog beim Verlassen. */
+export async function answerLeave(name: "Abbrechen" | "Verwerfen" | "Speichern"): Promise<void> {
+  const found = [...leaveDialog()?.querySelectorAll("button") ?? []].find((button) => button.textContent === name);
+  if (!found) throw new Error(`Kein Dialog mit „${name}“`);
+  await act(async () => {
+    fireEvent.click(found);
+    await new Promise((done) => { setTimeout(done, 30); });
+  });
 }
