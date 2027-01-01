@@ -14,16 +14,19 @@ import "../styles/widgets.css";
 
 interface Images { media: readonly EditorMedia[]; isLoaded: boolean; isError: boolean }
 
-export function ImagePicker({ id, value, describedBy, isInvalid, onChange, ...images }: Images & {
+export function ImagePicker({ id, value, belongsTo, describedBy, isInvalid, onChange, ...images }: Images & {
   /** Steht am Knopf, der das Fenster öffnet. */
   id: string;
   value: number | null;
+  /** Woran das Bild hängt. Ist es beim Wählen ein anderes als beim Öffnen, schließt das Fenster ohne Übernahme. */
+  belongsTo: string;
   /** Zeile mit Fehler oder Hinweis unter dem Feld. */
   describedBy: string;
   isInvalid: boolean;
   onChange: (id: number | null) => void;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const openedFor = useRef(belongsTo);
   const row = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const chosen = imagesOf(images.media).find((image) => image.id === value);
@@ -43,15 +46,15 @@ export function ImagePicker({ id, value, describedBy, isInvalid, onChange, ...im
       <span id={nameId} className="image-pick-name" title={name}>{name}</span>
       <span className="image-pick-actions">
         <button type="button" id={id} ref={opener} className="image-pick-link float-trigger" aria-haspopup="dialog" aria-expanded={isOpen}
-          aria-describedby={`${nameId} ${describedBy}`} onKeyDown={ignoreHeldEnter}
-          onClick={() => setIsOpen(true)}>{value === null ? text.choose : text.change}</button>
+          aria-describedby={`${nameId} ${describedBy}`} aria-invalid={isInvalid || undefined} onKeyDown={ignoreHeldEnter}
+          onClick={() => { openedFor.current = belongsTo; setIsOpen(true); }}>{value === null ? text.choose : text.change}</button>
         {value !== null && <button type="button" className="image-pick-link" onKeyDown={ignoreHeldEnter}
           onClick={() => { onChange(null); opener.current!.focus(); }}>{text.remove}</button>}
       </span>
     </span>
     {isOpen && <ImageWindow {...images} value={value} anchor={row} onClose={close} onLeave={() => setIsOpen(false)}
       onPick={(picked) => {
-        if (picked !== value) onChange(picked);
+        if (picked !== value && belongsTo === openedFor.current) onChange(picked);
         close();
       }} />}
   </div>;

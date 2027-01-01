@@ -2,6 +2,8 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
 const STOPS = "button,input,select,textarea,summary,a[href],[tabindex='0']";
+/** Bildauswahl und Farbwähler stehen im Dokument in der Spalte, zu sehen sind sie in der obersten Ebene. Geschlossen haben sie keine Höhe. */
+const ON_TOP = "dialog,[popover]";
 
 /** Erreichbar bleibt, was unter dem Fenster steht oder sich darunter hervorrollen lässt. */
 function cover(column: HTMLElement, bottom: number): void {
@@ -11,7 +13,7 @@ function cover(column: HTMLElement, bottom: number): void {
   column.style.scrollPaddingTop = height > 0 ? `${String(height)}px` : "";
   for (const stop of column.querySelectorAll<HTMLElement>(STOPS)) {
     const box = stop.getBoundingClientRect();
-    const isCovered = box.height > 0 && box.top + box.height / 2 - top < height;
+    const isCovered = box.height > 0 && stop.closest(ON_TOP) === null && box.top + box.height / 2 - top < height;
     // Wer gerade dort ist, verliert den Fokus nicht.
     stop.toggleAttribute("inert", isCovered && stop !== document.activeElement);
   }

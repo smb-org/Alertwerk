@@ -5,10 +5,10 @@ import { autoChangeText, autoStates } from "../../src/dashboard/scenes/scene-aut
 import type { ContentPatch } from "../../src/dashboard/scenes/scene-content";
 import {
   applyDraft, contentBlock, contentElsewhere, contentView, dropRemoved, emptyDraft, isBlankDraft, isEmptyDraft, placeWidget, pruneDraft,
-  refuseContent, requestBody, setWidgetContent, setWidgetPlaced, setWidgetShown, type SceneData, type SceneDraft
+  refuseContent, requestBody, setWidgetContent, setWidgetPlaced, setWidgetShown, showBlock, type SceneData, type SceneDraft
 } from "../../src/dashboard/scenes/scene-draft";
 import { rowLabel, sceneRows } from "../../src/dashboard/scenes/scene-rows";
-import { conflictLineText, contentBlockText, conflictText, contentElsewhereText } from "../../src/dashboard/scenes/scene-texts";
+import { conflictLineText, contentBlockText, conflictText, contentElsewhereText, showBlockText } from "../../src/dashboard/scenes/scene-texts";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
 import type { WidgetView } from "../../src/shared/widgets";
@@ -248,6 +248,30 @@ describe("Nebenan geändert", () => {
     expect(isBlankDraft(taken)).toBe(true);
   });
 
+  it("setzt einen ungültigen Wechsel zurück, sobald sein Feld nicht mehr zu sehen ist", () => {
+    const three = [item("A"), item("B"), item("C")];
+    const own = three.map((entry) => ({ ...entry, isClear: false }));
+    const before = stand(banner({ items: three, rotate_s: 12 }));
+    const typed = edit(main(), before, "record-b", { rotate_s: "x" });
+    const wheel = (draft: SceneDraft, saved: SceneData) => contentView(draft, saved, "record-b")!.inputs.rotate_s;
+    for (const items of [[], [item("A")]]) {
+      const after = stand(banner({ items, rotate_s: 12 }));
+      // Beim Abgleich: Die Liste ist hier nicht geändert.
+      const synced = pruneDraft(typed, after);
+      expect([wheel(synced, after), contentBlock(synced, after)]).toEqual(["12", null]);
+      // Beim Übernehmen: Sie ist es auf beiden Seiten.
+      const merged = pruneDraft(edit(typed, before, "record-b", { items: own.slice(0, 2) }), after);
+      expect(wheel(merged, after)).toBe("x");
+      const taken = takeTheirs(merged, after, conflictsOf(merged, after));
+      expect([wheel(taken, after), contentBlock(taken, after)]).toEqual(["12", null]);
+    }
+    // Ab zwei Einträgen steht das Feld da, und Gültiges bleibt immer.
+    const two = stand(banner({ items: three.slice(0, 2), rotate_s: 12 }));
+    expect(contentBlock(pruneDraft(typed, two), two)).toMatchObject({ field: "rotate_s" });
+    const one = stand(banner({ items: [item("A")], rotate_s: 12 }));
+    expect(wheel(pruneDraft(edit(typed, before, "record-b", { rotate_s: "20" }), one), one)).toBe("20");
+  });
+
   it("behält Getipptes, wenn nebenan die Liste wächst; mit dem fremden Stand des Felds fällt es weg", () => {
     const after = stand(hot({ extra_fillers: ["öhm"] }));
     const typed = setWidgetContent(main(), stand(hot()), "record-a", { typed: { extra_fillers: "ähm" } });
@@ -350,5 +374,33 @@ describe("Auge eines hinzugefügten Widgets", () => {
     // Hinzufügen allein ist kein Wechsel, und wer das Auge selbst anfasst, hat entschieden.
     expect(autoChangeText(states(main()), states(filled))).toBeNull();
     expect(states(setWidgetShown(filled, saved, "record-b", false))).not.toHaveProperty("record-b");
+  });
+});
+
+describe("Nur im Entwurf an und nicht zu zeigen", () => {
+  const filled = [{ ...item("Hallo"), isClear: false }];
+  const label = (draft: SceneDraft, saved: SceneData) => rowsOf(draft, saved)[0];
+
+  it.each([["hier aus", [inMain], undefined], ["eben hinzugefügt", [], true]])("sperrt das Speichern mit Grund und lässt das Auge an: %s", (_, places, isNew) => {
+    const saved = stand(banner({}, {}, places));
+    const start = isNew ? setWidgetPlaced(main(), saved, "record-b", true) : main();
+    const on = setWidgetShown(edit(start, saved, "record-b", { items: filled }), saved, "record-b", true);
+    expect(showBlock(on, saved)).toBeNull();
+    const empty = edit(on, saved, "record-b", { items: [] });
+    expect(showBlock(empty, saved)).toEqual({ name: "Banner", reason: "Noch kein Eintrag." });
+    expect(showBlockText(showBlock(empty, saved)!))
+      .toBe("„Banner“ ist eingeschaltet, lässt sich aber nicht zeigen: Noch kein Eintrag. Schalte es aus oder behebe das.");
+    expect(applyDraft(empty, saved).widgets![0]!.shown_in).toEqual(["main"]);
+    expect(label(empty, saved)).toMatch(/Noch kein Eintrag\.$/u);
+    expect(showBlock(setWidgetShown(empty, saved, "record-b", false), saved)).toBeNull();
+    expect(showBlock(setWidgetPlaced(empty, saved, "record-b", false), saved)).toBeNull();
+  });
+
+  it("gilt nicht, wenn es gespeichert schon an ist oder nur von selbst angeht", () => {
+    const shown = stand(banner({ items: [item("Alt")] }, { shown_in: ["main"] }));
+    const emptied = edit(main(), shown, "record-b", { items: [] });
+    expect([showBlock(emptied, shown), label(emptied, shown)]).toEqual([null, "Banner, Inhalt geändert, an"]);
+    const away = stand(banner({}, {}, []));
+    expect(showBlock(setWidgetPlaced(main(), away, "record-b", true), away)).toBeNull();
   });
 });

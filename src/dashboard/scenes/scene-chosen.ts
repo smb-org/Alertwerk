@@ -6,10 +6,11 @@ import { widgetInScene } from "./scene-places";
 
 /**
  * Warum sich ein Widget hier nicht zeigen lässt, und ob sein Schalter deshalb gesperrt ist. Ausschalten geht immer, ebenso
- * zurück zum gespeicherten Stand: Das schickt nichts.
+ * zurück zum gespeicherten Stand: Das schickt nichts. Der Grund gilt auch, wenn es erst im Entwurf an ist, denn so nimmt es der
+ * Server nicht an; nicht, wenn es gespeichert schon an ist.
  */
 export function widgetSwitch(widget: WidgetView, isOn: boolean, isSavedOn: boolean): { reason: string | null; isBlocked: boolean } {
-  const reason = showBlockedText(widget);
+  const reason = isOn && isSavedOn ? null : showBlockedText(widget);
   return { reason, isBlocked: !isOn && !isSavedOn && reason !== null };
 }
 

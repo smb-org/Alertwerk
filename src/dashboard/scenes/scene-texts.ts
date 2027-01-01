@@ -7,7 +7,7 @@ import { contentFieldLabel, widgetErrorText, widgetFieldText } from "../widgets/
 import { scenesOfAlert, type PlacedAlert } from "./scene-places";
 import type { Conflict, Reconciled } from "./scene-conflicts";
 import { contentFieldOf } from "./scene-content";
-import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange, type TakenContent } from "./scene-draft";
+import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange, type ShowBlock, type TakenContent } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
 
@@ -228,6 +228,10 @@ export function contentBlockText({ name, field, code }: ContentBlock): string {
     ? "Dort steht noch etwas, das nicht hinzugefügt ist. Füge es hinzu oder leere das Feld." : widgetFieldText(field, code)}`;
 }
 
+/** Warum sich nicht speichern lässt, was nur im Entwurf an ist. */
+export const showBlockText = ({ name, reason }: ShowBlock): string =>
+  `„${name}“ ist eingeschaltet, lässt sich aber nicht zeigen: ${reason.replace(/\.$/u, "")}. Schalte es aus oder behebe das.`;
+
 /** In der Rückfrage bei laufendem Stream; `undefined`, wenn kein geänderter Inhalt anderswo gilt. */
 export const contentElsewhereText = (keys: readonly string[], scenes: Parameters<typeof sceneNamesText>[1] | undefined): string | undefined =>
   keys.length === 0 ? undefined : `Geänderter Inhalt gilt auch ${scenes ? sceneNamesText(keys, scenes) : "in anderen Szenen"}.`;
@@ -350,13 +354,15 @@ export const playEndedText = (name: string): string => `${name} ist zu Ende.`;
 export const playStoppedText = (name: string): string => `${name} angehalten.`;
 
 /** Warum „Speichern“ im Dialog beim Verlassen gesperrt ist; `undefined`, wenn es geht. */
-export function saveBlockedText({ isBusy, isBackgroundPending, isUndecided, block }: {
+export function saveBlockedText({ isBusy, isBackgroundPending, isUndecided, block, unshowable }: {
   isBusy: boolean; isBackgroundPending: boolean; isUndecided: boolean;
   /** Inhalt eines Widgets, der so nicht gilt. */
   block: ContentBlock | null;
+  /** Nur im Entwurf an und nicht zu zeigen. */
+  unshowable: ShowBlock | null;
 }): string | undefined {
   if (isBusy) return "Die Szene wird gerade gespeichert oder neu geladen.";
   if (isBackgroundPending) return "Der Hintergrund wird noch gespeichert.";
   if (isUndecided) return "Entscheide erst, was bei den nebenan geänderten Werten gilt.";
-  return block ? contentBlockText(block) : undefined;
+  return block ? contentBlockText(block) : unshowable ? showBlockText(unshowable) : undefined;
 }

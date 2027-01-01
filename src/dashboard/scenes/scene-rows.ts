@@ -1,7 +1,7 @@
 /** Die Zeilen der Liste „In dieser Szene“: was dort steht, in welchem Zustand und was sich beim Speichern ändert. Ohne React. */
 import type { WidgetView } from "../../shared/widgets";
 import type { EditorAlert } from "../editor/preview";
-import { showBlockedText } from "../widgets/widget-texts";
+import { isSavedShown, widgetSwitch } from "./scene-chosen";
 import { isContested, type Conflict } from "./scene-conflicts";
 import { hasRestingContent, isContentInvalid, isTakenOutElsewhere, pruneDraft, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
@@ -28,7 +28,7 @@ export interface SceneRow {
   invalid: string | null;
   /** Der Zustand in Worten; `null`, wenn `marks` ihn schon nennt. */
   state: string | null;
-  /** Warum sich ein ausgeschaltetes Widget nicht einschalten lässt. */
+  /** Warum sich ein Widget hier nicht zeigen lässt, solange es nicht gespeichert schon an ist. */
   reason: string | null;
   /** Der Alert ist in keiner Szene an. */
   nowhere: string | null;
@@ -93,7 +93,7 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
       invalid: !isPeeking && status === "here" && isContentInvalid(draft, widget.record_id) ? INVALID_CONTENT_TEXT : null,
       state: status === "taken_out" ? UNSAVED_CHANGE_TEXT
         : status === "removed" && hasRestingContent(draft, widget.record_id) ? CONTENT_NOT_SAVED_TEXT : saysState ? null : shown ? ON_TEXT : OFF_TEXT,
-      reason: status === "here" && !shown ? showBlockedText(widget) : null, nowhere: null, isNewlyNowhere: false, widget }];
+      reason: status === "here" ? widgetSwitch(widget, shown, isSavedShown(saved.widgets, widget, sceneKey)).reason : null, nowhere: null, isNewlyNowhere: false, widget }];
   });
 
   const topfi = changesOf({ kind: "topfi" }, true);

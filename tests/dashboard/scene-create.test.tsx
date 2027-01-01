@@ -4,7 +4,7 @@ import { keys } from "../../src/dashboard/data/keys";
 import { backStop } from "../../src/dashboard/shell/back-stop";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { clearToast } from "../../src/dashboard/shell/toast";
-import { WIDGET_LIMIT } from "../../src/shared/widgets";
+import { WIDGET_LIMIT, type WidgetView } from "../../src/shared/widgets";
 import { alertWith, contents, createWidget, discard, irl, openScene, reopened, row, save, saveButton, scene, server, startServer,
   widget, removeAt } from "./scene-editor-utils";
 
@@ -223,7 +223,100 @@ describe("Keine Antwort", () => {
   });
 });
 
+describe("Angelegt, aber das Neuladen hängt", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const never = () => new Promise<Response>(() => undefined);
+  /** Ab dem Anlegen antwortet kein Abruf mehr. `answer` ersetzt die Antwort, angelegt ist es trotzdem. */
+  function hangAfterCreate(answer?: (made: WidgetView) => Response): void {
+    server.refuse = (call) => {
+      if (call.path !== "/widgets") return null;
+      server.misread = never;
+      return answer ? answer(createWidget(String(call.body.kind), String(call.body.name))) : null;
+    };
+  }
+
+  it("nimmt das Widget aus der Antwort, schließt sofort und lädt im Hintergrund nach", async () => {
+    await open();
+    hangAfterCreate();
+    const reads = server.reads.length;
+    await create("text_image");
+    expect(toast()).toHaveTextContent("„Text und Bild“ angelegt.");
+    await waitFor(() => expect(nameField()).toHaveFocus());
+    expect(row(`widget:${String(server.widgets.at(-1)!.id)}`)).toHaveAttribute("aria-current", "true");
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    expect(server.reads.slice(reads).filter((path) => path === "/widgets").length).toBeGreaterThan(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("legt danach noch eines an, ohne auf das hängende Neuladen zu warten", async () => {
+    await open();
+    hangAfterCreate();
+    await create("text_image");
+    server.refuse = null;
+    server.misread = null;
+    fireEvent.click(addButton());
+    await create("web_page");
+    expect(posts()).toHaveLength(2);
+    expect(document.querySelectorAll('.scene-list-row[data-target-id^="widget:"]')).toHaveLength(2);
+  });
+
+  it("verliert es nicht durch einen alten Abruf, der erst danach antwortet", async () => {
+    const { client } = await open();
+    const release = holdWrites();
+    fireEvent.click(kind("text_image"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    let answer!: (response: Response) => void;
+    server.misread = (path) => path === "/widgets" ? new Promise<Response>((resolve) => { answer = resolve; }) : null;
+    void act(() => { void client.invalidateQueries({ queryKey: keys.widgets("1234") }); });
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    const late = answer;
+    await release();
+    await waitFor(() => expect(dialog()).toBeNull());
+    await act(async () => { late(Response.json({ widgets: [] })); await new Promise((done) => { setTimeout(done, 30); }); });
+    expect(row(`widget:${String(server.widgets.at(-1)!.id)}`)).not.toBeNull();
+    expect(client.getQueryData<WidgetView[]>(keys.widgets("1234"))).toHaveLength(1);
+    expect(saveButton()).toBeEnabled();
+  });
+
+  const partial: Array<[string, (made: WidgetView) => Response]> = [["leer", () => new Response("", { status: 201 })],
+    ["unvollständig", ({ id, name }) => Response.json({ id, name }, { status: 201 })], ["kein JSON", () => new Response("<p>", { status: 201 })]];
+  it.each(partial)("wartet nur kurz, wenn die Antwort %s ist, und meldet es nie als unklar", async (_, answer) => {
+    await open();
+    hangAfterCreate(answer);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(kind("text_image"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(toast()).toHaveTextContent("„Text und Bild“ ist angelegt und steht unter „Widgets“. In die Szene kam es nicht.");
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each(partial)("holt es aus der neu geladenen Liste, wenn die Antwort %s ist", async (_, answer) => {
+    server.refuse = (call) => call.path === "/widgets" ? answer(createWidget(String(call.body.kind), String(call.body.name))) : null;
+    await open();
+    await create("text_image");
+    await waitFor(() => expect(nameField()).toHaveFocus());
+    expect(nameField()).toHaveValue("Text und Bild");
+    expect(posts()).toHaveLength(1);
+  });
+});
+
 describe("Abgelehnt", () => {
+  it("öffnet nach einem Sprung von außen ohne die alte Meldung", async () => {
+    server.widgets = [widget(elsewhere, { id: 3, name: "Zitat", kind: "text_image" })];
+    server.refuse = (call) => call.path === "/widgets" ? Response.json({ error: "widget_limit" }, { status: 409 }) : null;
+    const view = await open();
+    fireEvent.click(kind("text_image"));
+    await waitFor(() => expect(problem()).not.toBeNull());
+    fireEvent.keyDown(search(), { key: "Escape" });
+    expect(dialog()).toBeNull();
+    view.show("main", { id: 1, target: "widget:3" });
+    await waitFor(() => expect(dialog()).not.toBeNull());
+    expect(search()).toHaveValue("Zitat");
+    expect(problem()).toBeNull();
+  });
+
   it.each([["widget_limit", "text_image", `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`],
     ["widget_kind_taken", "hot_words", "Hot Words gibt es in diesem Kanal schon."],
     ["widget_kind_limit", "web_page", "Mehr als 10 Widgets „Fremde Seite“ gehen nicht."]])(

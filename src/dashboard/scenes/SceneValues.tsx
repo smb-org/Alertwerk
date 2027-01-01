@@ -42,10 +42,13 @@ interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "ho
 
 const fields = [{ key: "x", name: "x", label: "X" }, { key: "y", name: "y", label: "Y" }, { key: "sw", name: "width", label: "Breite" }] as const;
 
+/** Felder, die Getipptes erst beim Verlassen übernehmen: die Zahlen zum Platz und die Farben im Inhalt. */
+const COMMITS_ON_BLUR = "[data-scene-field],[data-scene-content] .color-field input";
+
 /** Ein Griff auf die Bühne und „Speichern“ übernehmen zuerst den getippten Wert; sonst ginge er verloren. */
-export function commitFocusedNumber(): void {
+export function commitFocusedField(): void {
   const focused = document.activeElement;
-  if (focused instanceof HTMLInputElement && focused.dataset.sceneField) focused.blur();
+  if (focused instanceof HTMLInputElement && focused.matches(COMMITS_ON_BLUR)) focused.blur();
 }
 
 /** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und sein Inhalt oder der Weg dorthin. */
@@ -62,7 +65,7 @@ export function SceneValues(props: SceneValuesProps) {
   const isOn = onTargets.has(selectedId);
   const switched = widget ? widgetSwitch(widget, isOn, isSavedShown(saved.widgets, widget, sceneKey))
     : { reason: null, isBlocked: false };
-  const reason = isOn ? null : switched.reason;
+  const { reason } = switched;
   const usedBy: ReadonlyArray<{ name: string; event?: string }> = alert?.used_by ?? [];
 
   return <div className="scene-chosen" data-scene-values={selectedId}>
@@ -76,11 +79,11 @@ export function SceneValues(props: SceneValuesProps) {
         <div className="scene-chosen-switch-row">
           <button type="button" role="switch" className="scene-switch" aria-checked={isOn}
             aria-disabled={isLocked || switched.isBlocked || undefined} aria-describedby={reason === null ? undefined : reasonId}
-            {...onceClicked(() => { if (isLocked || switched.isBlocked) return; commitFocusedNumber(); onSwitch([selectedId], !isOn); })}>
+            {...onceClicked(() => { if (isLocked || switched.isBlocked) return; commitFocusedField(); onSwitch([selectedId], !isOn); })}>
             {switchText(alert ? "alert" : "widget", isOn)}</button>
           <button type="button" className="scene-link" data-scene-remove aria-label={`${REMOVE_LABEL}: ${name}`}
             aria-disabled={isLocked || undefined}
-            {...onceClicked(() => { if (isLocked) return; commitFocusedNumber(); onTakeOut([selectedId]); })}>{REMOVE_LABEL}</button>
+            {...onceClicked(() => { if (isLocked) return; commitFocusedField(); onTakeOut([selectedId]); })}>{REMOVE_LABEL}</button>
         </div>
         {!isOn && <p className="scene-settings-note">{NOT_ON_STAGE_TEXT}</p>}
         {reason !== null && <p id={reasonId} className="scene-settings-note">{reason}</p>}

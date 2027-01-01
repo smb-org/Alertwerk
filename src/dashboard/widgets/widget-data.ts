@@ -61,9 +61,14 @@ function adoptSavedWidget(queryClient: QueryClient, channelId: string, saved: Wi
  * wenn der Server ablehnt. Vor dem Wurf meldet `useWrite` den Fehler, bei einem Konflikt mit „Neu laden“, das den Entwurf
  * der Seite „Widgets“ verwirft.
  */
-export function useWidgetWrites(channelId: string, { onCreateError }: {
+export function useWidgetWrites(channelId: string, { onCreateError, createdReloadMs }: {
   /** Statt der Meldung beim Anlegen: wenn der Aufrufer selbst sagt, was geschehen ist. */
   onCreateError?: () => void;
+  /**
+   * Das Neue gilt schon mit der Antwort, nachgeladen wird im Hintergrund. Nur wenn sie kein ganzes Widget enthält, wartet das
+   * Anlegen so viele Millisekunden auf die Liste. Ohne Angabe wartet es immer, bis sie da ist.
+   */
+  createdReloadMs?: number;
 } = {}) {
   const queryClient = useQueryClient();
   const api = channelApi(channelId);
@@ -81,25 +86,30 @@ export function useWidgetWrites(channelId: string, { onCreateError }: {
   }
 
   /**
-   * `onSend` kommt unmittelbar vor dem Anlegen: Was vorher scheitert, hat sicher nichts angelegt. Mit `answerWithin`
+   * `onSend` kommt unmittelbar vor dem Anlegen, mit dem Namen des Neuen: Was vorher scheitert, hat sicher nichts angelegt. Mit `answerWithin`
    * bricht das Anlegen nach so vielen Millisekunden ohne Antwort ab; eine spätere kommt nicht mehr an.
    */
-  const createWidget = useWrite<{ kind: string; onSend?: () => void; answerWithin?: number }, WidgetView>({
+  const createWidget = useWrite<{ kind: string; onSend?: (name: string) => void; answerWithin?: number }, WidgetView>({
     ...shared,
     onError: onCreateError,
     errorText: (error, { kind }) => widgetErrorText(error, kind),
     ask: false,
     // Scheitert das Nachladen, fehlte das neue Widget sonst auf der Seite.
-    onSaved: (created) => queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>
-      current?.some(({ id }) => id === created.id) === false ? [...current, created] : current),
+    onSaved: (created) => {
+      if (createdReloadMs !== undefined && !isWholeWidget(created)) return;
+      queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>
+        current?.some(({ id }) => id === created.id) === false ? [...current, created] : current);
+    },
+    reloadWithin: createdReloadMs === undefined ? undefined : (created) => isWholeWidget(created) ? 0 : createdReloadMs,
     fn: async ({ kind, onSend, answerWithin }) => {
       const deadline = new AbortController();
       // Kein `AbortSignal.timeout`, damit Fake-Timer greifen.
       const timer = answerWithin === undefined ? undefined : setTimeout(() => deadline.abort(), answerWithin);
       try {
         const names = new Set((await readWidgets(channelId, deadline.signal)).map(({ name }) => name));
-        onSend?.();
-        return await send("", "POST", { kind, name: freeName(widgetKindInfo(kind)?.label ?? kind, names) }, deadline.signal);
+        const name = freeName(widgetKindInfo(kind)?.label ?? kind, names);
+        onSend?.(name);
+        return await send("", "POST", { kind, name }, deadline.signal);
       } finally {
         clearTimeout(timer);
       }
@@ -142,6 +152,14 @@ export function useWidgetWrites(channelId: string, { onCreateError }: {
   });
 
   return { createWidget, saveWidget, deleteWidget, showWidget, hideWidget, retryChat };
+}
+
+/** Ob eine Antwort alles enthält, was Liste und Szene von einem Widget brauchen. */
+export function isWholeWidget(answer: unknown): answer is WidgetView {
+  const { id, record_id, revision, kind, name, settings, content_print, place, places, shown_in, chat } = (answer ?? {}) as Partial<WidgetView>;
+  return typeof id === "number" && typeof revision === "number" && Array.isArray(places) && Array.isArray(shown_in) &&
+    [record_id, kind, name, content_print, chat].every((text) => typeof text === "string") &&
+    [settings, place].every((part) => typeof part === "object" && part !== null);
 }
 
 /** „Text und Bild“, danach „Text und Bild 2“ mit der ersten freien Zahl: Ein Name geht nur einmal. */

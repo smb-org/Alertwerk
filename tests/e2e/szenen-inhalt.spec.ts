@@ -460,14 +460,21 @@ test("„Zurück“ im Browser während des Anlegens: Fenster und Szene bleiben,
   await waitForPlacements(page);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
+  // Nichts wird angelegt: Die Antwort ist erfunden, und die Liste danach nennt es wie ein Server, der es hat.
+  const invented = { id: 7001, record_id: "dazu-zurueck", revision: 1, kind: "web_page", name: `${MARK} Zurück`,
+    settings: defaultWebPageSettings(), place: { x: 5, y: 5, sw: 25 }, places: [], shown_in: [], live: null, chat: "ok",
+    overlay_outdated: false, overlay_denied: false, content_print: "abdruck", address_host: null, address_revision: null };
+  let isCreated = false;
   await page.route("**/api/c/4567/widgets", async (route) => {
+    if (route.request().method() === "GET" && isCreated) {
+      const response = await route.fetch();
+      const body = await response.json() as { widgets: unknown[] };
+      return route.fulfill({ response, json: { ...body, widgets: [...body.widgets, invented] } });
+    }
     if (route.request().method() !== "POST") return route.fallback();
     await held;
-    // Nichts wird angelegt: Die Antwort ist erfunden.
-    await route.fulfill({ status: 201, json: { id: 7001, record_id: "dazu-zurueck", revision: 1, kind: "web_page",
-      name: `${MARK} Zurück`, settings: defaultWebPageSettings(), place: { x: 5, y: 5, sw: 25 }, places: [], shown_in: [],
-      live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, content_print: "abdruck",
-      address_host: null, address_revision: null } });
+    isCreated = true;
+    await route.fulfill({ status: 201, json: invented });
   });
   const address = page.url();
   await page.locator("[data-scene-list] [data-scene-add]").click();
@@ -481,4 +488,6 @@ test("„Zurück“ im Browser während des Anlegens: Fenster und Szene bleiben,
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('.scene-list-row[data-target-id="widget:7001"]')).toBeVisible();
   await expect(contentOf(page).locator("[data-widget-name]")).toBeFocused();
+  // Das Aufräumen liest die Liste über dieselbe Seite und soll das Erfundene nicht löschen wollen.
+  await page.unrouteAll({ behavior: "wait" });
 });

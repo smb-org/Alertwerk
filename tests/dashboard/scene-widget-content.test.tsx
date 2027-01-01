@@ -10,7 +10,7 @@ import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings, type TextImageItem } from "../../src/shared/text-image";
 import type { WidgetView } from "../../src/shared/widgets";
 import { storedAddresses } from "./scene-content-server";
-import { contents, editor, eye, openScene, removeAt, restoreAt, row, save, saveButton, server, startServer, target, widget } from "./scene-editor-utils";
+import { contents, editor, eye, openScene, pointer, removeAt, restoreAt, row, save, saveButton, server, startServer, target, widget } from "./scene-editor-utils";
 import { renderDashboard } from "./test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -153,6 +153,19 @@ describe("Inhalt rechts einstellen", () => {
     pick("widget:7");
     const { items } = editor.edits!.contentOf("record-b")!.inputs as unknown as { items: TextImageItem[] };
     expect(items.map(({ color }) => color)).toEqual([defaultTextImageItem().color, "#ff0000"]);
+  });
+
+  it.each(["widget-color", "widget-background"])("übernimmt eine getippte Farbe (%s), wenn danach auf der Bühne etwas anderes gegriffen wird", async (property) => {
+    await openScene("main");
+    pick("widget:8");
+    fireEvent.click(group("Schrift und Farben"));
+    const input = content().querySelector<HTMLInputElement>(`[data-property=${property}]`)!;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "#ff0000" } });
+    pointer("pointerdown", target("widget:9")!, 200, 200);
+    const { items } = editor.edits!.contentOf("record-b")!.inputs as unknown as { items: TextImageItem[] };
+    expect(items[0]![property === "widget-color" ? "color" : "background"]).toBe("#ff0000");
+    expect(row("widget:9")).toHaveAttribute("aria-current", "true");
   });
 
   it("sperrt die Felder beim gespeicherten Stand und zeigt ihn", async () => {

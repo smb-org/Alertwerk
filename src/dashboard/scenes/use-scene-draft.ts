@@ -17,12 +17,12 @@ import { conflictsOf, keepMine, reconcileDraft, takeTheirs, type Conflict } from
 import { loadSceneContent, saveSceneContent, scenesQueryOptions } from "./scene-data";
 import { applyDraft, bringTopfi, contentBlock, contentElsewhere, contentView, dropRemoved, emptyDraft, holdElement, isBlankDraft, isEmptyDraft,
   placeElement, pruneDraft, refuseContent, requestBody, resizeScene, setAlertOn, setAlertPlaced, setWidgetContent, setWidgetPlaced, setWidgetShown,
-  takenContent, type ContentView, type HeldElement, type SceneData, type SceneDraft, type TakenContent } from "./scene-draft";
+  showBlock, takenContent, type ContentView, type HeldElement, type SceneData, type SceneDraft, type TakenContent } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
 import { conflictText, contentElsewhereText, HELD_IN_WIDGETS_TEXT, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, staysInLibraryText, unclearText } from "./scene-texts";
 import { tellWithWayToWidgets } from "./scene-library-toast";
-import { commitFocusedNumber } from "./SceneValues";
+import { commitFocusedField } from "./SceneValues";
 import type { ConfigResponse } from "./use-scene-config";
 import type { ShownScene } from "./use-shown-scene";
 
@@ -226,6 +226,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
 
   const conflicts = useMemo(() => phase.kind === "open" ? conflictsOf(draft, saved) : [], [draft, phase, saved]);
   const block = useMemo(() => contentBlock(draft, saved), [draft, saved]);
+  const unshowable = useMemo(() => showBlock(draft, saved), [draft, saved]);
   const liveNote = useMemo(() => contentElsewhereText(contentElsewhere(draft, saved), saved.scenes), [draft, saved]);
 
   // Auch was ruht oder gerade gespeichert wird: Bis der Ausgang feststeht, ändert „Widgets“ nichts daran.
@@ -330,11 +331,13 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   }, [channelId, go, queryClient, reload]);
 
   const save = useCallback(async (): Promise<void> => {
-    commitFocusedNumber();
+    commitFocusedField();
     const { phase: { kind }, draft: sent, saved: stand } = live.current;
     // Ohne Entscheidung überschriebe jedes weitere Speichern still, was jemand anderes geändert hat.
     // Wer danach wechseln will, muss wissen, dass nichts gespeichert ist.
-    if (kind !== "open" || conflictsOf(sent, stand).length > 0 || contentBlock(sent, stand)) throw new Error("Die Szene lässt sich gerade nicht speichern.");
+    if (kind !== "open" || conflictsOf(sent, stand).length > 0 || contentBlock(sent, stand) || showBlock(sent, stand)) {
+      throw new Error("Die Szene lässt sich gerade nicht speichern.");
+    }
     const body = requestBody(sent, stand);
     if (!body) return;
     isAbandoned.current = false;
@@ -369,7 +372,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   }, [go, tellInLibrary]);
 
   const decide = (how: typeof keepMine, contentOf?: string): void => {
-    commitFocusedNumber();
+    commitFocusedField();
     setPeek(null);
     const { phase: { kind }, draft: current, saved: stand } = live.current;
     const asked = contentOf === undefined ? conflicts
@@ -383,7 +386,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const isUndecided = conflicts.length > 0;
   const subject = scenesData?.find((scene) => scene.key === key)?.name;
   // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
-  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided, block });
+  const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided, block, unshowable });
   useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: invalidReason === undefined, invalidReason,
     subject, liveNote, save, discard }), [discard, invalidReason, isDirty, isPending, liveNote, save, subject]);
 
@@ -479,7 +482,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   }, [draft, heldInWidgets, isPeeking, isSaved, key, saved]);
   const showSaved = useCallback((isShown: boolean): void => {
     // Getipptes kommt vorher in den Entwurf; gesperrte Felder nähmen es nicht mehr an.
-    commitFocusedNumber();
+    commitFocusedField();
     setPeek(isShown ? live.current.key : null);
   }, []);
   const resize = useCallback((size: CanvasSize): void => {

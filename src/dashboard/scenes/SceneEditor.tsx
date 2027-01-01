@@ -115,6 +115,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   /** Das Fenster „Hinzufügen“ ist offen; nach einem Sprung mit dem, was er gesucht hat. */
   const [adding, setAdding] = useState<{ start?: AddStart } | null>(null);
   const isAdding = adding !== null;
+  const creator = useCreateWidget(channelId, active);
   /** Der letzte Handgriff in Worten, für die Statuszeile. */
   const [told, setTold] = useState("");
   /** Was von selbst an oder aus ist; im gespeicherten Stand fehlt es nur vorübergehend. */
@@ -152,6 +153,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setShownRequestId(request.id);
     setListQuery("");
     setAdding(null);
+    creator.clearProblem();
     setComing(request.add === undefined ? null : { target: request.target, add: request.add });
     setPicksSeveral(false);
     // Ein hinzuzufügendes Widget wird erst gewählt, wenn es in der Szene liegt und noch dasselbe ist.
@@ -334,8 +336,6 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     returnsToButton.current = false;
   }, [isAdding]);
 
-  const creator = useCreateWidget(channelId, active);
-
   function openAdd(): void {
     creator.clearProblem();
     setAdding({});
@@ -343,6 +343,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   function closeAdd(): void {
     returnsToButton.current = true;
+    creator.clearProblem();
     setAdding(null);
   }
 
@@ -353,6 +354,11 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if ("problem" in result) {
       // Ohne Fenster gibt es nur die Meldung.
       if (result.isLeft) toast(result.problem.isUnclear ? CREATE_UNCLEAR_AWAY_TEXT : result.problem.text, "error");
+      return;
+    }
+    if ("createdName" in result) {
+      if (!result.isLeft) closeAdd();
+      toast(createdElsewhereText(result.createdName), "hint");
       return;
     }
     const { widget, isLeft } = result;

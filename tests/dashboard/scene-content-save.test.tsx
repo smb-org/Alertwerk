@@ -56,6 +56,30 @@ describe("Inhalt mit der Szene speichern", () => {
     expect(saveState()).toBe("Alle Änderungen gespeichert");
   });
 
+  it("sperrt, wenn etwas nur hier eingeschaltet und dann geleert ist, mit dem Grund am Auge, bis es wieder aus ist", async () => {
+    server.widgets = [printed(widget([inMain], { id: 8, record_id: "record-b", kind: "text_image", name: "Banner", chat: "not_needed", shown_in: [],
+      settings: { ...defaultTextImageSettings() } }))];
+    await openScene("main");
+    fireEvent.click(row("widget:8")!);
+    edit("record-b", { inputs: { items: [{ ...defaultTextImageItem(), text: "Hallo", isClear: false }] } });
+    fireEvent.click(eye("widget:8"));
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    edit("record-b", { inputs: { items: [] } });
+    const big = () => screen.getByRole("switch", { name: "An in dieser Szene" });
+    for (const at of [eye("widget:8"), big()]) {
+      expect(at).toHaveAccessibleDescription("Noch kein Eintrag.");
+      expect(at).not.toHaveAttribute("aria-disabled");
+    }
+    expect(eye("widget:8")).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+    expect(draftEntry().invalidReason).toContain("„Banner“ ist eingeschaltet, lässt sich aber nicht zeigen: Noch kein Eintrag.");
+    await act(async () => { expect(await draftEntry().save!()).toBe("failed"); });
+    expect(contents()).toEqual([]);
+    fireEvent.click(big());
+    expect(eye("widget:8")).toHaveAttribute("aria-pressed", "false");
+    expect(draftEntry().invalidReason).toBeUndefined();
+  });
+
   it("nennt in der Rückfrage nur dann andere Szenen, wenn dort geänderter Inhalt gilt", async () => {
     await openScene("main");
     fireEvent.click(eye("widget:7"));

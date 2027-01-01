@@ -17,7 +17,7 @@ import { alertIcon, type SceneIconKind } from "./scene-rows";
 import type { SceneSelection } from "./scene-selection";
 import { OFF_TEXT } from "./scene-texts";
 import { SceneIcon } from "./SceneIcon";
-import { commitFocusedNumber } from "./SceneValues";
+import { commitFocusedField } from "./SceneValues";
 import { useSceneDrag, type DragPreview } from "./use-scene-drag";
 import type { SceneEdits } from "./use-scene-draft";
 
@@ -101,7 +101,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
 
   function commitNumber(event: ReactPointerEvent): void {
     const focused = document.activeElement;
-    commitFocusedNumber();
+    commitFocusedField();
     if ((event.target as HTMLElement).closest(".is-ghost") && focused instanceof HTMLInputElement) focused.focus({ preventScroll: true });
   }
 

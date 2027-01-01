@@ -452,8 +452,10 @@ describe("the entries", () => {
     save();
     expect(await screen.findByText("Eintrag 2: Das Bild gibt es nicht mehr. Wähle ein anderes.")).toBeInTheDocument();
     expect(entries()[1]).toHaveAccessibleName("2 Zweiter, unvollständig");
+    expect(button("Bild wählen")).not.toHaveAttribute("aria-invalid");
     fireEvent.click(entries()[1]!);
     expect(panel().getByText("Das Bild gibt es nicht mehr. Wähle ein anderes.")).toBeInTheDocument();
+    expect(button("Bild wählen")).toHaveAttribute("aria-invalid", "true");
     type("Text", "Neu");
     expect(panel().queryByText("Das Bild gibt es nicht mehr. Wähle ein anderes.")).not.toBeInTheDocument();
   });
@@ -609,6 +611,38 @@ describe("the image choice", () => {
     fireEvent.click(option("Bild fehlt"));
     expect(picked()).toBe("Bild fehlt");
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+  });
+
+  it.each([["another order", () => [entry({ text: "Zweiter" }), entry({ text: "Erster" })], ["1 Zweiter", "2 Erster"]],
+    ["the entry deleted", () => [entry({ text: "Zweiter" })], ["1 Zweiter"]],
+    ["entries that differ only in their image", () => [entry({ media_id: 5 }), entry({ text: "Erster" })], ["1 Logo B", "2 Erster"]]])(
+    "takes nothing into another entry: a reading brings %s while the window is open", async (_, next, names) => {
+      const { client } = await open();
+      await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+      openPicker();
+      await waitFor(() => expect(options()).toHaveLength(3));
+      stored = [{ ...banner(2, "Sponsoren", { items: next() }), revision: 2 }];
+      await act(async () => { await client.invalidateQueries({ queryKey: keys.widgets("1234") }); });
+      await waitFor(() => expect(entryNames()).toEqual(names));
+      fireEvent.click(option("Logo A"));
+      closed();
+      expect(entryNames()).toEqual(names);
+      expect(picked()).not.toBe("Logo A");
+      expect(document.querySelector(".image-pick-link")).toHaveFocus();
+      expect(sent).toEqual([]);
+    });
+
+  it("still takes the image if a reading leaves the entry as it is", async () => {
+    const { client } = await open();
+    await waitFor(() => expect(button("Bild wählen")).toBeInTheDocument());
+    openPicker();
+    await waitFor(() => expect(options()).toHaveLength(3));
+    stored = [{ ...banner(2, "Sponsoren", { items: [entry({ text: "Erster" }), entry({ text: "Neu" })] }), revision: 2 }];
+    await act(async () => { await client.invalidateQueries({ queryKey: keys.widgets("1234") }); });
+    await waitFor(() => expect(entryNames()).toEqual(["1 Erster", "2 Neu"]));
+    fireEvent.click(option("Logo A"));
+    closed();
+    expect(picked()).toBe("Logo A");
   });
 
   it("says that there is no image yet", async () => {

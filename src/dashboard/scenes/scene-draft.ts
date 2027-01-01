@@ -379,6 +379,22 @@ export function contentBlock(draft: SceneDraft, saved: SceneData): ContentBlock 
   return null;
 }
 
+/** Ein Widget, das erst im Entwurf eingeschaltet ist und sich so nicht zeigen lässt: Der Server lehnte alles ab. */
+export interface ShowBlock { name: string; reason: string }
+
+/** Nur ausdrücklich Eingeschaltetes. Was von selbst angeht, bleibt sonst aus; was gespeichert an ist, bleibt an. */
+export function showBlock(draft: SceneDraft, saved: SceneData): ShowBlock | null {
+  for (const { record_id, shown, placed, isResting, content } of Object.values(draft.widgets)) {
+    const widget = savedWidget(saved, record_id);
+    if (!shown || isResting || !widget) continue;
+    const state = widgetInScene(widget, draft.scene);
+    if (!(placed ?? state.place !== null) || state.shown) continue;
+    const reason = showBlockedText(content ? withContent(widget, content) : widget);
+    if (reason !== null) return { name: widget.name, reason };
+  }
+  return null;
+}
+
 /** Die anderen Szenen, in denen geänderter Inhalt mit dem Speichern auch gilt, in ihrer Reihenfolge. */
 export function contentElsewhere(draft: SceneDraft, saved: SceneData): string[] {
   const keys = new Set(Object.values(draft.widgets).filter((entry) => sendsContent(entry) && isContentChanged(entry.content))

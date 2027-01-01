@@ -115,6 +115,17 @@ export function takenFields(before: ContentDraft, after: ContentDraft): { name: 
 }
 
 /**
+ * Unter zwei Einträgen zeigt „Text und Bild“ den Wechsel nicht. Hat der Abgleich die übrigen genommen, hielte ein ungültiger das
+ * Speichern auf, ohne dass ihn jemand sieht: Dann gilt wieder der Wert der Grundlage.
+ */
+function withoutHiddenProblem(content: ContentDraft): ContentDraft {
+  const { kind, base, inputs } = content;
+  const isHidden = Array.isArray(inputs.items) && inputs.items.length < 2;
+  return isHidden && contentProblems(content).rotate_s !== undefined
+    ? editContent(content, { inputs: inputsAt(kind, readInputs(kind, base), "rotate_s") }) : content;
+}
+
+/**
  * Gleicht mit dem gespeicherten Stand ab, der danach die Grundlage ist. Nur nebenan geänderte Felder übernehmen den fremden
  * Wert, nur hier geänderte bleiben. Sind beide verschieden geändert, bleibt die eigene Eingabe, und das Feld ist strittig.
  */
@@ -134,7 +145,7 @@ export function syncContent(content: ContentDraft, widget: WidgetView): ContentD
       result.refused = withoutProblemsAt(result.refused, taken);
     } else if (field === ADDRESS || differs(kind, inputs, theirs)(field)) contested.add(field);
   }
-  return { ...result, contested: [...contested] };
+  return withoutHiddenProblem({ ...result, contested: [...contested] });
 }
 
 /** „Meine Eingaben behalten“: Sie gelten gegen die Grundlage, und die ist der gezeigte Stand. */
@@ -147,7 +158,7 @@ export function takeInputs(content: ContentDraft): ContentDraft {
   const fields = contestedFields(content);
   const taken: Partial<ContentInputs> = Object.assign({}, ...fields.map((field) => inputsAt(kind, theirs, field)));
   const typed = Object.fromEntries(Object.keys(content.typed).filter((field) => fields.includes(field)).map((field) => [field, ""]));
-  return { ...editContent(content, { inputs: taken, typed }), contested: [] };
+  return withoutHiddenProblem({ ...editContent(content, { inputs: taken, typed }), contested: [] });
 }
 
 /** Alle Fehler für die Felder, die eigenen und die vom Server. */

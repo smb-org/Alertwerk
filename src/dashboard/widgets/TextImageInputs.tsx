@@ -167,8 +167,9 @@ export function TextImageEntries({ channelId, values, edit, problems, picked, id
       <div className="wg-form">
         <div className="wg-field" role="group" aria-labelledby={`${idPrefix}-image-label`}>
           <span className="wg-label" id={`${idPrefix}-image-label`}>Bild</span>
-          {/* Der Wähler gehört zu genau einem Eintrag: Rückt ein anderer an seine Stelle, beginnt er neu. */}
-          <ImagePicker key={picked.turn} id={`${idPrefix}-image`} value={item.media_id} media={media} isLoaded={isLoaded} isError={isError}
+          {/* Der Wähler gehört zu genau einem Eintrag: Mit jeder Wahl beginnt er neu. Tauscht ein Abruf den Eintrag aus, merkt er
+              es am Inhalt, denn eine Kennung haben Einträge nicht. */}
+          <ImagePicker key={picked.turn} id={`${idPrefix}-image`} value={item.media_id} belongsTo={JSON.stringify(itemOf(item))} media={media} isLoaded={isLoaded} isError={isError}
             describedBy={`${idPrefix}-image-help`} isInvalid={imageError !== ""} onChange={(media_id) => editItem({ media_id })} />
           <FieldHelp id={`${idPrefix}-image`} error={imageError} help={isError ? imagePickerText.failed : ""} />
         </div>
