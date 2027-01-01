@@ -144,17 +144,20 @@ describe("Zwei Personen", () => {
     expect(server.sent).toHaveLength(1);
   });
 
-  it("nimmt Topfi aus dem Entwurf, wenn er inzwischen in einer anderen Szene liegt", async () => {
+  it("fragt, was gilt, wenn Topfi inzwischen in einer anderen Szene liegt", async () => {
     await openScene("main");
     drag("topfi", [-100, 0]);
     expect(target("topfi")).toHaveStyle({ left: "50%" });
     // Ein anderer Tab: gleiche Prozentwerte, andere Szene.
     server.scenes = [scene({ topfi: false }), irl({ topfi: true })];
     await save();
-    expect(screen.getByText("„Topfi“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert.")).toBeInTheDocument();
+    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.")).toBeInTheDocument();
+    expect(screen.getByText("Topfi liegt jetzt in IRL")).toBeInTheDocument();
     expect(server.topfi.scene_place).toEqual({ x: 60, y: 30, sw: 20 });
     expect(target("topfi")).toBeNull();
-    expect(saveState()).toBe("Alle Änderungen gespeichert");
+    expect(saveState()).toBe("Ungespeichert: Gaming");
+    fireEvent.click(screen.getByRole("button", { name: "Stand von nebenan übernehmen" }));
+    await waitFor(() => expect(saveState()).toBe("Alle Änderungen gespeichert"));
   });
 });
 

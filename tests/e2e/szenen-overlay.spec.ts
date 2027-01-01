@@ -326,10 +326,10 @@ test("in einer zweiten Szene kommt ein Widget dazu und eines geht, mit einem Spe
     page.on("request", (request) => { if (request.method() === "PUT") writes += 1; });
     const start = further.received.length;
     await page.getByRole("button", { name: `Hinzufügen: ${added.name}` }).click();
-    await eye(page, `${added.name} in Umbau Zweite einblenden`).click();
+    await expect(eye(page, `${added.name} in Umbau Zweite ausblenden`)).toHaveAttribute("aria-pressed", "true");
     await rowOf(page, `widget:${String(leaving.id)}`).click();
     await page.getByRole("button", { name: `Herausnehmen: ${leaving.name}` }).click();
-    await expect(page.locator(`[data-away-id="widget:${String(leaving.id)}"]`)).toContainText("wird herausgenommen");
+    await expect(page.locator(`[data-away-id="widget:${String(leaving.id)}"]`)).toContainText("wird entfernt");
     expect(writes).toBe(0);
     expect(further.received.slice(start)).toEqual([]);
 

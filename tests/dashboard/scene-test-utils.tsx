@@ -243,12 +243,12 @@ export function renderSceneSection(alert = sceneAlert(), options: {
           mainSize: { w, h } }, "main", body as SceneContent);
         if (!saved) return conflictAt(latestAlert);
         if (saved instanceof Response) return saved;
-        latestAlerts = saved.alerts as SceneTestAlert[];
+        latestAlerts = saved.state.alerts as SceneTestAlert[];
         latestAlert = latestAlerts.find((item) => item.id === latestAlert.id) ?? latestAlert;
-        latestTopfi = { ...latestTopfi, scene_place: { ...latestTopfi.scene_place as object, ...saved.topfi } };
+        latestTopfi = { ...latestTopfi, scene_place: { ...latestTopfi.scene_place as object, ...saved.state.topfi } };
         if (body?.size) latestConfig = { ...latestConfig, revision: Number(latestConfig.revision) + 1, config: {
-          ...(latestConfig.config as object), alert_box: { preset: presetOf(saved.mainSize.w, saved.mainSize.h), ...saved.mainSize } } };
-        return new Response(null, { status: 204 });
+          ...(latestConfig.config as object), alert_box: { preset: presetOf(saved.state.mainSize.w, saved.state.mainSize.h), ...saved.state.mainSize } } };
+        return saved.answer;
       };
       if (!options.deferSceneSave) return saveScene();
       return holdResponse(releaseSceneSave, saveScene, init.signal);

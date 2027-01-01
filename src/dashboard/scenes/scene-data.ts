@@ -1,7 +1,7 @@
 /** Abfrage und Schreibwege der Szenen. */
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import type { OverlayInfo, SceneContent } from "../../shared/overlays";
+import type { OverlayInfo, SceneContent, SceneContentResult } from "../../shared/overlays";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
@@ -149,14 +149,6 @@ export function useSceneWrites(channelId: string) {
       return null;
     }
   });
-  const moveTopfi = useWrite<{ overlay: string }, { overlay: string }>({
-    ...shared,
-    fn: async (body) => {
-      const moved = await send<{ overlay: string }>("/topfi/overlay", "PUT", body);
-      await patchScenes(queryClient, channelId, (scenes) => scenes.map((scene) => ({ ...scene, topfi: scene.key === moved.overlay })));
-      return moved;
-    }
-  });
 
   /** Die Adresse, wie sie jetzt gilt; wirft nach der Meldung. */
   async function loadSceneUrl(key: string): Promise<string> {
@@ -192,7 +184,7 @@ export function useSceneWrites(channelId: string) {
     return copied === null ? null : { url: await loading, copied };
   }
 
-  return { createScene, renameScene, rotateScene, deleteScene, moveTopfi, copySceneUrl };
+  return { createScene, renameScene, rotateScene, deleteScene, copySceneUrl };
 }
 
 /** Ohne Schlüssel für Adressen gibt der Server die Liste nie heraus; speichern lässt sich eine Szene trotzdem. */
@@ -235,7 +227,10 @@ export async function loadSceneContent(client: QueryClient, channelId: string, s
   for (const { source, data } of loaded) if (data !== undefined) client.setQueryData(source.queryKey, data);
 }
 
-/** Schickt alle Änderungen an einer Szene. Wirft auch, wenn zu lange keine Antwort kommt. */
-export const saveSceneContent = (channelId: string, key: string, body: SceneContent): Promise<null> =>
+/**
+ * Schickt alle Änderungen an einer Szene. Wirft auch, wenn zu lange keine Antwort kommt. Eine Antwort mit Inhalt gibt es
+ * nur, wenn der Auftrag ein `shown: "auto"` enthält.
+ */
+export const saveSceneContent = (channelId: string, key: string, body: SceneContent): Promise<SceneContentResult | null> =>
   request(`${channelApi(channelId)}/overlays/${encodeURIComponent(key)}/content`,
     { method: "PUT", body, signal: AbortSignal.timeout(ANSWER_MS) });

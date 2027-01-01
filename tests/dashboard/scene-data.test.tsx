@@ -44,7 +44,6 @@ beforeEach(() => {
     if (special) return special;
     if (path === "/overlays") return Response.json(irl({ key: "rec-new", record_id: "rec-new", revision: 1, name: "Neu" }), { status: 201 });
     if (path.endsWith("/rotate")) return Response.json({ url: "https://x.test/neu" });
-    if (path === "/topfi/overlay") return Response.json({ overlay: "rec-irl" });
     if (method === "DELETE") return new Response(null, { status: 204 });
     return Response.json(irl({ revision: 3, name: "Draußen" }));
   }));
@@ -185,15 +184,6 @@ describe("the scenes of a channel", () => {
         body: { expected_revision: 2, expected_record_id: "rec-irl" } }]);
       expect(asked()).toEqual([]);
       expect(cached(client).map(({ key }) => key)).toEqual(["main"]);
-    });
-
-    it("moves Topfi after asking and reloads scenes and Topfi", async () => {
-      const { invalidated } = await setup();
-      await act(() => writes.moveTopfi.run({ overlay: "rec-irl" }));
-      expect(sent).toEqual([{ method: "PUT", path: "/topfi/overlay", body: { overlay: "rec-irl" } }]);
-      expect(asked()).toEqual(["save"]);
-      expect(invalidated()).toContainEqual(keys.overlays("1234"));
-      expect(invalidated()).toContainEqual(keys.topfi("1234"));
     });
 
     it("says that a scene is gone and reads the list again", async () => {

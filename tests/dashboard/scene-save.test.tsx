@@ -21,6 +21,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
 const isOn = (id: string) => eye(id).getAttribute("aria-pressed") === "true";
 const button = (name: string) => screen.getByRole("button", { name });
+const keepMine = () => fireEvent.click(button("Meine Werte behalten"));
 const settle = () => act(() => new Promise((done) => setTimeout(done, 30)));
 const readCount = () => server.reads.length;
 /** Hält jeden Schreibaufruf auf; liefert, was ihn freigibt. */
@@ -163,17 +164,18 @@ describe("Während des Speicherns", () => {
 });
 
 describe("Jemand anderes war schneller", () => {
-  it("behält den Entwurf, nennt das Element und speichert beim zweiten Mal", async () => {
+  it("behält den Entwurf, nennt das Element und speichert nach der Entscheidung", async () => {
     await openScene("main");
     drag("41", [50, 0]);
     fireEvent.click(eye("widget:7"));
     server.alerts = [alertWith({ ...frame, x: 70 }, [], { revision: 9 })];
     await save();
-    expect(screen.getByText("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+    expect(screen.getByText("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
     expect(server.widgets[0]!.shown_in).toEqual(["main"]);
     expect(isOn("widget:7")).toBe(false);
     expect(target("41")).toHaveStyle({ left: "15%" });
+    keepMine();
     await save();
     expect(contents()[1]).toEqual({ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 70, to: 15 } }],
       widgets: [{ id: 7, record_id: "record-a", shown: false }] });
@@ -194,21 +196,21 @@ describe("Jemand anderes war schneller", () => {
       expect(contents()).toEqual([{ alerts: [{ ...raid, x: { from: 10, to: 15 } }] }]);
       expect(screen.getByText(told)).toBeInTheDocument();
       expect(row("41")).toBeNull();
-      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, inzwischen herausgenommen, deine Änderung ist nicht gespeichert");
+      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, nebenan entfernt, deine Änderung ist nicht gespeichert");
       expect(document.querySelector(".scene-placement-status")).toHaveTextContent("„Raid“ liegt nicht mehr in dieser Szene.");
       // Auch noch einmal Speichern holt ihn nicht zurück.
       await save();
       expect(contents()[1]!.alerts![0]).not.toHaveProperty("placed");
       expect(server.alerts[0]!.places).toEqual([]);
-      expect(away()).toHaveTextContent("inzwischen herausgenommen");
+      expect(away()).toHaveTextContent("nebenan entfernt");
     });
 
-    it("bringt ihn mit „Hinzufügen“ samt der Änderung zurück", async () => {
+    it("bringt ihn mit „Wieder hinzufügen“ samt der Änderung zurück", async () => {
       await openScene("main");
       drag("41", [50, 0]);
       takeOut();
       await save();
-      fireEvent.click(button("Hinzufügen: Raid"));
+      fireEvent.click(button("Wieder hinzufügen: Raid"));
       expect(target("41")).toHaveStyle({ left: "15%" });
       await save();
       expect(contents()[1]).toEqual({ alerts: [{ ...raid, placed: true, on: true, x: { from: 10, to: 15 } }] });
@@ -216,7 +218,7 @@ describe("Jemand anderes war schneller", () => {
       clean();
     });
 
-    it("vergisst die Änderung mit „Verwerfen“, und die Zeile behält den Fokus", async () => {
+    it("vergisst die Änderung mit „Änderung verwerfen“, und die Zeile behält den Fokus", async () => {
       await openScene("main");
       fireEvent.click(eye("41"));
       fireEvent.click(eye("widget:7"));
@@ -267,8 +269,9 @@ describe("Jemand anderes war schneller", () => {
     const from = id === "topfi" ? 60 : 10;
     expect(placeOf(contents()[0]!)!.x!.from).toBe(from);
     expect(placeOf(contents()[0]!)!.x!.to).toBeCloseTo(from + 5, 1);
-    expect(screen.getByText(`„${about[id]}“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal.`))
+    expect(screen.getByText(`„${about[id]}“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.`))
       .toBeInTheDocument();
+    keepMine();
     await save();
     expect(placeOf(contents()[1]!)!.x!.from).toBe(70);
     clean();
@@ -312,7 +315,7 @@ describe("Jemand anderes war schneller", () => {
     expect(target("41")).toHaveStyle({ left: "10%" });
   });
 
-  it("rückt Topfi erst nach der Ablehnung zurecht und speichert beim zweiten Mal", async () => {
+  it("rückt Topfi erst nach „Meine Werte behalten“ zurecht", async () => {
     server.topfi = { scene_place: { x: 60, y: 20, sw: 20 } };
     const { client } = await openScene("main");
     await type("topfi", "Topfi Breite %", "40");
@@ -320,8 +323,10 @@ describe("Jemand anderes war schneller", () => {
     await refetch(client);
     await save();
     expect(contents()).toEqual([{ topfi: { sw: { from: 20, to: 40 } } }]);
-    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
+    expect(screen.getByText("Topfi liegt nebenan bei Y 50, das passt nicht zu deinen Werten")).toBeInTheDocument();
+    keepMine();
     await save();
     expect(contents()[1]).toEqual({ topfi: { sw: { from: 20, to: 40 }, y: { from: 50, to: 312 / 1080 * 100 } } });
     expect(server.topfi.scene_place.sw).toBe(40);
@@ -333,8 +338,9 @@ describe("Jemand anderes war schneller", () => {
     fireEvent.click(button("9:16"));
     server.mainSize = { w: 1280, h: 720 };
     await save();
-    expect(screen.getByText("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Prüfe sie und speichere noch einmal."))
+    expect(screen.getByText("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
+    keepMine();
     await save();
     expect(contents()[1]).toEqual({ size: { from: { w: 1280, h: 720 }, to: { w: 1080, h: 1920 } } });
   });
@@ -372,9 +378,9 @@ describe("Jemand anderes war schneller", () => {
   it("sagt es auch ohne Speicherversuch, wenn ein Abruf das Element nicht mehr bringt", async () => {
     const { client } = await openScene("main");
     drag("widget:7", [50, 0]);
-    server.widgets = [widget([inBoth[1]!])];
+    server.widgets = [];
     await act(() => client.invalidateQueries({ queryKey: keys.widgets("1234") }));
-    expect(await screen.findByText("„Wortliste“ liegt nicht mehr in dieser Szene.")).toBeInTheDocument();
+    expect(await screen.findByText("„Wortliste“ gibt es nicht mehr.")).toBeInTheDocument();
     await waitFor(clean);
     expect(server.sent).toEqual([]);
   });

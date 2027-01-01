@@ -44,10 +44,10 @@ function answerWrite({ path, body }: Sent): Response {
     const saved = applyContent({ scenes: [], alerts: [alert], widgets: stored, topfi: topfi.scene_place, mainSize: { w: 1920, h: 1080 } },
       "main", body as SceneContent);
     if (saved instanceof Response) return saved;
-    alert = saved.alerts[0] as typeof alert;
-    stored = saved.widgets.map((item) => ({ ...item, place: item.places[0]?.place ?? item.place }));
-    topfi = { scene_place: saved.topfi };
-    return new Response(null, { status: 204 });
+    alert = saved.state.alerts[0] as typeof alert;
+    stored = saved.state.widgets.map((item) => ({ ...item, place: item.places[0]?.place ?? item.place }));
+    topfi = { scene_place: saved.state.topfi };
+    return saved.answer;
   }
   const found = stored.find(({ id }) => path === `/widgets/${String(id)}`);
   if (!found) return Response.json({ error: "widget_not_found" }, { status: 404 });

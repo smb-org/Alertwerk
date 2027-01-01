@@ -179,24 +179,25 @@ describe("Was den Stream nicht berührt", () => {
 describe("Hinzufügen und Herausnehmen", () => {
   const quote = (places: Parameters<typeof widget>[0]) => widget(places, { id: 8, record_id: "record-b", name: "Zitat" });
 
-  it("legt ein Widget auf den Startplatz hierher, ausgeblendet, und wählt es", async () => {
+  it("legt ein Widget auf den Startplatz hierher, eingeblendet, soweit es geht, und wählt es", async () => {
     server.widgets = [widget([inBoth[0]!])];
     await openScene("irl");
     expect(row("widget:7")).toBeNull();
     fireEvent.click(button("Hinzufügen: Wortliste"));
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
     expect(row("widget:7")).toHaveTextContent("kommt dazu");
-    expect(target("widget:7")).toHaveClass("is-off");
+    expect(eye("widget:7")).toHaveAttribute("aria-pressed", "true");
+    expect(target("widget:7")).not.toHaveClass("is-off");
     expect(away("widget:7")).toBeNull();
     await waitFor(() => expect(row("widget:7")).toHaveFocus());
     expect(server.sent).toEqual([]);
     await save();
-    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true }] }]);
+    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true, shown: "auto" }] }]);
     expect(server.widgets[0]!.places).toEqual([inBoth[0], { overlay: "irl", place: DEFAULT_WIDGET_PLACE }]);
-    expect(server.widgets[0]!.shown_in).toEqual(["main"]);
+    expect(server.widgets[0]!.shown_in).toEqual(["main", "irl"]);
   });
 
-  it("lässt es vor dem Speichern gleich platzieren und einblenden", async () => {
+  it("lässt es vor dem Speichern gleich platzieren und ausblenden", async () => {
     server.widgets = [widget([])];
     await openScene("irl");
     fireEvent.click(button("Hinzufügen: Wortliste"));
@@ -204,8 +205,8 @@ describe("Hinzufügen und Herausnehmen", () => {
     drag("widget:7", [50, 0]);
     await save();
     const { x, y, sw } = DEFAULT_WIDGET_PLACE;
-    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true, shown: true, x: { from: x, to: x + 5 } }] }]);
-    expect(server.widgets[0]!).toMatchObject({ places: [{ overlay: "irl", place: { x: x + 5, y, sw } }], shown_in: ["irl"] });
+    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true, shown: false, x: { from: x, to: x + 5 } }] }]);
+    expect(server.widgets[0]!).toMatchObject({ places: [{ overlay: "irl", place: { x: x + 5, y, sw } }], shown_in: [] });
   });
 
   it("lässt ein Hinzugefügtes, das wieder herausgenommen wird, spurlos", async () => {
@@ -317,7 +318,7 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     const out = button("Herausnehmen: Sub");
     out.focus();
     fireEvent.click(out);
-    expect(away("42")).toHaveAccessibleName("Sub, nicht in dieser Szene, wird herausgenommen");
+    expect(away("42")).toHaveAccessibleName("Sub, nicht in dieser Szene, wird entfernt");
     expect(row("41")).toHaveAttribute("aria-current", "true");
     await waitFor(() => expect(row("41")).toHaveFocus());
     fireEvent.click(button("Hinzufügen: Sub"));
@@ -350,7 +351,7 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     expect(row("41")).toHaveAccessibleName("Raid, wird ausgeschaltet, dann nirgends zu sehen");
     fireEvent.click(row("41")!);
     fireEvent.click(button("Herausnehmen: Raid"));
-    expect(away("41")).toHaveTextContent("wird herausgenommen · dann nirgends zu sehen");
+    expect(away("41")).toHaveTextContent("wird entfernt · dann nirgends zu sehen");
     await save();
     expect(away("41")).toHaveTextContent("Alert · nirgends zu sehen");
   });
@@ -369,27 +370,35 @@ describe("Topfi", () => {
     expect(row("topfi")).not.toHaveAttribute("aria-current");
   });
 
-  it("kommt mit „Hierher legen“ und lädt Szenen und Topfi neu", async () => {
+  it("kommt mit „Hierher legen“ in den Entwurf, gleich verschiebbar, und zieht erst mit „Speichern“ um", async () => {
     await openScene("irl");
     expect(away("topfi")).toHaveTextContent("liegt in „Gaming“");
-    const count = (path: string) => server.reads.filter((item) => item === path).length;
-    const before = [count("/overlays"), count("/topfi")];
     fireEvent.click(button("Hierher legen: Topfi"));
     await waitFor(() => expect(row("topfi")).toHaveAttribute("aria-current", "true"));
-    expect(server.sent).toEqual([{ method: "PUT", path: "/topfi/overlay", body: { overlay: "irl" } }]);
-    await waitFor(() => expect([count("/overlays") > before[0]!, count("/topfi") > before[1]!]).toEqual([true, true]));
+    await waitFor(() => expect(row("topfi")).toHaveFocus());
+    expect(row("topfi")).toHaveAccessibleName("Topfi, zieht hierher");
     // Die Prozentwerte bleiben.
     expect(target("topfi")).toHaveStyle({ left: "60%", top: "30%", width: "20%" });
     expect(away("topfi")).toBeNull();
+    drag("topfi", [50, 0]);
+    expect(server.sent).toEqual([]);
+    await save();
+    expect(contents()).toEqual([{ topfi: { placed: true, from: "main", x: { from: 60, to: 65 } } }]);
+    expect(server.scenes.map(({ topfi }) => topfi)).toEqual([false, true]);
+    expect(row("topfi")).toHaveAccessibleName("Topfi, erscheint, wenn Topfi spricht");
+    expect(confirmLive).toHaveBeenCalledTimes(1);
   });
 
-  it("bleibt, wo er ist, solange er spricht", async () => {
+  it("bleibt im Entwurf, solange er spricht, und der Grund steht da", async () => {
     await openScene("irl");
     server.refuse = () => Response.json({ error: "topfi_busy" }, { status: 409 });
     fireEvent.click(button("Hierher legen: Topfi"));
-    expect(await screen.findByText(/Topfi (spricht|spielt)/u)).toBeInTheDocument();
-    expect(away("topfi")).not.toBeNull();
-    expect(row("topfi")).toBeNull();
+    await save();
+    expect(screen.getByText("Topfi spricht gerade. Versuch es gleich noch einmal. Nichts ist gespeichert.")).toBeInTheDocument();
+    expect(row("topfi")).toHaveAccessibleName("Topfi, zieht hierher");
+    server.refuse = null;
+    await save();
+    expect(contents()[1]).toEqual({ topfi: { placed: true, from: "main" } });
   });
 });
 

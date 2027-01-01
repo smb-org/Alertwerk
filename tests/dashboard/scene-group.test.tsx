@@ -239,11 +239,12 @@ describe("Alles oder nichts", () => {
       { id: 42, record_id: "rec-sub", name: "Sub", revision: 9 }) : alert);
     drag("41", [50, 0]);
     await save();
-    expect(screen.getByText("„Sub“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+    expect(screen.getByText("„Sub“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
     expect(server.alerts.map(({ revision }) => revision)).toEqual([3, 9, 3]);
     expect(ids.map(leftOf)).toEqual(["15%", "35%", "65%"]);
     expect(chosen()).toEqual(ids);
+    fireEvent.click(screen.getByRole("button", { name: "Meine Werte behalten" }));
     await save();
     expect(sentAlerts(1).map(({ x }) => x)).toEqual([{ from: 10, to: 15 }, { from: 80, to: 35 }, { from: 60, to: 65 }]);
   });

@@ -63,9 +63,9 @@ function saveContent(key: string, body: SceneContent): Response {
   const saved = applyContent({ scenes: server.scenes, alerts: server.alerts, widgets: server.widgets, topfi: { x, y, sw },
     mainSize: server.mainSize }, key, body);
   if (saved instanceof Response) return saved;
-  const { topfi, ...rest } = saved;
+  const { topfi, ...rest } = saved.state;
   Object.assign(server, rest, { topfi: { scene_place: topfi } });
-  return new Response(null, { status: 204 });
+  return saved.answer;
 }
 
 function answerWrite(call: Sent): Response {
@@ -74,10 +74,6 @@ function answerWrite(call: Sent): Response {
   const { path, body } = call;
   const content = /^\/overlays\/([^/]+)\/content$/u.exec(path);
   if (content) return saveContent(content[1]!, body as SceneContent);
-  if (path === "/topfi/overlay") {
-    server.scenes = server.scenes.map((item) => ({ ...item, topfi: item.key === body.overlay }));
-    return Response.json({ overlay: body.overlay });
-  }
   if (path === "/config") return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize }, scene_bg: body.scene_bg }, revision: 2 });
   const renamed = server.scenes.find(({ key }) => path === `/overlays/${key}`);
   if (renamed) {

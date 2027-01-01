@@ -903,7 +903,7 @@ describe("Szenenansicht", () => {
     await saveScene(app);
 
     expect(document.querySelector("[data-toast]")).toHaveTextContent(
-      "„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal.");
+      "„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.");
     expect(frameX).toHaveValue(18);
     expect(screen.getByLabelText("Raid Y %")).toHaveValue(7);
     expect(contents(app)).toHaveLength(1);
@@ -935,6 +935,7 @@ describe("Szenenansicht", () => {
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 60, y: 40, sw: 20 });
     expect(topfiX).toHaveValue(50);
     expect(screen.getByLabelText("Topfi Y %")).toHaveValue(40);
+    fireEvent.click(screen.getByRole("button", { name: "Meine Werte behalten" }));
     expect(await saveScene(app)).toEqual({ topfi: { x: { from: 60, to: 50 } } });
   });
 

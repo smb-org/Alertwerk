@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { removedText, saveRefusedText, conflictText } from "../../src/dashboard/scenes/scene-texts";
+import { conflictLineText, conflictText, notShownText, removedText, saveRefusedText } from "../../src/dashboard/scenes/scene-texts";
 import { emptyDraft } from "../../src/dashboard/scenes/scene-draft";
+import type { Conflict } from "../../src/dashboard/scenes/scene-conflicts";
 import { chatStateText } from "../../src/dashboard/widgets/widget-texts";
 import { ApiError } from "../../src/dashboard/data/api";
 import { clearToast, getToastSnapshot, toast } from "../../src/dashboard/shell/toast";
@@ -37,15 +38,17 @@ describe("Zeilen der Liste", () => {
     expect(eye("41")).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(eye("41"));
     drag("41", [50, 0]);
-    expect(mark(sub("41"))).toBe("läuft hier, neuer Platz");
-    expect(row("41")).toHaveAccessibleName("Raid, läuft hier, neuer Platz");
+    expect(mark(sub("41"))).toBe("neuer Platz");
+    expect(sub("41")).toHaveTextContent("neuer Platz · läuft hier · in keiner Regel");
+    expect(row("41")).toHaveAccessibleName("Raid, neuer Platz, läuft hier");
   });
 
-  it("nennt bei einem ausgeschalteten Alert das Einschalten und „aus, neuer Platz“", async () => {
+  it("nennt bei einem ausgeschalteten Alert das Einschalten und den neuen Platz", async () => {
     server.alerts = [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [], { places: [{ overlay: "main", on: false, place: null }] })];
     await openScene("main");
     drag("41", [50, 0]);
-    expect(mark(sub("41"))).toBe("aus, neuer Platz");
+    expect(mark(sub("41"))).toBe("neuer Platz");
+    expect(row("41")).toHaveAccessibleName("Raid, neuer Platz, aus, dann nirgends zu sehen");
     fireEvent.click(eye("41"));
     expect(mark(sub("41"))).toBe("wird eingeschaltet");
   });
@@ -53,39 +56,39 @@ describe("Zeilen der Liste", () => {
   it("nennt beim Widget Ein- und Ausblenden und den neuen Platz", async () => {
     await openScene("main");
     drag("widget:7", [50, 0]);
-    expect(mark(sub("widget:7"))).toBe("eingeblendet, neuer Platz");
-    expect(row("widget:7")).toHaveAccessibleName("Wortliste, eingeblendet, neuer Platz");
+    expect(mark(sub("widget:7"))).toBe("neuer Platz");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, neuer Platz, eingeblendet");
     discard();
     fireEvent.click(eye("widget:7"));
-    expect(mark(sub("widget:7"))).toBe("wird ausgeblendet");
-    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird ausgeblendet");
+    expect(mark(sub("widget:7"))).toBe("wird ausgeschaltet");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird ausgeschaltet");
   });
 
   it("nennt das Einblenden und den neuen Platz eines ausgeblendeten Widgets", async () => {
     server.widgets = hidden();
     await openScene("main");
     drag("widget:7", [50, 0]);
-    expect(mark(sub("widget:7"))).toBe("ausgeblendet, neuer Platz");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, neuer Platz, ausgeblendet");
     fireEvent.click(eye("widget:7"));
-    expect(mark(sub("widget:7"))).toBe("wird eingeblendet");
+    expect(mark(sub("widget:7"))).toBe("wird eingeschaltet");
   });
 
   it("nennt Herausnehmen und Hinzufügen", async () => {
     await openScene("main");
     fireEvent.click(row("widget:7")!);
     fireEvent.click(screen.getByRole("button", { name: "Herausnehmen: Wortliste" }));
-    expect(mark(away("widget:7"))).toBe("wird herausgenommen");
-    expect(away("widget:7")).toHaveAccessibleName("Wortliste, nicht in dieser Szene, wird herausgenommen");
+    expect(mark(away("widget:7"))).toBe("wird entfernt");
+    expect(away("widget:7")).toHaveAccessibleName("Wortliste, nicht in dieser Szene, wird entfernt");
   });
 
-  it("nennt ein hinzugefügtes Widget, mit und ohne Einblenden", async () => {
+  it("nennt ein hinzugefügtes Widget; aus ist es nur auf Wunsch", async () => {
     server.widgets = [widget([])];
     await openScene("main");
     fireEvent.click(screen.getByRole("button", { name: "Hinzufügen: Wortliste" }));
-    expect(mark(sub("widget:7"))).toBe("kommt dazu");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, kommt dazu");
     fireEvent.click(eye("widget:7"));
-    expect(mark(sub("widget:7"))).toBe("kommt dazu, wird eingeblendet");
-    expect(row("widget:7")).toHaveAccessibleName("Wortliste, kommt dazu, wird eingeblendet");
+    expect(mark(sub("widget:7"))).toBe("kommt dazu");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, kommt dazu, ausgeblendet");
   });
 
   it("nennt bei Topfi den neuen Platz", async () => {
@@ -101,9 +104,9 @@ describe("Zeilen der Liste", () => {
     await openScene("main");
     fireEvent.click(eye("widget:7"));
     const reason = chatStateText("no_slot").text;
-    expect(mark(sub("widget:7"))).toBe("wird ausgeblendet");
+    expect(mark(sub("widget:7"))).toBe("wird ausgeschaltet");
     expect(sub("widget:7")).toHaveTextContent(reason);
-    expect(row("widget:7")).toHaveAccessibleName(`Wortliste, wird ausgeblendet, ${reason}`);
+    expect(row("widget:7")).toHaveAccessibleName(`Wortliste, wird ausgeschaltet, ${reason}`);
     expect(eye("widget:7")).toHaveAccessibleDescription(reason);
   });
 });
@@ -202,24 +205,48 @@ describe("„Gespeicherten Stand zeigen“", () => {
 describe("Meldungen", () => {
   it("nennen Konflikt, herausgefallene Elemente und Ablehnungen wie im Plan", () => {
     const draft = { ...emptyDraft("main"), topfi: { x: { from: 1, to: 2 } } };
-    expect(conflictText({ draft, removed: [], changed: [{ kind: "alert", record_id: "a", name: "Raid" }], takenOut: [] }))
-      .toBe("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal.");
-    expect(conflictText({ draft, removed: [], changed: [{ kind: "size" }], takenOut: [] }))
-      .toBe("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Prüfe sie und speichere noch einmal.");
-    expect(conflictText({ draft, removed: [], changed: [], takenOut: ["Raid"] }))
+    const none = { draft, removed: [], conflicts: [], takenOut: [] };
+    const raid = { kind: "alert", record_id: "a", name: "Raid" } as const;
+    const words = { kind: "widget", record_id: "w", name: "Wortliste" } as const;
+    const size: Conflict = { kind: "size", theirs: { w: 1080, h: 1920 } };
+    expect(conflictText({ ...none, conflicts: [{ ...raid, theirs: { x: 1 } }] }))
+      .toBe("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.");
+    expect(conflictText({ ...none, conflicts: [size] }))
+      .toBe("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.");
+    expect(conflictText(none)).toBe("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Prüfe sie und speichere noch einmal.");
+    expect(conflictText({ ...none, takenOut: [raid] }))
       .toBe("„Raid“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. Füge ihn wieder hinzu oder verwirf die Änderung.");
-    expect(conflictText({ draft, removed: [], changed: [{ kind: "size" }], takenOut: ["Raid", "Sub"] }))
-      .toBe("„Raid“, „Sub“ liegen nicht mehr in dieser Szene. Auch anderes wurde inzwischen geändert. Nichts ist gespeichert. " +
+    expect(conflictText({ ...none, takenOut: [words] }))
+      .toBe("„Wortliste“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. Füge es wieder hinzu oder verwirf die Änderung.");
+    expect(conflictText({ ...none, conflicts: [size], takenOut: [raid, words] }))
+      .toBe("„Raid“, „Wortliste“ liegen nicht mehr in dieser Szene. Auch anderes wurde inzwischen geändert. Nichts ist gespeichert. " +
         "Füge sie wieder hinzu oder verwirf die Änderung.");
-    expect(removedText([{ kind: "alert", record_id: "a", name: "Raid", reason: "gone" },
-      { kind: "widget", record_id: "w", name: "Hot Words", reason: "not_here" }]))
-      .toBe("„Raid“ gibt es nicht mehr. „Hot Words“ liegt nicht mehr in dieser Szene.");
+    expect(removedText([raid])).toBe("„Raid“ gibt es nicht mehr.");
     expect(saveRefusedText(new ApiError(404, "not_found"), undefined))
       .toBe("Speichern geht mit dieser Version von Alertwerk nicht. Dein Entwurf bleibt hier, bis du die Seite neu lädst.");
     expect(saveRefusedText(new ApiError(409, "widget_empty", { kind: "widget", id: 7 }), "Hot Words"))
       .toMatch(/^„Hot Words“ lässt sich nicht einblenden: .+ Nichts ist gespeichert\.$/u);
     expect(saveRefusedText(new ApiError(409, "widget_empty", { kind: "widget", id: 7 }), "Spendenziel", "web_page"))
       .toBe("„Spendenziel“ lässt sich nicht einblenden: Adresse fehlt. Nichts ist gespeichert.");
+  });
+
+  it("nennen je Element, was nebenan gilt", () => {
+    const nameOf = (key: string) => key === "pause" ? "Pause" : undefined;
+    const line = (conflict: Conflict) => conflictLineText(conflict, nameOf);
+    const banner = { kind: "alert", record_id: "a", name: "Raid-Banner" } as const;
+    expect(line({ ...banner, theirs: { x: 40, y: 10 } })).toBe("Raid-Banner liegt nebenan bei X 40, Y 10");
+    expect(line({ ...banner, theirs: { x: 40.126, sw: 50 } })).toBe("Raid-Banner liegt nebenan bei X 40,13, Breite 50");
+    expect(line({ ...banner, theirs: { sw: 50 } })).toBe("Raid-Banner hat nebenan Breite 50");
+    expect(line({ kind: "size", theirs: { w: 1080, h: 1920 } })).toBe("Größe nebenan 1080 × 1920");
+    expect(line({ kind: "topfi", theirs: {}, scene: "pause" })).toBe("Topfi liegt jetzt in Pause");
+    expect(line({ kind: "topfi", theirs: { x: 5 }, scene: "pause" })).toBe("Topfi liegt jetzt in Pause, bei X 5");
+    expect(line({ kind: "topfi", theirs: {}, scene: "weg" })).toBe("Topfi liegt jetzt in einer anderen Szene");
+    expect(line({ kind: "topfi", theirs: { y: 50 }, misfit: true })).toBe("Topfi liegt nebenan bei Y 50, das passt nicht zu deinen Werten");
+  });
+
+  it("nennen den Grund, aus dem ein Widget aus geblieben ist", () => {
+    expect(notShownText([{ name: "Zitat", reason: "Noch kein Eintrag." }, { name: "Uhr", reason: null }]))
+      .toBe("„Zitat“ ist aus geblieben: Noch kein Eintrag. „Uhr“ ist aus geblieben.");
   });
 
   it("lässt lange Fehlertexte länger stehen als kurze", () => {

@@ -174,13 +174,14 @@ test("the eye shows a widget on the page of its scene only, a locked eye says wh
   const main = await openOverlay(context, await mainUrl(page));
   const further = await openOverlay(context, scene.url!);
   const shownOn = (overlay: Page) => overlay.locator(`#widgets [data-widget-id="${String(widget.id)}"]`);
-  // Im Stream passiert erst mit „Speichern“ etwas: Widget einblenden und Alert hinzufügen in einer Anfrage.
-  await eye(page, `${widget.name} in ${scene.name} einblenden`).click();
+  // Im Stream passiert erst mit „Speichern“ etwas: Widget und Alert hinzufügen in einer Anfrage. Beide sind von selbst an.
+  await expect(eye(page, `${widget.name} in ${scene.name} ausblenden`)).toHaveAttribute("aria-pressed", "true");
   // „Nur diesen zeigen“ betrifft allein die Bühne im Editor. Dafür muss dort mehr als ein Ziel an sein.
   await page.getByRole("button", { name: `Hinzufügen: ${MARK} Alert`, exact: true }).click();
   await expect(eye(page, `${MARK} Alert in ${scene.name} ausschalten`)).toHaveAttribute("aria-pressed", "true");
   await expect(shownOn(further.overlay)).toHaveCount(0);
   await saveScene(page);
+  await expect(page.locator("[data-toast]")).toHaveText(`Szene gespeichert. „${empty.name}“ ist aus geblieben: Noch kein Eintrag.`);
   await expect(shownOn(further.overlay)).toBeVisible();
   await expect(rowOf(page, `widget:${String(widget.id)}`)).toContainText("eingeblendet");
   await expect(shownOn(main.overlay)).toHaveCount(0);
@@ -460,7 +461,7 @@ test("a new alert lies nowhere: every place says so, „Hinzufügen“ and „Sp
 const scenesOfAlert = async (page: Page, id: number): Promise<string[]> =>
   (await api<{ places: Array<{ overlay: string }> }>(page, "GET", `/alerts/${String(id)}`)).places.map(({ overlay }) => overlay);
 
-for (const [way, button] of [["added again", "Hinzufügen"], ["discarded", "Änderung verwerfen"]] as const) {
+for (const [way, button] of [["added again", "Wieder hinzufügen"], ["discarded", "Änderung verwerfen"]] as const) {
   test(`an alert moved here while another tab takes it out does not come back by itself and can be ${way}`, async ({ page, context }) => {
     await page.setViewportSize({ width: 1519, height: 739 });
     await signIn(page);
@@ -488,11 +489,13 @@ for (const [way, button] of [["added again", "Hinzufügen"], ["discarded", "Änd
     await page.locator("[data-page-save]").click();
     expect((await answer).status()).toBe(409);
     const away = page.locator(`[data-scene-list] [data-away-id="${String(id)}"]`);
-    await expect(away).toContainText("inzwischen herausgenommen");
+    await expect(away).toContainText("nebenan entfernt");
     await expect(away).toContainText("deine Änderung ist nicht gespeichert");
     await expect(page.locator("[data-page-save]")).toBeVisible();
     expect(await scenesOfAlert(page, id)).toEqual([]);
-    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/konflikt-1519.png` });
+    // Beide Wege passen nebeneinander in die Spalte.
+    const ways = [await away.getByText("Wieder hinzufügen").boundingBox(), await away.getByText("Änderung verwerfen").boundingBox()];
+    expect(ways[0]!.y).toBe(ways[1]!.y);
 
     await page.getByRole("button", { name: `${button}: ${name}`, exact: true }).click();
     if (way === "discarded") {
@@ -505,6 +508,69 @@ for (const [way, button] of [["added again", "Hinzufügen"], ["discarded", "Änd
     await saveScene(page);
     expect(await scenesOfAlert(page, id)).toEqual(["main"]);
     expect((await alertsOf(page)).find((alert) => alert.id === id)!.doc.frame!.x).toBe(33);
+  });
+}
+
+for (const [width, height] of [[1519, 739], [390, 740]] as const) {
+  test(`changed here and next door: nothing is saved until one of the two ways is chosen, at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    const name = `${MARK} Banner`;
+    const id = await addAlert(page, name, "Banner", 10);
+    const widget = await addWidget(page, `${MARK} Wörter`, ["main"]);
+    await page.reload();
+    await openScene(page);
+    await waitForPlacements(page);
+    const change = async (target: string | number, field: string, value: string) => {
+      await rowOf(page, target).click();
+      const input = page.locator(`[data-scene-field="${field}"][data-scene-id="${String(target)}"]`);
+      await input.fill(value);
+      await input.press("Tab");
+    };
+    await change(id, "x", "33");
+    await change(`widget:${String(widget.id)}`, "x", "50");
+
+    // Nebenan speichert jemand beide an einen anderen Platz.
+    const nextDoor = async (alertX: number) => {
+      const [alert, item] = [(await alertsOf(page)).find((entry) => entry.id === id)!, (await widgetsOf(page)).find((entry) => entry.id === widget.id)!];
+      const at = (from: number, to: number) => ({ x: { from, to } });
+      await api(page, "PUT", "/overlays/main/content", {
+        alerts: [{ id, record_id: alert.record_id, ...at(alert.doc.frame!.x, alertX) }],
+        widgets: [{ id: item.id, record_id: item.record_id, ...at(item.places[0]!.place.x, 20) }] });
+    };
+    await nextDoor(40);
+    const answer = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/overlays/main/content"));
+    await page.locator("[data-page-save]").click();
+    expect((await answer).status()).toBe(409);
+
+    const notice = page.locator("[data-scene-conflicts]");
+    await expect(notice.getByRole("listitem")).toHaveText([`${name} liegt nebenan bei X 40`, `${widget.name} liegt nebenan bei X 20`]);
+    await expect(rowOf(page, id)).toContainText("nebenan geändert");
+    await expect(page.locator("[data-page-save]")).toBeDisabled();
+    const keep = notice.getByRole("button", { name: "Meine Werte behalten" });
+    if (width >= 900) {
+      const box = (await page.locator("[data-scene-stage]").boundingBox())!;
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    } else {
+      expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await notice.scrollIntoViewIfNeeded();
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/nebenan-geaendert-${String(width)}.png` });
+
+    await keep.click();
+    await expect(notice).toHaveCount(0);
+    await saveScene(page);
+    expect((await alertsOf(page)).find((alert) => alert.id === id)!.doc.frame!.x).toBe(33);
+
+    // Und einmal andersherum: Der Stand von nebenan gilt, zu speichern ist nichts mehr.
+    await change(id, "x", "12");
+    await nextDoor(60);
+    await page.locator("[data-page-save]").click();
+    await notice.getByRole("button", { name: "Stand von nebenan übernehmen" }).click();
+    await expect(page.locator("[data-page-save]")).toBeHidden();
+    await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(id)}"]`)).toHaveValue("60");
   });
 }
 
@@ -593,7 +659,7 @@ test("„Hinzufügen zu“ puts a widget into the draft of a second scene, its p
   await expect(page.getByRole("heading", { level: 1, name: scene.name, exact: true })).toBeVisible();
   const frame = page.locator(`[data-scene-stage] [data-scene-id="widget:${String(widget.id)}"]`);
   await expect(frame).toBeFocused();
-  await eye(page, `${widget.name} in ${scene.name} einblenden`).click();
+  await expect(eye(page, `${widget.name} in ${scene.name} ausblenden`)).toHaveAttribute("aria-pressed", "true");
   // Alles liegt erst im Entwurf.
   expect(await liesIn()).toEqual(["main"]);
   await expect(shown).toHaveCount(0);
@@ -704,7 +770,7 @@ test("one closed page is no warning in the header, all pages closed is one, and 
   await expect(popover).toHaveCount(0);
 });
 
-test("Topfi moves from the page of one scene to the page of another", async ({ page, context }) => {
+test("Topfi moves from the page of one scene to the page of another, only with „Speichern“", async ({ page, context }) => {
   // Das Widget kommt aus dem Test, nichts geht an einen echten Dienst.
   await context.route(/^https:\/\/topfi\.example\//u, (route) => route.fulfill({ contentType: "text/html", body: "<p>Widget</p>" }));
   await signIn(page);
@@ -724,6 +790,12 @@ test("Topfi moves from the page of one scene to the page of another", async ({ p
     await openScene(page, scene.key);
     await waitForPlacements(page);
     await page.getByRole("button", { name: "Hierher legen: Topfi" }).click();
+    await expect(rowOf(page, "topfi")).toContainText("zieht hierher");
+    // Bis „Speichern“ liegt er nur im Entwurf hier.
+    expect((await scenesOf(page)).map(({ topfi }) => topfi)).toEqual([true, false]);
+    await expect(widgetOn(main.overlay)).toHaveCount(1);
+    await expect(widgetOn(further.overlay)).toHaveCount(0);
+    await saveScene(page);
     // Die Seite lädt dafür einmal neu, weil sie ohne die Herkunft des Widgets ausgeliefert wurde.
     await expect(widgetOn(further.overlay)).toHaveCount(1, { timeout: 20_000 });
     await expect(widgetOn(main.overlay)).toHaveCount(0, { timeout: 20_000 });

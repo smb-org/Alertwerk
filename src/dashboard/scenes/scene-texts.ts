@@ -4,7 +4,8 @@ import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
 import { widgetErrorText } from "../widgets/widget-texts";
 import { scenesOfAlert, type PlacedAlert } from "./scene-places";
-import { isEmptyDraft, type Reconciled, type RemovedElement, type RowChange } from "./scene-draft";
+import type { Conflict, Reconciled } from "./scene-conflicts";
+import { isEmptyDraft, type NamedItem, type RowChange } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
 
@@ -53,48 +54,71 @@ export function cropElsewhereText(further: readonly string[], scenes: Parameters
 }
 
 const rowChangeTexts: Record<RowChange, string> = {
+  added: "kommt dazu",
+  taken_out: "wird entfernt",
+  taken_out_elsewhere: "nebenan entfernt",
   switched_on: "wird eingeschaltet",
   switched_off: "wird ausgeschaltet",
-  shown: "wird eingeblendet",
-  hidden: "wird ausgeblendet",
-  added: "kommt dazu",
-  added_off: "kommt dazu, ausgeschaltet",
-  added_shown: "kommt dazu, wird eingeblendet",
-  taken_out: "wird herausgenommen",
-  taken_out_elsewhere: "inzwischen herausgenommen",
-  moved_on: "läuft hier, neuer Platz",
-  moved_off: "aus, neuer Platz",
-  moved_shown: "eingeblendet, neuer Platz",
-  moved_hidden: "ausgeblendet, neuer Platz",
-  moved: "neuer Platz"
+  moved: "neuer Platz",
+  moved_here: "zieht hierher"
 };
 
 /** Was sich an einer Zeile der Liste beim Speichern ändert. */
 export const rowChangeText = (change: RowChange): string => rowChangeTexts[change];
 
+/** An der Zeile, solange nicht entschieden ist, welcher Platz gilt. */
+export const CONTESTED_TEXT = "nebenan geändert";
+
+const numberText = (value: number): string => value.toLocaleString("de", { maximumFractionDigits: 2 });
+
+/** Was nebenan gilt, für den Hinweis über der Bühne. `nameOf` nennt eine Szene, solange es sie gibt. */
+export function conflictLineText(conflict: Conflict, nameOf: (key: string) => string | undefined): string {
+  if (conflict.kind === "size") return `Größe nebenan ${String(conflict.theirs.w)} × ${String(conflict.theirs.h)}`;
+  const { x, y, sw } = conflict.theirs;
+  const values = [x === undefined ? "" : `X ${numberText(x)}`, y === undefined ? "" : `Y ${numberText(y)}`,
+    sw === undefined ? "" : `Breite ${numberText(sw)}`].filter(Boolean).join(", ");
+  if (conflict.kind === "topfi" && conflict.scene !== undefined) {
+    return `Topfi liegt jetzt in ${nameOf(conflict.scene) ?? "einer anderen Szene"}${values && `, bei ${values}`}`;
+  }
+  const what = `${conflict.kind === "topfi" ? "Topfi" : conflict.name} ${x ?? y ? "liegt nebenan bei" : "hat nebenan"} ${values}`;
+  return conflict.kind === "topfi" && conflict.misfit ? `${what}, das passt nicht zu deinen Werten` : what;
+}
+
+/** Hinzugefügte Widgets, die nach dem Speichern nicht zu sehen sind. */
+export const notShownText = (widgets: ReadonlyArray<{ name: string; reason: string | null }>): string =>
+  widgets.map(({ name, reason }) => `„${name}“ ist aus geblieben${reason === null ? "." : `: ${reason}`}`).join(" ");
+
 const NOT_SAVED = "Nichts ist gespeichert.";
+const DECIDE = "Entscheide über der Bühne, was gilt.";
 
-/** Zu Elementen, die aus dem Entwurf fallen, weil es sie nicht mehr gibt oder sie nicht mehr hier liegen. */
-export const removedText = (removed: readonly RemovedElement[]): string => removed.map(({ name, reason }) =>
-  reason === "gone" ? `„${name}“ gibt es nicht mehr.` : `„${name}“ liegt nicht mehr in dieser Szene.`).join(" ");
+/** Ohne Antwort vom Server, nach dem Neuladen. */
+export const unclearText = (hasConflicts: boolean): string =>
+  `Ob gespeichert wurde, ist unklar. ${hasConflicts ? DECIDE : "Prüfe, was noch offen ist, und speichere noch einmal."}`;
 
-/** Zu Alerts, die nebenan herausgenommen wurden, während sie hier geändert sind. */
-export const takenOutText = (names: readonly string[]): string =>
-  `${names.map((name) => `„${name}“`).join(", ")} ${names.length === 1 ? "liegt" : "liegen"} nicht mehr in dieser Szene.`;
+/** Zu Elementen, die aus dem Entwurf fallen, weil es sie nicht mehr gibt. */
+export const removedText = (removed: readonly NamedItem[]): string =>
+  removed.map(({ name }) => `„${name}“ gibt es nicht mehr.`).join(" ");
+
+/** Zu Elementen, die nebenan entfernt wurden, während sie hier geändert sind. */
+export const takenOutText = (items: readonly NamedItem[]): string =>
+  `${items.map(({ name }) => `„${name}“`).join(", ")} ${items.length === 1 ? "liegt" : "liegen"} nicht mehr in dieser Szene.`;
 
 /** Nach dem Abgleich mit dem neu geladenen Stand, wenn der Server das Speichern abgelehnt hat. */
-export function conflictText({ draft, removed, changed, takenOut }: Reconciled): string {
+export function conflictText({ draft, removed, conflicts, takenOut }: Reconciled): string {
+  const gone = removed.length > 0 ? `${removedText(removed)} ` : "";
   if (takenOut.length > 0) {
-    const others = `${removed.length > 0 ? `${removedText(removed)} ` : ""}${changed.length > 0 ? "Auch anderes wurde inzwischen geändert. " : ""}`;
-    return `${takenOutText(takenOut)} ${others}${NOT_SAVED} Füge ${takenOut.length === 1 ? "ihn" : "sie"} wieder hinzu oder verwirf die Änderung.`;
+    const others = conflicts.length > 0 ? "Auch anderes wurde inzwischen geändert. " : "";
+    const them = takenOut.length > 1 ? "sie" : takenOut[0]!.kind === "alert" ? "ihn" : "es";
+    return `${takenOutText(takenOut)} ${gone}${others}${NOT_SAVED} Füge ${them} wieder hinzu oder verwirf die Änderung.`;
   }
   const isDone = isEmptyDraft(draft);
-  const only = changed.length === 1 && changed[0]!.kind !== "size" ? changed[0]! : null;
-  if (removed.length > 0 && changed.length === 0) {
-    return `${removedText(removed)} ${NOT_SAVED}${isDone ? "" : " Speichere noch einmal."}`;
+  if (conflicts.length > 0) {
+    const only = conflicts.length === 1 ? conflicts[0]! : null;
+    const what = !only || only.kind === "size" ? "Die Szene" : `„${only.kind === "topfi" ? "Topfi" : only.name}“`;
+    return `${gone}${what} wurde inzwischen geändert. ${NOT_SAVED} ${DECIDE}`;
   }
-  const what = `${removed.length > 0 ? `${removedText(removed)} ` : ""}${only ? `„${only.name}“` : "Die Szene"} wurde inzwischen geändert.`;
-  return `${what} ${NOT_SAVED}${isDone ? "" : ` Prüfe ${only ? "die Szene" : "sie"} und speichere noch einmal.`}`;
+  if (removed.length > 0) return `${gone}${NOT_SAVED}${isDone ? "" : " Speichere noch einmal."}`;
+  return `Die Szene wurde inzwischen geändert. ${NOT_SAVED}${isDone ? "" : " Prüfe sie und speichere noch einmal."}`;
 }
 
 /** Codes, mit denen der Server das Einblenden eines Widgets ablehnt. */
@@ -110,6 +134,7 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
     return "Speichern geht mit dieser Version von Alertwerk nicht. Dein Entwurf bleibt hier, bis du die Seite neu lädst.";
   }
   if (code === "body_too_large") return `Das sind zu viele Änderungen auf einmal. ${NOT_SAVED}`;
+  if (code === "topfi_busy") return `${sceneErrorText(error)} ${NOT_SAVED}`;
   if (name === undefined) return sceneErrorText(error);
   if (data?.kind === "widget" && showRefused.has(code)) {
     // Einer fremden Seite kann nur die Adresse fehlen.

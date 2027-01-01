@@ -78,17 +78,13 @@ beforeEach(() => {
       scenes = scenes.map((scene) => scene.key === rotate[1] ? { ...scene, url: `${scene.url!}-neu` } : scene);
       return Response.json({ url: scenes.find((scene) => scene.key === rotate[1])!.url });
     }
-    if (path === "/topfi/overlay") {
-      scenes = scenes.map((scene) => ({ ...scene, topfi: scene.key === body!.overlay }));
-      return Response.json({ overlay: body!.overlay });
-    }
     const content = path.match(/^\/overlays\/([^/]+)\/content$/u);
     if (content) {
       const saved = applyContent({ scenes, alerts, widgets: [], topfi: { x: 1, y: 2, sw: 20 }, mainSize }, content[1]!, body as SceneContent);
       if (saved instanceof Response) return saved;
-      alerts = saved.alerts as typeof alerts;
-      ({ scenes, mainSize } = saved);
-      return new Response(null, { status: 204 });
+      alerts = saved.state.alerts as typeof alerts;
+      ({ scenes, mainSize } = saved.state);
+      return saved.answer;
     }
     switch (path) {
       case "/api/channels": return Response.json({ user_id: "1234", channels: [
@@ -420,6 +416,7 @@ describe("Größe", () => {
     await save();
     expect(toasts()).toHaveTextContent("Die Szene wurde inzwischen geändert. Nichts ist gespeichert.");
     expect(preset()).toHaveValue("1:1");
+    fireEvent.click(screen.getByRole("button", { name: "Meine Werte behalten" }));
     await save();
     expect(writes[1]!.body).toEqual({ size: { from: { w: 800, h: 600 }, to: { w: 1080, h: 1080 } } });
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
@@ -635,6 +632,8 @@ describe("Löschen", () => {
     await ready("Leiste");
     expect(button("Szene löschen")).toBeEnabled();
     fireEvent.click(within(panel()).getByRole("button", { name: "Hierher legen: Topfi" }));
+    expect(button("Szene löschen")).toBeEnabled();
+    await save();
     await waitFor(() => expect(button("Szene löschen")).toBeDisabled());
     await browser.type("#szenen/irl");
     await title("IRL");

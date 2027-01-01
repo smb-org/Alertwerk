@@ -1,7 +1,8 @@
 import type { TopfiFrame } from "../../src/dashboard/scenes/scene-geometry";
 import type { EditorAlert } from "../../src/dashboard/editor/preview";
-import type { FieldChange, OverlayInfo, PlaceChange, SceneContent, SceneContentFailure } from "../../src/shared/overlays";
+import type { FieldChange, OverlayInfo, PlaceChange, SceneContent, SceneContentFailure, SceneContentResult } from "../../src/shared/overlays";
 import type { CanvasSize } from "../../src/shared/types";
+import { chatStateText, isWidgetEmpty } from "../../src/dashboard/widgets/widget-texts";
 import { DEFAULT_WIDGET_PLACE, type WidgetPlace, type WidgetView } from "../../src/shared/widgets";
 
 /** Der Teil des Kanals, den `PUT /overlays/:key/content` ändert. */
@@ -34,8 +35,9 @@ function found<T extends { id: number; record_id: string }>(list: readonly T[], 
   return item;
 }
 
-/** Wie der Server: alles oder nichts, verglichen je Feld. Liefert den neuen Stand oder die Ablehnung. */
-export function applyContent(state: SceneState, key: string, content: SceneContent): SceneState | Response {
+/** Wie der Server: alles oder nichts, verglichen je Feld. Liefert den neuen Stand samt Antwort oder die Ablehnung. */
+export function applyContent(state: SceneState, key: string, content: SceneContent): { state: SceneState; answer: Response } | Response {
+  const not_shown: SceneContentResult["not_shown"] = [];
   try {
     const scene = state.scenes.find((item) => item.key === key);
     if (!scene && key !== "main") throw new Refused(404, { error: "overlay_not_found" });
@@ -80,23 +82,38 @@ export function applyContent(state: SceneState, key: string, content: SceneConte
       const stored = widget.places.find(({ overlay }) => overlay === key)?.place;
       const others = widget.places.filter(({ overlay }) => overlay !== key);
       const hidden = widget.shown_in.filter((item) => item !== key);
-      if (!stored && change.placed === undefined) throw new Refused(409, { error: "widget_not_placed", ...about });
-      const base = stored ?? { x: change.x?.from ?? DEFAULT_WIDGET_PLACE.x, y: change.y?.from ?? DEFAULT_WIDGET_PLACE.y,
-        sw: change.sw?.from ?? DEFAULT_WIDGET_PLACE.sw };
+      if (!stored && !change.placed) {
+        if (change.placed === undefined && (change.shown || isMoved(change))) throw new Refused(409, { error: "widget_not_placed", ...about });
+        continue;
+      }
+      if (change.shown === "auto" && !change.placed) throw new Refused(400, { error: "validation_failed", ...about });
+      const place = stored ? moved(stored, change, about) : { x: change.x?.to ?? DEFAULT_WIDGET_PLACE.x,
+        y: change.y?.to ?? DEFAULT_WIDGET_PLACE.y, sw: change.sw?.to ?? DEFAULT_WIDGET_PLACE.sw };
+      const wasShown = stored !== undefined && widget.shown_in.includes(key);
+      const reason = chatStateText(widget.chat).blocksShow ? "chat_unavailable" : isWidgetEmpty(widget) ? "widget_empty" : null;
+      if (change.placed !== false && change.shown === true && !wasShown && reason) throw new Refused(409, { error: reason, ...about });
+      // Lag es schon hier, bleibt sein Auge, wie es ist.
+      if (change.shown === "auto" && !stored && reason) not_shown.push({ id: change.id, record_id: change.record_id, reason });
+      const isShown = change.placed !== false && (change.shown === "auto" ? stored ? wasShown : !reason : change.shown ?? wasShown);
       // Ein- und Ausblenden lässt die Revision stehen.
       const saved = { ...widget, revision: widget.revision + (isMoved(change) || change.placed !== undefined ? 1 : 0),
-        places: change.placed === false ? others : [...others, { overlay: key, place: moved(base, change, about) }],
-        shown_in: change.placed !== false && (change.shown ?? widget.shown_in.includes(key)) ? [...hidden, key] : hidden };
+        places: change.placed === false ? others : [...others, { overlay: key, place }],
+        shown_in: isShown ? [...hidden, key] : hidden };
       result.widgets = result.widgets.map((item) => item === widget ? saved : item);
     }
     if (content.topfi) {
-      if (scene && !scene.topfi) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
+      const at = state.scenes.find((item) => item.topfi)?.key;
+      if (at !== undefined && at !== key) {
+        if (!content.topfi.placed || content.topfi.from !== at) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
+        result.scenes = result.scenes.map((item) => ({ ...item, topfi: item.key === key }));
+      }
       result.topfi = moved(state.topfi, content.topfi, { kind: "topfi" });
       // Die genannten Felder passen vielleicht nicht zu den gespeicherten.
       const foot = Math.round(result.topfi.y / 100 * 1080) + Math.round(result.topfi.sw / 100 * 1920);
       if (foot < 0 || foot > 1080) throw new Refused(409, { error: "revision_conflict", kind: "topfi" });
     }
-    return result;
+    const isAsked = content.widgets?.some(({ shown }) => shown === "auto");
+    return { state: result, answer: isAsked ? Response.json({ not_shown } satisfies SceneContentResult) : new Response(null, { status: 204 }) };
   } catch (error) {
     if (error instanceof Refused) return Response.json(error.body, { status: error.status });
     throw error;

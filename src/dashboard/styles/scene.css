@@ -69,6 +69,22 @@
   .scene-placement-status{flex-wrap:wrap;align-content:center;height:32px;gap:0 8px;line-height:16px}
 }
 
+/* Hier und nebenan geändert. Feste Höhe, um die die Bühne kleiner wird: Die Seite rollt dadurch nicht. */
+.scene-conflicts{display:flex;align-items:center;gap:8px 20px;box-sizing:border-box;min-width:0;height:72px;padding:6px 12px;border-radius:12px;background:var(--color-deck);font-size:13px;line-height:20px}
+.scene-overview:has(>.scene-conflicts){--scene-height:calc(100dvh - 304px)}
+@media(max-height:800px){.scene-overview:has(>.scene-conflicts){--scene-height:calc(100dvh - 291px)}}
+.scene-conflicts-text{flex:1;min-width:0;max-height:60px;overflow-y:auto}
+.scene-conflicts-text:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.scene-conflicts ul{display:flex;flex-wrap:wrap;gap:0 20px;margin:0;padding:0;list-style:none}
+.scene-conflicts li{min-width:0;overflow-wrap:anywhere}
+.scene-conflicts-actions{display:flex;flex:none;flex-wrap:wrap;gap:8px}
+.scene-conflicts button{height:36px;min-height:36px;font-size:13px}
+@media(max-width:899px){
+  .scene-conflicts{flex-direction:column;align-items:stretch;height:auto;padding:12px}
+  .scene-conflicts-text{max-height:none}
+  .scene-conflicts button{flex:1 1 200px;height:44px;min-height:44px}
+}
+
 .scene-view{min-width:0}
 .scene-view-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px;min-width:0}
 .scene-stage-wrap{display:grid;place-items:start center;min-width:0;height:var(--scene-height);min-height:280px;container-type:size}
@@ -165,10 +181,9 @@
 .scene-legend span:first-child svg{color:var(--color-ink)}
 .scene-away-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px}
 .scene-away-row:focus{outline:2px solid var(--color-signal);outline-offset:-2px}
-/* Nebenan herausgenommen: Der Grund braucht die ganze Zeile, die drei Knöpfe stehen darunter. */
-.scene-away-row[data-taken-out]{flex-wrap:wrap;gap:0 20px}
-.scene-away-row[data-taken-out]>.scene-list-title{flex-basis:100%}
-.scene-away-row[data-taken-out]>.scene-open{margin-left:auto}
+/* Nebenan entfernt: Der Grund braucht die Breite, die beiden Wege stehen darunter. */
+.scene-away-row[data-taken-out]{flex-wrap:wrap;row-gap:0}
+.scene-away-ways{display:flex;flex:0 0 100%;flex-wrap:wrap;gap:0 20px}
 .scene-list-action{display:inline-flex;flex:none;align-items:center;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-list-action:hover{background:transparent;text-decoration-color:currentColor}
 .scene-list-action[aria-disabled=true]{cursor:wait;opacity:.5}

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyDraft, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeAlert, placeElement, placeTopfi, placeWidget, pruneDraft, reconcileDraft, requestBody,
-  resizeScene, rowChange, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, takenOutAlerts, type SceneData, type SceneDraft
+  applyDraft, bringTopfi, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeAlert, placeElement, placeTopfi, placeWidget, pruneDraft, removedHere,
+  requestBody, resizeScene, rowChange, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, takenOutElements, type SceneData, type SceneDraft
 } from "../../src/dashboard/scenes/scene-draft";
+import { conflictsOf, isContested, keepMine, reconcileDraft, takeTheirs } from "../../src/dashboard/scenes/scene-conflicts";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
 
@@ -137,7 +138,7 @@ describe("adding and taking out a widget", () => {
 
   it("adds, places, shows and takes out again to an empty draft", () => {
     let draft = setWidgetPlaced(irl(), saved, "w", true);
-    expect(requestBody(draft, saved)).toEqual({ widgets: [{ id: 7, record_id: "w", placed: true }] });
+    expect(requestBody(draft, saved)).toEqual({ widgets: [{ id: 7, record_id: "w", placed: true, shown: "auto" }] });
     draft = placeWidget(draft, saved, "w", { x: 50 });
     draft = setWidgetShown(draft, saved, "w", true);
     expect(requestBody(draft, saved)).toEqual({ widgets: [{ id: 7, record_id: "w", placed: true, shown: true,
@@ -149,7 +150,21 @@ describe("adding and taking out a widget", () => {
     const draft = setWidgetPlaced(irl(), saved, "w", true);
     const shown = applyDraft(draft, saved).widgets!.find((item) => item.record_id === "w")!;
     expect(shown.places).toContainEqual({ overlay: "irl", place: DEFAULT_WIDGET_PLACE });
-    expect(shown.shown_in).toEqual([]);
+    expect(shown.shown_in).toEqual(["irl"]);
+  });
+
+  it("shows an added widget unless it cannot be shown, and sends what its eye was switched to", () => {
+    const added = setWidgetPlaced(irl(), saved, "w", true);
+    const isShown = (draft: SceneDraft, stand: SceneData) => applyDraft(draft, stand).widgets![0]!.shown_in.includes("irl");
+    const blocked = data({ widgets: [widget(7, "w", { chat: "no_slot" })] });
+    expect(isShown(added, blocked)).toBe(false);
+    expect(requestBody(added, blocked)!.widgets![0]!.shown).toBe("auto");
+    // Fällt der Grund weg, geht es von selbst an.
+    expect(isShown(added, saved)).toBe(true);
+    const off = setWidgetShown(added, saved, "w", false);
+    expect(isShown(off, saved)).toBe(false);
+    expect(requestBody(off, saved)!.widgets![0]!.shown).toBe(false);
+    expect(requestBody(setWidgetShown(off, saved, "w", true), saved)!.widgets![0]!.shown).toBe(true);
   });
 
   it("sends only placed for a shown widget taken out", () => {
@@ -214,7 +229,7 @@ describe("adding and taking out an alert", () => {
     const renamed = data({ alerts: [alert(1, "a", { places: onlyMain, revision: 9 })] });
     for (const draft of [added, out]) {
       expect(pruneDraft(draft, renamed)).toBe(draft);
-      expect(reconcileDraft(draft, renamed)).toEqual({ draft, removed: [], changed: [], takenOut: [] });
+      expect(reconcileDraft(draft, renamed)).toEqual({ draft: { ...draft, contested: true }, removed: [], conflicts: [], takenOut: [] });
     }
     const there = data({ alerts: [alert(1, "a", { places: [{ overlay: "irl", on: true, place: { x: 40, y: 20, sw: 30 } }] })] });
     expect(isEmptyDraft(pruneDraft(added, there))).toBe(true);
@@ -225,8 +240,9 @@ describe("adding and taking out an alert", () => {
     const draft = placeAlert(setAlertPlaced(irl(), saved, "a", true), saved, "a", { x: 50 });
     const there = data({ alerts: [alert(1, "a", { places: [{ overlay: "irl", on: true, place: { x: 8, y: 5, sw: 29 } }] })] });
     const result = reconcileDraft(draft, there);
-    expect(result.changed).toEqual([{ kind: "alert", record_id: "a", name: "Alert a" }]);
-    expect(requestBody(result.draft, there)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 8, to: 50 } }] });
+    expect(result.conflicts).toEqual([{ kind: "alert", record_id: "a", name: "Alert a", theirs: { x: 8 } }]);
+    expect(requestBody(result.draft, there)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 10, to: 50 } }] });
+    expect(requestBody(keepMine(result.draft, there, result.conflicts), there)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 8, to: 50 } }] });
   });
 });
 
@@ -267,9 +283,10 @@ describe("an alert that someone else took out while it was changed here", () => 
   it("keeps the changes, names it and never adds it by itself", () => {
     expect(pruneDraft(changed, gone)).toBe(changed);
     expect(dropRemoved(changed, gone)).toEqual({ draft: changed, removed: [] });
-    expect(reconcileDraft(changed, gone)).toEqual({ draft: changed, removed: [], changed: [], takenOut: ["Alert a"] });
-    expect(takenOutAlerts(changed, gone)).toEqual(["Alert a"]);
-    expect(takenOutAlerts(changed, saved)).toEqual([]);
+    const takenOut = [{ kind: "alert", record_id: "a", name: "Alert a" }];
+    expect(reconcileDraft(changed, gone)).toEqual({ draft: { ...changed, contested: true }, removed: [], conflicts: [], takenOut });
+    expect(takenOutElements(changed, gone)).toEqual(takenOut);
+    expect(takenOutElements(changed, saved)).toEqual([]);
     expect(rowChange(changed, gone, { kind: "alert", record_id: "a" })).toBe("taken_out_elsewhere");
     expect(applyDraft(changed, gone).alerts![0]!.places).toEqual([{ overlay: "main", on: true, place: null }]);
     expect(requestBody(changed, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", on: true, x: { from: 10, to: 40 } }] });
@@ -280,7 +297,7 @@ describe("an alert that someone else took out while it was changed here", () => 
   it("keeps what a gesture was changing when it was taken out", () => {
     const held = holdElement("irl", saved, { kind: "alert", record_id: "a" })!;
     const draft = placeElement(emptyDraft("irl"), gone, held, { x: 40 });
-    expect(takenOutAlerts(draft, gone)).toEqual(["Alert a"]);
+    expect(takenOutElements(draft, gone).map(({ name }) => name)).toEqual(["Alert a"]);
     expect(requestBody(draft, gone)).toEqual({ alerts: [{ id: 1, record_id: "a", x: { from: 10, to: 40 } }] });
   });
 
@@ -313,9 +330,11 @@ describe("only touched fields against a foreign change", () => {
     expect(pruneDraft(draft, grown)).toBe(draft);
     expect(applyDraft(draft, grown).topfi).toEqual({ x: saved.topfi!.x, y: 50, sw: 50 });
     expect(requestBody(draft, grown)).toEqual({ topfi: { y: { from: saved.topfi!.y, to: 50 } } });
-    const { draft: fitted, changed } = reconcileDraft(draft, grown);
-    expect(fitted.topfi).toEqual({ y: { from: saved.topfi!.y, to: 120 / 1080 * 100 } });
-    expect(changed).toEqual([{ kind: "topfi", name: "Topfi" }]);
+    const { draft: contested, conflicts } = reconcileDraft(draft, grown);
+    expect(contested.topfi).toEqual(draft.topfi);
+    expect(conflicts).toEqual([{ kind: "topfi", theirs: { sw: 50 }, misfit: true }]);
+    expect(keepMine(contested, grown, conflicts).topfi).toEqual({ y: { from: saved.topfi!.y, to: 120 / 1080 * 100 } });
+    expect(isEmptyDraft(takeTheirs(contested, grown, conflicts))).toBe(true);
   });
 
   it("never adds an untouched topfi field by itself, only after a refused save", () => {
@@ -325,10 +344,12 @@ describe("only touched fields against a foreign change", () => {
     const lowered = data({ topfi: { x: 60, y: 50, sw: 20 } });
     expect(pruneDraft(draft, lowered)).toBe(draft);
     expect(requestBody(draft, lowered)).toEqual({ topfi: { sw: { from: 20, to: 40 } } });
-    const { draft: fitted, changed } = reconcileDraft(draft, lowered);
+    const { draft: contested, conflicts } = reconcileDraft(draft, lowered);
+    expect(contested.topfi).toEqual(draft.topfi);
+    expect(conflicts).toEqual([{ kind: "topfi", theirs: { y: 50 }, misfit: true }]);
+    const fitted = keepMine(contested, lowered, conflicts);
     expect(fitted.topfi).toEqual({ sw: { from: 20, to: 40 }, y: { from: 50, to: 312 / 1080 * 100 } });
-    expect(changed).toEqual([{ kind: "topfi", name: "Topfi" }]);
-    expect(reconcileDraft(fitted, lowered)).toEqual({ draft: fitted, removed: [], changed: [], takenOut: [] });
+    expect(reconcileDraft(fitted, lowered).conflicts).toEqual([]);
   });
 
   it("records an untouched topfi field that the own one pushes", () => {
@@ -411,36 +432,38 @@ describe("reconciling", () => {
       mainSize: { w: 1600, h: 400 }
     });
     const result = reconcileDraft(freeze(full()), freeze(fresh));
-    expect(result.removed).toEqual([
-      { kind: "alert", record_id: "b", name: "Alert b", reason: "gone" },
-      { kind: "widget", record_id: "w", name: "Widget w", reason: "not_here" },
-      { kind: "topfi", name: "Topfi", reason: "not_here" }
+    expect(result.removed).toEqual([{ kind: "alert", record_id: "b", name: "Alert b" }]);
+    expect(result.takenOut).toEqual([{ kind: "widget", record_id: "w", name: "Widget w" }]);
+    expect(result.conflicts).toEqual([
+      { kind: "size", theirs: { w: 1600, h: 400 } },
+      { kind: "alert", record_id: "a", name: "Alert a", theirs: { x: 11 } },
+      { kind: "topfi", theirs: {}, scene: "irl" }
     ]);
-    expect(result.changed).toEqual([
-      { kind: "size" },
-      { kind: "alert", record_id: "a", name: "Alert a" }
-    ]);
-    expect(requestBody(result.draft, fresh)).toEqual({
+    const kept = keepMine(result.draft, fresh, result.conflicts);
+    expect(requestBody(kept, fresh)).toEqual({
       size: { from: { w: 1600, h: 400 }, to: { w: 1080, h: 1080 } },
       alerts: [{ id: 1, record_id: "a", x: { from: 11, to: 40 } }],
-      widgets: [{ id: 8, record_id: "v", shown: false }]
+      widgets: [{ id: 7, record_id: "w", x: { from: 1, to: 30 } }, { id: 8, record_id: "v", shown: false }],
+      topfi: { placed: true, from: "irl", x: { from: saved.topfi!.x, to: 10 } }
     });
+    expect(requestBody(takeTheirs(result.draft, fresh, result.conflicts), fresh)).toEqual({
+      widgets: [{ id: 7, record_id: "w", x: { from: 1, to: 30 } }, { id: 8, record_id: "v", shown: false }] });
   });
 
   it("names nothing when all is reached or untouched", () => {
     const same = reconcileDraft(full(), saved);
-    expect(same).toMatchObject({ removed: [], changed: [] });
-    expect(same.draft).toEqual(full());
+    expect(same).toMatchObject({ removed: [], conflicts: [] });
+    expect(same.draft).toEqual({ ...full(), contested: true });
     const out = setWidgetPlaced(main(), saved, "w", false);
     const taken = reconcileDraft(out, data({ widgets: [widget(7, "w", { places: [] })] }));
-    expect(taken).toMatchObject({ removed: [], changed: [] });
+    expect(taken).toMatchObject({ removed: [], conflicts: [] });
     expect(isEmptyDraft(taken.draft)).toBe(true);
   });
 
   it("drops an alert replaced under the same id and place, and keeps the rest", () => {
     const fresh = data({ alerts: [alert(1, "other"), alert(2, "b")] });
     const result = reconcileDraft(full(), fresh);
-    expect(result.removed).toEqual([{ kind: "alert", record_id: "a", name: "Alert a", reason: "gone" }]);
+    expect(result.removed).toEqual([{ kind: "alert", record_id: "a", name: "Alert a" }]);
     expect(Object.keys(result.draft.alerts)).toEqual(["b"]);
     expect(Object.keys(result.draft.widgets)).toEqual(["w", "v"]);
   });
@@ -450,7 +473,7 @@ describe("reconciling", () => {
     const draft = setWidgetShown(setAlertOn(main(), saved, "a", false), saved, "w", true);
     const restored = freeze(data({ alerts: [alert(11, "a"), alert(1, "other")], widgets: [widget(17, "w")] }));
     const left = reconcileDraft(freeze(draft), restored);
-    expect(left).toMatchObject({ removed: [], changed: [], draft: { alerts: { a: { id: 11 } }, widgets: { w: { id: 17 } } } });
+    expect(left).toMatchObject({ removed: [], conflicts: [], draft: { alerts: { a: { id: 11 } }, widgets: { w: { id: 17 } } } });
     expect(requestBody(draft, restored)).toEqual({ alerts: [{ id: 11, record_id: "a", on: false }],
       widgets: [{ id: 17, record_id: "w", shown: true }] });
   });
@@ -459,16 +482,16 @@ describe("reconciling", () => {
     let draft = setWidgetPlaced(emptyDraft("irl"), saved, "w", true);
     draft = placeWidget(draft, saved, "w", { x: 50 });
     const result = reconcileDraft(draft, saved);
-    expect(result).toMatchObject({ removed: [], changed: [] });
-    expect(result.draft).toEqual(draft);
+    expect(result).toMatchObject({ removed: [], conflicts: [] });
+    expect(result.draft).toEqual({ ...draft, contested: true });
   });
 
-  it("refreshes the place of an added widget that someone else added meanwhile", () => {
+  it("compares the place of an added widget that someone else added meanwhile", () => {
     const draft = placeWidget(setWidgetPlaced(emptyDraft("irl"), saved, "w", true), saved, "w", { x: 50 });
     const there = data({ widgets: [widget(7, "w", { places: [{ overlay: "irl", place: { x: 8, y: 5, sw: 29 } }] })] });
     const result = reconcileDraft(draft, there);
-    expect(result.changed).toEqual([{ kind: "widget", record_id: "w", name: "Widget w" }]);
-    expect(requestBody(result.draft, there)).toEqual({ widgets: [{ id: 7, record_id: "w", x: { from: 8, to: 50 } }] });
+    expect(result.conflicts).toEqual([{ kind: "widget", record_id: "w", name: "Widget w", theirs: { x: 8 } }]);
+    expect(requestBody(keepMine(result.draft, there, result.conflicts), there)).toEqual({ widgets: [{ id: 7, record_id: "w", x: { from: 8, to: 50 } }] });
   });
 
   it("takes the frame for an alert without an own place in a further scene", () => {
@@ -476,13 +499,14 @@ describe("reconciling", () => {
     expect(draft.alerts.a!.x).toEqual({ from: 10, to: 40 });
     const fresh = data({ alerts: [alert(1, "a", { doc: { layers: [], frame: { ...frame, x: 12 } } })] });
     const result = reconcileDraft(draft, fresh);
-    expect(result.draft.alerts.a!.x).toEqual({ from: 12, to: 40 });
+    expect(result.conflicts).toMatchObject([{ record_id: "a", theirs: { x: 12 } }]);
+    expect(result.draft.alerts.a!.x).toEqual({ from: 10, to: 40 });
   });
 
   it("leaves what is not loaded", () => {
     const draft = full();
     const result = reconcileDraft(draft, { mainSize: saved.mainSize });
-    expect(result).toMatchObject({ draft, removed: [], changed: [] });
+    expect(result).toMatchObject({ draft, removed: [], conflicts: [] });
   });
 });
 
@@ -493,7 +517,7 @@ describe("dropping what is gone", () => {
     return placeTopfi(draft, saved, { x: 10 });
   };
 
-  it("names what is deleted or lies elsewhere and keeps the rest with its first from", () => {
+  it("names only what is deleted and keeps the rest with its first from, also what lies elsewhere", () => {
     const draft = freeze(draftOf(data()));
     const saved = freeze(data({
       alerts: [alert(1, "a", { doc: { layers: [], frame: { ...frame, x: 25 } } })],
@@ -501,8 +525,8 @@ describe("dropping what is gone", () => {
       scenes: [scene("main"), scene("irl", true)]
     }));
     const { draft: left, removed } = dropRemoved(draft, saved);
-    expect(removed.map(({ kind, name }) => [kind, name])).toEqual([["alert", "Alert b"], ["widget", "Widget v"], ["topfi", "Topfi"]]);
-    expect(left).toEqual({ scene: "main", alerts: { a: draft.alerts.a }, widgets: { w: draft.widgets.w } });
+    expect(removed.map(({ kind, name }) => [kind, name])).toEqual([["alert", "Alert b"]]);
+    expect(left).toEqual({ ...draft, alerts: { a: draft.alerts.a } });
     expect(left.alerts.a?.x?.from).toBe(10);
   });
 
@@ -522,22 +546,220 @@ describe("state of a row", () => {
     expect(at(main(), "alert", "a")).toBeNull();
     expect(at(setAlertOn(irl(), saved, "a", true), "alert", "a")).toBe("switched_on");
     expect(at(setAlertOn(main(), saved, "a", false), "alert", "a")).toBe("switched_off");
-    expect(at(placeAlert(main(), saved, "a", { x: 40 }), "alert", "a")).toBe("moved_on");
-    expect(at(placeAlert(irl(), saved, "a", { x: 40 }), "alert", "a")).toBe("moved_off");
-    expect(at(setWidgetShown(main(), saved, "w", true), "widget", "w")).toBe("shown");
-    expect(at(setWidgetShown(main(), saved, "v", false), "widget", "v")).toBe("hidden");
-    expect(at(placeWidget(main(), saved, "v", { x: 40 }), "widget", "v")).toBe("moved_shown");
-    expect(at(placeWidget(main(), saved, "w", { x: 40 }), "widget", "w")).toBe("moved_hidden");
+    expect(at(placeAlert(main(), saved, "a", { x: 40 }), "alert", "a")).toBe("moved");
+    expect(at(placeAlert(irl(), saved, "a", { x: 40 }), "alert", "a")).toBe("moved");
+    expect(at(setWidgetShown(main(), saved, "w", true), "widget", "w")).toBe("switched_on");
+    expect(at(setWidgetShown(main(), saved, "v", false), "widget", "v")).toBe("switched_off");
+    expect(at(placeWidget(main(), saved, "v", { x: 40 }), "widget", "v")).toBe("moved");
+    expect(at(placeWidget(main(), saved, "w", { x: 40 }), "widget", "w")).toBe("moved");
     const away = data({ alerts: [alert(1, "a", { places: [] })] });
     const joined = setAlertPlaced(main(), away, "a", true);
     expect(rowChange(joined, away, { kind: "alert", record_id: "a" })).toBe("added");
-    expect(rowChange(setAlertOn(joined, away, "a", false), away, { kind: "alert", record_id: "a" })).toBe("added_off");
+    expect(rowChange(setAlertOn(joined, away, "a", false), away, { kind: "alert", record_id: "a" })).toBe("added");
     expect(at(setAlertPlaced(main(), saved, "a", false), "alert", "a")).toBe("taken_out");
     const added = setWidgetPlaced(irl(), saved, "w", true);
     expect(at(added, "widget", "w")).toBe("added");
-    expect(at(setWidgetShown(added, saved, "w", true), "widget", "w")).toBe("added_shown");
+    expect(at(setWidgetShown(added, saved, "w", true), "widget", "w")).toBe("added");
     expect(at(setWidgetPlaced(main(), saved, "w", false), "widget", "w")).toBe("taken_out");
     expect(rowChange(placeTopfi(main(), saved, { x: 10 }), saved, { kind: "topfi" })).toBe("moved");
     expect(rowChange(main(), saved, { kind: "topfi" })).toBeNull();
+  });
+});
+
+describe("resting inputs", () => {
+  const away = [{ overlay: "irl", on: false, place: null }];
+  const saved = freeze(data({ widgets: [widget(7, "w"), widget(8, "v", { shown_in: ["main"] })] }));
+  /** Tab 2 hat beide aus der ersten Szene genommen. */
+  const takenOut = freeze(data({ alerts: [alert(1, "a", { places: away })], widgets: [widget(8, "v", { places: [], shown_in: [] })] }));
+  type Way = readonly ["alert" | "widget", string, (d: SceneDraft, s: SceneData, placed: boolean) => SceneDraft, (d: SceneDraft, s: SceneData) => SceneDraft];
+  const ways: readonly Way[] = [
+    ["alert", "a", (d, s, placed) => setAlertPlaced(d, s, "a", placed), (d, s) => setAlertOn(placeAlert(d, s, "a", { x: 40 }), s, "a", false)],
+    ["widget", "v", (d, s, placed) => setWidgetPlaced(d, s, "v", placed), (d, s) => setWidgetShown(placeWidget(d, s, "v", { x: 40 }), s, "v", false)]
+  ];
+  const listOf = (kind: "alert" | "widget") => kind === "alert" ? "alerts" as const : "widgets" as const;
+
+  it.each(ways)("keeps what was changed when %s is removed, sends only placed and brings it back", (kind, record, put, change) => {
+    const changed = freeze(change(main(), saved));
+    const removed = freeze(put(changed, saved, false));
+    const [sent] = requestBody(removed, saved)![listOf(kind)]!;
+    expect(sent).toEqual({ id: sent!.id, record_id: record, placed: false });
+    expect(rowChange(removed, saved, { kind, record_id: record })).toBe("taken_out");
+    expect(removedHere(removed, saved)[listOf(kind)].map(({ record_id }) => record_id)).toEqual([record]);
+    expect(removedHere(changed, saved)).toEqual({ alerts: [], widgets: [] });
+    expect(put(removed, saved, true)).toEqual(changed);
+  });
+
+  it.each(ways)("lets the inputs of a removed %s rest once another tab has removed it too", (kind, record, put, change) => {
+    const removed = put(change(main(), saved), saved, false);
+    for (const resting of [pruneDraft(removed, takenOut), reconcileDraft(removed, takenOut).draft]) {
+      expect(isEmptyDraft(resting)).toBe(true);
+      expect(requestBody(resting, takenOut)).toBeNull();
+      expect(takenOutElements(resting, takenOut)).toEqual([]);
+      expect(rowChange(resting, takenOut, { kind, record_id: record })).toBeNull();
+      expect(removedHere(resting, takenOut)).toEqual({ alerts: [], widgets: [] });
+      expect(pruneDraft(resting, takenOut)).toBe(resting);
+      const eye = kind === "alert" ? { on: false } : { shown: false };
+      expect(requestBody(put(resting, takenOut, true), takenOut)![listOf(kind)]![0])
+        .toMatchObject({ record_id: record, placed: true, x: { to: 40 }, ...eye });
+    }
+  });
+
+  it.each(ways)("adds, moves, removes and adds %s again with its place and eye", (kind, record, put, change) => {
+    const moved = freeze(change(put(main(), takenOut, true), takenOut));
+    const out = freeze(put(moved, takenOut, false));
+    expect(isEmptyDraft(out)).toBe(true);
+    expect(requestBody(out, takenOut)).toBeNull();
+    expect(applyDraft(out, takenOut)).toEqual(applyDraft(main(), takenOut));
+    expect(put(out, takenOut, false)).toBe(out);
+    expect(requestBody(put(out, takenOut, true), takenOut)).toEqual(requestBody(moved, takenOut));
+    expect(rowChange(out, takenOut, { kind, record_id: record })).toBeNull();
+  });
+
+  it.each(ways)("keeps a changed %s that another tab removed, and adds it back or forgets it", (kind, record, put, change) => {
+    const changed = freeze(change(main(), saved));
+    expect(dropRemoved(changed, takenOut)).toEqual({ draft: changed, removed: [] });
+    expect(takenOutElements(changed, takenOut)).toMatchObject([{ kind, record_id: record }]);
+    expect(rowChange(changed, takenOut, { kind, record_id: record })).toBe("taken_out_elsewhere");
+    expect(isEmptyDraft(changed)).toBe(false);
+    expect(requestBody(put(changed, takenOut, true), takenOut)![listOf(kind)]![0]).toMatchObject({ placed: true, x: { to: 40 } });
+    expect(put(changed, takenOut, false)).toEqual(main());
+  });
+
+  it.each(ways)("drops the inputs of a removed or resting %s only when the record is gone", (kind, record, put, change) => {
+    const removed = put(change(main(), saved), saved, false);
+    const resting = pruneDraft(removed, takenOut);
+    const nothing = data({ alerts: [], widgets: [] });
+    for (const draft of [removed, resting]) {
+      const left = dropRemoved(draft, nothing);
+      expect(left.draft).toEqual(main());
+      // Was ruht, hat niemand mehr vor sich.
+      expect(left.removed).toHaveLength(draft === removed ? 1 : 0);
+    }
+    expect(dropRemoved(resting, { ...nothing, [listOf(kind)]: undefined }).draft.scene).toBe("main");
+    expect(record in resting[listOf(kind)]).toBe(true);
+  });
+
+  it("leaves the inputs alone when a new state happens to equal them", () => {
+    const removed = setWidgetPlaced(placeWidget(main(), saved, "v", { x: 40 }), saved, "v", false);
+    const there = data({ widgets: [widget(8, "v", { places: [{ overlay: "main", place: { x: 40, y: 2, sw: 20 } }] })] });
+    expect(pruneDraft(removed, there)).toBe(removed);
+    expect(isEmptyDraft(setWidgetPlaced(removed, there, "v", true))).toBe(true);
+  });
+
+  it("wakes them with the first change when somebody else has put the element back", () => {
+    const resting = pruneDraft(setWidgetPlaced(placeWidget(main(), saved, "v", { x: 40 }), saved, "v", false), takenOut);
+    expect(isEmptyDraft(pruneDraft(resting, saved))).toBe(true);
+    expect(applyDraft(resting, saved).widgets![1]!.places[0]!.place.x).toBe(1);
+    expect(requestBody(placeWidget(resting, saved, "v", { y: 9 }), saved)).toEqual({ widgets: [{ id: 8, record_id: "v",
+      x: { from: 1, to: 40 }, y: { from: 2, to: 9 } }] });
+  });
+
+  it("keeps what a gesture was changing when the widget was taken out in the middle of it", () => {
+    const held = holdElement("main", saved, { kind: "widget", record_id: "v" })!;
+    const draft = placeElement(main(), takenOut, held, { x: 40 });
+    expect(takenOutElements(draft, takenOut)).toMatchObject([{ record_id: "v" }]);
+    expect(draft.widgets.v!.x).toEqual({ from: 1, to: 40 });
+  });
+});
+
+describe("moving Topfi into the scene", () => {
+  const saved = freeze(data());
+  const moving = freeze(bringTopfi(emptyDraft("irl"), saved));
+
+  it("only changes the draft, shows him here and sends where he was seen", () => {
+    expect(requestBody(moving, saved)).toEqual({ topfi: { placed: true, from: "main" } });
+    expect(rowChange(moving, saved, { kind: "topfi" })).toBe("moved_here");
+    expect(applyDraft(moving, saved).scenes!.map(({ topfi }) => topfi)).toEqual([false, true]);
+    expect(bringTopfi(moving, saved)).toBe(moving);
+    expect(bringTopfi(main(), saved)).toEqual(main());
+    const placed = placeTopfi(moving, saved, { x: 10 });
+    expect(requestBody(placed, saved)).toEqual({ topfi: { placed: true, from: "main", x: { from: saved.topfi!.x, to: 10 } } });
+    expect(applyDraft(placed, saved).topfi!.x).toBeCloseTo(10, 5);
+  });
+
+  it("is done once he is here, and keeps a place", () => {
+    const here = data({ scenes: [scene("main"), scene("irl", true)] });
+    expect(isEmptyDraft(pruneDraft(moving, here))).toBe(true);
+    expect(pruneDraft(placeTopfi(moving, saved, { x: 10 }), here).topfi).toEqual({ x: { from: saved.topfi!.x, to: 10 } });
+  });
+
+  it("waits for a decision when he is in a third scene by now", () => {
+    const third = data({ scenes: [scene("main"), scene("irl"), scene("pause", true)] });
+    const conflicts = conflictsOf(moving, third);
+    expect(conflicts).toEqual([{ kind: "topfi", theirs: {}, scene: "pause" }]);
+    expect(requestBody(keepMine(moving, third, conflicts), third)).toEqual({ topfi: { placed: true, from: "pause" } });
+    expect(isEmptyDraft(takeTheirs(moving, third, conflicts))).toBe(true);
+  });
+
+  it("compares his place with the one he has in the other scene", () => {
+    const placed = placeTopfi(moving, saved, { x: 10 });
+    const shifted = data({ topfi: { ...saved.topfi!, x: 50 } });
+    const { draft, conflicts } = reconcileDraft(placed, shifted);
+    expect(conflicts).toEqual([{ kind: "topfi", theirs: { x: 50 } }]);
+    expect(requestBody(takeTheirs(draft, shifted, conflicts), shifted)).toEqual({ topfi: { placed: true, from: "main" } });
+  });
+
+  it("keeps a move of him that he was taken away from in the middle of", () => {
+    const held = holdElement("main", saved, { kind: "topfi" })!;
+    const gone = data({ scenes: [scene("main"), scene("irl", true)] });
+    const draft = placeElement(main(), gone, held, { x: 10 });
+    expect(conflictsOf(draft, gone)).toMatchObject([{ kind: "topfi", scene: "irl" }]);
+  });
+});
+
+describe("conflicts of place and size", () => {
+  const saved = freeze(data());
+  const draft = freeze(resizeScene(placeWidget(placeAlert(main(), saved, "a", { x: 40, y: 50 }), saved, "w", { x: 30 }), saved, { w: 1080, h: 1920 }));
+  const at = (x: number, y = 20) => freeze(data({ alerts: [alert(1, "a", { doc: { layers: [], frame: { ...frame, x, y } } }), alert(2, "b")] }));
+
+  it("only count after a refused save, and never move the from by themselves", () => {
+    expect(conflictsOf(draft, at(70))).toEqual([]);
+    const { draft: contested, conflicts } = reconcileDraft(draft, at(70));
+    expect(conflicts).toEqual([{ kind: "alert", record_id: "a", name: "Alert a", theirs: { x: 70 } }]);
+    expect(contested.alerts.a!.x).toEqual({ from: 10, to: 40 });
+    expect(isContested(conflicts, { kind: "alert", record_id: "a" })).toBe(true);
+    expect(isContested(conflicts, { kind: "widget", record_id: "w" })).toBe(false);
+    // Auch noch ein Zug ist keine Entscheidung.
+    expect(conflictsOf(placeAlert(contested, at(70), "a", { x: 45 }), at(70))).toHaveLength(1);
+    expect(conflictsOf(contested, at(80))).toMatchObject([{ theirs: { x: 80 } }]);
+    expect(conflictsOf(contested, at(10))).toEqual([]);
+    expect(conflictsOf(contested, at(40))).toEqual([]);
+  });
+
+  it("do not include what only the other side has changed", () => {
+    const wider = data({ alerts: [alert(1, "a", { doc: { layers: [], frame: { ...frame, sw: 80 } } })] });
+    expect(reconcileDraft(draft, wider).conflicts).toEqual([]);
+  });
+
+  it("keep mine against exactly what was shown", () => {
+    const { draft: contested, conflicts } = reconcileDraft(draft, at(70));
+    const kept = keepMine(contested, at(80), conflicts);
+    expect(kept.alerts.a).toMatchObject({ x: { from: 70, to: 40 }, y: { from: 20, to: 50 } });
+    expect(reconcileDraft(kept, at(80)).conflicts).toMatchObject([{ theirs: { x: 80 } }]);
+    expect(reconcileDraft(kept, at(70)).conflicts).toEqual([]);
+  });
+
+  it("take theirs for the named fields only", () => {
+    const { draft: contested, conflicts } = reconcileDraft(draft, at(70));
+    const taken = takeTheirs(contested, at(70), conflicts);
+    expect(requestBody(taken, at(70))!.alerts).toEqual([{ id: 1, record_id: "a", y: { from: 20, to: 50 } }]);
+    expect(taken.widgets).toEqual(draft.widgets);
+    expect(taken.size).toEqual(draft.size);
+  });
+
+  it("name the size", () => {
+    const grown = data({ mainSize: { w: 1280, h: 720 } });
+    const { draft: contested, conflicts } = reconcileDraft(draft, grown);
+    expect(conflicts).toEqual([{ kind: "size", theirs: { w: 1280, h: 720 } }]);
+    expect(contested.size).toEqual(draft.size);
+    expect(keepMine(contested, grown, conflicts).size).toEqual({ from: { w: 1280, h: 720 }, to: { w: 1080, h: 1920 } });
+    expect(takeTheirs(contested, grown, conflicts).size).toBeUndefined();
+  });
+
+  it("leave out what is removed or resting, and find it again when it comes back", () => {
+    const removed = setAlertPlaced(draft, saved, "a", false);
+    const { draft: contested, conflicts } = reconcileDraft(removed, at(70));
+    expect(conflicts).toEqual([]);
+    expect(conflictsOf(setAlertPlaced(contested, at(70), "a", true), at(70))).toMatchObject([{ record_id: "a", theirs: { x: 70 } }]);
   });
 });

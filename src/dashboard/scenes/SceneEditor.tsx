@@ -12,10 +12,11 @@ import { widgetGoneText } from "../widgets/widget-texts";
 import "../styles/scene.css";
 import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, widgetTarget,
   type SceneRequest, type SceneTarget } from "./scene-geometry";
-import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
+import { alertInScene, MAIN_SCENE, neighbourOf, sceneOfTopfi, widgetInScene } from "./scene-places";
 import { movePlaces, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { takenOutAlerts } from "./scene-draft";
+import { takenOutElements } from "./scene-draft";
 import { inSceneText, takenOutText } from "./scene-texts";
+import { SceneConflicts } from "./SceneConflicts";
 import { SceneGroup } from "./SceneGroup";
 import { SceneHead } from "./SceneHead";
 import { SceneList } from "./SceneList";
@@ -214,13 +215,19 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setLanding((count) => count + 1);
   }
 
-  const takenOut = edits.isPeeking ? [] : takenOutAlerts(edits.draft, edits.saved);
+  /** Mit der Entscheidung verschwinden ihre Knöpfe. */
+  function decide(run: () => void): void {
+    run();
+    setLanding((count) => count + 1);
+  }
+
+  const takenOut = edits.isPeeking ? [] : takenOutElements(edits.draft, edits.saved);
   const note = message ?? (takenOut.length > 0 ? `${takenOutText(takenOut)} Deine Änderung ist nicht gespeichert.` : undefined) ?? (edits.isPeeking ? "Das ist der gespeicherte Stand."
     : edits.isDirty ? "Noch nicht gespeichert: Im Stream gilt der alte Stand." : undefined);
 
   return <div className="scene-overview" data-scene-overview data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead channelId={channelId} sceneKey={sceneKey} info={info} isOwner={role === "owner" || role === "admin"} active={active}
-      hasTopfi={hasTopfi} hasFurtherScenes={(scenes?.length ?? 0) > 1} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
+      hasTopfi={sceneOfTopfi(edits.saved.scenes) === sceneKey} hasFurtherScenes={(scenes?.length ?? 0) > 1} isLocked={edits.isBusy} headingRef={headingRef} onOpenList={onOpenList} />
     {active && <div className="scene-toolbar" data-scene-toolbar>
       <div className="scene-toolbar-box-row">
         <SceneSize key={edits.discards} size={edits.sceneSize} isDisabled={isLocked || !edits.hasSize} onChange={edits.resize} />
@@ -256,6 +263,8 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       {!note && !obsSize && <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
       {remedy && <button type="button" className="btn-small" disabled={remedy.isRunning} onClick={remedy.run}>{remedy.label}</button>}
     </div>
+    {edits.conflicts.length > 0 && <SceneConflicts conflicts={edits.conflicts} nameOf={(key) => scenes?.find((scene) => scene.key === key)?.name}
+      onKeep={() => decide(edits.keepMine)} onTake={() => decide(edits.takeTheirs)} />}
     <SceneWorkspace sceneKey={sceneKey} alerts={alerts} widgets={widgets}
       hasTopfi={hasTopfi} media={media} background={config.background} active={active} edits={edits}
       selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} stageTargets={stageTargets}
@@ -264,7 +273,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         selectedId={selectedId} selection={selection} picksSeveral={picksSeveral} onTargets={onTargets} isSolo={isSolo} edits={edits}
         onSelect={select} onToggle={toggle} onPicksSeveral={setPicksSeveral} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
         onSolo={setIsSolo} onAddWidget={addWidget} onAddAlert={addAlert} onOpenTopfiSettings={onOpenTopfiSettings}
-        onMoveTopfi={() => { void edits.moveTopfi().then((isMoved) => { if (isMoved) setComing({ target: "topfi" }); }); }} />
+        onBringTopfi={() => { edits.bringTopfi(); setComing({ target: "topfi" }); }} />
     </SceneWorkspace>
   </div>;
 }

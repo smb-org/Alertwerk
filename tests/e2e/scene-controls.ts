@@ -32,11 +32,13 @@ export async function addFromWidgets(page: Page, name: string): Promise<void> {
   await expect(page.getByRole("button", { name: `Herausnehmen: ${name}`, exact: true })).toBeVisible();
 }
 
-/** „Speichern“ in „Szenen“: eine Anfrage, danach ist nichts mehr offen. */
+/** „Speichern“ in „Szenen“: eine Anfrage, danach ist nichts mehr offen. Mit einem neuen Widget nennt die Antwort, was aus blieb. */
 export async function saveScene(page: Page): Promise<void> {
   const saved = page.waitForResponse((response) => response.request().method() === "PUT" &&
     /\/overlays\/[^/]+\/content$/u.test(response.url()));
   await page.locator("[data-page-save]").click();
-  expect((await saved).status()).toBe(204);
+  const response = await saved;
+  const { widgets = [] } = response.request().postDataJSON() as { widgets?: Array<{ shown?: unknown }> };
+  expect(response.status()).toBe(widgets.some(({ shown }) => shown === "auto") ? 200 : 204);
   await expect(page.locator("[data-page-save]")).toBeHidden();
 }
