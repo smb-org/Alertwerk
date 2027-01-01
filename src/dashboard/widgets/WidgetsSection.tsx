@@ -99,7 +99,7 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
       discardDraft("widgets");
       setSelected(created);
       toast("Widget angelegt.");
-      window.requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-widget-name]")?.focus({ preventScroll: true }));
+      window.requestAnimationFrame(() => editorRef.current?.querySelector<HTMLElement>("[data-widget-name]")?.focus({ preventScroll: true }));
       revealStacked(() => editorRef.current);
     } catch (error) { setAddError(widgetErrorText(error, kind)); }
   }

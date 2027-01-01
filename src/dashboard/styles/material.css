@@ -1,13 +1,13 @@
 /* Material: Medien, Zähler, Listen, Stimme (#202). Nur die Tokens aus app.css. */
 
 .mt-page{display:grid;gap:12px;align-content:start;grid-template-columns:minmax(0,1fr);min-width:0;color:var(--color-ink);font-size:14px}
-.mt-page :is(h2,h3,p,ul,dl,dd){margin:0}
-.mt-page ul{padding:0;list-style:none}
+:is(.mt-page,.scene-content) :is(h2,h3,p,ul,dl,dd){margin:0}
+:is(.mt-page,.scene-content) ul{padding:0;list-style:none}
 .mt-page [hidden]{display:none!important}
 .mt-page h2{font-size:18px;font-weight:700;overflow-wrap:anywhere;min-width:0}
 .mt-page h3{color:var(--color-ink);font-size:14px;font-weight:700;letter-spacing:0;text-transform:none}
-.mt-page :is(input:not([type=checkbox],[type=file]),select){min-height:36px;min-width:0;font-size:14px}
-.mt-page a{color:var(--color-ink);text-decoration:underline;text-underline-offset:3px}
+:is(.mt-page,.scene-content) :is(input:not([type=checkbox],[type=file]),select){min-height:36px;min-width:0;font-size:14px}
+:is(.mt-page,.scene-content) a{color:var(--color-ink);text-decoration:underline;text-underline-offset:3px}
 .mt-muted,.mt-hint,.mt-help{color:var(--color-muted);font-size:13px}
 .mt-hint{max-width:75ch}
 .mt-hint.mt-intro{max-width:none}
@@ -28,9 +28,9 @@
 .mt-stack{display:grid;gap:8px;align-content:start;min-width:0}
 
 /* Textknöpfe und Symbolknöpfe */
-.mt-page .mt-link{display:inline-flex;align-items:center;min-height:32px;max-width:100%;padding:0 2px;border:0;background:transparent;color:var(--color-ink);font-size:13px;text-align:left;text-decoration:underline;text-underline-offset:3px}
-.mt-page .mt-link:disabled{color:var(--color-muted)}
-.mt-page .mt-danger{color:var(--color-danger)}
+:is(.mt-page,.scene-content) .mt-link{display:inline-flex;align-items:center;min-height:32px;max-width:100%;padding:0 2px;border:0;background:transparent;color:var(--color-ink);font-size:13px;text-align:left;text-decoration:underline;text-underline-offset:3px}
+:is(.mt-page,.scene-content) .mt-link:disabled{color:var(--color-muted)}
+:is(.mt-page,.scene-content) .mt-danger{color:var(--color-danger)}
 .mt-page .mt-icon{display:inline-flex;flex:none;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border-color:transparent;background:transparent;font-size:18px}
 .mt-segments{display:flex;gap:2px}
 .mt-segments button{min-height:36px;padding:0 12px;border-color:transparent;background:transparent}

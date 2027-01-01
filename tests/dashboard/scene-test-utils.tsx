@@ -7,6 +7,7 @@ import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { setWidgetHolds } from "../../src/dashboard/widgets/widget-holds";
 import type { SceneRequest, SceneTarget } from "../../src/dashboard/scenes/scene-geometry";
 import { presetOf, type SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
@@ -432,7 +433,9 @@ export function seedSceneQuery(client: QueryClient, channelId: string, alert: Sc
 }
 
 /** Aus der Szene in den Alert-Editor oder zu „Widgets“: wählen, dann der Weg rechts. */
-export function openFromScene(id: string): void {
+export function openFromScene(id: string, heldRecord?: string): void {
+  // Zu einem Widget führt der Weg nur, solange „Widgets“ Eingaben dafür hält.
+  if (heldRecord !== undefined) act(() => setWidgetHolds({ form: heldRecord }));
   fireEvent.click(document.querySelector(`.scene-list-row[data-target-id="${id}"]`)!);
   fireEvent.click(document.querySelector(`[data-scene-settings] [data-scene-open="${id}"]`)!);
 }

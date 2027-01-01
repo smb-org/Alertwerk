@@ -7,7 +7,7 @@ import { contentFieldLabel, widgetErrorText, widgetFieldText } from "../widgets/
 import { scenesOfAlert, type PlacedAlert } from "./scene-places";
 import type { Conflict, Reconciled } from "./scene-conflicts";
 import { contentFieldOf } from "./scene-content";
-import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange } from "./scene-draft";
+import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange, type TakenContent } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
 
@@ -88,6 +88,10 @@ export const ON_TEXT = "an";
 export const TOPFI_STATE_TEXT = "wenn Topfi spricht";
 /** An einem entfernten Widget, dessen Inhalt geändert ist. */
 export const CONTENT_NOT_SAVED_TEXT = "Inhalt wird nicht gespeichert";
+/** Dasselbe rechts. */
+export const CONTENT_RESTS_TEXT = "Geänderter Inhalt wird nicht gespeichert, solange es entfernt ist.";
+/** An der Zeile eines Widgets, dessen Inhalt so nicht gilt. Was fehlt, steht am Feld. */
+export const INVALID_CONTENT_TEXT = "Eingabe prüfen";
 export const UNSAVED_CHANGE_TEXT = "deine Änderung ist nicht gespeichert";
 
 /** An der Zeile eines Alerts, der in keiner Szene an ist. `isNew`: erst mit dem Entwurf. */
@@ -118,10 +122,19 @@ export const doneText = (names: readonly string[], done: "entfernt" | "zurückge
 /** An der Zeile, solange nicht entschieden ist, welcher Platz gilt. */
 export const CONTESTED_TEXT = "nebenan geändert";
 
+/** „Name, Einträge und Zeigen“ */
+function fieldsText(fields: readonly string[]): string {
+  const labels = fields.map(contentFieldLabel);
+  return labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} und ${labels.at(-1)!}`;
+}
+
+/** Die Statuszeile, wenn nebenan andere Felder eines hier geänderten Widgets gespeichert wurden. */
+export const takenContentText = (taken: readonly TakenContent[]): string =>
+  taken.map(({ name, fields }) => `„${name}“: ${fieldsText(fields)} von nebenan übernommen.`).join(" ");
+
 /** „Wortliste: Name und Einträge nebenan geändert“. Den fremden Wert zeigen die Felder, von einer Adresse nur den Host. */
 function contentLineText({ name, fields, theirs }: Extract<Conflict, { kind: "content" }>): string {
-  const labels = fields.filter((field) => field !== "address").map(contentFieldLabel);
-  const list = labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} und ${labels.at(-1)!}`;
+  const list = fieldsText(fields.filter((field) => field !== "address"));
   const address = `neuere Adresse nebenan${theirs.address_host === null ? "" : ` (${theirs.address_host})`}`;
   return `${name}: ${[...(list ? [`${list} nebenan geändert`] : []), ...(fields.includes("address") ? [address] : [])].join(", ")}`;
 }
@@ -229,7 +242,11 @@ export const HELD_IN_WIDGETS_TEXT = "Unter „Widgets“ stehen ungespeicherte E
 /* Die rechte Spalte, sobald etwas gewählt ist. */
 export const REMOVE_LABEL = "Entfernen";
 export const OPEN_ALERT_LABEL = "Im Alert-Editor bearbeiten";
+/** Nur zu einer Art, die diese Fassung nicht einstellen kann. */
 export const OPEN_WIDGET_LABEL = "Unter „Widgets“ einstellen";
+export const UNKNOWN_KIND_TEXT = "Diese Art lässt sich hier nicht einstellen.";
+/** Neben `HELD_IN_WIDGETS_TEXT`. */
+export const GO_TO_WIDGETS_LABEL = "Zu „Widgets“";
 export const OPEN_TOPFI_LABEL = "Topfi einstellen";
 export const ONLY_HERE_TEXT = "Liegt nur in dieser Szene.";
 export const NO_RULE_TEXT = "In keiner Regel.";

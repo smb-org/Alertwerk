@@ -11,6 +11,8 @@ export interface InputsProps<Values> {
   edit: (patch: Partial<Values & { name: string }>) => void;
   problems: Problems;
   idPrefix?: string;
+  /** Für die rechte Spalte der Szene: kürzer, und die Gruppe trägt schon ihre Überschrift. */
+  isCompact?: boolean;
 }
 
 /** Der Text zum Fehler eines Felds, ohne Fehler leer. */
@@ -19,11 +21,12 @@ export const problemText = (problems: Problems, field: string): string =>
 
 export interface FieldAria { id: string; "aria-describedby": string; "aria-invalid": boolean }
 
-/** Feldname, Eingabe mit Einheit und darunter die reservierte Zeile für Fehler oder Hinweis. */
-export function Field({ id, label, error, help = "", unit, children }: { id: string; label: string; error: string; help?: ReactNode;
-  unit?: string; children: (aria: FieldAria) => ReactNode }) {
+/** Feldname, auf Wunsch mit `note` daneben, Eingabe mit Einheit und darunter die reservierte Zeile für Fehler oder Hinweis. */
+export function Field({ id, label, error, help = "", unit, note, children }: { id: string; label: string; error: string; help?: ReactNode;
+  unit?: string; note?: string; children: (aria: FieldAria) => ReactNode }) {
   return <div className="wg-field">
-    <label htmlFor={id}>{label}</label>
+    {note === undefined ? <label htmlFor={id}>{label}</label>
+      : <div className="wg-field-head"><label htmlFor={id}>{label}</label><span className="mt-muted">{note}</span></div>}
     <div className="wg-input">
       {children({ id, "aria-describedby": `${unit ? `${id}-unit ` : ""}${id}-help`, "aria-invalid": error !== "" })}
       {unit && <span id={`${id}-unit`} className="mt-muted">{unit}</span>}

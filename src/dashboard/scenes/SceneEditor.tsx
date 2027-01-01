@@ -10,22 +10,24 @@ import "../styles/scene.css";
 import { addBlockedReason, addStock, type AddEntry } from "./scene-add";
 import { autoChangeText, autoStates } from "./scene-auto-shown";
 import { connectionOf, isStatusUnknown } from "./scene-connection";
-import { focusRow, focusRowAction, focusSelection, focusSettings, focusSettingsAction, goToSettings, scrollToStage } from "./scene-focus";
+import { focusContent, focusRow, focusRowAction, focusSelection, focusSettings, focusSettingsAction, goToSettings, scrollToStage } from "./scene-focus";
 import { widgetTarget, type SceneRequest, type SceneTarget } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { newlyNowhere, sceneRows } from "./scene-rows";
 import { extendSelection, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { addedText, doneText, inSceneText, playingText, playLoadingText, sceneContentText } from "./scene-texts";
+import { addedText, doneText, inSceneText, playingText, playLoadingText, sceneContentText, takenContentText } from "./scene-texts";
 import { SceneAddButton } from "./SceneAddButton";
 import { SceneAddDialog, type AddStart } from "./SceneAddDialog";
 import { SceneStatus, SceneTools } from "./SceneBars";
 import { SceneConflicts } from "./SceneConflicts";
+import { SceneContent, type ContentConflict } from "./SceneContent";
 import { SceneHead } from "./SceneHead";
 import { SceneList } from "./SceneList";
 import { SceneSettings } from "./SceneSettings";
 import { SceneWorkspace } from "./SceneWorkspace";
 import { ScenePlayer } from "./ScenePlayer";
 import { SceneTestButton, SceneTestWindow } from "./SceneTestWindow";
+import { useContentPanel, useDrawnWidgets } from "./use-content-panel";
 import { useSceneColumns } from "./use-scene-columns";
 import type { SceneConfig } from "./use-scene-config";
 import type { SceneEdits } from "./use-scene-draft";
@@ -68,8 +70,9 @@ export function SceneEditor(props: SceneEditorProps) {
   return <OpenScene key={props.sceneKey} {...props} />;
 }
 
-/** `row`: auf die Zeile oder ihr „Zurückholen“. `settings`: auf denselben Weg rechts. `selection`: auf die gewählte Zeile. */
-type Landing = { at: "row"; target: SceneTarget } | { at: "settings"; button: "restore" | "remove" } | { at: "selection" };
+/** `row`: auf die Zeile oder ihr „Zurückholen“. `settings`: auf denselben Weg rechts. `selection`: auf die gewählte Zeile. `content`:
+ * in den Inhalt des gewählten Widgets. */
+type Landing = { at: "row"; target: SceneTarget } | { at: "settings"; button: "restore" | "remove" } | { at: "selection" } | { at: "content" };
 
 /** Schon ausgeführte „Hinzufügen zu“. Außerhalb der Komponente: Ein neu aufgebauter Editor wiederholt keines. */
 const addedRequests = new WeakSet<SceneRequest>();
@@ -120,6 +123,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setSeenAutos(autos);
     const change = autoChangeText(seenAutos ?? {}, autos);
     if (change !== null) setTold(change);
+  }
+  const { taken } = edits;
+  const [seenTaken, setSeenTaken] = useState(taken);
+  if (taken !== seenTaken) {
+    setSeenTaken(taken);
+    if (taken) setTold(takenContentText(taken));
   }
   const [listQuery, setListQuery] = useState("");
   if (isAdding && !active) setAdding(null);
@@ -227,6 +236,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   useEffect(() => {
     if (!landing) return;
+    if (landing.at === "content") { focusContent(); return; }
     if (landing.at === "row" && focusRowAction(landing.target)) return;
     if (landing.at === "settings" && focusSettingsAction(landing.button)) return;
     // Nur, wenn der gedrückte Knopf weg ist; sonst ist der Fokus schon weiter.
@@ -360,6 +370,31 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setLanding({ at: "selection" });
   }
 
+  const chosenWidget = here.length === 1 ? widgets.find((widget) => widgetTarget(widget) === selectedId) : undefined;
+  const panel = useContentPanel(chosenWidget?.record_id ?? null);
+  const chosenContent = chosenWidget && edits.contentOf(chosenWidget.record_id);
+  const drawnWidgets = useDrawnWidgets(widgets, chosenWidget, chosenContent?.inputs, panel.picked.index);
+
+  /** Ein Doppelklick auf der Bühne. */
+  function editWidget(target: SceneTarget): void {
+    select(target);
+    if (!columns.open.settings) reveal("settings");
+    setLanding({ at: "content" });
+  }
+
+  /** Nur für das gewählte Widget; mit der Entscheidung verschwinden ihre Knöpfe. */
+  function decideContent(run: (recordId: string) => void): void {
+    run(chosenWidget!.record_id);
+    setLanding({ at: "content" });
+  }
+
+  const widgetContent = chosenWidget && <SceneContent key={`${chosenWidget.record_id} ${String(edits.discards)}`} channelId={channelId} widget={chosenWidget}
+    saved={saved.widgets?.find(({ record_id }) => record_id === chosenWidget.record_id)} sceneKey={sceneKey} scenes={scenes} media={media}
+    content={chosenContent ?? null} isLocked={edits.isLocked} isOnStage={stageTargets.has(widgetTarget(chosenWidget))} isSingle={columns.count === 1}
+    conflict={conflicts.find((conflict): conflict is ContentConflict => conflict.kind === "content" && conflict.record_id === chosenWidget.record_id)}
+    panel={panel} onEdit={(patch) => edits.editContent(chosenWidget.record_id, patch)} onOpenWidget={onOpenWidget}
+    onKeep={() => decideContent(edits.keepMine)} onTake={() => decideContent(edits.takeTheirs)} />;
+
   const chosenName = here.length > 1 ? selectionText(here.length) : selectedId === "topfi" ? "Topfi"
     : rows.find(({ target }) => target === selectedId)?.name;
   const inScene = inSceneText(sceneKey, scenes);
@@ -371,11 +406,11 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       isBusy={edits.isBusy} onShowSaved={edits.showSaved} onOpenList={onOpenList}>
       {active && <SceneTestButton ref={testButton} controls={testId} isOpen={test.isOpen} onClick={test.isOpen ? test.close : test.open} />}
     </SceneHead>
-    <SceneWorkspace sceneKey={sceneKey} sceneName={name} inScene={inScene} columns={columns} alerts={alerts} widgets={widgets} hasTopfi={hasTopfi} media={media}
+    <SceneWorkspace sceneKey={sceneKey} sceneName={name} inScene={inScene} columns={columns} alerts={alerts} widgets={drawnWidgets} hasTopfi={hasTopfi} media={media}
       background={config.background} active={active} edits={edits} selectedId={selectedId} selection={here} picksSeveral={picksSeveral}
       onTargets={onTargets} stageTargets={stageTargets} goneRow={rows.find(({ target, status }) => target === selectedId && status !== "here")}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
-      onSelect={select} onClear={clear} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget}
+      onSelect={select} onClear={clear} onToggle={toggle} onOpen={onOpenAlert} onEditWidget={editWidget}
       onSwitch={switchOn} onTakeOut={(gone) => takeOut(gone)} onPutBack={(target) => putBack(target, false)} onDropChange={dropChange}
       onOpenTopfiSettings={onOpenTopfiSettings} chosenName={chosenName}
       barAction={addAction} announcement={told}
@@ -397,6 +432,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         {isSingle && chosenName !== undefined && <button type="button" className="scene-link" aria-label={`Einstellungen: ${chosenName}`}
           onClick={goToSettings}>Einstellungen</button>}
       </SceneTools>}
+      widgetContent={widgetContent}
       sceneSettings={active && <SceneSettings channelId={channelId} sceneKey={sceneKey} name={name} info={info} connection={connection}
         content={sceneContentText({ widgets: widgets.length, alerts: alerts.length, hasTopfi })}
         isOwner={role === "owner" || role === "admin"} isHidden={here.length > 0} edits={edits} onOpenList={onOpenList} />} />

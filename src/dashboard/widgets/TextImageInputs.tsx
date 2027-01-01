@@ -14,8 +14,8 @@ import type { EditorMedia } from "../editor/preview";
 import { WidgetScenePreview } from "../editor/WidgetScenePreview";
 import { Icon } from "../shell/icons";
 import { ImagePicker } from "./ImagePicker";
-import { formatLabels, imagePickerText, sizeLabels, textImageLabels, widgetFieldText } from "./widget-texts";
-import { itemOf, itemValues, type ItemValues, type TextImageValues } from "./widget-values";
+import { formatLabels, imagePickerText, itemLabel, sizeLabels, textImageLabels, widgetFieldText } from "./widget-texts";
+import { itemOf, itemValues, pickedItem, type ItemValues, type TextImageValues } from "./widget-values";
 import { Field, FieldHelp, problemText, type InputsProps } from "./WidgetField";
 
 const noMedia: EditorMedia[] = [];
@@ -29,13 +29,6 @@ export interface PickedItem { index: number; turn: number; pick: (index: number)
 export function usePickedItem(): PickedItem {
   const [picked, setPicked] = useState({ index: 0, turn: 0 });
   return { ...picked, pick: (index) => setPicked(({ turn }) => ({ index, turn: turn + 1 })) };
-}
-
-/** Der gewählte Eintrag, ohne Einträge keiner. */
-function chosen(items: readonly ItemValues[], picked: PickedItem) {
-  // Nach dem Löschen des letzten Eintrags kann „Verwerfen“ ihn zurückbringen: Dann ist er gewählt.
-  const index = Math.max(0, Math.min(picked.index, items.length - 1));
-  return { index, item: items[index] };
 }
 
 const editedItems = (items: readonly ItemValues[], index: number, patch: Partial<ItemValues>): ItemValues[] =>
@@ -54,7 +47,7 @@ type EntriesProps = Props & { channelId: string; picked: PickedItem };
 /** Alle Gruppen offen, mit der Vorschau des gewählten Eintrags. */
 export function TextImageInputs({ channelId, picked, ...props }: EntriesProps) {
   const { media } = useImages(channelId);
-  const { item } = chosen(props.values.items, picked);
+  const { item } = pickedItem(props.values.items, picked.index);
   return <div className="wg-text-image">
     <TextImageSetup {...props} />
     {item && <ItemPreview item={item} format={props.values.format} media={media} />}
@@ -65,7 +58,7 @@ export function TextImageInputs({ channelId, picked, ...props }: EntriesProps) {
 }
 
 /** Gruppe: Name, Format, Zeitplan. */
-export function TextImageSetup({ values, edit, problems, idPrefix = "wg" }: Props) {
+export function TextImageSetup({ values, edit, problems, idPrefix = "wg", isCompact = false }: Props) {
   const { format } = values;
   const number = (field: "rotate_s" | "every_min" | "for_s", label: string, error: string, help: string) =>
     <input className="wg-number" inputMode="numeric" autoComplete="off" aria-label={label} aria-describedby={help} aria-invalid={error !== ""}
@@ -90,7 +83,7 @@ export function TextImageSetup({ values, edit, problems, idPrefix = "wg" }: Prop
       <div className="wg-sentence">
         <label><input type="radio" name={`${idPrefix}-schedule`} aria-label="nach Zeitplan" checked={values.schedule}
           onChange={() => edit({ schedule: true })} />alle</label>
-        {number("every_min", "Abstand in Minuten", everyError, `${idPrefix}-schedule-help`)}<span>Minuten für</span>
+        {number("every_min", "Abstand in Minuten", everyError, `${idPrefix}-schedule-help`)}{isCompact ? <><span>Minuten</span><span className="wg-break" /><span className="wg-sentence-next">für</span></> : <span>Minuten für</span>}
         {number("for_s", "Dauer in Sekunden", forError, `${idPrefix}-schedule-help`)}<span>Sekunden</span>
       </div>
       <FieldHelp id={`${idPrefix}-schedule`} error={everyError || forError} />
@@ -109,13 +102,13 @@ export function TextImageSetup({ values, edit, problems, idPrefix = "wg" }: Prop
  * Gruppe: Einträge mit Bild und Text. `children` steht zwischen den Feldern des gewählten Eintrags und seinen Knöpfen;
  * dort liegen in „Widgets“ Schrift und Farben.
  */
-export function TextImageEntries({ channelId, values, edit, problems, picked, idPrefix = "wg", children }:
+export function TextImageEntries({ channelId, values, edit, problems, picked, idPrefix = "wg", isCompact = false, children }:
   EntriesProps & { children?: ReactNode }) {
   const chips = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const { media, isLoaded, isError } = useImages(channelId);
   const { items } = values;
-  const { index, item } = chosen(items, picked);
+  const { index, item } = pickedItem(items, picked.index);
   const { pick } = picked;
   const focusLater = (element: () => HTMLElement | null | undefined) => { window.requestAnimationFrame(() => element()?.focus()); };
   const chipAt = (at: number) => chips.current?.querySelectorAll("button")[at];
@@ -146,23 +139,28 @@ export function TextImageEntries({ channelId, values, edit, problems, picked, id
     focusLater(() => rest.length > 0 ? chipAt(Math.min(index, rest.length - 1)) : addButton.current);
   }
 
+  const addAction = <button type="button" ref={addButton} className="mt-link" disabled={items.length >= TEXT_IMAGE_ITEMS_MAX} onClick={add}>
+    {isCompact ? "Neuer Eintrag" : "Eintrag hinzufügen"}</button>;
+
   return <>
     <div className="wg-items">
-      <h3 id={`${idPrefix}-items-title`}>{textImageLabels.items}</h3>
+      {isCompact ? <span className="wg-label"><span id={`${idPrefix}-items-title`}>{textImageLabels.items}</span>
+        <span className="mt-muted">{items.length} von {TEXT_IMAGE_ITEMS_MAX}</span></span>
+        : <h3 id={`${idPrefix}-items-title`}>{textImageLabels.items}</h3>}
+      {isCompact && addAction}
       {items.length > 0
         ? <div ref={chips} className="mt-segments wg-picks" role="group" aria-labelledby={`${idPrefix}-items-title`}>
           {items.map((other, at) => {
-            const label = `${String(at + 1)} ${labelOf(other, media)}`;
+            const label = `${String(at + 1)} ${itemLabel(other, media)}`;
             const isWrong = Object.keys(problems).some((field) => field.startsWith(`items[${String(at)}]`));
             return <button type="button" key={at} aria-pressed={at === index} title={label}
-              aria-label={isWrong ? `${label}, unvollständig` : undefined} onClick={() => pick(at)}>
-              {isWrong && <Icon name="warning" size={16} />}<span>{label}</span></button>;
+              aria-label={isWrong ? `${label}, unvollständig` : isCompact ? label : undefined} onClick={() => pick(at)}>
+              {isWrong && <Icon name="warning" size={16} />}<span>{isCompact ? at + 1 : label}</span></button>;
           })}
         </div>
         : <span className="mt-muted">Noch kein Eintrag.</span>}
-      <button type="button" ref={addButton} className="mt-link" disabled={items.length >= TEXT_IMAGE_ITEMS_MAX} onClick={add}>
-        Eintrag hinzufügen</button>
-      {items.length >= TEXT_IMAGE_ITEMS_MAX && <span className="mt-muted">{widgetFieldText("items", "limit_reached")}</span>}
+      {!isCompact && addAction}
+      {!isCompact && items.length >= TEXT_IMAGE_ITEMS_MAX && <span className="mt-muted">{widgetFieldText("items", "limit_reached")}</span>}
     </div>
 
     {item && <div className="wg-item">
@@ -190,9 +188,9 @@ export function TextImageEntries({ channelId, values, edit, problems, picked, id
 }
 
 /** Gruppe: Schrift und Farben des gewählten Eintrags. */
-export function TextImageStyle({ values, edit, picked, idPrefix = "wg" }: Props & { picked: PickedItem }) {
+export function TextImageStyle({ values, edit, picked, idPrefix = "wg", isCompact = false }: Props & { picked: PickedItem }) {
   const { items } = values;
-  const { index, item } = chosen(items, picked);
+  const { index, item } = pickedItem(items, picked.index);
   if (!item) return null;
   const editItem = (patch: Partial<ItemValues>) => edit({ items: editedItems(items, index, patch) });
 
@@ -218,7 +216,7 @@ export function TextImageStyle({ values, edit, picked, idPrefix = "wg" }: Props 
         : <ItemColor key={`background ${String(picked.turn)}`} label="Hintergrund" name="widget-background" value={item.background}
           items={items} onChange={(background) => editItem({ background })} />}
       <label className="wg-clear"><input type="checkbox" aria-label="Ohne Hintergrund" checked={item.isClear}
-        onChange={(event) => editItem({ isClear: event.currentTarget.checked })} />ohne</label>
+        onChange={(event) => editItem({ isClear: event.currentTarget.checked })} />{isCompact ? "ohne Hintergrund" : "ohne"}</label>
     </div>
   </div>;
 }
@@ -246,10 +244,4 @@ function ItemColor({ label, name, value, items, onChange }: { label: string; nam
       if (before.current !== null) onChange(before.current);
       before.current = null;
     }} />;
-}
-
-/** Woran ein Eintrag in der Reihe zu erkennen ist. */
-function labelOf({ text, media_id }: ItemValues, media: readonly EditorMedia[]): string {
-  const [line] = text.trim().split("\n");
-  return line || (media_id === null ? "leer" : media.find(({ id }) => id === media_id)?.name ?? "Bild");
 }

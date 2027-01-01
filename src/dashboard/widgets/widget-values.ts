@@ -71,6 +71,13 @@ export const itemValues = ({ background, ...item }: TextImageItem): ItemValues =
   ({ ...item, background: background ?? defaultTextImageItem().background!, isClear: background === null });
 export const itemOf = ({ isClear, background, ...item }: ItemValues): TextImageItem => ({ ...item, background: isClear ? null : background });
 
+/** Der gewählte Eintrag, ohne Einträge keiner. */
+export function pickedItem(items: readonly ItemValues[], picked: number): { index: number; item: ItemValues | undefined } {
+  // Nach dem Löschen des letzten Eintrags kann „Verwerfen“ ihn zurückbringen: Dann ist er gewählt.
+  const index = Math.max(0, Math.min(picked, items.length - 1));
+  return { index, item: items[index] };
+}
+
 export const textImageFields: WidgetFields<TextImageValues> = {
   read(settings) {
     const { items, rotate_s, schedule, format } = { ...defaultTextImageSettings(), ...settings } as TextImageSettings;

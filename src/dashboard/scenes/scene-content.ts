@@ -39,7 +39,7 @@ const baseOf = ({ content_print, name, settings, address_revision }: WidgetView)
   ({ print: content_print, name, settings, address_revision });
 
 function readInputs(kind: string, { name, settings }: Pick<ContentBase, "name" | "settings">): ContentInputs {
-  return { ...widgetFieldsOf(kind)!.read(settings), name };
+  return { name, ...widgetFieldsOf(kind)!.read(settings) };
 }
 
 /** Zu welchem Feld eine Eingabe gehört. */
@@ -97,6 +97,23 @@ export function contestedFields(content: ContentDraft): string[] {
   return content.contested.filter((field) => changed.includes(field));
 }
 
+const isSameBase = (a: ContentBase, b: ContentBase): boolean => a.print === b.print && a.address_revision === b.address_revision;
+
+/** Felder, die sich zwischen zwei gespeicherten Ständen unterscheiden. */
+function movedFields(kind: string, before: ContentBase, now: ContentBase): string[] {
+  const theirs = readInputs(kind, now);
+  return [...fieldsOf(kind, theirs).filter(differs(kind, readInputs(kind, before), theirs)),
+    // Ob die gespeicherte Adresse die getippte ist, weiß hier niemand.
+    ...(now.address_revision === before.address_revision ? [] : [ADDRESS])];
+}
+
+/** Was `syncContent` zwischen `before` und `after` still von nebenan übernommen hat; dazu der Name, wie er jetzt gespeichert ist. */
+export function takenFields(before: ContentDraft, after: ContentDraft): { name: string; fields: string[] } {
+  const isMine = new Set(changedFields(before));
+  return { name: after.base.name, fields: isSameBase(before.base, after.base) ? []
+    : movedFields(before.kind, before.base, after.base).filter((field) => !isMine.has(field)) };
+}
+
 /**
  * Gleicht mit dem gespeicherten Stand ab, der danach die Grundlage ist. Nur nebenan geänderte Felder übernehmen den fremden
  * Wert, nur hier geänderte bleiben. Sind beide verschieden geändert, bleibt die eigene Eingabe, und das Feld ist strittig.
@@ -104,15 +121,12 @@ export function contestedFields(content: ContentDraft): string[] {
 export function syncContent(content: ContentDraft, widget: WidgetView): ContentDraft {
   const { kind, base, inputs } = content;
   const now = baseOf(widget);
-  if (now.print === base.print && now.address_revision === base.address_revision) return content;
+  if (isSameBase(now, base)) return content;
   const theirs = readInputs(kind, now);
   const isMine = new Set(changedFields(content));
   const contested = new Set(content.contested);
   const result = { ...content, base: now };
-  const movedElsewhere = fieldsOf(kind, inputs).filter(differs(kind, readInputs(kind, base), theirs));
-  // Ob die gespeicherte Adresse die getippte ist, weiß hier niemand.
-  if (now.address_revision !== base.address_revision) movedElsewhere.push(ADDRESS);
-  for (const field of movedElsewhere) {
+  for (const field of movedFields(kind, base, now)) {
     contested.delete(field);
     if (!isMine.has(field)) {
       const taken = inputsAt(kind, theirs, field);

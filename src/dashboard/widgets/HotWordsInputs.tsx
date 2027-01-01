@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { WIDGET_NAME_MAX, widgetKindInfo } from "../../shared/widgets";
-import { hideLimitText, hotWordsLabels, operatorLabels, widgetFieldText } from "./widget-texts";
+import { hideLimitText, hotWordsLabels, operatorLabels, widgetFieldText, wordLimits } from "./widget-texts";
 import type { HotWordsListField, HotWordsNumberField, HotWordsValues, TypedWords } from "./widget-values";
 import { Field, problemText, type InputsProps } from "./WidgetField";
 
@@ -24,7 +24,7 @@ export function HotWordsInputs({ typed, onTyped, ...props }: Props & TypedProps)
 }
 
 /** Gruppe: Name und Zahlen. */
-export function HotWordsBasics({ values, edit, problems, idPrefix = "wg" }: Props) {
+export function HotWordsBasics({ values, edit, problems, idPrefix = "wg", isCompact = false }: Props) {
   const number = (field: HotWordsNumberField, label: string, unit?: string, help?: string) =>
     <Field id={`${idPrefix}-${field}`} label={label} error={problemText(problems, field)} help={help} unit={unit}>
       {(aria) => <input {...aria} className="wg-number" inputMode="numeric" autoComplete="off" value={values[field]}
@@ -40,28 +40,33 @@ export function HotWordsBasics({ values, edit, problems, idPrefix = "wg" }: Prop
       {number("entries", hotWordsLabels.entries)}
       {number("min_persons", hotWordsLabels.min_persons, "Personen")}
     </div>
-    {number("auto_hide_min", hotWordsLabels.auto_hide_min, `Minuten, leer: ${hideLimitText}`,
-      "Gilt ab dem nächsten Einblenden.")}
+    {number("auto_hide_min", hotWordsLabels.auto_hide_min, isCompact ? "Minuten" : `Minuten, leer: ${hideLimitText}`,
+      `${isCompact ? `Leer: ${hideLimitText}. ` : ""}Gilt ab dem nächsten Einblenden.`)}
   </>;
 }
 
+/** Was Streamer und Mods in den Chat schreiben. */
+const commands = [["!hotwords", "schaltet um"], ["!hotwords stop", "blendet aus"], ["!hotwords weg Wort", "entfernt ein Wort bis zum Ende der Runde"],
+  ["!hotwords 1 2 3", "startet eine Runde nur mit diesen Antworten"]] as const;
+
 /** Gruppe: Im Chat bedienen. */
-export function HotWordsChat({ values, edit, idPrefix = "wg" }: Props) {
+export function HotWordsChat({ values, edit, idPrefix = "wg", isCompact = false }: Props) {
   return <>
     <fieldset className="wg-operators">
-      <legend>{hotWordsLabels.operators}</legend>
+      <legend>{isCompact ? "Wer darf" : hotWordsLabels.operators}</legend>
       {(["mods", "broadcaster"] as const).map((operators) =>
         <label key={operators}><input type="radio" name={`${idPrefix}-operators`} checked={values.operators === operators}
           onChange={() => edit({ operators })} />{operatorLabels[operators]}</label>)}
     </fieldset>
-    <p className="mt-help">Im Chat: <b>!hotwords</b> schaltet um, <b>!hotwords stop</b> blendet aus, <b>!hotwords weg Wort</b>{" "}
-      entfernt ein Wort bis zum Ende der Runde, <b>!hotwords 1 2 3</b> startet eine Runde nur mit diesen Antworten.</p>
+    {isCompact
+      ? <dl className="wg-commands">{commands.map(([command, effect]) => <div key={command}><dt>{command}</dt><dd>{effect}</dd></div>)}</dl>
+      : <p className="mt-help">Im Chat: {commands.map(([command, effect], index) => <Fragment key={command}>{index > 0 && ", "}<b>{command}</b> {effect}</Fragment>)}.</p>}
   </>;
 }
 
 /** Gruppe: Füllwörter und Bots. */
-export function HotWordsLists({ values, edit, problems, typed, onTyped, idPrefix = "wg" }: Props & TypedProps) {
-  const listOf = (field: HotWordsListField) => ({ idPrefix, field, label: hotWordsLabels[field],
+export function HotWordsLists({ values, edit, problems, typed, onTyped, idPrefix = "wg", isCompact = false }: Props & TypedProps) {
+  const listOf = (field: HotWordsListField) => ({ idPrefix, field, isCompact, label: hotWordsLabels[field],
     error: problemText(problems, field), text: typed[field], onText: (text: string) => onTyped(field, text),
     entries: values[field] });
 
@@ -73,8 +78,8 @@ export function HotWordsLists({ values, edit, problems, typed, onTyped, idPrefix
 }
 
 /** Einträge als Chips. Was ein Eintrag sein darf und wie er geschrieben wird, sagt die Prüfung der Art wie auf dem Server. */
-function EntryList({ idPrefix, field, label, entryLabel, text, onText, entries, error, onChange }: { idPrefix: string; field: HotWordsListField; label: string;
-  entryLabel: string; text: string; onText: (text: string) => void; entries: string[]; error: string; onChange: (entries: string[]) => void }) {
+function EntryList({ idPrefix, field, label, entryLabel, text, onText, entries, error, isCompact, onChange }: { idPrefix: string; field: HotWordsListField;
+  label: string; isCompact: boolean; entryLabel: string; text: string; onText: (text: string) => void; entries: string[]; error: string; onChange: (entries: string[]) => void }) {
   const [problem, setProblem] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
@@ -103,7 +108,8 @@ function EntryList({ idPrefix, field, label, entryLabel, text, onText, entries, 
   }
 
   return <div className="wg-list">
-    <Field id={`${idPrefix}-${field}`} label={label} error={problem || error}>
+    <Field id={`${idPrefix}-${field}`} label={label} error={problem || error}
+      note={isCompact ? `${String(entries.length)} von ${String(wordLimits[field])}` : undefined}>
       {(aria) => <>
         <input {...aria} ref={input} autoComplete="off" value={text}
           onChange={(event) => { onText(event.currentTarget.value); setProblem(""); }}

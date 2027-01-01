@@ -437,8 +437,11 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     const row = rowOf(page, widget);
     await row.click();
     await expect(frame).toHaveClass(/is-selected/);
-    // Breit rollt nur die Liste in ihrer Spalte, schmal nur die Seite.
-    expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: [isWide ? "div.scene-list-scroll" : "Seite"], sticking: [] });
+    // Breit rollen nur die Spalten, schmal nur die Seite.
+    const { scrollers, ...layout } = await layoutOf(page);
+    expect(layout).toEqual({ sideways: [], sticking: [] });
+    // Rechts steht der Inhalt des Widgets; auch er rollt nur in seiner Spalte.
+    expect(scrollers.filter((name) => name !== "section.scene-column scene-settings-column")).toEqual([isWide ? "div.scene-list-scroll" : "Seite"]);
     expect(await edgesOf(page, [".scene-head", ".scene-stage-wrap", ".scene-list", "[data-scene-settings]"])).toMatchObject({
       ".scene-head": flush, ".scene-stage-wrap": isWide ? {} : flush, ".scene-list": isWide ? { left: 0 } : flush,
       "[data-scene-settings]": isWide ? { right: 0 } : flush });

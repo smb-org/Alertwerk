@@ -22,7 +22,7 @@
 .scene-column{position:relative;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;min-height:0;border-radius:var(--r-panel);background:var(--color-deck)}
 .scene-column[hidden]{display:none}
 .scene-list{--row-bleed:8px;flex:0 0 256px;padding:8px 14px 0}
-.scene-settings-column{flex:0 0 280px;padding:0 14px 12px;overflow-y:auto}
+.scene-settings-column{flex:0 0 280px;padding:0 14px 12px;overflow-y:auto;scroll-padding-block:8px}
 .scene-overview:not([data-columns="1"]) .scene-list-scroll{position:relative;flex:1;min-height:0;overflow-y:auto;margin-inline:-14px;padding:0 14px 12px}
 @media(min-width:1100px) and (max-width:1279px){.scene-list{flex-basis:224px}.scene-list .scene-list-head{gap:4px}.scene-list .scene-add{gap:4px;padding:0 8px}.scene-list .scene-add .icon{display:none}.scene-settings-column{flex-basis:256px}}
 @media(min-width:1800px){.scene-list{flex-basis:288px}.scene-settings-column{flex-basis:340px}}
@@ -132,6 +132,54 @@
 .scene-chosen [aria-disabled=true].scene-link{cursor:not-allowed;color:var(--color-muted)}
 .scene-chosen a.scene-link{display:inline-flex;align-items:center}
 .scene-chosen .scene-values-fields{margin-top:0}
+/* Inhalt eines Widgets: die Felder von „Widgets“ in einer schmalen Spalte, darunter Gruppen von Rand zu Rand. */
+.scene-content.scene-content{justify-items:stretch}
+.scene-content-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin:0;padding:0;border:0}
+.scene-content-fields:disabled{opacity:.55}
+.scene-content .wg-form{grid-template-columns:minmax(0,1fr);gap:12px}
+.scene-content.scene-content .wg-help{min-height:0}
+.scene-content :is(.wg-number,.color-field input){font:13px var(--font-mono)}
+.scene-content .wg-input :is(input:not(.wg-number),textarea,select){flex:1 1 0;max-width:none}
+.scene-content .wg-pair{grid-template-columns:minmax(0,1fr) 124px;gap:12px}
+.scene-content .wg-pair .wg-input .wg-number{width:56px}
+.scene-content .wg-sentence .wg-number{width:60px;padding-inline:10px}
+.scene-content .wg-break{flex-basis:100%}
+.scene-content .wg-sentence-next{margin-left:26px}
+.scene-content .wg-operators{gap:0 16px}
+.scene-content .wg-schedule{gap:4px 16px}
+.scene-content .wg-schedule legend{margin-bottom:4px}
+.scene-content .wg-sentence{gap:8px}
+.scene-content .wg-item{gap:4px}
+.scene-content .wg-items{justify-content:space-between;gap:0 12px;min-height:0}
+.scene-content .wg-items>.wg-label{display:flex;align-items:baseline;gap:6px}
+.scene-content .wg-items>.wg-label .mt-muted{font-weight:400}
+.scene-content .wg-picks{flex-basis:100%}
+.scene-content .wg-picks button{justify-content:center;min-width:36px;padding:0 6px}
+.scene-content .mt-actions{gap:0 12px;min-height:0}
+.scene-content.scene-content .mt-link{padding:0}
+.scene-content .wg-style{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.scene-content .wg-style>:is(.wg-field,.wg-clear){grid-column:1/-1}
+.scene-content .wg-background{display:contents}
+.scene-content .wg-background>.wg-field{width:auto}
+.scene-content .wg-clear{grid-column:1/-1}
+.scene-content .wg-style .color-field{width:auto}
+.scene-content .wg-style .color-field input{padding-inline:6px}
+.scene-content .wg-note{display:grid;gap:8px}
+.wg-commands{display:grid;gap:8px}
+.wg-commands dt{font:12px var(--font-mono)}
+.wg-commands dd{color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-folds{display:grid;grid-template-columns:minmax(0,1fr);margin:4px -14px -12px}
+.scene-fold{min-width:0;padding:0 14px;border-top:1px solid var(--color-line)}
+.scene-fold>h3>button{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;gap:0 12px;width:100%;height:auto;min-height:44px;padding:4px 0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:700;line-height:18px;text-align:left}
+.scene-fold-summary{grid-column:1;overflow:hidden;color:var(--color-muted);font-size:12px;font-weight:400;line-height:16px;text-overflow:ellipsis;white-space:nowrap}
+.scene-fold-way{grid-area:1/2/span 2;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-fold>h3>button:hover .scene-fold-way{text-decoration-color:currentColor}
+.scene-fold>.scene-content-fields{padding:4px 0 12px}
+.scene-content-conflict{display:grid;gap:8px;padding:10px 12px;border-radius:var(--r-ctl);background:var(--color-raised);font-size:13px;line-height:18px}
+.scene-content-conflict li{overflow-wrap:anywhere}
+.scene-content-conflict>div{display:grid;gap:8px}
+.scene-content-conflict button{min-height:36px;padding:0 8px;border-color:var(--color-line-ctl);font-size:13px}
+.scene-content-held{display:grid;justify-items:start;padding:8px 12px 4px;border-radius:var(--r-ctl);background:var(--color-raised);font-size:13px;line-height:18px}
 .scene-gone-nowhere>.icon{margin-right:6px;vertical-align:-3px}
 .scene-chosen .scene-settings-note b{color:var(--color-ink);font-weight:700;overflow-wrap:anywhere}
 /* Die kleine Zeichnung: im Seitenverhältnis des Alerts, höchstens so hoch wie hier. */
@@ -311,6 +359,8 @@
 /* Treffflächen 44px */
 .scene-overview[data-columns="1"] :is(.scene-back,.scene-show-saved,.scene-solo,.scene-link,.seg button,.scene-rename input,.scene-rename button,.scene-settings-url,.scene-size-fields select,.scene-size-fields input,.scene-bg-control select,.scene-bg-control label,.scene-placement-status button){height:44px;min-height:44px}
 .scene-overview[data-columns="1"] .scene-size-fields label{height:auto}
+.scene-overview[data-columns="1"] .scene-content :is(button:not(.color-picker *,.image-window *),input:not([type=checkbox],[type=radio],.color-picker *,.image-window *),select,.wg-operators label,.wg-clear){min-width:44px;min-height:44px}
+@media(max-width:899px){.scene-overview[data-columns="1"] .color-picker{width:calc(100vw - 16px)}}
 .scene-overview[data-columns="1"] .scene-help{flex-basis:44px;width:44px;height:44px}
 .scene-overview[data-columns="1"] .scene-help>summary{width:44px;height:44px}
 .scene-overview[data-columns="1"] .scene-rename input{flex:1 1 0}

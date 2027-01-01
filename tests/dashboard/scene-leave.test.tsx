@@ -427,7 +427,7 @@ describe("Dialog beim Verlassen", () => {
   it("wählt nach „Speichern“ das angeklickte Widget unter „Widgets“", async () => {
     state.widgets = [widget(), { ...widget(), id: 8, record_id: "record-b", name: "Banner" }];
     await dirtyScene();
-    openFromScene("widget:8");
+    openFromScene("widget:8", "record-b");
     expect(dialog()).toHaveTextContent("bevor du Banner öffnest.");
     await answer("Speichern");
     await waitFor(() => expect(hash()).toBe("#widgets"));

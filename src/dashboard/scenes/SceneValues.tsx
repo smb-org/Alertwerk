@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { AlertFrame, CanvasSize } from "../../shared/types";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
@@ -10,7 +10,7 @@ import { alertKindText, isSavedShown, widgetSwitch } from "./scene-chosen";
 import type { HeldElement } from "./scene-draft";
 import { lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { NOT_ON_STAGE_TEXT, REMOVE_LABEL, switchText, TOPFI_KIND_TEXT, topfiLimitText } from "./scene-texts";
-import { AlertDetails, TopfiDetails, WidgetDetails } from "./SceneDetails";
+import { AlertDetails, TopfiDetails } from "./SceneDetails";
 import { SceneIcon } from "./SceneIcon";
 import { SettingsHead } from "./SettingsHead";
 import type { SceneEdits } from "./use-scene-draft";
@@ -35,7 +35,8 @@ interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "ho
   /** Nimmt Alerts oder ein Widget aus der Szene. */
   onTakeOut: (targets: readonly SceneTarget[]) => void;
   onOpen: (alert: EditorAlert) => void;
-  onOpenWidget: (id: number) => void;
+  /** Der Inhalt des gewählten Widgets. */
+  widgetContent: ReactNode;
   onOpenTopfiSettings: () => void;
 }
 
@@ -47,7 +48,7 @@ export function commitFocusedNumber(): void {
   if (focused instanceof HTMLInputElement && focused.dataset.sceneField) focused.blur();
 }
 
-/** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und der Weg zu seinem Inhalt. */
+/** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und sein Inhalt oder der Weg dorthin. */
 export function SceneValues(props: SceneValuesProps) {
   const { sceneKey, sceneSize, alerts, widgets, selectedId, onTargets, frameOf, placeOf, topfiFrame, saved, isReady, isLocked, hold,
     place, onSwitch, onTakeOut } = props;
@@ -93,7 +94,7 @@ export function SceneValues(props: SceneValuesProps) {
     </div>
     {alert ? <AlertDetails key={alert.id} alert={alert} sceneKey={sceneKey} scenes={props.scenes} media={props.media}
       mainSize={props.mainSize} active={props.active} isLocked={isLocked} onOpen={props.onOpen} />
-      : widget ? <WidgetDetails widget={widget} sceneKey={sceneKey} scenes={props.scenes} isLocked={isLocked} onOpen={props.onOpenWidget} />
+      : widget ? props.widgetContent
         : <TopfiDetails onOpen={props.onOpenTopfiSettings} />}
   </div>;
 }

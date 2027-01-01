@@ -53,7 +53,8 @@ interface SceneWorkspaceProps {
   onClear: () => void;
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
-  onOpenWidget: (id: number) => void;
+  /** Ein Doppelklick auf ein Widget der Bühne. */
+  onEditWidget: (target: SceneTarget) => void;
   onOpenTopfiSettings: () => void;
   onSwitch: (targets: readonly SceneTarget[], on: boolean) => void;
   onTakeOut: (targets: readonly SceneTarget[]) => void;
@@ -73,6 +74,8 @@ interface SceneWorkspaceProps {
   tools: ReactNode;
   /** Die Einstellungen der Szene; sie blenden sich aus, solange etwas gewählt ist. */
   sceneSettings: ReactNode;
+  /** Rechts der Inhalt des gewählten Widgets. */
+  widgetContent: ReactNode;
   /** Der Alert, der gerade im Bild spielt. So lange zeigt die Bühne daneben nur Widgets, und nichts lässt sich ziehen. */
   player: (frameOf: (alert: EditorAlert) => AlertFrame) => ReactNode;
   isPlaying: boolean;
@@ -86,9 +89,9 @@ const noneChosen = { selection: nothing, selectedId: null, isReady: () => false 
 
 /** Eigene Komponente, damit eine Geste Liste, Zeilen und Einstellungen der Szene nicht neu zeichnet. */
 export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
-  picksSeveral, onTargets, stageTargets: staged, goneRow, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onOpenWidget,
+  picksSeveral, onTargets, stageTargets: staged, goneRow, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onEditWidget,
   onOpenTopfiSettings, onSwitch, onTakeOut, onPutBack, onDropChange, chosenName, list, barAction, announcement, status, notice, tools, sceneSettings,
-  player, isPlaying, testWindow }: SceneWorkspaceProps) {
+  widgetContent, player, isPlaying, testWindow }: SceneWorkspaceProps) {
   const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [listId, settingsId] = [useId(), useId()];
@@ -174,7 +177,7 @@ export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, 
       <SceneStage {...shared} {...(isPlaying ? noneChosen : { selection })} mainSize={mainSize} active={active} picksSeveral={picksSeveral} hasTopfi={hasTopfi}
         media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions} hiddenPositions={hiddenPositions}
         topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
-        onSelect={onSelect} onClear={onClear} onToggle={onToggle} onOpen={onOpen} onOpenWidget={onOpenWidget} player={player(frameOf)} />
+        onSelect={onSelect} onClear={onClear} onToggle={onToggle} onOpen={onOpen} onEditWidget={onEditWidget} player={player(frameOf)} />
     </div>
     {isSingle && testSlot}
     {tools}
@@ -190,10 +193,10 @@ export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, 
     {chosenAlerts.length > 1
       ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inScene}
         isLocked={isLocked} onSwitch={(on) => onSwitch(chosenAlerts.map(({ id }) => id), on)} onTakeOut={onTakeOut} />
-      : goneRow ? <SceneGone row={goneRow} sceneName={sceneName} isLocked={isLocked} onPutBack={onPutBack} onDropChange={onDropChange} />
+      : goneRow ? <SceneGone row={goneRow} draft={edits.draft} sceneName={sceneName} isLocked={isLocked} onPutBack={onPutBack} onDropChange={onDropChange} />
       : selectedId !== null && <SceneValues {...shared} sceneKey={sceneKey} scenes={edits.scenes} saved={edits.saved}
         onSwitch={onSwitch} mainSize={mainSize} media={media} active={active} onTargets={onTargets} onTakeOut={onTakeOut}
-        onOpen={onOpen} onOpenWidget={onOpenWidget} onOpenTopfiSettings={onOpenTopfiSettings} />}
+        onOpen={onOpen} widgetContent={widgetContent} onOpenTopfiSettings={onOpenTopfiSettings} />}
   </section>;
 
   // In einer Spalte steht die Bühne oben, auch für die Tabulatortaste.

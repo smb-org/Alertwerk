@@ -3,10 +3,10 @@ import type { WidgetView } from "../../shared/widgets";
 import type { EditorAlert } from "../editor/preview";
 import { showBlockedText } from "../widgets/widget-texts";
 import { isContested, type Conflict } from "./scene-conflicts";
-import { hasRestingContent, isTakenOutElsewhere, pruneDraft, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
+import { hasRestingContent, isContentInvalid, isTakenOutElsewhere, pruneDraft, removedHere, rowChanges, type ElementRef, type ItemRef, type SceneData, type SceneDraft } from "./scene-draft";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene, type PlacedAlert } from "./scene-places";
-import { CONTENT_NOT_SAVED_TEXT, CONTESTED_TEXT, OFF_TEXT, ON_TEXT, PLAYS_HERE_TEXT, playsNowhereText, rowChangeText, TOPFI_STATE_TEXT,
+import { CONTENT_NOT_SAVED_TEXT, CONTESTED_TEXT, INVALID_CONTENT_TEXT, OFF_TEXT, ON_TEXT, PLAYS_HERE_TEXT, playsNowhereText, rowChangeText, TOPFI_STATE_TEXT,
   UNSAVED_CHANGE_TEXT } from "./scene-texts";
 
 /** Welches Zeichen ein Element trägt. */
@@ -24,6 +24,8 @@ export interface SceneRow {
   isOn: boolean;
   /** Was sich beim Speichern ändert, das Wichtigste zuerst. */
   marks: readonly string[];
+  /** Der Inhalt eines Widgets gilt so nicht. */
+  invalid: string | null;
   /** Der Zustand in Worten; `null`, wenn `marks` ihn schon nennt. */
   state: string | null;
   /** Warum sich ein ausgeschaltetes Widget nicht einschalten lässt. */
@@ -88,6 +90,7 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
     if (!status) return [];
     const { marks, saysState } = changesOf(ref, shown);
     return [{ target: widgetTarget(widget), name: widget.name, icon: { type: "widget", kind: widget.kind }, status, isOn: shown, marks,
+      invalid: !isPeeking && status === "here" && isContentInvalid(draft, widget.record_id) ? INVALID_CONTENT_TEXT : null,
       state: status === "taken_out" ? UNSAVED_CHANGE_TEXT
         : status === "removed" && hasRestingContent(draft, widget.record_id) ? CONTENT_NOT_SAVED_TEXT : saysState ? null : shown ? ON_TEXT : OFF_TEXT,
       reason: status === "here" && !shown ? showBlockedText(widget) : null, nowhere: null, isNewlyNowhere: false, widget }];
@@ -95,7 +98,7 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
 
   const topfi = changesOf({ kind: "topfi" }, true);
   const topfiRows: SceneRow[] = topfiScene !== sceneKey ? [] : [{ target: "topfi", name: "Topfi", icon: { type: "topfi" }, status: "here",
-    isOn: true, marks: topfi.marks, state: topfi.marks.length > 0 ? null : TOPFI_STATE_TEXT, reason: null, nowhere: null, isNewlyNowhere: false }];
+    isOn: true, marks: topfi.marks, invalid: null, state: topfi.marks.length > 0 ? null : TOPFI_STATE_TEXT, reason: null, nowhere: null, isNewlyNowhere: false }];
 
   const alertRows = alerts.flatMap((alert): SceneRow[] => {
     const { isPlaced, on } = alertInScene(alert, sceneKey);
@@ -104,15 +107,15 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
     if (!status) return [];
     const { marks, saysState } = changesOf(ref, on);
     const isNewlyNowhere = !isPeeking && losesLastPlace(alert, saved.alerts);
-    return [{ target: alert.id, name: alert.name, icon: alertIcon(alert), status, isOn: on, marks,
+    return [{ target: alert.id, name: alert.name, icon: alertIcon(alert), status, isOn: on, marks, invalid: null,
       state: status === "taken_out" ? UNSAVED_CHANGE_TEXT : saysState ? null : on ? PLAYS_HERE_TEXT : OFF_TEXT, reason: null,
       nowhere: status !== "taken_out" && playsNowhere(alert) ? playsNowhereText(isNewlyNowhere) : null, isNewlyNowhere, alert }];
   });
   return [...widgetRows, ...topfiRows, ...alertRows];
 }
 
-const words = ({ marks, state, reason, nowhere }: SceneRow): string[] =>
-  [...marks, state, reason, nowhere].filter((word) => word !== null);
+const words = ({ marks, invalid, state, reason, nowhere }: SceneRow): string[] =>
+  [invalid, ...marks, state, reason, nowhere].filter((word) => word !== null);
 
 /** Wie die Zeile für Vorleser heißt: alles, was sie zeigt, in Worten. */
 export const rowLabel = (row: SceneRow, isMarked = false): string => [row.name, ...words(row), ...(isMarked ? ["gewählt"] : [])].join(", ");

@@ -4,12 +4,12 @@ import {
   WIDGET_LIMIT, WIDGET_NAME_MAX, widgetKindInfo, type WidgetChatState, type WidgetKindInfo, type WidgetView
 } from "../../shared/widgets";
 import { WEB_PAGE_ADDRESS_MAX } from "../../shared/web-page";
+import type { EditorMedia } from "../editor/preview";
 import { ApiError, displayError } from "../data/api";
 import { sceneMessages } from "../sections/channel-errors";
 
 /** Grenzen der Server-Prüfung (`src/shared/hot-words.ts`). */
-const EXTRA_FILLERS_LIMIT = 100;
-const IGNORED_LOGINS_LIMIT = 50;
+export const wordLimits = { extra_fillers: 100, ignored_logins: 50 } as const;
 
 /** Beschriftung der Einstellungen von Hot Words, im Formular und in „Änderungen“. */
 export const hotWordsLabels = {
@@ -32,10 +32,19 @@ export const sizeLabels: Record<TextImageItem["size"], string> = { s: "Klein", m
 export const scheduleText = ({ every_min, for_s }: TextImageSchedule): string =>
   `alle ${String(every_min)} Min. für ${String(for_s)} s`;
 
-/** Unter dem Formular einer fremden Seite. */
-export const webPageHint = "Blende das Widget vor dem Stream einmal ein und sieh in OBS nach: Ob die Seite erscheint, kann Alertwerk "
-  + "nicht erkennen. Jede offene Szene lädt sie einmal. Verschwindet sie beim Ausblenden nicht, ist die Verbindung weg: Blende die "
-  + "Quelle in OBS aus oder lade sie neu. Ihr Betreiber sieht die IP-Adresse deines Stream-Rechners.";
+/** Woran ein Eintrag von „Text und Bild“ zu erkennen ist. */
+export function itemLabel({ text, media_id }: Pick<TextImageItem, "text" | "media_id">, media: readonly EditorMedia[]): string {
+  const [line] = text.trim().split("\n");
+  return line || (media_id === null ? "leer" : media.find(({ id }) => id === media_id)?.name ?? "Bild");
+}
+
+/** Zu einer fremden Seite, je Absatz ein Text. */
+export const webPageHints = [
+  "Blende das Widget vor dem Stream einmal ein und sieh in OBS nach: Ob die Seite erscheint, kann Alertwerk nicht erkennen. Jede offene "
+  + "Szene lädt sie einmal.",
+  "Verschwindet sie beim Ausblenden nicht, ist die Verbindung weg: Blende die Quelle in OBS aus oder lade sie neu.",
+  "Ihr Betreiber sieht die IP-Adresse deines Stream-Rechners."
+] as const;
 export const addressSavedText = "Gespeichert. Blende das Widget einmal ein und sieh in OBS nach, solange du nicht sendest. "
   + "Öffne den Link der Szene dafür nicht im Browser: Die jüngste Seite bekommt die Alerts.";
 export const overlayDeniedText = "Seitenberechtigungen der Browserquelle zu hoch. Wähle in OBS „Lesezugriff auf OBS-Statusinformation“. "
@@ -171,9 +180,9 @@ const fieldTexts: Record<string, string> = {
   "min_persons range": "Eine ganze Zahl von 1 bis 10.",
   "auto_hide_min range": "Eine ganze Zahl von 1 bis 120, oder leer.",
   "extra_fillers text": "Nur ein einzelnes Wort bis 25 Zeichen, kein Link und kein Smiley. Etwas anderes zählt im Chat nie.",
-  "extra_fillers limit_reached": `Höchstens ${String(EXTRA_FILLERS_LIMIT)} Füllwörter.`,
+  "extra_fillers limit_reached": `Höchstens ${String(wordLimits.extra_fillers)} Füllwörter.`,
   "ignored_logins text": "Kein gültiger Login: nur Buchstaben, Ziffern und _, höchstens 25 Zeichen.",
-  "ignored_logins limit_reached": `Höchstens ${String(IGNORED_LOGINS_LIMIT)} Logins.`,
+  "ignored_logins limit_reached": `Höchstens ${String(wordLimits.ignored_logins)} Logins.`,
   "rotate_s range": "Eine ganze Zahl von 3 bis 600.",
   "schedule.every_min range": "Der Abstand ist eine ganze Zahl von 1 bis 240 Minuten.",
   "schedule.for_s range": "Die Dauer ist eine ganze Zahl von 5 bis 3600 Sekunden und kürzer als der Abstand.",

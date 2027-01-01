@@ -49,17 +49,18 @@
 .wg-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 48px;align-items:start}
 .wg-column{display:grid;gap:12px;align-content:start;grid-template-columns:minmax(0,1fr);min-width:0}
 .wg-field{display:grid;gap:4px;align-content:start;min-width:0}
-:is(.wg-field,.wg-text-image .color-field)>label,.wg-label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
+:is(.wg-field,.wg-field-head,:is(.wg-text-image,.scene-content) .color-field)>label,.wg-label,.wg-operators legend{padding:0;color:var(--color-muted);font-size:13px;font-weight:600}
 .wg-input{display:flex;align-items:center;gap:8px;min-width:0}
 .wg-input input{flex:1 1 0;max-width:420px}
-.mt-page .wg-input .wg-number{flex:none;width:72px;font-variant-numeric:tabular-nums}
+:is(.mt-page,.scene-content) .wg-input .wg-number{flex:none;width:72px;font-variant-numeric:tabular-nums}
 .wg-input button{flex:none;height:36px;min-height:36px}
 .wg-input [aria-invalid=true]{border-color:var(--color-danger)}
 .mt-page .wg-help{min-height:20px}
 .wg-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}
+.wg-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .wg-operators{display:flex;flex-wrap:wrap;gap:0 24px;min-width:0;margin:0;padding:0;border:0}
 .wg-operators label{display:flex;align-items:center;gap:8px;min-height:36px;color:var(--color-ink);font-size:14px;cursor:pointer}
-.mt-page .wg-operators input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--color-signal)}
+:is(.mt-page,.scene-content) .wg-operators input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--color-signal)}
 .wg-list{display:grid;gap:4px;min-width:0}
 .wg-list .term-chip>span{min-width:0}
 
@@ -86,7 +87,7 @@
 .image-window::backdrop{background:transparent}
 html:has(.image-window){overflow:hidden}
 .image-window-body{box-sizing:border-box;display:flex;flex-direction:column;gap:8px;height:100%;padding:8px;overflow:hidden}
-.image-window .float-title{flex:none;line-height:32px}
+.image-window.float .float-title{flex:none;line-height:32px}
 .image-search{position:relative;display:block;flex:none}
 .image-search input{box-sizing:border-box;width:100%;height:36px;padding:0 10px 0 34px}
 .image-search>.icon{position:absolute;top:50%;left:11px;transform:translateY(-50%);color:var(--color-muted);pointer-events:none}
@@ -121,7 +122,7 @@ html:has(.image-window){overflow:hidden}
 .wg-style select{height:36px}
 .wg-style .color-field{width:160px;margin:0}
 .wg-style .property-field{display:grid;gap:4px}
-.mt-page .wg-style .property-field input{width:100%;height:36px}
+:is(.mt-page,.scene-content) .wg-style .property-field input{width:100%;height:36px}
 .wg-style .color-field-open{height:36px}
 .wg-background{display:flex;align-items:flex-end;gap:12px}
 .wg-background>.wg-field{width:160px}
@@ -138,7 +139,7 @@ html:has(.image-window){overflow:hidden}
   .wg-form{grid-template-columns:minmax(0,1fr)}
   .wg-add>summary,.wg-add>div button,.wg-operators label,.wg-sentence,.wg-clear,.mt-page .wg-text-image .mt-link,.image-pick .image-pick-link,.image-list [role=option]{min-height:44px}
   .image-search input{height:44px}
-  .image-window .float-title{line-height:44px}
+  .image-window.float .float-title{line-height:44px}
   .image-window.float .float-close{top:8px;right:8px}
   .wg-switch .wg-toggle,.wg-input button,.mt-page .wg-input input{height:44px;min-height:44px}
   .wg-input select,.wg-style select,.wg-style .color-field-open,.mt-page :is(.wg-style .property-field input,.wg-sentence .wg-number){height:44px}

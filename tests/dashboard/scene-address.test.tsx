@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { setWidgetHolds } from "../../src/dashboard/widgets/widget-holds";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
@@ -411,7 +412,7 @@ describe("Sprünge in die Szenen", () => {
 
     it("öffnet rechts die Seite des gewählten Widgets, und „Zurück“ führt in die Szene", async () => {
       const { browser } = await openScene7();
-      openFromScene("widget:8");
+      openFromScene("widget:8", "record-b");
       expect(window.location.hash).toBe("#widgets");
       await waitFor(() => expect(heading()).toHaveTextContent("Banner"));
       expect(nameField()).toHaveValue("Banner");
@@ -424,7 +425,8 @@ describe("Sprünge in die Szenen", () => {
       await openScene7();
       fireEvent.click(row("widget:7"));
       fireEvent.keyDown(frame(), { key: "ArrowRight" });
-      const way = () => screen.getByRole("button", { name: "Unter „Widgets“ einstellen" });
+      act(() => setWidgetHolds({ form: "record-a" }));
+      const way = () => screen.getByRole("button", { name: "Zu „Widgets“" });
       fireEvent.click(way());
       expect(leaveQuestion()).toBe(question);
       expect(window.location.hash).toBe("#szenen/main");
@@ -443,20 +445,21 @@ describe("Sprünge in die Szenen", () => {
       expect(window.location.hash).toBe("#szenen/main");
     });
 
-    it("öffnet es mit Doppelklick auf der Bühne, nicht mit Umschalt", async () => {
+    it("führt mit Doppelklick auf der Bühne in den Inhalt, nicht mit Umschalt, und bleibt in der Szene", async () => {
       await openScene7();
+      const field = () => screen.queryByRole("textbox", { name: "Name, auch im Overlay" });
       fireEvent.doubleClick(frame(), { shiftKey: true });
-      expect(window.location.hash).toBe("#szenen/main");
+      expect(field()).toBeNull();
       fireEvent.doubleClick(frame());
-      expect(window.location.hash).toBe("#widgets");
-      await waitFor(() => expect(nameField()).toHaveValue("Wortliste"));
+      await waitFor(() => expect(field()).toHaveFocus());
+      expect(window.location.hash).toBe("#szenen/main");
     });
 
     it("bleibt stehen, wenn man die Rückfrage zum Entwurf der Szene abbricht", async () => {
       await openScene7();
       fireEvent.click(row("widget:7"));
       fireEvent.keyDown(frame(), { key: "ArrowRight" });
-      openFromScene("widget:7");
+      openFromScene("widget:7", "record-a");
       expect(leaveQuestion()).toBe(question);
       await answerLeave("Abbrechen");
       expect(window.location.hash).toBe("#szenen/main");
@@ -467,17 +470,17 @@ describe("Sprünge in die Szenen", () => {
       const confirm = vi.fn(() => false);
       vi.stubGlobal("confirm", confirm);
       const { browser } = await openScene7();
-      openFromScene("widget:8");
+      openFromScene("widget:8", "record-b");
       await waitFor(() => expect(nameField()).toHaveValue("Banner"));
       fireEvent.change(nameField()!, { target: { value: "Getippt" } });
       await browser.type("#szenen/main");
-      openFromScene("widget:7");
+      openFromScene("widget:7", "record-a");
       await waitFor(() => expect(confirm.mock.calls).toEqual([["„Banner“ hat ungespeicherte Änderungen. Trotzdem das Widget wechseln?"]]));
       expect(window.location.hash).toBe("#widgets");
       expect(nameField()).toHaveValue("Getippt");
       // Dasselbe Widget: keine Frage, die Eingabe steht noch.
       await browser.type("#szenen/main");
-      openFromScene("widget:8");
+      openFromScene("widget:8", "record-b");
       await pause(30);
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(nameField()).toHaveValue("Getippt");

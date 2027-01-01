@@ -1,5 +1,5 @@
 import { WIDGET_NAME_MAX, type WidgetView } from "../../shared/widgets";
-import { addressBlockedText, isAddressBlocked, webPageHint } from "./widget-texts";
+import { addressBlockedText, isAddressBlocked, webPageHints } from "./widget-texts";
 import type { WebPageValues } from "./widget-values";
 import { Field, FieldHelp, problemText, type InputsProps } from "./WidgetField";
 
@@ -46,6 +46,7 @@ export function WebPageBasics({ values, edit, problems, widget, idPrefix = "wg" 
 }
 
 /** Gruppe: Vor dem Stream prüfen. */
-export function WebPageHint() {
-  return <p className="mt-help wg-note">{webPageHint}</p>;
+export function WebPageHint({ isCompact = false }: { isCompact?: boolean }) {
+  return <div className="wg-note">{(isCompact ? webPageHints : [webPageHints.join(" ")]).map((text) =>
+    <p key={text} className="mt-help">{text}</p>)}</div>;
 }

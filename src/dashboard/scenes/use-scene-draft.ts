@@ -17,7 +17,7 @@ import { conflictsOf, keepMine, reconcileDraft, takeTheirs, type Conflict } from
 import { loadSceneContent, saveSceneContent, scenesQueryOptions } from "./scene-data";
 import { applyDraft, bringTopfi, contentBlock, contentElsewhere, contentView, dropRemoved, emptyDraft, holdElement, isBlankDraft, isEmptyDraft,
   placeElement, pruneDraft, refuseContent, requestBody, resizeScene, setAlertOn, setAlertPlaced, setWidgetContent, setWidgetPlaced, setWidgetShown,
-  type ContentView, type HeldElement, type SceneData, type SceneDraft } from "./scene-draft";
+  takenContent, type ContentView, type HeldElement, type SceneData, type SceneDraft, type TakenContent } from "./scene-draft";
 import { widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
 import { conflictText, contentElsewhereText, HELD_IN_WIDGETS_TEXT, notShownText, removedText, saveBlockedText, saveRefusedText, sceneErrorText, unclearText } from "./scene-texts";
@@ -73,6 +73,9 @@ export interface SceneEdits {
    * Feld. `held`: warum hier gerade keiner angenommen wird.
    */
   contentOf: (recordId: string) => ContentView & { held: string | undefined } | null;
+
+  /** Was der Abgleich zuletzt an geändertem Inhalt still von nebenan übernommen hat; jedes Mal ein neues Objekt. */
+  taken: readonly TakenContent[] | null;
 
   /** Es ist bekannt, was es gibt, auch wenn eine Abfrage gescheitert ist. */
   settled: boolean;
@@ -184,6 +187,13 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const { draft: left, removed } = phase.kind === "open" ? dropRemoved(pruned, saved) : { draft: pruned, removed: [] };
     if (left !== kept) setKept(left);
     if (removed.length > 0) setNotice({ text: removedText(removed) });
+  }
+  const [seen, setSeen] = useState(kept);
+  const [taken, setTaken] = useState<readonly TakenContent[] | null>(null);
+  if (seen !== kept) {
+    setSeen(kept);
+    const found = takenContent(seen, kept);
+    if (found.length > 0) setTaken(found);
   }
   // Auch wer die Szene verlässt, hat den Entwurf verworfen.
   useEffect(() => { isAbandoned.current = true; }, [key]);
@@ -455,7 +465,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     keepMine: (recordId) => decide(keepMine, recordId),
     // Auch das Größenfeld zeigt danach den fremden Wert.
     takeTheirs: (recordId) => { decide(takeTheirs, recordId); setDiscards((count) => count + 1); },
-    contentOf, editContent,
+    contentOf, editContent, taken,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
     ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putAlert, putWidget, resize,
     bringTopfi: () => edit(bringTopfi)

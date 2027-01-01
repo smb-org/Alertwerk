@@ -10,7 +10,7 @@ import { clampWidgetPlace } from "../widgets/widget-data";
 import { showBlockedText } from "../widgets/widget-texts";
 import type { Problems, TypedWords } from "../widgets/widget-values";
 import { beginContent, contentObstacle, contentProblems, contentRequest, contestedFields, editContent, isContentBlank, isContentChanged, syncContent,
-  withContent, withRefused, type ContentDraft, type ContentInputs, type ContentPatch } from "./scene-content";
+  takenFields, withContent, withRefused, type ContentDraft, type ContentInputs, type ContentPatch } from "./scene-content";
 import { clampSceneTopfi, type TopfiFrame } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
 
@@ -271,6 +271,24 @@ export function hasRestingContent(draft: SceneDraft, recordId: string): boolean 
   const entry = draft.widgets[recordId];
   return entry?.content !== undefined && !sendsContent(entry) && isContentChanged(entry.content);
 }
+
+/** Ob am Inhalt etwas nicht gilt, abgelehnt wurde oder getippt und noch nicht hinzugefügt ist. */
+export function isContentInvalid(draft: SceneDraft, recordId: string): boolean {
+  const entry = draft.widgets[recordId];
+  return entry !== undefined && sendsContent(entry) &&
+    (contentObstacle(entry.content) !== null || Object.keys(entry.content.refused).length > 0);
+}
+
+/** Felder eines hier geänderten Widgets, die der Abgleich still von nebenan übernommen hat. */
+export interface TakenContent { name: string; fields: readonly string[] }
+
+/** Was zwischen zwei Fassungen des Entwurfs übernommen wurde. */
+export const takenContent = (before: SceneDraft, after: SceneDraft): TakenContent[] =>
+  Object.values(after.widgets).flatMap(({ record_id, content }) => {
+    const earlier = before.widgets[record_id]?.content;
+    const taken = earlier && content && takenFields(earlier, content);
+    return taken && taken.fields.length > 0 ? [taken] : [];
+  });
 
 /** Was gespeichert hier liegt und im Entwurf entfernt ist, wie es gespeichert ist. `applyDraft` lässt es aus. */
 export function removedHere(draft: SceneDraft, saved: SceneData): { alerts: EditorAlert[]; widgets: WidgetView[] } {
