@@ -1,5 +1,6 @@
 /** Das Fenster „Hinzufügen“: was nicht in der Szene liegt, gefiltert, gesucht und geordnet. Reine Funktionen. */
 import type { OverlayInfo } from "../../shared/overlays";
+import { ALERT_LIMIT } from "../../shared/limits";
 import { WIDGET_LIMIT, WIDGET_PLACE_LIMIT, widgetKindInfo, type WidgetKind, type WidgetView } from "../../shared/widgets";
 import { ApiError, displayError, refusedCodes } from "../data/api";
 import type { EditorAlert } from "../editor/preview";
@@ -13,6 +14,7 @@ import { CREATE_ALERT_UNCLEAR_TEXT, CREATE_UNCLEAR_TEXT, lockedText, newKindText
 
 export type AddFilter = "all" | "widgets" | "alerts";
 type AddGroup = "topfi" | "widgets" | "alerts";
+export type NewKind = WidgetKind | "alert";
 
 /** Was sich anlegen lässt, in der Reihenfolge des Fensters. Als `Record`, damit keine Art vergessen wird. */
 const newKinds = (Object.keys({ text_image: true, hot_words: true, web_page: true } satisfies Record<WidgetKind, true>) as WidgetKind[])
@@ -52,7 +54,7 @@ export interface AddEntry {
 
 /** Eine Art unter „Neu anlegen“. */
 export interface AddKind {
-  kind: WidgetKind;
+  kind: NewKind;
   name: string;
   detail: string;
   blocked: string | null;
@@ -113,7 +115,9 @@ export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blocke
       detail: `Alert · ${trigger} · ${whereText(playsNowhere ? [] : (alert.places ?? []).map(({ overlay }) => overlay), scenes, "spielt nirgends")}`,
       blocked: blockedReason(alert.id), terms: ["Alert", trigger] };
   });
-  const kinds = newKinds.map((kind): AddKind => {
+  const alertKind: AddKind = { kind: "alert", name: "Alert", detail: "Mit Vorlage und Auslöser",
+    blocked: alerts.length >= ALERT_LIMIT ? `${String(ALERT_LIMIT)} von ${String(ALERT_LIMIT)} Alerts angelegt` : blockedReason(0), existing: null };
+  const kinds = [alertKind, ...newKinds.map((kind): AddKind => {
     const info = widgetKindInfo(kind)!;
     const count = widgets.filter((widget) => widget.kind === kind).length;
     const entry = { kind, name: info.label, detail: newKindTexts[kind], existing: null };
@@ -124,7 +128,7 @@ export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blocke
     const full = count >= info.max ? kindFullText(info) : widgets.length >= WIDGET_LIMIT ? widgetLimitText : null;
     // Ein neues Widget ist so bereit wie jedes andere.
     return { ...entry, blocked: full ?? blockedReason(widgetTarget({ id: 0 })) };
-  });
+  })];
   return { entries: [...topfi, ...widgetEntries, ...alertEntries], kinds, here };
 }
 
@@ -137,6 +141,6 @@ export function addView({ entries, kinds }: AddStock, filter: AddFilter, query: 
   const widgets = found.filter(({ group }) => group === "widgets");
   const alerts = found.filter(({ group }) => group === "alerts");
   return { entries: filter === "all" ? found : filter === "widgets" ? widgets : alerts,
-    kinds: kinds.filter(({ kind, name }) => finds([name, newKindTexts[kind], "Widget"])),
+    kinds: kinds.filter(({ kind, name, detail }) => finds([name, detail, kind === "alert" ? "Alert" : newKindTexts[kind], ...(kind === "alert" ? [] : ["Widget"])])),
     counts: { all: found.length, widgets: widgets.length, alerts: alerts.length } };
 }

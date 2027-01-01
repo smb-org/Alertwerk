@@ -55,7 +55,7 @@ const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
-export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, role = "manager", sceneRequest, onOpenScene = () => undefined, onOpenScenes = () => undefined,
+export function AlertsSection({ channelId, active = true, editorActive = active, sceneKey = MAIN_SCENE, role = "manager", sceneRequest, sceneBackVersion = 0, onOpenScene = () => undefined, onOpenScenes = () => undefined,
   onOpenAlerts = () => undefined, onOpenRules = () => undefined, leaveForAlert = (_name, open) => open(), onOpenTopfiSettings = () => undefined, onOpenWidget = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts", jump }: {
   channelId: string;
@@ -66,12 +66,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   /** Rolle im Kanal; ohne Angabe die mit den wenigsten Rechten. */
   role?: string;
   sceneRequest?: SceneRequest;
+  sceneBackVersion?: number;
   jump?: Jump;
   activeSection?: "inactive" | "alerts" | "scene";
   onOpenScene?: (target?: SceneTarget, scene?: string) => void;
   /** Zur Liste der Szenen. */
   onOpenScenes?: () => void;
-  onOpenAlerts?: () => void;
+  onOpenAlerts?: (alertId?: number) => void;
   onOpenRules?: () => void;
   /** Ruft `open` auf, sobald man die Szene für diesen Alert verlassen darf, vielleicht erst nach einer Rückfrage. */
   leaveForAlert?: (name: string, open: () => void) => void;
@@ -89,6 +90,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const [pendingIds, setPendingIds] = useState<ReadonlySet<number>>(() => new Set());
   const [deletePending, setDeletePending] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EditorAlert | null>(null);
+  const [sceneBack, setSceneBack] = useState<{ alertId: number; sceneKey: string; sceneName: string; version: number } | null>(null);
   const [manualSavePending, setManualSavePending] = useState(false);
   const [alertReloading, setAlertReloading] = useState(false);
   const pendingIdsRef = useRef(new Set<number>());
@@ -473,7 +475,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
     const current = store.getSnapshot();
     const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
+    const rememberScene = (): void => {
+      if (activeSection === "scene") {
+        const sceneKeyForBack = sceneKey ?? MAIN_SCENE;
+        setSceneBack({ alertId: alert.id, sceneKey: sceneKeyForBack,
+          sceneName: scenesQuery.data?.find(({ key }) => key === sceneKeyForBack)?.name ?? "Erste Szene", version: sceneBackVersion });
+      } else setSceneBack(null);
+    };
     if (alertDirty && current.alert.id === alert.id && current.alert.recordId === alert.record_id) {
+      rememberScene();
       beforeOpen?.();
       editorOpenedByUser.current = true;
       store.actions.setPreview({ playing: false });
@@ -486,6 +496,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         !latestAlert || latestAlert.record_id !== alert.record_id || latestAlert.revision !== alert.revision) return false;
     generation.current += 1;
     editorOpenedByUser.current = true;
+    rememberScene();
     beforeOpen?.();
     clearEditorConflictToast();
     reopenKeptDraftOnAlerts.current = false;
@@ -500,16 +511,25 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     return true;
   }
 
-  function close(): void {
+  function close(): boolean {
     const current = store.getSnapshot();
     const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
-    if (alertDirty && !confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return;
+    if (alertDirty && !confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return false;
     openedPreview.current = null;
     reopenKeptDraftOnAlerts.current = false;
     reopenedKeptDraft.current = false;
     if (alertDirty) discard();
     store.actions.setPreview({ playing: false });
     store.actions.setEditorOpen(false);
+    return true;
+  }
+
+  function closeEditor(): void {
+    if (!close()) return;
+    const target = activeSection === "alerts" && sceneBack?.version === sceneBackVersion ? sceneBack : null;
+    setSceneBack(null);
+    if (!target) return;
+    onOpenScene(target.alertId, target.sceneKey);
   }
 
   async function duplicate(alert: EditorAlert): Promise<void> {
@@ -615,7 +635,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onPlaceTopfi={() => onOpenScene("topfi")} onOpenTopfiSettings={onOpenTopfiSettings}
       scenes={scenesQuery.data} onShowInScene={(alert) => onOpenScene(alert.id, sceneToShow(alert))}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
-        store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()} cropNotice={cropNotice}
+        store={store} media={media} voices={voices} onClose={closeEditor}
+        backLabel={activeSection === "alerts" && snapshot.editorOpen && sceneBack?.version === sceneBackVersion
+          ? `Zurück zu ${sceneBack.sceneName}` : undefined}
+        channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()} cropNotice={cropNotice}
         nowhere={editedAlert && alertNowhereText(editedAlert)} onShowInScene={() => { if (editedAlert) onOpenScene(editedAlert.id, sceneToShow(editedAlert)); }}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}

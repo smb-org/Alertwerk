@@ -1,5 +1,6 @@
 import type { ChatSlotState, RelatedRule, RestoreElement, RestoreIssue, RestoreIssueCode, RestoreLastChange, RestoreRequest,
   RestoreRuleMode } from "../../shared/changes";
+import { RULE_LIMIT } from "../../shared/limits";
 import { RULE_EVENT_TYPES, type RuleConditions, type RuleEventType } from "../../shared/types";
 import { ruleNeedsRemote, validateRule } from "../../rules";
 import { parseJson } from "../helpers";
@@ -14,8 +15,6 @@ import { readElementState } from "./state";
 import { setContent, type RestoreStep, type RuleColumns, type RuleStep } from "./steps";
 import { IdSpace, limit, removedIds, requireState, selected, type RestoreContext, type RestoreSelection, type TargetState } from "./target";
 import type { StateRow } from "./upgrade";
-
-const RULE_LIMIT = 100;
 
 /** A rule that will be written. `deletedAt` and `position` tell where a missing one was. */
 interface PlannedRule {

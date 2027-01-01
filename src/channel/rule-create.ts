@@ -1,4 +1,5 @@
 import { ruleNeedsRemote, validateRule } from "../rules";
+import { RULE_LIMIT } from "../shared/limits";
 import type { ChangeActor } from "../shared/changes";
 import { RULE_EVENT_TYPES, type RuleConditions, type RuleEventType } from "../shared/types";
 import type { ChangeContext } from "./changes/context";
@@ -11,9 +12,6 @@ import { failure, invalid, type StoreFailure } from "./store-failure";
  * A new rule, for every way that creates one: `POST /rules` and the scene that is saved together with the rule of its alert.
  * What follows for the cache, the subscriptions and the slot for chat is up to the caller, after the transaction.
  */
-
-/** So many rules of one type, „Sonst“ included. */
-const RULE_LIMIT = 100;
 
 /** A rule that may be written as it is. */
 export interface NewRule {

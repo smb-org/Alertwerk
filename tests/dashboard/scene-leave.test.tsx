@@ -394,6 +394,47 @@ describe("Dialog beim Verlassen", () => {
   });
 
   describe("„Im Alert-Editor bearbeiten“", () => {
+    it("zeigt den Szenennamen und kehrt aus dem Alert-Editor in die ganze Szene zurück", async () => {
+      await dirtyScene();
+      openFromScene("41");
+      await answer("Speichern");
+      await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
+
+      const back = screen.getByRole("button", { name: "Zurück zu Gaming" });
+      fireEvent.click(back);
+      await waitFor(() => expect(hash()).toBe("#szenen/main"));
+      expect(document.body).not.toHaveAttribute("data-editor-open", "true");
+      expect(row("41")).toHaveAttribute("aria-current", "true");
+    });
+
+    it("zeigt nach einem anderen Bereich beim nächsten Alert wieder „Galerie“", async () => {
+      await dirtyScene();
+      openFromScene("41");
+      await answer("Verwerfen");
+      await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
+
+      act(() => openView("Regeln"));
+      await waitFor(() => expect(document.body).not.toHaveAttribute("data-editor-open", "true"));
+      act(() => openView("Alerts"));
+      fireEvent.click(screen.getByRole("button", { name: "Follow öffnen" }));
+      await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
+      expect(screen.getByRole("button", { name: "Galerie" })).toBeInTheDocument();
+    });
+
+    it("verliert den Szenenweg nach einem Wechsel in einen anderen Bereich", async () => {
+      await dirtyScene();
+      openFromScene("41");
+      await answer("Verwerfen");
+      await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
+
+      fireEvent.change(document.querySelector<HTMLInputElement>("[data-alert-name]")!, { target: { value: "Raid geändert" } });
+      fireEvent.click(viewLink("Szenen"));
+      await waitFor(() => expect(document.body).not.toHaveAttribute("data-editor-open", "true"));
+      act(() => openView("Alerts"));
+      await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
+      expect(screen.getByRole("button", { name: "Galerie" })).toBeInTheDocument();
+    });
+
     it.each(["Verwerfen", "Speichern"] as const)("öffnet nach „%s“ genau den angeklickten Alert", async (name) => {
       await dirtyScene();
       openFromScene("42");

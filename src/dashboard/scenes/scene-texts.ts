@@ -290,7 +290,6 @@ export function groupStateText(on: number, total: number): { text: string; isUni
 export const ADD_LABEL = "Hinzufügen";
 export const EMPTY_SCENE_TEXT = "Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.";
 export const ADD_FOOT_TEXT = "Neues ist sofort angelegt und bleibt in seiner Bibliothek. In der Szene gilt alles erst mit „Speichern“.";
-export const NEW_ALERTS_TEXT = "Neue Alerts legst du unter „Alerts“ an.";
 
 export const addTitle = (scene: string): string => `Zu ${scene} hinzufügen`;
 
@@ -332,6 +331,20 @@ export const createdElsewhereText = (name: string): string => `„${name}“ ist
 export const createdLockedText = (name: string): string =>
   `„${name}“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Es steht unter „Widgets“.`;
 export const CREATE_ALERT_UNCLEAR_TEXT = "Ob der Alert angelegt wurde, ist unklar. Steht er unter „Vorhandenes“, hole ihn von dort dazu.";
+export const CREATE_ALERT_UNCLEAR_AWAY_TEXT = "Ob der Alert angelegt wurde, ist unklar. Sieh unter „Alerts“ nach.";
+export const createdAlertText = (name: string, hasRule: boolean): string =>
+  `„${name}“ angelegt. In der Szene gilt er erst mit „Speichern“.${hasRule ? " Die Regel entsteht dann mit." : ""}`;
+export const createdAlertElsewhereText = (name: string): string => `„${name}“ ist angelegt und steht unter „Alerts“. In die Szene kam er nicht.`;
+export const createdAlertLockedText = (name: string): string =>
+  `„${name}“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Er steht unter „Alerts“.`;
+export function sceneAlertLeaveText(alerts: readonly { name: string; hasRule: boolean }[]): string | undefined {
+  if (alerts.length === 0) return undefined;
+  return alerts.map(({ name, hasRule }) => hasRule
+    ? `Speichern legt „${name}“ in die Szene und legt die Regel an. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.`
+    : `Speichern legt „${name}“ in die Szene. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.`).join(" ");
+}
+export const NO_ALERT_NAME_TEXT = "Gib einen Namen ein.";
+export const ALERT_NAME_LONG_TEXT = "Der Name darf höchstens 80 Zeichen lang sein.";
 /** Nach „Verwerfen“: Neu Angelegtes bleibt. */
 export function staysInLibraryText(names: readonly string[]): string {
   const quoted = names.map((name) => `„${name}“`);
@@ -356,6 +369,8 @@ export function staysInSceneWithoutTriggerText(names: readonly string[]): string
 /** Die Statuszeile nach dem Wählen. */
 export const addedText = (target: "topfi" | "other", name: string): string =>
   target === "topfi" ? "Topfi zieht mit „Speichern“ hierher." : `„${name}“ kommt mit „Speichern“ dazu.`;
+export const RULE_COMES_TEXT = "Regel kommt dazu";
+export const RULE_RESTING_TEXT = "Der Auslöser entsteht erst, wenn der Alert hier an ist.";
 
 /* Das Fenster „Alert testen“. */
 export const TEST_LABEL = "Testen";

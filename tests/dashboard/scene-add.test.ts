@@ -125,7 +125,18 @@ describe("Neu anlegen", () => {
 
   it("bietet jede verfügbare Art mit einem Satz", () => {
     expect(stock().kinds.map(({ kind, name, blocked }) => [kind, name, blocked]))
-      .toEqual([["text_image", "Text und Bild", null], ["hot_words", "Hot Words", null], ["web_page", "Fremde Seite", null]]);
+      .toEqual([["alert", "Alert", null], ["text_image", "Text und Bild", null], ["hot_words", "Hot Words", null], ["web_page", "Fremde Seite", null]]);
+  });
+
+  it("findet den Alert unter Neu anlegen, auch bei der Alerts-Suche", () => {
+    expect(addView(stock(), "all", "mit vorlage").kinds.map(({ kind }) => kind)).toEqual(["alert"]);
+    expect(addView(stock(), "alerts", "alert").kinds.map(({ kind }) => kind)).toEqual(["alert"]);
+  });
+
+  it("sperrt den Alert an der Kanalgrenze mit seinem Zähler", () => {
+    const alerts = Array.from({ length: 100 }, (_, index) => alert(index + 10, `Alert ${String(index)}`, []));
+    expect(kindOf("alert", stock({ alerts }))).toMatchObject({ blocked: "100 von 100 Alerts angelegt" });
+    expect(kindOf("alert", stock({ alerts: alerts.slice(0, -1) })).blocked).toBeNull();
   });
 
   it("holt eine Art, die es nur einmal gibt, von anderswo oder sagt, dass sie hier liegt", () => {
@@ -146,7 +157,7 @@ describe("Neu anlegen", () => {
   });
 
   it("filtert mit der Suche, aber nicht mit dem Filter links", () => {
-    expect(addView(stock(), "alerts", "").kinds).toHaveLength(3);
+    expect(addView(stock(), "alerts", "").kinds).toHaveLength(4);
     expect(addView(stock(), "all", "fremde").kinds.map(({ kind }) => kind)).toEqual(["web_page"]);
     expect(addView(stock(), "all", "widget").kinds).toHaveLength(3);
     expect(addView(stock(), "all", "xyz").kinds).toEqual([]);

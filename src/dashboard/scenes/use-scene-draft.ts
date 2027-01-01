@@ -25,9 +25,10 @@ import { alertInScene, MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-p
 import { connectionOf, isStatusUnknown } from "./scene-connection";
 import { conflictText, contentElsewhereText, GO_TO_ALERTS_LABEL, GO_TO_RULES_LABEL, GO_TO_WIDGETS_LABEL, HELD_IN_WIDGETS_TEXT, notShownText, removedText,
   saveBlockedText, saveRefusedText, sceneErrorText, sceneRuleConflictText, staysInAlertsText, staysInLibraryText,
-  staysInSceneWithoutTriggerText, unclearText } from "./scene-texts";
-import { tellWithWayToWidgets, tellWithWaysToLibraries } from "./scene-library-toast";
-import { addPendingSceneRule, activePendingSceneRules, hasSavedRuleRecord, pendingRuleForAlert, type SavedSceneRule } from "./scene-new-alert";
+  staysInSceneWithoutTriggerText, unclearText, sceneAlertLeaveText } from "./scene-texts";
+import { tellWithWayToAlerts, tellWithWayToWidgets, tellWithWaysToLibraries } from "./scene-library-toast";
+import { addPendingSceneRule, activePendingSceneRules, hasSavedRuleRecord, pendingRuleForAlert, removePendingSceneRule,
+  type SavedSceneRule } from "./scene-new-alert";
 import { commitFocusedField } from "./SceneValues";
 import type { ConfigResponse } from "./use-scene-config";
 import type { ShownScene } from "./use-shown-scene";
@@ -120,6 +121,10 @@ export interface SceneEdits {
   putNewAlert: (alert: EditorAlert, rule?: SceneRule) => boolean;
   /** Eine Meldung mit dem Weg zu diesem Widget unter „Widgets“. */
   tellInLibrary: (widgetId: number, text: string) => void;
+  /** Meldet einen Alert in der Bibliothek mit Weg dorthin. */
+  tellAlertInLibrary: (alertId: number, text: string) => void;
+  /** Nimmt nur den ausstehenden Auslöser zurück. */
+  removePendingAlertRule: (alertRecordId: string) => void;
   /** Topfi zieht beim Speichern hierher. */
   bringTopfi: () => void;
   resize: (size: CanvasSize) => void;
@@ -184,7 +189,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   topfiQuery: UseQueryResult<TopfiResponse>;
   widgetsQuery: UseQueryResult<WidgetView[]>;
   scenesQuery: UseQueryResult<OverlayInfo[]>;
-  onOpenAlerts?: () => void;
+  onOpenAlerts?: (alertId?: number) => void;
   onOpenRules?: () => void;
 }): SceneEdits {
   const queryClient = useQueryClient();
@@ -209,6 +214,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const created = useRef(new Set<string>());
   /** Alerts, die aus dieser Szene stammen und noch nicht darin gespeichert sind. */
   const createdAlerts = useRef(new Set<string>());
+  const [createdAlertsForLeave, setCreatedAlertsForLeave] = useState<{ scene: string; records: ReadonlySet<string> }>(() =>
+    ({ scene: key, records: new Set() }));
   const openWidget = useRef(onOpenWidget);
   useLayoutEffect(() => { openWidget.current = onOpenWidget; });
   const openAlerts = useRef(onOpenAlerts);
@@ -217,6 +224,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   useLayoutEffect(() => { openRules.current = onOpenRules; });
   const tellInLibrary = useCallback((widgetId: number, text: string): void =>
     tellWithWayToWidgets(text, () => openWidget.current(widgetId)), []);
+  const tellAlertInLibrary = useCallback((alertId: number, text: string): void =>
+    tellWithWayToAlerts(text, () => openAlerts.current(alertId)), []);
 
   const { data: alertsData } = alertsQuery;
   const { data: rulesData } = rulesQuery;
@@ -267,6 +276,21 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const connectionUnknown = isStatusUnknown(connectionQuery);
   const liveNote = useMemo(() => sceneLiveNote(draft, saved, connectionQuery.data, connectionUnknown),
     [connectionQuery.data, connectionUnknown, draft, saved]);
+  const leaveNote = useMemo(() => {
+    const records = new Set(Object.values(draft.pendingRules).map(({ alert }) => alert.record_id));
+    if (createdAlertsForLeave.scene === draft.scene) {
+      for (const recordId of createdAlertsForLeave.records) {
+        if (draft.alerts[recordId]?.placed === true) records.add(recordId);
+      }
+    }
+    const alerts = [...records].flatMap((recordId) => {
+      const alert = draft.alerts[recordId] ?? saved.alerts?.find(({ record_id }) => record_id === recordId);
+      const pending = pendingRuleForAlert(draft, recordId);
+      const name = alert?.name ?? pending?.alert_name;
+      return name ? [{ name, hasRule: pending !== undefined && !pending.isResting }] : [];
+    });
+    return sceneAlertLeaveText(alerts);
+  }, [createdAlertsForLeave, draft, saved.alerts]);
 
   // Auch was ruht oder gerade gespeichert wird: Bis der Ausgang feststeht, ändert „Widgets“ nichts daran.
   useLayoutEffect(() => {
@@ -442,6 +466,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     const untriggeredHereNames = [...new Set(untriggeredHere.map(({ name }) => name))].filter((name) => !leftAlertNames.includes(name));
     created.current.clear();
     createdAlerts.current.clear();
+    setCreatedAlertsForLeave({ scene: shownKey, records: new Set() });
     const ways = [
       ...(left.length > 0 ? [{ label: GO_TO_WIDGETS_LABEL, open: () => openWidget.current(left[0]!.id) }] : []),
       ...(leftAlertNames.length > 0 || untriggeredHereNames.length > 0 ? [{ label: GO_TO_ALERTS_LABEL, open: () => openAlerts.current() }] : [])
@@ -474,7 +499,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   // Hintergrund und Größe der ersten Szene teilen sich eine Revision: Zugleich geschrieben, ginge der Hintergrund verloren.
   const invalidReason = saveBlockedText({ isBusy, isBackgroundPending: backgroundPending, isUndecided, block, unshowable });
   useEffect(() => registerDraft("scene", { dirty: isDirty, pending: isPending, valid: invalidReason === undefined, invalidReason,
-    subject, liveNote, save, discard }), [discard, invalidReason, isDirty, isPending, liveNote, save, subject]);
+    subject, liveNote, leaveNote, save, discard }), [discard, invalidReason, isDirty, isPending, leaveNote, liveNote, save, subject]);
 
   const hasMainSize = saved.mainSize !== undefined;
   const sizeOf = (stand: SceneData): CanvasSize | undefined =>
@@ -523,8 +548,16 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
       return rule ? addPendingSceneRule(placed, rule, alert.name) : placed;
     });
     createdAlerts.current.add(alert.record_id);
+    const scene = live.current.draft.scene;
+    setCreatedAlertsForLeave((current) => {
+      const records = current.scene === scene ? new Set(current.records) : new Set<string>();
+      records.add(alert.record_id);
+      return { scene, records };
+    });
     return true;
   }, [edit]);
+  const removePendingAlertRule = useCallback((alertRecordId: string): void =>
+    edit((current) => removePendingSceneRule(current, alertRecordId)), [edit]);
 
   async function retry(): Promise<void> {
     setIsRetrying(true);
@@ -604,7 +637,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     contentOf, editContent, taken,
     settled: !alertsQuery.isPending && !topfiQuery.isPending && !widgetsQuery.isPending,
     ready, isReady, isBusy, isLocked, message, remedy, hold, place, switchOn, putAlert, putWidget, putNewWidget, putNewAlert,
-    tellInLibrary, resize,
+    tellInLibrary, tellAlertInLibrary, removePendingAlertRule, resize,
     bringTopfi: () => edit(bringTopfi)
   };
 }

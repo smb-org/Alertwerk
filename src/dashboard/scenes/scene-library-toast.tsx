@@ -1,6 +1,6 @@
 /** Eine Meldung zu einem Widget, das nur in der Bibliothek steht, mit dem Weg dorthin. */
 import { clearToast, toast } from "../shell/toast";
-import { GO_TO_WIDGETS_LABEL } from "./scene-texts";
+import { GO_TO_ALERTS_LABEL, GO_TO_WIDGETS_LABEL } from "./scene-texts";
 
 export interface LibraryWay { label: string; open: () => void }
 
@@ -11,4 +11,8 @@ export function tellWithWaysToLibraries(text: string, ways: readonly LibraryWay[
 
 export function tellWithWayToWidgets(text: string, open: () => void): void {
   tellWithWaysToLibraries(text, [{ label: GO_TO_WIDGETS_LABEL, open }]);
+}
+
+export function tellWithWayToAlerts(text: string, open: () => void): void {
+  tellWithWaysToLibraries(text, [{ label: GO_TO_ALERTS_LABEL, open }]);
 }

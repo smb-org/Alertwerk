@@ -15,7 +15,9 @@ import { widgetTarget, type SceneRequest, type SceneTarget } from "./scene-geome
 import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { newlyNowhere, sceneRows } from "./scene-rows";
 import { extendSelection, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { addedText, CREATE_UNCLEAR_AWAY_TEXT, createdElsewhereText, createdLockedText, createdText, doneText, inSceneText, playingText, playLoadingText, sceneContentText, takenContentText } from "./scene-texts";
+import { addedText, CREATE_ALERT_UNCLEAR_AWAY_TEXT, CREATE_UNCLEAR_AWAY_TEXT, createdAlertElsewhereText, createdAlertLockedText,
+  createdAlertText, createdElsewhereText, createdLockedText, createdText, doneText, inSceneText, playingText, playLoadingText, sceneContentText,
+  takenContentText } from "./scene-texts";
 import { SceneAddButton } from "./SceneAddButton";
 import { SceneAddDialog, type AddStart } from "./SceneAddDialog";
 import { SceneStatus, SceneTools } from "./SceneBars";
@@ -29,6 +31,8 @@ import { ScenePlayer } from "./ScenePlayer";
 import { SceneTestButton, SceneTestWindow } from "./SceneTestWindow";
 import { useContentPanel, useDrawnWidgets } from "./use-content-panel";
 import { useCreateWidget } from "./use-create-widget";
+import { useCreateAlert } from "./use-create-alert";
+import type { NewAlertSubmit } from "./SceneNewAlertForm";
 import { useSceneColumns } from "./use-scene-columns";
 import type { SceneConfig } from "./use-scene-config";
 import type { SceneEdits } from "./use-scene-draft";
@@ -116,6 +120,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const [adding, setAdding] = useState<{ start?: AddStart } | null>(null);
   const isAdding = adding !== null;
   const creator = useCreateWidget(channelId, active);
+  const alertCreator = useCreateAlert(channelId, active, sceneKey);
   /** Der letzte Handgriff in Worten, für die Statuszeile. */
   const [told, setTold] = useState("");
   /** Was von selbst an oder aus ist; im gespeicherten Stand fehlt es nur vorübergehend. */
@@ -338,12 +343,14 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   function openAdd(): void {
     creator.clearProblem();
+    alertCreator.clearProblem();
     setAdding({});
   }
 
   function closeAdd(): void {
     returnsToButton.current = true;
     creator.clearProblem();
+    alertCreator.clearProblem();
     setAdding(null);
   }
 
@@ -375,6 +382,30 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       if (widget.kind === "text_image") panel.setOpen("setup", true);
       setComing({ target: widgetTarget(widget), isNew: true });
       toast(createdText(widget.name), "hint");
+    }
+  }
+
+  async function createNewAlert({ name: alertName, preset, eventType, ruleRecordId }: NewAlertSubmit): Promise<void> {
+    const result = await alertCreator.create({ name: alertName, preset, ...(eventType ? { eventType } : {}),
+      ...(ruleRecordId ? { ruleRecordId } : {}) });
+    if (!result) return;
+    if ("problem" in result) {
+      if (result.isLeft) toast(result.problem.isUnclear ? CREATE_ALERT_UNCLEAR_AWAY_TEXT : result.problem.text, "error");
+      return;
+    }
+    const { alert, rule, isLeft } = result;
+    if (isLeft) {
+      edits.tellAlertInLibrary(alert.id, createdAlertElsewhereText(alert.name));
+    } else if (!edits.putNewAlert(alert, rule)) {
+      closeAdd();
+      edits.tellAlertInLibrary(alert.id, createdAlertLockedText(alert.name));
+    } else {
+      setAdding(null);
+      setListQuery("");
+      if (!columns.open.list) reveal("list");
+      if (!columns.open.settings) reveal("settings");
+      setComing({ target: alert.id });
+      toast(createdAlertText(alert.name, rule !== undefined), "hint");
     }
   }
 
@@ -446,7 +477,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       isBusy={edits.isBusy} onShowSaved={edits.showSaved} onOpenList={onOpenList}>
       {active && <SceneTestButton ref={testButton} controls={testId} isOpen={test.isOpen} onClick={test.isOpen ? test.close : test.open} />}
     </SceneHead>
-    <SceneWorkspace sceneKey={sceneKey} sceneName={name} inScene={inScene} columns={columns} alerts={alerts} widgets={drawnWidgets} hasTopfi={hasTopfi} media={media}
+    <SceneWorkspace sceneKey={sceneKey} sceneName={name} connection={connection} inScene={inScene} columns={columns} alerts={alerts} widgets={drawnWidgets} hasTopfi={hasTopfi} media={media}
       background={config.background} active={active} edits={edits} selectedId={selectedId} selection={here} picksSeveral={picksSeveral}
       onTargets={onTargets} stageTargets={stageTargets} goneRow={rows.find(({ target, status }) => target === selectedId && status !== "here")}
       topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
@@ -477,7 +508,9 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         content={sceneContentText({ widgets: widgets.length, alerts: alerts.length, hasTopfi })}
         isOwner={role === "owner" || role === "admin"} isHidden={here.length > 0} edits={edits} onOpenList={onOpenList} />} />
     {adding && active && <SceneAddDialog key={adding.start?.target} sceneName={name} start={adding.start} anchor={addButton} onPick={pickAdded} onClose={closeAdd}
-      pending={creator.pending} problem={creator.problem} onCreate={(kind) => { void createNew(kind); }}
+      pending={alertCreator.pending ? "alert" : creator.pending} problem={alertCreator.problem ?? creator.problem}
+      rules={edits.saved.rules} pendingRules={Object.values(edits.draft.pendingRules)}
+      onCreate={(kind) => { void createNew(kind); }} onCreateAlert={(input) => { void createNewAlert(input); }}
       stock={addStock({ sceneKey, scenes, alerts: allAlerts, widgets: allWidgets, topfiScene,
         blockedReason: addBlockedReason(edits) })} />}
   </div>;

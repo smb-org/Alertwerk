@@ -27,6 +27,7 @@ interface AlertEditorProps {
   media: readonly EditorMedia[];
   voices: readonly string[];
   onClose: () => void;
+  backLabel?: string;
   channelId?: string;
   onOpenMedia?: () => void;
   mediaStatus?: "ready" | "loading" | "error";
@@ -53,7 +54,7 @@ const showIssue = (text: string): void => toast(text, "hint");
 const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, alertReloading,
+export function AlertEditor({ store, media, voices, onClose, backLabel = "Galerie", channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, alertReloading,
   onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, backgroundPending, onBackgroundChange, usedBy, cropNotice, nowhere,
   onShowInScene }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
@@ -90,7 +91,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     <div className="editor-top">
     <h1 className="sr-only">Alert bearbeiten</h1>
     <div className="editor-toolbar">
-      <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>Galerie</button>
+      <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>{backLabel}</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
         <input data-alert-name maxLength={80} value={name} title={name} onChange={(event) => store.actions.setName(event.currentTarget.value, "debounced")} /></label>
       <span className="spacer" />

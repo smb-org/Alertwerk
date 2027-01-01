@@ -71,6 +71,7 @@ export function LeaveDialog({ leave }: { leave: LeaveAsk }) {
     {isOpen && <>
       <h2 id={titleId}>{draft?.subject ?? "Die Szene"} hat ungespeicherte Änderungen</h2>
       <p>Speichere oder verwirf sie, bevor du {request.destination} öffnest.</p>
+      {draft?.leaveNote && <p>{draft.leaveNote}</p>}
       {draft?.invalidReason && <p id={reasonId} className="leave-ask-reason">{draft.invalidReason}</p>}
       <footer>
         <button type="button" data-leave-cancel onClick={leave.cancel}>Abbrechen</button>

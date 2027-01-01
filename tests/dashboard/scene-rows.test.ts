@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { emptyDraft, placeAlert, placeWidget, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, applyDraft, bringTopfi, type SceneData,
   type SceneDraft } from "../../src/dashboard/scenes/scene-draft";
 import { conflictsOf } from "../../src/dashboard/scenes/scene-conflicts";
+import { addPendingSceneRule, createSceneRule } from "../../src/dashboard/scenes/scene-new-alert";
 import { newlyNowhere, rowLabel, rowTitle, sceneRows, type SceneRow } from "../../src/dashboard/scenes/scene-rows";
 import { nowhereCountText } from "../../src/dashboard/scenes/scene-texts";
 import type { AlertPlaceInfo } from "../../src/shared/overlays";
@@ -61,6 +62,23 @@ describe("Zeilen der Szene", () => {
     const added = setWidgetPlaced(main(), saved, "w-8", true);
     expect(rowLabel(named(rowsOf(added), "Zitat"))).toBe("Zitat, kommt dazu");
     expect(rowLabel(named(rowsOf(setWidgetShown(added, saved, "w-8", false)), "Zitat"))).toBe("Zitat, kommt dazu, aus");
+  });
+
+  it("zeigt den ausstehenden Auslöser an der Zeile und nennt die noch kommende Regel", () => {
+    const rule = createSceneRule({ id: 1, record_id: "a-1" }, "channel.raid", "rule-created");
+    const row = named(rowsOf(addPendingSceneRule(main(), rule, "Raid")), "Raid");
+    expect(row.icon).toEqual({ type: "alert", event: "channel.raid" });
+    expect(rowLabel(row)).toBe("Raid, Regel kommt dazu");
+  });
+
+  it("nennt die Regel nicht zusätzlich, wenn ein anderer Platz schon geändert ist", () => {
+    const rule = createSceneRule({ id: 1, record_id: "a-1" }, "channel.raid", "rule-created");
+    const draft = addPendingSceneRule(placeAlert(main(), saved, "a-1", { x: 25 }), rule, "Raid");
+    const row = named(rowsOf(draft), "Raid");
+
+    expect(row.marks).toEqual(["neuer Platz"]);
+    expect(rowLabel(row)).toBe("Raid, neuer Platz, spielt hier");
+    expect(rowLabel(row)).not.toContain("Regel kommt dazu");
   });
 
   it("nennen Topfi, der hierher zieht", () => {

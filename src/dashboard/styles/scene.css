@@ -398,6 +398,21 @@ html:has(.scene-add-window){overflow:hidden}
 .scene-add-columns h3{margin:0;font-size:14px;font-weight:700;letter-spacing:0;line-height:18px;text-transform:none}
 .scene-add-new{margin-left:16px;padding-left:16px;border-left:1px solid var(--color-float-rule)}
 .scene-add-new>p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-new-alert{display:grid;align-content:start;gap:8px;min-width:0}
+.scene-new-alert>h3{margin:0;font-size:14px;font-weight:700;line-height:18px}
+.scene-new-alert-field{display:grid;gap:4px;min-width:0;color:var(--color-muted);font-size:12px;font-weight:600;line-height:16px}
+.scene-new-alert-field input,.scene-new-alert-field select{box-sizing:border-box;width:100%;min-width:0;height:36px;min-height:36px;padding:0 10px;font-size:13px}
+.scene-new-alert-field select{padding-right:28px}
+.scene-new-alert-presets{gap:2px}
+.scene-new-alert-presets button{height:32px;min-height:32px;padding:0 10px;font-size:13px}
+.scene-new-alert-presets button[aria-pressed=true]{background:var(--color-ground);color:var(--color-ink)}
+.scene-new-alert-help,.scene-new-alert-error{margin:0;font-size:12px;line-height:16px}
+.scene-new-alert-help{color:var(--color-muted)}
+.scene-new-alert-error{color:var(--color-danger)}
+.scene-new-alert-name input[aria-invalid=true]{border-color:var(--color-danger)}
+.scene-new-alert-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:2px}
+.scene-new-alert-actions .scene-link{height:36px;min-height:36px}
+.scene-new-alert-actions .btn-primary{height:36px;min-height:36px;padding:0 14px;font-size:13px}
 .scene-add-problem{flex:none;margin:0;font-size:13px;line-height:18px}
 .scene-add-filter{margin-left:-4px}
 .scene-add-scroll{position:relative;flex:1;min-height:0;margin:0 -8px 0 -4px}
@@ -423,6 +438,8 @@ html:has(.scene-add-window){overflow:hidden}
   .scene-add-new{margin:0;padding:0;border:0}
   .scene-add-columns h3{display:none}
   .scene-add-search input,.scene-add-window .seg button{height:44px;min-height:44px}
+  .scene-new-alert>h3{display:block}
+  .scene-new-alert-field input,.scene-new-alert-field select,.scene-new-alert-actions :is(.scene-link,.btn-primary){height:44px;min-height:44px}
   .scene-add-body>.float-title{padding-right:44px}
 }
 /* Quer gehaltenes Telefon: Damit Treffer zu sehen sind, rücken die Teile zusammen. */

@@ -1,5 +1,5 @@
 /** Legt einen Alert sofort an; Platz und Regel bleiben bis zum Speichern der Szene ausstehend. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SceneRule } from "../../shared/overlays";
 import type { EditorAlert } from "../editor/preview";
@@ -14,7 +14,7 @@ import type { SceneRuleType } from "../../shared/overlays";
 const ANSWER_MS = 15_000;
 const RELOAD_MS = 3_000;
 
-interface Attempt { isLeft: boolean; name: string | null }
+interface Attempt { isLeft: boolean; name: string | null; sceneKey?: string }
 export type CreateAlertResult = { isLeft: boolean } & ({ alert: EditorAlert; rule?: SceneRule } | { problem: CreateProblem });
 
 async function reloadAlerts(queryClient: ReturnType<typeof useQueryClient>, channelId: string): Promise<void> {
@@ -29,13 +29,17 @@ function isWholeAlert(value: unknown): value is EditorAlert {
     typeof alert.revision === "number" && typeof alert.doc === "object" && alert.doc !== null && Array.isArray(alert.places);
 }
 
-export function useCreateAlert(channelId: string, isActive: boolean) {
+export function useCreateAlert(channelId: string, isActive: boolean, sceneKey?: string) {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<CreateProblem | null>(null);
   const running = useRef<Attempt | null>(null);
   const leave = useRef((): void => { if (running.current) running.current.isLeft = true; });
-  useEffect(() => { if (!isActive) leave.current(); }, [isActive]);
+  const currentScene = useRef(sceneKey);
+  useLayoutEffect(() => {
+    if (!isActive || currentScene.current !== sceneKey) leave.current();
+    currentScene.current = sceneKey;
+  }, [isActive, sceneKey]);
   useEffect(() => leave.current, []);
 
   async function create({ name, preset, eventType, ruleRecordId }: {
@@ -46,7 +50,7 @@ export function useCreateAlert(channelId: string, isActive: boolean) {
     ruleRecordId?: string;
   }): Promise<CreateAlertResult | null> {
     if (!isActive || running.current) return null;
-    const attempt: Attempt = { isLeft: false, name: null };
+    const attempt: Attempt = { isLeft: false, name: null, sceneKey };
     running.current = attempt;
     setPending(true);
     setProblem(null);
@@ -67,7 +71,7 @@ export function useCreateAlert(channelId: string, isActive: boolean) {
         return { alerts: [...current.alerts.filter(({ id }) => id !== created.id), alert] };
       });
       const rule = eventType ? createSceneRule(alert, eventType, ruleRecordId ?? newSceneRuleRecordId()) : undefined;
-      return { alert, ...(rule ? { rule } : {}), isLeft: attempt.isLeft };
+      return { alert, ...(rule ? { rule } : {}), isLeft: attempt.isLeft || attempt.sceneKey !== currentScene.current };
     } catch (error) {
       let reloadTimer: ReturnType<typeof setTimeout> | undefined;
       try {

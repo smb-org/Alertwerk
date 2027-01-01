@@ -5,7 +5,7 @@ import { backStop } from "../../src/dashboard/shell/back-stop";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { clearToast } from "../../src/dashboard/shell/toast";
 import { WIDGET_LIMIT, type WidgetView } from "../../src/shared/widgets";
-import { alertWith, contents, createWidget, discard, irl, openScene, reopened, row, save, saveButton, scene, server, startServer,
+import { alertWith, contents, createWidget, discard, inValues, irl, openScene, reopened, row, save, saveButton, scene, server, startServer,
   widget, removeAt } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -32,9 +32,12 @@ const kind = (id: string) => document.querySelector<HTMLButtonElement>(`dialog [
 const have = () => [...document.querySelectorAll<HTMLButtonElement>("dialog .scene-add-have [data-item]")]
   .map((item) => item.querySelector("strong")!.textContent);
 const posts = () => server.sent.filter(({ method, path }) => method === "POST" && path === "/widgets");
+const alertPosts = () => server.sent.filter(({ method, path }) => method === "POST" && path === "/alerts");
 const toast = () => document.querySelector("[data-toast]")!;
 const problem = () => document.querySelector("dialog [data-add-problem]");
 const nameField = () => document.querySelector<HTMLInputElement>("[data-scene-content] [data-widget-name]");
+const alertName = () => inDialog().getByLabelText("Name") as HTMLInputElement;
+const alertTrigger = () => document.querySelector("[data-scene-new-alert] select")!;
 
 async function open(sceneKey = "main") {
   const view = await openScene(sceneKey);
@@ -55,11 +58,200 @@ const create = async (id: string) => {
 describe("Neu anlegen", () => {
   it("bietet je Art einen Eintrag mit einem Satz, der Satz zu Alerts bleibt", async () => {
     await open();
+    expect(inDialog().getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u })).toBeInTheDocument();
     const group = inDialog().getByRole("group", { name: "Widgets neu anlegen" });
     expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Text und BildText oder Bild an festem Platz", "Hot WordsDie häufigsten Wörter im Chat", "Fremde SeiteSeite eines anderen Dienstes"]);
-    expect(screen.getByRole("dialog")).toHaveTextContent("Neue Alerts legst du unter „Alerts“ an.");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Alerts legst du unter „Alerts“ an.");
     expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Widgets legst du unter");
+  });
+
+  it("zeigt das leere Alert-Formular mit Karte, keinem Auslöser und Name im Fokus", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    expect(inDialog().getByRole("heading", { name: "Neuer Alert" })).toBeInTheDocument();
+    expect(alertName()).toHaveFocus();
+    expect(alertTrigger()).toHaveValue("");
+    expect(inDialog().getByRole("button", { name: "Karte" })).toHaveAttribute("aria-pressed", "true");
+    expect(inDialog().getByText("Ohne Auslöser spielt er nie. Du kannst ihn später unter „Regeln“ wählen.")).toBeInTheDocument();
+  });
+
+  it("lässt „Noch nichts“ zu, während die Regeln noch laden", async () => {
+    server.misread = (path) => path === "/rules" ? new Promise<Response>(() => undefined) : null;
+    await open();
+    fireEvent.click(kind("alert"));
+    expect(alertTrigger()).toBeDisabled();
+    fireEvent.change(alertName(), { target: { value: "Ohne Auslöser" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(alertPosts()).toHaveLength(1);
+    expect(server.sceneRules).toEqual([]);
+  });
+
+  it("schließt ein ausgefülltes Formular mit Escape ohne Anlage oder Rückfrage", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Nicht anlegen" } });
+    fireEvent.keyDown(alertName(), { key: "Escape" });
+    expect(dialog()).toBeNull();
+    expect(alertPosts()).toEqual([]);
+    expect(addButton()).toHaveFocus();
+  });
+
+  it("behält Formular und Auswahl, während Alerts neu geladen werden", async () => {
+    const { client } = await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    await act(async () => { await client.invalidateQueries({ queryKey: keys.alerts("1234") }); });
+    expect(alertName()).toHaveValue("Geburtstag");
+    expect(alertTrigger()).toHaveValue("channel.raid");
+    expect(alertName()).toHaveFocus();
+  });
+
+  it("nennt die gemeinsame Reihenfolge für verschenkte Subs in der Hilfezeile", async () => {
+    server.sceneRules = [{ record_id: "sub-rule", event_type: "alertwerk.sub", position: 0, include_gifts: true }];
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertTrigger(), { target: { value: "channel.subscription.gift" } });
+    expect(screen.getByRole("dialog")).toHaveTextContent("Verschenkte Subs werden auch vor Sub-Regeln geprüft, die dafür gelten.");
+  });
+
+  it("erlaubt bis zu hundert Regeln derselben Art und zählt den ausstehenden Auslöser dazu", async () => {
+    server.sceneRules = Array.from({ length: 99 }, (_, index) => ({ record_id: `raid-${String(index)}`,
+      event_type: "channel.raid", position: index }));
+    await open();
+    fireEvent.click(kind("alert"));
+    expect(inDialog().getByRole("option", { name: "Raid" })).toBeEnabled();
+    fireEvent.change(alertName(), { target: { value: "Hundertster Raid Alert" } });
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+
+    fireEvent.click(addButton());
+    fireEvent.click(kind("alert"));
+    expect(inDialog().getByRole("option", { name: /Raid.*Liste voll/u })).toBeDisabled();
+  });
+
+  it("zählt beim Geschenk-Auslöser keine Sub-Regeln mit Geschenkflag zur Grenze", async () => {
+    server.sceneRules = Array.from({ length: 100 }, (_, index) => ({ record_id: `sub-${String(index)}`,
+      event_type: "alertwerk.sub", position: index, include_gifts: true }));
+    await open();
+    fireEvent.click(kind("alert"));
+    expect(inDialog().getByRole("option", { name: "Verschenkte Subs" })).toBeEnabled();
+  });
+
+  it("sperrt genau hundert gespeicherte Regeln derselben Art", async () => {
+    server.sceneRules = Array.from({ length: 100 }, (_, index) => ({ record_id: `raid-${String(index)}`,
+      event_type: "channel.raid", position: index }));
+    await open();
+    fireEvent.click(kind("alert"));
+    expect(inDialog().getByRole("option", { name: /Raid.*Liste voll/u })).toBeDisabled();
+  });
+
+  it("legt Alert und Regel an, lässt beides bis zum Szenen-Speichern aus und nennt den Auslöser", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    expect(screen.getByRole("dialog")).toHaveTextContent("Legt mit „Speichern“ die Regel „Bei Raid“ an. Sie gilt für jeden Raid, den keine Regel darüber fängt; bis dahin spielt dein bisheriger Alert.");
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(alertPosts()).toHaveLength(1);
+    expect(alertPosts()[0]!.body).toMatchObject({ name: "Geburtstag", expected_revision: 0 });
+    const made = server.alerts.at(-1)!;
+    expect(row(String(made.id))).toHaveAttribute("aria-current", "true");
+    expect(row(String(made.id))).toHaveTextContent("kommt dazu");
+    expect(toast()).toHaveTextContent("„Geburtstag“ angelegt. In der Szene gilt er erst mit „Speichern“. Die Regel entsteht dann mit.");
+    expect(contents()).toEqual([]);
+    expect(server.sceneRules).toEqual([]);
+    expect(document.querySelector("[data-scene-values]")).toHaveTextContent("Ausgelöst durch Raid, sobald gespeichert ist.");
+    expect(inValues().getByRole("button", { name: "Auslöser zurücknehmen" })).toBeInTheDocument();
+    await save();
+    expect(server.sceneRules).toHaveLength(1);
+    expect(contents()[0]!.rules).toMatchObject([{ event_type: "channel.raid", name: "Bei Raid" }]);
+  });
+
+  it("zeigt Auslöser an der Zeile und rechts, samt Hinweis bei geschlossener Szene", async () => {
+    await open("main");
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    const made = server.alerts.at(-1)!;
+    expect(row(String(made.id))!.querySelector("[data-event-kind]")).not.toBeNull();
+    const values = document.querySelector("[data-scene-values]")!;
+    expect(values).toHaveTextContent("Alert · Raid");
+    expect(values).toHaveTextContent("Ausgelöst durch Raid, sobald gespeichert ist.");
+    expect(values).toHaveTextContent("Gaming ist gerade nicht in OBS geöffnet. Solange das so ist, ist der Alert nicht zu sehen.");
+  });
+
+  it("behält die Art des ausstehenden Auslösers, wenn der Alert in der Szene ruht", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Ruhender Alert" } });
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    fireEvent.click(inValues().getByRole("switch"));
+    const values = document.querySelector("[data-scene-values]")!;
+    expect(values).toHaveTextContent("Alert · Raid");
+    expect(values).toHaveTextContent("Der Auslöser entsteht erst, wenn der Alert hier an ist.");
+  });
+
+  it("nimmt den Auslöser zurück und behält den Alert im Entwurf", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Ohne Regel" } });
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    const made = server.alerts.at(-1)!;
+    fireEvent.click(inValues().getByRole("button", { name: "Auslöser zurücknehmen" }));
+    expect(row(String(made.id))).toHaveTextContent("kommt dazu");
+    expect(document.querySelector("[data-scene-values]")).toHaveTextContent("In keiner Regel.");
+    await save();
+    expect(server.alerts.some(({ id }) => id === made.id)).toBe(true);
+    expect(server.sceneRules).toEqual([]);
+  });
+
+  it("meldet leere und zu lange Namen direkt am Feld", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    expect(inDialog().getByRole("alert")).toHaveTextContent("Namen");
+    fireEvent.change(alertName(), { target: { value: "A".repeat(81) } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    expect(inDialog().getByRole("alert")).toHaveTextContent("80 Zeichen");
+    expect(alertPosts()).toEqual([]);
+  });
+
+  it("zeigt den Fehler für einen belegten Namen am Feld und behält die Eingabe", async () => {
+    server.refuse = (call) => call.path === "/alerts" ? Response.json({ error: "alert_name_exists" }, { status: 409 }) : null;
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(alertName()).toHaveAttribute("aria-invalid", "true"));
+    expect(alertName().getAttribute("aria-describedby")).not.toBeNull();
+    expect(alertName()).toHaveValue("Geburtstag");
+    expect(alertName()).toHaveAttribute("aria-invalid", "true");
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("legt auch mit Doppelklick nur einen Alert an", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Einmalig" } });
+    const release = holdWrites();
+    const submit = inDialog().getByRole("button", { name: "Anlegen" });
+    fireEvent.click(submit, { detail: 1 });
+    fireEvent.click(submit, { detail: 2 });
+    expect(alertPosts()).toHaveLength(1);
+    await release();
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(alertPosts()).toHaveLength(1);
   });
 
   it("legt sofort an, nimmt es nur in den Entwurf, wählt es und setzt den Fokus ins Namensfeld", async () => {

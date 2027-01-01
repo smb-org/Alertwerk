@@ -45,7 +45,8 @@ export const server = {
   mainSize: { w: 1920, h: 1080 },
   media: [] as EditorMedia[],
   rules: [] as EditorPreviewRule[] | undefined,
-  sceneRules: [] as Array<{ record_id?: string; event_type?: string; always_actions?: Array<{ type?: string; alert_id?: number }>;
+  sceneRules: [] as Array<{ record_id?: string; event_type?: string; position?: number; is_fallback?: boolean; include_gifts?: boolean;
+    always_actions?: Array<{ type?: string; alert_id?: number }>;
     choices?: Array<{ actions?: Array<{ type?: string; alert_id?: number }> }> }>,
   mediaStatus: "ready" as "ready" | "loading" | "error",
   sent: [] as Sent[],
@@ -57,7 +58,7 @@ export const server = {
   loseAfterWrite: false,
   /** Beantwortet jeden Leseaufruf anders. */
   misread: null as ((path: string) => Response | Promise<Response> | null) | null,
-  topfiSettingsOpened: 0, alertsOpened: 0, rulesOpened: 0, widgetsOpened: [] as number[]
+  topfiSettingsOpened: 0, alertsOpened: 0, alertIdsOpened: [] as number[], rulesOpened: 0, widgetsOpened: [] as number[]
 };
 
 /** Der Entwurf des offenen Editors, für das, was noch kein Feld hat. */
@@ -128,7 +129,7 @@ export function startServer(): void {
     alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: false, place: null }])],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
     topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, media: [], rules: [], mediaStatus: "ready", sent: [], reads: [], gate: null, refuse: null,
-    misread: null, loseAfterWrite: false, sceneRules: [], topfiSettingsOpened: 0, alertsOpened: 0, rulesOpened: 0, widgetsOpened: []
+    misread: null, loseAfterWrite: false, sceneRules: [], topfiSettingsOpened: 0, alertsOpened: 0, alertIdsOpened: [], rulesOpened: 0, widgetsOpened: []
   } satisfies typeof server);
   vi.mocked(confirmLive).mockReset().mockReturnValue(true);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -189,8 +190,10 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const shown = list?.find(({ key }) => key === sceneKey);
   const edits = useSceneDraft({ channelId: "1234", store: ownStore, active: true, backgroundPending: config.backgroundPending,
     shown: { key: sceneKey, state: shown || sceneKey === "main" ? "ready" : list ? "gone" : "loading" },
-    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery, onOpenWidget: openWidget, onOpenRules: () => { server.rulesOpened += 1; } });
-  const createAlert = useCreateAlert("1234", sceneKey === "irl");
+    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery, onOpenWidget: openWidget,
+    onOpenAlerts: (id) => { server.alertsOpened += 1; if (id !== undefined) server.alertIdsOpened.push(id); },
+    onOpenRules: () => { server.rulesOpened += 1; } });
+  const createAlert = useCreateAlert("1234", true, sceneKey);
   useEffect(() => { editor.edits = edits; editor.createAlert = createAlert; });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}

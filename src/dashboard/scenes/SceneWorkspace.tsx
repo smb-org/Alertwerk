@@ -7,6 +7,7 @@ import type { WidgetPlace, WidgetView } from "../../shared/widgets";
 import { arrowStep } from "../editor/layer-actions";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
 import type { SceneBackground } from "../editor/SceneBackground";
+import type { SceneConnection } from "./scene-connection";
 import { goToRow } from "./scene-focus";
 import { alertFrameIn, alertGeometry, aspectOfWidget, boxGeometry, isWidgetTarget, parseTarget, widgetTarget, type SceneTarget } from "./scene-geometry";
 import { widgetInScene } from "./scene-places";
@@ -26,6 +27,7 @@ import { useSceneOutline } from "./use-scene-outline";
 interface SceneWorkspaceProps {
   sceneKey: string;
   sceneName: string;
+  connection?: SceneConnection;
   /** „in Gaming“ */
   inScene: string;
   columns: SceneColumns;
@@ -88,7 +90,7 @@ const nothing: SceneSelection = [];
 const noneChosen = { selection: nothing, selectedId: null, isReady: () => false };
 
 /** Eigene Komponente, damit eine Geste Liste, Zeilen und Einstellungen der Szene nicht neu zeichnet. */
-export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
+export function SceneWorkspace({ sceneKey, sceneName, connection, inScene, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
   picksSeveral, onTargets, stageTargets: staged, goneRow, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onEditWidget,
   onOpenTopfiSettings, onSwitch, onTakeOut, onPutBack, onDropChange, chosenName, list, barAction, announcement, status, notice, tools, sceneSettings,
   widgetContent, player, isPlaying, testWindow }: SceneWorkspaceProps) {
@@ -194,9 +196,9 @@ export function SceneWorkspace({ sceneKey, sceneName, inScene, columns, alerts, 
       ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inScene}
         isLocked={isLocked} onSwitch={(on) => onSwitch(chosenAlerts.map(({ id }) => id), on)} onTakeOut={onTakeOut} />
       : goneRow ? <SceneGone row={goneRow} draft={edits.draft} sceneName={sceneName} isLocked={isLocked} onPutBack={onPutBack} onDropChange={onDropChange} />
-      : selectedId !== null && <SceneValues {...shared} sceneKey={sceneKey} scenes={edits.scenes} saved={edits.saved}
+      : selectedId !== null && <SceneValues {...shared} sceneKey={sceneKey} sceneName={sceneName} connection={connection} scenes={edits.scenes} saved={edits.saved} draft={edits.draft}
         onSwitch={onSwitch} mainSize={mainSize} media={media} active={active} onTargets={onTargets} onTakeOut={onTakeOut}
-        onOpen={onOpen} widgetContent={widgetContent} onOpenTopfiSettings={onOpenTopfiSettings} />}
+        onOpen={onOpen} widgetContent={widgetContent} onOpenTopfiSettings={onOpenTopfiSettings} removePendingAlertRule={edits.removePendingAlertRule} />}
   </section>;
 
   // In einer Spalte steht die Bühne oben, auch für die Tabulatortaste.

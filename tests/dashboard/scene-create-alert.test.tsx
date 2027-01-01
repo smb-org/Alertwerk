@@ -1,9 +1,10 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { confirmLive, type SaveResult } from "../../src/dashboard/shell/live-ask";
 import { keys } from "../../src/dashboard/data/keys";
 import { createSceneRule } from "../../src/dashboard/scenes/scene-new-alert";
+import { createdAlertLockedText, sceneAlertLeaveText } from "../../src/dashboard/scenes/scene-texts";
 import { alertWith, editor, openScene, save, server, startServer } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -30,6 +31,42 @@ async function createPendingAlert(eventType: "channel.raid" | "channel.follow" =
 }
 
 describe("neuer Alert aus einer Szene", () => {
+  it("führt mit tellAlertInLibrary aus der Meldung zum gewählten Alert", async () => {
+    await openScene("irl");
+    act(() => editor.edits!.tellAlertInLibrary(47, createdAlertLockedText("Geburtstag")));
+    const message = document.querySelector<HTMLElement>("[data-toast]")!;
+    expect(message).toHaveTextContent("„Geburtstag“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Er steht unter „Alerts“.");
+    fireEvent.click(within(message).getByRole("button", { name: "Zu „Alerts“" }));
+    expect(server.alertsOpened).toBe(1);
+    expect(server.alertIdsOpened).toEqual([47]);
+  });
+
+  it("verspricht bei einem vorhandenen Alert mit Regel nichts über die Bibliothek", async () => {
+    server.sceneRules = [{ record_id: "existing-rule", event_type: "channel.raid", position: 0,
+      always_actions: [{ type: "alert", alert_id: 41 }] }];
+    await openScene("main");
+    act(() => editor.edits!.putAlert(server.alerts[0]!, true));
+
+    expect(getDraftSnapshot().get("scene")?.leaveNote).toBeUndefined();
+  });
+
+  it("nennt einen neuen Alert ohne Auslöser im Verlassen-Dialog", async () => {
+    await openScene("irl");
+    const result = await act(async () => editor.createAlert!.create({ name: "Ohne Auslöser", preset: "card" }));
+    if (!result || !("alert" in result)) throw new Error("Der Alert wurde nicht angelegt.");
+    act(() => { editor.edits!.putNewAlert(result.alert); });
+
+    expect(getDraftSnapshot().get("scene")?.leaveNote)
+      .toBe("Speichern legt „Ohne Auslöser“ in die Szene. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.");
+  });
+
+  it("nennt eine neue Platzierung in der Szene, ohne sie als dort gespeichert zu bezeichnen", () => {
+    expect(sceneAlertLeaveText([{ name: "Geburtstag", hasRule: true }]))
+      .toBe("Speichern legt „Geburtstag“ in die Szene und legt die Regel an. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.");
+    expect(sceneAlertLeaveText([{ name: "Geburtstag", hasRule: false }]))
+      .toBe("Speichern legt „Geburtstag“ in die Szene. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.");
+  });
+
   it("legt ihn sofort in der Bibliothek an und speichert Platz und Regel zusammen", async () => {
     await openScene("irl");
     const ruleReads = server.reads.filter((path) => path === "/rules").length;
@@ -39,6 +76,8 @@ describe("neuer Alert aus einer Szene", () => {
     expect(server.sent).toEqual([{ method: "POST", path: "/alerts", body: expect.objectContaining({ name: "Neuer Alert", expected_revision: 0 }) }]);
     expect(server.sceneRules).toEqual([]);
     expect(server.reads.filter((path) => path === "/rules")).toHaveLength(ruleReads);
+    expect(getDraftSnapshot().get("scene")?.leaveNote)
+      .toBe("Speichern legt „Neuer Alert“ in die Szene und legt die Regel an. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.");
 
     await save();
 

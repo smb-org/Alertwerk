@@ -4,6 +4,7 @@ import { SCENE_RULE_TYPES, type SceneRule, type SceneRuleType } from "../../shar
 import type { AlertDocument } from "../../shared/types";
 import type { EditorAlert } from "../editor/preview";
 import { eventLabels } from "../labels";
+import { rulesForEvaluation, type GiftMergeRule } from "../../shared/gift-rules";
 import type { SceneData, SceneDraft } from "./scene-draft";
 import { alertInScene } from "./scene-places";
 
@@ -21,6 +22,38 @@ export function createSceneAlertDocument(preset: SceneAlertPreset, eventType?: S
   const document = preset === "banner" ? createStandardAlertDocument()
     : structuredClone(STARTER_COMPOSITIONS.find(({ id }) => id === "sub")!.doc);
   if (preset === "card") document.layers = document.layers.filter((layer) => layer.id !== "months");
+  const setLayer = (id: string, values: Record<string, unknown>): void => {
+    const layer = document.layers.find((candidate) => candidate.id === id);
+    if (layer) Object.assign(layer, values);
+  };
+  if (preset === "card") {
+    document.frame = { w: 1920, h: 1296, x: 27.5, y: 4.5, sw: 45 };
+    setLayer("frame", { x: 5.56, y: 4.63, w: 88.89, h: 88.89,
+      border: { color: "#e9a23b", width_pct: 0.65 }, glow: { color: "#e9a23b33", blur_pct: 1.85, spread_pct: 0.93 } });
+    setLayer("panel", { x: 7.78, y: 8.33, w: 84.44, h: 81.48,
+      border: { color: "#ece9e233", width_pct: 0.28 } });
+    setLayer("avatar", { x: 40, y: 11, w: 20, h: 30, ring: { color: "#ece9e2", width_pct: 0.83 } });
+    setLayer("title", { x: 8, y: 43, w: 84, h: 14, size_pct: 5.19, max_lines: 2,
+      shadow: { color: "#17181bcc", blur_pct: 2.22, dx_pct: 0, dy_pct: 0.37 } });
+    setLayer("name", { x: 8, y: 61, w: 84, h: 12, size_pct: 9.63,
+      stroke: { color: "#17181b", width_pct: 0.22 } });
+    setLayer("event", { x: 8, y: 77, w: 84, h: 9, size_pct: 4.44 });
+    setLayer("speech", { x: 81.11, y: 15.74, w: 8.89, h: 12.96 });
+  } else {
+    document.frame = { w: 1216, h: 234, x: 12, y: 66, sw: 76 };
+    setLayer("fade", { x: -15.79, y: -7.69, w: 131.58, h: 138.46 });
+    setLayer("panel", { x: 0, y: 0, w: 100, h: 100,
+      border: { color: "#e9a23b", width_pct: 1.08 } });
+    setLayer("avatar", { x: 3.95, y: 13.46, w: 13.68, h: 40,
+      ring: { color: "#e9a23b", width_pct: 2.12 } });
+    setLayer("title", { x: 20.39, y: 9.62, w: 52.63, h: 17.31, size_pct: 14.23,
+      shadow: { color: "#17181bcc", blur_pct: 4.62, dx_pct: 0, dy_pct: 0.77 } });
+    setLayer("name", { x: 20.39, y: 28.85, w: 52.63, h: 28.85, size_pct: 22.69,
+      stroke: { color: "#17181b", width_pct: 0.54 } });
+    setLayer("message", { x: 20.39, y: 59.62, w: 68.42, h: 38.46, size_pct: 9.23,
+      bg: { color: "#17181bdc", radius_pct: 4.62, pad_pct: 3.85 } });
+    setLayer("speech", { x: 92.76, y: 65.38, w: 5.26, h: 26.92 });
+  }
   const title = document.layers.find((layer) => layer.id === "title");
   if (title?.type === "text") title.text = eventType ? eventLabels[eventType]! : "ALERT";
   return document;
@@ -42,8 +75,29 @@ export interface PendingSceneRule extends SceneRule {
 export interface SavedSceneRule {
   record_id?: string;
   event_type?: string;
+  position?: number;
+  is_fallback?: boolean;
+  include_gifts?: boolean;
   always_actions?: Array<{ type?: string; alert_id?: number }>;
   choices?: Array<{ actions?: Array<{ type?: string; alert_id?: number }> }>;
+}
+
+type OrderedSceneRule = SavedSceneRule & GiftMergeRule;
+
+/** Nutzt für verschenkte Subs dieselbe Reihenfolge wie die Auswertung. */
+export function rulesForSceneTrigger(type: string, rules: readonly SavedSceneRule[]): OrderedSceneRule[] {
+  const read = (eventType: string | null): OrderedSceneRule[] => rules.filter((rule) => rule.event_type === eventType)
+    .map((rule) => ({ ...rule, position: rule.position ?? 0, is_fallback: rule.is_fallback ?? false, include_gifts: rule.include_gifts ?? false }))
+    .sort((left, right) => left.position - right.position);
+  return rulesForEvaluation(type, read);
+}
+
+export function removePendingSceneRule(draft: SceneDraft, alertRecordId: string): SceneDraft {
+  const pending = pendingRuleForAlert(draft, alertRecordId);
+  if (!pending) return draft;
+  const pendingRules = { ...draft.pendingRules };
+  delete pendingRules[pending.record_id];
+  return { ...draft, pendingRules };
 }
 
 export function addPendingSceneRule(draft: SceneDraft, rule: SceneRule, alertName: string): SceneDraft {
