@@ -172,7 +172,7 @@ describe("overlay capabilities", () => {
 
   it.each([
     ["not an array", "trim"],
-    ["too many entries", Array.from({ length: 9 }, () => "trim")],
+    ["too many entries", Array.from({ length: 13 }, () => "trim")],
     ["upper case", ["Trim"]],
     ["too long", ["a".repeat(17)]],
     ["not a string", [1]]
@@ -349,6 +349,10 @@ describe("overlay capabilities for web pages", () => {
     expect(verdict(page("web_page"))).toEqual([true, false, false]);
     expect(verdict(page("widgets", "web_page", "web_page_denied"))).toEqual([false, true, false]);
     expect(overlayWidgetDenied(page("widgets", "web_page_denied"), "hot_words")).toBe(false);
+  });
+
+  it("takes up to twelve entries, more than a page sends today", () => {
+    expect(isValidCaps(Array.from({ length: 12 }, () => "trim"))).toBe(true);
   });
 
   it("takes the eight that a page sends at most", () => {

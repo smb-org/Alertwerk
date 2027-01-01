@@ -1,7 +1,11 @@
 /** Version the migrations of this state lead to. */
 export const SCHEMA_VERSION = 22;
-/** Highest stored version this state starts on without migrating. It tolerates none above its own. */
-export const SCHEMA_TOLERATED_VERSION = 22;
+/**
+ * Highest stored version this state starts on without migrating. Tolerated is exactly what 23 adds: two tables that this
+ * state does not read (`subathon_run`, `subathon_entry`), so a revert from 23 keeps channels working. This is not a
+ * general rule that one version more is always fine.
+ */
+export const SCHEMA_TOLERATED_VERSION = 23;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,

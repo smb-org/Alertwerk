@@ -8,10 +8,13 @@ export const KNOWN_OVERLAY_CAPS =
   ["trim", "after_voice", "voice_parts", "widgets", "text_image", "volume", "web_page", "web_page_denied", "obs"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
-/** A page sends at most 8: all of the above, of `web_page` and `web_page_denied` only one. */
-const MAX_CAPS = 8;
+/**
+ * A page sends at most 8 of the above, of `web_page` and `web_page_denied` only one. The room above that lets a page of a
+ * later version name more after a revert.
+ */
+const MAX_CAPS = 12;
 
-/** Whether `hello.caps` has the allowed shape: at most 8 entries of lowercase letters and `_`, 16 characters each. */
+/** Whether `hello.caps` has the allowed shape: at most 12 entries of lowercase letters and `_`, 16 characters each. */
 export function isValidCaps(value: unknown): boolean {
   return Array.isArray(value) && value.length <= MAX_CAPS &&
     value.every((entry) => typeof entry === "string" && CAP_NAME.test(entry));
