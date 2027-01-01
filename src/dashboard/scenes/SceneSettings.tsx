@@ -16,6 +16,7 @@ import { MAIN_SCENE, sceneOfTopfi } from "./scene-places";
 import { MAIN_KEEPS_TEXT, TOPFI_BLOCKS_DELETE_TEXT } from "./scene-texts";
 import { SceneSize } from "./SceneSize";
 import { SceneState } from "./SceneState";
+import { SettingsHead } from "./SettingsHead";
 import { SceneUrlField, useSceneUrlCopy } from "./SceneUrl";
 import { useDeleteScene } from "./use-delete-scene";
 import type { SceneEdits } from "./use-scene-draft";
@@ -115,10 +116,7 @@ export function SceneSettings({ channelId, sceneKey, name, content, info, connec
   }
 
   return <div className="scene-settings" data-scene-own-settings hidden={isHidden}>
-    <div className="scene-settings-head">
-      <Icon name="scenes" />
-      <div><h2 title={name} tabIndex={-1} data-settings-heading>{name}</h2><p>{content}</p></div>
-    </div>
+    <SettingsHead icon={<Icon name="scenes" />} name={name} detail={content} />
     <div className="scene-settings-name">
       {isRenaming ? <form className="scene-rename" onSubmit={(event) => { void rename(event); }}>
         <input ref={inputRef} type="text" aria-label="Name der Szene" autoComplete="off" maxLength={OVERLAY_NAME_MAX} value={draft}

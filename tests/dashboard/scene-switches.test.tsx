@@ -177,7 +177,7 @@ describe("Was den Stream nicht berührt", () => {
   });
 });
 
-describe("Hinzufügen und Herausnehmen", () => {
+describe("Hinzufügen und Entfernen", () => {
   const quote = (places: Parameters<typeof widget>[0]) => widget(places, { id: 8, record_id: "record-b", name: "Zitat" });
 
   it("legt ein Widget auf den Startplatz hierher, eingeblendet, soweit es geht, und wählt es", async () => {
@@ -214,7 +214,7 @@ describe("Hinzufügen und Herausnehmen", () => {
     server.widgets = [widget([inBoth[0]!])];
     await openScene("irl");
     fireEvent.click(button("Hinzufügen: Wortliste"));
-    fireEvent.click(button("Herausnehmen: Wortliste"));
+    fireEvent.click(button("Entfernen: Wortliste"));
     expect(away("widget:7")).not.toBeNull();
     expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
   });
@@ -223,7 +223,7 @@ describe("Hinzufügen und Herausnehmen", () => {
     server.widgets = [widget(inBoth), quote(inBoth)];
     await openScene("irl");
     fireEvent.click(row("widget:7")!);
-    const out = button("Herausnehmen: Wortliste");
+    const out = button("Entfernen: Wortliste");
     out.focus();
     fireEvent.click(out);
     expect(away("widget:7")).not.toBeNull();
@@ -250,7 +250,7 @@ describe("Hinzufügen und Herausnehmen", () => {
     await openScene("irl");
     for (const [id, name] of [["widget:7", "Wortliste"], ["widget:8", "Zitat"]] as const) {
       fireEvent.click(row(id)!);
-      fireEvent.click(button(`Herausnehmen: ${name}`));
+      fireEvent.click(button(`Entfernen: ${name}`));
     }
     await save();
     expect(server.widgets.map(({ places }) => places)).toEqual([[inBoth[0]], [inBoth[0]]]);
@@ -260,20 +260,20 @@ describe("Hinzufügen und Herausnehmen", () => {
     server.widgets = [widget(inBoth), quote(inBoth)];
     await openScene("irl");
     fireEvent.click(row("widget:7")!);
-    fireEvent.click(button("Herausnehmen: Wortliste"), { detail: 1 });
+    fireEvent.click(button("Entfernen: Wortliste"), { detail: 1 });
     await waitFor(() => expect(row("widget:8")).toHaveAttribute("aria-current", "true"));
-    fireEvent.click(button("Herausnehmen: Zitat"), { detail: 2 });
+    fireEvent.click(button("Entfernen: Zitat"), { detail: 2 });
     expect(rowNames()).toEqual(["Zitat", "Raid"]);
   });
 
   it("gibt es für Topfi nicht", async () => {
     await openScene("main");
     fireEvent.click(row("topfi")!);
-    expect(screen.queryByRole("button", { name: /^Herausnehmen/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Entfernen/u })).toBeNull();
   });
 });
 
-describe("Hinzufügen und Herausnehmen eines Alerts", () => {
+describe("Hinzufügen und Entfernen eines Alerts", () => {
   const inMain = { overlay: "main", on: true, place: null };
   const sub = (places: AlertPlaceInfo[]) => ({ ...alertWith(frame), id: 42, record_id: "rec-sub", name: "Sub", places });
 
@@ -316,7 +316,7 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     server.alerts = [alertWith(frame), sub([inMain, { overlay: "irl", on: true, place: null }])];
     await openScene("main");
     fireEvent.click(row("42")!);
-    const out = button("Herausnehmen: Sub");
+    const out = button("Entfernen: Sub");
     out.focus();
     fireEvent.click(out);
     expect(away("42")).toHaveAccessibleName("Sub, nicht in dieser Szene, wird entfernt");
@@ -324,7 +324,7 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     await waitFor(() => expect(row("41")).toHaveFocus());
     fireEvent.click(button("Hinzufügen: Sub"));
     expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
-    fireEvent.click(button("Herausnehmen: Sub"));
+    fireEvent.click(button("Entfernen: Sub"));
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: false }] }]);
     expect(server.alerts[1]!.places).toEqual([{ overlay: "irl", on: true, place: null }]);
@@ -351,7 +351,7 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     expect(row("41")).toHaveTextContent("wird ausgeschaltet · dann nirgends zu sehen");
     expect(row("41")).toHaveAccessibleName("Raid, wird ausgeschaltet, dann nirgends zu sehen");
     fireEvent.click(row("41")!);
-    fireEvent.click(button("Herausnehmen: Raid"));
+    fireEvent.click(button("Entfernen: Raid"));
     expect(away("41")).toHaveTextContent("wird entfernt · dann nirgends zu sehen");
     await save();
     expect(away("41")).toHaveTextContent("Alert · nirgends zu sehen");

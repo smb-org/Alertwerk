@@ -193,7 +193,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     if (landing === 0) return;
     // Nur, wenn der gedrückte Knopf weg ist oder jetzt einem anderen Widget gilt; sonst ist der Fokus schon weiter.
     const at = document.activeElement;
-    if (at && at !== document.body && !at.matches("[data-scene-take-out]")) return;
+    if (at && at !== document.body && !at.matches("[data-scene-remove]")) return;
     focusSelection();
   }, [landing]);
 
@@ -230,11 +230,14 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing({ target: alert.id });
   }
 
-  function takeOut(target: SceneTarget): void {
-    const alert = alerts.find(({ id }) => id === target);
-    const widget = widgets.find((item) => widgetTarget(item) === target);
-    if (alert) edits.putAlert(alert, false);
-    else if (widget) edits.putWidget(widget, false);
+  function takeOut(gone: readonly SceneTarget[]): void {
+    for (const target of gone) {
+      const alert = alerts.find(({ id }) => id === target);
+      const widget = widgets.find((item) => widgetTarget(item) === target);
+      if (alert) edits.putAlert(alert, false);
+      else if (widget) edits.putWidget(widget, false);
+    }
+    if (gone.length > 1) setPicksSeveral(false);
     setLanding((count) => count + 1);
   }
 
@@ -291,6 +294,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
       background={config.background} active={active} edits={edits} selectedId={selectedId} selection={here} picksSeveral={picksSeveral}
       onTargets={onTargets} stageTargets={stageTargets} topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
       onSelect={select} onClear={clear} onToggle={toggle} onOpen={onOpenAlert} onOpenWidget={onOpenWidget} onTakeOut={takeOut}
+      onOpenTopfiSettings={onOpenTopfiSettings} chosenName={chosenName}
       barAction={addAction} announcement={added}
       list={<SceneList key={shownRequestId} addAction={addAction} query={listQuery} onQuery={setListQuery} sceneKey={sceneKey} scenes={scenes} alerts={allAlerts} widgets={allWidgets} topfiScene={topfiScene}
         selectedId={selectedId} selection={here} picksSeveral={picksSeveral} onTargets={onTargets} edits={edits}

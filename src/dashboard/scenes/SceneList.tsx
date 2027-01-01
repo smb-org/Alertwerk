@@ -11,6 +11,7 @@ import { onceClicked } from "./once-clicked";
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
 import type { SceneSelection } from "./scene-selection";
+import { isSavedShown, widgetSwitch } from "./scene-chosen";
 import { isContested } from "./scene-conflicts";
 import { isTakenOutElsewhere, rowChange, type ElementRef, type ItemRef } from "./scene-draft";
 import { CONTESTED_TEXT, EMPTY_SCENE_TEXT, inSceneText, rowChangeText } from "./scene-texts";
@@ -77,9 +78,6 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
   };
   const nameOf = (key: string) => scenes?.find((scene) => scene.key === key)?.name;
   const inScene = inSceneText(sceneKey, scenes);
-  /** Ob das Widget gespeichert hier eingeblendet ist. */
-  const isSavedShown = (widget: WidgetView) => edits.saved.widgets?.some((item) =>
-    item.record_id === widget.record_id && widgetInScene(item, sceneKey).shown) ?? false;
   const matches = (name: string) => name.toLocaleLowerCase("de").includes(query.trim().toLocaleLowerCase("de"));
 
   const found = widgets.filter(({ name }) => matches(name));
@@ -136,7 +134,7 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
           const reason = isOn ? null : showBlockedText(widget);
           const state = reason ?? (change && !namesSwitch(ref, isOn) ? null : isOn ? "eingeblendet" : "ausgeblendet");
           return <div key={target} {...row(target)} role="group" aria-label={[widget.name, change, state].filter(Boolean).join(", ")}>
-            <WidgetEye widget={widget} isOn={isOn} isSavedOn={isSavedShown(widget)} isLocked={isLocked} inScene={inScene}
+            <WidgetEye widget={widget} isOn={isOn} isSavedOn={isSavedShown(edits.saved.widgets, widget, sceneKey)} isLocked={isLocked} inScene={inScene}
               change={change ?? undefined} state={state}
               onSwitch={(on) => switchOn([target], on)} />
             {settingsWay(target, widget.name)}
@@ -254,9 +252,7 @@ function WidgetEye({ widget, isOn, isSavedOn, isLocked, inScene, change, state, 
 }) {
   const stateId = useId();
   const { name } = widget;
-  const reason = showBlockedText(widget);
-  // Ausblenden geht immer, ebenso zurück zum gespeicherten Stand: Das schickt nichts.
-  const isBlocked = !isOn && !isSavedOn && reason !== null;
+  const { reason, isBlocked } = widgetSwitch(widget, isOn, isSavedOn);
   return <>
     <Eye isOn={isOn} isLocked={isLocked || isBlocked} describedBy={!isOn && reason !== null ? stateId : undefined}
       label={`${name} ${inScene} ${isOn ? "ausblenden" : "einblenden"}`} onSwitch={onSwitch} />

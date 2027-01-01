@@ -74,10 +74,10 @@ describe("Zeilen der Liste", () => {
     expect(mark(sub("widget:7"))).toBe("wird eingeschaltet");
   });
 
-  it("nennt Herausnehmen und Hinzufügen", async () => {
+  it("nennt Entfernen und Hinzufügen", async () => {
     await openScene("main");
     fireEvent.click(row("widget:7")!);
-    fireEvent.click(screen.getByRole("button", { name: "Herausnehmen: Wortliste" }));
+    fireEvent.click(screen.getByRole("button", { name: "Entfernen: Wortliste" }));
     expect(mark(away("widget:7"))).toBe("wird entfernt");
     expect(away("widget:7")).toHaveAccessibleName("Wortliste, nicht in dieser Szene, wird entfernt");
   });

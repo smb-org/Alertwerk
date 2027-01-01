@@ -328,7 +328,7 @@ test("in einer zweiten Szene kommt ein Widget dazu und eines geht, mit einem Spe
     await page.getByRole("button", { name: `Hinzufügen: ${added.name}` }).click();
     await expect(eye(page, `${added.name} in Umbau Zweite ausblenden`)).toHaveAttribute("aria-pressed", "true");
     await rowOf(page, `widget:${String(leaving.id)}`).click();
-    await page.getByRole("button", { name: `Herausnehmen: ${leaving.name}` }).click();
+    await page.getByRole("button", { name: `Entfernen: ${leaving.name}` }).click();
     await expect(page.locator(`[data-away-id="widget:${String(leaving.id)}"]`)).toContainText("wird entfernt");
     expect(writes).toBe(0);
     expect(further.received.slice(start)).toEqual([]);

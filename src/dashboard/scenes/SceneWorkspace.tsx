@@ -45,7 +45,10 @@ interface SceneWorkspaceProps {
   onToggle: (alertId: number) => void;
   onOpen: (alert: EditorAlert) => void;
   onOpenWidget: (id: number) => void;
-  onTakeOut: (target: SceneTarget) => void;
+  onOpenTopfiSettings: () => void;
+  onTakeOut: (targets: readonly SceneTarget[]) => void;
+  /** Wie das Gewählte heißt; so heißt auch die rechte Spalte. */
+  chosenName: string | undefined;
   list: ReactNode;
   /** „Hinzufügen“ über der Bühne, solange die Liste eingeklappt ist. */
   barAction: ReactNode;
@@ -62,8 +65,8 @@ interface SceneWorkspaceProps {
 
 /** Eigene Komponente, damit eine Geste Liste, Zeilen und Einstellungen der Szene nicht neu zeichnet. */
 export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
-  picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onOpenWidget, onTakeOut,
-  list, barAction, announcement, status, notice, tools, sceneSettings }: SceneWorkspaceProps) {
+  picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onOpenWidget,
+  onOpenTopfiSettings, onTakeOut, chosenName, list, barAction, announcement, status, notice, tools, sceneSettings }: SceneWorkspaceProps) {
   const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [listId, settingsId] = [useId(), useId()];
@@ -147,13 +150,15 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
     <p className="sr-only" aria-live="polite" data-scene-announce>{announcement}</p>
   </div>;
   const settingsColumn = <section key="settings" ref={settingsRef} id={settingsId} className="scene-column scene-settings-column"
-    aria-label="Einstellungen" data-scene-settings hidden={!open.settings}>
+    aria-label={chosenName ?? "Einstellungen"} data-scene-settings hidden={!open.settings}>
     {isSingle && selectedId !== null && <button type="button" className="scene-link scene-back-to-list" onClick={goToRow}>Zurück zur Liste</button>}
     {sceneSettings}
     {chosenAlerts.length > 1
       ? <SceneGroup alerts={chosenAlerts} onTargets={onTargets} inScene={inSceneText(sceneKey, edits.scenes)}
-        isLocked={isLocked} onSwitch={(on) => edits.switchOn(chosenAlerts.map(({ id }) => id), on)} />
-      : selectedId !== null && <SceneValues {...shared} onTakeOut={onTakeOut} />}
+        isLocked={isLocked} onSwitch={(on) => edits.switchOn(chosenAlerts.map(({ id }) => id), on)} onTakeOut={onTakeOut} />
+      : selectedId !== null && <SceneValues {...shared} sceneKey={sceneKey} scenes={edits.scenes} saved={edits.saved}
+        switchOn={edits.switchOn} mainSize={mainSize} media={media} active={active} onTargets={onTargets} onTakeOut={onTakeOut}
+        onOpen={onOpen} onOpenWidget={onOpenWidget} onOpenTopfiSettings={onOpenTopfiSettings} />}
   </section>;
 
   // In einer Spalte steht die Bühne oben, auch für die Tabulatortaste.

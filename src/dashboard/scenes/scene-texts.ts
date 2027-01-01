@@ -157,6 +157,29 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
 }
 
+/* Die rechte Spalte, sobald etwas gewählt ist. */
+export const REMOVE_LABEL = "Entfernen";
+export const OPEN_ALERT_LABEL = "Im Alert-Editor bearbeiten";
+export const OPEN_WIDGET_LABEL = "Unter „Widgets“ einstellen";
+export const OPEN_TOPFI_LABEL = "Topfi einstellen";
+export const ONLY_HERE_TEXT = "Liegt nur in dieser Szene.";
+export const NO_RULE_TEXT = "In keiner Regel.";
+export const TOPFI_KIND_TEXT = "Widget";
+export const GROUP_DRAG_TEXT = "Ziehen im Szenenbild verschiebt alle zusammen.";
+
+/** Der Schalter des Gewählten, in Worten. */
+export const switchText = (kind: "alert" | "widget", isOn: boolean): string => kind === "alert"
+  ? `Spielt hier${isOn ? "" : " nicht"}` : `${isOn ? "An" : "Aus"} in dieser Szene`;
+
+export const topfiLimitText = (lowestY: number | null): string => lowestY === null ? "Festes Widget, immer quadratisch."
+  : `In dieser Szene reicht Topfi höchstens bis Y ${lowestY.toLocaleString("de", { maximumFractionDigits: 1 })}.`;
+
+/** Wie viele der Gewählten an sind. `isUniform`: Dann sagen es schon die Knöpfe. */
+export function groupStateText(on: number, total: number): { text: string; isUniform: boolean } {
+  const off = total - on;
+  return { text: off === 0 ? "alle an" : on === 0 ? "alle aus" : `${String(on)} an, ${String(off)} aus`, isUniform: on === 0 || off === 0 };
+}
+
 /* Das Fenster „Hinzufügen“. */
 export const ADD_LABEL = "Hinzufügen";
 export const EMPTY_SCENE_TEXT = "Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.";

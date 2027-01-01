@@ -425,6 +425,22 @@ describe("Sprünge in die Szenen", () => {
         await shows("1920 / 1080");
       });
 
+    it("geht auch von rechts zu „Widgets“, mit ungespeichertem Entwurf nur nach der Rückfrage", async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal("confirm", confirm);
+      await openScene7();
+      fireEvent.click(row("widget:7"));
+      fireEvent.keyDown(row("widget:7"), { key: "ArrowRight" });
+      const way = () => screen.getByRole("button", { name: "Unter „Widgets“ einstellen" });
+      fireEvent.click(way());
+      expect(confirm.mock.calls).toEqual([[question]]);
+      expect(window.location.hash).toBe("#szenen/main");
+      confirm.mockReturnValue(true);
+      fireEvent.click(way());
+      expect(window.location.hash).toBe("#widgets");
+      await waitFor(() => expect(nameField()).toHaveValue("Wortliste"));
+    });
+
     it("öffnet bei Alt+Doppelklick nichts: Schnelles Alt+Klicken wechselt nur durch", async () => {
       await openScene7();
       fireEvent.doubleClick(frame(), { altKey: true });

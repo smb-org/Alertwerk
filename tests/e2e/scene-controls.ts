@@ -42,7 +42,7 @@ export async function addFromWidgets(page: Page, name: string): Promise<void> {
     await expect(page.getByRole("group", { name: `${name}, nicht in dieser Szene`, exact: true })).toBeFocused();
     await page.getByRole("button", { name: `Hinzufügen: ${name}`, exact: true }).click();
   }
-  await expect(page.getByRole("button", { name: `Herausnehmen: ${name}`, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: `Entfernen: ${name}`, exact: true })).toBeVisible();
 }
 
 /** „Speichern“ in „Szenen“: eine Anfrage, danach ist nichts mehr offen. Mit einem neuen Widget nennt die Antwort, was aus blieb. */

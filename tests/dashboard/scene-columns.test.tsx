@@ -70,7 +70,7 @@ describe("Nichts gewählt", () => {
   it("gibt den Fokus an den Kopf der Einstellungen, wenn Escape den Knopf darunter wegnimmt", async () => {
     await openScene("main");
     fireEvent.click(row("41")!);
-    const takeOut = screen.getByRole("button", { name: "Herausnehmen: Raid" });
+    const takeOut = screen.getByRole("button", { name: "Entfernen: Raid" });
     act(() => { takeOut.focus(); });
     fireEvent.keyDown(takeOut, { key: "Escape" });
     expect(sceneTitle()).toHaveFocus();
@@ -85,12 +85,12 @@ describe("Nichts gewählt", () => {
     expect(sceneTitle()).toBeInTheDocument();
   });
 
-  it("nimmt nach dem letzten Herausgenommenen nichts Neues, sonst den Nachbarn", async () => {
+  it("nimmt nach dem letzten Entfernten nichts Neues, sonst den Nachbarn", async () => {
     server.widgets = [];
     server.scenes = server.scenes.map((scene) => ({ ...scene, topfi: scene.key === "irl" }));
     await openScene("main");
     fireEvent.click(row("41")!);
-    fireEvent.click(screen.getByRole("button", { name: "Herausnehmen: Raid" }));
+    fireEvent.click(screen.getByRole("button", { name: "Entfernen: Raid" }));
     expect(sceneTitle()).toBeInTheDocument();
   });
 
@@ -178,12 +178,12 @@ describe("Einklappen", () => {
     expect(JSON.parse(window.localStorage.getItem(STORED)!)).toEqual({ list: false, settings: true });
   });
 
-  it("gibt den Fokus bei eingeklappter Liste nach dem Herausnehmen an die Einstellungen", async () => {
+  it("gibt den Fokus bei eingeklappter Liste nach dem Entfernen an die Einstellungen", async () => {
     server.alerts = [alertWith(undefined), alertWith(undefined, [], { id: 42, record_id: "zwei", name: "Follow" })];
     await openScene("main");
     fireEvent.click(row("41")!);
     fireEvent.click(listToggle());
-    const takeOut = screen.getByRole("button", { name: "Herausnehmen: Raid" });
+    const takeOut = screen.getByRole("button", { name: "Entfernen: Raid" });
     act(() => { takeOut.focus(); });
     fireEvent.click(takeOut);
     expect(within(settings()).getByRole("heading", { name: "Follow" })).toHaveFocus();

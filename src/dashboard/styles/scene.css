@@ -90,14 +90,17 @@
 
 /* Einstellungen der Szene, solange nichts gewählt ist. Ihr Kopf steht fest, der Rest rollt mit der Spalte. */
 .scene-settings[hidden]{display:none}
-.scene-settings>div{display:grid;justify-items:start;gap:4px;min-width:0;padding:12px 0;border-top:1px solid var(--color-line)}
-.scene-settings>.scene-settings-head{display:flex;align-items:center;gap:10px;height:56px;margin:0 -14px;padding:0 14px;border:0}
+.scene-settings>div,.scene-chosen>div{display:grid;justify-items:start;gap:4px;min-width:0;padding:12px 0;border-top:1px solid var(--color-line)}
+.scene-chosen>.scene-chosen-group+.scene-chosen-group{border-top:1px solid var(--color-line)}
+.scene-settings>.scene-settings-head,.scene-chosen>.scene-settings-head{display:flex;align-items:center;gap:10px;height:56px;margin:0 -14px;padding:0 14px;border:0}
 .scene-settings-head+div.scene-settings-name{border-top:0}
-.scene-settings-head .icon{flex:none;color:var(--color-muted)}
+.scene-settings-head>.icon{flex:none;color:var(--color-muted)}
+.scene-settings-head>.ev-icon{flex:none}
+.scene-settings-head>.ev-icon svg{width:20px;height:20px}
 .scene-settings-head>div{min-width:0}
 .scene-settings-head h2{margin:0;overflow:hidden;font-size:16px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
-.scene-settings-head p{margin:0;color:var(--color-muted);font-size:12px;line-height:16px}
-.scene-settings h3{margin:0;color:var(--color-muted);font-size:13px;font-weight:600;letter-spacing:0;line-height:20px;text-transform:none}
+.scene-settings-head p{margin:0;overflow:hidden;color:var(--color-muted);font-size:12px;line-height:16px;text-overflow:ellipsis;white-space:nowrap}
+.scene-settings h3,.scene-chosen h3{margin:0;color:var(--color-muted);font-size:13px;font-weight:600;letter-spacing:0;line-height:20px;text-transform:none}
 .scene-settings-row{display:flex;flex-wrap:wrap;align-items:center;gap:0 18px;max-width:100%;min-width:0}
 .scene-settings-row>strong{min-width:0;overflow:hidden;font-size:14px;text-overflow:ellipsis;white-space:nowrap}
 .scene-settings-note{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
@@ -116,8 +119,30 @@
 .scene-size-custom:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:4px}
 .scene-size-shown{color:var(--color-muted);font-size:13px;white-space:nowrap}
 .scene-size-shown b{color:var(--color-ink);font:13px var(--font-mono)}
-.scene-settings-column>.scene-values{padding-top:16px;border-bottom:0}
 .scene-back-to-list{align-self:flex-start}
+/* Was hier gilt, steht zuerst; die Überschrift davon ist hell wie im Bild. */
+.scene-chosen>.scene-chosen-group{gap:8px}
+.scene-chosen h3{color:var(--color-ink)}
+.scene-chosen-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;width:100%;min-width:0}
+.scene-switch{display:inline-flex;align-items:center;gap:10px;height:36px;min-height:36px;padding:0;border:0;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-switch:hover:not(:disabled){background:transparent}
+.scene-switch::before{content:"";box-sizing:border-box;width:38px;height:22px;border:1.5px solid var(--color-line-ctl);border-radius:999px;background:radial-gradient(circle at 10px 50%,var(--color-muted) 6px,transparent 6.5px)}
+.scene-switch[aria-checked=true]::before{border-color:var(--color-ink);background:radial-gradient(circle at calc(100% - 10px) 50%,var(--color-ground) 6px,transparent 6.5px) var(--color-ink)}
+.scene-switch[aria-disabled=true]{cursor:not-allowed;opacity:.5}
+.scene-chosen [aria-disabled=true].scene-link{cursor:not-allowed;color:var(--color-muted)}
+.scene-chosen a.scene-link{display:inline-flex;align-items:center}
+.scene-chosen .scene-values-fields{margin-top:0}
+.scene-chosen .scene-settings-note b{color:var(--color-ink);font-weight:700;overflow-wrap:anywhere}
+/* Die kleine Zeichnung: im Seitenverhältnis des Alerts, höchstens so hoch wie hier. */
+.scene-chosen-card{display:grid;box-sizing:border-box;width:100%;padding:8px;border-radius:var(--r-panel);background:var(--color-ground)}
+.scene-chosen-drawing{position:relative;box-sizing:border-box;width:100%;max-height:128px;overflow:hidden}
+.scene-chosen-drawing .alert-preview-canvas{position:absolute;transform-origin:top left;pointer-events:none}
+.scene-group-names{display:grid;gap:2px;width:100%;min-width:0;margin:0;padding:0;list-style:none;font-size:13px;line-height:19px}
+.scene-group-names li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-group-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;max-width:100%}
+.scene-group-switch{height:36px;min-height:36px;padding:0 14px;font-size:13px;font-weight:700;white-space:nowrap}
+/* Schon so: gedämpft, aber der Fokusrahmen bleibt voll. */
+.scene-group-switch[aria-disabled=true]{cursor:not-allowed;color:var(--color-muted);background:transparent}
 .scene-settings-column :is(h2):focus{outline:none}
 .scene-settings-column :is(h2):focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
 
@@ -183,17 +208,8 @@
 .scene-guides{position:absolute;inset:0;z-index:20;pointer-events:none}
 .scene-guides .snap-guide{position:absolute;z-index:2;border-color:var(--color-signal)}
 
-.scene-values{display:grid;flex:none;grid-template-rows:20px 50px 36px;gap:6px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--color-line)}
-.scene-values h2{min-width:0;margin:0;overflow:hidden;font-size:15px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
-.scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
+.scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;min-width:0}
 .scene-values-fields[aria-disabled=true]{opacity:.55}
-.scene-values .scene-take-out{justify-self:start;height:36px;min-height:36px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
-.scene-values-note{align-self:center;color:var(--color-muted);font-size:12px}
-/* Mehrere gewählt: dieselben drei Zeilen wie die Zahlenfelder. */
-.scene-group-info{display:grid;align-content:center;min-width:0;color:var(--color-muted);font-size:13px;line-height:20px}
-.scene-group-info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scene-group-info span:first-child{color:var(--color-ink)}
-.scene-group-actions{display:flex;gap:20px;min-width:0}
 .scene-number{display:grid;gap:3px;min-width:0;color:var(--color-muted);font-size:12px}
 .scene-number input{box-sizing:border-box;width:100%;min-width:0;height:32px;min-height:32px;padding:4px 8px;font:13px var(--font-mono)}
 .scene-list-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
@@ -247,8 +263,6 @@
 .scene-list-action{display:inline-flex;flex:none;align-items:center;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-list-action:hover{background:transparent;text-decoration-color:currentColor}
 .scene-list-action[aria-disabled=true]{cursor:wait;opacity:.5}
-/* Schon so: gedämpft, aber der Fokusrahmen bleibt voll. */
-.scene-list-action[data-done]{cursor:not-allowed;opacity:1;color:var(--color-muted)}
 .scene-open{display:inline-flex;flex:0 0 36px;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;padding:0;border-color:transparent;background:transparent}
 .scene-open svg{display:block;width:16px;height:16px}
 a.scene-open{box-sizing:border-box;border:1px solid transparent;border-radius:var(--r-ctl)}
@@ -292,8 +306,7 @@ a.scene-open{box-sizing:border-box;border:1px solid transparent;border-radius:va
 .scene-overview[data-columns="1"] .scene-help>summary{width:44px;height:44px}
 .scene-overview[data-columns="1"] .scene-rename input{flex:1 1 0}
 .scene-overview[data-columns="1"] .scene-settings>.scene-settings-name{min-height:0}
-.scene-overview[data-columns="1"] .scene-values{grid-template-rows:20px 62px 44px}
-.scene-overview[data-columns="1"] :is(.scene-number input,.scene-values .scene-take-out){height:44px;min-height:44px}
+.scene-overview[data-columns="1"] :is(.scene-number input,.scene-switch,.scene-group-switch){height:44px;min-height:44px}
 .scene-overview[data-columns="1"] .scene-list{--row-bleed:12px}
 .scene-overview[data-columns="1"] .scene-eye{width:44px;height:44px;min-height:44px}
 .scene-overview[data-columns="1"] .scene-eye-space{width:32px}

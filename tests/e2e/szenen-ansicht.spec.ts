@@ -447,7 +447,7 @@ test("a new alert lies nowhere: every place says so, „Hinzufügen“ and „Sp
   await expect(overlay.locator("#canvas .aw-layer").first()).toBeVisible();
   await expect(overlay.locator("#canvas .aw-layer")).toHaveCount(0, { timeout: 30_000 });
 
-  await page.getByRole("button", { name: `Herausnehmen: ${name}`, exact: true }).click();
+  await page.getByRole("button", { name: `Entfernen: ${name}`, exact: true }).click();
   await expect(away).toContainText("dann nirgends zu sehen");
   expect(await scenesOfAlert(page, id)).toEqual(["main"]);
   await saveScene(page);
@@ -480,7 +480,7 @@ for (const [way, button] of [["added again", "Wieder hinzufügen"], ["discarded"
     await other.goto(page.url());
     await waitForPlacements(other);
     await rowOf(other, id).click();
-    await other.getByRole("button", { name: `Herausnehmen: ${name}`, exact: true }).click();
+    await other.getByRole("button", { name: `Entfernen: ${name}`, exact: true }).click();
     await saveScene(other);
     await other.close();
 

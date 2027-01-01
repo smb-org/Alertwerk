@@ -25,7 +25,7 @@ const button = (name: string) => screen.getByRole("button", { name });
 const notice = () => document.querySelector<HTMLElement>("[data-scene-conflicts]");
 const lines = () => within(notice()!).getAllByRole("listitem").map(({ textContent }) => textContent);
 const clean = () => { expect(saveButton()).not.toBeVisible(); expect(saveState()).toBe("Alle Änderungen gespeichert"); };
-const takeOut = (id: string, name: string) => { fireEvent.click(row(id)!); fireEvent.click(button(`Herausnehmen: ${name}`)); };
+const takeOut = (id: string, name: string) => { fireEvent.click(row(id)!); fireEvent.click(button(`Entfernen: ${name}`)); };
 async function refetch(client: QueryClient): Promise<void> {
   await act(async () => { await Promise.all([keys.alerts("1234"), keys.widgets("1234"), keys.overlays("1234"), keys.topfi("1234")]
     .map((queryKey) => client.invalidateQueries({ queryKey, exact: true }))); });
@@ -292,7 +292,7 @@ describe("Entfernt und wieder hinzugefügt", () => {
       "Füge es wieder hinzu oder verwirf die Änderung.")).toBeInTheDocument();
     fireEvent.click(button("Wieder hinzufügen: Wortliste"));
     expect(target("widget:7")).toHaveStyle({ left: "15%" });
-    fireEvent.click(button("Herausnehmen: Wortliste"));
+    fireEvent.click(button("Entfernen: Wortliste"));
     await waitFor(clean);
   });
 

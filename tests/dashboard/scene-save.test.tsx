@@ -112,7 +112,7 @@ describe("Sammeln", () => {
     drag("topfi", [50, 0]);
     pickFormat("9:16");
     fireEvent.click(row("widget:7")!);
-    fireEvent.click(button("Herausnehmen: Wortliste"));
+    fireEvent.click(button("Entfernen: Wortliste"));
     expect(row("widget:7")).toBeNull();
     discard();
     clean();

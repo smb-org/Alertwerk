@@ -48,7 +48,7 @@ export const server = {
   refuse: null as ((call: Sent) => Response | null) | null,
   /** Beantwortet jeden Leseaufruf anders. */
   misread: null as ((path: string) => Response | null) | null,
-  topfiSettingsOpened: 0, alertsOpened: 0
+  topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: [] as number[]
 };
 
 export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo[] = [], patch: Partial<EditorAlert> = {}): EditorAlert {
@@ -98,7 +98,7 @@ export function startServer(): void {
     alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: false, place: null }])],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
     topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, sent: [], reads: [], gate: null, refuse: null,
-    misread: null, topfiSettingsOpened: 0, alertsOpened: 0
+    misread: null, topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: []
   } satisfies typeof server);
   vi.mocked(confirmLive).mockReset().mockReturnValue(true);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -148,7 +148,7 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
       alerts={edits.alerts} media={[]} topfiSubtitles config={config} edits={edits} onOpenList={() => undefined}
       onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }}
-      onOpenWidget={() => undefined} />
+      onOpenWidget={(id) => { server.widgetsOpened.push(id); }} />
     <SaveBar activeSection="scene" />
     <Toasts />
   </>;
