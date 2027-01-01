@@ -246,3 +246,30 @@ export const addCountText = (count: number): string => count === 0 ? "Nichts gef
 /** Die Statuszeile nach dem Wählen. */
 export const addedText = (target: "topfi" | "other", name: string): string =>
   target === "topfi" ? "Topfi zieht mit „Speichern“ hierher." : `„${name}“ kommt mit „Speichern“ dazu.`;
+
+/* Das Fenster „Alert testen“. */
+export const TEST_LABEL = "Testen";
+export const TEST_TITLE = "Alert testen";
+export const TEST_IN_OBS_LABEL = "Auch in OBS abspielen";
+export const TEST_PLAY_LABEL = "Abspielen";
+export const TEST_STOP_LABEL = "Anhalten";
+export const TEST_EMPTY_TEXT = "In dieser Szene liegt kein Alert.";
+export const TEST_RUNS_OUT_TEXT = "In OBS läuft der Test zu Ende.";
+export const TEST_LOADING_TEXT = "Medien und Regeln werden noch geladen.";
+export const TEST_NO_MEDIA_TEXT = "Die Medien konnten nicht geladen werden. Lade die Seite neu.";
+export const SOUND_BLOCKED_TEXT = "Der Browser hat den Ton blockiert.";
+export const PLAY_AGAIN_LABEL = "Noch einmal";
+
+/** Was „Abspielen“ tut. `scenes`: wo der Alert gespeichert an ist. */
+export function testText({ inObs, scenes, isDirty }: { inObs: boolean; scenes: readonly string[]; isDirty: boolean }): string {
+  if (!inObs) return "Spielt nur hier, nicht in OBS.";
+  if (scenes.length === 0) return "In OBS spielt er nicht: Er ist in keiner gespeicherten Szene an.";
+  return `Spielt hier und in OBS, dort in jeder Szene, in der er an ist. Zurzeit: ${scenes.join(", ")}${
+    isDirty ? ", ohne deine ungespeicherten Änderungen" : ""}.`;
+}
+
+/** Über der Bühne, solange er spielt. */
+export const playingText = (name: string, inObs: boolean): string => `${name} spielt ${inObs ? "hier und in OBS" : "nur hier, nicht in OBS"}.`;
+export const playLoadingText = (name: string): string => `${name}: Stimme wird geladen …`;
+export const playEndedText = (name: string): string => `${name} ist zu Ende.`;
+export const playStoppedText = (name: string): string => `${name} angehalten.`;

@@ -3,7 +3,7 @@ import type { ResolvedScene } from "../../shared/types";
 import type { LayerWindow } from "../../shared/voice-order";
 import type { VoiceClipEnd } from "../../shared/voice-parts-plan";
 import type { EditorMedia, PreviewSpeech } from "./preview";
-import { createPreviewVoice, type PreviewVoiceService } from "./preview-voice";
+import { createPreviewVoice, type PreviewIssue, type PreviewVoiceService } from "./preview-voice";
 import type { EditorStore } from "./store";
 import { clipEndOf, clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
 
@@ -31,8 +31,11 @@ export interface PreviewPlayback {
 /** A sound starting closer than this to its beginning starts at 0; a seek would only delay it. */
 const SOUND_SEEK_MIN_MS = 50;
 
-/** Without `voiceService` the voice stays silent. */
-export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, voiceService?: PreviewVoiceService): PreviewPlayback {
+const BLOCKED = "Der Browser hat den Ton blockiert. Klick noch einmal auf „Abspielen“.";
+
+/** `onIssue` hears why something stays silent, a refusal by the browser once per playback. Without `loadVoice` the voice stays silent. */
+export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, onIssue: PreviewIssue,
+  loadVoice?: PreviewVoiceService["load"]): PreviewPlayback {
   const view = canvas.ownerDocument.defaultView ?? window;
   let input: PlaybackInput | null = null;
   /** The clock runs; `false` while stopped and while waiting for the start. */
@@ -44,7 +47,14 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
   let soundTimer: number | undefined;
   let repeatTimer: number | undefined;
   let cancelWait: (() => void) | undefined;
-  const voice = voiceService && createPreviewVoice(store, voiceService, canvas.ownerDocument, () => {
+  /** The browser refused something since the last click on play, and it is told. */
+  let toldBlocked = false;
+  const report: PreviewIssue = (text, isBlocked) => {
+    if (isBlocked && toldBlocked) return;
+    toldBlocked ||= isBlocked;
+    onIssue(text, isBlocked);
+  };
+  const voice = loadVoice && createPreviewVoice(store, { load: loadVoice, onIssue: report }, canvas.ownerDocument, () => {
     if (input && store.getSnapshot().preview.waiting) hold(input);
   });
   /** Start, clip and state of each video as last seen; a missing entry is a new element. */
@@ -53,6 +63,13 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
   const videos = (): HTMLVideoElement[] => [...canvas.querySelectorAll<HTMLVideoElement>("video")];
   // An empty clip stays hidden and still, like on the overlay.
   const playable = (video: HTMLVideoElement): boolean => video.getAttribute("data-trim-error") !== "empty";
+
+  /** A start broken off by the own `pause()` is no issue. */
+  function play(element: HTMLMediaElement): void {
+    void element.play().catch((error: unknown) => {
+      if (active && error instanceof Error && error.name === "NotAllowedError") report(BLOCKED, true);
+    });
+  }
 
   function place(video: HTMLVideoElement, localMs: number, media: readonly EditorMedia[]): void {
     const target = previewVideoSeconds(video, localMs, media);
@@ -87,7 +104,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
       else if (previewClipOver(video, localMs, current.media)) { if (moved && !video.paused) video.pause(); }
       // The file may end before its known length: `play()` would start it again at 0. After a move `ended` can be stale.
       else if (!moved && known.started && video.ended && !clipRepeats(video)) continue;
-      else if ((moved || changed || !known.started) && video.paused) void video.play().catch(() => undefined);
+      else if ((moved || changed || !known.started) && video.paused) play(video);
     }
     placed = next;
   }
@@ -112,7 +129,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
       if (now >= SOUND_SEEK_MIN_MS) element.currentTime = now / 1_000;
       sound = { element, url: wanted.url };
       element.volume = current.scene.volume;
-      void element.play().catch(() => undefined);
+      play(element);
     }
     const { element } = sound;
     element.volume = current.scene.volume;
@@ -183,6 +200,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement, v
   function stop(): void {
     const wasActive = active;
     active = false;
+    toldBlocked = false;
     halt();
     if (wasActive) voice?.end();
     if (wasActive) for (const video of videos()) video.pause();

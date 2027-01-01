@@ -22,9 +22,13 @@ export interface SceneConfig {
   hasSize: boolean;
   background: SceneBackground | undefined;
   backgroundPending: boolean;
+  /** Gesperrte Begriffe des Kanals; eine Vorschau spricht sie nicht. */
+  blockTerms: readonly string[];
   /** Schreibt sofort und fragt nie: Den Hintergrund sieht nur das Dashboard. */
   changeBackground: (value: SceneBackground) => Promise<void>;
 }
+
+const noTerms: readonly string[] = [];
 
 /** Was in den Einstellungen zu den Szenen steht: Größe der ersten und Hintergrund. Die Abfrage gehört dem Aufrufer. */
 export function useSceneConfig({ channelId, store, query }: {
@@ -79,5 +83,6 @@ export function useSceneConfig({ channelId, store, query }: {
     }
   }
 
-  return { size, hasSize: configSize !== null, background: query.data?.config?.scene_bg, backgroundPending, changeBackground };
+  return { size, hasSize: configSize !== null, background: query.data?.config?.scene_bg, backgroundPending,
+    blockTerms: blockTerms ?? noTerms, changeBackground };
 }

@@ -7,10 +7,13 @@ import type { EditorStore } from "./store";
  * seiner Stelle. Die Uhr führt `playback.ts`.
  */
 
+/** `isBlocked`: Der Browser hat den Ton abgelehnt; ein neuer Klick kann helfen. */
+export type PreviewIssue = (text: string, isBlocked: boolean) => void;
+
 export interface PreviewVoiceService {
   load: (text: string, voice: string) => Promise<VoiceAudio>;
   /** Warum die Vorschau stumm bleibt; je Abspielen einmal pro Grund. */
-  onIssue: (text: string) => void;
+  onIssue: PreviewIssue;
 }
 
 export interface PreviewVoice {
@@ -97,10 +100,10 @@ export function createPreviewVoice(store: EditorStore, service: PreviewVoiceServ
   const missing = ({ parts }: PreviewSpeech): PreviewSpeechPart[] =>
     soundOn() ? parts.filter((part) => !part.audio && !failed.has(part.key)) : [];
 
-  function tell(reason: string): void {
+  function tell(reason: string, isBlocked = false): void {
     if (told.has(reason)) return;
     told.add(reason);
-    service.onIssue(`Stimme fehlt in der Vorschau: ${reason}`);
+    service.onIssue(`Stimme fehlt in der Vorschau: ${reason}`, isBlocked);
   }
 
   function adopt(): boolean {
@@ -249,7 +252,7 @@ export function createPreviewVoice(store: EditorStore, service: PreviewVoiceServ
       void element.play().catch((error: unknown) => {
         if (speaking?.element === element && error instanceof Error && error.name === "NotAllowedError") {
           blocked = true;
-          tell("Der Browser hat sie blockiert. Klick noch einmal auf „Abspielen“.");
+          tell("Der Browser hat sie blockiert. Klick noch einmal auf „Abspielen“.", true);
         }
       });
     },

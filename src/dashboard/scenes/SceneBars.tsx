@@ -1,6 +1,7 @@
 /** Die Zeilen über und unter der Bühne. Die obere ist immer gleich hoch, damit keine Meldung die Bühne verschiebt. */
 import type { ReactNode, Ref } from "react";
 import type { CanvasSize } from "../../shared/types";
+import { EditorIcon } from "../editor/EditorIcon";
 import type { EditorMedia } from "../editor/preview";
 import { SceneBackgroundControl } from "../editor/SceneBackground";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
@@ -29,27 +30,31 @@ export function ColumnToggle({ column, columns, controls, ref }: {
 }
 
 /** Was gerade nicht gilt oder gesperrt ist, mit dem Weg heraus; sonst Größe und Verbindung. */
-export function SceneStatus({ edits, size, nowhere, connection }: {
+export function SceneStatus({ edits, size, nowhere, connection, playing }: {
   edits: SceneEdits; size: CanvasSize;
   /** So viele Alerts verlieren mit dem Entwurf ihren letzten eingeschalteten Platz. */
   nowhere: number;
   connection?: SceneConnection;
+  /** Was gerade im Bild spielt. Es geht allem vor, was nicht gesperrt ist; angesagt wird es an anderer Stelle. */
+  playing?: string;
 }) {
   const { message, obsSize, remedy } = edits;
   const takenOut = edits.isPeeking ? [] : takenOutElements(edits.draft, edits.saved);
-  const note = message ?? (takenOut.length > 0 ? `${takenOutText(takenOut)} Deine Änderung ist nicht gespeichert.`
+  const isPlaying = playing !== undefined && !message;
+  const note = isPlaying ? undefined : message ?? (takenOut.length > 0 ? `${takenOutText(takenOut)} Deine Änderung ist nicht gespeichert.`
     : edits.isPeeking ? "Das ist der gespeicherte Stand."
     : edits.isDirty ? "Noch nicht gespeichert: Im Stream gilt der alte Stand." : undefined);
-  const warning = !message && !edits.isPeeking && nowhere > 0 ? nowhereCountText(nowhere) : undefined;
-  const obsNote = !message && obsSize ? `Danach in OBS die Quelle auf ${String(obsSize.w)} × ${String(obsSize.h)} stellen.` : undefined;
+  const warning = !message && !isPlaying && !edits.isPeeking && nowhere > 0 ? nowhereCountText(nowhere) : undefined;
+  const obsNote = !message && !isPlaying && obsSize ? `Danach in OBS die Quelle auf ${String(obsSize.w)} × ${String(obsSize.h)} stellen.` : undefined;
   return <div className="scene-status" data-scene-status>
-    {!note && !obsNote && <p className="scene-status-size"><b>{size.w} × {size.h}</b>{connection && <>
+    {isPlaying && <p className="scene-status-playing" data-scene-playing title={playing}><EditorIcon name="play" /><span>{playing}</span></p>}
+    {!isPlaying && !note && !obsNote && <p className="scene-status-size"><b>{size.w} × {size.h}</b>{connection && <>
       <span aria-hidden="true">·</span><SceneState connection={connection} /></>}</p>}
     <div className="scene-placement-status" role="status" aria-live="polite" data-scene-placement-ready={String(edits.ready && !edits.isLocked)}>
       {(note ?? obsNote) && <p title={[note, warning, obsNote].filter(Boolean).join(" ")}>{note}
         {warning && <>{" "}<span className="scene-nowhere"><Icon name="warning" size={16} />{warning}</span></>}{note && obsNote && " "}
         {obsNote && <span data-scene-obs-note>{obsNote}</span>}</p>}
-      {!note && !obsNote && <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
+      {!isPlaying && !note && !obsNote && <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
       {remedy && <button type="button" className="btn-small" disabled={remedy.isRunning} onClick={remedy.run}>{remedy.label}</button>}
     </div>
   </div>;

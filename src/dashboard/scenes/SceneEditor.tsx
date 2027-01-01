@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetView } from "../../shared/widgets";
 import type { EditorAlert, EditorMedia } from "../editor/preview";
+import { useEditor } from "../editor/hooks";
 import { useConnectionStatus } from "../sections/connection-data";
 import { toast } from "../shell/toast";
 import { widgetGoneText } from "../widgets/widget-texts";
@@ -13,7 +14,7 @@ import { widgetTarget, type SceneRequest, type SceneTarget } from "./scene-geome
 import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-places";
 import { newlyNowhere, sceneRows } from "./scene-rows";
 import { extendSelection, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
-import { addedText, doneText, inSceneText, sceneContentText } from "./scene-texts";
+import { addedText, doneText, inSceneText, playingText, playLoadingText, sceneContentText } from "./scene-texts";
 import { SceneAddButton } from "./SceneAddButton";
 import { SceneAddDialog, type AddStart } from "./SceneAddDialog";
 import { SceneStatus, SceneTools } from "./SceneBars";
@@ -22,9 +23,12 @@ import { SceneHead } from "./SceneHead";
 import { SceneList } from "./SceneList";
 import { SceneSettings } from "./SceneSettings";
 import { SceneWorkspace } from "./SceneWorkspace";
+import { ScenePlayer } from "./ScenePlayer";
+import { SceneTestButton, SceneTestWindow } from "./SceneTestWindow";
 import { useSceneColumns } from "./use-scene-columns";
 import type { SceneConfig } from "./use-scene-config";
 import type { SceneEdits } from "./use-scene-draft";
+import { useSceneTest, type SceneTestSource } from "./use-scene-test";
 
 export interface SceneEditorProps {
   channelId: string;
@@ -45,6 +49,8 @@ export interface SceneEditorProps {
   topfiPreviewUrl?: string;
   config: SceneConfig;
   edits: SceneEdits;
+  /** Was „Testen“ sonst noch braucht. */
+  testSource: SceneTestSource;
   onOpenList: () => void;
   onOpenAlert: (alert: EditorAlert) => void;
   /** „Widgets“ mit diesem Widget. */
@@ -69,7 +75,7 @@ const addedRequests = new WeakSet<SceneRequest>();
 
 /** Kopf und die drei Spalten; hält die Auswahl und was die Bühne zeigt. */
 function OpenScene({ channelId, role, info, active, request, requestLoading, sceneKey, alerts: allAlerts, media, topfiSubtitles,
-  topfiPreviewUrl, config, edits, onOpenList, onOpenAlert, onOpenWidget,
+  topfiPreviewUrl, config, edits, testSource, onOpenList, onOpenAlert, onOpenWidget,
   onOpenTopfiSettings }: SceneEditorProps) {
   const { widgets: allWidgets, topfiScene, scenes, settled } = edits;
   const widgets = useMemo(() => allWidgets.filter((widget) => widgetInScene(widget, sceneKey).place !== null), [allWidgets, sceneKey]);
@@ -332,6 +338,13 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
     setComing({ target: "topfi" });
   }
 
+  const testButton = useRef<HTMLButtonElement>(null);
+  const test = useSceneTest({ channelId, sceneKey, active, alerts: allAlerts, edits, source: testSource, blockTerms: config.blockTerms,
+    selection: here, columns, buttonRef: testButton, onTold: setTold });
+  const { run } = test;
+  const isLoadingVoice = useEditor(test.store, (snapshot) => snapshot.preview.loadingVoice === true);
+  const testId = useId();
+
   /** Mit der Entscheidung verschwinden ihre Knöpfe. */
   function decide(run: () => void): void {
     run();
@@ -346,7 +359,9 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   return <div ref={overviewRef} className="scene-overview" data-scene-overview data-columns={columns.count} data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead name={name} active={active} headingRef={headingRef} isPeeking={edits.isPeeking} isDirty={edits.isDirty}
-      onShowSaved={edits.showSaved} onOpenList={onOpenList} />
+      onShowSaved={edits.showSaved} onOpenList={onOpenList}>
+      {active && <SceneTestButton ref={testButton} controls={testId} isOpen={test.isOpen} onClick={test.isOpen ? test.close : test.open} />}
+    </SceneHead>
     <SceneWorkspace sceneKey={sceneKey} sceneName={name} inScene={inScene} columns={columns} alerts={alerts} widgets={widgets} hasTopfi={hasTopfi} media={media}
       background={config.background} active={active} edits={edits} selectedId={selectedId} selection={here} picksSeveral={picksSeveral}
       onTargets={onTargets} stageTargets={stageTargets} goneRow={rows.find(({ target, status }) => target === selectedId && status !== "here")}
@@ -359,7 +374,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         rows={rows} selectedId={selectedId} selection={here} picksSeveral={picksSeveral} edits={edits} onSelect={select} onToggle={toggle}
         onExtend={extend} onPicksSeveral={setPicksSeveral} onSwitch={(target, on) => switchOn([target], on)} onTakeOut={takeOut}
         onPutBack={(target) => putBack(target, true)} onDropChange={dropChange} onOpenSettings={isSingle ? goToSettings : undefined} />}
-      status={<SceneStatus edits={edits} size={edits.sceneSize} nowhere={nowhere} connection={connection} />}
+      status={<SceneStatus edits={edits} size={edits.sceneSize} nowhere={nowhere} connection={connection}
+        playing={run ? isLoadingVoice ? playLoadingText(run.alert.name) : playingText(run.alert.name, run.inObs) : undefined} />}
+      isPlaying={run !== null}
+      player={(frameOf) => run && <ScenePlayer key={run.id} store={test.store} media={media} mainSize={edits.mainSize} frame={frameOf(run.alert)}
+        channelId={channelId} name={run.alert.name} onIssue={test.onIssue} onEnd={() => test.onEnd(run)} />}
+      testWindow={test.isOpen && active && <SceneTestWindow id={testId} test={test} media={media} mainSize={edits.mainSize} />}
       notice={edits.conflicts.length > 0 && <SceneConflicts conflicts={edits.conflicts}
         nameOf={(key) => scenes?.find((scene) => scene.key === key)?.name}
         onKeep={() => decide(edits.keepMine)} onTake={() => decide(edits.takeTheirs)} />}

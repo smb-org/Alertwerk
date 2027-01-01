@@ -377,3 +377,53 @@ html:has(.scene-add-window){overflow:hidden}
   .scene-add-window.float .float-close{top:1px}
   .scene-add-foot{display:none}
 }
+
+/* „Alert testen“: so breit wie die Einstellungen und über ihnen, damit das Szenenbild frei bleibt. */
+.scene-test-open{display:inline-flex;flex:none;align-items:center;gap:8px;height:36px;min-height:36px;padding:0 12px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-test-open .editor-icon{width:16px;height:16px}
+.scene-view{position:relative}
+.scene-test-slot{display:contents}
+.scene-test.float{position:absolute;top:0;right:0;z-index:20;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:280px;max-height:100%;padding:14px 12px 12px}
+.scene-test.float:focus{outline:none}
+.scene-test.float>.float-title{flex:none;padding-left:4px;font-size:16px}
+.scene-test-list{position:relative;flex:0 1 auto;min-height:72px;max-height:260px;overflow-y:auto;overscroll-behavior:contain;border-radius:8px}
+.scene-test-list:focus-visible{outline:2px solid var(--color-signal);outline-offset:1px}
+.scene-test-list [role=option]{display:flex;align-items:center;gap:10px;box-sizing:border-box;min-width:0;min-height:36px;margin-bottom:2px;padding:4px 8px;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;user-select:none}
+.scene-test-list [role=option]>span:not(.ev-icon){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-test-list [role=option]>.ev-icon{justify-content:center;width:16px}
+.scene-test-list [role=option]>small{flex:none;color:var(--color-muted);font-size:12px;font-weight:400}
+.scene-test-list [role=option]:hover{background:var(--color-hover)}
+.scene-test-list [aria-selected=true][role=option]{background:var(--color-picked)}
+.scene-test-list [aria-selected=true]::after{content:"";flex:none;width:5px;height:10px;margin:0 6px 3px 0;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.scene-test-obs{display:flex;flex:none;align-items:center;gap:8px;box-sizing:border-box;height:24px;margin:0;padding:0 4px;color:var(--color-ink);font-size:13px;font-weight:600}
+.scene-test-obs input{flex:none;width:16px;height:16px;min-height:0;margin:0;padding:0}
+/* Nicht angekreuzt gibt der Browser dem Kästchen ein Grau, das auf diesem Grund fremd ist. */
+.scene-test-obs input:not(:checked){box-sizing:border-box;appearance:none;border:1.5px solid var(--color-line-ctl);border-radius:4px;background:var(--color-ground)}
+/* Platz für den längsten üblichen Satz: Der Haken verschiebt den Knopf nicht. */
+.scene-test>p{flex:none;box-sizing:border-box;min-height:90px;margin:0;padding:0 4px;color:var(--color-muted);font-size:13px;line-height:18px;overflow-wrap:anywhere}
+.scene-test>p:last-child{min-height:0}
+.scene-test-progress{flex:none;height:3px;overflow:hidden;border-radius:999px;background:var(--color-line)}
+.scene-test-progress[data-idle]{visibility:hidden}
+.scene-test-progress>div{height:100%;background:var(--color-ink);transform:scaleX(var(--share,0));transform-origin:left}
+.scene-test>button:not(.float-close){display:flex;flex:none;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;width:100%;height:36px;min-height:36px;font-size:14px;font-weight:700}
+.scene-test>button .editor-icon{width:18px;height:18px}
+.scene-test>button[aria-disabled=true]{cursor:not-allowed;opacity:.5}
+.scene-test>.scene-test-stop{border:1px solid var(--color-line-ctl);background:var(--color-ground)}
+@media(min-width:1100px) and (max-width:1279px){.scene-test.float{width:256px}}
+@media(min-width:1800px){.scene-test.float{width:340px}}
+/* In einer Spalte liegt es direkt unter dem Bild über dem, was folgt, und verschiebt nichts. So passen bei 390 × 844 Bild und Fenster
+   zusammen zwischen Kopf und untere Leiste. */
+.scene-overview[data-columns="1"] .scene-middle{position:relative;z-index:1}
+.scene-overview[data-columns="1"] .scene-test-slot{display:block;position:relative;z-index:20;height:0;margin-bottom:-8px}
+.scene-overview[data-columns="1"] .scene-test>.float-title{line-height:36px}
+.scene-overview[data-columns="1"] .scene-test.float{left:0;width:auto;max-height:none}
+.scene-overview[data-columns="1"] .scene-test-list{max-height:clamp(92px,100dvh - 684px - var(--savebar-space),260px)}
+.scene-overview[data-columns="1"] .scene-test-list [role=option]{min-height:44px}
+.scene-overview[data-columns="1"] .scene-test>p:not(:last-child){min-height:54px}
+.scene-overview[data-columns="1"] :is(.scene-test-open,.scene-test-obs,.scene-test>button:not(.float-close)){height:44px;min-height:44px}
+/* Was gerade spielt, liegt über den Widgets und fängt keine Zeiger. */
+.scene-player{position:absolute;z-index:5;overflow:hidden;color:var(--color-ink);pointer-events:none}
+.scene-player>.alert-preview-canvas{position:absolute;transform-origin:top left}
+.scene-status-playing{display:flex;align-items:center;gap:8px;min-width:0;margin:0;font-size:13px;font-weight:600}
+.scene-status-playing .editor-icon{flex:none;width:16px;height:16px}
+.scene-status-playing span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

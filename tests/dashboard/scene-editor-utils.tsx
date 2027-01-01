@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, vi } from "vitest";
 import { request } from "../../src/dashboard/data/api";
 import { keys } from "../../src/dashboard/data/keys";
-import type { EditorAlert } from "../../src/dashboard/editor/preview";
+import type { EditorAlert, EditorMedia, EditorPreviewRule } from "../../src/dashboard/editor/preview";
 import { createEditorStore, type EditorStore } from "../../src/dashboard/editor/store";
 import { useScenes } from "../../src/dashboard/scenes/scene-data";
 import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
@@ -41,6 +41,9 @@ export const server = {
   widgets: [] as WidgetView[],
   topfi: { scene_place: { x: 60, y: 30, sw: 20 } },
   mainSize: { w: 1920, h: 1080 },
+  media: [] as EditorMedia[],
+  rules: [] as EditorPreviewRule[] | undefined,
+  mediaStatus: "ready" as "ready" | "loading" | "error",
   sent: [] as Sent[],
   reads: [] as string[],
   /** Hält jeden Schreibaufruf auf, bis er freigegeben ist. */
@@ -72,6 +75,7 @@ function answerWrite(call: Sent): Response {
   const special = server.refuse?.(call);
   if (special) return special;
   const { path, body } = call;
+  if (path === "/test") return Response.json({ ok: true });
   const content = /^\/overlays\/([^/]+)\/content$/u.exec(path);
   if (content) return saveContent(content[1]!, body as SceneContent);
   if (path === "/config") return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize }, scene_bg: body.scene_bg }, revision: 2 });
@@ -97,7 +101,7 @@ export function startServer(): void {
     // In „IRL“ liegt er auch, dort ist er aus.
     alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: false, place: null }])],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
-    topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, sent: [], reads: [], gate: null, refuse: null,
+    topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, media: [], rules: [], mediaStatus: "ready", sent: [], reads: [], gate: null, refuse: null,
     misread: null, topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: []
   } satisfies typeof server);
   vi.mocked(confirmLive).mockReset().mockReturnValue(true);
@@ -137,6 +141,7 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const configQuery = useQuery({ queryKey: keys.config("1234"), queryFn: () => request<ConfigResponse>(`${api}/config`) });
   const topfiQuery = useQuery({ queryKey: keys.topfi("1234"), queryFn: () => request<TopfiResponse>(`${api}/topfi`) });
   const widgetsQuery = useWidgets("1234", { poll: true });
+  const testSource = { rules: server.rules, mediaStatus: server.mediaStatus };
   const config = useSceneConfig({ channelId: "1234", store: ownStore, query: configQuery });
   const scenesQuery = useScenes("1234", { enabled: true });
   const { data: list } = scenesQuery;
@@ -146,7 +151,7 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
     alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
-      alerts={edits.alerts} media={[]} topfiSubtitles config={config} edits={edits} onOpenList={() => undefined}
+      alerts={edits.alerts} media={server.media} topfiSubtitles config={config} edits={edits} testSource={testSource} onOpenList={() => undefined}
       onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }}
       onOpenWidget={(id) => { server.widgetsOpened.push(id); }} />
     <SaveBar activeSection="scene" />

@@ -21,6 +21,7 @@ import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, previewTestFields, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, editorSnapshotOf, type EditorSnapshot, type EditorStore } from "./store";
+import { useAlertTest } from "./use-alert-test";
 import { withDerivedAnchors } from "./voice-setting";
 import { confirmLive } from "../shell/live-ask";
 import { toastDeleted } from "../changes/restore";
@@ -179,18 +180,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     },
     onError: () => undefined
   });
-  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number;
-    fields?: Record<string, unknown> }, unknown>({
-    ask: "test",
-    channelId,
-    resource: "alert-test",
-    fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId, fields }) => request<unknown>(`${api}/test`, {
-      method: "POST",
-      body: { type, force_alert_id: forceAlertId, force_alert_record_id: forceAlertRecordId,
-        ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}), ...(fields ? { fields } : {}) }
-    }),
-    onError: (error) => toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error")
-  });
+  const alertTestWrite = useAlertTest(channelId);
   const duplicateWrite = useWrite<{ alert: EditorAlert; name: string }, EditorAlert>({
     channelId, resource: "alerts",
     fn: ({ alert, name }) => request<EditorAlert>(`${api}/alerts`, {
@@ -583,6 +573,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   const alertsWithUsage = useMemo(() => applyUsage(alerts, ruleRows), [alerts, ruleRows]);
   const sceneAlerts = useMemo(() => applyUsage(sceneEdits.alerts, ruleRows), [ruleRows, sceneEdits.alerts]);
+  const testSource = { rules: rulesQuery.isPending ? undefined : ruleRows, mediaStatus };
   const editedAlert = alerts.find((item) => item.id === snapshot.alert.id);
   const furtherScenes = editedAlert ? scenesOfAlert(editedAlert).filter((key) => key !== MAIN_SCENE) : [];
   const cropNotice = furtherScenes.length > 0 ? cropElsewhereText(furtherScenes, scenesQuery.data) : undefined;
@@ -636,7 +627,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       requestLoading={configQuery.isPending || (sceneRequest?.target === "topfi" ? topfiQuery
         : typeof sceneRequest?.target === "number" ? alertsQuery : widgetsQuery).isPending}
       alerts={sceneAlerts} media={media}
-      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} edits={sceneEdits}
+      topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} config={sceneConfig} edits={sceneEdits} testSource={testSource}
       onOpenTopfiSettings={onOpenTopfiSettings} onOpenWidget={onOpenWidget}
       onOpenAlert={(alert) => {
         if (canOpenAlerts()) open(alert, onOpenAlerts);
