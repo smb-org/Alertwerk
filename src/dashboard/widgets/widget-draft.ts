@@ -1,27 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { checkWebPageAddress } from "../../shared/web-page";
-import { WIDGET_NAME_MAX, type WidgetKindInfo, type WidgetView } from "../../shared/widgets";
+import { WIDGET_NAME_MAX, type WidgetView } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { useWidgetWrites } from "./widget-data";
 import { addressSavedText } from "./widget-texts";
-
-/** Feld und Code eines Fehlers, von der eigenen Prüfung oder vom Server. */
-export type Problems = Partial<Record<string, string>>;
+import type { Problems, WidgetFields } from "./widget-values";
 
 /** `id`, `record_id` und `revision` sind der Stand, mit dem die Eingabe begann: Gegen ihn wird gespeichert. */
 export type WidgetDraft<Fields> = Fields & Pick<WidgetView, "id" | "record_id" | "revision" | "name" | "address_revision">;
-
-/** Womit sich die Formulare der Arten unterscheiden. */
-export interface WidgetFields<Fields> {
-  /** Die Eingaben zu gespeicherten Einstellungen. Kann der Server sie nicht lesen, liefert er `{}`. */
-  read(settings: Record<string, unknown>): Fields;
-  /** Die Einstellungen zu den Eingaben, geprüft wie auf dem Server. */
-  check(fields: Fields): ReturnType<WidgetKindInfo["validate"]>;
-  /** Die eingegebene Adresse einer Art, die eine hat, ohne Leerraum am Rand; leer heißt unverändert. */
-  address?(fields: Fields): string;
-}
 
 /** Ob etwas verloren ginge, wenn das Formular jetzt verschwindet, und ob es gerade gespeichert wird. */
 export interface WidgetInput { isDirty: boolean; isSaving: boolean }
@@ -112,11 +100,6 @@ export function useWidgetDraft<Fields extends object>({ channelId, widget, onInp
       .filter(([field]) => !field.split(/[.[]/u).some((part) => Object.hasOwn(patch, part)))));
   };
   return { draft, edit, problems: draft ? { ...refused, ...problemsOf(draft, fields) } : {} as Problems };
-}
-
-/** `Number` läse auch „0x5“ und „1e1“. */
-export function wholeNumber(text: string): number {
-  return /^[0-9]{1,4}$/u.test(text.trim()) ? Number(text) : Number.NaN;
 }
 
 function draftOf<Fields>({ id, record_id, revision, name, settings, address_revision }: WidgetView,

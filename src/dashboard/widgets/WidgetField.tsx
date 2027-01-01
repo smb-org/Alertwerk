@@ -1,4 +1,21 @@
 import type { ReactNode } from "react";
+import { widgetFieldText } from "./widget-texts";
+import type { Problems } from "./widget-values";
+
+/**
+ * Was die Felder jeder Art bekommen. Sie speichern nichts. `idPrefix` trennt IDs und Radiogruppen, wenn dieselben Felder
+ * ein zweites Mal im Dokument stehen.
+ */
+export interface InputsProps<Values> {
+  values: Values & { name: string };
+  edit: (patch: Partial<Values & { name: string }>) => void;
+  problems: Problems;
+  idPrefix?: string;
+}
+
+/** Der Text zum Fehler eines Felds, ohne Fehler leer. */
+export const problemText = (problems: Problems, field: string): string =>
+  problems[field] === undefined ? "" : widgetFieldText(field, problems[field]);
 
 export interface FieldAria { id: string; "aria-describedby": string; "aria-invalid": boolean }
 
