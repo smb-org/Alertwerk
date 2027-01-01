@@ -13,8 +13,8 @@ import { keys } from "../data/keys";
 import type { EditorMedia } from "../editor/preview";
 import { WidgetScenePreview } from "../editor/WidgetScenePreview";
 import { Icon } from "../shell/icons";
-import { hashOf } from "../shell/views";
-import { formatLabels, sizeLabels, textImageLabels, widgetFieldText } from "./widget-texts";
+import { ImagePicker } from "./ImagePicker";
+import { formatLabels, imagePickerText, sizeLabels, textImageLabels, widgetFieldText } from "./widget-texts";
 import { itemOf, itemValues, type ItemValues, type TextImageValues } from "./widget-values";
 import { Field, FieldHelp, problemText, type InputsProps } from "./WidgetField";
 
@@ -120,6 +120,7 @@ export function TextImageEntries({ channelId, values, edit, problems, picked, id
   const focusLater = (element: () => HTMLElement | null | undefined) => { window.requestAnimationFrame(() => element()?.focus()); };
   const chipAt = (at: number) => chips.current?.querySelectorAll("button")[at];
   const editItem = (patch: Partial<ItemValues>) => edit({ items: editedItems(items, index, patch) });
+  const imageError = problemText(problems, `items[${String(index)}].media_id`);
 
   function add(): void {
     const { font, size, color, background, isClear } = items.at(-1) ?? itemValues(defaultTextImageItem());
@@ -166,12 +167,13 @@ export function TextImageEntries({ channelId, values, edit, problems, picked, id
 
     {item && <div className="wg-item">
       <div className="wg-form">
-        <Field id={`${idPrefix}-image`} label="Bild" error={problemText(problems, `items[${String(index)}].media_id`)}
-          help={isError ? "Die Bilder konnten nicht geladen werden."
-            : <>Neue Bilder lädst du unter „<a href={hashOf("media")}>Material</a>“ hoch.</>}>
-          {(aria) => <ImageSelect aria={aria} value={item.media_id} media={media} isLoaded={isLoaded}
-            onChange={(media_id) => editItem({ media_id })} />}
-        </Field>
+        <div className="wg-field" role="group" aria-labelledby={`${idPrefix}-image-label`}>
+          <span className="wg-label" id={`${idPrefix}-image-label`}>Bild</span>
+          {/* Der Wähler gehört zu genau einem Eintrag: Rückt ein anderer an seine Stelle, beginnt er neu. */}
+          <ImagePicker key={picked.turn} id={`${idPrefix}-image`} value={item.media_id} media={media} isLoaded={isLoaded} isError={isError}
+            describedBy={`${idPrefix}-image-help`} isInvalid={imageError !== ""} onChange={(media_id) => editItem({ media_id })} />
+          <FieldHelp id={`${idPrefix}-image`} error={imageError} help={isError ? imagePickerText.failed : ""} />
+        </div>
         <Field id={`${idPrefix}-text`} label="Text" error={problemText(problems, `items[${String(index)}].text`)}>
           {(aria) => <textarea {...aria} rows={2} maxLength={TEXT_IMAGE_TEXT_MAX} value={item.text}
             onChange={(event) => editItem({ text: event.currentTarget.value })} />}
@@ -230,17 +232,6 @@ export function ItemPreview({ item, format, media }: { item: ItemValues; format:
     role="img" aria-label="Vorschau des Eintrags">
     <WidgetScenePreview id={0} kind="text_image" name="" settings={settings} media={media} />
   </div>;
-}
-
-function ImageSelect({ aria, value, media, isLoaded, onChange }: { aria: object; value: number | null; media: readonly EditorMedia[];
-  isLoaded: boolean; onChange: (id: number | null) => void }) {
-  const images = media.filter(({ kind }) => kind === "image").sort((a, b) => a.name.localeCompare(b.name, "de"));
-  return <select {...aria} value={value ?? ""} onChange={(event) =>
-    onChange(event.currentTarget.value === "" ? null : Number(event.currentTarget.value))}>
-    <option value="">Kein Bild</option>
-    {value !== null && !images.some(({ id }) => id === value) && <option value={value}>{isLoaded ? "Bild fehlt" : "Gewähltes Bild"}</option>}
-    {images.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-  </select>;
 }
 
 /** Zeigt die Farbe schon während des Ziehens in der Vorschau; ein verworfener Zug stellt die von davor wieder her. */

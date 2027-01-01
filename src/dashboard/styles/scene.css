@@ -351,7 +351,6 @@ html:has(.scene-add-window){overflow:hidden}
 .scene-add-filter{margin-left:-4px}
 .scene-add-scroll{position:relative;flex:1;min-height:0;margin:0 -8px 0 -4px}
 .scene-add-list{position:relative;height:100%;padding:0 4px 2px 0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin;scrollbar-gutter:stable}
-.scene-add-scroll[data-more]::after{position:absolute;right:12px;bottom:0;left:0;display:flex;align-items:flex-end;justify-content:center;height:44px;padding-bottom:3px;background:linear-gradient(transparent,var(--color-float) 62%);color:var(--color-muted);font-size:12px;font-weight:600;pointer-events:none;content:"weiter unten mehr"}
 .scene-add-group{margin:0;padding:8px 6px 2px;color:var(--color-muted);font-size:12px;font-weight:600}
 .scene-add-item{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:44px;padding:4px 6px;border:0;border-radius:var(--r-ctl);background:transparent;text-align:left}
 .scene-add-item:hover:not([aria-disabled=true]),.scene-add-item:focus-visible{background:var(--color-float-hover)}

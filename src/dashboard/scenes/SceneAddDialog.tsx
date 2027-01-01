@@ -1,7 +1,8 @@
 /** Das Fenster „Hinzufügen“: was es schon gibt, in die Szene holen. Bestand und Suche rechnet `scene-add.ts`. */
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { registerBackStop } from "../shell/back-stop";
 import { CloseButton } from "../shell/close-details";
+import { markMore, useFollowViewport, useIsNarrow, wrapTab } from "../shell/float-window";
 import { Icon } from "../shell/icons";
 import { ignoreHeldEnter } from "./once-clicked";
 import { addView, type AddEntry, type AddFilter, type AddStock } from "./scene-add";
@@ -13,31 +14,18 @@ import { SceneIcon } from "./SceneIcon";
 const filters: ReadonlyArray<readonly [AddFilter, string]> = [["all", "Alle"], ["widgets", "Widgets"], ["alerts", "Alerts"]];
 const groups = [["topfi", "Topfi"], ["widgets", "Widgets"], ["alerts", "Alerts"]] as const;
 
-function onResize(notify: () => void): () => void {
-  window.addEventListener("resize", notify);
-  return () => { window.removeEventListener("resize", notify); };
-}
-
 /** Stellt das Fenster an den Knopf, auch wenn sich Fenster oder Bildschirmtastatur ändern. */
 function usePlacement(dialog: { current: HTMLDialogElement | null }, anchor: () => HTMLElement | null): void {
-  useLayoutEffect(() => {
-    const place = (): void => {
-      const button = anchor();
-      const node = dialog.current;
-      if (!node || !button) return;
-      const visible = window.visualViewport;
-      const spot = placeAddWindow({ viewport: { width: window.innerWidth, height: visible?.height ?? window.innerHeight,
-        offsetTop: visible?.offsetTop ?? 0 }, button: button.getBoundingClientRect(),
-        column: (button.closest("[data-scene-list]") ?? button).getBoundingClientRect() });
-      Object.assign(node.style, { left: `${String(spot.left)}px`, top: `${String(spot.top)}px`,
-        width: `${String(spot.width)}px`, height: `${String(spot.height)}px` });
-    };
-    place();
-    const targets = [window.visualViewport, window].filter((target) => target !== null && target !== undefined);
-    for (const target of targets) for (const name of ["resize", "scroll"]) target.addEventListener(name, place);
-    return () => {
-      for (const target of targets) for (const name of ["resize", "scroll"]) target.removeEventListener(name, place);
-    };
+  useFollowViewport(() => {
+    const button = anchor();
+    const node = dialog.current;
+    if (!node || !button) return;
+    const visible = window.visualViewport;
+    const spot = placeAddWindow({ viewport: { width: window.innerWidth, height: visible?.height ?? window.innerHeight,
+      offsetTop: visible?.offsetTop ?? 0 }, button: button.getBoundingClientRect(),
+      column: (button.closest("[data-scene-list]") ?? button).getBoundingClientRect() });
+    Object.assign(node.style, { left: `${String(spot.left)}px`, top: `${String(spot.top)}px`,
+      width: `${String(spot.width)}px`, height: `${String(spot.height)}px` });
   });
 }
 
@@ -58,7 +46,7 @@ export function SceneAddDialog({ sceneName, start, stock, anchor, onPick, onClos
   const [query, setQuery] = useState(start?.query ?? "");
   const [filter, setFilter] = useState<AddFilter>("all");
   const [tab, setTab] = useState<"have" | "new">("have");
-  const isNarrow = useSyncExternalStore(onResize, () => window.innerWidth < NARROW_BELOW);
+  const isNarrow = useIsNarrow(NARROW_BELOW);
   const dialog = useRef<HTMLDialogElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [titleId, haveId, newId] = [useId(), useId(), useId()];
@@ -81,10 +69,6 @@ export function SceneAddDialog({ sceneName, start, stock, anchor, onPick, onClos
     if (!dialog.current!.contains(document.activeElement)) search.current!.focus({ preventScroll: true });
   }, [stock]);
 
-  /** Sagt einer rollenden Spalte, ob unter dem Sichtbaren noch etwas steht. */
-  const markMore = (list: HTMLElement): void => {
-    list.parentElement!.toggleAttribute("data-more", list.scrollHeight - list.scrollTop - list.clientHeight > 6);
-  };
   useLayoutEffect(() => { for (const list of dialog.current!.querySelectorAll<HTMLElement>(".scene-add-list")) markMore(list); });
 
   const items = (): HTMLButtonElement[] => [...dialog.current!.querySelectorAll<HTMLButtonElement>("[data-item]")]
@@ -99,11 +83,7 @@ export function SceneAddDialog({ sceneName, start, stock, anchor, onPick, onClos
       event.preventDefault();
       onClose();
     } else if (event.key === "Tab") {
-      const all = [...dialog.current!.querySelectorAll<HTMLElement>("button,input")].filter((item) => item.closest("[hidden]") === null);
-      const edge = event.shiftKey ? all[0] : all.at(-1);
-      if (at !== edge && all.includes(at)) return;
-      event.preventDefault();
-      (event.shiftKey ? all.at(-1) : all[0])?.focus();
+      wrapTab(event, dialog.current!);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const found = items();
       const index = found.findIndex((item) => item === at);
@@ -137,7 +117,7 @@ export function SceneAddDialog({ sceneName, start, stock, anchor, onPick, onClos
             {filters.map(([id, label]) => <button key={id} type="button" aria-pressed={filter === id}
               onClick={() => setFilter(id)}>{label} <small>{view.counts[id]}</small></button>)}
           </div>
-          <div className="scene-add-scroll"><div className="scene-add-list" onScroll={(event) => markMore(event.currentTarget)}>
+          <div className="scene-add-scroll more-below"><div className="scene-add-list" onScroll={(event) => markMore(event.currentTarget)}>
             {groups.map(([group, label]) => {
               const found = view.entries.filter((entry) => entry.group === group);
               return found.length > 0 && <div key={group} role="group" aria-label={label}>

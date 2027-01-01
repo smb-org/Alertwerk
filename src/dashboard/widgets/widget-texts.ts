@@ -190,3 +190,23 @@ export function widgetFieldText(field: string, code: string): string {
   const key = `${field.replace(/^items\[\d+\]/u, "items")} ${code}`;
   return Object.hasOwn(fieldTexts, key) ? fieldTexts[key]! : "Dieser Wert wurde abgelehnt. Lade die Seite neu.";
 }
+
+export const imagePickerText = {
+  title: "Bild wählen",
+  list: "Bilder",
+  search: "Bilder suchen",
+  choose: "Bild wählen",
+  change: "Ändern",
+  remove: "Entfernen",
+  none: "Kein Bild",
+  missing: "Bild fehlt",
+  /** Gewählt, aber die Bilder sind noch nicht da. */
+  unknown: "Gewähltes Bild",
+  loading: "Bilder werden geladen …",
+  failed: "Die Bilder konnten nicht geladen werden.",
+  empty: "Noch keine Bilder.",
+  nothing: (query: string): string => `Nichts zu „${query}“ gefunden.`,
+  upload: "Neue Bilder lädst du unter",
+  material: "Material",
+  uploadEnd: "hoch."
+};

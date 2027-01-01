@@ -411,6 +411,8 @@ Fläche `deck`, 12px, Innenabstand = Blockabstand. Nur um Dinge, die zusammen be
 
 **Fehlerplatz.** Unter Feldern und im Dialogfuß ist eine Zeile für den Fehler reserviert (18 bis 36px), damit nichts springt. Ungültige Felder tragen `aria-invalid`.
 
+**Bildauswahl** (`widgets/ImagePicker.tsx`): Vorschau und Name, darunter „Ändern“ und „Entfernen“, ohne Bild „Bild wählen“; ein fehlendes Bild heißt „Bild fehlt“ und trägt das Warnzeichen. Sie öffnet ein schwebendes Fenster unter dem Feld, sonst darüber, 252 bis 320px breit und bündig mit dem Feld, bis 899px in voller Breite mit Titel und Schließen: „Kein Bild“, die Bilder mit Vorschau nach Namen, Suche ab acht Bildern, unten der Weg zu „Material“. Nur die Liste rollt („weiter unten mehr“), und beim Suchen bleibt das Fenster stehen. Pfeile, Pos1, Ende und Eingabe wählen, Escape, „Zurück“ und ein Klick daneben schließen.
+
 ### Kopf
 
 Reihenfolge: Kanal, Live-Block, im fremden Kanal „Zu deinem Kanal", dann Speicherstand und Overlay-Stand. Die Suche steht in der Leiste, bis 899px als Knopf im Kopf.

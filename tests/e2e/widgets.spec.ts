@@ -183,7 +183,8 @@ test("text and image: created with a picture, placed, shown from the desk and hi
   await panel.locator("summary", { hasText: "Widget hinzufügen" }).click();
   await panel.getByRole("button", { name: "Text und Bild" }).click();
   await panel.getByRole("button", { name: "Eintrag hinzufügen" }).click();
-  await panel.getByLabel("Bild", { exact: true }).selectOption({ label: "Testbild" });
+  await panel.getByRole("button", { name: "Bild wählen" }).click();
+  await page.getByRole("option", { name: "Testbild" }).click();
   await panel.getByLabel("Text", { exact: true }).fill("Folgt uns");
   await panel.getByRole("button", { name: "Eintrag hinzufügen" }).click();
   await panel.getByLabel("Text", { exact: true }).fill("Bis bald");
@@ -228,6 +229,127 @@ test("text and image: created with a picture, placed, shown from the desk and hi
   await load(() => overlay.reload());
   expect(shownItems()).toEqual([]);
 });
+
+/** Ein Bild aus einer Farbe: das GIF von oben mit ihr an beiden Stellen der Palette und ohne Durchsicht. */
+function square(color: string): Buffer {
+  const gif = Buffer.from(dot);
+  gif.write(color + color, 13, "hex");
+  gif[22] = 0;
+  return gif;
+}
+
+const pictures = [["Beispiel-Logo", "e8a33c"], ["Fuchs", "d9663b"], ["Herz", "ff8fc7"], ["Kaffeetasse", "a3b8b2"],
+  ["Krone", "ffc93c"], ["Pokal", "93d977"], ["Stern", "8fb8ff"],
+  ["Wolke mit einem sehr langen Namen, der nicht in eine Zeile passt und darum mit Auslassung endet", "b69cff"]] as const;
+
+for (const [width, height] of [[1519, 739], [390, 844], [844, 390]] as const) {
+  test(`the image choice stays in the window at ${String(width)} x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const ids: number[] = [];
+    for (const [name, color] of pictures) ids.push((await uploadMedia(page, name, "image/gif", square(color))).id);
+    const { status, body } = await call(page, "POST", "/widgets", { kind: "text_image", name: "Sponsor-Banner" });
+    expect(status, JSON.stringify(body)).toBe(201);
+    await page.reload();
+    await openView(page, "widgets");
+    const panel = page.locator('[data-panel="widgets"]');
+    await panel.getByRole("button", { name: "Eintrag hinzufügen" }).click();
+    await panel.getByLabel("Text", { exact: true }).fill("Präsentiert von Beispielbräu");
+    const trigger = panel.getByRole("button", { name: "Bild wählen", exact: true });
+    await trigger.scrollIntoViewIfNeeded();
+    const at = `${String(width)}`;
+    await shot(page, `bildauswahl-${at}-zu`);
+
+    // Auch ein Doppelklick lässt das Fenster offen.
+    await trigger.dblclick();
+    const window_ = page.getByRole("dialog", { name: "Bild wählen" });
+    const search = window_.getByRole("searchbox", { name: "Bilder suchen" });
+    await expect(search).toBeFocused();
+    const inView = async () => {
+      const box = (await window_.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+      return box;
+    };
+    const box = await inView();
+    if (width < 900) expect(box.width).toBe(width - 16);
+    else expect(box.width).toBeLessThanOrEqual(320);
+    // Höchstens die Liste rollt, quer nichts. Am hochkanten Handy passen alle Bilder hinein.
+    const layout = await layoutOf(page);
+    expect(layout.sideways).toEqual([]);
+    const rolls = height < 800;
+    expect(layout.scrollers.includes("div.image-list")).toBe(rolls);
+    expect(await window_.locator(".image-window-body").evaluate((body) => body.scrollHeight <= body.clientHeight)).toBe(true);
+    const list = window_.locator(".image-list");
+    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(88);
+    await expect(window_.locator(".image-list-scroll[data-more]")).toHaveCount(rolls ? 1 : 0);
+    await expect(window_.getByRole("link", { name: "Material" })).toBeInViewport({ ratio: 1 });
+    if (width < 900) {
+      for (const target of [search, window_.getByRole("button", { name: "Schließen" }), ...await window_.getByRole("option").all()]) {
+        const size = (await target.boundingBox())!;
+        expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44);
+      }
+    }
+    await shot(page, `bildauswahl-${at}-offen`);
+
+    // Beim Suchen bleibt das Fenster, wo es ist.
+    await search.fill("kr");
+    await expect(window_.getByRole("option")).toHaveText(["Krone"]);
+    expect(await window_.boundingBox()).toEqual(box);
+    await shot(page, `bildauswahl-${at}-suche`);
+    await search.fill("zebra");
+    await expect(window_.getByText("Nichts zu „zebra“ gefunden.")).toBeVisible();
+    await shot(page, `bildauswahl-${at}-nichts`);
+    await search.fill("");
+
+    await search.press("ArrowDown");
+    await expect(window_.getByRole("option", { name: "Kein Bild" })).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(window_.getByRole("option").last()).toBeInViewport({ ratio: 0.98 });
+    await expect(window_.locator(".image-list-scroll")).not.toHaveAttribute("data-more", "");
+    await page.keyboard.press("Escape");
+    await expect(window_).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+
+    await trigger.press("Enter");
+    await search.fill("beispiel");
+    await search.press("Enter");
+    const change = panel.getByRole("button", { name: "Ändern", exact: true });
+    await expect(change).toBeFocused();
+    await expect(panel.locator(".image-pick-name")).toHaveText("Beispiel-Logo");
+    await expect.poll(() => panel.locator(".image-pick img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    await shot(page, `bildauswahl-${at}-gewaehlt`);
+    await page.locator("[data-page-save]").click();
+    await expect.poll(async () => (await widgetsOf(page))[0]!.settings).toMatchObject({ items: [{ media_id: ids[0] }] });
+
+    await change.click();
+    await expect(window_.getByRole("option", { name: "Beispiel-Logo" })).toHaveAttribute("aria-selected", "true");
+    await shot(page, `bildauswahl-${at}-offen-gewaehlt`);
+
+    // „Zurück“ schließt nur das Fenster, der Weg ins Material führt hin.
+    await page.goBack();
+    await expect(window_).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await change.click();
+    await window_.getByRole("link", { name: "Material" }).click();
+    await expect(window_).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1, name: "Medien" })).toBeVisible();
+
+    // Fehlt das Bild in der Liste, sagt die Wahl das.
+    await page.route("**/api/c/4567/media", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const data = await response.json() as { media: Array<{ id: number }> };
+      await route.fulfill({ response, json: { ...data, media: data.media.filter(({ id }) => id !== ids[0]) } });
+    });
+    await page.reload();
+    await openView(page, "widgets");
+    await expect(panel.locator(".image-pick-name")).toHaveText("Bild fehlt");
+    await panel.getByRole("button", { name: "Ändern", exact: true }).scrollIntoViewIfNeeded();
+    await shot(page, `bildauswahl-${at}-fehlt`);
+  });
+}
 
 for (const loads of [true, false]) {
   test(`the scene shows the emote ${loads ? "as an image" : "by its name if the image fails"}`, async ({ page }) => {
