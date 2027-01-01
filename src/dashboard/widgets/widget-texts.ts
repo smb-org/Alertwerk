@@ -74,24 +74,37 @@ export function isWidgetEmpty({ kind, settings, address_host }: Pick<WidgetView,
   return kind === "text_image" && !(Array.isArray(settings.items) && settings.items.length > 0);
 }
 
+/** Die Adresse ist gespeichert, darf aber nicht benutzt werden. */
+export const addressBlockedText = "Die eingetragene Adresse ist gesperrt.";
+
+/** Eine gespeicherte Adresse ohne Host ist gesperrt. */
+export function isAddressBlocked({ address_host, address_revision }: Pick<WidgetView, "address_host" | "address_revision">): boolean {
+  return address_host === null && address_revision !== null;
+}
+
 /** Was einem leeren Widget fehlt. */
-const emptyText = (kind: string): string => kind === "web_page" ? "Adresse fehlt." : "Noch kein Eintrag.";
+function emptyText(widget: Pick<WidgetView, "kind" | "address_host" | "address_revision">): string {
+  if (widget.kind !== "web_page") return "Noch kein Eintrag.";
+  return isAddressBlocked(widget) ? addressBlockedText : "Adresse fehlt.";
+}
 
 /** Warum sich ein Widget gerade nicht einblenden lässt, sonst `null`. */
-export function showBlockedText(widget: Pick<WidgetView, "kind" | "settings" | "chat" | "address_host">): string | null {
+export function showBlockedText(
+  widget: Pick<WidgetView, "kind" | "settings" | "chat" | "address_host" | "address_revision">): string | null {
   const chat = chatStateText(widget.chat);
-  return chat.blocksShow ? chat.text : isWidgetEmpty(widget) ? emptyText(widget.kind) : null;
+  return chat.blocksShow ? chat.text : isWidgetEmpty(widget) ? emptyText(widget) : null;
 }
 
 /** Der Zustand in einer Zeile; `chat` ist der Text von `chatStateText`. */
-export function widgetStateText(widget: Pick<WidgetView, "kind" | "settings" | "live" | "address_host">, chat: string): string {
+export function widgetStateText(
+  widget: Pick<WidgetView, "kind" | "settings" | "live" | "address_host" | "address_revision">, chat: string): string {
   const { kind, settings, live } = widget;
   // Nur was länger als einen Tag stehen bleiben kann, braucht den Tag dazu.
   const isOld = live !== null && (widgetKindInfo(kind)?.safetyMs ?? 0) > DAY_MS && Date.now() - live.shown_at > DAY_MS;
   return [
     live === null ? "Ausgeblendet" : `Eingeblendet seit ${(isOld ? dayAndTime : time).format(live.shown_at)}`,
     chat,
-    isWidgetEmpty(widget) ? emptyText(kind)
+    isWidgetEmpty(widget) ? emptyText(widget)
       : kind === "text_image" && settings.schedule ? scheduleText(settings.schedule as TextImageSchedule) : "",
     live?.notice === "capped" ? "Obergrenze erreicht. Nicht alle Stimmen zählen." : ""
   ].filter(Boolean).join(" · ");

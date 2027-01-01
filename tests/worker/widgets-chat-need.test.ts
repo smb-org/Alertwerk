@@ -1,9 +1,12 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { DirectoryObject } from "../../src/directory";
+import { addOverlay } from "./overlays-fixtures";
 import { addChannel, call, chat, check, directory, identity, lastSeq, manageChannels, newRule, remove, send, sql, type Channel,
   type Json } from "./restore-fixtures";
-import { exported, exportOf, importInto, LOCAL_CHAT, newWidget, stored, widgets } from "./widget-fixtures";
+import {
+  exported, exportOf, importInto, LOCAL_CHAT, newWidget, PLACE, placeWidget, putWidgetInScene, stored, widgets
+} from "./widget-fixtures";
 
 // A widget that reads the chat needs the subscription and the slot of the channel, as a rule for chat does.
 
@@ -125,9 +128,33 @@ describe("need for chat", () => {
     const widget = await newWidget(channel);
     const path = `/widgets/${String(widget.id)}`;
     expect(await effectOf(channel, () => call(channel, "PUT", path, { name: "Neu", ...identity(widget) }))).toEqual(KEPT);
+    const [named] = await widgets(channel);
+    await placeWidget(channel, named!, "main", PLACE);
+    expect(await effectOf(channel, async () => {
+      expect(await putWidgetInScene(channel, named!, "main", { content: { from: named!.content_print, name: "Neuer" } })).toEqual({ status: 204, body: null });
+    })).toEqual(KEPT);
     await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
     expect(await effectOf(channel, () => call(channel, "POST", `${path}/show`))).toEqual(KEPT);
     expect(await effectOf(channel, () => call(channel, "POST", `${path}/hide`))).toEqual(KEPT);
+  });
+
+  it("does not change when the widget is added to a scene and shown if it can be", async () => {
+    const channel = await addChannel();
+    const widget = await newWidget(channel);
+    const scene = await addOverlay(channel.id, { name: "IRL" });
+    const add = async (): Promise<unknown> => putWidgetInScene(channel, widget, scene.key, { placed: true, shown: "auto" });
+    // The slot for the chat is lost between loading the page and saving.
+    await channel.rpc.setEventSubSyncStatus!({ status: "failed", chatSlotMissing: true });
+    expect(await effectOf(channel, async () => {
+      expect(await add()).toEqual({ status: 200,
+        body: { not_shown: [{ id: widget.id, record_id: widget.record_id, reason: "chat_unavailable" }] } });
+    })).toEqual(KEPT);
+    await putWidgetInScene(channel, widget, scene.key, { placed: false });
+    await channel.rpc.setEventSubSyncStatus!(LOCAL_CHAT);
+    expect(await effectOf(channel, async () => {
+      expect(await add()).toEqual({ status: 200, body: { not_shown: [] } });
+    })).toEqual(KEPT);
+    expect((await widgets(channel))[0]!.shown_in).toEqual([scene.key]);
   });
 
   it("stays while a rule or a widget is left", async () => {

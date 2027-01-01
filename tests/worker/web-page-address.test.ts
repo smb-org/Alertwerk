@@ -197,7 +197,9 @@ describe("einblenden", () => {
     const made = await create(channel, { address: ADDRESS });
     const stored = await addressesOf(channel);
     await block(`https://${HOST}`);
-    expect(await listed(channel)).toEqual({ ...made, address_host: null, address_revision: null });
+    // Gesperrt heißt: Die Revision steht da, der Host fehlt.
+    expect(made.address_revision).toBe(made.revision);
+    expect(await listed(channel)).toEqual({ ...made, address_host: null });
     expect(await answerOf(send(channel, "POST", `/widgets/${String(made.id)}/show`))).toEqual([409, { error: "widget_empty" }]);
     expect(await putWidgetInScene(channel, made, "main", { x: { from: 3, to: 20 }, shown: true }))
       .toEqual({ status: 409, body: { error: "widget_empty", kind: "widget", id: made.id } });
@@ -212,6 +214,23 @@ describe("einblenden", () => {
     const changed = await changeWidget(channel, await listed(channel), { address: OTHER });
     expect(changed).toMatchObject({ address_host: "anders.example", address_revision: changed.revision });
     expect(await lastSummary(channel)).toEqual({ fields: ["address"], address_host: "anders.example", address_host_before: HOST });
+  });
+
+  it("ersetzt eine gesperrte Adresse, und bis dahin bekommt keine Seite sie", async () => {
+    const channel = await addChannel();
+    const made = await create(channel, { address: ADDRESS });
+    await show(channel, made);
+    const news = await openPage(channel, ["widgets", "web_page"]);
+    await channel.rpc.setActionEnvironmentForTest!({ TOPFI_ALLOWED_ORIGINS: `https://${HOST}` });
+    await changeWidget(channel, await listed(channel), { settings: { w: 100, h: 100 } });
+    const told = await news();
+    expect(told).not.toEqual([]);
+    expect(JSON.stringify(told)).not.toContain(SECRET);
+
+    const blocked = await listed(channel);
+    expect(blocked).toMatchObject({ address_host: null, address_revision: made.address_revision });
+    const changed = await changeWidget(channel, blocked, { address: OTHER });
+    expect(changed).toMatchObject({ address_host: "anders.example", address_revision: changed.revision });
   });
 
   it("und eine neue Adresse erfahren die offenen Seiten sofort", async () => {
@@ -375,7 +394,8 @@ describe("zurückholen", () => {
     const found = await plan(channel, seq, made);
     expect(found).toMatchObject({ applicable: true, status: "limited", codes: ["address_kept"] });
     await call(channel, "POST", "/changes/restore", { seqs: [seq], plan_id: found.id });
-    expect(await listed(channel)).toEqual({ ...changed, settings: made.settings, revision: Number(changed.revision) + 1 });
+    expect(await listed(channel)).toEqual({ ...changed, settings: made.settings, content_print: made.content_print,
+      revision: Number(changed.revision) + 1 });
     expect((await addressesOf(channel))[made.record_id as string]).toEqual({ address: OTHER, revision: changed.revision });
     // Jetzt ist sonst alles wie davor.
     expect(await plan(channel, seq, made)).toMatchObject({ applicable: false, status: "impossible", codes: ["address_kept"] });

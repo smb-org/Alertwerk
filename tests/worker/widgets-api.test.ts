@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
+import { contentPrint } from "../../src/channel/changes/print";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { DEFAULT_WIDGET_PLACE } from "../../src/shared/widgets";
@@ -95,13 +96,15 @@ describe("routes for widgets", () => {
       expect(made).toEqual({ status: 201, body: { id: 1, record_id: expect.any(String), revision: expect.any(Number),
         kind: "hot_words", name: "Wörter", settings: SETTINGS, place: DEFAULT_WIDGET_PLACE,
         places: [], shown_in: [], live: null, chat: "pending",
-        overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null } });
+        overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null,
+        content_print: contentPrint({ name: "Wörter", settings: SETTINGS }) } });
       expect(await send(channel.id, channel[role], "GET", "/widgets")).toEqual({ status: 200, body: { widgets: [made.body] } });
 
       const place = { x: 1, y: 2, sw: 30 };
       const renamed = await send(channel.id, channel[role], "PUT", "/widgets/1", { name: "Neu", settings: SETTINGS,
         ...identity(made.body!) });
-      expect(renamed).toEqual({ status: 200, body: { ...made.body, name: "Neu", revision: made.body!.revision + 1 } });
+      expect(renamed).toEqual({ status: 200, body: { ...made.body, name: "Neu", revision: made.body!.revision + 1,
+        content_print: contentPrint({ name: "Neu", settings: SETTINGS }) } });
       expect(await send(channel.id, channel[role], "PUT", "/overlays/main/content",
         { widgets: [added(made.body!, place)] })).toEqual({ status: 204, body: null });
       const changed = (await send(channel.id, channel[role], "GET", "/widgets")).body!.widgets[0] as Json;

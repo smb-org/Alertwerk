@@ -10,6 +10,8 @@ export interface StoreFailure {
   /** Which record of the request it is about, if that names several; `kind` if they are of several kinds. */
   id?: number;
   kind?: "alert" | "widget" | "topfi";
+  /** What of a widget somebody else changed, for a conflict about its content. */
+  part?: "content" | "address";
 }
 
 export interface ExpectedIdentity { expected_revision: unknown; expected_record_id: unknown }

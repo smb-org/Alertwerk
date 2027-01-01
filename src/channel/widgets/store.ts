@@ -7,13 +7,14 @@ import {
 import type { ChangeContext } from "../changes/context";
 import { changeElement, type SingleChange } from "../changes/element";
 import { tableLookup, type ReferenceLookup } from "../changes/lookup";
+import { contentPrint } from "../changes/print";
 import { nextRestoredRevision, raiseRevisionHighWater } from "../changes/revision";
 import { MAIN_OVERLAY } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { overlayWidgetDenied, overlayWidgetOutdated } from "../overlay-caps";
 import { readOverlays } from "../overlays/read";
 import { failure, identityConflict, invalid, type ExpectedIdentity, type StoreFailure } from "../store-failure";
-import { addressHost, checkAddress, readAddresses, removeAddress, setAddress, usableAddress } from "./addresses";
+import { addressHost, checkAddress, readAddresses, removeAddress, setAddress, usableAddress, type WidgetAddress } from "./addresses";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { serverKind } from "./kinds";
@@ -22,7 +23,7 @@ import { hideUnplacedWidgets, readWidgetScenes } from "./scenes";
 
 export type WidgetResult = { ok: true; widget: WidgetView } | StoreFailure;
 
-type WidgetRow = {
+export type WidgetRow = {
   id: number; record_id: string; kind: string; name: string; settings: string; revision: number;
   x: number | null; y: number | null; sw: number | null; shown_at: number | null; hide_at: number | null;
   data: string | null;
@@ -101,28 +102,47 @@ export function updateWidget(ctx: WidgetContext, id: number,
   const name = patch.name === undefined ? row.name : patch.name.trim();
   const nameIssue = patch.name === undefined ? null : nameProblem(ctx, name, id);
   if (nameIssue) return nameIssue;
-  let settings = row.settings;
-  if (patch.settings !== undefined) {
-    const info = widgetKindInfo(row.kind);
-    if (!info) return failure("widget_kind_unknown", 400);
-    const checked = info.validate(patch.settings);
-    if (!checked.ok) return invalid(checked.fields);
-    const missing = missingImages(ctx, info.kind, checked.settings);
-    if (missing.length > 0) return invalid(missing);
-    settings = encodeWidgetSettings(info, checked.settings);
-  }
+  const settings = patch.settings === undefined ? { text: row.settings } : enteredSettings(ctx, row.kind, patch.settings);
+  if ("ok" in settings) return settings;
   const entered = enteredAddress(ctx, row.kind, patch.address);
   if (entered && "ok" in entered) return entered;
-  const known = readAddresses(ctx).get(row.record_id);
-  const address = entered && entered.address !== known?.address ? entered : null;
-
-  const secret = address && addressChange(address.host, known ? addressHost(known) : null);
-  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now, secret }, () => {
-    ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
-      WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, id, row.revision, row.record_id);
-    if (address) setAddress(ctx, row.record_id, { address: address.address, revision: row.revision + 1 });
+  const address = addressToWrite(readAddresses(ctx).get(row.record_id), entered);
+  ctx.transaction(() => changeElement(ctx, { kind: "widget", key: row.record_id, actor, now, secret: address?.secret }, () => {
+    writeWidgetUpdate(ctx, row, { name, settings: settings.text, address }, now);
   }));
   return { ok: true, widget: readView(ctx, id) };
+}
+
+/** The whole content of a widget as it will be, checked. */
+export interface WidgetUpdate {
+  name: string;
+  /** The text for `widget.settings`. */
+  settings: string;
+  /** Null leaves the address as it is. */
+  address: AddressUpdate | null;
+}
+
+/** `secret` is what the history may tell of it. */
+interface AddressUpdate { address: string; secret: NonNullable<SingleChange["secret"]> }
+
+/**
+ * Writes the content and raises the revision, which a new address gets, too. Checks nothing. Call it inside the transaction
+ * that records the change, with the `row` as it is stored.
+ */
+export function writeWidgetUpdate(ctx: Pick<ChangeContext, "sql" | "readKv" | "writeKv">, row: WidgetRow,
+  { name, settings, address }: WidgetUpdate, now: number): void {
+  ctx.sql.exec(`UPDATE widget SET name = ?, settings = ?, updated_at = ?, revision = revision + 1
+    WHERE id = ? AND revision = ? AND record_id = ?`, name, settings, now, row.id, row.revision, row.record_id);
+  if (address) setAddress(ctx, row.record_id, { address: address.address, revision: row.revision + 1 });
+}
+
+/**
+ * Gives up the name of a widget that gets another one in this transaction, so that names can be swapped or move up: they are
+ * unique after every statement. Call it before the writes, inside the transaction.
+ */
+export function freeWidgetName(ctx: Pick<ChangeContext, "sql">, { id, record_id }: Pick<WidgetRow, "id" | "record_id">): void {
+  // No name can contain this character.
+  ctx.sql.exec("UPDATE widget SET name = ? WHERE id = ?", `\u0001${record_id}`, id);
 }
 
 /** Returns the widget as it was. */
@@ -181,6 +201,16 @@ export function placeOf({ x, y, sw }: Pick<WidgetRow, "x" | "y" | "sw">): Widget
   return x === null || y === null || sw === null ? { ...DEFAULT_WIDGET_PLACE } : { x, y, sw };
 }
 
+/** The settings as the API delivers them. */
+export function widgetSettings(row: Pick<WidgetRow, "settings">): Record<string, unknown> {
+  return decodeWidgetSettings(row.settings)?.settings ?? {};
+}
+
+/** The print of name and settings, as the API names it. Nothing stores it. */
+export function widgetContentPrint(row: Pick<WidgetRow, "name" | "settings">): string {
+  return contentPrint({ name: row.name, settings: widgetSettings(row) });
+}
+
 /** Turns rows of `readWidgets` into what the API delivers. Call it with the id of the rows, or with null for all. */
 function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) => WidgetView {
   const scenesOf = readWidgetScenes(ctx, readOverlays(ctx).map(({ key }) => key), only);
@@ -194,17 +224,18 @@ function widgetViews(ctx: WidgetContext, only: number | null): (row: WidgetRow) 
   return (row) => {
     const { id, record_id, revision, kind, name, shown_at, hide_at } = row;
     const { places, shownIn } = scenesOf(id);
-    const address = usableAddress(ctx, addresses.get(record_id));
+    const stored = addresses.get(record_id);
+    const address = usableAddress(ctx, stored);
     dataOf ??= currentData(ctx);
     return {
-      id, record_id, revision, kind, name, settings: decodeWidgetSettings(row.settings)?.settings ?? {},
+      id, record_id, revision, kind, name, settings: widgetSettings(row), content_print: widgetContentPrint(row),
       place: placeOf(row), places, shown_in: shownIn,
       // Of the data only the notice: the rest is not meant for anybody outside.
       live: shown_at === null || hide_at === null ? null : { shown_at, hide_at, notice: serverKind(kind).notice(dataOf(row)) },
       chat: widgetChatState(ctx, kind),
       overlay_outdated: shownIn.some((overlay) => overlayWidgetOutdated(ownerOf(overlay), kind)),
       overlay_denied: shownIn.some((overlay) => overlayWidgetDenied(ownerOf(overlay), kind)),
-      address_host: address ? addressHost(address) : null, address_revision: address?.revision ?? null
+      address_host: address ? addressHost(address) : null, address_revision: stored?.revision ?? null
     };
   };
 }
@@ -231,23 +262,47 @@ export function raiseWidgetRevision(ctx: Pick<ChangeContext, "sql">, id: number,
   ctx.sql.exec("UPDATE widget SET updated_at = ?, revision = revision + 1 WHERE id = ?", now, id);
 }
 
-/** Taken names are asked for beforehand, so that no other error can look like one. */
-function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: number | null): StoreFailure | null {
+/**
+ * Taken names are asked for beforehand, so that no other error can look like one. `renamed` has the new names, by id, that
+ * the same transaction writes: only what every widget is called afterwards counts. Of two that want the same new name, the
+ * later one of `renamed` is refused.
+ */
+export function nameProblem(ctx: Pick<ChangeContext, "sql">, name: string, ownId: number | null,
+  renamed: ReadonlyMap<number, string> = new Map()): StoreFailure | null {
   if (name.length === 0 || name.length > WIDGET_NAME_MAX) return invalid([{ field: "name", code: "text" }]);
-  const others = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
-  return others.some((other) => other.id !== ownId) ? invalid([{ field: "name", code: "duplicate" }]) : null;
+  const holders = ctx.sql.exec<{ id: number }>("SELECT id FROM widget WHERE name = ?", name).toArray();
+  const earlier = [...renamed].slice(0, [...renamed.keys()].indexOf(ownId!));
+  const isTaken = holders.some(({ id }) => id !== ownId && (renamed.get(id) ?? name) === name) ||
+    earlier.some(([, other]) => other === name);
+  return isTaken ? invalid([{ field: "name", code: "duplicate" }]) : null;
+}
+
+/** The text for the settings of a request, which replace those of a widget as a whole. */
+export function enteredSettings(ctx: Pick<ChangeContext, "sql" | "readKv">, kind: string, raw: unknown): { text: string } | StoreFailure {
+  const info = widgetKindInfo(kind);
+  if (!info) return failure("widget_kind_unknown", 400);
+  const checked = info.validate(raw);
+  if (!checked.ok) return invalid(checked.fields);
+  const missing = missingImages(ctx, info.kind, checked.settings);
+  return missing.length > 0 ? invalid(missing) : { text: encodeWidgetSettings(info, checked.settings) };
 }
 
 /** The checked address of a request, null if it names none. An error never repeats what was entered. */
-function enteredAddress(ctx: WidgetContext, kind: string, raw: unknown): { address: string; host: string } | StoreFailure | null {
+export function enteredAddress(ctx: WidgetContext, kind: string, raw: unknown): { address: string; host: string } | StoreFailure | null {
   if (raw === undefined) return null;
   if (kind !== "web_page") return invalid([{ field: "address", code: "unknown_key" }]);
   const checked = checkAddress(ctx, raw);
   return checked.ok ? { address: checked.address, host: checked.host } : invalid([{ field: "address", code: checked.code }]);
 }
 
+/** What has to be written of an entered address: null if there is none or it is stored already. */
+export function addressToWrite(known: WidgetAddress | undefined, entered: { address: string; host: string } | null): AddressUpdate | null {
+  if (!entered || entered.address === known?.address) return null;
+  return { address: entered.address, secret: addressChange(entered.host, known ? addressHost(known) : null) };
+}
+
 /** What the history may tell of a new address. */
-function addressChange(host: string, before: string | null): SingleChange["secret"] {
+function addressChange(host: string, before: string | null): NonNullable<SingleChange["secret"]> {
   return { field: "address", summary: { address_host: host, address_host_before: before } };
 }
 

@@ -69,16 +69,43 @@ export interface AlertContentChange extends PlaceChange { id: number; record_id:
 /**
  * Ein Widget in `SceneContent`. `placed`: ob es hier liegen soll. Ein neu hinzugefügtes liegt auf `DEFAULT_WIDGET_PLACE`,
  * soweit kein Feld etwas anderes nennt; `from` zählt dann nicht. `shown`: ob es hier eingeblendet sein soll.
+ * `"auto"` geht nur mit `placed: true`: Ein hinzugefügtes wird eingeblendet, wenn es am Ende des Speicherns geht; fehlt der
+ * Chat oder hat es nichts zu zeigen, bleibt es aus und alles andere gilt. Lag es schon hier, bleibt sein Auge, wie es ist.
+ * `content` und `address` gelten in allen Szenen und gehen nur, wenn das Widget hier liegt oder mit `placed: true` kommt.
  */
-export interface WidgetContentChange extends PlaceChange { id: number; record_id: string; placed?: boolean; shown?: boolean }
+export interface WidgetContentChange extends PlaceChange {
+  id: number;
+  record_id: string;
+  placed?: boolean;
+  shown?: boolean | "auto";
+  /** `from`: der `content_print`, den der Sender sah. `settings` ersetzt die Einstellungen als Ganzes. */
+  content?: { from: string; name?: string; settings?: Record<string, unknown> };
+  /** Nur bei einer fremden Seite. `from_revision`: die `address_revision`, die der Sender sah. */
+  address?: { to: string; from_revision: number | null };
+}
+
+/**
+ * Topfi in `SceneContent`. `placed: true` mit `from`, dem Schlüssel der Szene, in der der Sender Topfi sah: Er soll hier
+ * liegen. Liegt er noch dort, zieht er um, und die Platzfelder gelten wie sonst; liegt er schon hier, ist nichts zu
+ * verlegen. Liegt er weder hier noch dort, ist das ein Konflikt. Beide Angaben gehen nur zusammen.
+ */
+export interface TopfiContentChange extends PlaceChange { placed?: true; from?: string }
 
 /** Körper von `PUT /overlays/:key/content`: alle Änderungen an einer Szene, mindestens eine. Es gelten alle oder keine. */
 export interface SceneContent {
   size?: { from: { w: number; h: number }; to: { w: number; h: number } };
   alerts?: AlertContentChange[];
   widgets?: WidgetContentChange[];
-  /** Nur, wenn Topfi in dieser Szene liegt. */
-  topfi?: PlaceChange;
+  /** Ohne `placed` nur, wenn Topfi in dieser Szene liegt. */
+  topfi?: TopfiContentChange;
+}
+
+/**
+ * Antwort von `PUT /overlays/:key/content` (`200`), wenn im Auftrag ein `shown: "auto"` steht; ohne ist sie `204` ohne Körper.
+ * `not_shown`: was deshalb aus blieb.
+ */
+export interface SceneContentResult {
+  not_shown: Array<{ id: number; record_id: string; reason: "chat_unavailable" | "widget_empty" }>;
 }
 
 /** Antwort von `PUT /overlays/:key/content`, wenn nichts gespeichert wurde. Mit `kind` geht es um dieses eine Element. */
@@ -87,6 +114,8 @@ export interface SceneContentFailure {
   kind?: "alert" | "widget" | "topfi";
   /** Nur für Alert und Widget. */
   id?: number;
+  /** Nur bei `revision_conflict` zum Inhalt oder zur Adresse eines Widgets; ohne `part` geht es um den Platz. */
+  part?: "content" | "address";
   /** Nur bei `validation_failed`. */
   fields?: Array<{ field: string; code: string }>;
 }

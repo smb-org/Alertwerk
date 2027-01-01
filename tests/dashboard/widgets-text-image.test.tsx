@@ -13,7 +13,7 @@ const entry = (patch: Partial<TextImageItem>): TextImageItem => ({ ...defaultTex
 function banner(id: number, name: string, settings: Partial<TextImageSettings> = {}, patch: Partial<WidgetView> = {}): WidgetView {
   return { id, record_id: `record-${String(id)}`, revision: 1, kind: "text_image", name,
     settings: { ...defaultTextImageSettings(), ...settings }, place: DEFAULT_WIDGET_PLACE, live: null, chat: "not_needed",
-    overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch };
+    overlay_outdated: false, overlay_denied: false, content_print: "abdruck", address_host: null, address_revision: null, places: [{ overlay: "main", place: DEFAULT_WIDGET_PLACE }], shown_in: [], ...patch };
 }
 const hotWords = (): WidgetView => ({ ...banner(1, "Hot Words"), kind: "hot_words", settings: { ...defaultHotWordsSettings() }, chat: "ok" });
 

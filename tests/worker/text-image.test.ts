@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WIDGET_REQUEST_BYTES } from "../../src/channel/widgets/routes";
+import { WIDGET_REQUEST_BYTES } from "../../src/channel/constants";
 import {
   defaultTextImageItem, defaultTextImageSettings, TEXT_IMAGE_SAMPLE, textImageAt, textImageSize, validateTextImageSettings,
   type TextImageItem, type TextImageSettings

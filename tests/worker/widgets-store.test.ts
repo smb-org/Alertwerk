@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WidgetContext } from "../../src/channel/widgets/context";
+import { contentPrint } from "../../src/channel/changes/print";
 import {
   createWidget, decodeWidgetSettings, deleteWidget, encodeWidgetSettings, listWidgets, removeWidgetRows, updateWidget, widgetKindUsable
 } from "../../src/channel/widgets/store";
@@ -115,7 +116,8 @@ describe("history", () => {
       const widget = created(ctx, "  Wörter ");
       expect(widget).toEqual({ id: 1, record_id: expect.any(String), revision: 1, kind: "hot_words", name: "Wörter", settings: SETTINGS,
         place: DEFAULT_WIDGET_PLACE, places: [], shown_in: [], live: null, chat: "error",
-        overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null });
+        overlay_outdated: false, overlay_denied: false, address_host: null, address_revision: null,
+        content_print: contentPrint({ name: "Wörter", settings: SETTINGS }) });
       expect(listWidgets(ctx)).toEqual([widget]);
       expect(rows(ctx, "SELECT * FROM widget_place")).toEqual([]);
       expect(entriesAfter(ctx, seq)).toEqual([{ action: "create", actor_id: testActor.id, element_kind: "widget",
@@ -128,7 +130,8 @@ describe("history", () => {
       const widget = placed(ctx);
       const seq = lastSeq(ctx);
       const result = updateWidget(ctx, widget.id, { name: "Neu", ...identity(widget) }, testActor, NOW + 1);
-      expect(result).toEqual({ ok: true, widget: { ...widget, name: "Neu", revision: widget.revision + 1 } });
+      expect(result).toEqual({ ok: true, widget: { ...widget, name: "Neu", revision: widget.revision + 1,
+        content_print: contentPrint({ name: "Neu", settings: SETTINGS }) } });
       expect(entriesAfter(ctx, seq)).toEqual([{ action: "update", actor_id: testActor.id, element_kind: "widget",
         element_key: widget.record_id, element_name: "Wörter", after_print: expect.any(String),
         summary: { fields: ["name"], name: "Neu" },

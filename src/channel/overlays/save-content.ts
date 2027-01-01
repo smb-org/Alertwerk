@@ -1,24 +1,29 @@
 import type { ChangeActor } from "../../shared/changes";
-import type { FieldChange, PlaceChange, SceneContent } from "../../shared/overlays";
+import type { FieldChange, PlaceChange, SceneContent, SceneContentResult, TopfiContentChange } from "../../shared/overlays";
 import { DEFAULT_WIDGET_PLACE, isWidgetPlaceValue, WIDGET_LIMIT, WIDGET_PLACE_LIMIT } from "../../shared/widgets";
 import { changeElements, type SingleChange } from "../changes/element";
 import { ALERT_LIMIT, MAIN_OVERLAY } from "../constants";
-import { isRecord, numberInRange, parseJson } from "../helpers";
+import { hasOnly, isRecord, numberInRange, parseJson } from "../helpers";
 import { failure, invalid, type StoreFailure } from "../store-failure";
 import type { PreparedTopfi } from "../topfi";
 import type { WidgetContext } from "../widgets/context";
 import { announceSwitches, writeHidden, writeShown, type SwitchChange } from "../widgets/live";
 import { placedOverlays, shownOverlays } from "../widgets/scenes";
-import { placeOf, raiseWidgetRevision, readWidgets, removePlace, writePlace } from "../widgets/store";
+import {
+  freeWidgetName, placeOf, raiseWidgetRevision, readWidgets, removePlace, writePlace, writeWidgetUpdate, type WidgetRow, type WidgetUpdate
+} from "../widgets/store";
 import type { OverlayPlace } from "./alert-places";
+import { planTopfiMove, topfiSettingsIn } from "./move-topfi";
 import { alertChange, alertRemoval, alertState, readAlertRows, writeAlertChange, type AlertChange } from "./place-alerts";
 import { readOverlay } from "./read";
 import { sizeProblems, writeOverlaySize } from "./store";
-import { isTopfiPlaceValue, storedTopfi, topfiEmbed, topfiEmbedAt, topfiOverlay, topfiPixels } from "./topfi";
+import { isTopfiPlaceValue, topfiEmbed, topfiEmbedAt, topfiOverlay, topfiPixels } from "./topfi";
+import { contentShapeProblems, namesContent, planWidgetContent } from "./widget-content";
 
 /*
  * Saves everything somebody changed in a scene: all of it or nothing, with one entry in the history and one message to each
- * page. What a request names it compares by value, not by revision: only who changed the same number is in its way.
+ * page. What a request names it compares by value, not by revision: only who changed the same number is in its way. The
+ * content of a widget is compared as a whole, see `widget-content.ts`.
  */
 
 export interface SaveContentContext extends WidgetContext {
@@ -31,18 +36,22 @@ export interface SaveContentContext extends WidgetContext {
 
 type Size = { w: number; h: number };
 type Problem = { field: string; code: string };
-type ElementKey = Pick<SingleChange, "kind" | "key">;
+type ElementKey = Pick<SingleChange, "kind" | "key" | "secret">;
 
 interface WidgetChange {
   id: number;
-  recordId: string;
+  /** As it is stored before. */
+  row: WidgetRow;
+  /** Its new content, null if that stays. */
+  update: WidgetUpdate | null;
   /** Where it goes, null if it is there already. */
   place: OverlayPlace | null;
-  show: boolean;
+  /** `if_possible`: it stays off if it cannot be shown, and the rest is saved. */
+  show: "required" | "if_possible" | null;
   hide: boolean;
   takeOut: boolean;
-  /** Shown here on the pages, so they need to hear of a new place. */
-  isShown: boolean;
+  /** Whether pages show what changes: its place here, or its content in any scene. */
+  isNews: boolean;
 }
 
 /** What has to be written: only what is not yet as wanted. */
@@ -66,10 +75,10 @@ const FIELDS = ["x", "y", "sw"] as const;
 /**
  * Saves `input`, a `SceneContent`, into the scene `key`. Tells the pages itself; the caller only calls `nextWake()`
  * afterwards: widgets are due at another time, and an alert that waits may have lost its last scene. If the entry cannot be
- * written, a `ChangeLogError` is thrown and nothing is changed.
+ * written, a `ChangeLogError` is thrown and nothing is changed. `notShown` is null if nothing is to be shown only if it can be.
  */
 export async function saveContent(ctx: SaveContentContext, key: string, input: Record<string, unknown>,
-  actor: ChangeActor): Promise<{ ok: true } | StoreFailure> {
+  actor: ChangeActor): Promise<{ ok: true; notShown: NotShown | null } | StoreFailure> {
   const problems = contentProblems(input);
   if (problems.length > 0) return invalid(problems);
   const content = input as SceneContent;
@@ -86,18 +95,21 @@ export async function saveContent(ctx: SaveContentContext, key: string, input: R
     if (error instanceof Refusal) return error.failure;
     throw error;
   }
-  if (plan.size || switches.hasChanged || plan.widgets.some(({ place, isShown }) => place && isShown)) announceSwitches(ctx, switches.runs);
+  if (plan.size || switches.hasChanged || plan.widgets.some(({ isNews }) => isNews)) announceSwitches(ctx, switches.runs);
   if (plan.notifiesTopfi) ctx.notifyTopfi(prepared);
-  return { ok: true };
+  const isOptional = content.widgets?.some(({ shown }) => shown === "auto") === true;
+  return { ok: true, notShown: isOptional ? switches.notShown : null };
 }
 
-/** `runs`: the widgets whose run began anew or ended. */
-interface Switches { runs: number[]; hasChanged: boolean }
+type NotShown = SceneContentResult["not_shown"];
 
-/** Size, places, show, hide, take out: each counts for all that comes after it. */
+/** `runs`: the widgets whose run began anew or ended. */
+interface Switches { runs: number[]; hasChanged: boolean; notShown: NotShown }
+
+/** Size, content, places, show, hide, take out: each counts for all that comes after it. */
 function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widgets, topfi, notifiesTopfi }: ContentPlan,
   actor: ChangeActor, now: number): Switches {
-  const switches: Switches = { runs: [], hasChanged: false };
+  const switches: Switches = { runs: [], hasChanged: false, notShown: [] };
   const note = (id: number, change: SwitchChange): void => {
     if (change === "run") switches.runs.push(id);
     if (change) switches.hasChanged = true;
@@ -105,22 +117,30 @@ function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widg
   const elements: ElementKey[] = [
     ...(size ? [key === MAIN_OVERLAY ? { kind: "settings" as const, key: "scene" } : { kind: "overlay" as const, key }] : []),
     ...alerts.map(({ row }) => ({ kind: "alert" as const, key: row.record_id })),
-    ...widgets.filter(({ place, takeOut }) => place || takeOut).map(({ recordId }) => ({ kind: "widget" as const, key: recordId })),
+    ...widgets.filter(({ update, place, takeOut }) => update || place || takeOut)
+      .map(({ row, update }) => ({ kind: "widget" as const, key: row.record_id, secret: update?.address?.secret })),
     ...(topfi === null ? [] : [{ kind: "settings" as const, key: "topfi" }])
   ];
   const write = (): void => {
     if (size) writeOverlaySize(ctx, key, size, now);
     for (const change of alerts) writeAlertChange(ctx, key, change, now);
-    for (const { id, place, takeOut } of widgets) {
+    for (const { row, update } of widgets) if (update && update.name !== row.name) freeWidgetName(ctx, row);
+    for (const { row, update } of widgets) if (update) writeWidgetUpdate(ctx, row, update, now);
+    for (const { id, update, place, takeOut } of widgets) {
       if (place) writePlace(ctx, id, key, place);
-      if (place || takeOut) raiseWidgetRevision(ctx, id, now);
+      // Once for each request: a new content has raised it already.
+      if (!update && (place || takeOut)) raiseWidgetRevision(ctx, id, now);
     }
     if (topfi !== null) ctx.writeKv("topfi", topfi);
     if (notifiesTopfi) ctx.bumpTopfiVersion();
-    for (const { id } of widgets.filter(({ show }) => show)) {
+    for (const { id, row, show } of widgets) {
+      if (!show) continue;
       const shown = writeShown(ctx, id, now, { overlay: key });
-      if (!shown.ok) throw new Refusal({ ...shown, kind: "widget", id });
-      note(id, shown.change);
+      if (shown.ok) note(id, shown.change);
+      // It has written nothing when it says so.
+      else if (show === "if_possible" && (shown.error === "chat_unavailable" || shown.error === "widget_empty")) {
+        switches.notShown.push({ id, record_id: row.record_id, reason: shown.error });
+      } else throw new Refusal({ ...shown, kind: "widget", id });
     }
     for (const { id } of widgets.filter(({ hide }) => hide)) note(id, writeHidden(ctx, id, key));
     for (const { id } of widgets.filter(({ takeOut }) => takeOut)) {
@@ -185,7 +205,10 @@ function planAlerts(ctx: SaveContentContext, key: string, wanted: NonNullable<Sc
 
 function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<SceneContent["widgets"]>, now: number): WidgetChange[] | StoreFailure {
   const changes: WidgetChange[] = [];
-  for (const item of wanted) {
+  // Only what the widgets are called at the end counts, so all new names are known before the first one is checked.
+  const renamed = new Map(wanted.flatMap(({ id, content }) =>
+    content?.name === undefined ? [] : [[id, content.name.trim()] as const]));
+  for (const [index, item] of wanted.entries()) {
     const { id, placed, shown } = item;
     const about = { kind: "widget", id } as const;
     const row = readWidgets(ctx, id, key)[0];
@@ -194,7 +217,7 @@ function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<S
     const isPlaced = row.x !== null;
     if (!isPlaced && placed !== true) {
       // It is out already, or hidden: only who still wants something of it here has to know.
-      if (placed === undefined && (shown || namesPlace(item))) return { ...failure("widget_not_placed", 409), ...about };
+      if (placed === undefined && (shown || namesPlace(item) || namesContent(item))) return { ...failure("widget_not_placed", 409), ...about };
       continue;
     }
     if (!isPlaced && placedOverlays(ctx, id).length >= WIDGET_PLACE_LIMIT) return { ...failure("widget_place_limit", 409), ...about };
@@ -202,29 +225,37 @@ function planWidgets(ctx: SaveContentContext, key: string, wanted: NonNullable<S
     // Nobody can have moved what is only added now.
     const place = isPlaced ? mergePlace(today, item) : wantedPlace(DEFAULT_WIDGET_PLACE, item);
     if (!place) return { ...failure("revision_conflict", 409), ...about };
-    changes.push({ id, recordId: row.record_id, place: isPlaced && isSamePlace(place, today) ? null : place,
-      show: shown === true && !shownOverlays(ctx, id, now).includes(key), hide: shown === false, takeOut: placed === false,
-      isShown: row.is_here === 1 });
+    const content = planWidgetContent(ctx, row, item, `widgets[${String(index)}]`, renamed);
+    if ("ok" in content) return content;
+    const { update } = content;
+    const isMoved = !isPlaced || !isSamePlace(place, today);
+    // What was here before keeps its eye with `auto`.
+    const wish = shown === true ? "required" : shown === "auto" && !isPlaced ? "if_possible" : null;
+    changes.push({ id, row, update, place: isMoved ? place : null,
+      show: wish && !shownOverlays(ctx, id, now).includes(key) ? wish : null, hide: shown === false, takeOut: placed === false,
+      isNews: isMoved && row.is_here === 1 || update !== null && row.shown_at !== null });
   }
   return changes;
 }
 
-/** The new text for the settings, null if Topfi is there already. */
-function planTopfi(ctx: SaveContentContext, key: string, wanted: PlaceChange, size: Size): string | null | StoreFailure {
+/** The new text for the settings, null if Topfi is as wanted already. `size` is that of the scene at the end. */
+function planTopfi(ctx: SaveContentContext, key: string, wanted: TopfiContentChange, size: Size): string | null | StoreFailure {
   const conflict: StoreFailure = { ...failure("revision_conflict", 409), kind: "topfi" };
-  if (topfiOverlay(ctx) !== key) return conflict;
-  const settings = parseJson(ctx.readKv("topfi"));
-  const { x, foot, size: sw, subtitles } = topfiEmbed(settings);
+  let moves = false;
+  if (wanted.placed) {
+    const move = planTopfiMove(ctx, key, wanted.from);
+    if (!move.ok) return move;
+    moves = move.moves;
+  } else if (topfiOverlay(ctx) !== key) return conflict;
+  const { x, foot, size: sw, subtitles } = topfiEmbed(parseJson(ctx.readKv("topfi")));
   const today = { x, y: foot - sw, sw };
   // Only whole pixels are stored, so they are what can be compared.
   const place = mergePlace(today, inPixels(wanted));
   if (!place) return conflict;
-  if (isSamePlace(place, today)) return null;
+  if (isSamePlace(place, today)) return moves ? topfiSettingsIn(ctx, key, size) : null;
   const embed = topfiEmbedAt(place, subtitles);
   // Each number may be; together with those stored meanwhile they do not fit.
-  if (!embed) return conflict;
-  const { overlay = MAIN_OVERLAY, ...content } = isRecord(settings) ? settings : {};
-  return storedTopfi({ ...content, embed }, overlay, size);
+  return embed ? topfiSettingsIn(ctx, key, size, { embed }) : conflict;
 }
 
 function inPixels(change: PlaceChange): PlaceChange {
@@ -264,7 +295,7 @@ function contentProblems(body: Record<string, unknown>): Problem[] {
   return [
     ...(size === undefined ? [] : contentSizeProblems(size)),
     ...(alerts === undefined ? [] : alertListProblems(alerts)),
-    ...(widgets === undefined ? [] : listProblems("widgets", widgets, WIDGET_LIMIT, "widget_limit", ["placed", "shown"])),
+    ...(widgets === undefined ? [] : widgetListProblems(widgets)),
     ...(topfi === undefined ? [] : topfiProblems(topfi))
   ];
 }
@@ -285,7 +316,24 @@ function alertListProblems(list: unknown): Problem[] {
       ? [{ field: `alerts[${String(index)}].placed`, code: "mutually_exclusive" }] : []);
 }
 
-function listProblems(name: string, list: unknown, limit: number, limitCode: string, switches: readonly string[]): Problem[] {
+function widgetListProblems(list: unknown): Problem[] {
+  const problems = listProblems("widgets", list, WIDGET_LIMIT, "widget_limit", ["placed"], ["shown", "content", "address"]);
+  if (problems.length > 0) return problems;
+  return (list as Array<Record<string, unknown>>).flatMap((item, index) => {
+    const at = `widgets[${String(index)}]`;
+    return [...shownProblems(at, item), ...contentShapeProblems(at, item)];
+  });
+}
+
+/** `auto` is only for what is added. */
+function shownProblems(at: string, { shown, placed }: Record<string, unknown>): Problem[] {
+  if (shown === "auto") return placed === true ? [] : [{ field: `${at}.placed`, code: "required" }];
+  return shown === undefined || typeof shown === "boolean" ? [] : [{ field: `${at}.shown`, code: "boolean" }];
+}
+
+/** `more`: keys that the caller checks. */
+function listProblems(name: string, list: unknown, limit: number, limitCode: string, switches: readonly string[],
+  more: readonly string[] = []): Problem[] {
   if (!Array.isArray(list)) return [{ field: name, code: "array_required" }];
   if (list.length > limit) return [{ field: name, code: limitCode }];
   const ids = new Set<unknown>();
@@ -297,7 +345,7 @@ function listProblems(name: string, list: unknown, limit: number, limitCode: str
     const isTaken = ids.has(id);
     ids.add(id);
     return [
-      ...unknownKeys(at, item, ["id", "record_id", ...switches, ...FIELDS]),
+      ...unknownKeys(at, item, ["id", "record_id", ...switches, ...more, ...FIELDS]),
       ...(!isId ? [{ field: `${at}.id`, code: "id" }] : isTaken ? [{ field: `${at}.id`, code: "duplicate" }] : []),
       ...(typeof recordId === "string" && recordId !== "" ? [] : [{ field: `${at}.record_id`, code: "text" }]),
       ...switches.filter((key) => item[key] !== undefined && typeof item[key] !== "boolean").map((key) => ({ field: `${at}.${key}`, code: "boolean" })),
@@ -308,11 +356,19 @@ function listProblems(name: string, list: unknown, limit: number, limitCode: str
 
 function topfiProblems(value: unknown): Problem[] {
   if (!isRecord(value)) return [{ field: "topfi", code: "object_required" }];
-  const problems = [...unknownKeys("topfi", value, FIELDS), ...placeProblems("topfi", value, isTopfiPlaceValue)];
+  const problems = [...unknownKeys("topfi", value, ["placed", "from", ...FIELDS]), ...moveProblems(value),
+    ...placeProblems("topfi", value, isTopfiPlaceValue)];
   if (problems.length > 0) return problems;
   const { y, sw } = inPixels(value);
   // Too low for its own size: nothing that is stored could make that fit.
   return y && sw && !topfiEmbedAt({ x: 0, y: y.to, sw: sw.to }, true) ? [{ field: "topfi", code: "range" }] : [];
+}
+
+/** `placed: true` and `from` only go together. */
+function moveProblems({ placed, from }: Record<string, unknown>): Problem[] {
+  if (placed === undefined && from === undefined) return [];
+  if (placed !== true) return [{ field: "topfi.placed", code: "required" }];
+  return typeof from === "string" && from !== "" ? [] : [{ field: "topfi.from", code: "text" }];
 }
 
 /** `from` only has to be a number: whatever is stored, it must be possible to change it. */
@@ -332,10 +388,6 @@ function isFieldChange(value: unknown): value is FieldChange {
 
 function unknownKeys(at: string, value: Record<string, unknown>, allowed: readonly string[]): Problem[] {
   return Object.keys(value).filter((key) => !allowed.includes(key)).map((key) => ({ field: `${at}.${key}`, code: "unknown_key" }));
-}
-
-function hasOnly(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return isRecord(value) && Object.keys(value).every((key) => keys.includes(key));
 }
 
 function isNumber(value: unknown): value is number {

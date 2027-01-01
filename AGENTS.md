@@ -34,11 +34,12 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - `routes.ts`: Routen innerhalb des `ChannelObject` für Szenen, ihren Inhalt und die Szene von Topfi, samt dem, was nach einer Änderung für Token, offene Seiten und Topfi zu tun ist; antwortet ohne Adresse und Link-Kennung.
     - `store.ts`: Szenen anlegen (auch als Kopie), umbenennen, löschen und ihnen eine neue Adresse geben, je mit Eintrag im Verlauf; Größe und Einstellungen der ersten Szene schreiben für `save-content.ts`; was danach noch zu tun ist, steht an jeder Funktion.
     - `save-content.ts`: alles Geänderte einer Szene mit einer Anfrage speichern (Vergleich je Feld, eine Transaktion, ein Eintrag im Verlauf, je Seite eine Nachricht).
+    - `widget-content.ts`: Name, Einstellungen und Adresse eines Widgets für `save-content.ts`: Form und Größe prüfen, über `content_print` und `address_revision` vergleichen; geprüft und geschrieben wird mit den Funktionen aus `widgets/store.ts`.
     - `tokens.ts`: Medien-Token der weiteren Szenen, nur im Speicher und passend zur gespeicherten Link-Kennung.
     - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` (Zeile heißt: liegt dort) lesen und als Ganzes schreiben (Zurückholen, Duplikat); welche Alerts in einer Szene eingeschaltet sind; was die API je Alert darüber sagt (`places`).
     - `place-alerts.ts`: einen Alert in eine Szene legen oder herausnehmen, seinen Schalter und Platz dort lesen, vergleichen und schreiben (für `save-content.ts`; in `main` schreibt der Platz `doc.frame`); Zeilen für ein Duplikat (`copy_of`).
     - `transfer.ts`: Szenen und Plätze in Export und Import: ausgeben, prüfen, den Szenen des Kanals zuordnen, schreiben.
-    - `move-topfi.ts`: Topfi in eine andere Szene legen (`moveTopfi`): Beschäftigt-Prüfung, Schreiben, Eintrag im Verlauf und neue Version in einer Transaktion.
+    - `move-topfi.ts`: Topfi in eine andere Szene legen (`moveTopfi`): gesehene Szene und Beschäftigt-Prüfung (`planTopfiMove`), Text der Einstellungen (`topfiSettingsIn`), beides auch für `save-content.ts`; Eintrag im Verlauf und neue Version in einer Transaktion.
     - `status.ts`: was `GET /status`, Ereignisliste und Ereignisdetail über Szenen sagen.
     - `topfi.ts`: in welcher Szene Topfi liegt und wie groß sie ist, ob Topfi ein Ereignis noch übernehmen kann, welche Ereignisse Topfi nutzen; `storedTopfi`: Ablageform der Topfi-Einstellungen samt `scene_place`, in der ersten Szene ohne `overlay`.
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).

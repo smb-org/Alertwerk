@@ -65,6 +65,8 @@ export interface WidgetView {
   kind: string;
   name: string;
   settings: Record<string, unknown>;
+  /** Fingerabdruck von Name und Einstellungen; Platz, Auge und Adresse zählen nicht. */
+  content_print: string;
   /** Platz in der ersten Szene; ohne einen dort der Standardplatz. */
   place: WidgetPlace;
   /** Die Szenen, in denen es liegt, die erste vorn. */
@@ -78,9 +80,15 @@ export interface WidgetView {
   overlay_outdated: boolean;
   /** Eine solche Seite zeigt keine fremden Seiten, weil sie in OBS zu viel darf. */
   overlay_denied: boolean;
-  /** Von der Adresse einer fremden Seite nur der Host; `null` ohne Adresse und bei jeder anderen Art. */
+  /**
+   * Von der Adresse einer fremden Seite nur der Host; `null` ohne Adresse, solange die gespeicherte gesperrt ist und bei
+   * jeder anderen Art.
+   */
   address_host: string | null;
-  /** Revision, mit der die Adresse zuletzt geändert wurde: steigt auch, wenn der Host derselbe bleibt. */
+  /**
+   * Revision, mit der die gespeicherte Adresse zuletzt geändert wurde, auch wenn sie gesperrt ist: steigt auch, wenn der Host
+   * derselbe bleibt. `null` nur ohne gespeicherte Adresse.
+   */
   address_revision: number | null;
 }
 
