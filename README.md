@@ -10,8 +10,8 @@ Das Dashboard unter `/settings/<channel_id>` hat acht Orte: **Live** (Pult, Erei
 ![Linienplan: je Ereignis eine Linie mit ihren Regeln](docs/screenshots/02-linienplan.jpg)
 ![Regel als Satz mit Bedingungen und Anteilen](docs/screenshots/03-regel.jpg)
 ![Alert-Editor mit Ebenen, Bühne und Zeitleiste](docs/screenshots/04-alert-editor.jpg)
-![Szene mit Alerts und Widgets, rechts die Einstellungen des gewählten Alerts](docs/screenshots/05-szene.jpg)
-![Fenster „Hinzufügen“: Vorhandenes in die Szene holen](docs/screenshots/06-szene-hinzufuegen.jpg)
+![Szene mit Alerts und Widgets, rechts Platz und Inhalt des gewählten Sponsor-Banners](docs/screenshots/05-szene.jpg)
+![Fenster „Hinzufügen“: Vorhandenes in die Szene holen oder ein Widget neu anlegen](docs/screenshots/06-szene-hinzufuegen.jpg)
 ![Widgets: links die Liste, rechts ein Sponsor-Banner mit Vorschau und Einträgen](docs/screenshots/07-widgets.jpg)
 
 ## Architektur im Überblick
